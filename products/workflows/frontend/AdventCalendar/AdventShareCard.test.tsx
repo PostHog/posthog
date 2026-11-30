@@ -20,6 +20,25 @@ const answerRows = (container: HTMLElement): HTMLElement[] => {
     return answerList ? within(answerList).getAllByRole('listitem') : []
 }
 
+const readableText = (row: HTMLElement): string =>
+    [...row.querySelectorAll('span:not([aria-hidden] *, [aria-hidden])')]
+        .filter((span) => span.children.length === 0)
+        .map((span) => span.textContent)
+        .join('')
+
+const markOf = (row: HTMLElement): { mark: string; isHidden: boolean } | null => {
+    const mark = row.querySelector<HTMLElement>('.AdventShare__mark')
+    if (!mark) {
+        return null
+    }
+    const shown = mark.querySelector('img')
+        ? mark.classList.contains('AdventShare__mark--portrait')
+            ? 'portrait'
+            : 'hog'
+        : (mark.textContent ?? '')
+    return { mark: shown, isHidden: isInaccessible(mark) }
+}
+
 describe('AdventShareCard', () => {
     it('shows every day in calendar order, the number of each closed door and the hog of each opened one, and nothing a viewer could click', () => {
         const opened = [1, 2, 3, 5]
@@ -56,15 +75,16 @@ describe('AdventShareCard', () => {
         expect(lastDoor.querySelector('img')?.getAttribute('alt') ?? lastDoor.textContent).toBe(isPresent ? '24' : hog)
     })
 
-    it.each<[string, number[], Record<number, string>, [string, string][]]>([
+    it.each<[string, number[], Record<number, string>, [string, string, string][]]>([
         ['no answers panel before any question is answered', [1], {}, []],
         [
-            'each answered question with only the answer picked there',
-            [1, 2, 3, 4, 5],
-            { 2: 'tim', 5: 'no' },
+            'each answered question with only the answer picked there, and the mark of that answer',
+            Array.from({ length: 18 }, (_, index) => index + 1),
+            { 2: 'tim', 5: 'no', 18: 'yes' },
             [
-                [ADVENT_QUESTIONS[2].prompt, 'Tim'],
-                [ADVENT_QUESTIONS[5].prompt, 'No'],
+                [ADVENT_QUESTIONS[2].prompt, 'Tim', 'portrait'],
+                [ADVENT_QUESTIONS[5].prompt, 'No', '🍕'],
+                [ADVENT_QUESTIONS[18].prompt, 'Ship it', 'hog'],
             ],
         ],
     ])('shows %s', (_, opened, answers, expected) => {
@@ -72,7 +92,8 @@ describe('AdventShareCard', () => {
         const { container } = render(<AdventShareCard graph={graph} openCount={opened.length} />)
 
         const rows = answerRows(container)
-        expect(rows.map((row) => row.textContent)).toEqual(expected.map(([prompt, pick]) => prompt + pick))
+        expect(rows.map(readableText)).toEqual(expected.map(([prompt, pick]) => prompt + pick))
+        expect(rows.map(markOf)).toEqual(expected.map(([, , mark]) => ({ mark, isHidden: true })))
         expect(container.textContent?.includes('Your answers')).toBe(expected.length > 0)
         expect(container.textContent).not.toContain('%')
     })

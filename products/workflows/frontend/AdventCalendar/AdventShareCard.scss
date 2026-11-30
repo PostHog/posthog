@@ -152,8 +152,49 @@
 
 .AdventShare__answer {
     display: flex;
+    gap: 0.5em;
+    align-items: center;
+}
+
+// The mark is as tall as the prompt and the pick together, so it adds width to a row but no height.
+.AdventShare__mark {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    width: 2.6em;
+    height: 2.6em;
+
+    img {
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+    }
+}
+
+.AdventShare__mark--portrait {
+    overflow: hidden;
+    background: var(--color-white);
+    border: 0.12em solid var(--advent-gold);
+    border-radius: 50%;
+
+    img {
+        object-fit: cover;
+        object-position: top;
+    }
+}
+
+.AdventShare__emoji {
+    font-family: 'Apple Color Emoji', 'Segoe UI Emoji', 'Noto Color Emoji', sans-serif;
+    font-size: 1.9em;
+    line-height: 1;
+}
+
+.AdventShare__answer-text {
+    display: flex;
     flex-direction: column;
     gap: 0.2em;
+    min-width: 0;
 }
 
 .AdventShare__prompt {
@@ -164,19 +205,9 @@
 }
 
 .AdventShare__pick {
-    display: flex;
-    gap: 0.35em;
-    align-items: center;
     font-size: 1.3em;
     font-weight: 800;
     line-height: 1.15;
-}
-
-.AdventShare__check {
-    flex-shrink: 0;
-    width: 0.9em;
-    height: 0.9em;
-    color: var(--advent-pine);
 }
 
 .AdventShare__rule {

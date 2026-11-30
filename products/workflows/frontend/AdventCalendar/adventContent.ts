@@ -1,3 +1,7 @@
+import * as coffeeRunPng from '@posthog/brand/hoggies/png/coffee-run'
+import * as hourglassPng from '@posthog/brand/hoggies/png/hourglass'
+import * as rocketPng from '@posthog/brand/hoggies/png/rocket'
+
 import type { HoggiePngModule } from 'lib/brand/hoggies'
 
 import { ADVENT_FOUNDERS } from './adventFounders'
@@ -13,12 +17,19 @@ export interface AdventReward {
     isPortrait?: boolean
 }
 
+export type AdventMark = { kind: 'emoji'; emoji: string } | { kind: 'hog' | 'portrait'; image: HoggiePngModule }
+
 export interface AdventOption {
     id: string
     label: string
     reply: string
     reward?: AdventReward
+    mark: AdventMark
 }
+
+const emoji = (value: string): AdventMark => ({ kind: 'emoji', emoji: value })
+const hog = (image: HoggiePngModule): AdventMark => ({ kind: 'hog', image })
+const portrait = (reward: AdventReward): AdventMark => ({ kind: 'portrait', image: reward.image })
 
 export interface AdventQuestion {
     topic: string
@@ -39,48 +50,70 @@ export const ADVENT_QUESTIONS: Record<number, AdventQuestion> = {
         topic: 'Tim or James',
         prompt: 'Tim or James?',
         options: [
-            { id: 'james', label: 'James', reply: 'Noted. Tim will hear about this.', reward: ADVENT_FOUNDERS.james },
-            { id: 'tim', label: 'Tim', reply: 'Noted. James will hear about this.', reward: ADVENT_FOUNDERS.tim },
+            {
+                id: 'james',
+                label: 'James',
+                reply: 'Noted. Tim will hear about this.',
+                reward: ADVENT_FOUNDERS.james,
+                mark: portrait(ADVENT_FOUNDERS.james),
+            },
+            {
+                id: 'tim',
+                label: 'Tim',
+                reply: 'Noted. James will hear about this.',
+                reward: ADVENT_FOUNDERS.tim,
+                mark: portrait(ADVENT_FOUNDERS.tim),
+            },
         ],
     },
     5: {
         topic: 'Pineapple on pizza',
         prompt: 'Pineapple on pizza?',
         options: [
-            { id: 'yes', label: 'Yes', reply: 'A brave choice. The chef has been told.' },
-            { id: 'no', label: 'No', reply: 'A safe choice. You still get a hedgehog.' },
+            { id: 'yes', label: 'Yes', reply: 'A brave choice. The chef has been told.', mark: emoji('🍍') },
+            { id: 'no', label: 'No', reply: 'A safe choice. You still get a hedgehog.', mark: emoji('🍕') },
         ],
     },
     10: {
         topic: 'Tabs or spaces',
         prompt: 'Tabs or spaces?',
         options: [
-            { id: 'tabs', label: 'Tabs', reply: 'A strong opinion. The formatter will decide anyway.' },
-            { id: 'spaces', label: 'Spaces', reply: 'A strong opinion. The formatter will decide anyway.' },
+            {
+                id: 'tabs',
+                label: 'Tabs',
+                reply: 'A strong opinion. The formatter will decide anyway.',
+                mark: emoji('⌨️'),
+            },
+            {
+                id: 'spaces',
+                label: 'Spaces',
+                reply: 'A strong opinion. The formatter will decide anyway.',
+                mark: emoji('⌨️'),
+            },
         ],
     },
     13: {
         topic: 'Dark or light mode',
         prompt: 'Dark mode or light mode?',
         options: [
-            { id: 'dark', label: 'Dark mode', reply: 'Hedgehogs are nocturnal too.' },
-            { id: 'light', label: 'Light mode', reply: 'Bright and early.' },
+            { id: 'dark', label: 'Dark mode', reply: 'Hedgehogs are nocturnal too.', mark: emoji('🌙') },
+            { id: 'light', label: 'Light mode', reply: 'Bright and early.', mark: emoji('☀️') },
         ],
     },
     18: {
         topic: 'Ship on a Friday',
         prompt: 'It is Friday. Do you ship?',
         options: [
-            { id: 'yes', label: 'Ship it', reply: 'Brave. The hedgehog is with you.' },
-            { id: 'no', label: 'Wait for Monday', reply: 'Sensible. The hedgehog approves.' },
+            { id: 'yes', label: 'Ship it', reply: 'Brave. The hedgehog is with you.', mark: hog(rocketPng) },
+            { id: 'no', label: 'Wait for Monday', reply: 'Sensible. The hedgehog approves.', mark: hog(hourglassPng) },
         ],
     },
     21: {
         topic: 'Coffee or tea',
         prompt: 'Coffee or tea?',
         options: [
-            { id: 'coffee', label: 'Coffee', reply: 'Brewing. The deploy can wait one cup.' },
-            { id: 'tea', label: 'Tea', reply: 'Kettle is on. Take your time.' },
+            { id: 'coffee', label: 'Coffee', reply: 'Brewing. The deploy can wait one cup.', mark: hog(coffeeRunPng) },
+            { id: 'tea', label: 'Tea', reply: 'Kettle is on. Take your time.', mark: emoji('🍵') },
         ],
     },
 }
