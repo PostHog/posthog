@@ -132,6 +132,10 @@ from products.slack_app.backend.services.integration_resolver import (
     unresolved_user_properties,
     user_resolution_failure_reply,
 )
+from products.slack_app.backend.services.missing_scopes_notice import (
+    MISSING_SCOPES_ADMIN_NOTICE_INTERVAL_SECONDS,
+    missing_scopes_admin_notice_key,
+)
 from products.slack_app.backend.services.slack_app_home import (
     EDIT_MODAL_PERSONAL_CALLBACK_ID,
     HOME_ACTION_IDS,
@@ -246,6 +250,11 @@ NOT_SNOOZABLE_FROM_SLACK = "This alert couldn't be snoozed from Slack. Snooze it
 EDITED_MENTION_WINDOW_SECONDS = 60 * 60
 # Outlives the window, because an expired marker would let an edit start a second run.
 MESSAGE_HANDLED_MARKER_TTL_SECONDS = 2 * EDITED_MENTION_WINDOW_SECONDS
+
+# The missing scopes notice says the same thing on every mention until an admin reconnects
+# Slack, so one user gets it at most once in this interval for an install.
+MISSING_SCOPES_NOTICE_INTERVAL_SECONDS = 60 * 60
+MISSING_SCOPES_NOTICE_THROTTLED = "throttled"
 
 ROUTE_HANDLED_LOCALLY = "handled_locally"
 ROUTE_PROXIED = "proxied"
@@ -1789,6 +1798,11 @@ def _untagged_followups_switched_off(
     return True
 
 
+def _event_str(event: dict, key: str) -> str:
+    value = event.get(key)
+    return value if isinstance(value, str) else ""
+
+
 def _notify_missing_slack_scopes(
     slack: SlackIntegration,
     event: dict,
@@ -1799,17 +1813,17 @@ def _notify_missing_slack_scopes(
     `chat:write` has been part of the base Slack scope set since the integration existed,
     so the feedback post itself is safe to attempt even when other scopes are absent.
 
-    Tries the thread, then an ephemeral in the channel, then a direct message, because a
-    surface can refuse the post for reasons the missing scopes cause. Returns the surface
-    that took the notice ("thread", "ephemeral" or "dm"), or None when none did, so callers
-    can record whether the user was left with an explanation or with silence.
+    A user gets the notice at most once per ``MISSING_SCOPES_NOTICE_INTERVAL_SECONDS`` for
+    an install, because it says the same thing on every mention until an admin reconnects.
+    Returns the surface that took the notice ("thread", "ephemeral" or "dm"),
+    ``MISSING_SCOPES_NOTICE_THROTTLED`` when the user already got it in the interval, or
+    None when no surface took it, so callers can record what the user was left with.
     """
-    channel = event.get("channel") if isinstance(event.get("channel"), str) else ""
-    raw_thread_ts = event.get("thread_ts") if isinstance(event.get("thread_ts"), str) else None
-    thread_ts = raw_thread_ts or (event.get("ts") if isinstance(event.get("ts"), str) else "")
-    slack_user_id = event.get("user") if isinstance(event.get("user"), str) else ""
+    channel = _event_str(event, "channel")
+    raw_thread_ts = _event_str(event, "thread_ts") or None
+    thread_ts = raw_thread_ts or _event_str(event, "ts")
+    slack_user_id = _event_str(event, "user")
     integration = slack.integration
-    missing_list = ", ".join(sorted(missing))
 
     logger.warning(
         "slack_app_slack_missing_scopes",
@@ -1818,6 +1832,74 @@ def _notify_missing_slack_scopes(
         missing=sorted(missing),
     )
 
+    throttle_key = f"slack_app_missing_scopes_notice:{integration.id}:{slack_user_id}"
+    if slack_user_id and not cache.add(throttle_key, 1, timeout=MISSING_SCOPES_NOTICE_INTERVAL_SECONDS):
+        logger.info(
+            "slack_app_missing_scopes_notice_throttled",
+            integration_id=integration.id,
+            slack_user_id=slack_user_id,
+        )
+        return MISSING_SCOPES_NOTICE_THROTTLED
+
+    surface = _deliver_missing_scopes_notice(slack, channel, raw_thread_ts, thread_ts, slack_user_id, missing)
+    if surface is None:
+        # A notice that reached nobody must not use up the interval, so the next mention tries again.
+        cache.delete(throttle_key)
+        logger.warning(
+            "slack_app_missing_scopes_notice_undelivered",
+            integration_id=integration.id,
+            team_id=integration.team_id,
+            channel=channel,
+            slack_user_id=slack_user_id,
+            missing=sorted(missing),
+        )
+    return surface
+
+
+def _queue_missing_scopes_admin_notice(slack: SlackIntegration, event: dict, missing: frozenset[str]) -> bool:
+    """Queue a direct message to a person who can reconnect Slack. Returns whether it was queued.
+
+    The lookup, the permalink and the post are three Slack calls, so they run in a task outside
+    the webhook. The interval is claimed here so that a burst of mentions queues one task.
+    """
+    integration = slack.integration
+    key = missing_scopes_admin_notice_key(integration.id)
+    if not cache.add(key, 1, timeout=MISSING_SCOPES_ADMIN_NOTICE_INTERVAL_SECONDS):
+        return False
+    # noqa reason: the task module imports this module, so a module-level import here would be circular.
+    from products.slack_app.backend.tasks import notify_slack_admin_of_missing_scopes  # noqa: PLC0415
+
+    try:
+        notify_slack_admin_of_missing_scopes.delay(
+            team_id=integration.team_id,
+            integration_id=integration.id,
+            channel=_event_str(event, "channel"),
+            message_ts=_event_str(event, "ts"),
+            slack_user_id=_event_str(event, "user"),
+            missing=sorted(missing),
+        )
+    except Exception:
+        cache.delete(key)
+        logger.exception("slack_app_missing_scopes_admin_notice_dispatch_failed", integration_id=integration.id)
+        return False
+    return True
+
+
+def _deliver_missing_scopes_notice(
+    slack: SlackIntegration,
+    channel: str,
+    raw_thread_ts: str | None,
+    thread_ts: str,
+    slack_user_id: str,
+    missing: frozenset[str],
+) -> str | None:
+    """Post the notice to the thread, then an ephemeral in the channel, then a direct message.
+
+    A surface can refuse the post for reasons the missing scopes cause, so each one falls
+    back to the next. Returns the surface that took the notice, or None.
+    """
+    integration = slack.integration
+    missing_list = ", ".join(sorted(missing))
     settings_url = f"{settings.SITE_URL}/integrations/slack"
     fix = f"A project admin needs to reconnect Slack from project settings: {settings_url}"
     text = (
@@ -1855,15 +1937,6 @@ def _notify_missing_slack_scopes(
             return "dm"
         except Exception:
             logger.warning("slack_app_missing_scopes_dm_notice_failed", integration_id=integration.id)
-
-    logger.warning(
-        "slack_app_missing_scopes_notice_undelivered",
-        integration_id=integration.id,
-        team_id=integration.team_id,
-        channel=channel,
-        slack_user_id=slack_user_id,
-        missing=sorted(missing),
-    )
     return None
 
 
@@ -2807,6 +2880,7 @@ def _dispatch_mention_to_target(
     missing = slack.missing_scopes(REQUIRED_SLACK_SCOPES)
     if missing:
         reply_surface: str | None = None
+        admin_notice_queued = False
         if untagged_followup_mapping is not None:
             logger.info(
                 "slack_app_thread_message_missing_scopes",
@@ -2815,14 +2889,16 @@ def _dispatch_mention_to_target(
             )
         else:
             reply_surface = _notify_missing_slack_scopes(slack, event, missing)
+            admin_notice_queued = _queue_missing_scopes_admin_notice(slack, event, missing)
         _report_slack_mention_dropped(
             event,
             slack_team_id,
             reason="missing_scopes",
-            replied=reply_surface is not None,
+            replied=reply_surface not in (None, MISSING_SCOPES_NOTICE_THROTTLED),
             integration=mention_target,
             posthog_user=posthog_user,
             reply_surface=reply_surface,
+            admin_notice_queued=admin_notice_queued,
         )
         return ROUTE_HANDLED_LOCALLY
 

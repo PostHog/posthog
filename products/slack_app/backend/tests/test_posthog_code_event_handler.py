@@ -1462,6 +1462,7 @@ class TestRoutePostHogCodeEventToRelevantRegion(TestCase):
             True,
             "thread",
         )
+        assert dropped["admin_notice_queued"] is True
         # The message enumerates scopes that are actually missing (e.g. app_mentions:read is
         # never in a pre-2026-05-04 install). Scopes the install already has must not appear.
         assert "app_mentions:read" in feedback_text
@@ -1961,9 +1962,33 @@ class TestUntaggedFollowupPrompt(SimpleTestCase):
         }
 
 
+MISSING_SCOPES_MENTION = {"type": "app_mention", "channel": "C001", "user": "U123", "ts": "1234.5678", "text": "hi"}
+
+
 class TestNotifyMissingSlackScopes(SimpleTestCase):
     def setUp(self):
         cache.clear()
+
+    def _slack(self, history: list[dict], refusing: set[str]) -> tuple[MagicMock, list[tuple[str, str, str | None]]]:
+        delivered: list[tuple[str, str, str | None]] = []
+
+        def post_message(*, channel, text, thread_ts=None):
+            if ("dm" if channel == "U123" else "thread") in refusing:
+                raise Exception("not_in_channel")
+            delivered.append(("message", channel, thread_ts))
+            return {"ok": True}
+
+        def post_ephemeral(*, channel, user, thread_ts, text):
+            if "ephemeral" in refusing:
+                raise Exception("not_in_channel")
+            delivered.append(("ephemeral", channel, thread_ts))
+
+        slack = MagicMock()
+        slack.integration = MagicMock(id=1, team_id=2)
+        slack.client.conversations_history.return_value = {"messages": history}
+        slack.client.chat_postMessage.side_effect = post_message
+        slack.client.chat_postEphemeral.side_effect = post_ephemeral
+        return slack, delivered
 
     @parameterized.expand(
         [
@@ -1985,32 +2010,36 @@ class TestNotifyMissingSlackScopes(SimpleTestCase):
     ):
         from products.slack_app.backend.api import _notify_missing_slack_scopes
 
-        delivered: list[tuple[str, str, str | None]] = []
-
-        def post_message(*, channel, text, thread_ts=None):
-            if ("dm" if channel == "U123" else "thread") in refusing:
-                raise Exception("not_in_channel")
-            delivered.append(("message", channel, thread_ts))
-
-        def post_ephemeral(*, channel, user, thread_ts, text):
-            if "ephemeral" in refusing:
-                raise Exception("not_in_channel")
-            delivered.append(("ephemeral", channel, thread_ts))
-
-        slack = MagicMock()
-        slack.integration = MagicMock(id=1, team_id=2)
-        slack.client.conversations_history.return_value = {"messages": history}
-        slack.client.chat_postMessage.side_effect = post_message
-        slack.client.chat_postEphemeral.side_effect = post_ephemeral
-        event = {"type": "app_mention", "channel": "C001", "user": "U123", "ts": "1234.5678", "text": "<@U0BOT> hi"}
+        slack, delivered = self._slack(history, refusing)
 
         with capture_logs() as logs:
-            surface = _notify_missing_slack_scopes(slack, event, frozenset({"channels:history"}))
+            surface = _notify_missing_slack_scopes(slack, MISSING_SCOPES_MENTION, frozenset({"channels:history"}))
 
         assert surface == expected_surface
         assert delivered == expected_delivered
         undelivered = any(log["event"] == "slack_app_missing_scopes_notice_undelivered" for log in logs)
         assert undelivered is (expected_surface is None)
+
+    @parameterized.expand(
+        [
+            ("first_delivered", set(), "throttled", [("message", "C001", "1234.5678")]),
+            # A notice that reached nobody leaves the interval unused, so the next mention tries again.
+            ("first_undelivered", {"thread", "ephemeral", "dm"}, None, []),
+        ]
+    )
+    def test_second_mention_in_the_interval_gets_the_notice_only_if_the_first_missed(
+        self, _name, refusing, expected_second, expected_delivered
+    ):
+        from products.slack_app.backend.api import _notify_missing_slack_scopes
+
+        slack, delivered = self._slack([{"ts": "1234.5678"}], refusing)
+        missing = frozenset({"channels:history"})
+
+        _notify_missing_slack_scopes(slack, MISSING_SCOPES_MENTION, missing)
+        second = _notify_missing_slack_scopes(slack, {**MISSING_SCOPES_MENTION, "ts": "1234.9999"}, missing)
+
+        assert second == expected_second
+        assert delivered == expected_delivered
 
 
 class TestPostSlackUserEphemeral(SimpleTestCase):

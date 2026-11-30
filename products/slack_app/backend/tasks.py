@@ -26,6 +26,7 @@ from products.slack_app.backend.logic.interview_recruitment import (
     offer_frustration_invite,
 )
 from products.slack_app.backend.services.channel_metadata import refresh_channel_metadata
+from products.slack_app.backend.services.missing_scopes_notice import notify_admin_of_missing_scopes
 from products.slack_app.backend.services.workspace_integrations import WorkspaceIntegration, with_teams
 from products.slack_app.backend.slack_link_unfurl import add_artifact_image_to_unfurl, start_unfurl_charts
 from products.slack_app.backend.temporal.types import SlackUnfurlChartRequest
@@ -166,4 +167,27 @@ def offer_interview_invite_after_reaction(
             signal="reaction",
             trace_id=trace_id,
         )
+    )
+
+
+@shared_task(ignore_result=True)
+@with_team_scope()
+def notify_slack_admin_of_missing_scopes(
+    *,
+    team_id: int,
+    integration_id: int,
+    channel: str,
+    message_ts: str,
+    slack_user_id: str,
+    missing: list[str],
+) -> None:
+    integration = _load_integration(integration_id, team_id)
+    if integration is None:
+        return
+    notify_admin_of_missing_scopes(
+        SlackIntegration(integration, source="slack_app_missing_scopes_notice"),
+        channel=channel,
+        message_ts=message_ts,
+        slack_user_id=slack_user_id,
+        missing=missing,
     )
