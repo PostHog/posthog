@@ -82,8 +82,7 @@ export interface Runtime {
     // 24 for millions of colors, 8 for 256, 4 for 16, 1 for none. The PostHog logo needs 24.
     stdoutColorDepth: number
     stdoutColumns: number | undefined
-    // Asks the terminal whether its background is dark or light, for drawing the logo in the version
-    // that shows on it. Undefined when the terminal doesn't say.
+    // Undefined when the terminal doesn't say whether its background is dark or light.
     terminalBackground: () => Promise<Background | undefined>
     writeStdout: (text: string) => void
     writeStderr: (text: string) => void

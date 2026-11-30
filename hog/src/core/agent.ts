@@ -84,8 +84,7 @@ function detectAgent(env: Env): { agent: string | undefined; reason: string } {
 
 // The agent hog knows behind a detected name. AI_AGENT can name an agent its own way, as Claude Code's
 // `claude-code_<version>_agent` does, so the agent's own env var decides then.
-// A person who can read the terminal and answer it: text output, no agent, and a terminal on both
-// stdin and stdout. Agents, pipes and `-o json` never are.
+// A person who can read the terminal and answer it.
 export function personAtTerminal(mode: Mode, terminal: { stdinIsTTY: boolean; stdoutIsTTY: boolean }): boolean {
     return mode.format === 'text' && mode.agent === undefined && terminal.stdinIsTTY && terminal.stdoutIsTTY
 }

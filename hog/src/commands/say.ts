@@ -20,8 +20,7 @@ function wrap(text: string, width: number): string[] {
     return [...lines, line]
 }
 
-// A speech bubble with rounded corners. With `tail`, the bottom edge opens at that column and a tail
-// points down from it.
+// With `tail`, the bottom edge opens at that column and a tail points down from it.
 function bubble(lines: readonly string[], tail?: number): string[] {
     const textWidth = Math.max(...lines.map((line) => Bun.stringWidth(line)))
     // The tail needs the corner on each side of its opening, plus one column of edge after it.
@@ -48,7 +47,6 @@ export default defineCommand({
         return { text: args.words.join(' ').trim() || DEFAULT_TEXT }
     },
 
-    // Without the logo, the bubble stands alone, with no tail pointing at nothing.
     human({ result, out }) {
         const lines = wrap(escapeControls(result.text), BUBBLE_WIDTH)
         const logo = out.logo()

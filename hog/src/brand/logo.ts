@@ -17,8 +17,7 @@ function drawCell([glyph, front, back]: LogoCell): string {
     return `${foreground}${background}${glyph}${RESET}`
 }
 
-// The logomark, 5 lines tall. Its gradients need millions of colors. A light terminal gets the
-// full-color logomark, and a dark one the cream version, where the black head would vanish.
+// A dark terminal gets the cream version, where the black head would vanish.
 export function logo(background: Background): string[] {
     return LOGO_ART[background].map((row) => row.map(drawCell).join(''))
 }

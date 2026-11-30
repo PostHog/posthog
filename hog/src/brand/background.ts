@@ -11,10 +11,16 @@ const BACKGROUND_TIMEOUT_MS = 250
 const OSC_11_REPLY = /\x1b\]11;rgb:([0-9a-f]{1,4})\/([0-9a-f]{1,4})\/([0-9a-f]{1,4})/i
 // oxlint-disable-next-line no-control-regex -- the answers start with ESC
 const DA1_REPLY = /\x1b\[\?[0-9;]*c/
+// Both answers, whole or still arriving at the end, so what's left is what the person typed.
+// oxlint-disable-next-line no-control-regex -- the answers start with ESC
+const ANSWERS = /\x1b\]11;[^\x07\x1b]*(?:\x07|\x1b\\|$)|\x1b\[\?[0-9;]*(?:c|$)/g
+const CTRL_C = '\x03'
 
 interface BackgroundReply {
     done: boolean
     background: Background | undefined
+    typed: string
+    interrupted: boolean
 }
 
 function channel(hexDigits: string): number {
@@ -29,7 +35,8 @@ export function parseBackgroundReply(reply: string): BackgroundReply {
                 ? 'dark'
                 : 'light'
             : undefined
-    return { done: DA1_REPLY.test(reply), background }
+    const typed = reply.replace(ANSWERS, '')
+    return { done: DA1_REPLY.test(reply), background, typed, interrupted: typed.includes(CTRL_C) }
 }
 
 // Some terminals, such as rxvt and Konsole, set COLORFGBG to "<foreground>;<background>" with ANSI
@@ -42,7 +49,9 @@ export function backgroundFromColorFgBg(value: string | undefined): Background |
     return ['7', '15'].includes(last) ? 'light' : 'dark'
 }
 
-// Reads stdin in raw mode for the answer, then puts stdin back as it was.
+// Reads stdin in raw mode for the answer, then puts stdin back as it was. Keys pressed meanwhile go back
+// on stdin for hog's own prompts, and Ctrl-C still interrupts. Keys meant for the shell after hog exits
+// are lost: nothing portable hands bytes back to the terminal's input queue.
 export async function queryTerminalBackground(colorFgBg: string | undefined): Promise<Background | undefined> {
     const fromEnv = backgroundFromColorFgBg(colorFgBg)
     if (fromEnv) {
@@ -55,21 +64,29 @@ export async function queryTerminalBackground(colorFgBg: string | undefined): Pr
     return new Promise((resolve) => {
         let reply = ''
         const wasRaw = stdin.isRaw
-        const finish = (background: Background | undefined): void => {
+        const finish = (): void => {
             clearTimeout(timer)
             stdin.off('data', onData)
             stdin.setRawMode(wasRaw)
             stdin.pause()
+            const { background, typed, interrupted } = parseBackgroundReply(reply)
+            if (interrupted) {
+                process.kill(process.pid, 'SIGINT')
+                return
+            }
+            if (typed) {
+                stdin.unshift(Buffer.from(typed, 'latin1'))
+            }
             resolve(background)
         }
         const onData = (chunk: Buffer): void => {
             reply += chunk.toString('latin1')
-            const parsed = parseBackgroundReply(reply)
-            if (parsed.done) {
-                finish(parsed.background)
+            const { done, interrupted } = parseBackgroundReply(reply)
+            if (done || interrupted) {
+                finish()
             }
         }
-        const timer = setTimeout(() => finish(parseBackgroundReply(reply).background), BACKGROUND_TIMEOUT_MS)
+        const timer = setTimeout(finish, BACKGROUND_TIMEOUT_MS)
         stdin.setRawMode(true)
         stdin.resume()
         stdin.on('data', onData)

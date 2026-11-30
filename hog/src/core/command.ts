@@ -85,8 +85,8 @@ interface CommandDefinition<Args, Options, Result> {
     scopes?: readonly string[]
     notes?: string
     examples?: readonly string[]
-    // Whether the human view draws the PostHog logo with `out.logo()` for this result. hog asks the
-    // terminal for its background only then, because the question costs a round trip.
+    // Whether the human view draws `out.logo()` for this result. Only then does hog ask the terminal for
+    // its background, a round trip.
     logo?(result: Result): boolean
     // Left out of help and `hog commands`, for something only people go looking for, like `hog say`.
     hidden?: boolean

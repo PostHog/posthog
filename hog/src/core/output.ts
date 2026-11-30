@@ -61,7 +61,6 @@ const STATUS_MARKS: Record<NonNullable<Report['status']>, { mark: string; styles
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/
 
-// What a brand view draws, worked out once by `forBrand`.
 interface Brand {
     strip?: string
     logo?: string[]
@@ -74,9 +73,8 @@ export class Output {
         private readonly brand: Brand = {}
     ) {}
 
-    // An Output whose `strip()` or `logo()` draws, for a person at a color terminal that can show it.
-    // Only then does hog ask the terminal for its background, which costs a round trip, and only then
-    // does the logo's data load.
+    // Only a person at a color terminal that can show the drawing gets one, because asking the terminal
+    // for its background costs a round trip.
     static async forBrand(runtime: Runtime, mode: Mode, draws: 'strip' | 'logo'): Promise<Output> {
         const depth = runtime.stdoutColorDepth
         const deepEnough = draws === 'logo' ? depth >= 24 : canDrawColors(depth)
