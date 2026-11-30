@@ -11,9 +11,12 @@ export type CredentialNameRule = (name: string) => boolean
 export const isLogCredentialName: CredentialNameRule = (name) =>
     CREDENTIAL_NAMES.has(name) || CREDENTIAL_NAME_FRAGMENTS.some((part) => name.includes(part))
 
-const ASSIGNMENT_PATTERN =
-    /(?:^|(?<=[?&;\s{,("'\\]))(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|([A-Za-z0-9_%.[\]-]+))\s*([=:])\s*/g
-const QUOTED_VALUE_PATTERN = /^("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/
+// An assignment is a name that follows one of these characters (or starts the text), then `=` or `:`.
+const NAME_PREFIX_PATTERN = /[?&;\s{,("'\\]/
+const NAME_CHAR_PATTERN = /[A-Za-z0-9_%.[\]-]/
+const WHITESPACE_PATTERN = /\s/
+// `\` escapes any character except these, matching `.` in a regex without the `s` flag.
+const LINE_TERMINATORS = new Set(['\n', '\r', '\u2028', '\u2029'])
 const URL_PASSWORD_PATTERN = /\b[a-z][a-z\d+.-]*:\/\/[^\s/"'<>\\]*@/gi
 // Project tokens (phc_) are public; these prefixes identify private tokens in posthog/models/utils.py.
 const POSTHOG_TOKEN_PATTERN = /\b(?:phx|phs|pha|phr)_([A-Za-z0-9_-]{16,})/g
@@ -69,37 +72,126 @@ interface RedactionRange {
     end: number
 }
 
-function containerLength(text: string): number {
-    let depth = 0
-    for (const match of text.matchAll(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[{}[\]]/g)) {
-        if (match[0] === '{' || match[0] === '[') {
-            depth++
-        } else if (match[0] === '}' || match[0] === ']') {
-            if (--depth === 0) {
-                return match.index + 1
+// Returns the end of the quoted string that opens at `start`, after its closing quote, or -1 when no quote closes it.
+type StringEnd = (start: number) => number
+
+// A regex scan from every opening quote is quadratic on escaped JSON: no `\"` closes a string, so each scan runs to the
+// end of the text. One backward pass per quote character finds every closing quote in linear time.
+function stringEnds(text: string): StringEnd {
+    const closing = new Map<string, Int32Array>()
+    return (start) => {
+        const quote = text[start]!
+        let indexes = closing.get(quote)
+        if (!indexes) {
+            // indexes[i] is the closing quote for string content that starts at i.
+            indexes = new Int32Array(text.length + 2).fill(-1)
+            for (let i = text.length - 1; i >= 0; i--) {
+                const char = text[i]!
+                if (char === quote) {
+                    indexes[i] = i
+                } else if (char !== '\\') {
+                    indexes[i] = indexes[i + 1]!
+                } else if (i + 1 < text.length && !LINE_TERMINATORS.has(text[i + 1]!)) {
+                    indexes[i] = indexes[i + 2]!
+                }
             }
+            closing.set(quote, indexes)
+        }
+        const end = indexes[start + 1]!
+        return end < 0 ? -1 : end + 1
+    }
+}
+
+function containerLength(text: string, start: number, stringEnd: StringEnd): number {
+    let depth = 0
+    for (let i = start; i < text.length; i++) {
+        const char = text[i]
+        if (char === '"' || char === "'") {
+            const end = stringEnd(i)
+            if (end >= 0) {
+                i = end - 1
+            }
+        } else if (char === '{' || char === '[') {
+            depth++
+        } else if ((char === '}' || char === ']') && --depth === 0) {
+            return i + 1 - start
         }
     }
-    return text.length
+    return text.length - start
+}
+
+interface Assignment {
+    name: string
+    operator: string
+    // The value starts here, after the operator and any whitespace.
+    end: number
+}
+
+function skipWhitespace(text: string, index: number): number {
+    while (index < text.length && WHITESPACE_PATTERN.test(text[index]!)) {
+        index++
+    }
+    return index
+}
+
+function assignmentAt(text: string, start: number, stringEnd: StringEnd): Assignment | null {
+    let name: string
+    let nameEnd: number
+    if (text[start] === '"' || text[start] === "'") {
+        nameEnd = stringEnd(start)
+        if (nameEnd < 0) {
+            return null
+        }
+        name = text.slice(start + 1, nameEnd - 1)
+    } else {
+        nameEnd = start
+        while (nameEnd < text.length && NAME_CHAR_PATTERN.test(text[nameEnd]!)) {
+            nameEnd++
+        }
+        if (nameEnd === start) {
+            return null
+        }
+        name = text.slice(start, nameEnd)
+    }
+    const operatorIndex = skipWhitespace(text, nameEnd)
+    const operator = text[operatorIndex]
+    if (operator !== '=' && operator !== ':') {
+        return null
+    }
+    return { name, operator, end: skipWhitespace(text, operatorIndex + 1) }
+}
+
+function* findAssignments(text: string, stringEnd: StringEnd): Generator<Assignment> {
+    let index = 0
+    while (index < text.length) {
+        const assignment =
+            index === 0 || NAME_PREFIX_PATTERN.test(text[index - 1]!) ? assignmentAt(text, index, stringEnd) : null
+        if (assignment) {
+            yield assignment
+            index = assignment.end
+        } else {
+            index++
+        }
+    }
 }
 
 function findCredentialRanges(text: string, rule: CredentialNameRule): RedactionRange[] {
     const ranges: RedactionRange[] = []
-    for (const match of text.matchAll(ASSIGNMENT_PATTERN)) {
-        if (!isCredentialName(match[1] ?? match[2] ?? match[3]!, rule)) {
+    const stringEnd = stringEnds(text)
+    for (const { name, operator, end: start } of findAssignments(text, stringEnd)) {
+        if (!isCredentialName(name, rule)) {
             continue
         }
-        const start = match.index + match[0].length
+        const quotedEnd = text[start] === '"' || text[start] === "'" ? stringEnd(start) : -1
         const rest = text.slice(start)
-        const quoted = rest.match(QUOTED_VALUE_PATTERN)
-        if (quoted) {
-            ranges.push({ start: start + 1, end: start + quoted[0].length - 1 })
+        if (quotedEnd >= 0) {
+            ranges.push({ start: start + 1, end: quotedEnd - 1 })
         } else if (/^[{[]/.test(rest)) {
-            ranges.push({ start, end: start + containerLength(rest) })
+            ranges.push({ start, end: start + containerLength(text, start, stringEnd) })
         } else {
             const value = rest.startsWith(REDACTED_VALUE)
                 ? REDACTED_VALUE
-                : rest.match(match[4] === '=' ? /^(?:\\(?!["'])|[^&;\s"'\\#<>])+/ : /^[^\r\n,}\]]+/)?.[0].trimEnd()
+                : rest.match(operator === '=' ? /^(?:\\(?!["'])|[^&;\s"'\\#<>])+/ : /^[^\r\n,}\]]+/)?.[0].trimEnd()
             if (value) {
                 ranges.push({ start, end: start + value.length })
             }
