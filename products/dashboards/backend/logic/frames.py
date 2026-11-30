@@ -5,7 +5,6 @@ An adapter knows nothing about charts and a chart knows nothing about queries.
 The shape follows Dash's `DataFrame` (packages/schema/src/frame.ts in PostHog/dash).
 """
 
-import json
 import datetime as dt
 from collections.abc import Mapping
 from typing import Any
@@ -21,7 +20,7 @@ from posthog.hogql_queries.utils.breakdowns import BREAKDOWN_NULL_STRING_LABEL, 
 from posthog.hogql_queries.utils.result_series import get_series_key
 
 from products.dashboards.backend.facade.contracts import Frame, FrameField, FrameMeta
-from products.dashboards.backend.v2.frames import TIME_SERIES_DISPLAYS, metric_total_meta
+from products.dashboards.backend.v2.frames import TIME_SERIES_DISPLAYS, _trends_series_labels, metric_total_meta
 
 _BREAKDOWN_LABELS = {BREAKDOWN_NULL_STRING_LABEL: "None", BREAKDOWN_OTHER_STRING_LABEL: "Other"}
 
@@ -80,7 +79,9 @@ def _trends_frames(query: TrendsQuery, result: InsightResult) -> list[Frame] | N
         frames.append(
             Frame(
                 name=f"{name} (previous)" if is_previous else name,
-                labels=_trends_series_labels(series, index),
+                labels=_trends_series_labels(
+                    series, index, query.breakdownFilter.breakdown if query.breakdownFilter else None
+                ),
                 fields=[
                     FrameField(
                         name="time", type="time", values=[_wall_clock_ms(day, timezone) for day in series["days"]]
@@ -118,15 +119,6 @@ def _label_breakdown(series: Mapping[str, Any], label: str, query: TrendsQuery, 
         if label.startswith(f"{key} - "):
             return label[len(key) + 3 :]
     return _breakdown_label(series["breakdown_value"])
-
-
-def _trends_series_labels(series: Mapping[str, Any], index: int) -> dict[str, str]:
-    # Enough to find the series again: its position in the query and its breakdown value.
-    labels = {"series_index": str(series.get("order", index))}
-    breakdown_value = series.get("breakdown_value")
-    if breakdown_value is not None:
-        labels["breakdown_value"] = breakdown_value if isinstance(breakdown_value, str) else json.dumps(breakdown_value)
-    return labels
 
 
 def _breakdown_label(value: Any) -> str:
