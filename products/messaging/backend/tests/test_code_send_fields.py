@@ -98,6 +98,15 @@ class TestCodeSendFieldRefusals(SimpleTestCase):
         assert not serializer.is_valid()
         assert serializer.errors["headers"][0].code == "invalid_header"
 
+    def test_refuses_headers_sent_as_dotted_form_keys(self) -> None:
+        form = QueryDict(mutable=True)
+        form.update({"to": "user@example.com", "template_key": "welcome", "subject": "Hi", "text": "Hi"})
+        form["headers.X-Note"] = "a"
+        serializer = SendEmailSerializer(data=form)
+
+        assert not serializer.is_valid()
+        assert serializer.errors["headers"][0].code == "invalid_header"
+
     @parameterized.expand(
         [
             ("cc_with_a_display_name", {"cc": "Jane <jane@example.com>"}, ("cc", 0), "invalid"),

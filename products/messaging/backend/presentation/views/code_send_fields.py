@@ -294,6 +294,12 @@ class _NamedStringsField(serializers.Field):
     def to_representation(self, value: dict[str, str]) -> dict[str, str]:
         return value
 
+    def get_value(self, dictionary: Any) -> Any:
+        # A form sends names as dotted keys, such as `headers.X-Note`, which this field refuses instead of dropping.
+        if html.is_html_input(dictionary) and any(str(key).startswith(f"{self.field_name}.") for key in dictionary):
+            return dictionary
+        return super().get_value(dictionary)
+
 
 @extend_schema_field(
     {"type": "object", "additionalProperties": {"type": "string"}, "maxProperties": MAX_CUSTOM_HEADERS}
