@@ -8,13 +8,18 @@ from django.db import models
 from posthog.management.migration_analysis.models import OperationRisk
 from posthog.management.migration_analysis.utils import (
     VolatileFunctionDetector,
-    check_drop_properly_staged,
+    find_state_removal,
     sql_run_at_migration_time,
+    state_removal_on_base_branch,
 )
 
 # Base URL for migration safety documentation
 SAFE_MIGRATIONS_DOCS_URL = (
     "https://github.com/PostHog/posthog/blob/master/docs/published/handbook/engineering/safe-django-migrations.md"
+)
+
+_LONE_DROP_COLUMN_IF_EXISTS = re.compile(
+    r'ALTER\s+TABLE\s+"?\w+"?\s+DROP\s+COLUMN\s+IF\s+EXISTS\s+"?\w+"?\s*;?', re.IGNORECASE
 )
 
 
@@ -494,6 +499,10 @@ class RunSQLAnalyzer(OperationAnalyzer):
             return match.group(1).strip()
         return None
 
+    def _is_lone_drop_column_if_exists(self, sql: str) -> bool:
+        """True when the SQL is one idempotent DROP COLUMN and nothing else, so its staging covers all of it."""
+        return _LONE_DROP_COLUMN_IF_EXISTS.fullmatch(sql.strip()) is not None
+
     def analyze(self, op, migration: Optional[Any] = None, loader: Optional[Any] = None) -> OperationRisk:
         # Parse override from original SQL (before stripping comments)
         override = self._parse_override_comment(op)
@@ -672,7 +681,24 @@ class RunSQLAnalyzer(OperationAnalyzer):
                     column_name = column_match.group(2).lower()
 
                     # Check if properly staged (field removed from state in prior migration)
-                    if check_drop_properly_staged("column", table_name, migration, loader, field_name=column_name):
+                    state_removal = find_state_removal("column", table_name, migration, loader, field_name=column_name)
+                    if (
+                        state_removal is not None
+                        and self._is_lone_drop_column_if_exists(sql)
+                        and state_removal_on_base_branch(state_removal, loader)
+                    ):
+                        return OperationRisk(
+                            type=self.operation_type,
+                            score=1,
+                            reason="DROP COLUMN IF EXISTS - properly staged, state removal already on the base branch",
+                            details={"sql": sql, "table": table_name, "column": column_name},
+                            guidance=f"""✅ **Validated staged drop:** The SeparateDatabaseAndState that removed this field from state is already on the base branch, so the code that ships with it no longer reads the column.
+
+Dropping the column changes only the catalog, but it still needs a brief ACCESS EXCLUSIVE lock on the table.
+
+[See the migration safety guide]({SAFE_MIGRATIONS_DOCS_URL}#dropping-columns)""",
+                        )
+                    if state_removal is not None:
                         return OperationRisk(
                             type=self.operation_type,
                             score=2,
@@ -713,7 +739,7 @@ Safe pattern requires:
                     table_name = table_name_match.group(1).lower()
 
                     # Check if properly staged (model removed from state in prior migration)
-                    if check_drop_properly_staged("table", table_name, migration, loader):
+                    if find_state_removal("table", table_name, migration, loader) is not None:
                         return OperationRisk(
                             type=self.operation_type,
                             score=2,
@@ -1173,11 +1199,21 @@ class SafeDropTableAnalyzer(OperationAnalyzer):
 
     def analyze(self, op, migration=None, loader=None) -> OperationRisk:
         tables = [table.lower() for table in op.tables]
-        staged = (
-            migration
-            and loader
-            and all(check_drop_properly_staged("table", table, migration, loader) for table in tables)
-        )
+        state_removals = [
+            find_state_removal("table", table, migration, loader) if migration and loader else None for table in tables
+        ]
+        staged = all(state_removal is not None for state_removal in state_removals)
+        if staged and all(state_removal_on_base_branch(state_removal, loader) for state_removal in state_removals):
+            return OperationRisk(
+                type=self.operation_type,
+                score=1,
+                reason="SafeDropTable - properly staged, state removal already on the base branch",
+                details={"tables": tables},
+                guidance=f"""✅ **Validated staged drop:** The SeparateDatabaseAndState that removed each model from state is already on the base branch, so the code that ships with it no longer reads these tables.
+
+[See the migration safety guide]({SAFE_MIGRATIONS_DOCS_URL}#dropping-tables)""",
+            )
+
         if staged:
             return OperationRisk(
                 type=self.operation_type,
