@@ -200,7 +200,7 @@ describe('action.conditional_branch', () => {
                 if (this.error) {
                     return Promise.reject(this.error)
                 }
-                return Promise.resolve(this.memberCohortIds)
+                return Promise.resolve(this.memberCohortIds.filter((id) => !cohortIds || cohortIds.includes(id)))
             }
 
             getCohortMembership(): Promise<StoredCohortMembership | null> {
