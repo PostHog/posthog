@@ -1262,6 +1262,18 @@ class TestAdminConsoleViews(BaseTest):
                 "/admin/console/projects/{team}/related/teams/",
                 "/admin/console/projects/{team}/related/environments/",
             ),
+            (
+                "project_of_a_team",
+                "get",
+                "/admin/console/teams/{team}/related/project/",
+                "/admin/console/projects/{team}/related/project/",
+            ),
+            (
+                "project_of_a_team_after_the_rename",
+                "get",
+                "/admin/console/projects/{team}/related/project/",
+                "/admin/console/projects/{team}/",
+            ),
         ]
     )
     def test_an_old_console_url_moves_to_where_the_page_is_now(
@@ -2156,6 +2168,18 @@ class TestAdminConsoleProjectDeletion(BaseTest):
         assert self.start.called == expect_started
         self.project.refresh_from_db()
         assert self.project.is_pending_deletion == expect_pending
+
+    @parameterized.expand([("delete", None), ("delete-now", 48)])
+    def test_the_delete_confirmation_names_the_other_environments_it_deletes(
+        self, operation_key: str, pending_hours: float | None
+    ) -> None:
+        staging = Team.objects.create(organization=self.organization, project=self.project, name="Staging")
+        if pending_hours is not None:
+            self._mark_pending(hours=pending_hours)
+
+        content = self.client.get(f"/admin/console/projects/{staging.pk}/deletion/{operation_key}/").content.decode()
+
+        assert f"{self.team.name} ({self.team.pk})" in content
 
     def test_delete_now_cancels_the_wait_and_starts_the_workflow(self) -> None:
         self._mark_pending(hours=48)

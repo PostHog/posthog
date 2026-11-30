@@ -62,6 +62,11 @@ urlpatterns = [
         admin.site.admin_view(views.relation_moved),
         {"record": "team", "relation_key": "environments"},
     ),
+    path(
+        f"admin/console/projects/<int:pk>/{RELATED_SEGMENT}/project/",
+        admin.site.admin_view(views.relation_moved),
+        {"record": "team", "relation_key": None},
+    ),
     *[
         route
         for record_type in RECORD_TYPES.values()

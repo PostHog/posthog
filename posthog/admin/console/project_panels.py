@@ -49,7 +49,7 @@ def _report_deletion(request: HttpRequest, project: Project, teams: list[Team]) 
     )
     if teams:
         report_user_action(
-            user, "team deleted", {"project_name": project.name}, team=teams[0], analytics_props=analytics_props
+            user, "project deleted", {"project_name": project.name}, team=teams[0], analytics_props=analytics_props
         )
 
 
@@ -158,6 +158,13 @@ def delete_project_now(request: HttpRequest, obj: Model, form: forms.Form | None
     return None
 
 
+def _other_environments(team: Team) -> str:
+    """The other environments a project deletion takes with it. Only older projects have any, and the page shows
+    one environment, so the confirmation names the rest."""
+    others = [f"{other.name} ({other.pk})" for other in team.project.teams.exclude(pk=team.pk).order_by("id")]
+    return f" It also deletes the project's other environments: {', '.join(others)}." if others else ""
+
+
 # Staff access alone must not start an irreversible deletion, so the ClickHouse team decides who may.
 DELETION_GATE = Gate.group(DELETION_AUTHORIZED_GROUP)
 
@@ -195,7 +202,7 @@ class ProjectDeletionPanel(Panel):
                     description=(
                         "Starts the workflow that deletes the project and all its data. A project "
                         "with ingested events waits before the delete starts. If a workflow is already running "
-                        "for this project, PostHog does not start a second one."
+                        f"for this project, PostHog does not start a second one.{_other_environments(obj)}"
                     ),
                     form_class=ReasonForm,
                     undo_hint=(
@@ -214,7 +221,7 @@ class ProjectDeletionPanel(Panel):
                     danger=True,
                     description=(
                         "Cancels the scheduled run and starts the deletion right away. If the start fails, "
-                        "the original schedule stays."
+                        f"the original schedule stays.{_other_environments(obj)}"
                     ),
                     form_class=ReasonForm,
                     undo_hint="This cannot be undone. The project and all its data are deleted.",
