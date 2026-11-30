@@ -32,6 +32,9 @@ SHADOW_ATTEMPT_SECONDS: Final = SHADOW_BUILD_BUDGET_SECONDS + SHADOW_READ_MAX_SE
 SHADOW_QUEUE_TOLERANCE: Final = timedelta(minutes=1)
 SHADOW_START_TO_CLOSE: Final = timedelta(seconds=SHADOW_ATTEMPT_SECONDS) + SHADOW_QUEUE_TOLERANCE
 SHADOW_EXECUTION_TIMEOUT: Final = SHADOW_START_TO_CLOSE + timedelta(minutes=1)
+# A request rides in its check's own evaluation result, which Temporal rejects above about 2 MiB. A long
+# live series past this size would fail the check itself, so its comparison is skipped instead.
+SHADOW_REQUEST_MAX_BYTES: Final = 256 * 1024
 
 
 @frozen

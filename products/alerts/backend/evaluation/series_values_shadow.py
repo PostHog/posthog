@@ -29,8 +29,10 @@ from products.alerts.backend.platform_series_values_shadow_detail import (
     SHADOW_ATTEMPT_MARGIN_SECONDS,
     SHADOW_BUILD_BUDGET_SECONDS,
     SHADOW_READ_MAX_SECONDS,
+    SHADOW_REQUEST_MAX_BYTES,
     SeriesValuesShadowRequest,
 )
+from products.alerts_platform.backend.facade.payload import payload_bytes
 from products.product_analytics.backend.facade.contracts import PrecomputedSeriesValues, SeriesValuesUnavailable
 from products.product_analytics.backend.facade.queries import TrendsQueryRunner, precomputed_series_values
 
@@ -158,7 +160,7 @@ class ShadowComparisonRequest:
             self.skip("multiple_series", live_duration_ms=live_duration_ms)
         else:
             try:
-                return self._request(live[0], live_duration_ms)
+                request = self._request(live[0], live_duration_ms)
             except _CANCELLATION:
                 raise
             except Exception as err:
@@ -166,6 +168,10 @@ class ShadowComparisonRequest:
                 self._record_without_query(
                     ShadowComparison(outcome="error", reason=type(err).__name__), live_duration_ms
                 )
+                return None
+            if payload_bytes(request) <= SHADOW_REQUEST_MAX_BYTES:
+                return request
+            self.skip("request_too_large", live_duration_ms=live_duration_ms)
         return None
 
     def skip(self, reason: str, *, live_duration_ms: int | None) -> None:

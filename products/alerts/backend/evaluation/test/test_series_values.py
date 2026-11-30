@@ -297,15 +297,23 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
         assert (properties["outcome"], properties["reason"]) == ("unavailable", "not_ready")
         capture.assert_not_called()
 
-    def test_a_check_without_time_for_the_build_skips_it(self) -> None:
+    @parameterized.expand(
+        [
+            ("attempt_out_of_time", "attempt_outlasts", {"return_value": False}),
+            ("request_too_large", "SHADOW_REQUEST_MAX_BYTES", {"new": 1}),
+        ]
+    )
+    def test_a_comparison_skipped_before_the_build_never_changes_the_check(
+        self, reason: str, patched: str, patch_kwargs: dict[str, Any]
+    ) -> None:
         alert = self._alert(detector=None)
         live = check_alert_for_insight(alert)
 
-        with patch(f"{_SHADOW}.attempt_outlasts", return_value=False):
+        with patch(f"{_SHADOW}.{patched}", **patch_kwargs):
             shadowed, properties = self._shadowed_check(alert)
 
         assert shadowed == live
-        assert (properties["outcome"], properties["reason"]) == ("unavailable", "attempt_out_of_time")
+        assert (properties["outcome"], properties["reason"]) == ("unavailable", reason)
         assert self._jobs() == 0
 
     def test_a_compared_check_records_the_features_its_query_used(self) -> None:
