@@ -20,6 +20,7 @@ from django.db import connection, transaction
 from django.db.models import F, Q, QuerySet, Sum
 from django.utils import timezone
 
+from posthog.exceptions_capture import capture_exception
 from posthog.models.scoping.manager import resolve_effective_team_id
 from posthog.models.team import Team
 
@@ -123,6 +124,7 @@ def request_all_run_stats(team_id: int) -> None:
     if _undiscovered(team_id):
         _discover(team_id)
     _stamp_requested(team_id)
+    start_stats_pass_on_commit(team_id)
 
 
 def rollup_run(team_id: int, run_id: str) -> None:
@@ -229,16 +231,32 @@ def _discover(team_id: int) -> None:
 
 
 def ready(team_id: int) -> bool:
-    """Whether the team's stats cover its history, so a read can sum them. Until the backfill writes every
-    past run, reads count the checks. A run that has not ended is left out: its stats follow every sweep."""
-    team_id = resolve_effective_team_id(team_id)
-    if _undiscovered(team_id):
+    """Whether every run's stats are current, so a read can sum them. While a run is open, or any run's
+    stats wait for a rewrite, the read counts the fact rows instead: part of every response comes from the
+    fact rows, and stats that leave a run out or count it as it was would not add up with them."""
+    team = Team.objects.only("id", "timezone").get(id=resolve_effective_team_id(team_id))
+    if _undiscovered(team.id):
         return False
     return not (
-        AEORun.objects.for_team(team_id, canonical=True)
-        .filter(ended_at__isnull=False, stats_written_at__isnull=True)
-        .exists()
+        AEORun.objects.for_team(team.id, canonical=True).filter(Q(ended_at__isnull=True) | _pending(team)).exists()
     )
+
+
+def start_stats_pass_on_commit(team_id: int) -> None:
+    """Start the stats pass once the transaction commits, so stats a change made stale are rewritten at
+    once rather than at the next sweep."""
+
+    def enqueue() -> None:
+        # The tasks module imports this one.
+        from products.aeo.backend.tasks.tasks import write_aeo_run_stats_task  # noqa: PLC0415
+
+        try:
+            write_aeo_run_stats_task.delay(team_id)
+        except Exception as error:
+            # The pending-pass sweep finds the runs and starts the pass.
+            capture_exception(error, {"team_id": team_id})
+
+    transaction.on_commit(enqueue)
 
 
 def _in_scope(team_id: int, scope: CheckScope, since: dt.date, until: dt.date) -> QuerySet[AEORunStat]:

@@ -29,7 +29,7 @@ from posthog.rate_limit import (
     AEOTopicRelabelBurstRateThrottle,
 )
 
-from products.aeo.backend import brand, catalog
+from products.aeo.backend import brand, catalog, run_stats
 from products.aeo.backend.check_brands import enrich_check_brands
 from products.aeo.backend.engine_settings import engine_schedule
 from products.aeo.backend.engines import top_domains
@@ -681,8 +681,17 @@ class TestAEOPromptAPI(APIBaseTest):
         assert [q["sql"] for q in repeated.captured_queries if "posthog_aeo_citation_check" in q["sql"]] == []
         assert answers(after_write) == expected + 1
 
-    @parameterized.expand([("overview", "overview/"), ("rankings", "rankings/")])
-    def test_current_prompts_leaves_out_the_answers_to_archived_prompts(self, _name: str, path: str) -> None:
+    @parameterized.expand(
+        [
+            ("overview", "overview/", False),
+            ("rankings", "rankings/", False),
+            ("overview_from_run_stats", "overview/", True),
+            ("rankings_from_run_stats", "rankings/", True),
+        ]
+    )
+    def test_current_prompts_leaves_out_the_answers_to_archived_prompts(
+        self, _name: str, path: str, run_stats_written: bool
+    ) -> None:
         def answers(body: dict) -> int:
             return body["current"]["checks"] if path == "overview/" else body["answers"]
 
@@ -694,6 +703,10 @@ class TestAEOPromptAPI(APIBaseTest):
         for prompt_id in ids.values():
             self._record_check(prompt_id, "exa-answer", minutes_ago=30, cited_urls=["https://rival.io/a"])
         AEOPrompt.objects.for_team(self.team.id).filter(id=ids["archived?"]).update(archived_at=timezone.now())
+        if run_stats_written:
+            with self.captureOnCommitCallbacks(execute=True):
+                run_stats.write_pending_run_stats(self.team.pk)
+            assert run_stats.ready(self.team.pk)
 
         assert answers(self.client.get(f"{self.url}{path}").json()) == 2
         assert answers(self.client.get(f"{self.url}{path}?current_prompts=true").json()) == 1

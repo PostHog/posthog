@@ -82,12 +82,21 @@ Nothing increments a counter per check, so a retried write never counts a check 
 
 Sentiment is not counted here: the scorer writes it after the run, on its own queue.
 
-The overview, the rankings and the movers read the stats once `run_stats.ready` says every past run has them:
+The overview, the rankings and the movers read the stats when `run_stats.ready` says every run's stats are current:
 
 - The overview sums its counts, its days, its engines and topics, and the branded split. Distinct prompts do not add up across runs, so one read of the window index counts them.
 - The rankings sum the answers and each ranked brand's days. The target counts `own_mentioned`.
 - The movers sum the answers of both windows.
 - A read of the current prompts only, and every count per prompt, cited domain, page or search, still reads the checks and the fact rows. A run is a fine grain: per run, those keys hold almost as many rows as the fact rows they would replace.
+
+**While a rewrite waits, a read counts the fact rows.**
+Part of every response always comes from the fact rows, so stats that leave a run out, or count it as it was, would not add up with that part: a share of answers could pass 100%.
+`ready` is false while a run is open, while any run waits for its stats (`stats_written_at` before `stats_requested_at`), and while stats were counted in another timezone than the team's.
+The read is then as fast as before the stats existed, and the stored result still serves the page after the first read.
+
+- After a normal run, reads fall back while the run is open, then from the brand pass's first page until the stats pass ends.
+- The brand pass asks for each page's runs in the page's transaction, so a pass that stops part way loses no request. The stats pass that the pass's refresh starts then rewrites every run it touched.
+- A topic rename and an own-domain change start the stats pass when they commit, so the rewrite does not wait for the sweep.
 
 ## Reads and the indexes that serve them
 

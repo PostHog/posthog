@@ -25,6 +25,7 @@ from products.aeo.backend.run_stats import (
     rollup_run,
     write_pending_run_stats,
 )
+from products.aeo.backend.tasks import tasks
 from products.aeo.backend.test.factories import create_brand, create_own_brand, store_what_the_runner_stores
 from products.aeo.backend.topics import rename_topic
 
@@ -272,6 +273,10 @@ class TestRunStatReads(RunStatsTestCase):
                 )
             self._check(at=at(days_ago), engine="e1", prompt=branded, text="hogly and rival", run_id=current_run)
         self._check(at=at(1, 23, 30), engine="e1", prompt=generic, topic="Setup", failed=True, run_id=current_run)
+        archived = self._prompt("an archived question", "Setup")
+        self._check(at=at(2), engine="e2", prompt=archived, topic="Setup", cited=True, position=2, run_id=current_run)
+        with team_scope(self.team.pk):
+            AEOPrompt.objects.filter(id=archived.id).update(archived_at=dt.datetime.now(dt.UTC))
         self._check(at=at(2), engine="e1", prompt=generic, mode=CheckMode.NO_SEARCH, run_id=current_run)
         for days_ago in (10, 11, 12):
             self._check(
@@ -287,38 +292,119 @@ class TestRunStatReads(RunStatsTestCase):
                 run_id=previous_run,
             )
 
+    def _reads(
+        self,
+        segment: BrandedSegment = BrandedSegment.ALL,
+        engine: str | None = None,
+        topic: str | None = None,
+        current_prompts: bool = False,
+    ) -> tuple:
+        tz = self.team.timezone
+        return (
+            get_prompt_set_overview(
+                self.team.pk,
+                timezone_name=tz,
+                date_from="-7d",
+                branded=segment,
+                engine=engine,
+                topic=topic,
+                current_prompts=current_prompts,
+                refresh=True,
+            ),
+            get_prompt_set_rankings(
+                self.team.pk,
+                timezone_name=tz,
+                date_from="-7d",
+                branded=segment,
+                engine=engine,
+                topic=topic,
+                current_prompts=current_prompts,
+                refresh=True,
+            ),
+            get_prompt_set_movers(
+                self.team.pk,
+                timezone_name=tz,
+                date_from="-7d",
+                branded=segment,
+                engine=engine,
+                topic=topic,
+                refresh=True,
+            ),
+        )
+
     @parameterized.expand(
         [
-            ("all", BrandedSegment.ALL, None, None),
-            ("branded", BrandedSegment.BRANDED, None, None),
-            ("non_branded", BrandedSegment.NON_BRANDED, None, None),
-            ("engine", BrandedSegment.ALL, "e2", None),
-            ("topic", BrandedSegment.ALL, None, "setup"),
+            ("all", BrandedSegment.ALL, None, None, False),
+            ("branded", BrandedSegment.BRANDED, None, None, False),
+            ("non_branded", BrandedSegment.NON_BRANDED, None, None, False),
+            ("engine", BrandedSegment.ALL, "e2", None, False),
+            ("topic", BrandedSegment.ALL, None, "setup", False),
+            ("current_prompts", BrandedSegment.ALL, None, None, True),
         ]
     )
     def test_reads_from_the_run_stats_equal_reads_from_the_checks(
-        self, _name: str, segment: BrandedSegment, engine: str | None, topic: str | None
+        self, _name: str, segment: BrandedSegment, engine: str | None, topic: str | None, current_prompts: bool
     ) -> None:
         self._fixtures()
 
-        def reads() -> tuple:
-            return tuple(
-                read(
-                    self.team.pk,
-                    timezone_name=self.team.timezone,
-                    date_from="-7d",
-                    branded=segment,
-                    engine=engine,
-                    topic=topic,
-                    refresh=True,
-                )
-                for read in (get_prompt_set_overview, get_prompt_set_rankings, get_prompt_set_movers)
-            )
-
-        from_checks = reads()
+        from_checks = self._reads(segment, engine, topic, current_prompts)
         assert not run_stats.ready(self.team.pk)
         write_pending_run_stats(self.team.pk)
         assert run_stats.ready(self.team.pk)
 
-        assert reads() == from_checks
+        assert self._reads(segment, engine, topic, current_prompts) == from_checks
         assert from_checks[0].current.checks > 0
+
+    @parameterized.expand([("live_run",), ("timezone_change",), ("own_domain_change",), ("topic_rename",)])
+    def test_reads_while_a_run_is_open_or_stats_wait_for_a_rewrite_equal_reads_from_the_checks(
+        self, change: str
+    ) -> None:
+        self._fixtures()
+        write_pending_run_stats(self.team.pk)
+        assert run_stats.ready(self.team.pk)
+
+        if change == "live_run":
+            live = str(uuid.uuid4())
+            register_run(self.team.pk, live)
+            for _ in range(3):
+                self._check(at=dt.datetime.now(dt.UTC), engine="e1", cited_urls=["https://rival.com/x"], run_id=live)
+        elif change == "timezone_change":
+            self.team.timezone = "Asia/Tokyo"
+            self.team.save()
+        elif change == "own_domain_change":
+            with team_scope(self.team.pk):
+                AEOBrand.objects.filter(domain="rival.com").update(kind=BrandKind.OWN)
+            recompute_own_citations(self.team.pk)
+        else:
+            rename_topic(self.team.pk, "Setup", "Onboarding")
+
+        with patch.object(run_stats, "ready", return_value=False):
+            from_checks = self._reads()
+        assert self._reads() == from_checks
+
+    @parameterized.expand([("topic_rename",), ("own_domain_change",)])
+    def test_a_change_to_the_history_rewrites_the_stats_at_once(self, change: str) -> None:
+        self._fixtures()
+        write_pending_run_stats(self.team.pk)
+
+        with (
+            patch.object(tasks.write_aeo_run_stats_task, "delay", tasks.write_aeo_run_stats_task),
+            patch.object(tasks.refresh_aeo_stored_results_for_team_task, "delay"),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            if change == "topic_rename":
+                rename_topic(self.team.pk, "Setup", "Onboarding")
+            else:
+                with team_scope(self.team.pk):
+                    AEOBrand.objects.filter(domain="rival.com").update(kind=BrandKind.OWN)
+                recompute_own_citations(self.team.pk)
+
+        assert run_stats.ready(self.team.pk)
+        stats = AEORunStat.objects.for_team(self.team.pk).filter(brand_id__isnull=True)
+        if change == "topic_rename":
+            topics = set(stats.values_list("topic", flat=True))
+            assert "Onboarding" in topics and not {"Setup", "setup"} & topics
+        else:
+            assert sum(stats.values_list("own_mentioned", flat=True)) == sum(
+                stats.values_list("checks", flat=True)
+            ) - sum(stats.values_list("failed", flat=True))
