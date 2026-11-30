@@ -138,7 +138,9 @@ class CreateExperimentTool(MaxTool):
                     f"Update the flag's variants, or create a new flag with the create_feature_flag tool."
                 )
 
-            existing_experiment_with_flag = Experiment.objects.on_flags([feature_flag.id]).deleted_is_false().first()
+            existing_experiment_with_flag = (
+                Experiment.objects.for_feature_flags([feature_flag.id]).deleted_is_false().first()
+            )
             if existing_experiment_with_flag:
                 raise ValueError(
                     f"Feature flag '{feature_flag_key}' is already used by experiment '{existing_experiment_with_flag.name}'"

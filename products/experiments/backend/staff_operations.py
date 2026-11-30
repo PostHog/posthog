@@ -302,7 +302,7 @@ def _get_experiment(experiment_id: int) -> Experiment | None:
 
 
 def team_experiment_counts(team_id: int) -> StaffTeamExperimentCounts:
-    experiments = Experiment.objects.for_team(team_id).live()
+    experiments = Experiment.objects.for_team(team_id).not_deleted()
     return StaffTeamExperimentCounts(
         total=experiments.count(),
         running=experiments.filter(start_date__isnull=False, end_date__isnull=True).count(),
@@ -310,7 +310,7 @@ def team_experiment_counts(team_id: int) -> StaffTeamExperimentCounts:
 
 
 def list_team_experiments(team_id: int, page: PageRequest) -> Page[StaffExperiment]:
-    experiments = Experiment.objects.for_team(team_id).live().select_related("team")
+    experiments = Experiment.objects.for_team(team_id).not_deleted().select_related("team")
     # Experiments created in the same instant need a fixed order, or a row could show on two pages.
     rows = experiments.order_by("-created_at", "-id")[page.offset : page.offset + page.limit]
     return Page(results=[_to_staff_experiment(experiment) for experiment in rows], count=experiments.count())

@@ -32,9 +32,7 @@ def list_page(*, project_id: int, page: PageRequest) -> Page[WebExperiment]:
 
 
 def get(*, project_id: int, web_experiment_id: int) -> WebExperiment | None:
-    return _with_relations(
-        WebExperiment.objects.in_project(project_id).including_deleted().filter(pk=web_experiment_id)
-    ).first()
+    return _with_relations(WebExperiment.objects.in_project(project_id).filter(pk=web_experiment_id)).first()
 
 
 def list_for_toolbar(*, team_id: int) -> list[WebExperiment]:
@@ -42,7 +40,7 @@ def list_for_toolbar(*, team_id: int) -> list[WebExperiment]:
     return list(
         _with_relations(
             WebExperiment.objects.for_team(team_id)
-            .live()
+            .not_deleted()
             .exclude(archived=True)
             .filter(status__in=[Experiment.Status.DRAFT, Experiment.Status.RUNNING])
         ).order_by("-created_at")

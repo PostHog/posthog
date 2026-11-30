@@ -42,7 +42,7 @@ def experiments_referencing_action(
     # nosemgrep: python.django.security.audit.query-set-extra.avoid-query-set-extra (parameterized via params)
     experiments = (
         Experiment.objects.for_team(team_id)
-        .live()
+        .not_deleted()
         .select_related("created_by")
         .extra(where=[" OR ".join(exp_conditions)], params=[vars_json] * len(exp_conditions))
     )

@@ -62,8 +62,8 @@ ExposureFreezeBlocker = (
 
 
 class ExperimentQuerySet[ExperimentT: "Experiment"](RootTeamQuerySet[ExperimentT]):
-    """The named reads of experiment rows. A read picks one scope and says whether deleted rows count, so that the
-    meaning of a scope or of "live" changes in one place."""
+    """The named reads of experiment rows. A read picks one scope, and a chain with no deleted filter reads deleted
+    rows too. The meaning of a scope or of "not deleted" changes in one place."""
 
     def for_team(self, team_id: int) -> Self:
         """The rows on the root team of the team's project: the parent of an environment, else the team itself.
@@ -92,28 +92,21 @@ class ExperimentQuerySet[ExperimentT: "Experiment"](RootTeamQuerySet[ExperimentT
         """The rows on every team of the organization."""
         return self.filter(team__organization_id=organization_id)
 
-    def on_flags(self, feature_flag_ids: Collection[int]) -> Self:
+    def for_feature_flags(self, feature_flag_ids: Collection[int]) -> Self:
         """The rows on these feature flags, on any team. A flag belongs to one team, so ids from a team-scoped read
         keep the result in that team."""
         return self.filter(feature_flag_id__in=feature_flag_ids)
 
-    def live(self) -> Self:
+    def not_deleted(self) -> Self:
         """The rows that the experiments API still shows, which are the rows whose `deleted` is not true.
 
-        `deleted` is nullable, and `ExperimentService.filter_experiments_queryset` counts a NULL as live, so this
-        excludes true instead of keeping false.
+        `deleted` is nullable, and `ExperimentService.filter_experiments_queryset` counts a NULL as not deleted, so
+        this excludes true instead of keeping false.
         """
         return self.exclude(deleted=True)
 
-    def including_deleted(self) -> Self:
-        """Every row, deleted or not. It filters nothing, so that a chain which applies no deleted filter says so.
-
-        A later step can still filter the rows, as `ExperimentService.filter_experiments_queryset` does.
-        """
-        return self.all()
-
     def deleted_is_false(self) -> Self:
-        """The rows whose `deleted` is false. Unlike `live`, this skips a row whose `deleted` is NULL."""
+        """The rows whose `deleted` is false. Unlike `not_deleted`, this skips a row whose `deleted` is NULL."""
         return self.filter(deleted=False)
 
 
@@ -134,7 +127,7 @@ class ExperimentManager[ExperimentT: "Experiment"](_ExperimentManagerBase[Experi
 
 
 class LiveExperimentManager(ExperimentManager["Experiment"]):
-    """Experiments the API still shows. See `ExperimentQuerySet.live`.
+    """Experiments the API still shows. See `ExperimentQuerySet.not_deleted`.
 
     This is a manager rather than a filter because the flag ownership table in
     `products/feature_flags/backend/ownership.py` reads each owning relation through a named
@@ -145,7 +138,7 @@ class LiveExperimentManager(ExperimentManager["Experiment"]):
     """
 
     def get_queryset(self) -> ExperimentQuerySet["Experiment"]:
-        return super().get_queryset().live()
+        return super().get_queryset().not_deleted()
 
 
 class Experiment(Taggable, FileSystemSyncMixin, ModelActivityMixin, RootTeamMixin, models.Model):
@@ -490,7 +483,7 @@ class Experiment(Taggable, FileSystemSyncMixin, ModelActivityMixin, RootTeamMixi
 
     @classmethod
     def get_file_system_unfiled(cls, team: "Team", surface: str = DEFAULT_SURFACE) -> QuerySet["Experiment"]:
-        base_qs = cls.objects.on_exact_team(team.id).live()
+        base_qs = cls.objects.on_exact_team(team.id).not_deleted()
         return cls._filter_unfiled_queryset(base_qs, team, type="experiment", ref_field="id", surface=surface)
 
     def get_file_system_representation(self) -> FileSystemRepresentation:
@@ -513,7 +506,7 @@ def _live_experiments() -> ExperimentQuerySet["Experiment"]:
     experiment iff a non-deleted Experiment row references it. The Rust flags service
     (rust/feature-flags/src/flags/feature_flag_list.rs) mirrors this in hand-written SQL,
     so keep the two in lockstep. That SQL tests `deleted = false`, so this reads
-    `deleted_is_false` and not `live`.
+    `deleted_is_false` and not `not_deleted`.
     """
     return Experiment.objects.deleted_is_false()
 

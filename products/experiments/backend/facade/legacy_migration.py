@@ -18,7 +18,6 @@ def experiment_uses_legacy_metrics(*, team: Team, experiment_id: int) -> bool:
     metric. False when the project has no experiment with the id."""
     experiment = (
         Experiment.objects.in_project(team.project_id)
-        .including_deleted()
         .filter(pk=experiment_id)
         .only("id", "metrics", "metrics_secondary")
         .first()

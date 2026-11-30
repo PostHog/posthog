@@ -165,9 +165,7 @@ class ExperimentQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
             self.experiment = experiment
         else:
             try:
-                self.experiment = (
-                    Experiment.objects.on_exact_team(self.team.id).including_deleted().get(id=self.query.experiment_id)
-                )
+                self.experiment = Experiment.objects.on_exact_team(self.team.id).get(id=self.query.experiment_id)
             except Experiment.DoesNotExist:
                 raise ValidationError(f"Experiment with id {self.query.experiment_id} not found")
 

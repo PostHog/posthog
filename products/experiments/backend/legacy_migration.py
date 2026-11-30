@@ -83,7 +83,7 @@ def migrate_experiment(
     as part of this call; without it, an unmigrated one raises LegacyMigrationError.
     """
     with transaction.atomic():
-        experiments = Experiment.objects.for_team(team_id).including_deleted()
+        experiments = Experiment.objects.for_team(team_id)
         original = experiments.select_for_update().get(pk=experiment_id)
 
         migrated_to = (original.stats_config or {}).get("migrated_to")

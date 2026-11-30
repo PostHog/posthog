@@ -79,7 +79,11 @@ def _experiment(project_id: int, experiment_id: int) -> Experiment | None:
     # Scoped by project, as the experiments API scopes it. `for_team` resolves to one team, the parent team or the
     # team itself, so it misses an experiment stored on another team of the project.
     return (
-        Experiment.objects.in_project(project_id).live().filter(pk=experiment_id).select_related("feature_flag").first()
+        Experiment.objects.in_project(project_id)
+        .not_deleted()
+        .filter(pk=experiment_id)
+        .select_related("feature_flag")
+        .first()
     )
 
 

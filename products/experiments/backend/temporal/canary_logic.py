@@ -137,7 +137,7 @@ def _eligible_experiments() -> list[Experiment]:
         return []
     experiments = (
         Experiment.objects.on_exact_teams(team_ids)
-        .live()
+        .not_deleted()
         .filter(
             start_date__lte=timezone.now() - MIN_EXPERIMENT_RUNTIME,
             end_date__isnull=True,
@@ -442,7 +442,7 @@ def run_metric_canary_sync(target: CanaryMetricTarget) -> CanaryMetricResult:
     with team_scope(target.team_id, canonical=True):
         experiment = (
             Experiment.objects.for_team(target.team_id)
-            .live()
+            .not_deleted()
             .filter(id=target.experiment_id, start_date__isnull=False)
             .select_related("team")
             .first()

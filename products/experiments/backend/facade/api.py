@@ -185,7 +185,7 @@ def count_running_experiments_needing_flag_calls_in_events(organization_id: UUID
     """
     experiments = (
         ExperimentModel.objects.in_organization(organization_id)
-        .live()
+        .not_deleted()
         .filter(start_date__isnull=False, end_date__isnull=True, archived=False)
         .select_related("team")
         .prefetch_related("experimenttosavedmetric_set__saved_metric")
@@ -282,12 +282,7 @@ def get_running_time_target(
 ) -> ExperimentRunningTimeTarget:
     """The target sample of the experiment's running time estimate, with what the experiment can detect over time.
     `mode` replaces the saved one, so that the page can show the automatic target while the user switches to it."""
-    experiment = (
-        ExperimentModel.objects.for_team(team_id)
-        .including_deleted()
-        .select_related("feature_flag")
-        .get(id=experiment_id)
-    )
+    experiment = ExperimentModel.objects.for_team(team_id).select_related("feature_flag").get(id=experiment_id)
     target = load_running_time_target(experiment, mode=mode)
     outlook = target.outlook
     return ExperimentRunningTimeTarget(
@@ -317,7 +312,7 @@ def list_ended_experiments_without_conclusion(
 ) -> list[EndedExperiment]:
     rows = (
         ExperimentModel.objects.for_team(team_id)
-        .live()
+        .not_deleted()
         .filter(created_by_id=user_id, end_date__gte=since, conclusion__isnull=True, archived=False)
         .order_by("-end_date")
         .values_list("id", "name", "end_date")[:limit]
@@ -345,7 +340,7 @@ def list_running_experiments(
 ) -> list[RunningExperiment]:
     experiments = (
         ExperimentModel.objects.for_team(team_id)
-        .live()
+        .not_deleted()
         .filter(
             created_by_id=user_id,
             start_date__lte=started_before,
@@ -370,7 +365,7 @@ def list_running_experiments(
 def list_own_running_experiments(*, team_id: int, user_id: int, limit: int) -> list[RunningExperiment]:
     rows = (
         ExperimentModel.objects.for_team(team_id)
-        .live()
+        .not_deleted()
         .filter(created_by_id=user_id, start_date__isnull=False, end_date__isnull=True, archived=False)
         .order_by("-start_date")
         .values_list("id", "name", "start_date", "feature_flag__key")[:limit]
@@ -384,7 +379,7 @@ def list_own_running_experiments(*, team_id: int, user_id: int, limit: int) -> l
 def viewable_experiment_names(*, team: Team, user: User, experiment_ids: Collection[int]) -> dict[int, str]:
     rows = list(
         ExperimentModel.objects.for_team(team.id)
-        .live()
+        .not_deleted()
         .filter(id__in=experiment_ids)
         .values_list("id", "name", "team_id", "created_by_id")
     )
@@ -457,14 +452,14 @@ def get_experiment_team_id(experiment_id: int) -> int | None:
     The lookup is not scoped to a team, so the caller must check that the user may see the returned team."""
     # The Vercel SSO redirect has no team yet. It checks the user's membership in the returned team.
     # nosemgrep: idor-lookup-without-team
-    experiments = ExperimentModel.objects.including_deleted().filter(pk=experiment_id)
+    experiments = ExperimentModel.objects.filter(pk=experiment_id)
     return experiments.values_list("team_id", flat=True).first()
 
 
 def experiment_ids_created_by(*, team_id: int, user_id: int, experiment_ids: Collection[str] | None) -> frozenset[str]:
     """Ids of the team's experiments that the user created, deleted experiments included, among `experiment_ids`
     (or among all of them when it is None)."""
-    experiments = ExperimentModel.objects.for_team(team_id).including_deleted().filter(created_by_id=user_id)
+    experiments = ExperimentModel.objects.for_team(team_id).filter(created_by_id=user_id)
     if experiment_ids is not None:
         experiments = experiments.filter(id__in=[int(id) for id in experiment_ids if id.isdigit()])
     return frozenset(str(id) for id in experiments.values_list("id", flat=True))
@@ -475,7 +470,6 @@ def team_has_launched_experiments(team_id: int) -> bool:
     on the project's root team, so pass that team's id."""
     return (
         ExperimentModel.objects.on_exact_team(team_id)
-        .including_deleted()
         .filter(status__in=[ExperimentModel.Status.RUNNING, ExperimentModel.Status.STOPPED])
         .exists()
     )
@@ -484,7 +478,8 @@ def team_has_launched_experiments(team_id: int) -> bool:
 def experiment_flag_ids(team_ids: Collection[int], *, include_deleted: bool) -> set[int]:
     """Ids of the flags that the teams' experiments use, archived experiments included."""
     experiments = ExperimentModel.objects.on_exact_teams(team_ids)
-    experiments = experiments.including_deleted() if include_deleted else experiments.deleted_is_false()
+    if not include_deleted:
+        experiments = experiments.deleted_is_false()
     return set(experiments.values_list("feature_flag_id", flat=True))
 
 
@@ -494,8 +489,7 @@ def list_launched_experiments_for_digest(
     """Experiments of the teams in `team_ids` that started after `period_start` and by `period_end`, and did not also
     end in that period. Deleted and archived experiments are included, in no set order."""
     rows = (
-        ExperimentModel.objects.including_deleted()
-        .filter(
+        ExperimentModel.objects.filter(
             team_id__gte=team_ids.start,
             team_id__lt=team_ids.stop,
             start_date__gt=period_start,
@@ -504,9 +498,11 @@ def list_launched_experiments_for_digest(
         .exclude(end_date__gt=period_start, end_date__lte=period_end)
         .values_list("team_id", "id", "name", "start_date")
     )
+    # The filter on start_date already excludes NULL. The check tells the type checker so.
     return [
         DigestLaunchedExperiment(team_id=team_id, id=id, name=name, start_date=start_date)
         for team_id, id, name, start_date in rows
+        if start_date is not None
     ]
 
 
@@ -515,19 +511,17 @@ def list_completed_experiments_for_digest(
 ) -> list[DigestCompletedExperiment]:
     """Experiments of the teams in `team_ids` that ended after `period_start` and by `period_end`. Deleted and
     archived experiments are included, in no set order."""
-    rows = (
-        ExperimentModel.objects.including_deleted()
-        .filter(
-            team_id__gte=team_ids.start,
-            team_id__lt=team_ids.stop,
-            end_date__gt=period_start,
-            end_date__lte=period_end,
-        )
-        .values_list("team_id", "id", "name", "start_date", "end_date")
-    )
+    rows = ExperimentModel.objects.filter(
+        team_id__gte=team_ids.start,
+        team_id__lt=team_ids.stop,
+        end_date__gt=period_start,
+        end_date__lte=period_end,
+    ).values_list("team_id", "id", "name", "start_date", "end_date")
+    # The filter on end_date already excludes NULL. The check tells the type checker so.
     return [
         DigestCompletedExperiment(team_id=team_id, id=id, name=name, start_date=start_date, end_date=end_date)
         for team_id, id, name, start_date, end_date in rows
+        if end_date is not None
     ]
 
 
@@ -618,9 +612,7 @@ def start_metrics_recalculation(
         admission,
     )
 
-    experiment = (
-        ExperimentModel.objects.for_team(team_id).including_deleted().select_related("team").get(id=experiment_id)
-    )
+    experiment = ExperimentModel.objects.for_team(team_id).select_related("team").get(id=experiment_id)
     user = User.objects.get(id=user_id)
     try:
         started = admission.start_metrics_recalculation(experiment, user, trigger)
@@ -646,9 +638,7 @@ def get_latest_recalculation(*, team_id: int, experiment_id: int, user_id: int |
         runs,
     )
 
-    experiment = (
-        ExperimentModel.objects.for_team(team_id).including_deleted().select_related("team").get(id=experiment_id)
-    )
+    experiment = ExperimentModel.objects.for_team(team_id).select_related("team").get(id=experiment_id)
     _check_warehouse_native_result_access(experiment, user_id)
     active = runs.get_active_recalculation(experiment)
     latest = runs.get_latest_recalculation(experiment)
@@ -683,9 +673,7 @@ def get_recalculation_run(
         runs,
     )
 
-    experiment = (
-        ExperimentModel.objects.for_team(team_id).including_deleted().select_related("team").get(id=experiment_id)
-    )
+    experiment = ExperimentModel.objects.for_team(team_id).select_related("team").get(id=experiment_id)
     _check_warehouse_native_result_access(experiment, user_id)
     recalc = runs.get_recalculation_by_id(experiment, recalculation_id)
     return None if recalc is None else _recalculation_run(_recalculation_run_payload(recalc))
@@ -841,7 +829,7 @@ def live_experiments_by_flag(feature_flag_ids: Collection[int]) -> dict[int, tup
     order. A flag without one has no key. Flag ids are unique across teams, so pass ids from a team-scoped read."""
     experiments: defaultdict[int, list[LinkedExperiment]] = defaultdict(list)
     for experiment in (
-        ExperimentModel.objects.on_flags(feature_flag_ids)
+        ExperimentModel.objects.for_feature_flags(feature_flag_ids)
         .deleted_is_false()
         .only("id", "name", "feature_flag_id", "start_date", "end_date")
     ):

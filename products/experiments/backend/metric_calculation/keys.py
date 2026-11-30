@@ -42,7 +42,6 @@ def _experiments_with_settings(
         Experiment.objects.on_exact_teams(  # nosemgrep: idor-lookup-without-team
             set(team_id_by_experiment_id.values())
         )
-        .including_deleted()
         .filter(id__in=team_id_by_experiment_id)
         .select_related("team", "feature_flag")
     )
@@ -134,11 +133,7 @@ def saved_metric_link_for_calculation_key(
     queues each of them under its own key. This tells the calculation which of them a queued key belongs to.
     """
     experiment = (
-        Experiment.objects.for_team(team_id)
-        .including_deleted()
-        .select_related("team", "feature_flag")
-        .filter(id=experiment_id)
-        .first()
+        Experiment.objects.for_team(team_id).select_related("team", "feature_flag").filter(id=experiment_id).first()
     )
     if experiment is None:
         return None
@@ -161,11 +156,7 @@ def metric_calculation_keys(experiment_id: int, *, team_id: int) -> MetricCalcul
     """The key of every addressable metric of one experiment, including metrics that cannot be scheduled.
     The maps are empty when the team has no experiment with this id."""
     experiment = (
-        Experiment.objects.for_team(team_id)
-        .including_deleted()
-        .select_related("team", "feature_flag")
-        .filter(id=experiment_id)
-        .first()
+        Experiment.objects.for_team(team_id).select_related("team", "feature_flag").filter(id=experiment_id).first()
     )
     if experiment is None:
         return MetricCalculationKeys(inline={}, saved={})

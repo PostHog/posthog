@@ -152,7 +152,7 @@ def find_scheduled_recalculation_candidates() -> ScheduledRecalculationSelection
 
     rows = (
         # `deleted_is_false` keeps the predicate of the partial index posthog_exp_running_start_idx, which this scan
-        # reads. `live` does not imply that predicate, so the planner could not use the index.
+        # reads. `not_deleted` does not imply that predicate, so the planner could not use the index.
         Experiment.objects.deleted_is_false()
         .filter(
             time_filter,

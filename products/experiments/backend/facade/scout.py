@@ -6,7 +6,7 @@ from products.experiments.backend.models.experiment import Experiment
 
 def experiment_orientation(*, team_id: int, recent_limit: int) -> ExperimentOrientation:
     """The team's experiment counts and its `recent_limit` most recently modified experiments."""
-    experiments = Experiment.objects.on_exact_team(team_id).live()
+    experiments = Experiment.objects.on_exact_team(team_id).not_deleted()
     recent = experiments.order_by("-updated_at").values(
         "id", "name", "archived", "start_date", "end_date", "feature_flag__key", "updated_at"
     )[:recent_limit]

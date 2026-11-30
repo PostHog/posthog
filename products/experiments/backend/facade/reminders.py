@@ -8,7 +8,6 @@ def get_experiment_ref(*, team_id: int, experiment_id: int) -> ExperimentRef | N
     """The experiment with this id on this exact team, or None. A deleted experiment is returned too."""
     experiment = (
         Experiment.objects.on_exact_team(team_id)
-        .including_deleted()
         .filter(id=experiment_id)
         .only("id", "team_id", "created_by_id")
         .first()

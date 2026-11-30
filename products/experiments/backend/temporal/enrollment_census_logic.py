@@ -191,7 +191,7 @@ def running_experiment_load(team_ids: list[int]) -> dict[int, TeamRunningLoad]:
     team_by_experiment: dict[int, int] = {}
     experiments = (
         Experiment.objects.on_exact_teams(team_ids)
-        .live()
+        .not_deleted()
         .filter(start_date__isnull=False, end_date__isnull=True)
         .values_list("id", "team_id", "metrics", "metrics_secondary")
     )

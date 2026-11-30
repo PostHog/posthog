@@ -32,15 +32,15 @@ SCOPES: list[tuple[str, Scope, set[str]]] = [
         {"root", "environment", "other_project"},
     ),
     (
-        "on_flags",
-        lambda rows, t: rows.on_flags(t.flag_ids("environment", "other_organization")),
+        "for_feature_flags",
+        lambda rows, t: rows.for_feature_flags(t.flag_ids("environment", "other_organization")),
         {"environment", "other_organization"},
     ),
 ]
 
 DELETED_FILTERS: list[tuple[str, Callable[[ExperimentQuerySet], ExperimentQuerySet], frozenset[bool | None]]] = [
-    ("live", lambda rows: rows.live(), frozenset({False, None})),
-    ("including_deleted", lambda rows: rows.including_deleted(), ALL_DELETED_STATES),
+    ("not_deleted", lambda rows: rows.not_deleted(), frozenset({False, None})),
+    ("no_deleted_filter", lambda rows: rows, ALL_DELETED_STATES),
     ("deleted_is_false", lambda rows: rows.deleted_is_false(), frozenset({False})),
 ]
 
