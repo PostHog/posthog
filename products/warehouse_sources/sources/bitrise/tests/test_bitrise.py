@@ -211,22 +211,25 @@ class TestBranches:
 
 class TestSinglePageAppChildren:
     @pytest.mark.parametrize(
-        "endpoint, path, expected_limit",
+        "endpoint, path, expected_limit, list_key",
         [
-            ("archived_builds", "/v0.1/apps/{app}/archived-builds", "1000"),
-            ("build_requests", "/v0.1/apps/{app}/build-requests", None),
+            ("archived_builds", "/v0.1/apps/{app}/archived-builds", "1000", "data"),
+            ("build_requests", "/v0.1/apps/{app}/build-requests", None, "data"),
+            ("test_devices", "/v0.1/apps/{app}/test-devices", None, "data"),
+            # The quarantined tests listing wraps its rows in its own key, not `data`.
+            ("quarantined_tests", "/v0.1/apps/{app}/quarantined-tests", None, "quarantined_tests"),
         ],
     )
     def test_fans_out_over_apps_with_one_request_per_app(
-        self, endpoint: str, path: str, expected_limit: str | None
+        self, endpoint: str, path: str, expected_limit: str | None, list_key: str
     ) -> None:
         result = _driver().run(
             endpoint,
             [
                 _response({"data": [{"slug": "app1"}, {"slug": "app2"}, {"slug": "gone"}], "paging": {}}),
                 # A paging anchor must not trigger a second request: the endpoint takes no anchor param.
-                _response({"data": [{"slug": "r1"}], "paging": {"next": "ignored"}}),
-                _response({"data": [{"slug": "r2"}, {"slug": "r3"}]}),
+                _response({list_key: [{"slug": "r1"}], "paging": {"next": "ignored"}}),
+                _response({list_key: [{"slug": "r2"}, {"slug": "r3"}]}),
                 # An app deleted between enumeration and its fetch must not fail the sync.
                 _response({"message": "Not Found"}, status_code=404),
             ],
@@ -279,21 +282,29 @@ class TestAvailableStacks:
         assert result.paths == ["/v0.1/available-stacks"]
 
 
-class TestOrganizationMembers:
-    def test_fans_out_over_organizations_and_injects_org_slug(self) -> None:
+class TestOrganizationChildren:
+    @pytest.mark.parametrize(
+        "endpoint, listing",
+        [
+            ("organization_members", "members"),
+            ("organization_groups", "groups"),
+        ],
+    )
+    def test_fans_out_over_organizations_and_injects_org_slug(self, endpoint: str, listing: str) -> None:
         result = _driver().run(
-            "organization_members",
+            endpoint,
             [
-                _response({"data": [{"slug": "org1"}, {"slug": "org2"}]}),
-                # The members listing answers with a bare array, not a data envelope.
-                _response([{"slug": "u1", "username": "ada", "email": "ada@example.com"}]),
-                _response([{"slug": "u2", "username": "grace", "email": "grace@example.com"}]),
+                _response({"data": [{"slug": "org1"}, {"slug": "org2"}, {"slug": "gone"}]}),
+                # The per-organization listings answer with a bare array, not a data envelope.
+                _response([{"slug": "x1", "name": "first"}]),
+                _response([{"slug": "x2", "name": "second"}]),
+                _response({"message": "Not Found"}, status_code=404),
             ],
         )
 
         assert result.raised is None
-        assert [(row["slug"], row["org_slug"]) for row in result.rows] == [("u1", "org1"), ("u2", "org2")]
-        assert result.paths[1:] == ["/v0.1/organizations/org1/members", "/v0.1/organizations/org2/members"]
+        assert [(row["slug"], row["org_slug"]) for row in result.rows] == [("x1", "org1"), ("x2", "org2")]
+        assert result.paths[1:] == [f"/v0.1/organizations/{org}/{listing}" for org in ("org1", "org2", "gone")]
 
 
 class TestArtifacts:
@@ -319,9 +330,10 @@ class TestArtifacts:
         ]
         assert result.paths[2] == "/v0.1/apps/app1/builds/b1/artifacts"
 
-    def test_incremental_filters_parent_builds(self) -> None:
+    @pytest.mark.parametrize("endpoint", ["artifacts", "build_test_results"])
+    def test_incremental_filters_parent_builds(self, endpoint: str) -> None:
         result = _driver().run(
-            "artifacts",
+            endpoint,
             [
                 _response({"data": [{"slug": "app1"}], "paging": {}}),
                 _response({"data": [], "paging": {}}),
@@ -330,9 +342,101 @@ class TestArtifacts:
             db_incremental_field_last_value=datetime(2026, 1, 2, tzinfo=UTC),
         )
 
-        # The after filter is applied at the parent builds level, not the artifact listing.
+        # The after filter is applied at the parent builds level, not the per-build listing.
         assert result.raised is None
-        assert result.requests[1].param("after") is not None
+        assert result.requests[1].param("after") == str(1767225600)
+
+
+def _case(name: str, **fields: Any) -> dict[str, Any]:
+    return {"name": name, "status": "passed", **fields}
+
+
+class TestBuildTestResults:
+    @pytest.mark.parametrize(
+        "body, expected",
+        [
+            (
+                {
+                    "test_suites": [
+                        {
+                            "name": "Unit",
+                            "test_count": 3,
+                            "test_cases": [
+                                _case("test_a", flaky=True),
+                                # Two cases may share a name; the index keeps them apart.
+                                _case("test_a", status="failed", message="boom"),
+                            ],
+                            "test_suites": [{"name": "Nested", "test_cases": [_case("test_b")]}],
+                        },
+                        {"name": "UI", "test_cases": [_case("test_c", test_suites=["Legacy"])]},
+                    ]
+                },
+                [
+                    ("test_a", ["Unit"], 0, "passed", None),
+                    ("test_a", ["Unit"], 1, "failed", None),
+                    ("test_b", ["Unit", "Nested"], 2, "passed", None),
+                    # The case's own `test_suites` stays apart from the path PostHog adds.
+                    ("test_c", ["UI"], 3, "passed", ["Legacy"]),
+                ],
+            ),
+            ({"test_suites": [{"name": "Empty", "test_cases": None, "test_suites": None}]}, []),
+            ({"test_suites": []}, []),
+            ({}, []),
+        ],
+    )
+    def test_explodes_suite_tree_into_test_case_rows(
+        self, body: dict[str, Any], expected: list[tuple[Any, ...]]
+    ) -> None:
+        result = _driver().run(
+            "build_test_results",
+            [
+                _response({"data": [{"slug": "app1"}], "paging": {}}),
+                _response({"data": [{"slug": "b1", "triggered_at": "2026-01-01T00:00:00Z"}], "paging": {}}),
+                _response(body),
+            ],
+        )
+
+        assert result.raised is None
+        assert [
+            (row["name"], row["test_suite_path"], row["test_case_index"], row["status"], row.get("test_suites"))
+            for row in result.rows
+        ] == expected
+        assert all(
+            (row["app_slug"], row["build_slug"], row["build_triggered_at"]) == ("app1", "b1", "2026-01-01T00:00:00Z")
+            for row in result.rows
+        )
+        assert not any(key.startswith("_builds_") for row in result.rows for key in row)
+        assert result.paths[2] == "/v0.1/apps/app1/builds/b1/test-results"
+        assert result.requests[2].param("sort_by") == "name"
+
+    @pytest.mark.parametrize(
+        "status_code, message",
+        [
+            (400, "Build is not finished yet"),
+            (404, "Not Found"),
+        ],
+    )
+    def test_skips_builds_without_readable_results(self, status_code: int, message: str) -> None:
+        result = _driver().run(
+            "build_test_results",
+            [
+                _response({"data": [{"slug": "app1"}], "paging": {}}),
+                _response(
+                    {
+                        "data": [
+                            {"slug": "running", "triggered_at": "2026-01-02T00:00:00Z"},
+                            {"slug": "done", "triggered_at": "2026-01-01T00:00:00Z"},
+                        ],
+                        "paging": {},
+                    }
+                ),
+                _response({"message": message}, status_code=status_code),
+                _response({"test_suites": [{"name": "Unit", "test_cases": [_case("test_a")]}]}),
+            ],
+        )
+
+        assert result.raised is None
+        assert [(row["build_slug"], row["name"]) for row in result.rows] == [("done", "test_a")]
 
 
 class TestUnknownEndpoint:

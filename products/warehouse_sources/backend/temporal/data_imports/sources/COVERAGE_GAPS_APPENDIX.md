@@ -2179,10 +2179,10 @@ Diffed against: <https://api-docs.bitrise.io/docs/swagger.json>
 
 Re-audited 2026-11-19 against: <https://api-docs.bitrise.io/docs/swagger.json>
 
-- [ ] `Quarantined tests (GET /apps/{app-slug}/quarantined-tests)` — list flaky tests quarantined per app to track test health (medium)
-- [ ] `Build test results (GET /apps/{app-slug}/builds/{build-slug}/test-results)` — per-build test outcomes, flaky flags and suites for test reliability trends (medium)
-- [ ] `Organization groups (GET /organizations/{org-slug}/groups)` — team groupings that explain who owns apps and members we sync (low)
-- [ ] `Test devices (GET /apps/{app-slug}/test-devices)` — registered iOS test devices per app (low)
+- [x] `Quarantined tests (GET /apps/{app-slug}/quarantined-tests)` — list flaky tests quarantined per app to track test health (medium)
+- [x] `Build test results (GET /apps/{app-slug}/builds/{build-slug}/test-results)` — per-build test outcomes, flaky flags and suites for test reliability trends (medium)
+- [x] `Organization groups (GET /organizations/{org-slug}/groups)` — team groupings that explain who owns apps and members we sync (low)
+- [x] `Test devices (GET /apps/{app-slug}/test-devices)` — registered iOS test devices per app (low)
 
 Note (2026-11-19): Parsed the swagger file. All earlier gaps are built. What is left is per-app fan-out (quarantined tests, test devices) and per-build fan-out (test results, which needs app and build slugs and a limit). Secrets, certificates, provisioning profiles, keystores, webhooks, cache items, logs and add-ons are excluded as credentials, config or files.
 
