@@ -321,7 +321,7 @@ function cohortIdsInProperties(properties: unknown, cohortIds = new Set<number>(
         properties.forEach((property) => cohortIdsInProperties(property, cohortIds))
     } else if (properties && typeof properties === 'object') {
         const { type, value, values } = properties as { type?: unknown; value?: unknown; values?: unknown }
-        if (type === 'cohort') {
+        if (type === 'cohort' && (typeof value === 'number' || typeof value === 'string')) {
             cohortIds.add(Number(value))
         }
         cohortIdsInProperties(values, cohortIds)

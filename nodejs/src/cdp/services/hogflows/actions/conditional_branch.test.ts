@@ -263,6 +263,28 @@ describe('action.conditional_branch', () => {
             })
 
             expect(result.nextAction).toEqual(findActionById(invocation.hogFlow, 'condition_2'))
+            expect(repository.calls[0].cohortIds).toEqual([7, COHORT_ID])
+        })
+
+        it('reads every cohort when a cohort property value is not an id', async () => {
+            const repository = new FakeCohortMembershipRepository([COHORT_ID])
+            action.config.conditions = [
+                {
+                    filters: {
+                        ...cohortConditionFilters('inCohort'),
+                        properties: [{ key: 'id', type: 'cohort', value: { toString: null } }],
+                    },
+                },
+            ]
+
+            const result = await new ConditionalBranchHandler(repository).execute({
+                invocation,
+                action,
+                result: createInvocationResult(invocation),
+            })
+
+            expect(result.nextAction).toEqual(findActionById(invocation.hogFlow, 'condition_1'))
+            expect(repository.calls[0].cohortIds).toBeUndefined()
         })
 
         it('reads every cohort when a scanned id is not one the properties name', async () => {
