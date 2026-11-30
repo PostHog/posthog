@@ -58,13 +58,11 @@ from products.replay_vision.backend.scanner_draft import (
     _start_in_background,
     draft_scanner_from_goal,
 )
-from products.replay_vision.backend.tests.helpers import TEST_FREE_CREDITS
-from products.replay_vision.backend.tests.test_api import _VisionAPITestCase
+from products.replay_vision.backend.tests.helpers import TEST_FREE_CREDITS, _VisionAPITestCase
 from products.surveys.backend.models import Survey
 
 _GENERATE_PATH = "products.replay_vision.backend.scanner_draft._generate"
 _MODULE = "products.replay_vision.backend.scanner_draft"
-_API_MODULE = "products.replay_vision.backend.api.scanners"
 _CORE_MEMORY_FLAG_PATH = "products.replay_vision.backend.scanner_draft.is_core_memory_disabled"
 
 
