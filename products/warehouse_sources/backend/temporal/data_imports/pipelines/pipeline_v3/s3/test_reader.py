@@ -3,6 +3,7 @@ from typing import Any
 import pytest
 from unittest.mock import MagicMock, patch
 
+import aiohttp
 import pyarrow as pa
 import pyarrow.parquet as pq
 from fsspec.implementations.memory import MemoryFileSystem
@@ -71,6 +72,41 @@ class TestReadParquetClientReuse:
 
         mock_get_client.assert_called_once()
         assert reader._shared_s3 is mock_get_client.return_value
+
+    @patch("tenacity.nap.time.sleep")
+    @patch(f"{_READER}.pq.read_table")
+    @patch(f"{_READER}.get_s3_client")
+    def test_dropped_connection_mid_read_retries_and_succeeds(
+        self, mock_get_client: MagicMock, mock_read_table: MagicMock, _mock_sleep: MagicMock
+    ) -> None:
+        # aiobotocore raises this straight from aiohttp when the remote end drops the connection
+        # before delivering all of the promised content-length bytes; it never becomes a RuntimeError
+        # "loop" error, so the existing client-rebuild branch wouldn't have retried it.
+        mock_get_client.return_value = _client()
+        mock_read_table.side_effect = [
+            aiohttp.ClientPayloadError("Response payload is not completed"),
+            pa.table({"id": [1]}),
+        ]
+
+        table = reader.read_parquet("s3://bucket/a.parquet")
+
+        assert table.num_rows == 1
+        assert mock_read_table.call_count == 2
+        mock_get_client.assert_called_once()
+
+    @patch("tenacity.nap.time.sleep")
+    @patch(f"{_READER}.pq.read_table")
+    @patch(f"{_READER}.get_s3_client")
+    def test_dropped_connection_mid_read_reraises_once_retries_are_spent(
+        self, mock_get_client: MagicMock, mock_read_table: MagicMock, _mock_sleep: MagicMock
+    ) -> None:
+        mock_get_client.return_value = _client()
+        mock_read_table.side_effect = aiohttp.ClientPayloadError("Response payload is not completed")
+
+        with pytest.raises(aiohttp.ClientPayloadError):
+            reader.read_parquet("s3://bucket/a.parquet")
+
+        assert mock_read_table.call_count == 4
 
 
 def _hogql_types(table: pa.Table) -> dict[str, str]:
