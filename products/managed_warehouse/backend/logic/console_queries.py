@@ -113,7 +113,9 @@ def _history_row(r: dict[str, Any], member_names: dict[int, str], team_names: di
 def cancel_query(organization_id: str, query_id: str, *, principal: str | None = None) -> None:
     """Cancel a running query. With ``principal``, hogtower refuses unless the query runs as that principal."""
     call_control_plane(
-        lambda: hogtower.cancel_query(organization_id, query_id, principal=principal), not_found=QueryNotFoundError
+        lambda: hogtower.cancel_query(organization_id, query_id, principal=principal),
+        not_found=QueryNotFoundError,
+        expect_json=False,
     )
 
 

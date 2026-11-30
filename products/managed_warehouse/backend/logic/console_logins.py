@@ -72,7 +72,8 @@ def _kind(user: dict[str, Any]) -> LoginKind:
             return "other"
 
 
-def _login(user: dict[str, Any], team_names: dict[int, str], activity: dict[str, Any]) -> WarehouseLogin:
+def _login(user: dict[str, Any], team_names: dict[int, str], activity: dict[str, int] | None) -> WarehouseLogin:
+    """``activity`` is None when the login's activity is unknown."""
     return WarehouseLogin(
         username=str(user["username"]),
         kind=_kind(user),
@@ -81,25 +82,40 @@ def _login(user: dict[str, Any], team_names: dict[int, str], activity: dict[str,
         disabled=bool(user.get("disabled")),
         created_at=user.get("created_at"),
         updated_at=user.get("updated_at"),
-        queries_30d=int(activity.get("queries") or 0),
-        billable_bytes_30d=int(activity.get("billable_bytes") or 0),
+        queries_30d=activity.get("queries", 0) if activity is not None else None,
+        billable_bytes_30d=activity.get("billable_bytes", 0) if activity is not None else None,
     )
 
 
-def _activity_by_principal(organization_id: str) -> dict[str, dict[str, Any]]:
+def _activity_by_principal(organization_id: str) -> tuple[dict[str, dict[str, int]], bool]:
+    """Activity per principal, and whether a principal missing from it has unknown activity.
+
+    Activity is unknown for every principal when the request fails, and for the principals that the
+    control plane folded into its ``__other__`` row.
+    """
     today = datetime.now(UTC).date()
     try:
         body = call_control_plane(
             lambda: hogtower.get_usage(
                 organization_id,
-                date_from=today - timedelta(days=ACTIVITY_DAYS),
+                # The window includes today, so it starts one day fewer than its length back.
+                date_from=today - timedelta(days=ACTIVITY_DAYS - 1),
                 date_to=today + timedelta(days=1),
                 group_by="principal",
                 timeout=hogtower.CONSOLE_SECONDARY_TIMEOUT_SECONDS,
             )
         )
         with malformed_body_guard():
-            return {str(row["key"]): row for row in body.get("compute", []) if row["key"] != "__other__"}
+            rows = body.get("compute", [])
+            folded = any(row["key"] == "__other__" for row in rows)
+            return {
+                str(row["key"]): {
+                    "queries": int(row["queries"] or 0),
+                    "billable_bytes": int(row["billable_bytes"] or 0),
+                }
+                for row in rows
+                if row["key"] != "__other__"
+            }, folded
     except (
         ControlPlaneUpstreamError,
         ControlPlaneUnavailableError,
@@ -108,15 +124,16 @@ def _activity_by_principal(organization_id: str) -> dict[str, dict[str, Any]]:
     ):
         # Activity is extra context. A login list without it is still useful.
         logger.warning("managed_warehouse_login_activity_unavailable", organization_id=organization_id)
-        return {}
+        return {}, True
 
 
 def list_logins(organization_id: str) -> list[WarehouseLogin]:
     users = call_control_plane(lambda: hogtower.list_users(organization_id)).get("users", [])
-    activity = _activity_by_principal(organization_id)
+    activity, missing_is_unknown = _activity_by_principal(organization_id)
+    no_activity = None if missing_is_unknown else {}
     with malformed_body_guard():
         team_names = _team_names(organization_id, users)
-        return [_login(u, team_names, activity.get(str(u["username"]), {})) for u in users]
+        return [_login(u, team_names, activity.get(str(u["username"]), no_activity)) for u in users]
 
 
 def _credential(organization_id: str, body: dict[str, Any]) -> WarehouseLoginCredential:
@@ -124,7 +141,7 @@ def _credential(organization_id: str, body: dict[str, Any]) -> WarehouseLoginCre
     with malformed_body_guard():
         user = body["user"]
         return WarehouseLoginCredential(
-            login=_login(user, _team_names(organization_id, [user]), {}), password=str(body["password"])
+            login=_login(user, _team_names(organization_id, [user]), None), password=str(body["password"])
         )
 
 
@@ -187,12 +204,14 @@ def set_login_disabled(organization_id: str, username: str, *, disabled: bool, a
     )
     with malformed_body_guard():
         user = body["user"]
-        return _login(user, _team_names(organization_id, [user]), {})
+        return _login(user, _team_names(organization_id, [user]), None)
 
 
 def delete_login(organization_id: str, username: str, *, acting_user_id: int) -> None:
     _require_project_login(organization_id, username)
-    call_control_plane(lambda: hogtower.delete_user(organization_id, username), not_found=LoginNotFoundError)
+    call_control_plane(
+        lambda: hogtower.delete_user(organization_id, username), not_found=LoginNotFoundError, expect_json=False
+    )
     logger.info(
         "managed_warehouse_login_deleted", organization_id=organization_id, username=username, user_id=acting_user_id
     )

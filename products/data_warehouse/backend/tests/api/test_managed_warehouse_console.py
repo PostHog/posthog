@@ -1,10 +1,11 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import time_machine
 from posthog.test.base import APIBaseTest
 from unittest.mock import patch
 
+from django.conf import settings
 from django.test import override_settings
 
 import requests
@@ -16,8 +17,9 @@ from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.team import Team
 from posthog.models.utils import generate_random_token_personal, hash_key_value
-from posthog.test.project_access import restrict_project
+from posthog.test.project_access import enable_access_control, restrict_project
 
+from products.access_control.backend.models.access_control import AccessControl
 from products.managed_warehouse.backend.facade.console import get_console_settings
 
 
@@ -39,6 +41,7 @@ class TranslatedResponse:
 
 _SEND = "products.managed_warehouse.backend.presentation.hogtower._send"
 _ENABLED = "products.managed_warehouse.backend.facade.console._is_console_enabled"
+_ACCESS = "products.managed_warehouse.backend.logic.console_access"
 QUERY_ID = "20261120_101500_00001_abcde"
 
 STORAGE_BODY = {
@@ -101,9 +104,9 @@ SECRET = "generated-password-never-listed"
 class TestManagedWarehouseConsoleAPI(APIBaseTest):
     def setUp(self) -> None:
         super().setUp()
-        patcher = patch(_ENABLED, return_value=True)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.enabled_patcher = patch(_ENABLED, return_value=True)
+        self.enabled_patcher.start()
+        self.addCleanup(self.enabled_patcher.stop)
 
     def _url(self, path: str) -> str:
         return f"/api/projects/{self.team.id}/managed_warehouse_console/{path}"
@@ -132,6 +135,22 @@ class TestManagedWarehouseConsoleAPI(APIBaseTest):
 
         assert response.status_code == status.HTTP_404_NOT_FOUND
         assert "not enabled" in response.json()["error"]
+        send.assert_not_called()
+
+    @parameterized.expand([("console flag off", True, False), ("no warehouse", False, True)])
+    def test_console_needs_both_the_warehouse_and_the_console_flag(
+        self, _name: str, has_warehouse: bool, console_flag: bool
+    ) -> None:
+        self._set_level(OrganizationMembership.Level.ADMIN)
+        self.enabled_patcher.stop()
+        with (
+            patch(f"{_ACCESS}.is_enabled", return_value=has_warehouse),
+            patch(f"{_ACCESS}._organization_flag_enabled", return_value=console_flag),
+            patch(_SEND) as send,
+        ):
+            response = self.client.get(self._url("usage/"))
+
+        assert response.status_code == status.HTTP_404_NOT_FOUND
         send.assert_not_called()
 
     def test_usage_returns_decimal_strings_and_calls_hogtower_twice(self) -> None:
@@ -175,13 +194,19 @@ class TestManagedWarehouseConsoleAPI(APIBaseTest):
         [
             ("too wide", "from=2026-10-01T00:00:00Z&to=2026-11-05T00:00:00Z", status.HTTP_400_BAD_REQUEST),
             ("31 days", "from=2026-10-01T00:00:00Z&to=2026-11-01T00:00:00Z", status.HTTP_200_OK),
+            ("start only, too old", "from=2026-10-01T00:00:00Z", status.HTTP_400_BAD_REQUEST),
+            ("start only, recent", "from=2026-11-25T00:00:00Z", status.HTTP_200_OK),
+            ("end only", "to=2026-11-05T00:00:00Z", status.HTTP_200_OK),
         ]
     )
+    @time_machine.travel(datetime(2026, 11, 30, tzinfo=UTC), tick=False)
     def test_queries_window_is_capped_at_31_days(self, _name: str, query: str, expected: int) -> None:
         with self._send(200, {"queries": [], "next_cursor": None}) as send:
             response = self.client.get(self._url(f"queries/?{query}"))
         assert response.status_code == expected
         assert send.called == (expected == status.HTTP_200_OK)
+        if _name == "end only":
+            assert send.call_args.kwargs["params"]["from"].startswith("2026-10-05")
 
     @parameterized.expand(
         [
@@ -226,6 +251,18 @@ class TestManagedWarehouseConsoleAPI(APIBaseTest):
             }
             upstream.assert_not_called()
 
+    def test_warehouse_wide_reads_need_warehouse_access_in_every_project(self) -> None:
+        self._set_level(OrganizationMembership.Level.MEMBER)
+        other = Team.objects.create(organization=self.organization, name="Other")
+        enable_access_control(self.organization)
+        AccessControl.objects.create(team=other, resource="warehouse_objects", access_level="none")
+
+        with patch(_SEND) as upstream:
+            response = self.client.get(self._url("queries/"))
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN
+        upstream.assert_not_called()
+
     def test_upstream_unavailable_is_503(self) -> None:
         with self._send(503, {"error": "x"}):
             assert self.client.get(self._url("storage/")).status_code == status.HTTP_503_SERVICE_UNAVAILABLE
@@ -235,8 +272,14 @@ class TestManagedWarehouseConsoleAPI(APIBaseTest):
             response = self.client.get(self._url("storage/"))
         assert response.status_code == status.HTTP_502_BAD_GATEWAY
 
-    def test_malformed_upstream_body_is_502(self) -> None:
-        with self._send(200, {"tables": [{"schema": "only-a-schema"}]}):
+    @parameterized.expand(
+        [
+            ("missing fields", {"tables": [{"schema": "only-a-schema"}]}, True),
+            ("not json", {"error": "<html>proxy page</html>"}, False),
+        ]
+    )
+    def test_malformed_upstream_body_is_502(self, _name: str, body: dict, from_json: bool) -> None:
+        with patch(_SEND, return_value=TranslatedResponse(200, body, from_json=from_json)):
             assert self.client.get(self._url("storage/")).status_code == status.HTTP_502_BAD_GATEWAY
 
     @parameterized.expand(
@@ -395,7 +438,37 @@ class TestManagedWarehouseConsoleAPI(APIBaseTest):
 
         with patch(_SEND, side_effect=send):
             logins = self.client.get(self._url("logins/")).json()["logins"]
-        assert logins[0]["queries_30d"] == 0
+        assert logins[0]["queries_30d"] is None and logins[0]["billable_bytes_30d"] is None
+
+    @parameterized.expand(
+        [
+            ("folded principals", [{"key": "__other__", "queries": 9, "billable_bytes": 9}], None),
+            ("no folding", [], 0),
+            ("non-numeric counts", [{"key": "reader_team", "queries": "many", "billable_bytes": 7}], None),
+        ]
+    )
+    def test_logins_activity_is_unknown_not_zero_when_it_cannot_be_attributed(
+        self, _name: str, compute: list[dict], expected: int | None
+    ) -> None:
+        self._set_level(OrganizationMembership.Level.ADMIN)
+
+        def send(method: str, path: str, **kwargs: Any) -> TranslatedResponse:
+            if path.endswith("/usage"):
+                return TranslatedResponse(200, {"compute": compute, "storage": []})
+            return TranslatedResponse(200, {"users": [_user("reader_team", "project_reader", self.team.pk)]})
+
+        with patch(_SEND, side_effect=send):
+            response = self.client.get(self._url("logins/"))
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json()["logins"][0]["queries_30d"] == expected
+
+    @time_machine.travel(datetime(2026, 11, 30, 12, tzinfo=UTC), tick=False)
+    def test_logins_activity_window_is_30_utc_dates(self) -> None:
+        self._set_level(OrganizationMembership.Level.ADMIN)
+        with self._login_routes([_user("reader_team", "project_reader", self.team.pk)]) as send:
+            self.client.get(self._url("logins/"))
+        usage = next(c for c in send.call_args_list if c.args[1].endswith("/usage"))
+        assert (usage.kwargs["params"]["from"], usage.kwargs["params"]["to"]) == ("2026-11-01", "2026-12-01")
 
     def test_create_login_returns_password_once(self) -> None:
         self._set_level(OrganizationMembership.Level.ADMIN)
@@ -410,6 +483,25 @@ class TestManagedWarehouseConsoleAPI(APIBaseTest):
         assert put.args[1].endswith(f"/teams/{self.team.pk}/logins/reader")
         with self._login_routes([_user("reader_team", "project_reader", self.team.pk)]):
             assert SECRET not in self.client.get(self._url("logins/")).content.decode()
+
+    @parameterized.expand(
+        [
+            ("create", "post", "logins/", {"team_id": 1, "mode": "reader"}),
+            ("rotate", "post", "logins/reader_team/rotate/", {}),
+            ("disable", "patch", "logins/reader_team/", {"disabled": True}),
+            ("delete", "delete", "logins/reader_team/", None),
+        ]
+    )
+    def test_login_changes_need_a_recent_sign_in(self, _name: str, method: str, path: str, body: dict | None) -> None:
+        self._set_level(OrganizationMembership.Level.ADMIN)
+        with (
+            time_machine.travel(datetime.now(UTC) + timedelta(seconds=settings.SESSION_SENSITIVE_ACTIONS_AGE + 10)),
+            patch(_SEND) as send,
+        ):
+            response = getattr(self.client, method)(self._url(path), body, format="json")
+        assert response.status_code == status.HTTP_403_FORBIDDEN
+        assert response.json()["code"] == "sensitive_action_required_reauth"
+        send.assert_not_called()
 
     def test_create_login_rejects_team_of_another_organization(self) -> None:
         self._set_level(OrganizationMembership.Level.ADMIN)
@@ -551,16 +643,60 @@ class TestManagedWarehouseConsoleTokenAuth(APIBaseTest):
             assert self._call(method, path, key, body).status_code == status.HTTP_403_FORBIDDEN
         send.assert_not_called()
 
-    def _key(self, scoped_teams: list[int] | None) -> str:
+    def _key(self, scoped_teams: list[int] | None, scopes: list[str] | None = None) -> str:
         key_value = generate_random_token_personal()
         PersonalAPIKey.objects.create(
             label="Test Key",
             user=self.user,
             secure_value=hash_key_value(key_value),
-            scopes=["warehouse_view:read"],
+            scopes=scopes or ["warehouse_view:read"],
             scoped_teams=scoped_teams,
         )
         return key_value
+
+    @parameterized.expand(
+        [
+            (f"{name} {key}", method, path, body, scoped)
+            for name, method, path, body in (
+                ("list logins", "get", "logins/", None),
+                ("settings update", "patch", "settings/", {"monthly_budget_usd": "5"}),
+                ("cancel any query", "post", f"queries/{QUERY_ID}/cancel/", {}),
+            )
+            for key, scoped in (("scoped key", True), ("unscoped key", False))
+        ]
+    )
+    def test_admin_actions_need_a_key_that_reaches_every_project(
+        self, _name: str, method: str, path: str, body: dict | None, scoped: bool
+    ) -> None:
+        Team.objects.create(organization=self.organization, name="Other")
+        key = self._key([self.team.pk] if scoped else None, scopes=["warehouse_view:read", "warehouse_view:write"])
+
+        def send(m: str, request_path: str, **kwargs: Any) -> TranslatedResponse:
+            if request_path.endswith("/users"):
+                return TranslatedResponse(200, {"users": []})
+            return TranslatedResponse(202, {"compute": [], "storage": []})
+
+        with patch(_SEND, side_effect=send) as upstream:
+            response = self._call(method, path, key, body)
+
+        if scoped:
+            assert response.status_code == status.HTTP_403_FORBIDDEN
+            upstream.assert_not_called()
+        else:
+            assert response.status_code < status.HTTP_300_MULTIPLE_CHOICES
+
+    def test_member_cannot_cancel_a_query_of_a_project_the_key_does_not_reach(self) -> None:
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        other = Team.objects.create(organization=self.organization, name="Other")
+        key = self._key([self.team.pk], scopes=["warehouse_view:write"])
+        principal = f"posthog:sql-editor:team:{other.pk}:user:{self.user.pk}"
+
+        with patch(_SEND) as upstream:
+            response = self._call("post", f"queries/{QUERY_ID}/cancel/", key, {"principal": principal})
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN
+        upstream.assert_not_called()
 
     @parameterized.expand(
         [
