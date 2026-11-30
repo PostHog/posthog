@@ -400,7 +400,7 @@ def iter_catalog_products(
             catalogs += [catalog for catalog in page if isinstance(catalog, dict) and "id" in catalog]
             manager.safe_point()
 
-        first_index, start_page = 0, 0
+        listed, first_index, start_page = len(catalogs), 0, 0
         if resume is not None and resume.catalog_id is not None:
             remaining, start_page = _catalogs_to_resume(catalogs, resume)
             first_index = len(catalogs) - len(remaining)
@@ -440,11 +440,11 @@ def iter_catalog_products(
                     yield rows
                 else:
                     manager.safe_point()
-            # A 404 means the catalog was deleted after the list was read. A 404 for every catalog is a real failure.
+            # A 404 means the catalog was deleted after the list was read. A 404 for every listed catalog is a real failure.
             not_found += not answered
             start_page = 0
             manager.safe_point()
-        if catalogs and not_found == len(catalogs):
+        if listed > 1 and not_found == listed:
             raise ValueError(CATALOG_NOT_FOUND_ERROR)
     finally:
         client.session.close()

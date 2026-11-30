@@ -381,9 +381,19 @@ def test_catalog_products_fan_out_over_catalogs_and_resume_inside_a_catalog(
     assert result.committed_states[-1] == ClevertapResumeConfig(cursor=None, catalog_id=9, catalog_index=2)
 
 
+@pytest.mark.parametrize(
+    ("resume", "requests", "raised"),
+    [
+        (None, 3, CATALOG_NOT_FOUND_ERROR),
+        (ClevertapResumeConfig(cursor=None, catalog_id=8, catalog_index=1), 1, None),
+    ],
+)
 @time_machine.travel("2024-04-04T12:00:00Z", tick=False)
-def test_catalog_products_fail_when_every_catalog_returns_404() -> None:
+def test_catalog_products_fail_only_when_every_listed_catalog_returns_404(
+    resume: ClevertapResumeConfig | None, requests: int, raised: str | None
+) -> None:
     not_found = ScriptedResponse(status=404, body=b"The specified catalog does not exist.")
-    result = driver().run("catalog_products", [CATALOG_LIST, not_found, not_found, not_found])
-    assert str(result.raised) == CATALOG_NOT_FOUND_ERROR
+    result = driver().run("catalog_products", [CATALOG_LIST, *[not_found] * requests], resume_state=resume)
+    assert (str(result.raised) if result.raised else None) == raised
+    assert len(result.requests) == 1 + requests
     assert result.rows == []
