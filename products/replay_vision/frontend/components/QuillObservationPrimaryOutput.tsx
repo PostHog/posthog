@@ -57,7 +57,7 @@ export function QuillObservationPrimaryOutput({
 
     if (scannerType === 'monitor') {
         const verdict = result.verdict
-        const known = verdict === 'yes' || verdict === 'no' || verdict === 'inconclusive'
+        const known = verdict !== undefined
         return (
             <div className="flex flex-col gap-1">
                 <WithReasoning tooltip={resultTooltip}>

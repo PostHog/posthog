@@ -153,16 +153,8 @@ export function ObservationPrimaryOutput({
     if (scannerType === 'monitor') {
         const verdict = result.verdict
         // Neutral accent, not success-green: a "yes" verdict isn't inherently good.
-        const tagType =
-            verdict === 'yes'
-                ? 'highlight'
-                : verdict === 'no'
-                  ? 'default'
-                  : verdict === 'inconclusive'
-                    ? 'muted'
-                    : 'muted'
-        const tagLabel =
-            verdict === 'yes' || verdict === 'no' || verdict === 'inconclusive' ? VERDICT_LABEL[verdict] : '—'
+        const tagType = verdict === 'yes' ? 'highlight' : verdict === 'no' ? 'default' : 'muted'
+        const tagLabel = verdict ? VERDICT_LABEL[verdict] : '—'
         return (
             <div className="flex flex-col gap-1">
                 <Tooltip title={resultTooltip}>
@@ -305,7 +297,7 @@ export function ObservationPrimaryOutput({
         )
     }
 
-    // Unknown / generic fallback (also covers summarizers, whose body is `summary`).
+    // Unknown scanner type fallback.
     return (
         <div className="flex flex-col gap-1">
             {result.summary && <span className={bodyClass}>{result.summary}</span>}
