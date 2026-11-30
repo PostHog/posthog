@@ -104,6 +104,27 @@ class TestErrorTrackingAlertCreate(APIBaseTest):
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
         assert response.json()["attr"] == "type"
 
+    def test_the_error_tracking_flag_alone_allows_configuration_and_destinations(self) -> None:
+        self.enterContext(
+            patch(
+                "posthoganalytics.feature_enabled",
+                side_effect=lambda key, *_args, **_kwargs: key == "platform-alerts-source-error-tracking",
+            )
+        )
+
+        created = self._create({"condition": _NEW_ISSUES})
+        assert created.status_code == status.HTTP_201_CREATED, created.json()
+        alert_id = created.json()["id"]
+        listed = self.client.get(f"/api/projects/{self.team.id}/platform_alerts/?source_kind=error_tracking")
+        assert listed.status_code == status.HTTP_200_OK, listed.json()
+        assert [alert["id"] for alert in listed.json()["results"]] == [alert_id]
+        destination = self.client.post(
+            f"/api/projects/{self.team.id}/platform_alerts/{alert_id}/destinations/",
+            {"type": "webhook", "webhook_url": "https://example.com/hooks/alerts"},
+            format="json",
+        )
+        assert destination.status_code == status.HTTP_201_CREATED, destination.json()
+
     def test_a_project_without_the_rollout_flag_cannot_create_one(self) -> None:
         self.enterContext(
             patch(

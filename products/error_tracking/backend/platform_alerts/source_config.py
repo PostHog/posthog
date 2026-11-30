@@ -118,4 +118,5 @@ ERROR_TRACKING_ALERT_CONFIG: Final = SourceConfigSpec(
     ),
     alert_url=alert_url,
     rollout_flag=ERROR_TRACKING_ALERTS_FLAG,
+    access_flag=ERROR_TRACKING_ALERTS_FLAG,
 )

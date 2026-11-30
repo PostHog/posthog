@@ -26,6 +26,7 @@ import {
 import { PlatformAlertDestinationsLogicProps, platformAlertDestinationsLogic } from './platformAlertDestinationsLogic'
 
 export interface PlatformAlertNotificationsProps extends PlatformAlertDestinationsLogicProps {
+    description?: string
     /** The destination types the product sends to, when it does not send to every type. */
     typeOptions?: typeof DESTINATION_TYPE_OPTIONS
     /** What the product adds to a saved destination's row, such as a link to edit its message. */
@@ -40,6 +41,7 @@ export function PlatformAlertNotifications({
     sourceKind,
     api,
     typeOptions = DESTINATION_TYPE_OPTIONS,
+    description = 'Each destination gets a notification when the alert fires, resolves, errors, or breaks. PagerDuty gets an incident that opens when the alert fires and resolves when it resolves.',
     destinationView,
     messageCustomization = false,
 }: PlatformAlertNotificationsProps): JSX.Element {
@@ -125,8 +127,7 @@ export function PlatformAlertNotifications({
     }))
 
     const editorProps: AlertNotificationDestinationEditorProps<PlatformAlertDestinationTypeEnumApi> = {
-        description:
-            'Each destination gets a notification when the alert fires, resolves, errors, or breaks. PagerDuty gets an incident that opens when the alert fires and resolves when it resolves.',
+        description,
         destinations: {
             showExisting: !!alertId,
             existingLoading: destinationsLoading,

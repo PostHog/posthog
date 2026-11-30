@@ -55,6 +55,10 @@ The separate `error-tracking-issue-change-log` flag no longer controls recording
 Target the alert flag by project group ID so local flag evaluation can enable recording.
 Disabling the flag stops new change-log writes; re-enabling it does not backfill changes from the disabled period.
 Ingestion-reopen notifications require the lifecycle workflow to record `previous_status`; manual reactivations do not depend on that producer.
+Error tracking settings includes an **Alerts** tab behind `platform-alerts-source-error-tracking`.
+It manages platform alerts separately from the existing **Alerting** setup, which keeps its HogFunction notifications.
+The Alerts tab supports created, reopened, and assigned issue changes; spiking alerts and incident-manager destinations are not supported.
+The error tracking flag also opens this source's configuration and destination APIs without requiring the global `platform-alerts` flag.
 Source registration and configuration APIs alone do not evaluate alerts.
 An enabled configuration without its evaluation binding stays due and contributes to the overdue inventory.
 

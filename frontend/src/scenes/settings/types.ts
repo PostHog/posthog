@@ -198,6 +198,7 @@ export type SettingId =
     | 'error-tracking-import'
     | 'error-tracking-ingestion-controls'
     | 'error-tracking-integrations'
+    | 'error-tracking-platform-alerts'
     | 'error-tracking-rate-limits'
     | 'error-tracking-releases'
     | 'error-tracking-severity-rules'

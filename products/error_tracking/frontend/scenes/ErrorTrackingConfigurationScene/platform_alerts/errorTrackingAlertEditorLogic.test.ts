@@ -1,0 +1,96 @@
+import { expectLogic } from 'kea-test-utils'
+
+import { teamLogic } from 'scenes/teamLogic'
+
+import { useMocks } from '~/mocks/jest'
+import { initKeaTests } from '~/test/init'
+import { EventPropertyFilter, PropertyFilterType, PropertyOperator } from '~/types'
+
+import { platformAlertDestinationsLogic } from 'products/alerts_platform/frontend/destinations/platformAlertDestinationsLogic'
+import { ErrorTrackingPlatformAlertConfigurationCreateApi } from 'products/alerts_platform/frontend/generated/api.schemas'
+
+import { errorTrackingAlertEditorLogic } from './errorTrackingAlertEditorLogic'
+import { ISSUE_ALERT } from './errorTrackingAlertFixture'
+import { ERROR_TRACKING_SOURCE } from './errorTrackingAlertForm'
+import { errorTrackingPlatformAlertsLogic } from './errorTrackingPlatformAlertsLogic'
+
+describe('Error tracking alert creation', () => {
+    it('retries only failed destinations without creating another alert', async () => {
+        const payloads: ErrorTrackingPlatformAlertConfigurationCreateApi[] = []
+        const destinationRequests: string[] = []
+        useMocks({
+            get: { '/api/projects/:team_id/platform_alerts/': { count: 0, next: null, previous: null, results: [] } },
+            post: {
+                '/api/projects/:team_id/platform_alerts/': async ({ request }) => {
+                    payloads.push((await request.json()) as ErrorTrackingPlatformAlertConfigurationCreateApi)
+                    return [201, ISSUE_ALERT]
+                },
+                '/api/projects/:team_id/platform_alerts/:alert_id/destinations/': async ({ params, request }) => {
+                    const { webhook_url } = (await request.json()) as { webhook_url: string }
+                    destinationRequests.push(`${params.alert_id}:${webhook_url}`)
+                    return destinationRequests.length === 2 ? [400, { detail: 'Could not connect' }] : [201, {}]
+                },
+            },
+        })
+        initKeaTests()
+        const projectId = String(teamLogic.values.currentTeamId)
+        const list = errorTrackingPlatformAlertsLogic({ projectId })
+        const editor = errorTrackingAlertEditorLogic({ projectId, alert: null })
+        const destinations = platformAlertDestinationsLogic({ sourceKind: ERROR_TRACKING_SOURCE })
+        const cleanup = [list.mount(), editor.mount(), destinations.mount()]
+
+        try {
+            await expectLogic(list).toFinishAllListeners()
+            const properties: EventPropertyFilter[] = [
+                {
+                    type: PropertyFilterType.Event,
+                    key: 'service',
+                    operator: PropertyOperator.Exact,
+                    value: ['checkout'],
+                },
+            ]
+            list.actions.openEditor(null)
+            editor.actions.setAlertFormValues({ name: ' Checkout issue changes ', cooldownMinutes: 10, properties })
+            editor.actions.setTrigger('issue_assigned', true)
+
+            destinations.actions.addPendingDestination({
+                type: 'webhook',
+                webhook_url: 'https://first.example.com/alerts',
+            })
+            destinations.actions.addPendingDestination({
+                type: 'webhook',
+                webhook_url: 'https://second.example.com/alerts',
+            })
+
+            await expectLogic(editor, () => editor.actions.submitAlertForm()).toFinishAllListeners()
+            expect(list.values.alerts?.map(({ id }) => id)).toEqual([ISSUE_ALERT.id])
+            expect(editor.values.saveError).toContain('some destinations were not added')
+            expect(list.values.modal).toEqual({ kind: 'editor', alert: null })
+
+            await expectLogic(editor, () => editor.actions.submitAlertForm()).toFinishAllListeners()
+            expect(list.values.modal).toBeNull()
+            expect(payloads).toEqual([
+                {
+                    source_kind: 'error_tracking',
+                    name: 'Checkout issue changes',
+                    enabled: true,
+                    source_config: {
+                        condition: { triggers: ['issue_created', 'issue_assigned'] },
+                        filters: { properties },
+                    },
+                    grouping: { mode: 'by_result_labels', keys: ['issue_id'] },
+                    cooldown_minutes: 10,
+                    evaluation_periods: 1,
+                    datapoints_to_alarm: 1,
+                },
+            ])
+            expect(destinationRequests).toEqual([
+                `${ISSUE_ALERT.id}:https://first.example.com/alerts`,
+                `${ISSUE_ALERT.id}:https://second.example.com/alerts`,
+                `${ISSUE_ALERT.id}:https://second.example.com/alerts`,
+            ])
+        } finally {
+            cleanup.reverse().forEach((unmount) => unmount())
+        }
+    })
+})
