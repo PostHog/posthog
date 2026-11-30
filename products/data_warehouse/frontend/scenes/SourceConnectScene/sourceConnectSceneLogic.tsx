@@ -113,36 +113,44 @@ function mergeDeep(base: Record<string, any>, overrides: Record<string, any>): R
 
 const isSwitchOn = (enabled: unknown): boolean => enabled === true || enabled === 'True'
 
+type SelectField = Extract<SourceFieldConfig, { type: 'select' }>
+type GroupField = Extract<SourceFieldConfig, { type: 'switch-group' | 'ssh-tunnel' }>
+
+function selectWithDefault(field: SelectField, value: any): any {
+    const fallback = field.required ? field.defaultValue : undefined
+    if (!field.options.some((option) => (option.fields?.length ?? 0) > 0)) {
+        return !value && fallback ? fallback : value
+    }
+    const group = isPlainObject(value) ? value : {}
+    const selection = group.selection ?? fallback
+    if (!selection) {
+        return value
+    }
+    const option = field.options.find((candidate) => candidate.value === selection)
+    return withShownDefaults(option?.fields ?? [], { ...group, selection })
+}
+
+function groupWithDefaults(field: GroupField, value: any): any {
+    if (!isPlainObject(value)) {
+        return value
+    }
+    const groupField = field.type === 'ssh-tunnel' ? SSH_FIELD : field
+    if (isSwitchOn(value.enabled)) {
+        return withShownDefaults(groupField.fields, value)
+    }
+    const config = { fields: [groupField] } as unknown as SourceConfigResponseApi
+    return mergeDeep(buildKeaFormDefaultFromSourceDetails({ group: config }).payload[groupField.name], value)
+}
+
 // The API rejects a required select or a turned-off switch group the form never set. Other untouched fields
 // stay absent, so a reconnect keeps their stored values and an agent's inline values still apply.
 function withShownDefaults(fields: SourceFieldConfig[], payload: Record<string, any>): Record<string, any> {
     const filled = { ...payload }
     for (const field of fields) {
         if (field.type === 'select' && !field.multiple) {
-            if (field.options.some((option) => (option.fields?.length ?? 0) > 0)) {
-                const group = isPlainObject(filled[field.name]) ? filled[field.name] : {}
-                const selection = group.selection ?? (field.required ? field.defaultValue : undefined)
-                if (selection) {
-                    const option = field.options.find((candidate) => candidate.value === selection)
-                    filled[field.name] = withShownDefaults(option?.fields ?? [], { ...group, selection })
-                }
-            } else if (field.required && field.defaultValue && !filled[field.name]) {
-                filled[field.name] = field.defaultValue
-            }
+            filled[field.name] = selectWithDefault(field, filled[field.name])
         } else if (field.type === 'switch-group' || field.type === 'ssh-tunnel') {
-            const group = filled[field.name]
-            if (!isPlainObject(group)) {
-                continue
-            }
-            const groupField = field.type === 'ssh-tunnel' ? SSH_FIELD : field
-            filled[field.name] = isSwitchOn(group.enabled)
-                ? withShownDefaults(groupField.fields, group)
-                : mergeDeep(
-                      buildKeaFormDefaultFromSourceDetails({
-                          group: { fields: [groupField] } as unknown as SourceConfigResponseApi,
-                      }).payload[groupField.name],
-                      group
-                  )
+            filled[field.name] = groupWithDefaults(field, filled[field.name])
         }
     }
     return filled
