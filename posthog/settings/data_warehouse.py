@@ -277,13 +277,8 @@ WAREHOUSE_SOURCES_DATABASE_URL: str = (
     os.getenv("WAREHOUSE_SOURCES_DATABASE_URL") or PRODUCT_DB_WRITER_URLS.get("warehouse_sources_queue") or DATABASE_URL
 )
 
-
-def _resolve_reader_database_url(reader_url: str | None, writer_url: str) -> str:
-    return reader_url or writer_url
-
-
-WAREHOUSE_SOURCES_READER_DATABASE_URL: str = _resolve_reader_database_url(
-    os.getenv("WAREHOUSE_SOURCES_READER_DATABASE_URL"), WAREHOUSE_SOURCES_DATABASE_URL
+WAREHOUSE_SOURCES_READER_DATABASE_URL: str = (
+    os.getenv("WAREHOUSE_SOURCES_READER_DATABASE_URL") or WAREHOUSE_SOURCES_DATABASE_URL
 )
 
 # Warehouse-pipeline and cyclotron Kafka config live in `posthog/settings/kafka.py`
