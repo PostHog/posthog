@@ -1565,6 +1565,43 @@ class TestTrendsQueryRunner(ClickhouseTestMixin, APIBaseTest):
         assert breakdown_values == {cohort_breakdown_a.pk, cohort_breakdown_b.pk}
         assert cohort_series_filter.pk not in breakdown_values
 
+    @parameterized.expand([("query_properties",), ("series_properties",), ("test_account_filters",)])
+    def test_multiple_cohort_breakdown_with_not_in_cohort_filter(self, filter_location: str):
+        self._create_test_events()
+        cohorts = []
+        for name, members in [("breakdown a", ["p1", "p2"]), ("breakdown b", ["p2", "p3"]), ("excluded", ["p2"])]:
+            cohort = Cohort.objects.create(
+                team=self.team,
+                groups=[{"properties": [{"key": "name", "value": members, "type": "person", "operator": "exact"}]}],
+                name=name,
+            )
+            cohort.calculate_people_ch(pending_version=0)
+            cohorts.append(cohort)
+        cohort_a, cohort_b, excluded_cohort = cohorts
+        not_in_cohort = {"key": "id", "value": excluded_cohort.pk, "type": "cohort", "operator": "not_in"}
+        if filter_location == "test_account_filters":
+            self.team.test_account_filters = [not_in_cohort]
+            self.team.save()
+
+        response = self._run_trends_query(
+            "2020-01-09",
+            "2020-01-20",
+            IntervalType.DAY,
+            [
+                EventsNode(
+                    event="$pageview",
+                    properties=[not_in_cohort] if filter_location == "series_properties" else None,
+                )
+            ],
+            None,
+            BreakdownFilter(breakdown_type=BreakdownType.COHORT, breakdown=[cohort_a.pk, cohort_b.pk]),
+            properties=[not_in_cohort] if filter_location == "query_properties" else None,
+            filter_test_accounts=filter_location == "test_account_filters",
+        )
+
+        counts = {result["breakdown_value"]: result["count"] for result in response.results}
+        assert counts == {cohort_a.pk: 6, cohort_b.pk: 1}
+
     def test_trends_avg_session_duration_with_cohort_breakdown(self):
         # Regression test: queries with avg session_duration and multiple cohort
         # breakdowns should not crash with AttributeError on SelectQueryAliasType

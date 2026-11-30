@@ -1,6 +1,6 @@
 from typing import TypeGuard
 
-from posthog.schema import PropertyGroupFilter, PropertyGroupFilterValue
+from posthog.schema import PropertyGroupFilter, PropertyGroupFilterValue, PropertyOperator
 
 from posthog.hogql import ast
 from posthog.hogql.property import property_to_expr
@@ -53,6 +53,22 @@ def has_cohort_property(properties: object) -> bool:
         if property_values is not None:
             return has_cohort_property(property_values)
 
+    return False
+
+
+COHORT_PROPERTY_TYPES = frozenset({"cohort", "static-cohort", "precalculated-cohort"})
+
+
+def has_negated_cohort_property(value: object) -> bool:
+    """Recursively check a JSON-like structure for a cohort filter that excludes the cohort's members."""
+    if isinstance(value, list):
+        return any(has_negated_cohort_property(item) for item in value)
+    if isinstance(value, dict):
+        if value.get("type") in COHORT_PROPERTY_TYPES and (
+            value.get("negation") or value.get("operator") == PropertyOperator.NOT_IN.value
+        ):
+            return True
+        return any(has_negated_cohort_property(item) for item in value.values())
     return False
 
 

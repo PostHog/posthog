@@ -72,6 +72,7 @@ from posthog.hogql_queries.utils.breakdowns import (
 )
 from posthog.hogql_queries.utils.formula_ast import FormulaAST
 from posthog.hogql_queries.utils.parallel import run_in_parallel_threads
+from posthog.hogql_queries.utils.properties import has_negated_cohort_property
 from posthog.hogql_queries.utils.query_compare_to_date_range import QueryCompareToDateRange
 from posthog.hogql_queries.utils.query_date_range import QueryDateRange
 from posthog.hogql_queries.utils.query_previous_period_date_range import QueryPreviousPeriodDateRange
@@ -293,6 +294,7 @@ class TrendsQueryRunner(AnalyticsQueryRunner[TrendsQueryResponse]):
                 query.compareFilter.compare = True
 
         self.hogql_settings = hogql_settings
+        self._picks_in_cohort_via: bool | None = None
         super().__init__(
             query,
             team=team,
@@ -1239,15 +1241,13 @@ class TrendsQueryRunner(AnalyticsQueryRunner[TrendsQueryResponse]):
         return [get_series_custom_name(node, action_names) for node in series_query["series"]]
 
     def update_hogql_modifiers(self) -> None:
-        if (
-            self.modifiers.inCohortVia == InCohortVia.AUTO
-            and self.query.breakdownFilter is not None
-            and self.query.breakdownFilter.breakdown_type == "cohort"
-            and isinstance(self.query.breakdownFilter.breakdown, list)
-            and len(self.query.breakdownFilter.breakdown) > 1
-            and not any(value == "all" for value in self.query.breakdownFilter.breakdown)
-        ):
-            self.modifiers.inCohortVia = InCohortVia.LEFTJOIN_CONJOINED
+        # Dashboard filters call this again, so remember whether the caller left the cohort mode for us to pick.
+        if self._picks_in_cohort_via is None:
+            self._picks_in_cohort_via = self.modifiers.inCohortVia == InCohortVia.AUTO
+        if self._picks_in_cohort_via:
+            self.modifiers.inCohortVia = (
+                InCohortVia.LEFTJOIN_CONJOINED if self._can_conjoin_cohort_breakdown() else InCohortVia.AUTO
+            )
 
         datawarehouse_modifiers = []
         for series in self.query.series:
@@ -1266,6 +1266,21 @@ class TrendsQueryRunner(AnalyticsQueryRunner[TrendsQueryResponse]):
         self.modifiers.sessionPropertyPreAggregation = (
             self._has_session_breakdown() and self._team_flag_session_property_pre_aggregation()
         )
+
+    def _can_conjoin_cohort_breakdown(self) -> bool:
+        breakdown_filter = self.query.breakdownFilter
+        if (
+            breakdown_filter is None
+            or breakdown_filter.breakdown_type != "cohort"
+            or not isinstance(breakdown_filter.breakdown, list)
+            or len(breakdown_filter.breakdown) <= 1
+            or any(value == "all" for value in breakdown_filter.breakdown)
+        ):
+            return False
+        # The conjoined resolver cannot express NOT IN COHORT and raises on it.
+        if has_negated_cohort_property(self.query.model_dump(mode="json")):
+            return False
+        return not (self.query.filterTestAccounts and has_negated_cohort_property(self.team.test_account_filters))
 
     def _has_session_breakdown(self) -> bool:
         filter = self.query.breakdownFilter
