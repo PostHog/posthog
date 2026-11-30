@@ -2379,6 +2379,13 @@ def _route_assistant_event(
     ):
         return ROUTE_HANDLED_LOCALLY
     if not (fields.slack_user_id and fields.dm_channel_id and fields.thread_ts):
+        logger.info(
+            "slack_app_assistant_event_ignored",
+            reason="missing_fields",
+            event_type=event_type,
+            slack_team_id=slack_team_id,
+            event_id=event_id,
+        )
         return ROUTE_HANDLED_LOCALLY
 
     result = load_integrations(
@@ -2419,6 +2426,15 @@ def _route_assistant_event(
         slack_user_id=fields.slack_user_id,
         event_id=event_id,
     )
+    if event_type == "assistant_thread_started":
+        # Captured before the membership check, so the event counts every time Slack opens the agent container,
+        # including for a person who is not linked to a PostHog user yet.
+        capture_slack_event(
+            probe,
+            "slack app assistant thread started",
+            slack_user_id=fields.slack_user_id,
+            posthog_user=resolution.user,
+        )
     if resolution.user is None:
         # The Slack user isn't a resolvable org member — tell them why (DMs only).
         if event_type == "message":
@@ -2427,9 +2443,6 @@ def _route_assistant_event(
     posthog_user = resolution.user
 
     if event_type == "assistant_thread_started":
-        capture_slack_event(
-            probe, "slack app assistant thread started", slack_user_id=fields.slack_user_id, posthog_user=posthog_user
-        )
         return _handle_assistant_thread_started(SlackIntegration(probe), fields.dm_channel_id, fields.thread_ts)
     if event_type == "assistant_thread_context_changed":
         _store_assistant_channel_context(probe.id, fields.dm_channel_id, fields.thread_ts, fields.viewed_channel_id)
