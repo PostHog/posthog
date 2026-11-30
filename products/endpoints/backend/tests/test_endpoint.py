@@ -1381,8 +1381,10 @@ class TestEndpointTags(ClickhouseTestMixin, APIBaseTest):
             )
         )
         self.assertEqual([log["activity"] for log in logs], ["created"], logs)
+        detail = logs[0]["detail"]
+        assert detail is not None
         self.assertEqual(
-            [(c["field"], c["after"]) for c in logs[0]["detail"]["changes"]],
+            [(c["field"], c["after"]) for c in detail["changes"]],
             [("tags", ["alpha", "beta"])],
         )
 
@@ -1406,8 +1408,10 @@ class TestEndpointTags(ClickhouseTestMixin, APIBaseTest):
             ActivityLog.objects.filter(team_id=self.team.id, scope="Endpoint", activity="updated").values("detail")
         )
         self.assertEqual(len(logs), 1, logs)
+        detail = logs[0]["detail"]
+        assert detail is not None
         self.assertEqual(
-            [(c["field"], c["before"], c["after"]) for c in logs[0]["detail"]["changes"]],
+            [(c["field"], c["before"], c["after"]) for c in detail["changes"]],
             [("tags", ["alpha", "beta"], ["gamma"])],
         )
 
