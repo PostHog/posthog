@@ -36,7 +36,8 @@ from products.signals.backend.scout_harness.slack_delivery import (
     ScoutSlackPermanentDeliveryError,
     post_scout_message_to_slack,
 )
-from products.signals.backend.scout_harness.tools.messages import MESSAGE_REFUSALS_METADATA_KEY
+from products.signals.backend.scout_harness.tools.messages import MESSAGE_REFUSALS_METADATA_KEY, list_messages
+from products.signals.backend.scout_harness.tools.runs import get_run, runs_by_id, runs_version
 from products.signals.backend.test.test_scout_harness_api import _authenticate_as_scout, _make_run
 from products.skills.backend.models.skills import LLMSkill
 
@@ -290,6 +291,122 @@ class TestSendMessageAPI(_MessagesFixture, APIBaseTest):
         assert (row.status, row.report_id) == (SignalScoutMessage.Status.QUEUED, report.id)
 
 
+class TestListMessagesAPI(_MessagesFixture, APIBaseTest):
+    def _list(self, *, enabled: bool = True, **params: Any) -> Any:
+        with _messaging(enabled):
+            return self.client.get(f"/api/projects/{self.team.id}/signals/scout/messages/", params)
+
+    def _seed(self) -> dict[str, Any]:
+        TaskRun = apps.get_model("tasks", "TaskRun")
+        earlier = self._run(task_run_status=TaskRun.Status.COMPLETED)
+        report = self._report(earlier)
+        sent = self._message(
+            earlier, key="pr-1", status=SignalScoutMessage.Status.SENT, report=report, title="Checkout broke"
+        )
+        SignalScoutMessageDelivery.all_teams.create(
+            team_id=self.team.id,
+            message=sent,
+            target_type=SignalScoutMessageDelivery.TargetType.SLACK_DM,
+            target_id="U0123ABC456",
+            integration_id=self.integration.id,
+            status=SignalScoutMessageDelivery.Status.FAILED,
+            error_code="user_not_found",
+        )
+        dry_run = self._run(skill_name="signals-scout-errors")
+        self._message(dry_run, key="pr-2", status=SignalScoutMessage.Status.DRY_RUN, body="A new spike")
+        later = self._run(task_run_status=TaskRun.Status.COMPLETED)
+        self._message(
+            later,
+            key="pr-3",
+            status=SignalScoutMessage.Status.DROPPED,
+            drop_reason=SignalScoutMessage.DropReason.OVER_CAP,
+            route_key="weekly",
+        )
+        now = timezone.now()
+        for age_hours, key in ((3, "pr-1"), (2, "pr-2"), (1, "pr-3")):
+            SignalScoutMessage.all_teams.filter(team_id=self.team.id, dedupe_key=key).update(
+                created_at=now - timedelta(hours=age_hours)
+            )
+        other_team = Team.objects.create(organization=self.organization, name="other")
+        self._message(_make_run(other_team), key="pr-other", status=SignalScoutMessage.Status.SENT)
+        return {"report": report, "dry_run": dry_run, "cutoff": now - timedelta(minutes=150)}
+
+    def test_flag_off_hides_the_list(self) -> None:
+        self._seed()
+
+        response = self._list(enabled=False)
+
+        assert response.status_code == status.HTTP_404_NOT_FOUND
+
+    def test_lists_every_outcome_newest_first_with_deliveries_for_this_project_only(self) -> None:
+        self._seed()
+
+        response = self._list()
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        rows = response.json()
+        assert [(row["dedupe_key"], row["status"], row["drop_reason"]) for row in rows] == [
+            ("pr-3", "dropped", "over_cap"),
+            ("pr-2", "dry_run", None),
+            ("pr-1", "sent", None),
+        ]
+        assert [len(row["deliveries"]) for row in rows] == [0, 0, 1]
+        assert rows[2]["deliveries"][0] | {"updated_at": None} == {
+            "target_type": "slack_dm",
+            "target_id": "U0123ABC456",
+            "status": "failed",
+            "error_code": "user_not_found",
+            "updated_at": None,
+        }
+        with self.assertNumQueries(2):
+            list_messages(team_id=self.team.id)
+
+    @parameterized.expand(
+        [
+            ("status", lambda seeded: {"status": "dry_run"}, ["pr-2"]),
+            ("route", lambda seeded: {"route": "weekly"}, ["pr-3"]),
+            ("skill_name", lambda seeded: {"skill_name": "signals-scout-errors"}, ["pr-2"]),
+            ("run_id", lambda seeded: {"run_id": str(seeded["dry_run"].id)}, ["pr-2"]),
+            ("report_id", lambda seeded: {"report_id": str(seeded["report"].id)}, ["pr-1"]),
+            ("text_in_title", lambda seeded: {"text": "checkout"}, ["pr-1"]),
+            ("text_in_body", lambda seeded: {"text": "spike"}, ["pr-2"]),
+            ("date_to", lambda seeded: {"date_to": seeded["cutoff"].isoformat()}, ["pr-1"]),
+            ("date_from", lambda seeded: {"date_from": seeded["cutoff"].isoformat()}, ["pr-3", "pr-2"]),
+            ("limit", lambda seeded: {"limit": 1}, ["pr-3"]),
+        ]
+    )
+    def test_filters_narrow_the_list(self, _name: str, params: Any, expected: list[str]) -> None:
+        seeded = self._seed()
+
+        response = self._list(**params(seeded))
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert [row["dedupe_key"] for row in response.json()] == expected
+
+    @parameterized.expand(
+        [
+            ("scout_scope_only", ["signal_scout:read"], False),
+            ("with_report_scope", ["signal_scout:read", "task:read"], True),
+        ]
+    )
+    def test_title_and_body_need_report_read_access(self, _name: str, scopes: list[str], visible: bool) -> None:
+        self._seed()
+        raw = self.create_personal_api_key_with_scopes(scopes)
+        self.client.logout()
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {raw}")
+
+        response = self._list(status="sent")
+        search = self._list(text="checkout")
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        [row] = response.json()
+        assert row["report_id"] is not None
+        assert (row["dedupe_key"], row["title"], row["body"]) == (
+            ("pr-1", "Checkout broke", "Body") if visible else (None, None, None)
+        )
+        assert search.status_code == (status.HTTP_200_OK if visible else status.HTTP_403_FORBIDDEN), search.json()
+
+
 class TestResolveScoutMessageCap(SimpleTestCase):
     @parameterized.expand(
         [
@@ -428,7 +545,12 @@ class TestScoutMessageRoutesConfigAPI(_MessagesFixture, APIBaseTest):
         )
 
         with (
-            patch(_FLAG_PAYLOAD, return_value={"default_team_config": {"max_scout_messages_per_day": 10}}),
+            patch(
+                _FLAG_PAYLOAD,
+                return_value={
+                    "default_team_config": {"max_scout_messages_per_day": 10, "default_scout_messages_per_day": 4}
+                },
+            ),
             patch("products.signals.backend.scout_harness.views.has_skill_editor_access", return_value=skill_editor),
         ):
             response = self.client.patch(
@@ -443,6 +565,7 @@ class TestScoutMessageRoutesConfigAPI(_MessagesFixture, APIBaseTest):
         if expected_status == status.HTTP_200_OK:
             assert expected_stored is not None
             assert response.json()["message_cap"] == min(expected_stored, 10)
+            assert (response.json()["message_cap_default"], response.json()["message_cap_ceiling"]) == (4, 10)
 
     def test_an_upsert_with_an_empty_list_clears_the_stored_routes(self) -> None:
         LLMSkill.objects.create(team=self.team, name="signals-scout-foo", description="d", body="watch")
@@ -572,6 +695,28 @@ class TestSendQueuedScoutMessages(_MessagesFixture, BaseTest):
         published = {call.kwargs["output_id"] for call in enqueue.call_args_list}
         assert str(unpublished.pk) in published
         assert len(published) == 2
+
+
+class TestRunSentMessageCount(_MessagesFixture, BaseTest):
+    def test_run_reads_count_only_sent_messages_and_a_late_send_changes_the_runs_version(self) -> None:
+        run = self._run()
+        quiet = self._run()
+        self._message(run, key="sent", status=SignalScoutMessage.Status.SENT)
+        self._message(run, key="dry", status=SignalScoutMessage.Status.DRY_RUN)
+        self._message(run, key="dropped", status=SignalScoutMessage.Status.DROPPED, drop_reason="over_cap")
+        late = self._message(run, key="late", status=SignalScoutMessage.Status.QUEUED)
+        version_before = runs_version(team_id=self.team.id, run_ids=[run.id, quiet.id])
+
+        counts_before = {
+            row.run_id: row.sent_message_count for row in runs_by_id(team_id=self.team.id, run_ids=[run.id, quiet.id])
+        }
+        late.status = SignalScoutMessage.Status.SENT
+        late.save(update_fields=["status"])
+        detail = get_run(team_id=self.team.id, run_id=str(run.id))
+
+        assert counts_before == {str(run.id): 1, str(quiet.id): 0}
+        assert detail is not None and detail.sent_message_count == 2
+        assert runs_version(team_id=self.team.id, run_ids=[run.id, quiet.id]) != version_before
 
 
 class TestReapedRunSendsQueuedMessages(_MessagesFixture, BaseTest):

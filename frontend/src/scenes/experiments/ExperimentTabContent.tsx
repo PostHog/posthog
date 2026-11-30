@@ -4,8 +4,9 @@ import { LemonBanner, LemonSkeleton, Link } from '@posthog/lemon-ui'
 
 import type { FeatureFlagType } from '~/types'
 
-import { CreateDraftExperimentCard } from './ExperimentTabContent/CreateDraftExperimentCard'
-import { RelatedExperimentsTable } from './ExperimentTabContent/RelatedExperimentsTable'
+import { CreateDraftExperimentCard } from 'products/experiments/frontend/components/ExperimentTabContent/CreateDraftExperimentCard'
+import { RelatedExperimentsTable } from 'products/experiments/frontend/components/ExperimentTabContent/RelatedExperimentsTable'
+
 import { experimentTabLogic } from './experimentTabLogic'
 import { featureFlagEligibleForExperiment } from './utils'
 

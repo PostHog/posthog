@@ -9,7 +9,7 @@ import { adventCalendarLogic } from '../adventCalendarLogic'
 import { ADVENT_LAST_DAY } from '../adventContent'
 import { AdventDoor, AdventPoint } from '../adventGraph'
 import { adventPaletteStyle } from '../adventPalette'
-import { useAdventEscape } from '../useAdventEscape'
+import { useAdventStageKeys } from '../useAdventStageKeys'
 import { useAdventStageSize } from '../useAdventStageSize'
 import { AdventFlowCard } from './AdventFlowCard'
 import { AdventFlowEdges } from './AdventFlowEdges'
@@ -23,11 +23,9 @@ import { useAdventFlowWake } from './useAdventFlowWake'
 const DOT_GAP = 36
 export const ADVENT_FLOW_OPENING_MS = 2400
 const OPENING_STYLE = { '--advent-flow-opening': `${ADVENT_FLOW_OPENING_MS}ms` } as CSSProperties
-const SHOWN_NODE_AT = 0.65
 
 export interface AdventFlowView {
     toStage: (point: AdventPoint) => AdventPoint
-    showNode: (nodeId: string) => void
 }
 
 export interface AdventFlowStageProps {
@@ -81,25 +79,23 @@ export function AdventFlowStage({
         clearSelection()
         hover.clearHover()
     }, [clearSelection, hover])
-    useAdventEscape(!!revealingDoor, finishReveal, dismiss)
+    useAdventStageKeys(ref, !!revealingDoor, finishReveal, dismiss)
     useAdventFlowWake(ref)
 
     const view: AdventFlowView = {
         toStage: ({ x, y }) => rectOnStage({ x, y, width: 0, height: 0 }),
-        showNode: (nodeId) => {
-            const node = layout.nodes.find((candidate) => candidate.id === nodeId)
-            if (!isRows && node && track.current) {
-                track.current.scrollTop = (node.tile.y + node.tile.height) * zoom - stage.height * SHOWN_NODE_AT
-            }
-        },
     }
     const onTrackClick = (event: MouseEvent): void => {
         if (!(event.target as Element).closest('button')) {
-            dismiss()
+            if (revealingDoor) {
+                finishReveal()
+            } else {
+                dismiss()
+            }
         }
     }
     const onColumnScroll = (): void => {
-        if (revealingDoor || hover.card.current?.doorId) {
+        if (!revealingDoor && hover.card.current?.doorId) {
             dismiss()
         }
     }
@@ -127,7 +123,11 @@ export function AdventFlowStage({
                 <>
                     <div
                         ref={track}
-                        className={cn('AdventFlowStage__track', !isRows && 'AdventFlowStage__track--column')}
+                        className={cn(
+                            'AdventFlowStage__track',
+                            !isRows && 'AdventFlowStage__track--column',
+                            !isRows && !!revealingDoor && 'AdventFlowStage__track--opening'
+                        )}
                         onScroll={isRows ? undefined : onColumnScroll}
                         onClick={onTrackClick}
                     >

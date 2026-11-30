@@ -3869,6 +3869,8 @@ export type WebAnalyticsSampling = {
 export interface WebAnalyticsQueryModifiers {
     /** Serve web overview and stats table queries from the dimensional precompute tables when they hold ready data for the whole date range. Falls back to the normal path otherwise. */
     useDimensionalTables?: boolean
+    /** Serve the Page, Entry page and Exit page breakdowns from the dimensional tables by first picking the paths with the most views, then computing the metrics for those paths only. Unset, a per-project flag decides. */
+    useDimensionalTopKPaths?: boolean
 }
 
 interface WebAnalyticsQueryBase<R extends Record<string, any>> extends DataNode<R> {

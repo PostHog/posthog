@@ -29,7 +29,7 @@ export const STACK = {
     personhogReadinessUrl: 'http://127.0.0.1:9101/_readiness',
     kafkaContainer: 'posthog-kafka-1',
     composeProject: 'posthog',
-    templates: ['template-email', 'template-webhook'],
+    templates: ['template-email', 'template-webhook', 'template-source-webhook'],
 }
 
 export type Hogli = { command: string; cwd: string }
@@ -363,7 +363,8 @@ export async function syncTemplates(
 export async function withPostgres<T>(
     run: (client: Client) => Promise<T>,
     connectionString = STACK.postgresUrl,
-    statementTimeoutMs = PROBE_TIMEOUT_MS
+    statementTimeoutMs = PROBE_TIMEOUT_MS,
+    settled?: () => void
 ): Promise<T> {
     const client = new Client({
         connectionString,
@@ -382,6 +383,7 @@ export async function withPostgres<T>(
             cause: error,
         })
     } finally {
+        settled?.()
         await client.end().catch(() => undefined)
     }
 }

@@ -57,6 +57,7 @@ describe('AdventRaffleFlowStage', () => {
     const door = (day: number): HTMLElement =>
         document.querySelector(`[data-attr="advent-door-${day}"], [data-attr="advent-hog-${day}"]`) as HTMLElement
     const flight = (): HTMLElement | null => document.querySelector('[data-attr="advent-ticket-flight"]')
+    const track = (): HTMLElement => document.querySelector('.AdventFlowStage__track') as HTMLElement
     const advance = async (...steps: number[]): Promise<void> => {
         for (const step of steps) {
             await act(async () => {
@@ -98,7 +99,7 @@ describe('AdventRaffleFlowStage', () => {
         expect(goldDays).toHaveLength(tickets.length)
     })
 
-    it('opens the card on the present once its opening has played', async () => {
+    it('opens door 24 into the present with the heart hoggy, then its card once the opening has played', async () => {
         useMocks(calendarMocks([]))
         await renderOn(new Date(2026, 11, 24, 9, 0), DAYS.slice(0, 23), DESKTOP)
 
@@ -107,26 +108,44 @@ describe('AdventRaffleFlowStage', () => {
         const beforeTheEnd = screen.queryByRole('dialog')
         await advance(200, 100)
         const card = screen.getByLabelText('Heart')
+        const openDoor = screen.getByLabelText('Door 24, open: Heart')
 
         expect([
+            !!within(openDoor).queryByAltText('Heart'),
             beforeTheEnd,
             screen.queryByRole('dialog') === card,
-            card.getAttribute('data-open'),
             !!within(card).queryByText('Open each door on its day to enter the raffle.'),
-        ]).toEqual([null, true, 'true', true])
+        ]).toEqual([true, null, true, true])
     })
 
-    it('holds the ticket flight while the door card covers the phone column', async () => {
-        useMocks(calendarMocks([1]))
-        await renderOn(new Date(2026, 11, 3, 9, 0), [1, 2], PHONE)
+    it.each([
+        ['its close button', 40, (card: HTMLElement) => fireEvent.click(within(card).getByLabelText('Close'))],
+        ['a scroll that carries the door above the stage', 4000, () => fireEvent.scroll(track())],
+    ])(
+        'holds the ticket flight while the door card covers the phone column, then flies it out below the stage once %s closes the card',
+        async (_, scrollTop, close) => {
+            useMocks(calendarMocks([1]))
+            await renderOn(new Date(2026, 11, 3, 9, 0), [1, 2], PHONE)
+            act(() => {
+                track().scrollTop = 40
+            })
 
-        act(() => fireEvent.click(door(3)))
-        await advance(ADVENT_FLOW_OPENING_MS, 200, 100)
-        const card = screen.getByLabelText('Scientist')
-        const isFlyingUnderTheCard = !!flight()
-        act(() => fireEvent.click(within(card).getByLabelText('Close')))
-        await advance(300, 300, 100)
+            act(() => fireEvent.click(door(3)))
+            await advance(ADVENT_FLOW_OPENING_MS, 200, 100)
+            const card = screen.getByLabelText('Scientist')
+            const isFlyingUnderTheCard = !!flight()
+            act(() => {
+                track().scrollTop = scrollTop
+                close(card)
+            })
+            await advance(300, 300, 100)
 
-        expect([isFlyingUnderTheCard, !!flight()]).toEqual([false, true])
-    })
+            expect([
+                isFlyingUnderTheCard,
+                !!flight(),
+                track().scrollTop,
+                parseFloat(flight()?.style.top ?? '') >= PHONE.height,
+            ]).toEqual([false, true, scrollTop, true])
+        }
+    )
 })

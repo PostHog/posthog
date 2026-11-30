@@ -90,14 +90,23 @@ class _InvoiceLineNumberer:
         return row
 
 
-def _explode_bandwidth(row: dict[str, Any]) -> list[dict[str, Any]]:
-    # One response row is {"<YYYY-MM-DD>": {"incoming_bytes": ..., "outgoing_bytes": ...}, ...}.
-    instance_id = row["instance_id"]
-    return [
-        {"instance_id": instance_id, "date": date, **usage}
-        for date, usage in row.items()
-        if date != "instance_id" and isinstance(usage, dict)
-    ]
+class _BandwidthExploder:
+    """Turns one bandwidth response, keyed by UTC date, into one row per date."""
+
+    def __init__(self, id_key: str) -> None:
+        self._id_key = id_key
+
+    def __call__(self, row: dict[str, Any]) -> list[dict[str, Any]]:
+        # One response row is {"<YYYY-MM-DD>": {"incoming_bytes": ..., "outgoing_bytes": ...}, ...}.
+        parent_id = row[self._id_key]
+        return [
+            {self._id_key: parent_id, "date": date, **usage}
+            for date, usage in row.items()
+            if date != self._id_key and isinstance(usage, dict)
+        ]
+
+
+BANDWIDTH_ID_KEYS: dict[str, str] = {"instance_bandwidth": "instance_id", "bare_metal_bandwidth": "bare_metal_id"}
 
 
 def _fanout_resource(api_key: str, config: VultrEndpointConfig, team_id: int, job_id: str) -> Resource:
@@ -125,8 +134,8 @@ def _fanout_resource(api_key: str, config: VultrEndpointConfig, team_id: int, jo
     )
     if config.name == "invoice_items":
         return resource.add_map(_InvoiceLineNumberer())
-    if config.name == "instance_bandwidth":
-        return resource.add_map(_explode_bandwidth)
+    if config.name in BANDWIDTH_ID_KEYS:
+        return resource.add_map(_BandwidthExploder(BANDWIDTH_ID_KEYS[config.name]))
     return resource
 
 
@@ -153,6 +162,11 @@ def vultr_source(
 VULTR_IP_BLOCK_ERROR = (
     "Your Vultr API key is being blocked. Check the API key's IP access control list in the Vultr customer portal."
 )
+VULTR_ACCOUNT_ACCESS_ERROR = (
+    "Your Vultr API key cannot read the account details. A sub-user key needs access to the account, "
+    "and the key's IP access control list must allow PostHog. Use a key with that access, or turn off the account table."
+)
+ACCOUNT_PERMISSION_REASON = "This API key cannot read the Vultr account details."
 
 
 def _probe(api_key: str, path: str, params: Optional[dict[str, Any]] = None) -> tuple[Optional[int], Optional[str]]:
@@ -190,9 +204,16 @@ def validate_credentials(api_key: str, schema_name: Optional[str] = None) -> tup
     if status == 401:
         return False, "Invalid Vultr API key. Generate a new key in the Vultr customer portal and try again."
     if status == 403:
-        if schema_name is None:
+        if schema_name is None or schema_name == "account":
             data_status, data_error = _probe(api_key, "/v2/instances", params={"per_page": 1})
             if data_error is None and data_status == 200:
-                return True, None
+                # The key can read data, so the 403 is a sub-user ACL, not an IP block.
+                return (True, None) if schema_name is None else (False, VULTR_ACCOUNT_ACCESS_ERROR)
         return False, VULTR_IP_BLOCK_ERROR
     return False, f"Unexpected response from Vultr (HTTP {status})."
+
+
+def account_permission(api_key: str) -> Optional[str]:
+    """The reason the key cannot sync the account table, or None. Only a 403 counts as a denial."""
+    status, _ = _probe(api_key, "/v2/account")
+    return ACCOUNT_PERMISSION_REASON if status == 403 else None
