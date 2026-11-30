@@ -2653,7 +2653,7 @@ export const experimentLogic = kea<experimentLogicType>([
                             trigger
                         )
                     }
-                    return health
+                    return health ?? (trigger === 'results_run' ? healthBefore : null)
                 },
             },
         ],

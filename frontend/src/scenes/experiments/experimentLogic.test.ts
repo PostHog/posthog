@@ -2990,6 +2990,26 @@ describe('experimentLogic', () => {
                 .toNotHaveDispatchedActions(['loadExperimentHealthFailure'])
                 .toMatchValues({ experimentHealth: null, experimentWarning: { key: 'running_but_flag_disabled' } })
         })
+
+        it('keeps the previous answer when the recheck after a results run fails', async () => {
+            const health: ExperimentHealthApi = { findings: [healthFinding('no_metric', null)], checks: [] }
+            const answers = [
+                [200, health],
+                [500, { detail: 'Server error' }],
+            ]
+            useMocks({ get: { [healthUrl]: () => answers.shift() } })
+            const keyedLogic = mountKeyedLogic()
+            keyedLogic.actions.setExperiment(createExperiment({ id: 7, ...running }))
+            await expectLogic(keyedLogic, () => {
+                keyedLogic.actions.loadExperimentHealth('experiment_load')
+            }).toDispatchActions(['loadExperimentHealthSuccess'])
+
+            await expectLogic(keyedLogic, () => {
+                keyedLogic.actions.loadExperimentHealth('results_run')
+            })
+                .toDispatchActions(['loadExperimentHealthSuccess'])
+                .toMatchValues({ experimentHealth: health })
+        })
     })
 
     describe('health finding events', () => {

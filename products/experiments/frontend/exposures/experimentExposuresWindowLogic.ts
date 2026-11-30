@@ -1,7 +1,11 @@
 import { MakeLogicType, actions, afterMount, connect, kea, key, listeners, path, props } from 'kea'
 
 import { type ExperimentHealthLoadTrigger, experimentLogic } from 'scenes/experiments/experimentLogic'
-import { type RecalculationPayload, experimentMetricsLogic } from 'scenes/experiments/experimentMetricsLogic'
+import {
+    RECALCULATION_STATUSES,
+    type RecalculationPayload,
+    experimentMetricsLogic,
+} from 'scenes/experiments/experimentMetricsLogic'
 
 import type { Experiment, ExperimentIdType } from '~/types'
 
@@ -41,10 +45,16 @@ export type experimentExposuresWindowLogicType = MakeLogicType<
     experimentExposuresWindowLogicMeta
 >
 
+const landedRunId = (recalculation: RecalculationPayload | null): string | null =>
+    recalculation?.status === RECALCULATION_STATUSES.completed ||
+    recalculation?.status === RECALCULATION_STATUSES.failed
+        ? recalculation.id
+        : null
+
 /**
- * Reloads the exposures and the health when the window of the metric results moves, so all three end together.
- * Separate from experimentLogic because that logic is keyed by id and cannot connect to the metrics logic,
- * which needs the experiment in its props.
+ * Reloads the exposures when the window of the metric results moves, so both end together, and the health when a
+ * results run lands. Separate from experimentLogic because that logic is keyed by id and cannot connect to the
+ * metrics logic, which needs the experiment in its props.
  */
 export const experimentExposuresWindowLogic = kea<experimentExposuresWindowLogicType>([
     props({} as ExperimentExposuresWindowLogicProps),
@@ -68,13 +78,16 @@ export const experimentExposuresWindowLogic = kea<experimentExposuresWindowLogic
         syncExposuresWindow: true,
     }),
     listeners(({ actions, values, selectors }) => ({
-        /** Every poll dispatches this action, so react only when the window moves, not on every poll. */
+        /** Every poll dispatches this action, so react only when a run lands or the window moves. */
         setCurrentRecalculation: (_, __, ___, previousState) => {
+            const previous = selectors.currentRecalculation(previousState)
+            const landed = landedRunId(values.currentRecalculation)
+            // The health request on page load already read the first run, so only a later run reloads it. A run
+            // that keeps the window, such as a retry or any run of a stopped experiment, can still change a check.
+            if (previous !== null && landed !== null && landed !== landedRunId(previous)) {
+                actions.loadExperimentHealth('results_run')
+            }
             if (selectors.resultsQueryTo(previousState) !== values.resultsQueryTo) {
-                // The health request on page load already read the first run, so only a later run reloads it.
-                if (selectors.currentRecalculation(previousState) !== null) {
-                    actions.loadExperimentHealth('results_run')
-                }
                 actions.syncExposuresWindow()
             }
         },
