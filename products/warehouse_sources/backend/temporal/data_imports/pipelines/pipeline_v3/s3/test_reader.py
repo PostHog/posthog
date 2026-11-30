@@ -5,9 +5,16 @@ from unittest.mock import MagicMock, patch
 
 import pyarrow as pa
 import pyarrow.parquet as pq
+import botocore.exceptions
+from aiohttp import ClientPayloadError
 from fsspec.implementations.memory import MemoryFileSystem
 from parameterized import parameterized
 
+from posthog.temporal.common.errors import NonReportableError
+
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.errors import (
+    TransientObjectStoreError,
+)
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.hogql_schema import HogQLSchema
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.s3 import reader
 
@@ -19,6 +26,23 @@ def _fresh_shared_client():
     reader._shared_s3 = None
     yield
     reader._shared_s3 = None
+
+
+@pytest.fixture(autouse=True)
+def _no_retry_delay():
+    with patch(f"{_READER}._TRUNCATED_READ_RETRY_DELAY_SECONDS", 0):
+        yield
+
+
+_TRUNCATED_READS = [
+    ClientPayloadError(
+        "Response payload is not completed: <ContentLengthError: 400, "
+        "message='Not enough data to satisfy content length header.'>"
+    ),
+    botocore.exceptions.ResponseStreamingError(error="Connection broken"),
+    botocore.exceptions.IncompleteReadError(actual_bytes=10, expected_bytes=20),
+]
+_TRUNCATED_READ_IDS = ["aiohttp_payload", "botocore_streaming", "botocore_incomplete"]
 
 
 def _client(open_error: Exception | None = None) -> MagicMock:
@@ -43,10 +67,17 @@ class TestReadParquetClientReuse:
 
         mock_get_client.assert_called_once_with(skip_instance_cache=True)
 
+    @pytest.mark.parametrize(
+        "error",
+        [RuntimeError("Event loop is closed"), *_TRUNCATED_READS],
+        ids=["loop_closed", *_TRUNCATED_READ_IDS],
+    )
     @patch(f"{_READER}.pq.read_table", return_value=pa.table({"id": [1]}))
     @patch(f"{_READER}.get_s3_client")
-    def test_a_client_whose_loop_is_gone_is_rebuilt_once(self, mock_get_client: MagicMock, _read: MagicMock) -> None:
-        dead, live = _client(RuntimeError("Event loop is closed")), _client()
+    def test_a_failed_read_is_retried_once_on_a_new_client(
+        self, mock_get_client: MagicMock, _read: MagicMock, error: Exception
+    ) -> None:
+        dead, live = _client(error), _client()
         mock_get_client.side_effect = [dead, live]
 
         table = reader.read_parquet("s3://bucket/a.parquet")
@@ -54,6 +85,20 @@ class TestReadParquetClientReuse:
         assert table.num_rows == 1
         assert mock_get_client.call_count == 2
         live.open.assert_called_once_with("bucket/a.parquet", "rb")
+
+    @pytest.mark.parametrize("error", _TRUNCATED_READS, ids=_TRUNCATED_READ_IDS)
+    @patch(f"{_READER}.get_s3_client")
+    def test_a_read_truncated_twice_fails_as_a_transient_object_store_error(
+        self, mock_get_client: MagicMock, error: Exception
+    ) -> None:
+        mock_get_client.side_effect = [_client(error), _client(error)]
+
+        with pytest.raises(TransientObjectStoreError) as exc_info:
+            reader.read_parquet("s3://bucket/a.parquet")
+
+        assert isinstance(exc_info.value, NonReportableError)
+        assert exc_info.value.__cause__ is error
+        assert mock_get_client.call_count == 2
 
     @pytest.mark.parametrize(
         "error",

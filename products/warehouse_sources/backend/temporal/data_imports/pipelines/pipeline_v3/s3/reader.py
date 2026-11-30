@@ -1,3 +1,4 @@
+import time
 import threading
 from collections.abc import Callable
 from typing import Any
@@ -6,8 +7,16 @@ import pyarrow as pa
 import structlog
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
+import botocore.exceptions
+from aiohttp import ClientPayloadError
 
 from products.data_warehouse.backend.facade.api import get_s3_client
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.errors import (
+    TransientObjectStoreError,
+)
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.ops import (
+    OBJECT_STORE_TRANSIENT_MESSAGE,
+)
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.s3.common import strip_s3_protocol
 
 logger = structlog.get_logger(__name__)
@@ -18,6 +27,16 @@ logger = structlog.get_logger(__name__)
 # client and credential resolution, which is why it is not rebuilt per batch.
 _shared_lock = threading.Lock()
 _shared_s3: Any = None
+
+# A body that S3 closed before the declared length arrived. s3fs retries ClientPayloadError inside one
+# call, so one of these reaching us means those retries are spent. The object is intact, so a new read
+# after a short pause usually succeeds.
+_TRUNCATED_READ_ERRORS = (
+    ClientPayloadError,
+    botocore.exceptions.ResponseStreamingError,
+    botocore.exceptions.IncompleteReadError,
+)
+_TRUNCATED_READ_RETRY_DELAY_SECONDS = 1.0
 
 
 def _get_shared_s3() -> Any:
@@ -110,6 +129,17 @@ def _with_shared_s3(read: Callable[[Any, str], pa.Table], s3_path: str) -> pa.Ta
         logger.warning("parquet_read_client_rebuilt", s3_path=s3_path, error=str(e))
         _discard_shared_s3(s3)
         return read(_get_shared_s3(), s3_path_without_protocol)
+    except _TRUNCATED_READ_ERRORS as e:
+        logger.warning("parquet_read_truncated_retrying", s3_path=s3_path, error=str(e))
+        # A new client also drops a pooled connection that the failed read can leave broken.
+        _discard_shared_s3(s3)
+        time.sleep(_TRUNCATED_READ_RETRY_DELAY_SECONDS)
+        try:
+            return read(_get_shared_s3(), s3_path_without_protocol)
+        except _TRUNCATED_READ_ERRORS as retry_error:
+            # NonReportable, so the batch consumer still retries the batch but a long outage does not
+            # open an error tracking issue when the batch uses all of its attempts.
+            raise TransientObjectStoreError(OBJECT_STORE_TRANSIENT_MESSAGE) from retry_error
 
 
 def read_parquet(s3_path: str) -> pa.Table:
