@@ -1,4 +1,5 @@
 import gzip
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -271,8 +272,9 @@ def test_balance_statements_can_stop_after_a_profile_with_no_balances() -> None:
             activate_safe_point(stop_after_empty_balance, covers_framework_checkpoints=False),
             pytest.raises(RuntimeError) as error,
         ):
-            response = source.source_for_pipeline(WiseSourceConfig(api_token="wise-token"), manager, inputs)
-            list(response.items())
+            items = source.source_for_pipeline(WiseSourceConfig(api_token="wise-token"), manager, inputs).items()
+            assert isinstance(items, Iterable)
+            list(items)
 
     assert error.value is shutdown
     assert [request.path for request in network.requests_log] == ["/2026Q4/profiles", "/2026Q4/profiles/101/balances"]
