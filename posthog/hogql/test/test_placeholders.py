@@ -84,6 +84,11 @@ class TestParser(SimpleTestCase):
         assert replaced.where is not None and query.where is not None
         self.assertEqual(clear_locations(replaced.where), clear_locations(query.where))
 
+    def test_compare_date_applies_the_date_range_without_bounding_the_query(self) -> None:
+        finder = find_placeholders(parse_select("SELECT {filters.compareDate(toStartOfDay(timestamp))} FROM events"))
+        self.assertTrue(finder.applies_date_range)
+        self.assertFalse(finder.has_date_filters)
+
     def test_find_placeholders_dotted_filters_calls(self):
         # The dotted call forms must count as filters usage too; the Hog VM has no `filters` global.
         # A dotted call on anything else stays an expression placeholder.

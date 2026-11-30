@@ -295,6 +295,16 @@ class TestMetricRunPreparation(APIBaseTest):
         detail = cast(dict, ctx.exception.detail)
         assert expected_field in detail
 
+    def test_end_override_reaches_a_comparison_that_reads_dates_only_through_compare_date(self) -> None:
+        definition = {
+            "kind": "HogQLQuery",
+            "query": "select {filters.compareDate(toStartOfDay(timestamp))} as day, count() from events "
+            "where {filters.native(null)} group by day",
+            "filters": {"dateRange": {"date_from": "2026-02-01", "date_to": "2026-02-08"}},
+        }
+        executed = prepare_execution_query(definition, date_to="2026-02-15")
+        assert executed["filters"]["dateRange"] == {"date_from": "2026-02-01", "date_to": "2026-02-15"}
+
 
 class TestMetricRunAttribution(APIBaseTest):
     def setUp(self) -> None:

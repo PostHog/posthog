@@ -44,7 +44,7 @@ def has_executable_definition(metric: Metric) -> bool:
     return metric.definition is not None and metric.definition_kind != MARKDOWN_DEFINITION_KIND
 
 
-def _referenced_names(metric: Metric) -> list[str]:
+def _referenced_names(metric: Metric, database: Database | None) -> list[str]:
     """What the metric reads, by the names its own definition uses.
 
     ``referenced_table_names`` also holds the tables that a non-materialized view's body reads,
@@ -52,17 +52,17 @@ def _referenced_names(metric: Metric) -> list[str]:
     Every other definition kind records direct references already, so it keeps using the field.
     """
     if metric.definition_kind == HOGQL_DEFINITION_KIND and metric.definition:
-        return table_names_as_written(metric.definition)
+        return table_names_as_written(metric.definition, team=metric.team, database=database)
     return metric.referenced_table_names or []
 
 
-def dependency_names(metric: Metric) -> list[str]:
+def dependency_names(metric: Metric, database: Database | None = None) -> list[str]:
     """The tables and views a metric reads, as lineage dependency names.
 
     Catalog metadata tables under `system.` are dropped: they describe the catalog rather than
     feeding the metric, and they have no node.
     """
-    names = {name for name in _referenced_names(metric) if not name.startswith(SYSTEM_TABLE_PREFIX)}
+    names = {name for name in _referenced_names(metric, database) if not name.startswith(SYSTEM_TABLE_PREFIX)}
     if next(definition_nodes(metric.definition, EVENT_SOURCE_KINDS), None) is not None:
         names.add(EVENTS_TABLE_NAME)
     return sorted(names)
@@ -96,7 +96,7 @@ def sync_metric_lineage(metric: Metric, database: Database | None = None) -> Lin
                 delete_metric_node(metric.team, metric.id)
                 return LineageSyncOutcome.REMOVED
             unresolved = sync_metric_to_dag(
-                metric.team, current.id, current.name, dependency_names(current), database=database
+                metric.team, current.id, current.name, dependency_names(current, database), database=database
             )
         return LineageSyncOutcome.UNRESOLVED if unresolved else LineageSyncOutcome.SYNCED
     except Exception as error:

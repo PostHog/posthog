@@ -212,7 +212,13 @@ def _parse_hogql_definition(definition: dict) -> ast.SelectQuery | ast.SelectSet
         _fail("Could not parse the query.", "Check the SQL syntax.")
 
 
-def table_names_as_written(definition: dict, *, keep_table_functions: bool = False) -> list[str]:
+def table_names_as_written(
+    definition: dict,
+    *,
+    keep_table_functions: bool = False,
+    team: Optional[Team] = None,
+    database: Optional[Database] = None,
+) -> list[str]:
     """The tables and views a HogQL definition names in its own query text.
 
     Collected before resolution, which replaces a non-materialized view with its body: a metric that
@@ -220,9 +226,15 @@ def table_names_as_written(definition: dict, *, keep_table_functions: bool = Fal
     default: they generate rows rather than read them, so they are not upstream of the metric. An
     access check keeps them, because a call such as ``a_view()`` reads that view. Not a substitute
     for ``referenced_table_names``, which the catalog's denied-table filter also needs resolved.
+
+    With a ``team``, the definition's stored ``filters`` are expanded into ``{filters}`` first, so a
+    table that only a HogQL property filter names counts too.
     """
+    ast_node = _parse_hogql_definition(definition)
+    if team is not None and find_placeholders(ast_node).has_filters:
+        ast_node = _resolve_stored_filters(ast_node, definition, team, database)
     collector = _TableReferenceCollector(skip_table_functions=not keep_table_functions)
-    collector.visit(_parse_hogql_definition(definition))
+    collector.visit(ast_node)
     return sorted(collector.tables)
 
 
@@ -281,27 +293,35 @@ def _validate_hogql(
             # so validation does the same. prepare_ast_for_printing reuses context.database, so the
             # schema builds once.
             context.database = Database.create_for(team=team, user=user)
-            stored_filters = definition.get("filters")
-            printable = replace_filters(
-                ast_node,
-                HogQLFilters.model_validate(stored_filters) if stored_filters else None,
-                team,
-                context.database,
-            )
-        # The denied-table filter needs the names as written and the tables that the prepared tree
+            printable = _resolve_stored_filters(ast_node, definition, team, context.database)
+        # The denied-table filter needs the names as written and the tables that the compiled query
         # reads. Access control denies a view by its own name, but preparation replaces the view with
-        # its body, and it mutates the tree. So collect once before preparation, after {filters} has
-        # added its own tables, for example through a subquery in a HogQL property filter.
+        # its body and adds joins of its own, such as the person tables behind person.properties. So
+        # collect from the tree before preparation, after {filters} has added its own tables, and
+        # from the tree that preparation returns.
         collector.visit(printable)
-        prepare_ast_for_printing(node=printable, context=context, dialect="clickhouse")
+        prepared = prepare_ast_for_printing(node=printable, context=context, dialect="clickhouse")
     except ExposedHogQLError as e:
         _fail(f"Invalid HogQL query: {e}", "Check that every referenced table and column exists and is accessible.")
     except Exception as e:
         capture_exception(e)
         _fail("Unexpected error resolving the query.", "Simplify the query and try again.")
 
-    collector.visit(printable)
+    if prepared is not None:
+        collector.visit(prepared)
     return definition, sorted(collector.tables)
+
+
+def _resolve_stored_filters(
+    ast_node: ast.SelectQuery | ast.SelectSetQuery, definition: dict, team: Team, database: Optional[Database]
+) -> ast.SelectQuery | ast.SelectSetQuery:
+    stored_filters = definition.get("filters")
+    return replace_filters(
+        ast_node,
+        HogQLFilters.model_validate(stored_filters) if stored_filters else None,
+        team,
+        database,
+    )
 
 
 def _validate_schema_model(definition: dict, model_class: type[BaseModel]) -> tuple[dict, list[str]]:

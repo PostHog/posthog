@@ -68,6 +68,14 @@ def is_filters_predicate_placeholder(node: ast.Placeholder) -> bool:
     )
 
 
+def _is_compare_date(node: ast.Placeholder) -> bool:
+    return (
+        isinstance(node.expr, ast.ExprCall)
+        and isinstance(node.expr.expr, ast.Field)
+        and node.expr.expr.chain == ["filters", "compareDate"]
+    )
+
+
 def _is_null(expr: ast.Expr) -> bool:
     return isinstance(expr, ast.Constant) and expr.value is None
 
@@ -102,8 +110,9 @@ class FindPlaceholders(TraversingVisitor):
         self.has_predicate_filters = False
         # Predicates and date bounds can constrain the query's range; interval and breakdown values cannot.
         self.has_date_filters = False
-        # Like has_date_filters, but false for the forms that opt out of the date range, such as
-        # {filters(null AS timestamp)}. A date range passed to those forms changes nothing.
+        # Whether a date range passed in filters changes the resolved query. False for the forms that
+        # opt out of it, such as {filters(null AS timestamp)}. True for {filters.compareDate(...)},
+        # which bounds nothing but shifts dates by the distance between the two windows.
         self.applies_date_range = False
         self.placeholder_fields: list[list[str | int]] = []  # Did we find simple fields
         self.placeholder_expressions: list[ast.Expr] = []  # Did we find complex expressions
@@ -119,6 +128,9 @@ class FindPlaceholders(TraversingVisitor):
                 self.placeholder_expressions.append(node.expr)
             return
         self.has_filters = True
+        if _is_compare_date(node):
+            self.applies_date_range = True
+            return
         is_predicate = is_filters_predicate_placeholder(node)
         if is_predicate:
             self.has_predicate_filters = True

@@ -184,7 +184,7 @@ class TestValidateMetricDefinition(BaseTest):
             (
                 "cte_excluded",
                 "with monthly as (select count() as c from events) select c from monthly join persons on 1 = 1",
-                ["events", "persons"],
+                ["events", "persons", "raw_persons"],
             ),
             (
                 "cte_shadowing_real_table",
@@ -199,7 +199,7 @@ class TestValidateMetricDefinition(BaseTest):
             (
                 "join_constraint_subquery",
                 "select count() from persons join groups on persons.id in (select person_id from events)",
-                ["events", "groups", "persons"],
+                ["events", "groups", "persons", "raw_groups", "raw_person_distinct_id_overrides", "raw_persons"],
             ),
         ]
     )
@@ -223,6 +223,15 @@ class TestValidateMetricDefinition(BaseTest):
                     "properties": [{"type": "hogql", "key": "1 in (select 1 from signups_view)"}],
                 },
                 ["events", "signups_view"],
+            ),
+            (
+                "person_filter_adds_the_person_tables_its_join_reads",
+                _FILTERS_SQL,
+                {
+                    "dateRange": {"date_from": "-30d"},
+                    "properties": [{"type": "hogql", "key": "pdi.person.properties.plan = 'pro'"}],
+                },
+                ["events", "raw_person_distinct_ids", "raw_persons"],
             ),
             (
                 "saved_view_keeps_its_name_and_the_tables_it_reads",
