@@ -27,7 +27,7 @@ ENDPOINTS: dict[str, SevdeskEndpoint] = {
     "OrderPos": SevdeskEndpoint(path="OrderPos"),
     "CreditNote": SevdeskEndpoint(path="CreditNote"),
     "CreditNotePos": SevdeskEndpoint(path="CreditNotePos"),
-    "Contact": SevdeskEndpoint(path="Contact"),
+    "Contact": SevdeskEndpoint(path="Contact", params={"depth": "1"}),
     "Part": SevdeskEndpoint(path="Part"),
     "CheckAccount": SevdeskEndpoint(path="CheckAccount"),
     "CheckAccountTransaction": SevdeskEndpoint(path="CheckAccountTransaction"),
