@@ -931,8 +931,9 @@ def _last_full_clickhouse_build(
             engine=DataModelingJobEngine.CLICKHOUSE,
         )
         .exclude(run_mode=DataModelingJobRunMode.INCREMENTAL)
-        .filter(**({"created_at__lte": before} if before is not None else {}))
-        .order_by("-created_at")
+        # A job finished by `before` is the copy that existed then; one still running had not replaced it yet.
+        .filter(**({"last_run_at__lte": before} if before is not None else {}))
+        .order_by("-last_run_at")
         .values_list("created_at", flat=True)
         .first()
     )
@@ -1178,6 +1179,8 @@ def _copy_fresh_as_of(saved_query_id: str, view_names: Collection[str], team: Te
     from django.db.models import Max  # noqa: PLC0415
     from django.db.models.functions import Greatest  # noqa: PLC0415
 
+    from posthog.models.activity_logging.activity_log import ActivityLog  # noqa: PLC0415
+
     from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery  # noqa: PLC0415
 
     root = (
@@ -1218,6 +1221,15 @@ def _copy_fresh_as_of(saved_query_id: str, view_names: Collection[str], team: Te
         "latest"
     ]
     if latest_upstream_change is not None and latest_upstream_change > fresh_as_of:
+        return None
+    # A rename moves no timestamp the check above reads, and can hand a read name to a different view.
+    renamed = Q()
+    for name in names:
+        renamed |= Q(detail__contains={"changes": [{"field": "name", "before": name}]})
+        renamed |= Q(detail__contains={"changes": [{"field": "name", "after": name}]})
+    if ActivityLog.objects.filter(
+        renamed, team_id=team.pk, scope="DataWarehouseSavedQuery", created_at__gt=fresh_as_of
+    ).exists():
         return None
     return fresh_as_of
 

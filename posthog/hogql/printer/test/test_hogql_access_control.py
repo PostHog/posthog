@@ -1056,6 +1056,32 @@ class TestDeniedTableError(BaseTest):
                 False,
                 True,
             ),
+            # The upstream's rebuild started after its edit but finished only after this copy was built from the
+            # older copy.
+            (
+                "upstream_rebuild_in_flight",
+                "SELECT name FROM spans_src",
+                "spans_src",
+                -10,
+                True,
+                False,
+                False,
+                False,
+                True,
+            ),
+            # A different view was renamed onto the name this copy read.
+            (
+                "view_renamed_onto_the_read_name",
+                "SELECT name FROM spans_src",
+                "spans_src",
+                -30,
+                True,
+                False,
+                False,
+                False,
+                False,
+                True,
+            ),
         ]
     )
     def test_materialized_view_built_from_an_upstream_copy(
@@ -1068,12 +1094,15 @@ class TestDeniedTableError(BaseTest):
         upstream_rebuilt_after: bool = False,
         upstream_reads_an_edited_view: bool = False,
         replacement_table: bool = False,
+        upstream_rebuild_in_flight: bool = False,
+        renamed_onto_read_name: bool = False,
     ) -> None:
         from posthog.hogql.parser import parse_select
         from posthog.hogql.query import create_default_modifiers_for_team
         from posthog.hogql.resolver import resolve_types
 
         from posthog.constants import AvailableFeature
+        from posthog.models.activity_logging.activity_log import ActivityLog
 
         from products.access_control.backend.models.access_control import AccessControl
         from products.data_modeling.backend.facade.models import (
@@ -1118,17 +1147,39 @@ class TestDeniedTableError(BaseTest):
         )
         # Created well before both builds, so only the upstream copy's own age can mark this one stale.
         DataWarehouseSavedQuery.objects.filter(id=upstream.id).update(created_at=built_at - timedelta(minutes=40))
+        jobs: list[tuple[int, int]] = []
         if upstream_rebuilt_after:
-            for run_at in (built_at - timedelta(minutes=20), built_at + timedelta(minutes=2)):
-                job = DataModelingJob.objects.create(
-                    team=self.team,
-                    saved_query=upstream,
-                    status=DataModelingJobStatus.COMPLETED,
-                    engine=DataModelingJobEngine.CLICKHOUSE,
-                    run_mode=DataModelingJobRunMode.FULL_REFRESH,
-                    last_run_at=run_at,
-                )
-                DataModelingJob.objects.filter(id=job.id).update(created_at=run_at)
+            jobs = [(-20, -20), (2, 2)]
+        if upstream_rebuild_in_flight:
+            jobs = [(-20, -20), (-8, 1)]
+        for started, finished in jobs:
+            job = DataModelingJob.objects.create(
+                team=self.team,
+                saved_query=upstream,
+                status=DataModelingJobStatus.COMPLETED,
+                engine=DataModelingJobEngine.CLICKHOUSE,
+                run_mode=DataModelingJobRunMode.FULL_REFRESH,
+                last_run_at=built_at + timedelta(minutes=finished),
+            )
+            DataModelingJob.objects.filter(id=job.id).update(created_at=built_at + timedelta(minutes=started))
+        if renamed_onto_read_name:
+            ActivityLog.objects.create(
+                team_id=self.team.pk,
+                scope="DataWarehouseSavedQuery",
+                activity="updated",
+                item_id=str(upstream.id),
+                detail={
+                    "changes": [
+                        {
+                            "type": "DataWarehouseSavedQuery",
+                            "action": "changed",
+                            "field": "name",
+                            "before": "clean_src",
+                            "after": upstream_name,
+                        }
+                    ]
+                },
+            )
         if upstream_reads_an_edited_view:
             inner = DataWarehouseSavedQuery.objects.create(
                 team=self.team,
