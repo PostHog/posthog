@@ -15,6 +15,7 @@ import type { TransactionalEmailImpactSessionsApi } from 'products/messaging/fro
 import type {
     ObservationRequestApi,
     ObservationRequestSessionApi,
+    VisionQuotaApi,
 } from 'products/replay_vision/frontend/generated/api.schemas'
 
 import { AfterClickingCard } from './AfterClickingCard'
@@ -72,6 +73,18 @@ const FINISHED = scanRequest('completed', (index) =>
           }
         : { state: 'skipped', scan_outcome: 'skipped_limit' }
 )
+const QUOTA = {
+    credit_limit: 10000,
+    credits_used: 9000,
+    credits_settled: 9000,
+    credits_reserved: 0,
+    remaining: 1000,
+    exhausted: false,
+    period_start: '2026-11-01T00:00:00Z',
+    period_end: '2026-12-01T00:00:00Z',
+    projected_monthly_credits: 0,
+    awaiting_billing_sync: false,
+} as VisionQuotaApi
 const AI_ANALYSIS_NOT_ALLOWED_DETAIL =
     'Your organization needs to allow AI analysis before you run a Replay Vision scan.'
 const AI_ANALYSIS_NOT_ALLOWED: [number, unknown] = [
@@ -101,6 +114,7 @@ const Template: StoryFn<AfterClickingStoryArgs> = ({ sessions, scan = [202, SCAN
         get: {
             '/api/projects/:team_id/transactional_email_log/impact/': () => [404, {}],
             '/api/projects/:team_id/transactional_email_log/impact_sessions/': () => [200, sessions],
+            '/api/projects/:team_id/vision/quota/': () => [200, QUOTA],
             '/api/projects/:team_id/vision/requests/:id/': () => [200, scan[1]],
         },
         post: { '/api/projects/:team_id/vision/requests/': () => scan },
@@ -121,9 +135,16 @@ const Template: StoryFn<AfterClickingStoryArgs> = ({ sessions, scan = [202, SCAN
     )
 }
 
-async function scan(canvasElement: HTMLElement, shows: RegExp | string): Promise<void> {
+async function askToScan(canvasElement: HTMLElement): Promise<void> {
     const canvas = within(canvasElement)
     await userEvent.click(await canvas.findByText('Scan sessions'))
+    await canvas.findByText('Your organization has 1,000 credits left this period.')
+}
+
+async function scan(canvasElement: HTMLElement, shows: RegExp | string): Promise<void> {
+    const canvas = within(canvasElement)
+    await askToScan(canvasElement)
+    await userEvent.click(await canvas.findByText('Scan 12 sessions'))
     await canvas.findByText(shows)
 }
 
@@ -131,6 +152,12 @@ export const Ready: StoryObj<AfterClickingStoryArgs> = {
     render: Template,
     args: { sessions: SESSIONS },
     parameters: { testOptions: { waitForSelector: '[data-attr="email-impact-scan"]' } },
+}
+
+export const Confirm: StoryObj<AfterClickingStoryArgs> = {
+    render: Template,
+    args: { sessions: SESSIONS },
+    play: ({ canvasElement }) => askToScan(canvasElement),
 }
 
 export const Scanning: StoryObj<AfterClickingStoryArgs> = {
@@ -143,7 +170,7 @@ export const Answers: StoryObj<AfterClickingStoryArgs> = {
     render: Template,
     args: { sessions: SESSIONS, scan: [202, FINISHED] },
     play: async ({ canvasElement }) => {
-        await scan(canvasElement, /^No answer for 9\ssessions\.$/)
+        await scan(canvasElement, "9 sessions weren't scanned because too many scans were running at once.")
         await within(canvasElement).findByText('Inconclusive')
     },
 }

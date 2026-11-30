@@ -2,7 +2,7 @@ import { MOCK_DEFAULT_TEAM } from 'lib/api.mock'
 
 import '@testing-library/jest-dom'
 
-import { act, cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import posthog from 'posthog-js'
 
@@ -18,6 +18,8 @@ import type {
     CreateObservationRequestApi,
     ObservationRequestApi,
     RequestSessionStateEnumApi,
+    ScanOutcomeEnumApi,
+    VisionQuotaApi,
 } from 'products/replay_vision/frontend/generated/api.schemas'
 
 import { SCAN_POLL_INTERVAL_MS } from './afterClickingScanLogic'
@@ -34,6 +36,19 @@ const REPLAY_ON = { ...MOCK_DEFAULT_TEAM, session_recording_opt_in: true }
 const READY = 'Ask Replay vision about these sessions'
 const ANSWER = "They opened the invoice page, but the page didn't show whether they found the download."
 const OLD_ANSWER = 'They opened the pricing page and left after a minute.'
+const REST_ANSWER = 'They downloaded the invoice and closed the tab.'
+const QUOTA: VisionQuotaApi = {
+    credit_limit: 10000,
+    credits_used: 9000,
+    credits_settled: 9000,
+    credits_reserved: 0,
+    remaining: 1000,
+    exhausted: false,
+    period_start: '2026-11-01T00:00:00Z',
+    period_end: '2026-12-01T00:00:00Z',
+    projected_monthly_credits: 0,
+    awaiting_billing_sync: false,
+} as VisionQuotaApi
 
 const IMPACT: TransactionalEmailImpactApi = {
     sent: 10,
@@ -66,6 +81,10 @@ interface FakeReplayVision {
     pollGate: Promise<void>
     polls: number
     answers: Map<string, string>
+    skipOutcome: ScanOutcomeEnumApi
+    quota: [number, unknown]
+    failedObservations: Set<string>
+    retried: string[]
 }
 
 function finished(scan: ObservationRequestApi, answer: string): ObservationRequestApi {
@@ -115,7 +134,13 @@ function ended(
         sessions: done.sessions.map((session, index) =>
             endStates[index] === 'succeeded'
                 ? session
-                : { ...session, scan_outcome: 'started', state: endStates[index], scanner_result: null }
+                : {
+                      ...session,
+                      scan_outcome: 'started',
+                      state: endStates[index],
+                      observation_id: `observation-${session.session_id}`,
+                      scanner_result: null,
+                  }
         ),
     }
 }
@@ -149,6 +174,10 @@ describe('AfterClickingCard', () => {
             pollGate: Promise.resolve(),
             polls: 0,
             answers: new Map(),
+            skipOutcome: 'skipped_limit',
+            quota: [200, QUOTA],
+            failedObservations: new Set(),
+            retried: [],
         }
         useMocks({
             get: {
@@ -193,6 +222,7 @@ describe('AfterClickingCard', () => {
                         { sessions: sessions.slice(0, 200), has_more: sessions.length > 200 || sendCapReached },
                     ]
                 },
+                '/api/projects/:team_id/vision/quota/': () => vision.quota,
                 '/api/projects/:team_id/vision/requests/:id/': async ({ params }) => {
                     vision.polls += 1
                     await vision.pollGate
@@ -221,6 +251,13 @@ describe('AfterClickingCard', () => {
                 },
             },
             post: {
+                '/api/projects/:team_id/vision/observations/:id/retry/': ({ params }) => {
+                    if (!vision.failedObservations.delete(params.id as string)) {
+                        return [400, { detail: 'Only failed or ineligible observations can be retried.' }]
+                    }
+                    vision.retried.push(params.id as string)
+                    return [202, {}]
+                },
                 '/api/projects/:team_id/vision/requests/': async ({ request }) => {
                     const body = (await request.json()) as CreateObservationRequestApi
                     if (body.session_ids.length === 0) {
@@ -238,7 +275,7 @@ describe('AfterClickingCard', () => {
                         created_at: '2026-11-27T10:00:00Z',
                         sessions: body.session_ids.map((session_id, index) => ({
                             session_id,
-                            scan_outcome: index === 0 ? 'started' : 'skipped_limit',
+                            scan_outcome: index === 0 ? 'started' : vision.skipOutcome,
                             state: index === 0 ? 'running' : 'skipped',
                             observation_id: null,
                             scanner_result: null,
@@ -249,12 +286,16 @@ describe('AfterClickingCard', () => {
                         vision.lostCreateAnswers -= 1
                         return [504, {}]
                     }
-                    return [
-                        existing ? 200 : 202,
-                        vision.startsRunning
-                            ? scan
-                            : ended(scan, vision.endStates, vision.answers.get(scan.id) ?? ANSWER),
-                    ]
+                    if (vision.startsRunning) {
+                        return [existing ? 200 : 202, scan]
+                    }
+                    const done = ended(scan, vision.endStates, vision.answers.get(scan.id) ?? ANSWER)
+                    for (const session of done.sessions) {
+                        if (session.state === 'failed' && session.observation_id) {
+                            vision.failedObservations.add(session.observation_id)
+                        }
+                    }
+                    return [existing ? 200 : 202, done]
                 },
             },
         })
@@ -290,6 +331,11 @@ describe('AfterClickingCard', () => {
             { [FEATURE_FLAGS.WORKFLOWS_EMAIL_IMPACT_REPLAY_VISION]: replayVision }
         )
         render(<EmailImpactTab workflowId={WORKFLOW_ID} alwaysSensitive={false} />)
+    }
+
+    async function scan(user: Pick<typeof userEvent, 'click'> = userEvent): Promise<void> {
+        await user.click(await screen.findByText('Scan sessions'))
+        await user.click(await screen.findByText(/^Scan \d+\ssessions?$/))
     }
 
     async function selectPeriod(label: string): Promise<void> {
@@ -331,21 +377,30 @@ describe('AfterClickingCard', () => {
         expect(await screen.findByText(/^Replay vision watches 2 of the sessions people started/)).toBeInTheDocument()
     })
 
-    it('shows a failed scan without a retry when every session failed or was lost', async () => {
+    it('retries the failed sessions of a scan where every session failed or was lost', async () => {
         vision.endStates = ['failed', 'lost']
         renderTab(REPLAY_ON)
 
-        await userEvent.click(await screen.findByText('Scan sessions'))
-
+        await scan()
         expect(await screen.findByText("Replay vision couldn't scan 2 sessions.")).toBeInTheDocument()
-        expect(screen.queryByText('Try again')).not.toBeInTheDocument()
+        vision.endStates = null
+        await userEvent.click(screen.getByText('Try again'))
+        await userEvent.click(await screen.findByText(/^Scan 2\ssessions$/))
+
+        expect(await screen.findByText(ANSWER)).toBeInTheDocument()
+        expect(vision.retried).toEqual(['observation-session-b'])
+        expect(vision.bodies.map(({ session_ids }) => session_ids)).toEqual([
+            ['session-b', 'session-a'],
+            ['session-b', 'session-a'],
+        ])
+        expect(vision.scansByKey.size).toBe(2)
     })
 
     it('shows the answers of a scan where some sessions failed', async () => {
         vision.endStates = ['succeeded', 'failed']
         renderTab(REPLAY_ON)
 
-        await userEvent.click(await screen.findByText('Scan sessions'))
+        await scan()
 
         expect(await screen.findByText(ANSWER)).toBeInTheDocument()
         expect(screen.getByText(/^No answer for 1\ssession\.$/)).toBeInTheDocument()
@@ -355,7 +410,7 @@ describe('AfterClickingCard', () => {
         renderTab(REPLAY_ON)
 
         expect(await screen.findByText(/Sessions from the last day aren't scanned yet/)).toBeInTheDocument()
-        await userEvent.click(screen.getByText('Scan sessions'))
+        await scan()
 
         expect(await screen.findByText(ANSWER)).toBeInTheDocument()
         expect(screen.getByText('Inconclusive')).toBeInTheDocument()
@@ -363,13 +418,14 @@ describe('AfterClickingCard', () => {
             'href',
             expect.stringMatching(/\/replay\/session-b$/)
         )
-        expect(screen.getByText(/^No answer for 1\ssession\.$/)).toBeInTheDocument()
+        expect(screen.queryByText(/^No answer for/)).not.toBeInTheDocument()
         expect(vision.bodies).toEqual([
             expect.objectContaining({
                 session_ids: ['session-b', 'session-a'],
                 inline: {
                     prompt: expect.stringContaining('Did the person finish what they came to do?'),
                     scanner_config: { allow_inconclusive: true },
+                    model: 'gemini-3-flash-preview',
                 },
                 reference: `workflows-email:${WORKFLOW_ID}`,
             }),
@@ -380,6 +436,82 @@ describe('AfterClickingCard', () => {
                 'transactional email impact scan completed',
             ])
         )
+    })
+
+    test.each([
+        {
+            case: 'enough credits',
+            quota: [200, QUOTA] as [number, unknown],
+            shows: 'Your organization has 1,000 credits left this period.',
+        },
+        {
+            case: 'fewer credits than the cost',
+            quota: [200, { ...QUOTA, remaining: 5 }] as [number, unknown],
+            shows: "Your organization has 5 credits left this period. Sessions past that aren't scanned.",
+        },
+        {
+            case: 'no spend limit',
+            quota: [200, { ...QUOTA, credit_limit: null, remaining: null }] as [number, unknown],
+            shows: null,
+        },
+        {
+            case: 'a failed quota request',
+            quota: [500, {}] as [number, unknown],
+            shows: "Your organization's remaining credits couldn't load.",
+        },
+    ])('shows the cost before a scan starts with $case', async ({ quota, shows }) => {
+        vision.quota = quota
+        renderTab(REPLAY_ON)
+
+        await userEvent.click(await screen.findByText('Scan sessions'))
+
+        expect(await screen.findByText('This scan costs at most 10 credits (≈ $0.10).')).toBeInTheDocument()
+        await waitFor(() => expect(screen.queryByText(/^Checking/)).not.toBeInTheDocument())
+        expect(screen.queryByText(/^Your organization/)?.textContent ?? null).toBe(shows)
+        await userEvent.click(screen.getByText('Cancel'))
+        expect(await screen.findByText(READY)).toBeInTheDocument()
+        expect(vision.bodies).toEqual([])
+    })
+
+    test.each([
+        {
+            skipOutcome: 'skipped_limit',
+            shows: "1 session wasn't scanned because too many scans were running at once.",
+        },
+        {
+            skipOutcome: 'skipped_quota',
+            shows: "1 session wasn't scanned because your organization's Replay vision credits for this period are used up.",
+        },
+        {
+            skipOutcome: 'skipped_scanner_limit',
+            shows: "1 session wasn't scanned because this question reached its credit limit for this period.",
+        },
+    ] as { skipOutcome: ScanOutcomeEnumApi; shows: string }[])(
+        'says why a session was skipped with $skipOutcome',
+        async ({ skipOutcome, shows }) => {
+            vision.skipOutcome = skipOutcome
+            renderTab(REPLAY_ON)
+
+            await scan()
+
+            expect(await screen.findByText(shows)).toBeInTheDocument()
+            expect(screen.queryByText('Scan 1 remaining session') !== null).toBe(skipOutcome === 'skipped_limit')
+        }
+    )
+
+    it('scans the sessions the in-flight limit skipped and keeps the first answers', async () => {
+        vision.answers.set('request-2', REST_ANSWER)
+        renderTab(REPLAY_ON)
+
+        await scan()
+        await userEvent.click(await screen.findByText('Scan 1 remaining session'))
+        expect(await screen.findByText('This scan costs at most 5 credits (≈ $0.05).')).toBeInTheDocument()
+        await userEvent.click(screen.getByText('Scan 1 session'))
+
+        expect(await screen.findByText(REST_ANSWER)).toBeInTheDocument()
+        expect(screen.getByText(ANSWER)).toBeInTheDocument()
+        expect(screen.queryByText(/wasn't scanned/)).not.toBeInTheDocument()
+        expect(vision.bodies.map(({ session_ids }) => session_ids)).toEqual([['session-b', 'session-a'], ['session-a']])
     })
 
     test.each([
@@ -399,7 +531,7 @@ describe('AfterClickingCard', () => {
         renderTab(REPLAY_ON)
         const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
 
-        await user.click(await screen.findByText('Scan sessions'))
+        await scan(user)
         expect(await screen.findByText(/^0 of 1\ssession scanned$/)).toBeInTheDocument()
         await act(() => jest.advanceTimersByTimeAsync(SCAN_POLL_INTERVAL_MS))
         expect(await screen.findByText(shows)).toBeInTheDocument()
@@ -420,7 +552,7 @@ describe('AfterClickingCard', () => {
         renderTab(REPLAY_ON)
         const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
 
-        await user.click(await screen.findByText('Scan sessions'))
+        await scan(user)
         expect(await screen.findByText(/^0 of 1\ssession scanned$/)).toBeInTheDocument()
         await act(() => jest.advanceTimersByTimeAsync(SCAN_POLL_INTERVAL_MS))
         act(() => setPageHidden(true))
@@ -436,7 +568,7 @@ describe('AfterClickingCard', () => {
         vision.lostCreateAnswers = 1
         renderTab(REPLAY_ON)
 
-        await userEvent.click(await screen.findByText('Scan sessions'))
+        await scan()
         await userEvent.click(await screen.findByText('Try again'))
 
         expect(await screen.findByText(ANSWER)).toBeInTheDocument()
@@ -450,7 +582,7 @@ describe('AfterClickingCard', () => {
             answerCreate = resolve
         })
         renderTab(REPLAY_ON)
-        await userEvent.click(await screen.findByText('Scan sessions'))
+        await scan()
         await screen.findByText('Scanning sessions')
 
         await selectPeriod('Last 7 days')
@@ -459,7 +591,7 @@ describe('AfterClickingCard', () => {
         await screen.findByText(READY)
         vision.answers.set('request-1', OLD_ANSWER)
         answerCreate()
-        await userEvent.click(screen.getByText('Scan sessions'))
+        await scan()
 
         expect(await screen.findByText(ANSWER)).toBeInTheDocument()
         expect(screen.queryByText(OLD_ANSWER)).not.toBeInTheDocument()
