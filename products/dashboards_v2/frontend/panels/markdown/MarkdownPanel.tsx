@@ -75,7 +75,9 @@ export function MarkdownPanel({ panel, setConfig }: PanelComponentProps<Markdown
             handleClick: (_view, _pos, event) => {
                 const href =
                     event.target instanceof Element ? event.target.closest('a[href]')?.getAttribute('href') : null
-                if (!href || (focusedOnPress.current && !event.metaKey && !event.ctrlKey)) {
+                // The link extension already drops other schemes. This keeps a gap there from opening a script URL.
+                const opens = !!href && /^(https?:|mailto:|\/|#)/i.test(href)
+                if (!opens || (focusedOnPress.current && !event.metaKey && !event.ctrlKey)) {
                     return false
                 }
                 event.preventDefault()

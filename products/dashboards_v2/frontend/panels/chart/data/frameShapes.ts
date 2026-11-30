@@ -9,7 +9,7 @@ import type {
 } from '@posthog/quill-charts'
 
 import type { DataFrame } from '../../../query/queryTypes'
-import { fieldValues, timeSeriesFromFrames } from './timeSeriesFrames'
+import { fieldValues, seriesNames, timeOf, timeSeriesFromFrames } from './timeSeriesFrames'
 
 type FieldType = DataFrame['fields'][number]['type']
 
@@ -60,10 +60,7 @@ export function categoriesFromFrames(frames: DataFrame[]): Series[] {
     }
     // Summed from the frame, not the time series, because a total has no time to line its numbers up against.
     return largest(
-        timeSeriesFromFrames(frames).series.map((series, index) => ({
-            ...series,
-            data: [sum(fieldValues(frames[index], 'number'))],
-        }))
+        seriesNames(frames).map((names, index) => ({ ...names, data: [sum(fieldValues(frames[index], 'number'))] }))
     )
 }
 
@@ -88,7 +85,7 @@ export function scatterFromFrames(frames: DataFrame[]): { series: ScatterSeries[
     const overTime = frames.some((frame) => fieldsOf(frame, 'number').length < 2)
     const series = frames.map((frame, index) => {
         const [first, second] = fieldsOf(frame, 'number')
-        const xs = overTime ? fieldValues(frame, 'time').map((time) => Date.parse(String(time))) : first.values
+        const xs = overTime ? fieldValues(frame, 'time').map((time) => timeOf(String(time))) : first.values
         const ys = (overTime ? first : second)?.values ?? []
         return {
             key: frame.name ?? `series-${index}`,
@@ -125,8 +122,15 @@ function summary(values: unknown[]): BoxPlotDatum | null {
 }
 
 export function boxPlotFromFrames(frames: DataFrame[]): { labels: string[]; series: BoxPlotSeries[] } {
+    // The chart places each box by its label, so two frames with one name would draw over each other.
+    const seen = new Map<string, number>()
+    const labels = seriesNames(frames).map(({ label }) => {
+        const repeats = seen.get(label) ?? 0
+        seen.set(label, repeats + 1)
+        return repeats === 0 ? label : `${label} (${repeats + 1})`
+    })
     return {
-        labels: frames.map((frame, index) => frame.name ?? `Series ${index + 1}`),
+        labels,
         series: [
             {
                 key: 'distribution',
@@ -153,21 +157,32 @@ const ROOT = 'All'
 // Kept apart from category names, so a category called `All` does not flow into itself.
 const ROOT_ID = '\u0000root'
 
+// The chart lays its links out on every resize, and past this many that blocks the page.
+const MAX_FLOW_LINKS = 500
+
 /**
- * Flows from a frame with a source and a target string field and a number field, one link per row. Without them, each
- * frame flows from one root, valued by the sum of its numbers.
+ * Flows from frames with a source and a target string field and a number field, one link per row, keeping the largest
+ * `MAX_FLOW_LINKS`. Without them, each frame flows from one root, valued by the sum of its numbers.
  */
 export function flowsFromFrames(frames: DataFrame[]): { nodes: SankeyNodeInput[]; links: SankeyLinkInput[] } {
-    const [sources, targets] = fieldsOf(frames[0], 'string')
-    const [values] = fieldsOf(frames[0], 'number')
-    if (sources && targets && values) {
-        const links = sources.values.map((source, row) => ({
-            source: String(source),
-            target: String(targets.values[row]),
-            value: Number(values.values[row]) || 0,
-        }))
+    const rows = frames.flatMap((frame) => {
+        const [sources, targets] = fieldsOf(frame, 'string')
+        const [values] = fieldsOf(frame, 'number')
+        return sources && targets && values
+            ? sources.values.map((source, row) => ({
+                  source: String(source),
+                  target: String(targets.values[row]),
+                  value: Number(values.values[row]) || 0,
+              }))
+            : []
+    })
+    if (rows.length > 0) {
+        const links = rows
+            .filter((link) => link.value > 0)
+            .sort((a, b) => b.value - a.value)
+            .slice(0, MAX_FLOW_LINKS)
         const ids = [...new Set(links.flatMap((link) => [link.source, link.target]))]
-        return { nodes: ids.map((id) => ({ id })), links: links.filter((link) => link.value > 0) }
+        return { nodes: ids.map((id) => ({ id })), links }
     }
     const categories = categoriesFromFrames(frames).filter((one) => one.data[0] > 0)
     return {
@@ -186,16 +201,19 @@ const MAX_FLAME_NODES = 10_000
  * `MAX_STACK_DEPTH` frames or `MAX_FLAME_NODES` nodes, a stack's value stays on the deepest node already in the tree.
  */
 export function flameFromFrames(frames: DataFrame[]): FlameNode {
-    const [stacks] = fieldsOf(frames[0], 'string')
-    const [values] = fieldsOf(frames[0], 'number')
     const root: FlameNode = { id: ROOT, name: ROOT, value: 0, children: [] }
-    const rows: [string[], number][] =
-        stacks && values
+    const stackRows = frames.flatMap((frame): [string[], number][] => {
+        const [stacks] = fieldsOf(frame, 'string')
+        const [values] = fieldsOf(frame, 'number')
+        return stacks && values
             ? stacks.values.map((stack, row) => [
                   String(stack).split(';', MAX_STACK_DEPTH),
                   Number(values.values[row]) || 0,
               ])
-            : categoriesFromFrames(frames).map((one) => [[one.label], one.data[0]])
+            : []
+    })
+    const rows: [string[], number][] =
+        stackRows.length > 0 ? stackRows : categoriesFromFrames(frames).map((one) => [[one.label], one.data[0]])
     const childrenOf = new Map<FlameNode, Map<string, FlameNode>>()
     let nodes = 1
     for (const [path, value] of rows) {
