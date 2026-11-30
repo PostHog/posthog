@@ -90,6 +90,7 @@ SECONDS_PER_HOUR = 3600
 DRAFT_FILE_PATCH_CHARACTERS = 4_000
 DRAFT_PATCH_BUDGET_CHARACTERS = 60_000
 MAX_DRAFTED_FILES = 200
+MAX_DRAFTED_ENFORCERS = 50
 OPEN_PULL_REQUESTS_OFF = "open_pull_requests_off"
 AUTHOR_NOT_OPTED_IN = "author_not_opted_in"
 AUTHOR_FLAG_UNREADABLE = "author_flag_unreadable"
@@ -671,10 +672,14 @@ def draft_content(draft: DraftAttempt) -> DraftContent:
         changed_file_count=len(draft.changed_files),
         are_files_truncated=len(draft.changed_files) > MAX_DRAFTED_FILES,
         extra_pages=list(flags.extra_pages) if flags is not None else None,
-        unsupported_lines=list(flags.grounding.unsupported_lines[:MAX_GROUNDED_LINES]) if flags is not None else None,
+        unsupported_lines=[listed_line(line) for line in flags.grounding.unsupported_lines[:MAX_GROUNDED_LINES]]
+        if flags is not None
+        else None,
         grounding_ran=flags.grounding.ran if flags is not None else None,
         companion_flags=[listed_line(flag) for flag in listed_companion_flags(flags)] if flags is not None else None,
-        unrun_enforcers=[listed_line(enforcer) for enforcer in flags.unrun_enforcers] if flags is not None else None,
+        unrun_enforcers=[listed_line(enforcer) for enforcer in flags.unrun_enforcers[:MAX_DRAFTED_ENFORCERS]]
+        if flags is not None
+        else None,
     )
 
 
