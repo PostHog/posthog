@@ -59,6 +59,7 @@ from products.tasks.backend.logic.services.agent_egress_enrollment import (
     AgentEgressEnrollmentConfig,
     AgentEgressScoutCohort,
 )
+from products.tasks.backend.logic.services.agent_egress_git import git_read_repositories
 from products.tasks.backend.logic.services.agent_egress_probe import AgentEgressProbeConfig
 from products.tasks.backend.logic.services.agent_instructions import (
     agent_instructions_state_update,
@@ -1022,11 +1023,16 @@ def _agent_egress_enrollment_config(
 def _agent_egress_git_enabled(
     context: TaskProcessingContext, enrollment: AgentEgressEnrollmentConfig | None, *, resumed: bool
 ) -> bool:
+    try:
+        repositories = git_read_repositories(context.state or {}, context.repository)
+    except ValueError:
+        return False
     return bool(
         enrollment is not None
         and enrollment.route_git_reads
         and context.github_read_access
         and len(context.repositories) == 1
+        and tuple(repository.lower() for repository in repositories) == (context.repositories[0].lower(),)
         and not is_public_sandbox_repo(context.repositories[0])
         and not context.has_gitlab_credentials
         and context.mode != "interactive"

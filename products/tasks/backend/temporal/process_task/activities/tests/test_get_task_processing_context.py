@@ -371,6 +371,9 @@ def test_enrollment_requires_a_selected_compatible_run_and_regional_config(case:
         "write",
         "public",
         "multiple",
+        "extra_access",
+        "different_access",
+        "empty_access",
         "gitlab",
         "interactive",
         "custom",
@@ -395,6 +398,12 @@ def test_git_route_requires_a_fresh_readonly_single_repository_run(case: str, tm
         context.repository = "posthog/hedgebox"
     elif case == "multiple":
         context.state["repositories"] = ["example/one", "example/two"]
+    elif case == "extra_access":
+        context.state["github_access_repositories"] = ["example/private", "example/other"]
+    elif case == "different_access":
+        context.state["github_access_repositories"] = ["example/other"]
+    elif case == "empty_access":
+        context.state["github_access_repositories"] = []
     elif case == "gitlab":
         context.repository_integration_id = 1
     elif case == "interactive":
