@@ -3,7 +3,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from io import StringIO
 from typing import Any, cast
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin
@@ -966,6 +966,15 @@ class TestPlatformOwnedInsightAlertWrites(APIBaseTest):
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
         assert len(self.client.get(f"{self.url}/{self.alert.id}/destinations/").json()) == MAX_DESTINATIONS_PER_ALERT
+
+    @parameterized.expand([("update", "patch"), ("destroy", "delete")])
+    def test_a_moved_alert_a_list_filter_hides_is_never_served_from_its_copy(self, _name: str, method: str) -> None:
+        response = getattr(self.client, method)(
+            f"{self.url}/{self.alert.id}/?created_by={uuid4()}", {"name": "renamed"}, format="json"
+        )
+
+        assert response.status_code == status.HTTP_404_NOT_FOUND, response.json()
+        assert self._copy().name == "alert"
 
     def _copy(self) -> Any:
         with team_scope(self.team.id):
