@@ -1,5 +1,5 @@
 // Auto-generated from OpenRouter API - Do not edit manually
-// Generated at: 2026-11-27 20:02:09 UTC
+// Generated at: 2026-11-30 10:04:17 UTC
 
 export type CanonicalProvider =
     | 'default'
@@ -54,6 +54,7 @@ export type CanonicalProvider =
     | 'coreweave-fp8'
     | 'coreweave-int4'
     | 'coreweave-nvfp4'
+    | 'crusoe'
     | 'crusoe-bf16'
     | 'crusoe-fp4'
     | 'crusoe-fp8'
@@ -120,6 +121,7 @@ export type CanonicalProvider =
     | 'io-net-nvfp4'
     | 'ionstream'
     | 'ionstream-fp8'
+    | 'krea-fp4'
     | 'krea-fp8'
     | 'kt'
     | 'liquid'
@@ -190,7 +192,6 @@ export type CanonicalProvider =
     | 'primalabs'
     | 'primalabs-fp8'
     | 'primalabs-mxfp4'
-    | 'primalabs-nvfp4'
     | 'primeintellect'
     | 'primeintellect-bf16'
     | 'primeintellect-fast'
@@ -221,7 +222,6 @@ export type CanonicalProvider =
     | 'streamlake-fp8'
     | 'tencent-fp4'
     | 'tencent-fp8'
-    | 'tenstorrent-fast'
     | 'tenstorrent-fp8'
     | 'together'
     | 'together-fast'
