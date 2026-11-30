@@ -79,7 +79,7 @@ export function TodaySidePanel(): JSX.Element | null {
                         {/* Centered in the gap between the scene and the card, the panel's start padding. */}
                         <TodayResizeGrip
                             resizerProps={resizerLogicProps}
-                            tooltipSide="left"
+                            tooltipSide="inline-start"
                             aria-label="Resize side panel"
                             data-attr="today-side-panel-resize"
                             className="start-0.5 -translate-x-1/2 rtl:translate-x-1/2"

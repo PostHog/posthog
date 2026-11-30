@@ -262,7 +262,7 @@ export function TodayShell({ className }: { className?: string }): JSX.Element {
                         {/* The frame already draws the seam, so only the pill shows, centered on it. */}
                         <TodayResizeGrip
                             resizerProps={resizerLogicProps}
-                            tooltipSide="right"
+                            tooltipSide="inline-end"
                             aria-label="Resize sidebar"
                             data-attr="today-sidebar-resize"
                             className="end-0 translate-x-1/2 rtl:-translate-x-1/2"

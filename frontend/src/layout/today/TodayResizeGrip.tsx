@@ -1,4 +1,4 @@
-import { useActions } from 'kea'
+import { useActions, useValues } from 'kea'
 
 import { ResizeGrip, Tooltip, TooltipContent, TooltipTrigger } from '@posthog/quill'
 
@@ -11,28 +11,37 @@ const TOOLTIP_DELAY_MS = 800
 export function TodayResizeGrip({
     resizerProps,
     tooltipSide,
+    tooltipDelay = TOOLTIP_DELAY_MS,
     className,
     'aria-label': ariaLabel,
     'data-attr': dataAttr,
 }: {
     resizerProps: ResizerLogicProps
-    tooltipSide: 'left' | 'right'
+    tooltipSide: 'inline-start' | 'inline-end'
+    tooltipDelay?: number
     className?: string
     'aria-label': string
     'data-attr': string
 }): JSX.Element {
-    const { beginResize } = useActions(resizerLogic(resizerProps))
+    const logic = resizerLogic(resizerProps)
+    const { isResizeInProgress } = useValues(logic)
+    const { beginResize } = useActions(logic)
     return (
+        // The tooltip follows the pointer along the edge, so it stays beside the spot the user is about to drag.
         <Tooltip trackCursorAxis="y">
             <TooltipTrigger
-                delay={TOOLTIP_DELAY_MS}
+                delay={tooltipDelay}
                 render={
                     <ResizeGrip
                         // The side panel sits outside the shell's quill scope, so the grip carries its own tokens.
                         data-quill
+                        data-resizing={isResizeInProgress || undefined}
                         aria-label={ariaLabel}
                         className={cn(
                             'absolute inset-y-0 z-[var(--z-resizer)] select-none bg-transparent [--quill-resizable-hit-size:0.5rem]',
+                            // A drag turns off pointer events on the page, which drops the grip's hover look, so the
+                            // drag keeps it here.
+                            'data-[resizing]:after:bg-[color-mix(in_oklab,var(--primary)_10%,transparent)] data-[resizing]:*:bg-[color-mix(in_oklab,var(--primary)_80%,transparent)]',
                             className
                         )}
                         data-attr={dataAttr}
