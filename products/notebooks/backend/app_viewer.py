@@ -1,3 +1,4 @@
+from typing import Any
 from uuid import UUID
 
 from rest_framework.exceptions import NotFound, ValidationError
@@ -13,7 +14,9 @@ from products.notebooks.backend.app_widget_sources import (
     widget_source_slots,
 )
 from products.notebooks.backend.facade.contracts import AppRelease, AppViewerQuery
+from products.notebooks.backend.markdown_collab import get_markdown_notebook_markdown
 from products.notebooks.backend.markdown_conversion import build_markdown_notebook_content
+from products.notebooks.backend.models import Notebook
 from products.notebooks.backend.sql_v2_references import SQLV2ReferenceError, resolve_sql_v2_references
 from products.notebooks.backend.sql_v2_serializers import NotebookVariableSerializer
 from products.notebooks.backend.sql_v2_state import (
@@ -39,6 +42,31 @@ def plan_viewer_queries(
         raise NotFound()
     if release.revision != revision:
         raise Conflict("A new version of this app is available. Reload the app and try again.")
+    return _plan_layout_queries(team_id, notebook_id, release, inputs)
+
+
+def plan_draft_queries(
+    team_id: int, notebook_id: UUID, revision: int, layout: dict[str, Any], inputs: dict[str, NotebookVariableValue]
+) -> list[AppViewerQuery]:
+    notebook = Notebook.objects.get(team_id=team_id, pk=notebook_id)
+    if revision != notebook.version:
+        raise Conflict("The notebook changed. Reopen the preview to load its latest sources.")
+    draft = AppRelease(
+        revision=revision,
+        published_at=None,
+        results_as_of=None,
+        title=notebook.title or "",
+        layout=layout,
+        markdown=get_markdown_notebook_markdown(notebook.content) or "",
+        variables=notebook.variables or [],
+        has_previous=False,
+    )
+    return _plan_layout_queries(team_id, notebook_id, draft, inputs)
+
+
+def _plan_layout_queries(
+    team_id: int, notebook_id: UUID, release: AppRelease, inputs: dict[str, NotebookVariableValue]
+) -> list[AppViewerQuery]:
     visible = {
         block["node_id"]
         for block in release.layout["blocks"]
