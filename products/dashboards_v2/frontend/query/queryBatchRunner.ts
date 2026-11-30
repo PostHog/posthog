@@ -1,8 +1,11 @@
 import { getCookie } from 'lib/api'
 
+import { PropertyOperator } from '~/types'
+
 import { getDashboardV2QueryBatchCreateUrl } from 'products/dashboards/frontend/generated/api'
 import type { QueryBatchRequestApi } from 'products/dashboards/frontend/generated/api.schemas'
 
+import { analyticsPropertyFilters } from '../filters/analytics/analyticsPropertyFilters'
 import { type TimeRange } from '../filters/time/timeRangeSchema'
 import { type Frame, type QueryBatchLine, readNdjson } from './queryBatchLines'
 import { QueryBatchTimer, startBoardLoad } from './queryBatchTiming'
@@ -65,10 +68,27 @@ function batchTarget(request: QueryRequest, index: number): QueryBatchRequestApi
     } else {
         target = { refId, language: query.language, query: query.query }
     }
+    const properties = batchProperties(request)
     return {
         target: legend ? { ...target, legend } : target,
         time: { from: time.from, to: time.to },
+        ...(properties.length > 0 ? { properties } : {}),
     }
+}
+
+const NO_VALUE_OPERATORS: string[] = [PropertyOperator.IsSet, PropertyOperator.IsNotSet]
+
+function batchProperties({
+    filters = [],
+}: QueryRequest): NonNullable<QueryBatchRequestApi['queries'][number]['properties']> {
+    return analyticsPropertyFilters(filters).map(({ key, type, operator, value }) => ({
+        key,
+        type: type === 'person' ? 'person' : 'event',
+        operator,
+        ...(NO_VALUE_OPERATORS.includes(operator)
+            ? {}
+            : { value: (Array.isArray(value) ? value : [value]).map(String) }),
+    }))
 }
 
 // Calendar dates arrive as midnight UTC, so they are kept as dates rather than read in a timezone a day behind.

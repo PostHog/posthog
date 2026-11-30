@@ -1430,6 +1430,27 @@ class TestResolveQuery(SimpleTestCase):
 
         self.assertEqual(resolved.filters, {"date_from": "-90d"})
 
+    def test_property_filters_reach_hogql_filters_and_stack_onto_a_query_targets_own(self) -> None:
+        browser = {"key": "$browser", "type": "event", "operator": "exact", "value": ["Chrome"]}
+        own = {"key": "$os", "type": "event", "operator": "exact", "value": ["Mac OS X"]}
+        hogql = QueryBatchTarget(ref_id="a", language=QueryBatchLanguage.HOGQL, query="select 1 where {filters}")
+        node = QueryBatchTarget(
+            ref_id="b",
+            language=QueryBatchLanguage.QUERY,
+            query=json.dumps({"query": _events_node("$pageview"), "filters": {"properties": [own]}}),
+        )
+
+        resolved_hogql = resolve_query(
+            QueryBatchInput(target=hogql, date_from="now-7d", date_to="now", properties=[browser])
+        )
+        resolved_node = resolve_query(
+            QueryBatchInput(target=node, date_from="now-7d", date_to="now", properties=[browser])
+        )
+
+        self.assertEqual(resolved_hogql.query["filters"]["properties"], [browser])
+        assert resolved_node.filters is not None
+        self.assertEqual(resolved_node.filters["properties"], [own, browser])
+
     def test_a_hogql_target_reads_up_to_the_chart_row_limit(self) -> None:
         target = QueryBatchTarget(ref_id="a", language=QueryBatchLanguage.HOGQL, query="select 1")
 

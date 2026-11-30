@@ -1,5 +1,5 @@
 import clsx from 'clsx'
-import { Suspense, useContext, useEffect, useMemo, useRef } from 'react'
+import { Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 
 import { FilterControlsContext, FiltersContext } from '../../filters/filtersContext'
 import type { DataFrame, RunQuery } from '../../query/queryTypes'
@@ -8,6 +8,15 @@ import { ErrorBoundary, PANEL_ERROR_TAG } from '../core/ErrorBoundary'
 import { type ContentPanel } from '../core/panelSchema'
 import { HoldsLoad, PanelCrashed, PanelLoading, PanelMessage } from '../core/PanelView'
 import { useTileBackground } from '../core/tileBackground'
+import {
+    CLICK_NONE,
+    type ChartClick,
+    type ChartClickAction,
+    chartClickTitle,
+    resolveChartClick,
+    withClickProperty,
+} from './chartClick'
+import { ChartClickMenu, type OpenChartClick } from './ChartClickMenu'
 import {
     type ChartConfig,
     chartFilters,
@@ -92,12 +101,16 @@ function ChartData({
     runQuery,
     states,
     backgroundColor,
+    clickActions,
+    defaultClick,
 }: {
     panel: ContentPanel<ChartConfig>
     viz: VizDefinition
     runQuery: RunQuery
     states?: ChartStates
     backgroundColor?: ChartBackgroundColor
+    clickActions?: ChartClickAction[]
+    defaultClick?: string
 }): JSX.Element {
     const { time: surroundingTime, filters: surroundingFilters } = useContext(FiltersContext)
     const filterKinds = useContext(FilterControlsContext).filters?.types
@@ -166,6 +179,26 @@ function ChartData({
         () => (chartTimeOverride(panel.config) ? { ...controls, timeRange: undefined } : controls),
         [controls, panel.config]
     )
+    // Charts draw on a canvas and only report what was clicked, so the menu opens where the pointer last went down.
+    const pointer = useRef({ x: 0, y: 0, modified: false })
+    const handledClick = useRef(false)
+    const click = panel.config.click ?? defaultClick ?? CLICK_NONE
+    const itemsClickable = !!viz.clickable && click !== CLICK_NONE && !!clickActions?.length
+    const [openClick, setOpenClick] = useState<OpenChartClick | null>(null)
+    const onItemClick = useCallback(
+        (event: ChartClick) => {
+            const { x, y, modified } = pointer.current
+            const clicked = withClickProperty(event, panel.config.clickProperty)
+            const resolved = resolveChartClick(click, clickActions ?? [], clicked, { panel, controls }, modified)
+            handledClick.current = !!resolved
+            if (resolved && 'run' in resolved) {
+                resolved.run.onSelect?.()
+            } else if (resolved) {
+                setOpenClick({ title: chartClickTitle(clicked), actions: resolved.menu, x, y })
+            }
+        },
+        [click, clickActions, panel, controls]
+    )
 
     // The panel's config check already parsed them, and a transforming schema must not run twice.
     const options = panel.config.viz.options ?? {}
@@ -183,6 +216,29 @@ function ChartData({
             )}
             // Always rendered, so the chart inside keeps its instance when a refresh starts or ends.
             aria-busy={result.refreshing || undefined}
+            // A right-click on an item opens every action in place of the tile's menu. Charts only report clicks, so
+            // the right-click is replayed as a click at the same point to find the item under it.
+            onContextMenuCapture={(event) => {
+                if (!itemsClickable || !(event.target instanceof Element)) {
+                    return
+                }
+                pointer.current = { x: event.clientX, y: event.clientY, modified: true }
+                handledClick.current = false
+                event.target.dispatchEvent(
+                    new MouseEvent('click', { bubbles: true, clientX: event.clientX, clientY: event.clientY })
+                )
+                if (handledClick.current) {
+                    event.preventDefault()
+                    event.stopPropagation()
+                }
+            }}
+            onPointerDownCapture={(event) => {
+                pointer.current = {
+                    x: event.clientX,
+                    y: event.clientY,
+                    modified: event.shiftKey || event.metaKey || event.ctrlKey,
+                }
+            }}
         >
             <TargetFailures failures={result.failures} />
             <IgnoredOverrides count={ignoredOverrides} />
@@ -199,11 +255,16 @@ function ChartData({
                                 </>
                             }
                         >
-                            <viz.Component frames={result.frames} options={options} />
+                            <viz.Component
+                                frames={result.frames}
+                                options={options}
+                                onItemClick={itemsClickable ? onItemClick : undefined}
+                            />
                         </Suspense>
                     </ErrorBoundary>
                 </FilterControlsContext.Provider>
             )}
+            <ChartClickMenu open={openClick} onClose={() => setOpenClick(null)} />
         </div>
     )
 }
@@ -214,12 +275,16 @@ export function ChartPanel({
     runQuery,
     states,
     backgroundColor,
+    clickActions,
+    defaultClick,
 }: {
     panel: ContentPanel<ChartConfig>
     vizTypes: VizDefinition[]
     runQuery?: RunQuery
     states?: ChartStates
     backgroundColor?: ChartBackgroundColor
+    clickActions?: ChartClickAction[]
+    defaultClick?: string
 }): JSX.Element {
     const { time: surroundingTime } = useContext(FiltersContext)
     const viz = vizTypes.find((candidate) => candidate.type === panel.config.viz.type)
@@ -245,5 +310,15 @@ export function ChartPanel({
             />
         )
     }
-    return <ChartData panel={panel} viz={viz} runQuery={runQuery} states={states} backgroundColor={backgroundColor} />
+    return (
+        <ChartData
+            panel={panel}
+            viz={viz}
+            runQuery={runQuery}
+            states={states}
+            backgroundColor={backgroundColor}
+            clickActions={clickActions}
+            defaultClick={defaultClick}
+        />
+    )
 }

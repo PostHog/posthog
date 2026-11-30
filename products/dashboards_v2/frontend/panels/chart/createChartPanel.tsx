@@ -11,6 +11,7 @@ import type { RunQuery } from '../../query/queryTypes'
 import { type PanelType, type PanelMenuContext, definePanel } from '../core/panelDefinition'
 import { type ContentPanel } from '../core/panelSchema'
 import { PanelLoading } from '../core/PanelView'
+import { type ChartClickAction, DEFAULT_CHART_CLICK_ACTIONS } from './chartClick'
 import { chartMenuActions } from './chartMenuActions'
 import { type ChartBackgroundColor, ChartPanel, hasNoTimes, hasNoValues, shownFramesOf } from './ChartPanel'
 import { ChartSampleData } from './ChartSampleData'
@@ -186,6 +187,8 @@ export function createChartPanel({
     sampleData = false,
     backgroundColor,
     menuActions,
+    clickActions = DEFAULT_CHART_CLICK_ACTIONS,
+    defaultClick,
 }: {
     extraVizTypes?: VizDefinition[]
     runQuery?: RunQuery
@@ -193,6 +196,10 @@ export function createChartPanel({
     sampleData?: boolean
     backgroundColor?: ChartBackgroundColor
     menuActions?: (actions: MenuAction[], context: PanelMenuContext<ChartConfig>) => MenuAction[]
+    /** What a click on a chart's item can do. Each tile picks one, all of them as a menu, or none. */
+    clickActions?: ChartClickAction[]
+    /** What a click does on a chart that doesn't set its own `click`: `menu` or an action's key. Left out, nothing. */
+    defaultClick?: string
 } = {}): PanelType {
     const vizTypes = withExtraVizTypes(extraVizTypes, states)
     // Shaped like the chart's own kind, so a tile waiting to mount or load already looks like its chart.
@@ -226,6 +233,8 @@ export function createChartPanel({
                 runQuery={runQuery}
                 states={states}
                 backgroundColor={backgroundColor}
+                clickActions={clickActions}
+                defaultClick={defaultClick}
             />
         )
     }
@@ -254,7 +263,7 @@ export function createChartPanel({
             const offersCsv = !!runQuery && !sampleData
             const withChart = [
                 ...(offersCsv ? actions.map((action) => withCsv(action, context.panel)) : actions),
-                ...chartMenuActions(vizTypes, context),
+                ...chartMenuActions(vizTypes, context, clickActions, defaultClick),
             ]
             return menuActions ? menuActions(withChart, context) : withChart
         },

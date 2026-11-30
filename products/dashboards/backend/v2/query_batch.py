@@ -348,7 +348,10 @@ def resolve_query(item: QueryBatchInput, *, tz: tzinfo = UTC) -> ResolvedQuery:
                 {
                     "kind": "HogQLQuery",
                     "query": target.query,
-                    "filters": {"dateRange": {"date_from": date_from, "date_to": date_to}},
+                    "filters": {
+                        "dateRange": {"date_from": date_from, "date_to": date_to},
+                        **({"properties": item.properties} if item.properties else {}),
+                    },
                     # The rows a chart can draw. `hasMore` still marks the line truncated past it.
                     "limit": HOGQL_TARGET_ROW_LIMIT,
                 },
@@ -381,6 +384,9 @@ def resolve_query(item: QueryBatchInput, *, tz: tzinfo = UTC) -> ResolvedQuery:
     # A target that sets its own date_from pins its range, as a tile's date override does.
     if "date_from" not in filters:
         filters = {**filters, "date_from": date_from, "date_to": date_to}
+    if item.properties:
+        own = filters.get("properties")
+        filters = {**filters, "properties": [*(own if isinstance(own, list) else []), *item.properties]}
     if item.interval:
         query = _with_interval(query, item.interval)
     variables = item.variables if item.variables is not None else parsed.get("variables")

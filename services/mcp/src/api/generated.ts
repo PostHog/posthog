@@ -110654,6 +110654,42 @@ export namespace Schemas {
     } as const;
 
     /**
+     * * `event` - Event
+     * * `person` - Person
+     */
+    export type QueryBatchPropertyTypeEnum = typeof QueryBatchPropertyTypeEnum[keyof typeof QueryBatchPropertyTypeEnum];
+
+
+    export const QueryBatchPropertyTypeEnum = {
+      Event: 'event',
+      Person: 'person',
+    } as const;
+
+    export interface QueryBatchProperty {
+      /**
+         * The property's name, such as `$browser`.
+         * @maxLength 400
+         */
+      key: string;
+      /** Whether `key` is an event or a person property.
+       *
+       * * `event` - Event
+       * * `person` - Person */
+      type: QueryBatchPropertyTypeEnum;
+      /**
+         * A PostHog property operator, such as `exact`, `is_not` or `icontains`.
+         * @maxLength 40
+         */
+      operator: string;
+      /**
+         * The values the operator compares against. Left out for `is_set` and `is_not_set`.
+         * @maxItems 100
+         * @items.maxLength 1000
+         */
+      value?: string[];
+    }
+
+    /**
      * SQL variable values by variable ID, as `/query` takes in `variables_override`.
      * @nullable
      */
@@ -110750,6 +110786,11 @@ export namespace Schemas {
          * @maxLength 64
          */
       tile?: string;
+      /**
+         * Property filters around the panel, such as a dashboard's. They apply to query targets as dashboard filters do, and to hogql targets through `{filters}`. Ignored by promql and logql targets.
+         * @maxItems 50
+         */
+      properties?: QueryBatchProperty[];
     }
 
     export interface QueryBatchRequest {

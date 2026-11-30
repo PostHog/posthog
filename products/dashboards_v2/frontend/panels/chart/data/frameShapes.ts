@@ -61,7 +61,11 @@ export function categoriesFromFrames(frames: DataFrame[], max = MAX_CATEGORIES):
     }
     // Summed from the frame, not the time series, because a total has no time to line its numbers up against.
     return largest(
-        seriesNames(frames).map((names, index) => ({ ...names, data: [sum(fieldValues(frames[index], 'number'))] })),
+        seriesNames(frames).map((names, index) => ({
+            ...names,
+            data: [sum(fieldValues(frames[index], 'number'))],
+            ...(frames[index].labels ? { meta: frames[index].labels } : {}),
+        })),
         max
     )
 }
