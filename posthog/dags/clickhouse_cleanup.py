@@ -1012,6 +1012,39 @@ class MutationProgress:
             raise MutationStalled(f"not finished after {self.wait_deadline:.0f}s")
 
 
+def read_mutation_status(client: Client, table: str, mutation_ids: Sequence[str]) -> MutationStatus:
+    """One host's view of the given mutations on a table, read from its system.mutations."""
+    [[done, visible, parts_to_do, fail_time, fail_reason, server_now]] = client.execute(
+        """
+        SELECT
+            countIf(is_done) = count() AND count() = %(expected)s,
+            count() = %(expected)s,
+            sum(parts_to_do),
+            max(latest_fail_time),
+            argMax(latest_fail_reason, latest_fail_time),
+            now()
+        FROM system.mutations
+        WHERE database = %(database)s AND table = %(table)s AND mutation_id IN %(ids)s
+        """,
+        {
+            "database": settings.CLICKHOUSE_DATABASE,
+            "table": table,
+            "ids": tuple(mutation_ids),
+            "expected": len(mutation_ids),
+        },
+    )
+    return MutationStatus(
+        done=bool(done),
+        visible=bool(visible),
+        parts_to_do=int(parts_to_do or 0),
+        # latest_fail_time is the epoch when no attempt ever failed, so the reason is the
+        # authoritative "has failed" signal and the time is only meaningful alongside it.
+        latest_fail_time=fail_time if fail_reason else None,
+        latest_fail_reason=fail_reason or "",
+        server_now=server_now,
+    )
+
+
 def _wait_for_mutation(
     context: dagster.OpExecutionContext,
     cluster: ClickhouseCluster,
@@ -1032,35 +1065,11 @@ def _wait_for_mutation(
     """
     ids = tuple(mutation.mutation_ids)
 
-    def status(client: Client) -> MutationStatus:
-        [[done, visible, parts_to_do, fail_time, fail_reason, server_now]] = client.execute(
-            """
-            SELECT
-                countIf(is_done) = count() AND count() = %(expected)s,
-                count() = %(expected)s,
-                sum(parts_to_do),
-                max(latest_fail_time),
-                argMax(latest_fail_reason, latest_fail_time),
-                now()
-            FROM system.mutations
-            WHERE database = %(database)s AND table = %(table)s AND mutation_id IN %(ids)s
-            """,
-            {"database": settings.CLICKHOUSE_DATABASE, "table": table, "ids": ids, "expected": len(ids)},
-        )
-        return MutationStatus(
-            done=bool(done),
-            visible=bool(visible),
-            parts_to_do=int(parts_to_do or 0),
-            # latest_fail_time is the epoch when no attempt ever failed, so the reason is the
-            # authoritative "has failed" signal and the time is only meaningful alongside it.
-            latest_fail_time=fail_time if fail_reason else None,
-            latest_fail_reason=fail_reason or "",
-            server_now=server_now,
-        )
-
     progress = MutationProgress(stall_timeout=stall_timeout, wait_deadline=wait_deadline)
     while True:
-        statuses = list(cluster.map_all_hosts(status).result().values())
+        statuses = list(
+            cluster.map_all_hosts(partial(read_mutation_status, table=table, mutation_ids=ids)).result().values()
+        )
         if statuses and all(s.done for s in statuses):
             return
 
