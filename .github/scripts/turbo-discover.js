@@ -28,8 +28,8 @@
 // Backend test selection: the selector's output (SELECTION_JSON) decides which
 // Django tests run and, on a legacy diff or a product cascade, which products stay in the
 // matrix. One verdict feeds both, so the two matrices can never disagree about whether the
-// selection is trustworthy. A ready PR's product cascade never runs the full matrices, because
-// the merge queue gates it, see decideSelection.
+// selection is trustworthy. A ready PR's product cascade with a usable selection runs the
+// subset in place of the full matrices, because the merge queue gates it, see decideSelection.
 //
 // Input:  LEGACY_CHANGED env var ("true"/"false")
 //         SCHEMA_CHANGED env var ("true"/"false") — when set and LEGACY_CHANGED
@@ -50,6 +50,8 @@
 //         run, so a product cascade falls back to the full matrices again.
 //         QUEUE_KICK_STATE_READ ("true"/"false") — the lookup of that state succeeded. Without
 //         it a product cascade falls back to the full matrices too.
+//         QUEUE_GATED_CASCADES_DISABLED ("true"/"false") — puts ready product cascades back
+//         on the full fallback without turning off the rest of selection.
 //         .github/new-events-schema-targets.txt — the test paths of the events_json leg,
 //         which runs them against the native-JSON events table.
 // Output: JSON on stdout: { matrix, run_legacy, django_shards, selection }
@@ -1259,15 +1261,14 @@ function emptySegments() {
 
 // An untrusted selection runs the full matrices on a ready PR and skips them on a draft,
 // which is the pre-selection draft behavior: a draft has a later ready run to defer to,
-// and skipping is the cheaper of the two mistakes. A ready PR's product cascade also skips,
-// because the merge queue is its full run (see decideSelection).
-function fallbackSelection(fallbackMode, reason, selection, waivedFullRunReason = '') {
+// and skipping is the cheaper of the two mistakes.
+function fallbackSelection(fallbackMode, reason, selection) {
     console.error(`Backend test selection not used (${reason}) — Django matrix mode=${fallbackMode}`)
     return {
         mode: fallbackMode,
         narrowed: false,
         skip_reason: reason,
-        waived_full_run_reason: waivedFullRunReason,
+        waived_full_run_reason: '',
         ...emptySegments(),
         ...selectionMetrics(selection),
     }
@@ -1300,11 +1301,12 @@ const PRODUCT_CASCADE_REASONS = new Set(['non_isolated_product', 'contract_casca
 // Pure: every input is an argument, so each branch is unit-tested rather than inferred
 // from a workflow run.
 // The merge queue runs the full matrices before anything lands, and it is the gate for what
-// a ready PR's product cascade can break in core. Such a run never falls back to full: it
-// runs the selector's subset when one is usable and skips the Django matrices when none is,
-// with waived_full_run_reason 'product_cascade'. A failed queue attempt re-arms the full run,
-// because the PR is then the only place to reproduce the failure before the next attempt. A
-// cascade whose reach is unknown cannot narrow the product matrix, so it keeps the fallback.
+// a ready PR's product cascade can break in core. Such a run takes the selector's subset in
+// place of the untrusted fallback, with waived_full_run_reason 'product_cascade'. Everything
+// else still falls back to full: a missing or failed selection, a selector full-run request,
+// a cascade no phase covers (models, migrations, files outside products/), and a cascade
+// whose reach is unknown. A failed queue attempt re-arms the full run, because the PR is
+// then the only place to reproduce the failure before the next attempt.
 //   applies        this run selects at all (a PR, off the merge queue, no force label)
 //   disabled       the DISABLE_BACKEND_TEST_SELECTION kill switch
 //   draft          fall back by skipping rather than by running everything
@@ -1321,6 +1323,9 @@ const PRODUCT_CASCADE_REASONS = new Set(['non_isolated_product', 'contract_casca
 //   queueKickStateRead  the lookup behind queueKickRearmed succeeded. A cascade whose
 //                  re-arm state is unknown keeps the fallback, so a lookup failure can never
 //                  hide a failed queue attempt.
+//   queueGateDisabled  the DISABLE_QUEUE_GATED_PRODUCT_CASCADES switch, which puts ready
+//                  product cascades back on the full fallback and leaves the rest of
+//                  selection as it is
 //   diffProducts   the products a product-only diff reached, or null when a change reaches
 //                  core directly or the reach is unknown
 function decideSelection({
@@ -1337,6 +1342,7 @@ function decideSelection({
     fullRunAlreadyPassed = false,
     queueKickRearmed = false,
     queueKickStateRead = false,
+    queueGateDisabled = false,
     diffProducts = null,
 }) {
     if (!applies || runLegacy === false) {
@@ -1359,14 +1365,12 @@ function decideSelection({
     }
     const queueGatesProductCascade =
         !draft &&
+        !queueGateDisabled &&
         queueKickStateRead &&
         !queueKickRearmed &&
         PRODUCT_CASCADE_REASONS.has(runLegacyReason) &&
+        productCascadePhase !== null &&
         diffProducts !== null
-    const fallback = (reason) =>
-        queueGatesProductCascade
-            ? fallbackSelection('skip', reason, selection, 'product_cascade')
-            : fallbackSelection(fallbackMode, reason, selection)
     // Once a full run passed on this PR, the full matrices already covered what the
     // selector's full-run patterns guard against, and the merge queue runs them again
     // before anything lands. A missing or empty selection stays full: there the subset is
@@ -1389,27 +1393,26 @@ function decideSelection({
         waivedFullRunReason = 'product_cascade'
     }
     if (!selection) {
-        return fallback('selector_error')
+        return fallbackSelection(fallbackMode, 'selector_error', selection)
     }
     if (PRODUCT_CASCADE_REASONS.has(runLegacyReason) && selection.snob?.status !== 'ok') {
         // A product cascade has no legacy edit for the empty_selection guard below to catch,
         // so only the import graph shows which core tests reach the product. A failed Snob
         // run still exits cleanly with the AST-only subset, which can be no test at all.
-        return fallback('selector_error')
+        return fallbackSelection(fallbackMode, 'selector_error', selection)
     }
     const fullRunReasons = selection.ast?.full_run_reasons ?? []
     if (fullRunReasons.length > 0) {
+        // Some full-run patterns are product files that core reads by a path no import shows,
+        // so a product cascade the merge queue gates still honors the request.
         console.error(`Selector requested a full run:\n  ${fullRunReasons.join('\n  ')}`)
-        if (queueGatesProductCascade) {
-            waivedFullRunReason = 'product_cascade'
-        } else if (waivesFullRun) {
-            waivedFullRunReason = 'full_run_requested'
-        } else {
+        if (!waivesFullRun) {
             return fallbackSelection(fallbackMode, 'full_run_requested', selection)
         }
+        waivedFullRunReason = waivedFullRunReason || 'full_run_requested'
     }
     if (!(Number(selection.durations?.total_seconds) > 0)) {
-        return fallback('no_durations')
+        return fallbackSelection(fallbackMode, 'no_durations', selection)
     }
     const segments = selection.combined?.segments ?? {}
     const core = segments.core ?? []
@@ -1451,11 +1454,10 @@ function decideSelection({
     }
 }
 
-// The highest product cascade phase whose selection is trusted. A ready PR's cascade selects
-// in any phase while the merge queue gates it, so the phase decides only a draft, a cascade
-// whose reach is unknown, and a ready PR after a failed queue attempt re-armed the full run.
-// There a cascade in a higher phase
-// still runs the full matrices, and its telemetry reports what the selection would have run
+// The highest product cascade phase whose selection is trusted. A ready PR's cascade in any
+// phase selects while the merge queue gates it, so this decides only a draft, a cascade whose
+// reach is unknown, and a ready PR after a failed queue attempt re-armed the full run. There
+// a cascade in a higher phase still runs the full matrices, and its telemetry reports what the selection would have run
 // (would_trust_phase, shadow_*). See productCascadePhase for the phases.
 const TRUSTED_PRODUCT_CASCADE_PHASE = 1
 
@@ -1559,9 +1561,8 @@ function fullRunJsonTargets(targets, skippedProducts) {
 //   selectedTests    every test file the selector picked, product tests included
 //   products         the product matrix after narrowing
 //   skippedProducts  products that SKIP_PRODUCT_TESTS or the quarantine file dropped
-//   draft            the PR is a draft. Only read in selected and skip mode, which the
-//                    merge queue's draft trunk-merge/** PR never reaches. A ready PR skips
-//                    only a product cascade, and keeps the paths of its product matrix.
+//   draft            the PR is a draft. Only read in selected mode, the one mode that the
+//                    merge queue's draft trunk-merge/** PR never reaches.
 //   doubled          retain only paths the schema copies do not cover
 //   skipReason       why the selection fell back, from decideSelection
 //   runLegacyReason  why the Django suite runs
@@ -1594,10 +1595,10 @@ function decideJsonTargets({
                 )
         )
     }
-    const productPaths = targets.filter((target) => isUnderProduct(target, products))
     if (mode === 'skip') {
-        return draft ? [] : productPaths
+        return []
     }
+    const productPaths = targets.filter((target) => isUnderProduct(target, products))
     if (!runLegacy) {
         return productPaths
     }
@@ -2078,6 +2079,7 @@ const selectionDecision = decideSelectionWithShadow({
     fullRunAlreadyPassed: process.env.FULL_RUN_ALREADY_PASSED === 'true',
     queueKickRearmed: process.env.QUEUE_KICK_REARMED === 'true',
     queueKickStateRead: process.env.QUEUE_KICK_STATE_READ === 'true',
+    queueGateDisabled: process.env.QUEUE_GATED_CASCADES_DISABLED === 'true',
     diffProducts,
 })
 
@@ -2189,6 +2191,8 @@ const result = {
         undeclared_input_products: undeclaredInputProductsAdded,
         full_run_already_passed: process.env.FULL_RUN_ALREADY_PASSED === 'true',
         rearmed_by_queue_kick: process.env.QUEUE_KICK_REARMED === 'true',
+        queue_kick_state_read: process.env.QUEUE_KICK_STATE_READ === 'true',
+        queue_gated_cascades_disabled: process.env.QUEUE_GATED_CASCADES_DISABLED === 'true',
         dependent_cascade: dependentCascade,
         ...runContext(),
     },

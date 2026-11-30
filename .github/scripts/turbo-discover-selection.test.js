@@ -104,6 +104,7 @@ test('a ready PR runs the subset in place of a full run that the merge queue or 
         runLegacyReason,
         selection: selectionFixture({ snob: { status: 'ok' } }),
         diffProducts: ['tasks'],
+        productCascadePhase: 3,
         queueKickStateRead: true,
         ...extra,
     })
@@ -111,21 +112,18 @@ test('a ready PR runs the subset in place of a full run that the merge queue or 
         [cascade('non_isolated_product'), 'selected', '', 'product_cascade'],
         [cascade('non_isolated_product', { fullRunAlreadyPassed: false }), 'selected', '', 'product_cascade'],
         [cascade('contract_cascade', { selection: requested }), 'selected', '', 'product_cascade'],
+        [cascade('contract_cascade', { selection: requested, fullRunAlreadyPassed: false }), 'full', 'full_run_requested', ''],
         [cascade('contract_cascade', { productCascadePhase: 1 }), 'selected', '', ''],
-        [cascade('contract_cascade', { selection: null }), 'skip', 'selector_error', 'product_cascade'],
-        [cascade('contract_cascade', { productCascadePhase: 1, selection: null }), 'skip', 'selector_error', 'product_cascade'],
-        [
-            cascade('contract_cascade', { selection: selectionFixture({ snob: { status: 'error' } }) }),
-            'skip',
-            'selector_error',
-            'product_cascade',
-        ],
+        [cascade('contract_cascade', { selection: null }), 'full', 'selector_error', ''],
+        [cascade('contract_cascade', { selection: selectionFixture({ snob: { status: 'error' } }) }), 'full', 'selector_error', ''],
         [
             cascade('contract_cascade', { selection: selectionFixture({ snob: { status: 'ok' }, durations: undefined }) }),
-            'skip',
+            'full',
             'no_durations',
-            'product_cascade',
+            '',
         ],
+        [cascade('non_isolated_product', { productCascadePhase: null }), 'full', 'untrusted', ''],
+        [cascade('contract_cascade', { queueGateDisabled: true }), 'full', 'untrusted', ''],
         [cascade('contract_cascade', { diffProducts: null }), 'full', 'untrusted', ''],
         [cascade('contract_cascade', { fullRunAlreadyPassed: false, queueKickRearmed: true }), 'full', 'untrusted', ''],
         [cascade('contract_cascade', { fullRunAlreadyPassed: false, queueKickStateRead: false }), 'full', 'untrusted', ''],
@@ -424,8 +422,7 @@ test('the events_json leg runs the whole list, a narrowed list, or nothing', () 
     const cases = [
         [{ mode: '' }, null],
         [{ mode: 'full' }, null],
-        [{ mode: 'skip', products: ['web-analytics'] }, ['products/web_analytics/backend/hogql_queries']],
-        [{ mode: 'skip', products: ['web-analytics'], draft: true }, []],
+        [{ mode: 'skip' }, []],
         [
             { mode: '', skippedProducts: ['batch-exports'] },
             [

@@ -111,12 +111,16 @@ on:
         # Eligible source PRs run the snob-selected Django subset (one shard per active segment),
         # draft or ready; turbo-tests still skip drafts. When selection can't be
         # trusted, a ready source PR runs the full matrices and a draft skips them.
-        # A ready PR whose Django suite runs only because of a product cascade never runs
-        # the full matrices, because the merge queue gates that cascade: it runs the subset
-        # and the products the diff reached, or skips the Django matrices without a usable
-        # subset. Once a full run passed on the PR, a selector full-run request runs the
-        # subset too. A failed merge queue attempt re-arms full runs for both, until the
-        # next full run passes (.github/scripts/backend-full-run-state.js).
+        # A ready PR whose Django suite runs only because of a product cascade runs the
+        # selected subset and the products the diff reached in place of the full matrices,
+        # because the merge queue gates that cascade. A missing or failed selection, a
+        # selector full-run request, and a model or migration change still run full. Once a
+        # full run passed on the PR, a selector full-run request runs the subset too. The
+        # DISABLE_QUEUE_GATED_PRODUCT_CASCADES variable turns off only the cascade deferral.
+        # A failed merge queue attempt re-arms full runs for both while Trunk still reports
+        # the failure (.github/scripts/backend-full-run-state.js). Enqueueing again clears
+        # that state, so a re-enqueue, or a push that skips turbo-discover, can miss the
+        # re-arm and leave the failure to the queue.
         # Add the `run-ci-backend` label to force the full matrices on a PR's next run;
         # the gate removes it once that run completes, so later pushes select again. The
         # `no-ci` label silences the workflow on a draft entirely. No
@@ -1071,6 +1075,9 @@ jobs:
                   FULL_RUN_ALREADY_PASSED: ${{ steps.full-run-state.outputs.passed == 'true' }}
                   QUEUE_KICK_REARMED: ${{ steps.full-run-state.outputs.rearmed_by_queue_kick == 'true' }}
                   QUEUE_KICK_STATE_READ: ${{ steps.full-run-state.outcome == 'success' && steps.full-run-state.outputs.rearmed_by_queue_kick != '' }}
+                  # Kill switch for the merge queue deferral only: ready product cascades go back
+                  # to the full fallback, and the rest of selection keeps running.
+                  QUEUE_GATED_CASCADES_DISABLED: ${{ vars.DISABLE_QUEUE_GATED_PRODUCT_CASCADES || 'false' }}
                   RUN_NEW_EVENTS_SCHEMA: ${{ contains(github.event.pull_request.labels.*.name, 'test-new-events-schema') }}
                   SCHEMA_CHANGED: ${{ github.event_name != 'pull_request' || needs.changes.outputs.schema }}
                   TURBO_SCM_HEAD: ${{ github.sha }}
@@ -1087,6 +1094,9 @@ jobs:
                   echo "run_legacy_reason=$(echo "$RESULT" | jq -r '.run_legacy_reason // empty')" >> "$GITHUB_OUTPUT"
                   echo "django_shards=$(echo "$RESULT" | jq -c '.django_shards // empty')" >> $GITHUB_OUTPUT
                   echo "$RESULT" | jq -r '"mode=\(.selection.mode)", "selection=\(.selection | tojson)", "telemetry=\(.telemetry | tojson)"' >> "$GITHUB_OUTPUT"
+                  if [[ "$(echo "$RESULT" | jq -r '.telemetry.waived_full_run_reason // empty')" == "product_cascade" ]]; then
+                      echo "::notice title=Full Django run left to the merge queue::This product change runs only the selected Django tests here. The merge queue runs the full Django matrices before it lands."
+                  fi
 
             - name: Upload selection artifact
               # test-selection-verdict reads it instead of running the selector again. An
@@ -3190,22 +3200,19 @@ jobs:
                   # ready_for_review superseding it mid-flight). Skip here and defer to the
                   # ready run. The run-ci-backend label intentionally forces full on a draft.
                   if [[ -z "$MODE" && "$IS_DRAFT" == "true" && "$FORCE_FULL" != "true" ]]; then
-                      echo "::notice::Draft PR with no trusted Django selection — skipping heavy matrices; the ready-for-review run is the full gate"
+                      echo "::notice::Draft PR with no trusted Django selection — skipping heavy matrices until the PR is ready for review"
                       MODE="skip"
                   fi
 
-                  if [[ "$MODE" == "skip" && -z "$JSON_TARGETS_FILES" ]]; then
+                  if [[ "$MODE" == "skip" ]]; then
                       # Draft PR where selection couldn't be trusted: skip the heavy
-                      # matrices and defer to the full run on ready for review. A ready
-                      # PR's product cascade without a usable selection skips them too,
-                      # and defers to the merge queue.
+                      # matrices and defer to the full run on ready for review.
                       echo "include=[]" >> "$GITHUB_OUTPUT"
                       echo "Django matrix size: 0 (mode=skip)"
                       exit 0
                   fi
-                  if [[ "$DJANGO_SUITE" != "true" || "$MODE" == "skip" ]]; then
-                      # A product change that reaches no legacy code skips the Django suite,
-                      # and so does a ready PR's product cascade in skip mode.
+                  if [[ "$DJANGO_SUITE" != "true" ]]; then
+                      # A product change that reaches no legacy code skips the Django suite.
                       # The product jobs read the legacy events table only, so the events_json
                       # rows still run the listed paths of the products in the product matrix.
                       core="[]"
@@ -5279,7 +5286,6 @@ jobs:
             github.event_name == 'pull_request' &&
             github.event.pull_request.draft == false &&
             needs.turbo-discover.outputs.mode != 'selected' &&
-            needs.turbo-discover.outputs.mode != 'skip' &&
             github.event.pull_request.head.repo.full_name == 'PostHog/posthog' &&
             (needs.turbo-tests.result != 'skipped' || needs.django.result != 'skipped')
         steps:
