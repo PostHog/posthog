@@ -12,7 +12,7 @@ from posthog.settings import HOGQL_INCREASED_MAX_EXECUTION_TIME
 from posthog.tasks.utils import CeleryQueue
 
 from products.exports.backend.facade.exporters import get_export_format_handler
-from products.exports.backend.models.exported_asset import ExportedAsset
+from products.exports.backend.models.exported_asset import CREDENTIAL_DENIED_SCOPES_KEY, ExportedAsset
 from products.exports.backend.source_authentication import assert_export_authorization
 from products.exports.backend.tasks.failure_handler import (
     FAILURE_TYPE_USER,
@@ -134,16 +134,20 @@ def export_asset_direct(
         export_handler = get_export_format_handler(
             export_format=exported_asset.export_format, kind=exported_asset.export_kind
         )
-        if export_handler is not None:
-            export_handler(exported_asset)
-        elif exported_asset.export_format in (ExportedAsset.ExportFormat.CSV, ExportedAsset.ExportFormat.XLSX):
-            csv_exporter.export_tabular(exported_asset, limit=limit, source=export_source)
-        elif exported_asset.export_format == ExportedAsset.ExportFormat.JSONL:
-            raise InvalidExportContext(
-                "This export can't be generated. Contact support if this keeps happening.", reportable=True
-            )
-        else:
-            image_exporter.export_image(exported_asset, max_height_pixels=max_height_pixels, source=export_source)
+        # The creating credential's table denials apply to every query the export runs as its creator.
+        from posthog.hogql.database.database import credential_denied_scopes  # noqa: PLC0415
+
+        with credential_denied_scopes((exported_asset.export_context or {}).get(CREDENTIAL_DENIED_SCOPES_KEY) or ()):
+            if export_handler is not None:
+                export_handler(exported_asset)
+            elif exported_asset.export_format in (ExportedAsset.ExportFormat.CSV, ExportedAsset.ExportFormat.XLSX):
+                csv_exporter.export_tabular(exported_asset, limit=limit, source=export_source)
+            elif exported_asset.export_format == ExportedAsset.ExportFormat.JSONL:
+                raise InvalidExportContext(
+                    "This export can't be generated. Contact support if this keeps happening.", reportable=True
+                )
+            else:
+                image_exporter.export_image(exported_asset, max_height_pixels=max_height_pixels, source=export_source)
 
         EXPORT_SUCCEEDED_COUNTER.labels(type=exported_asset.export_format).inc()
         logger.info(
