@@ -57,13 +57,15 @@ class EmailChannel(UUIDModel):
     # Blank means every reply uses from_name.
     sender_name_template = models.CharField(max_length=255, blank=True, default="", db_default="")
 
-    def sender_name_for(self, author_first_name: str) -> str:
-        """Return the From display name for a reply written by a person with this first name."""
-        # SSO and SCIM store unvalidated names, often the full name, in User.first_name.
-        # Keep the first word only. Drop a name the email header policy would refuse (Cc), or one that
-        # can change how the customer's mail client displays the sender (Cf, Co, Cs).
+    def sender_name_for(self, author_first_name: str, author_last_name: str = "") -> str:
+        """Return the From display name for a reply written by a person with this name."""
+        # SSO sign-up stores the full name in User.first_name and leaves last_name empty, so without
+        # a last name only the first word is safe to show. With a last name, first_name is a given
+        # name and can contain spaces. Joining the words also removes line breaks.
         words = author_first_name.split()
-        author_first_name = words[0] if words else ""
+        author_first_name = " ".join(words if author_last_name.strip() else words[:1])
+        # SSO and SCIM names are unvalidated. Drop a name the email header policy would refuse (Cc),
+        # or one that can change how the customer's mail client displays the sender (Cf, Co, Cs).
         if any(unicodedata.category(c) in {"Cc", "Cf", "Co", "Cs"} for c in author_first_name):
             author_first_name = ""
         if self.sender_name_template and author_first_name:

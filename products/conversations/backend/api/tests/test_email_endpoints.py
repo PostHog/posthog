@@ -1752,29 +1752,45 @@ class TestEmailDisplayNameSettings(BaseTest):
 class TestEmailSenderNameTemplate(SimpleTestCase):
     @parameterized.expand(
         [
-            ("no_template_uses_the_display_name", "", "Sam", "Acme Support"),
-            ("template_names_the_agent", "{author_first_name} at Acme", " Sam ", "Sam at Acme"),
-            ("template_without_an_author_uses_the_display_name", "{author_first_name} at Acme", "", "Acme Support"),
+            ("no_template_uses_the_display_name", "", "Sam", "", "Acme Support"),
+            ("template_names_the_agent", "{author_first_name} at Acme", " Sam ", "", "Sam at Acme"),
+            ("template_without_an_author_uses_the_display_name", "{author_first_name} at Acme", "", "", "Acme Support"),
             (
-                "full_name_in_first_name_keeps_the_first_word",
+                "full_name_without_a_last_name_keeps_the_first_word",
                 "{author_first_name} at Acme",
                 "Sam Taylor",
+                "",
                 "Sam at Acme",
+            ),
+            (
+                "given_name_with_a_space_is_kept_when_a_last_name_exists",
+                "{author_first_name} at Acme",
+                "Jean  Pierre",
+                "Martin",
+                "Jean Pierre at Acme",
             ),
             (
                 "line_break_in_first_name_is_cut",
                 "{author_first_name} at Acme",
                 "Sam\r\nBcc: a@example.com",
+                "",
                 "Sam at Acme",
             ),
-            ("control_character_falls_back", "{author_first_name} at Acme", "S\x00am", "Acme Support"),
-            ("direction_override_falls_back", "{author_first_name} at Acme", "Sam\u202eTaylor", "Acme Support"),
+            (
+                "line_break_is_removed_when_a_last_name_exists",
+                "{author_first_name} at Acme",
+                "Jean\r\nPierre",
+                "Martin",
+                "Jean Pierre at Acme",
+            ),
+            ("control_character_falls_back", "{author_first_name} at Acme", "S\x00am", "", "Acme Support"),
+            ("direction_override_falls_back", "{author_first_name} at Acme", "Sam\u202eTaylor", "", "Acme Support"),
         ]
     )
-    def test_sender_name_for(self, _name, template, first_name, expected):
+    def test_sender_name_for(self, _name, template, first_name, last_name, expected):
         config = EmailChannel(from_name="Acme Support", sender_name_template=template)
 
-        assert config.sender_name_for(first_name) == expected
+        assert config.sender_name_for(first_name, last_name) == expected
 
     @parameterized.expand(
         [
