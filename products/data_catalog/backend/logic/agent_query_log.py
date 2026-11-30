@@ -17,6 +17,7 @@ from posthog.models.oauth import OAuthApplication
 from posthog.temporal.oauth import SIGNALS_OAUTH_APP_CLIENT_IDS
 
 from .usage_adjusted import AgentQuery
+from .usage_proposed_metrics import query_log_team_ids
 
 # The request middleware tags `source` before DRF authentication, so every request that the MCP server
 # proxies carries plain `mcp`, scouts included. The product tag is not a match for this: a product fallback
@@ -103,11 +104,12 @@ def fetch_agent_runs(
     team_ids: Sequence[int] | None = None,
 ) -> list[AgentRun]:
     """The agent runs of the window. ``team_ids`` defaults to the team, and a project passes its environments too."""
+    scoped_team_ids = query_log_team_ids(team, team_ids)
     with tags_context(product=Product.DATA_CATALOG, feature=Feature.ENRICHMENT, team_id=team.id):
         rows = sync_execute(
             _AGENT_SQL,
             {
-                "team_ids": tuple(team_ids or (team.id,)),
+                "team_ids": scoped_team_ids,
                 "window_start": window_start,
                 "window_end": window_end,
                 "mcp_source": EventSource.MCP.value,

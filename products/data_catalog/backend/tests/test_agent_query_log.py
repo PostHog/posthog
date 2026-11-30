@@ -6,8 +6,10 @@ from unittest.mock import patch
 
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.workload import Workload
+from posthog.models import Organization, Team
 
 from products.data_catalog.backend.logic.agent_query_log import AgentQueriesTruncated, AgentRun, fetch_agent_runs
+from products.data_catalog.backend.logic.usage_proposed_metrics import ForeignTeamIds
 
 # The archive table is not cleared between tests, so this test reads a day of its own.
 AT = datetime(2026, 9, 14, 12, 0, tzinfo=UTC)
@@ -44,7 +46,7 @@ class TestFetchAgentRuns(ClickhouseTestMixin, BaseTest):
 
     def test_keeps_finished_mcp_queries_of_the_project_and_counts_one_session_per_mcp_session(self) -> None:
         session = {"mcp_session_id": "session-1"}
-        environment_id = self.team.id + 2000
+        environment_id = Team.objects.create(organization=self.organization, name="Staging", parent_team=self.team).id
         self._insert(
             [
                 {"sql": REVENUE, "tags": session},
@@ -93,3 +95,17 @@ class TestFetchAgentRuns(ClickhouseTestMixin, BaseTest):
             ("session-1", REVENUE, self.user.distinct_id, 4),
             ("session-2", ERRORS, self.user.distinct_id, 1),
         ]
+
+
+class TestAgentReadInputs(BaseTest):
+    def test_a_team_id_outside_the_project_raises_before_the_query(self) -> None:
+        other = Team.objects.create(organization=Organization.objects.create(name="Other"), name="Other")
+
+        with self.assertRaises(ForeignTeamIds):
+            fetch_agent_runs(
+                team=self.team,
+                window_start=AT - timedelta(days=1),
+                window_end=AT + timedelta(days=1),
+                excluded_client_names=[],
+                team_ids=(self.team.id, other.id),
+            )
