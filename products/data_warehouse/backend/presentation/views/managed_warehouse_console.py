@@ -1,13 +1,15 @@
 import re
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import cast
 
 from django.db.models import TextChoices
 
+import structlog
 from drf_spectacular.utils import OpenApiResponse
 from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.request import Request
 from rest_framework.response import Response
 
@@ -20,10 +22,11 @@ from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.auth import SessionAuthentication
 from posthog.models.team import Team
 from posthog.models.user import User
+from posthog.permissions import TimeSensitiveActionPermission, request_allows_sensitive_action
 
 from products.authorization.backend.facade import api as authorization
-from products.authorization.backend.facade.contracts import Resource, Subject
-from products.authorization.backend.facade.enums import Action
+from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.managed_warehouse.backend.facade import console as console_facade
 from products.managed_warehouse.backend.facade.contracts import (
     ControlPlaneNotConfiguredError,
@@ -37,6 +40,8 @@ from products.managed_warehouse.backend.facade.contracts import (
     QueryNotFoundError,
     WarehouseNotFoundError,
 )
+
+logger = structlog.get_logger(__name__)
 
 # Trino query ids look like 20261120_101500_00001_abcde.
 TRINO_QUERY_ID = re.compile(r"\d{8}_\d{6}_\d{5,}_[a-z0-9]{1,20}")
@@ -191,6 +196,11 @@ class QueryHistoryQuerySerializer(serializers.Serializer):
 
     def validate(self, attrs: dict) -> dict:
         start, end = attrs.get("from"), attrs.get("to")
+        if start and not end:
+            end = datetime.now(UTC)
+        elif end and not start:
+            # An end-only filter gets the longest allowed window before it.
+            attrs["from"] = start = end - MAX_HISTORY_WINDOW
         if start and end and end - start > MAX_HISTORY_WINDOW:
             raise serializers.ValidationError("The time range can span at most 31 days.")
         return attrs
@@ -277,8 +287,13 @@ class WarehouseLoginSerializer(serializers.Serializer):
     disabled = serializers.BooleanField(help_text="Whether the login is switched off.")
     created_at = serializers.DateTimeField(allow_null=True, help_text="When the login was created.")
     updated_at = serializers.DateTimeField(allow_null=True, help_text="When the login last changed.")
-    queries_30d = serializers.IntegerField(help_text="Queries the login ran in the last 30 days.")
-    billable_bytes_30d = serializers.IntegerField(help_text="Bytes billed to the login in the last 30 days.")
+    queries_30d = serializers.IntegerField(
+        allow_null=True, help_text="Queries the login ran in the last 30 days. Null when the activity is unknown."
+    )
+    billable_bytes_30d = serializers.IntegerField(
+        allow_null=True,
+        help_text="Bytes billed to the login in the last 30 days. Null when the activity is unknown.",
+    )
 
 
 class WarehouseLoginListSerializer(serializers.Serializer):
@@ -455,9 +470,16 @@ def _credential_response(credential: object) -> Response:
     return response
 
 
-def _error_response(error: Exception) -> Response:
+def _error_response(error: Exception, operation: str) -> Response:
     for error_type, code, message in _ERROR_STATUS:
         if isinstance(error, error_type):
+            if code >= status.HTTP_500_INTERNAL_SERVER_ERROR:
+                logger.warning(
+                    "managed_warehouse_console_upstream_failure",
+                    operation=operation,
+                    error_type=type(error).__name__,
+                    status_code=code,
+                )
             return Response({"error": message or str(error)}, status=code)
     raise error
 
@@ -502,17 +524,37 @@ class ManagedWarehouseConsoleViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             subject=Subject(user_id=request.user.pk),
         )
 
-    def _can_view_warehouse_wide_data(self, request: Request) -> bool:
-        # The warehouse serves the whole organization, and the control plane's project attribution is not
-        # reliable enough to filter by project. So both the user and the credential must reach every project.
+    def _organization_team_ids(self) -> list[int]:
+        return list(Team.objects.filter(organization_id=self.team.organization_id).values_list("pk", flat=True))
+
+    def _credential_reaches_every_project(self, request: Request) -> bool:
         if not request.user.is_authenticated:
             return False
-        team_ids = list(Team.objects.filter(organization_id=self.team.organization_id).values_list("pk", flat=True))
         try:
-            AccessibleTeams.for_request(request, team_ids)
+            AccessibleTeams.for_request(request, self._organization_team_ids())
         except CredentialScopeDenied:
             return False
         return True
+
+    def _can_view_warehouse_wide_data(self, request: Request) -> bool:
+        # The warehouse serves the whole organization, and the control plane's project attribution is not
+        # reliable enough to filter by project. So the user and the credential must reach every project,
+        # and the user must see warehouse objects in every project.
+        if not self._credential_reaches_every_project(request):
+            return False
+        user = cast(User, request.user)
+        return all(
+            authorization.check(
+                [
+                    CheckRequest(
+                        resource=Resource(type=ResourceType.WAREHOUSE_OBJECTS, project_id=team_id),
+                        action=Action.VIEW,
+                        subject=Subject(user_id=user.pk),
+                    )
+                    for team_id in self._organization_team_ids()
+                ]
+            )
+        )
 
     def _warehouse_wide_gate(self, request: Request) -> Response | None:
         if (disabled := self._disabled_response()) is not None:
@@ -533,6 +575,12 @@ class ManagedWarehouseConsoleViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             )
         if not self._is_organization_admin(request):
             return self._admin_required_response("manage the logins of")
+        if not self._credential_reaches_every_project(request):
+            return Response({"error": WAREHOUSE_WIDE_FORBIDDEN_MESSAGE}, status=status.HTTP_403_FORBIDDEN)
+        if changes_login and not request_allows_sensitive_action(request):
+            raise PermissionDenied(
+                detail=TimeSensitiveActionPermission.message, code=TimeSensitiveActionPermission.code
+            )
         return None
 
     def _admin_required_response(self, what: str) -> Response:
@@ -563,7 +611,7 @@ class ManagedWarehouseConsoleViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 self._organization_id, period=query["period"], group_by=query["group_by"]
             )
         except Exception as error:
-            return _error_response(error)
+            return _error_response(error, "usage")
         return Response(UsageSummarySerializer(summary).data)
 
     @validated_request(
@@ -595,7 +643,7 @@ class ManagedWarehouseConsoleViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 cursor=query.get("cursor"),
             )
         except Exception as error:
-            return _error_response(error)
+            return _error_response(error, "queries")
         return Response(QueryHistoryResponseSerializer(page).data)
 
     @validated_request(
@@ -628,20 +676,25 @@ class ManagedWarehouseConsoleViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         if not TRINO_QUERY_ID.fullmatch(query_id):
             return Response({"error": "That is not a valid Trino query id"}, status=status.HTTP_400_BAD_REQUEST)
         principal: str | None = None
-        if not self._is_organization_admin(request):
+        if not (self._is_organization_admin(request) and self._credential_reaches_every_project(request)):
             # A member may cancel only a query that runs as their own SQL editor principal. hogtower
             # checks the running query's Trino user against the principal we forward and answers 404
             # on a mismatch, so a wrong or borrowed principal cannot cancel someone else's query.
             principal = request.validated_data.get("principal", "")
             user = cast(User, request.user)
-            if not console_facade.is_own_sql_editor_principal(
+            principal_team_id = console_facade.own_sql_editor_principal_team_id(
                 principal or "", organization_id=self._organization_id, user_id=user.pk
-            ):
+            )
+            if principal_team_id is None:
+                return self._admin_required_response("cancel other people's queries on")
+            try:
+                AccessibleTeams.for_request(request, [principal_team_id])
+            except CredentialScopeDenied:
                 return self._admin_required_response("cancel other people's queries on")
         try:
             console_facade.cancel_query(self._organization_id, query_id, principal=principal)
         except Exception as error:
-            return _error_response(error)
+            return _error_response(error, "cancel_query")
         return Response({"status": "cancel_requested"}, status=status.HTTP_202_ACCEPTED)
 
     @validated_request(
@@ -661,7 +714,7 @@ class ManagedWarehouseConsoleViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         try:
             overview = console_facade.get_storage_overview(self._organization_id)
         except Exception as error:
-            return _error_response(error)
+            return _error_response(error, "storage")
         return Response(StorageResponseSerializer(overview).data)
 
     @validated_request(
@@ -737,6 +790,8 @@ class ManagedWarehouseConsoleViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             return disabled
         if not self._is_organization_admin(request):
             return self._admin_required_response("change the spend settings of")
+        if not self._credential_reaches_every_project(request):
+            return Response({"error": WAREHOUSE_WIDE_FORBIDDEN_MESSAGE}, status=status.HTTP_403_FORBIDDEN)
         updated = console_facade.update_console_settings(
             self._organization_id,
             changes=dict(request.validated_data),
@@ -764,7 +819,7 @@ class ManagedWarehouseConsoleViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         try:
             logins = console_facade.list_logins(self._organization_id)
         except Exception as error:
-            return _error_response(error)
+            return _error_response(error, "logins")
         return Response(WarehouseLoginListSerializer({"logins": logins}).data)
 
     @validated_request(
@@ -798,7 +853,7 @@ class ManagedWarehouseConsoleViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 acting_user_id=cast(User, request.user).pk,
             )
         except Exception as error:
-            return _error_response(error)
+            return _error_response(error, "create_login")
         return _credential_response(credential)
 
     @validated_request(
@@ -832,7 +887,7 @@ class ManagedWarehouseConsoleViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 self._organization_id, username, acting_user_id=cast(User, request.user).pk
             )
         except Exception as error:
-            return _error_response(error)
+            return _error_response(error, "rotate_login")
         return _credential_response(credential)
 
     @validated_request(
@@ -863,7 +918,7 @@ class ManagedWarehouseConsoleViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 acting_user_id=cast(User, request.user).pk,
             )
         except Exception as error:
-            return _error_response(error)
+            return _error_response(error, "update_login")
         return Response(WarehouseLoginSerializer(login).data)
 
     @validated_request(
@@ -887,5 +942,5 @@ class ManagedWarehouseConsoleViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         try:
             console_facade.delete_login(self._organization_id, username, acting_user_id=cast(User, request.user).pk)
         except Exception as error:
-            return _error_response(error)
+            return _error_response(error, "delete_login")
         return Response(status=status.HTTP_204_NO_CONTENT)

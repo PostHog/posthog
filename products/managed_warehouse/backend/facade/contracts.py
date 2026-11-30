@@ -794,8 +794,8 @@ class WarehouseLogin:
     disabled: bool
     created_at: str | None
     updated_at: str | None
-    queries_30d: int
-    billable_bytes_30d: int
+    queries_30d: int | None
+    billable_bytes_30d: int | None
 
 
 @frozen

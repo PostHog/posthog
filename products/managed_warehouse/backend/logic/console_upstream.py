@@ -45,9 +45,15 @@ def _forwardable_message(response: hogtower.TranslatedResponse) -> str | None:
 
 
 def call_control_plane(
-    send: Callable[[], hogtower.TranslatedResponse], *, not_found: type[Exception] = WarehouseNotFoundError
+    send: Callable[[], hogtower.TranslatedResponse],
+    *,
+    not_found: type[Exception] = WarehouseNotFoundError,
+    expect_json: bool = True,
 ) -> dict[str, Any]:
-    """Run one hogtower call and return its JSON object, or raise the matching facade error."""
+    """Run one hogtower call and return its JSON object, or raise the matching facade error.
+
+    ``expect_json=False`` is for calls whose success response has no body to read.
+    """
     if not hogtower.is_configured():
         raise ControlPlaneNotConfiguredError("The managed warehouse control plane is not configured")
     try:
@@ -62,6 +68,6 @@ def call_control_plane(
         message = _forwardable_message(response) or "The managed warehouse rejected the request"
         raise ControlPlaneRejectedError(message, status_code=400)
     body = response.json()
-    if not response.ok or not isinstance(body, dict):
+    if not response.ok or not isinstance(body, dict) or (expect_json and not response.from_json):
         raise ControlPlaneUpstreamError(f"The managed warehouse control plane answered {response.status_code}")
     return body

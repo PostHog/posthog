@@ -1538,10 +1538,16 @@ export interface WarehouseLoginApi {
      * @nullable
      */
     updated_at: string | null
-    /** Queries the login ran in the last 30 days. */
-    queries_30d: number
-    /** Bytes billed to the login in the last 30 days. */
-    billable_bytes_30d: number
+    /**
+     * Queries the login ran in the last 30 days. Null when the activity is unknown.
+     * @nullable
+     */
+    queries_30d: number | null
+    /**
+     * Bytes billed to the login in the last 30 days. Null when the activity is unknown.
+     * @nullable
+     */
+    billable_bytes_30d: number | null
 }
 
 export interface WarehouseLoginListApi {
