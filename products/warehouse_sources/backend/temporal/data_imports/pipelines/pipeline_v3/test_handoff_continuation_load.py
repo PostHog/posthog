@@ -1,3 +1,4 @@
+import json
 import shutil
 from collections.abc import Iterator
 from contextlib import ExitStack
@@ -19,9 +20,13 @@ from products.warehouse_sources.backend.models.external_data_schema import (
     staged_handoff_resume_point,
 )
 from products.warehouse_sources.backend.models.table import DataWarehouseTable
+from products.warehouse_sources.backend.sink_runs import RunSink
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.table import DeltaTableRef
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.writer import DeltaWriter
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.pipeline import PipelineV3
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.postgres_queue.producer import (
+    _INSERT_COLUMNS,
+)
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.s3 import BatchWriteResult
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.table_rebuild import TableRebuildRun
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.typings import SourceResponse
@@ -87,6 +92,7 @@ class _Import:
     pages_read: int = 0
     reads_in_incremental_order: bool = True
     source_reads: list[int | None] = field(default_factory=list)
+    run_sinks: list[RunSink] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         self.schema = ExternalDataSchema(
@@ -178,9 +184,7 @@ class _Import:
                 cdp_producer=MagicMock(should_run=AsyncMock(return_value=False)),
             )
             conn = MagicMock()
-            conn.execute.side_effect = lambda query, params=None: (
-                self.queue.append(dict(params)) if "INSERT INTO" in query and "VALUES" in query else None
-            )
+            conn.execute.side_effect = self._capture_insert
             stack.enter_context(patch(f"{_PRODUCER}._connect_with_retry", return_value=conn))
             stack.enter_context(patch(f"{_PRODUCER}.BatchQueue.supersede_other_runs", return_value=0))
             stack.enter_context(patch.object(schema_models, "update_sync_type_config_keys", self._update_config))
@@ -218,6 +222,7 @@ class _Import:
                     schema=self.schema,
                     source=MagicMock(source_type="Postgres"),
                     table=self.schema.table,
+                    run_sinks=self.run_sinks,
                 ),
                 incremental_checkpoints_allowed=checkpoints_allowed,
                 resumed_incremental_run_uuid=resumed_run_uuid,
@@ -229,10 +234,24 @@ class _Import:
                 return True
         return False
 
-    async def load_queue(self) -> None:
-        """Load every queued batch the way the load consumer writes it."""
+    def _capture_insert(self, query: str, params: Any = None) -> None:
+        if "INSERT INTO" not in query or "VALUES" not in query:
+            return
+        if isinstance(params, dict):
+            self.queue.append(dict(params))
+            return
+        # One statement queues the batch for every sink, with positional values row after row.
+        width = len(_INSERT_COLUMNS)
+        for start in range(0, len(params), width):
+            self.queue.append(dict(zip(_INSERT_COLUMNS, params[start : start + width])))
+
+    def queued_for(self, sink_id: str | None) -> list[dict[str, Any]]:
+        return [row for row in self.queue if json.loads(row["metadata"]).get("sink_id") == sink_id]
+
+    async def load_queue(self, sink_id: str | None = None) -> None:
+        """Load every queued batch of one sink (or of no sink) the way the load consumer writes it."""
         seen: set[tuple[str, int]] = set()
-        for row in self.queue:
+        for row in self.queued_for(sink_id):
             key = (row["run_uuid"], row["batch_index"])
             if key in seen or TableRebuildRun(self.schema.sync_type_config).replaces(row["run_uuid"]):
                 continue
@@ -303,6 +322,29 @@ async def test_a_run_that_continues_after_a_handoff_loads_each_source_row_once(
     await run.load_queue()
 
     assert run.loaded_ids() == [row[0] for row in source_rows]
+
+
+@pytest.mark.parametrize("handoffs", [pytest.param([2], id="one_handoff"), pytest.param([1, 1, 1], id="every_page")])
+@pytest.mark.asyncio
+async def test_every_sink_gets_each_source_row_once_across_handoffs(tmp_path: Path, handoffs: list[int]) -> None:
+    warehouse = RunSink(sink_id="sink-warehouse", external_destination_id=None)
+    postgres = RunSink(sink_id="sink-postgres", external_destination_id="dest-postgres")
+    run = _Import(table_uri=str(tmp_path / "orders"), source_rows=_UNIQUE, run_sinks=[warehouse, postgres])
+
+    for pages in [*handoffs, None]:
+        if not await run.run_attempt(shut_down_after_pages=pages):
+            break
+    await run.load_queue(warehouse.sink_id)
+
+    assert run.loaded_ids() == [row[0] for row in _UNIQUE]
+    # The external sink was queued the same batches, so its destination receives the same rows.
+    batches = {
+        sink.sink_id: {(r["run_uuid"], r["batch_index"]) for r in run.queued_for(sink.sink_id)}
+        for sink in (warehouse, postgres)
+    }
+    assert batches[warehouse.sink_id] == batches[postgres.sink_id]
+    assert run.queued_for(None) == []
+    assert all(sum(r["is_final_batch"] for r in run.queued_for(sink.sink_id)) >= 1 for sink in (warehouse, postgres))
 
 
 # In id order the incremental values go up to 101 and then back to 21. The first two pages are
