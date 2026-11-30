@@ -517,17 +517,10 @@ jobs:
                   else
                       echo "✅ Build is valid - failed as expected without module errors"
                   fi
-                  # index.js requires each server module only for its own mode, so the run above loads one
-                  # server. Require every server module directly: unlike starting index.js, loading a module needs no
-                  # runtime config, so any failure or timeout means a broken startup path.
-                  for module in dist/server.js dist/servers/*-server.js; do
-                      if ! output=$(timeout 60 node -e "require('./${module}'); process.exit(0)" 2>&1); then
-                          echo "❌ Build is invalid - requiring ${module} failed or timed out"
-                          echo "${output}"
-                          exit 1
-                      fi
-                  done
-                  echo "✅ Every server module loads"
+                  # index.js imports only the server for its own mode, so the run above loads one server. Load the
+                  # server class for every mode from dist: Jest compiles with babel, so only this build shows whether
+                  # each mode's import resolves.
+                  timeout 300 node bin/check-server-modes.js
 
             - name: Check formatting with prettier
               if: github.event_name == 'schedule'

@@ -79,7 +79,7 @@ const BLOCKED_IMAGE_FETCH_DEAD_LETTER_TOPICS = [
     KAFKA_SESSION_REPLAY_IMAGE_FETCH_RETRY_1H,
 ]
 
-/** The addon holds a 15 MB native library and `index.ts` imports every server, so it loads on first use. */
+/** The addon holds a 15 MB native library, so it loads on first use rather than whenever this module is imported. */
 let anonymizer: typeof import('@posthog/replay-anonymizer') | undefined
 function getAnonymizer(): typeof import('@posthog/replay-anonymizer') {
     if (!anonymizer) {

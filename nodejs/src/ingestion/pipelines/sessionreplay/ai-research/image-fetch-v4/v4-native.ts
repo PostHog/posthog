@@ -1,8 +1,8 @@
 /**
  * The rules this lane shares with the recorder, reached through the v4 native addon rather than reimplemented here.
  *
- * The addon is a native library, and `index.ts` imports every server whatever mode the pod runs.
- * This loads the addon on first use rather than at import, so only a pod in this lane pays for it.
+ * The addon is a native library. This loads it on first use rather than at import, so a process that imports this
+ * module without fetching images, such as the CI check that loads every server, does not pay for it.
  * The fetch server defers it the same way.
  */
 let cached: typeof import('@posthog/ai-research-v4-native') | undefined

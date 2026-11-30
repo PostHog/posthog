@@ -95,7 +95,7 @@ const POLL_INTERVAL_MARGIN_MS = 60_000
 const MAX_POLL_INTERVAL_MS = 86_400_000
 const REVOKED_PARTITION_CODES = new Set([-172, -190, -142, -144])
 
-/** The addon is a native library and `index.ts` imports every server, so it loads on first use. */
+/** The addon is a native library, so it loads on first use rather than whenever this module is imported. */
 let urlPolicy: typeof import('@posthog/ai-research-v4-native') | undefined
 function getUrlPolicy(): typeof import('@posthog/ai-research-v4-native') {
     if (!urlPolicy) {
