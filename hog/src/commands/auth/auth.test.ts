@@ -771,7 +771,7 @@ describe('hog auth login', () => {
             next: 'hog auth login',
             config: null,
             login: null,
-            hog: { version: VERSION, latest: null, updateAvailable: false, command: null },
+            hog: { version: VERSION, channel: 'stable', latest: null, updateAvailable: false, command: null },
         })
     })
 

@@ -33,16 +33,23 @@ npx hog setup                                                 # run once without
 | npx, or a project dependency   | Changes nothing, and says which copy runs and how to update it                                                        |
 
 `--version <version>` installs that version instead of the latest one, except for Homebrew, which installs only the latest.
-`hog upgrade` refuses to run with `--skip-ssl-verification` or `HOG_SKIP_SSL_VERIFICATION`, because the manifest is the only check on what it installs.
-It downloads only over HTTPS, from `releases.posthog.com/hog/` (or the folder `HOG_RELEASES_URL` names) and PostHog's GitHub releases, and checks the size and checksum of each file against the manifest.
-On Windows, the running `hog.exe` can't be replaced, so hog renames it to `hog.old.exe` and the next run deletes it.
 
-hog reads the latest release from `https://releases.posthog.com/hog/latest/manifest.json` at most once a day, alongside the command it runs, and keeps the answer in hog's folder. After a failed request it waits an hour before it asks again. With TLS verification off it doesn't check at all.
+hog follows stable releases. `hog upgrade --channel beta` follows prereleases too, such as `1.2.0-beta.1`, and every stable release newer than them. `--channel stable` goes back.
 
-- A person at a terminal sees one line on stderr after the output when hog is a minor version or more behind, or when the latest release came out more than 30 days after this build. A few patch releases within a month show nothing.
+- hog remembers the channel in `channel.json` in hog's folder, for every later upgrade and update check. It's not a `posthog.json` setting, because one copy of hog serves every folder.
+- Going back to stable never installs an older version. hog stays on the prerelease until a newer stable release is out, or until you run `hog upgrade --version <version>`.
+- Homebrew gets only stable releases, so a Homebrew copy follows stable whatever the channel is.
+- On beta, npm, pnpm and bun install the exact version the beta manifest names, because npm's `beta` tag stays on the last prerelease when a newer stable release comes out.
+  `hog upgrade` refuses to run with `--skip-ssl-verification` or `HOG_SKIP_SSL_VERIFICATION`, because the manifest is the only check on what it installs.
+  It downloads only over HTTPS, from `releases.posthog.com/hog/` (or the folder `HOG_RELEASES_URL` names) and PostHog's GitHub releases, and checks the size and checksum of each file against the manifest.
+  On Windows, the running `hog.exe` can't be replaced, so hog renames it to `hog.old.exe` and the next run deletes it.
+
+hog reads the latest release from `https://releases.posthog.com/hog/latest/manifest.json`, or `hog/beta/manifest.json` on beta, at most once a day, alongside the command it runs, and keeps the answer in hog's folder. After a failed request it waits an hour before it asks again. With TLS verification off it doesn't check at all.
+
+- A person at a terminal sees one line on stderr after the output when hog is a minor version or more behind, when the latest release came out more than 30 days after this build, or when this build is a prerelease and any newer release is out. A few patch releases within a month show nothing.
 - Agents, pipes, `-o json`, CI, npx and runs from source never see that line.
 - `HOG_NO_UPDATE_CHECK=1` or `"cli": { "updateCheck": false }` in `posthog.json` stops every update request: no manifest, no notice and no `minimumVersion` warning. `hog setup` still checks, because setup needs the latest version.
-- `hog auth status` and `hog setup` give agents `hog: { version, latest, updateAvailable, command }`.
+- `hog auth status` and `hog setup` give agents `hog: { version, channel, latest, updateAvailable, command }`.
 - When a release has a problem bad enough to retire it, the manifest names a `minimumVersion`. Every hog below it warns on stderr on every command, for people and agents, unless update checks are off.
 - `hog setup` and `hog setup status` stop with `hog_outdated` when a newer release exists, even one patch newer, and the hint names the command for your install. Package managers can take a while to pick up a release, so for Homebrew, npm, pnpm and bun installs setup stops only once the release is a day old. They read the manifest fresh, accepting an answer up to 10 minutes old, and carry on when it can't be read.
 
@@ -141,7 +148,7 @@ The commands `posthog-cli` keeps under `exp` (`query`, `endpoints`, `logs`, `tas
 | `hog schema status`                       | Checks each generated SDK against PostHog. Exits with code 1 when one is missing or out of date.                                  |
 | `hog config check`, `hog config schema`   | Check `posthog.json` against its schema, or print the schema.                                                                     |
 | `hog commands`                            | Lists every command, its arguments, options and scopes.                                                                           |
-| `hog upgrade`                             | Updates hog. `--check` only reports, and `--version` picks a version. See [Updates](#updates).                                    |
+| `hog upgrade`                             | Updates hog. `--check` only reports, `--version` picks a version, and `--channel` picks stable or beta. See [Updates](#updates).  |
 | `hog feedback [message]`                  | Sends feedback about hog or PostHog to the PostHog team. `-` reads it from stdin. See [Feedback](#feedback).                      |
 
 ## What's left
@@ -585,7 +592,9 @@ Merging the release pull request runs the workflow again, which:
 A release takes two merges, the change and then the release pull request, and one approval.
 
 - Re-run the failed jobs to finish a release that stopped. Files under a version never change: once a version's upload is complete, a rerun reuses its files instead of signing again. An upload that stopped halfway starts over. GitHub, npm and the formula skip what they already have.
-- Every release is the latest, prereleases included. A rerun of an older version never moves `hog/latest/manifest.json`, npm's `latest` tag or the formula back, and a manifest the workflow can't read stops the release instead.
+- A stable release moves `hog/latest/manifest.json`, npm's `latest` tag, the install scripts and the formula. A prerelease moves only `hog/beta/manifest.json` and npm's `beta` tag. Either moves the beta manifest when it's the newest release of any kind. A rerun of an older version never moves any of them back, and a manifest the workflow can't read stops the release instead.
+- To release prereleases, run `sampo pre enter beta --package npm/hog` in `hog/` and merge that change. It turns the version into `<version>-beta` without a release. From then on each release is a prerelease, such as `1.2.0-beta` and then `1.2.0-beta.1`, and sampo moves the changesets it uses to `.sampo/prerelease/`.
+- To go back to stable releases, run `sampo pre exit --package npm/hog`, then set `version` in `hog/package.json` to the last stable release before you merge. The next release applies every change since that release, so `1.2.0-beta.1` ends in `1.2.0`. Without that edit, sampo applies the prerelease changes again on top of `1.2.0` and releases a later version, such as `1.3.0`.
 - Changesets that merge while a release pull request waits start the next release when it merges.
 - To retire a broken release, set `minimumVersion` in `release/minimum-version.json`. The next release carries it in its manifest.
 - To send a message to installed hogs, such as an end of support, add a notice to `CLI_NOTICES` in `posthog/cli_notices.py`, as [Notices](#notices) describes.

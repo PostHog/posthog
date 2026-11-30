@@ -108,15 +108,25 @@ const PERSON: FakeRuntimeOptions = { env: { NO_COLOR: '1' }, stdoutIsTTY: true, 
 
 describe('update notice', () => {
     test.each([
-        ['a minor ahead, across prereleases', true, manifest('0.2.0-alpha.1', '2025-12-21T00:00:00Z')],
-        ['published more than 30 days after this build', true, manifest('0.1.0-alpha.9', '2026-01-25T00:00:00Z')],
-        ['a few patches ahead within a month', false, manifest('0.1.0-alpha.9', '2026-01-10T00:00:00Z')],
-        ['the same version', false, manifest('0.1.0-alpha.5', BUILT)],
-    ])('%s: shown %p', async (_name, shown, latest) => {
-        const result = await runHog(['config', 'schema'], { ...PERSON, respond: release(latest) })
+        ['a minor ahead, across prereleases', '0.1.0-alpha.5', true, manifest('0.2.0-alpha.1', '2025-12-21T00:00:00Z')],
+        ['published more than 30 days after this build', '0.1.0', true, manifest('0.1.3', '2026-01-25T00:00:00Z')],
+        ['a few patches ahead within a month', '0.1.0', false, manifest('0.1.3', '2026-01-10T00:00:00Z')],
+        [
+            'the next prerelease within a month',
+            '0.1.0-alpha.5',
+            true,
+            manifest('0.1.0-alpha.9', '2026-01-10T00:00:00Z'),
+        ],
+        ['the same version', '0.1.0-alpha.5', false, manifest('0.1.0-alpha.5', BUILT)],
+    ])('%s, running %s: shown %p', async (_name, running, shown, latest) => {
+        const result = await runHog(['config', 'schema'], {
+            ...PERSON,
+            build: { version: running, date: BUILT },
+            respond: release(latest),
+        })
 
         expect(result.exitCode).toBe(EXIT_SUCCESS)
-        expect(result.stderr.includes(`hog ${latest.version} is out (you have 0.1.0-alpha.5).`)).toBe(shown)
+        expect(result.stderr.includes(`hog ${latest.version} is out (you have ${running}).`)).toBe(shown)
     })
 
     test.each([
@@ -632,5 +642,127 @@ describe('hog upgrade', () => {
 
         expect(result.stdout).toContain('hog 0.1.0-alpha.5 is the latest version')
         expect(result.executables).toEqual({})
+    })
+})
+
+describe('release channels', () => {
+    const BETA = 'https://releases.posthog.com/hog/beta/manifest.json'
+    const CHANNEL_FILE = '/home/test/.config/hog/channel.json'
+    const STABLE_RELEASE = manifest('0.1.0', '2025-12-30T00:00:00Z')
+    const BETA_RELEASE = manifest('0.2.0-beta.1', '2025-12-30T00:00:00Z')
+    const ON_BETA = { [CHANNEL_FILE]: '{"channel": "beta"}' }
+
+    function releases(): FakeRuntimeOptions['respond'] {
+        return (url) => {
+            if (url === LATEST) {
+                return { status: 200, body: STABLE_RELEASE }
+            }
+            if (url === BETA) {
+                return { status: 200, body: BETA_RELEASE }
+            }
+            if (url === `${BETA_RELEASE.baseUrl}hog-linux-x64.tar.gz`) {
+                return { status: 200, body: ARCHIVE }
+            }
+            return { status: 500, body: {} }
+        }
+    }
+
+    const manifestRequests = (result: { requests: { url: string }[] }): string[] =>
+        result.requests.map((request) => request.url).filter((url) => url.endsWith('manifest.json'))
+
+    test('--channel beta installs the latest prerelease and remembers the channel', async () => {
+        const result = await runHog(['upgrade', '--channel', 'beta'], {
+            env: AGENT,
+            build: { version: '0.1.0', date: BUILT },
+            respond: releases(),
+        })
+
+        expect(result.json()).toMatchObject({
+            action: 'upgraded',
+            channel: 'beta',
+            switchedChannel: true,
+            latest: '0.2.0-beta.1',
+        })
+        expect(result.executables).toEqual({ [HOG_WORKER]: WORKER, [HOG]: BINARY })
+        expect(readJson(result.files[CHANNEL_FILE] ?? '')).toEqual({ channel: 'beta' })
+    })
+
+    test('--check --channel beta reports the prerelease and changes nothing', async () => {
+        const result = await runHog(['upgrade', '--check', '--channel', 'beta'], {
+            env: AGENT,
+            build: { version: '0.1.0', date: BUILT },
+            respond: releases(),
+        })
+
+        expect(result.json()).toMatchObject({ action: 'available', channel: 'beta', switchedChannel: false })
+        expect(result.files[CHANNEL_FILE]).toBeUndefined()
+    })
+
+    test('the daily check on beta reads the beta manifest, not a cached stable answer', async () => {
+        const anHourAgo = Date.UTC(2026, 0, 1) - 60 * 60 * 1000
+        const stableCache = { checkedAt: anHourAgo, latest: { version: '0.1.0', publishedAt: BUILT } }
+
+        const result = await runHog(['config', 'schema'], {
+            ...PERSON,
+            build: { version: '0.2.0-beta.0', date: BUILT },
+            files: { ...ON_BETA, '/home/test/.config/hog/update-check.json': JSON.stringify(stableCache) },
+            respond: releases(),
+        })
+
+        expect(manifestRequests(result)).toEqual([BETA])
+        expect(result.stderr).toContain('hog 0.2.0-beta.1 is out (you have 0.2.0-beta.0). Run `hog upgrade` to update.')
+    })
+
+    test('npm on beta installs the exact version, since its beta tag can trail a stable release', async () => {
+        const result = await runHog(['upgrade'], {
+            env: AGENT,
+            build: { version: '0.1.0', date: BUILT },
+            execPath: NPM_PATH,
+            files: ON_BETA,
+            respond: releases(),
+        })
+
+        expect(result.json()).toMatchObject({ action: 'run_command', command: 'npm install -g hog@0.2.0-beta.1' })
+    })
+
+    const HOMEBREW = '/opt/homebrew/Cellar/hog/0.1.0/bin/hog'
+
+    test('Homebrew refuses beta', async () => {
+        const result = await runHog(['upgrade', '--channel', 'beta'], {
+            env: AGENT,
+            build: RUNNING,
+            execPath: HOMEBREW,
+            respond: releases(),
+        })
+
+        expect(result.error()).toMatchObject({ code: 'channel_unsupported' })
+        expect(result.files[CHANNEL_FILE]).toBeUndefined()
+    })
+
+    test('a Homebrew copy follows stable even when beta was chosen for another copy', async () => {
+        const result = await runHog(['upgrade', '--check'], {
+            env: AGENT,
+            build: { version: '0.0.9', date: BUILT },
+            execPath: HOMEBREW,
+            files: ON_BETA,
+            respond: releases(),
+        })
+
+        expect(new Set(manifestRequests(result))).toEqual(new Set([LATEST]))
+        expect(result.json()).toMatchObject({ channel: 'stable', latest: '0.1.0' })
+    })
+
+    test('--channel stable keeps a newer prerelease and says how to go back now', async () => {
+        const result = await runHog(['upgrade', '--channel', 'stable'], {
+            ...PERSON,
+            build: { version: '0.2.0-beta.1', date: BUILT },
+            files: ON_BETA,
+            respond: releases(),
+        })
+
+        expect(result.stdout).toContain('Switched to stable releases')
+        expect(result.stdout).toContain('Run hog upgrade --version 0.1.0 to go back to 0.1.0 now.')
+        expect(result.executables).toEqual({})
+        expect(readJson(result.files[CHANNEL_FILE] ?? '')).toEqual({ channel: 'stable' })
     })
 })
