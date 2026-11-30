@@ -30,7 +30,7 @@ const DESTINATION_FLAGS: Partial<Record<MessagingCtaDestination, FeatureFlagKey>
 // posthog-js reports the page bootstrap's flags before /flags answers, and the bootstrap can hold an arm
 // the server no longer assigns. A page reports only its first exposure of a flag, so showing that arm
 // would count the viewer in it for the whole page. With flags disabled, the app's own flags are final.
-function hasThisPageLoadsValue(flag: FeatureFlagKey): boolean {
+export function hasThisPageLoadsValue(flag: FeatureFlagKey): boolean {
     return (
         !!posthog.config?.advanced_disable_flags ||
         posthog.getFeatureFlagResult(flag, { fresh: true, send_event: false }) !== undefined
