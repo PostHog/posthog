@@ -20,9 +20,10 @@ from ..logic.people.people_queries import (
 )
 from ..logic.traces.lookback import (
     LOOKBACK as LOOKBACK,
+    has_no_lookback,
     seen_before,
 )
-from ..logic.traces.trace_selection import TraceSelection
+from ..logic.traces.trace_selection import InvalidTraceWindowError, TraceSelection
 from . import people_contracts as contracts
 from .contracts import TracePerson
 from .people_contracts import PeopleOrder as PeopleOrder
@@ -32,7 +33,10 @@ def load_people_list(
     team: Team, user: User | None, query: PeopleQuery, page: PageRequest
 ) -> Callable[[], contracts.PersonPage]:
     """Loads a page of the people with AI events in the selection, then the display name of each, and returns the step
-    that builds the page. The step runs no query, so a caller holding a query concurrency slot can release it first."""
+    that builds the page. The step runs no query, so a caller holding a query concurrency slot can release it first.
+    Raises `InvalidTraceWindowError` when the new people view's lookback starts before the first readable date."""
+    if query.new_only:
+        _require_lookback(query.selection)
     rows = load_people_page(team, user, query, page)
     names = load_display_names(team, user, query.selection, [row.person_id for row in rows.rows])
     return lambda: contracts.PersonPage(
@@ -74,7 +78,9 @@ def load_people_new_count(
     team: Team, user: User | None, selection: TraceSelection, *, include_anonymous: bool, person_search: str | None
 ) -> contracts.PeopleNewCount:
     """How many of the people the list of the selection shows are new to the project's AI, read apart from the list
-    because only this read and the new people view read the lookback."""
+    because only this read and the new people view read the lookback. Raises `InvalidTraceWindowError` when the
+    lookback starts before the first readable date."""
+    _require_lookback(selection)
     return contracts.PeopleNewCount(
         count=load_new_people_count(
             team, user, selection, include_anonymous=include_anonymous, person_search=person_search
@@ -99,3 +105,8 @@ def _first_seen_item(person_id: str, row: PersonFirstSeenRow | None) -> contract
     if row is None:
         return contracts.PersonFirstSeen(person_id=person_id, first_seen=None, is_new=True)
     return contracts.PersonFirstSeen(person_id=person_id, first_seen=row.first_seen, is_new=row.is_new)
+
+
+def _require_lookback(selection: TraceSelection) -> None:
+    if has_no_lookback(selection.window):
+        raise InvalidTraceWindowError("The date range is outside the dates that can be read")
