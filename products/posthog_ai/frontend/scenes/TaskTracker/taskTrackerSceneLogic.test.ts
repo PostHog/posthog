@@ -1038,6 +1038,29 @@ describe('taskTrackerSceneLogic', () => {
         expect(runBody?.pending_user_message).not.toContain('private-insight')
     })
 
+    it.each([
+        { shown: 'a handed-off seed', send: 'seed', expected: 'request-1' },
+        { shown: 'a typed message', send: 'typed', expected: undefined },
+    ])('tags the run that $shown starts with its handoff request', async ({ send, expected }) => {
+        logic.mount()
+        await expectLogic(logic, () => {
+            if (send === 'seed') {
+                composerSeedLogic().actions.setSeed({
+                    prompt: 'why the drop?',
+                    autoSubmit: true,
+                    handoffRequestId: 'request-1',
+                })
+            } else {
+                logic.actions.setNewTaskData({ description: 'why the drop?' })
+                logic.actions.submitNewTask()
+            }
+        }).toDispatchActions([
+            (action) =>
+                action.type === logic.actionTypes.setActiveCreation &&
+                action.payload.creation.handoffRequestId === expected,
+        ])
+    })
+
     // The seeded first message wraps the on-screen context, and the wrapped non-text refs must be marked
     // sent under the created task's id — otherwise the run's first follow-up (sent via
     // `runInteractionLogic`, which prunes against the task-scoped store) re-wraps the same refs.

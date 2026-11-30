@@ -170,6 +170,11 @@ export const debugReplayChatLogic = kea<debugReplayChatLogicType>([
                     if (!state) {
                         return state
                     }
+                    if (state.streamKey === null && state.requestId) {
+                        return creation.handoffRequestId === state.requestId
+                            ? { ...state, streamKey: creation.streamKey }
+                            : state
+                    }
                     if (state.streamKey === null) {
                         // The run for the prompt opens without a task. A creation that already has a task is
                         // a chat the user opened from history, so the prompt was not sent.

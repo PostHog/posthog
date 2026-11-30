@@ -1111,6 +1111,8 @@ export const taskTrackerSceneLogic = kea<taskTrackerSceneLogicType>([
             }
         },
         submitNewTask: async () => {
+            const handoffRequestId = cache.seedHandoffRequestId
+            cache.seedHandoffRequestId = undefined
             if (cache.submittingTask && !cache.submittingTask.isDisposed) {
                 return
             }
@@ -1190,7 +1192,7 @@ export const taskTrackerSceneLogic = kea<taskTrackerSceneLogicType>([
                 { pauseOnPageHidden: false }
             )
             cache.creationRoute = creationRouteKey(router.values.location.pathname, router.values.searchParams)
-            actions.setActiveCreation({ streamKey, interactionKey: streamKey })
+            actions.setActiveCreation({ streamKey, interactionKey: streamKey, handoffRequestId })
             const sending = values.stagedAttachments
             stream.actions.startOptimisticRun(
                 description,
@@ -1528,6 +1530,7 @@ export const taskTrackerSceneLogic = kea<taskTrackerSceneLogicType>([
                 actions.addFiles(seed.files)
             }
             if (seed.autoSubmit) {
+                cache.seedHandoffRequestId = seed.handoffRequestId
                 actions.submitNewTask()
             }
         },

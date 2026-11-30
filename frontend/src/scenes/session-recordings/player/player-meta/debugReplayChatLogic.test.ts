@@ -26,7 +26,10 @@ describe('debugReplayChatLogic', () => {
     test.each<[string, ActiveCreation[], Record<string, string>, string | undefined]>([
         [
             'the task the panel creates for the debug prompt',
-            [{ streamKey: 'draft-1' }, { streamKey: 'draft-1', taskId: 'task-1', runId: 'run-1' }],
+            [
+                { streamKey: 'draft-1', handoffRequestId: 'request-2' },
+                { streamKey: 'draft-1', taskId: 'task-1', runId: 'run-1' },
+            ],
             { 'session-1': 'task-1' },
             undefined,
         ],
@@ -44,13 +47,30 @@ describe('debugReplayChatLogic', () => {
         ],
         [
             'the task of a retry when an older request for the recording fails',
-            [{ streamKey: 'draft-2' }, { streamKey: 'draft-2', taskId: 'task-2', runId: 'run-2' }],
+            [
+                { streamKey: 'draft-2', handoffRequestId: 'request-2' },
+                { streamKey: 'draft-2', taskId: 'task-2', runId: 'run-2' },
+            ],
             { 'session-1': 'task-2' },
             'request-1',
         ],
         [
+            'the handed-off task when the user sends another message while the handoff loads',
+            [
+                { streamKey: 'draft-3' },
+                { streamKey: 'draft-3', taskId: 'task-3', runId: 'run-3' },
+                { streamKey: 'draft-2', handoffRequestId: 'request-2' },
+                { streamKey: 'draft-2', taskId: 'task-2', runId: 'run-2' },
+            ],
+            { 'session-1': 'task-2' },
+            undefined,
+        ],
+        [
             'no task when the user leaves the pending run for another chat',
-            [{ streamKey: 'draft-1' }, { streamKey: 'run-9', taskId: 'task-9', runId: 'run-9' }],
+            [
+                { streamKey: 'draft-1', handoffRequestId: 'request-2' },
+                { streamKey: 'run-9', taskId: 'task-9', runId: 'run-9' },
+            ],
             {},
             undefined,
         ],
