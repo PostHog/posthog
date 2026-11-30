@@ -54,6 +54,22 @@ describe('telemetry', () => {
     })
 
     test.each([
+        ['the overview', [], null, 'overview', []],
+        ['--version', ['--version'], null, 'version', ['version']],
+        ['help for a command', ['auth', 'login', '--help'], 'auth login', 'help', ['help']],
+        ['`hog help`', ['help', 'query', 'run'], 'query run', 'help', ['help']],
+    ])('%s sends a usage event', async (_name, argv, command, shown, options) => {
+        const result = await runHog(argv, { ...ON, env: AGENT, respond: () => ({ status: 200, body: {} }) })
+
+        expect(events(result)).toEqual([
+            expect.objectContaining({
+                event: 'posthog cli command run',
+                properties: expect.objectContaining({ command_path: command, shown, options, success: true }),
+            }),
+        ])
+    })
+
+    test.each([
         ['a query that starts with dashes', ['query', 'run', '--secret-customer query']],
         ['a value that starts with dashes', ['et', 'release', '--release-version', '--secret-customer']],
     ])('%s never reaches telemetry', async (_name, argv) => {

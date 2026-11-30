@@ -626,6 +626,9 @@ function captureFailure(telemetry: Telemetry, command: string | undefined, error
     })
 }
 
+// posthog-cli's usage event, so one dashboard covers both CLIs. Option names only, never values.
+const COMMAND_RUN_EVENT = 'posthog cli command run'
+
 export async function run(argv: readonly string[], baseRuntime: Runtime): Promise<number> {
     const notices = new Notices(baseRuntime)
     const runtime: Runtime = { ...baseRuntime, fetch: notices.watch(baseRuntime.fetch) }
@@ -645,15 +648,31 @@ export async function run(argv: readonly string[], baseRuntime: Runtime): Promis
         )
     )
     const program = createProgram(runtime, mode, state, telemetry)
+    const started = runtime.now()
+    const debugOn = (): boolean => state.debug ?? (debug || safeEnvFlag(runtime.env, GLOBAL_OPTIONS.debug.env))
+    // Runs that answer without a command, like `hog`, `hog --version` and help, count too. `shown`
+    // tells them apart from a run that failed before its command started, which also has no command.
+    const recordAnswer = async (shown: 'overview' | 'version' | 'help', command: string | null): Promise<number> => {
+        telemetry.capture(COMMAND_RUN_EVENT, {
+            command_path: command,
+            exit_code: EXIT_SUCCESS,
+            success: true,
+            error_code: null,
+            duration_ms: runtime.now() - started,
+            options: shown === 'overview' ? [] : [shown],
+            shown,
+        })
+        await telemetry.flush(debugOn())
+        return EXIT_SUCCESS
+    }
     if (argv.length === 0) {
         if (mode.format === 'json') {
             program.outputHelp()
         } else {
             runtime.writeStdout(overview(await Output.forBrand(runtime, mode, 'logo')))
         }
-        return EXIT_SUCCESS
+        return recordAnswer('overview', null)
     }
-    const started = runtime.now()
     const commandIndex = tokens.find((token) => token.kind === 'positional')?.index
     // Not commander's --version, which would also catch `hog upgrade --version <version>`.
     if (
@@ -671,7 +690,8 @@ export async function run(argv: readonly string[], baseRuntime: Runtime): Promis
         // Scripts read the version alone. The strip is only for a person at a terminal.
         const strip = (await Output.forBrand(runtime, mode, 'strip')).strip()
         runtime.writeStdout(strip ? `${strip} hog ${VERSION}\n` : `${VERSION}\n`)
-        return EXIT_SUCCESS
+        // An install check is the installer making sure hog runs, not a person using it.
+        return runtime.env.HOG_CHECK_INSTALL ? EXIT_SUCCESS : recordAnswer('version', null)
     }
     const isHelp = commandIndex !== undefined && argv[commandIndex] === 'help'
     const args = expandShortcut(
@@ -697,7 +717,7 @@ export async function run(argv: readonly string[], baseRuntime: Runtime): Promis
         exitCode = state.noFail && UNFINISHED_CODES.has(state.exitCode) ? EXIT_SUCCESS : state.exitCode
     } catch (caught) {
         if (caught instanceof CommanderError && caught.exitCode === EXIT_SUCCESS) {
-            return EXIT_SUCCESS
+            return recordAnswer('help', route.names.join(' ') || null)
         }
         failure = toHogError(caught)
         new Output(runtime, mode).error(failure, feedbackCommand(route, failure))
@@ -714,8 +734,7 @@ export async function run(argv: readonly string[], baseRuntime: Runtime): Promis
         await notices.show({ mode, telemetry })
     }
 
-    // posthog-cli's usage event, so one dashboard covers both CLIs. Option names only, never values.
-    telemetry.capture('posthog cli command run', {
+    telemetry.capture(COMMAND_RUN_EVENT, {
         command_path: state.command ?? null,
         exit_code: exitCode,
         // Before --no-fail, so a push that reports failures still counts as one. A result that stops for
@@ -727,6 +746,6 @@ export async function run(argv: readonly string[], baseRuntime: Runtime): Promis
         ...state.properties,
     })
     // A run that failed before its command started has no state.debug, but --debug still applies.
-    await telemetry.flush(state.debug ?? (debug || safeEnvFlag(runtime.env, GLOBAL_OPTIONS.debug.env)))
+    await telemetry.flush(debugOn())
     return exitCode
 }
