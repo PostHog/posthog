@@ -8,7 +8,6 @@ import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { objectsEqual } from 'lib/utils/objects'
 import { experimentLogic, saveExperimentUpdate } from 'scenes/experiments/experimentLogic'
 import { experimentMetricsLogic } from 'scenes/experiments/experimentMetricsLogic'
-import { getDefaultMetricTitle } from 'scenes/experiments/MetricsView/shared/utils'
 import { modalsLogic } from 'scenes/experiments/modalsLogic'
 import {
     getFlagVariants,
@@ -22,6 +21,7 @@ import type { CachedNewExperimentQueryResponse } from '~/queries/schema/schema-g
 import { experimentsConfigLogic } from '~/scenes/settings/environment/experimentsConfigLogic'
 import { ConversionRateInputType, Experiment } from '~/types'
 
+import { getDefaultMetricTitle } from 'products/experiments/frontend/components/MetricsView/shared/utils'
 import { isExperimentExposureFrozen, isLaunched } from 'products/experiments/frontend/experimentStatus'
 import {
     experimentsCalculateRunningTimeCreate,
