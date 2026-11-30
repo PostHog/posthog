@@ -83,7 +83,7 @@ func CopyInstanceSettingsToEnv() ([]string, error) {
 			continue
 		}
 		value := decodeStoredSetting(raw)
-		if movedSecretSettings[key] && !strings.HasPrefix(raw, `"`) {
+		if movedSecretSettings[key] && (raw == "true" || raw == "false" || raw == "0") {
 			value = ""
 		}
 		if envHasKey(key) {
@@ -108,13 +108,4 @@ func CopyInstanceSettingsToEnv() ([]string, error) {
 		return copied, fmt.Errorf("these settings are saved on the instance settings page, but .env has a different value or the value has a quote, backslash or newline: %s. Put the value you want in .env, delete the setting's row from posthog_instancesetting if it differs, then run the upgrade again", strings.Join(unmoved, " "))
 	}
 	return copied, nil
-}
-
-func DeleteMovedSecretSettings() error {
-	var keys []string
-	for key := range movedSecretSettings {
-		keys = append(keys, "'"+instanceSettingPrefix+key+"'")
-	}
-	_, err := psql("DELETE FROM posthog_instancesetting WHERE key IN (" + strings.Join(keys, ",") + ")")
-	return err
 }

@@ -247,7 +247,6 @@ if ! docker-compose exec -T db psql -U posthog -d posthog -tAc "SELECT 1" >/dev/
     echo "   Start the database with 'docker-compose up -d db' and run the upgrade again."
     exit 1
 else
-    DELETE_MOVED_SECRETS=1
     UNMOVED=""
     for KEY in $MOVED_SETTINGS; do
         if ! VALUE=$(docker-compose exec -T db psql -U posthog -d posthog -tAc "SELECT raw_value FROM posthog_instancesetting WHERE key = 'constance:posthog:$KEY'" 2>/dev/null); then
@@ -255,7 +254,7 @@ else
             continue
         fi
         [[ -z "$VALUE" ]] && continue
-        if [[ "$VALUE" == "null" || ( "$MOVED_SECRETS" == *" $KEY "* && "$VALUE" != \"*\" ) ]]; then
+        if [[ "$VALUE" == "null" || ( "$MOVED_SECRETS" == *" $KEY "* && "$VALUE" =~ ^(true|false|0)$ ) ]]; then
             VALUE=""
         elif [[ "$VALUE" == \"*\" ]]; then
             VALUE="${VALUE:1:${#VALUE}-2}"
@@ -547,21 +546,6 @@ if [ -f ".pg12_migration_pending" ]; then
         echo "  gunzip -c $PG12_BACKUP_FILE | docker-compose exec -T db psql -U posthog"
         echo ""
         exit 1
-    fi
-fi
-
-if [[ -n "${DELETE_MOVED_SECRETS:-}" ]]; then
-    SECRET_ROWS=$(for KEY in $MOVED_SECRETS; do printf "'constance:posthog:%s'," "$KEY"; done)
-    DELETED=""
-    for _ in $(seq 1 12); do
-        if docker-compose exec -T db psql -U posthog -d posthog -tAc "DELETE FROM posthog_instancesetting WHERE key IN (${SECRET_ROWS%,})" >/dev/null 2>&1; then
-            DELETED=1
-            break
-        fi
-        sleep 5
-    done
-    if [[ -z "$DELETED" ]]; then
-        echo "⚠️  Could not delete the secrets stored on the instance settings page. Delete their rows from posthog_instancesetting."
     fi
 fi
 

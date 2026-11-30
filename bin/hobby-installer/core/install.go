@@ -201,18 +201,6 @@ func GetInstallSteps() []InstallStep {
 			},
 		},
 		{
-			Name: "Remove secrets from instance settings",
-			Skip: func(cfg InstallConfig) (bool, string) {
-				return !cfg.IsUpgrade, "new install"
-			},
-			Run: func(cfg InstallConfig) InstallResult {
-				if err := DeleteMovedSecretSettings(); err != nil {
-					return InstallResult{Detail: "could not delete them, delete the secret rows from posthog_instancesetting yourself"}
-				}
-				return InstallResult{Detail: "deleted"}
-			},
-		},
-		{
 			Name: "Send completion telemetry",
 			Run: func(cfg InstallConfig) InstallResult {
 				SendInstallCompleteEvent(cfg.Domain)
