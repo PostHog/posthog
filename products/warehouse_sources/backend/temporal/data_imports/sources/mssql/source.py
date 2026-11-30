@@ -116,8 +116,8 @@ MSSQLErrors = {
     # matches (and leaves unmapped there since the cause varies). Map it here too so a credential
     # check that hits it names the likely causes instead of falling through to `capture_exception`.
     "Adaptive Server connection failed": _CONNECTION_DROPPED_ERROR,
-    # Same DB-Lib error 20002, renamed by FreeTDS 1.5 — see the "TDS server is unavailable" entry
-    # above.
+    # Same DB-Lib error 20002, with the FreeTDS 1.5 wording, so see the "TDS server is unavailable"
+    # entry above.
     "TDS server connection failed": _CONNECTION_DROPPED_ERROR,
     # pymssql raises this as an `InterfaceError`, not an `OperationalError`, when the login itself
     # succeeded but the driver's post-connect `SET` batch then fails outright (`db_sqlexec` returns
@@ -232,8 +232,8 @@ class MSSQLSource(
             # phrase, not the volatile server name / client IP the rest of the message echoes.
             "is not allowed to access the server": _FIREWALL_BLOCKED_ERROR,
             "Adaptive Server connection failed": None,
-            # Same DB-Lib error 20002, renamed by FreeTDS 1.5 (bundled by pymssql 2.4.x) — see
-            # `_SERVER_UNREACHABLE_ERRORS` in mssql.py.
+            # Same DB-Lib error 20002, with the wording FreeTDS 1.5 (bundled by pymssql 2.4.x) uses,
+            # so see `_SERVER_UNREACHABLE_ERRORS` in mssql.py.
             "TDS server connection failed": None,
             # pymssql DB-Lib error 20009 — the server host can't be reached for the whole
             # connection attempt. On a managed instance this is a persistent connectivity issue
