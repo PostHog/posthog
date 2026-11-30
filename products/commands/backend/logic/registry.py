@@ -17,6 +17,7 @@ from .handlers import (
     handle_docs,
     handle_loop,
     handle_qa,
+    handle_recreate,
     handle_resolve,
     handle_review,
     handle_stamp,
@@ -29,11 +30,13 @@ from .schema import (
     DOCS,
     LOOP,
     QA,
+    RECREATE,
     RESOLVE,
     REVIEW,
     STAMP,
     ArgumentError,
     CommandDeclaration,
+    app_authored_note,
     help_table,
     parse_arguments,
 )
@@ -79,6 +82,7 @@ COMMANDS: Mapping[str, CommandSpec[Any]] = _index(
     (
         CommandSpec(declaration=REVIEW, handler=handle_review, target=review_target),
         CommandSpec(declaration=STAMP, handler=handle_stamp, target=stamp_target),
+        CommandSpec(declaration=RECREATE, handler=handle_recreate, target=review_target),
         CommandSpec(declaration=QA, handler=handle_qa),
         CommandSpec(declaration=DOCS, handler=handle_docs, target=docs_target, listed=docs_listed),
         CommandSpec(declaration=LOOP, handler=handle_loop),
@@ -94,4 +98,8 @@ def help_text(subject: SubjectRef) -> str:
         for verb, spec in COMMANDS.items()
         if spec.listed is not None and subject.kind in spec.declaration.subject_kinds and not spec.listed(subject)
     }
-    return f"Commands you can use on {SUBJECT_NAMES[subject.kind]}:\n\n{help_table(subject.kind, hidden_verbs)}"
+    text = f"Commands you can use on {SUBJECT_NAMES[subject.kind]}:\n\n{help_table(subject.kind, hidden_verbs)}"
+    # Only a pull request comment can be posted by an app, so other subjects need no note.
+    if subject.kind == "pull_request":
+        text += f"\n\n{app_authored_note(hidden_verbs)}"
+    return text

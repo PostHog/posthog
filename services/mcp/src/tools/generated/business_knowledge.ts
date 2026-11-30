@@ -42,7 +42,14 @@ const businessKnowledgeDocumentWindowRetrieve = (): ToolBase<
 const BusinessKnowledgeDocumentsSearchSchema = () => {
     const BusinessKnowledgeDocumentsSearchListQueryParams =
         orvalSchemas.BusinessKnowledgeDocumentsSearchListQueryParams()
-    return BusinessKnowledgeDocumentsSearchListQueryParams
+    return BusinessKnowledgeDocumentsSearchListQueryParams.extend({
+        rerank: BusinessKnowledgeDocumentsSearchListQueryParams.shape['rerank']
+            .default(true)
+            .optional()
+            .describe(
+                'Rerank results with an LLM pass for better relevance. Defaults to true. Falls back to fused rank order when the rerank fails. Pass false for a faster search.'
+            ),
+    })
 }
 
 const businessKnowledgeDocumentsSearch = (): ToolBase<
@@ -160,6 +167,9 @@ const businessKnowledgeLibrariesPartialUpdate = (): ToolBase<
         }
         if (params.repos !== undefined) {
             body['repos'] = params.repos
+        }
+        if (params.is_default !== undefined) {
+            body['is_default'] = params.is_default
         }
         const result = await context.api.request<Schemas.KnowledgeLibrary>({
             method: 'PATCH',
@@ -295,6 +305,8 @@ const businessKnowledgeSourcesList = (): ToolBase<
                     'created_at',
                     'updated_at',
                     'library_ids',
+                    'cited_run_count',
+                    'last_cited_at',
                 ])
             ),
         } as typeof result

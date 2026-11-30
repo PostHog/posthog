@@ -30,7 +30,7 @@ from posthog.integrations.secret_reads import UndecryptedIntegrationSecretError
 from posthog.models.user import User
 from posthog.plugins.plugin_server_api import reload_integrations_on_workers
 from posthog.schema_enums import SlackIntegrationScope, SlackIntegrationScopeInReview
-from posthog.scopes import get_oauth_scopes_supported
+from posthog.scopes.oauth import OAUTH_SCOPES_SUPPORTED
 
 from . import apple_ads, common, model, refresh_tracking, row_writes
 
@@ -149,10 +149,25 @@ def stripe_refresh_idempotency_key(refresh_token: str, config: Mapping[str, Any]
     return hashlib.sha256(seed.encode()).hexdigest()
 
 
+# Stripe saves the answer under the key only when the request started to run. A 400-class refusal of
+# the refresh itself (for example `invalid_grant`) is such an answer. A 401 or 403 comes before the
+# request runs, so nothing is saved, and a saved success can still replay under the old key. A 5xx
+# can come after the roll, and 409 and 429 are answers that Stripe does not save.
+_STRIPE_SAVED_REJECTION_STATUS_CODES = frozenset({400, 402, 404, 422})
+
+
 def _stripe_rejected_the_refresh(res: requests.Response) -> bool:
-    # A 4xx answer means Stripe did not roll the token, so a new key cannot lose rolled tokens. A
-    # 5xx can come after the roll, and 409 and 429 are answers that Stripe does not save.
-    return 400 <= res.status_code < 500 and res.status_code not in (409, 429)
+    return res.status_code in _STRIPE_SAVED_REJECTION_STATUS_CODES
+
+
+def _stripe_refresh_log_fields(kind: str, res: requests.Response | None) -> dict[str, Any]:
+    """Stripe's request ID, to look up in Stripe's request logs, and whether Stripe replayed a saved answer."""
+    if kind != "stripe" or res is None:
+        return {}
+    return {
+        "stripe_request_id": res.headers.get("Request-Id"),
+        "stripe_idempotent_replayed": res.headers.get("Idempotent-Replayed") == "true",
+    }
 
 
 def _raise_oauth_validation_error(kind: str, res: requests.Response) -> NoReturn:
@@ -376,7 +391,7 @@ POSTHOG_CONNECT_IDENTITY_SCOPES = ("openid", "email")
 # hidden, and privileged scopes). The real bound is enforced twice more downstream: the target cell's
 # OAuthApplication.allowed_scopes at consent time, and the target's per-request scope checks. Identity
 # scopes are auto-added and not part of this set.
-POSTHOG_CONNECT_GRANTABLE_SCOPES = frozenset(get_oauth_scopes_supported())
+POSTHOG_CONNECT_GRANTABLE_SCOPES = frozenset(OAUTH_SCOPES_SUPPORTED)
 
 
 @frozen
@@ -755,15 +770,17 @@ class OauthIntegration:
                     # NOTE: these scopes are only available on certain hubspot plans and as such are optional.
                     # crm.objects.leads.read is Sales Hub Pro+/Enterprise only — requesting it as a
                     # mandatory scope would fail the whole authorization for portals that lack it.
-                    # The owners/commerce/product/forecast/conversation scopes are the same story: the
-                    # data warehouse source offers those tables, but the objects only exist on portals
-                    # with the matching hub, so they stay optional and their tables start deselected.
+                    # The owners/commerce/product/forecast/conversation/user/team/marketing scopes are
+                    # the same story: the data warehouse source offers those tables, but the objects only
+                    # exist on portals with the matching hub (or were never granted to existing
+                    # connections), so they stay optional and their tables start deselected.
                     "optional_scope": (
                         "analytics.behavioral_events.send behavioral_events.event_definitions.read_write "
                         "crm.objects.leads.read crm.objects.owners.read crm.objects.line_items.read "
                         "crm.objects.products.read crm.objects.invoices.read crm.objects.orders.read "
                         "crm.objects.subscriptions.read crm.objects.commercepayments.read "
-                        "crm.objects.forecasts.read conversations.read"
+                        "crm.objects.forecasts.read conversations.read crm.objects.users.read "
+                        "settings.users.teams.read marketing.campaigns.read"
                     )
                 },
                 id_path="hub_id",
@@ -772,8 +789,9 @@ class OauthIntegration:
         elif kind == "google-ads":
             return OauthConfig(
                 authorize_url="https://accounts.google.com/o/oauth2/v2/auth",
-                # forces the consent screen, otherwise we won't receive a refresh token
-                additional_authorize_params={"access_type": "offline", "prompt": "consent"},
+                # `consent` forces a refresh token. `select_account` always shows the account chooser,
+                # so a user whose signed-in account can't reach the customer ID can reconnect with the one that can.
+                additional_authorize_params={"access_type": "offline", "prompt": "consent select_account"},
                 token_info_url="https://openidconnect.googleapis.com/v1/userinfo",
                 token_info_config_fields=["sub", "email"],
                 token_url="https://oauth2.googleapis.com/token",
@@ -784,8 +802,9 @@ class OauthIntegration:
         elif kind == "google-analytics":
             return OauthConfig(
                 authorize_url="https://accounts.google.com/o/oauth2/v2/auth",
-                # forces the consent screen, otherwise we won't receive a refresh token
-                additional_authorize_params={"access_type": "offline", "prompt": "consent"},
+                # `consent` forces a refresh token. `select_account` always shows the account chooser,
+                # so a user whose signed-in account can't read the property can reconnect with the one that can.
+                additional_authorize_params={"access_type": "offline", "prompt": "consent select_account"},
                 token_info_url="https://openidconnect.googleapis.com/v1/userinfo",
                 token_info_config_fields=["sub", "email"],
                 token_url="https://oauth2.googleapis.com/token",
@@ -874,6 +893,10 @@ class OauthIntegration:
             return OauthConfig(
                 authorize_url="https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
                 token_url="https://login.microsoftonline.com/common/oauth2/v2.0/token",
+                # Without `select_account`, Microsoft silently reuses the login that the browser is signed in
+                # with. A user whose login cannot access an ads account then gets the same error on every
+                # reconnect. Microsoft accepts one prompt value, and still asks for consent when it is needed.
+                additional_authorize_params={"prompt": "select_account"},
                 scope="https://ads.microsoft.com/msads.manage offline_access openid profile",
                 id_path="id",
                 name_path="userPrincipalName",
@@ -1856,7 +1879,9 @@ class OauthIntegration:
 
         if res is None or res.status_code != 200 or not config.get("access_token"):
             logger.warning(
-                f"Failed to refresh token for {self}", response=res.text if res is not None else "network error"
+                f"Failed to refresh token for {self}",
+                response=res.text if res is not None else "network error",
+                **_stripe_refresh_log_fields(self.integration.kind, res),
             )
             reason = (
                 refresh_tracking.oauth_refresh_failure_reason(res.status_code, config, kind=self.integration.kind)
@@ -1874,7 +1899,7 @@ class OauthIntegration:
             # decrypted, and saving re-encrypts it, permanently adding a layer to the stored value.
             return replace(failure, errors=common.ERROR_TOKEN_REFRESH_FAILED)
 
-        logger.info(f"Refreshed access token for {self}")
+        logger.info(f"Refreshed access token for {self}", **_stripe_refresh_log_fields(self.integration.kind, res))
         tokens: dict[str, object] = {"access_token": config["access_token"]}
         # Some providers (e.g. Atlassian/Jira) rotate refresh tokens — each
         # refresh response includes a new refresh_token and the old one is

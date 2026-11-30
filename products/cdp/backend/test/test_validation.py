@@ -476,6 +476,22 @@ class TestHogFunctionValidation(ClickhouseTestMixin, APIBaseTest, QueryMatchingT
         assert "{person.properties.email}" in message
         assert "Liquid" in message
 
+    @parameterized.expand(
+        [
+            ("unclosed_brace", "Fix the { bug in checkout"),
+            ("json_example", 'Reply with JSON like {"status": "ok"}'),
+        ]
+    )
+    def test_literal_brace_in_hog_templated_input_says_how_to_escape_it(self, _name, value):
+        inputs_schema = [{"key": "prompt", "type": "string", "required": True}]
+
+        with pytest.raises(ValidationError) as ctx:
+            validate_inputs(inputs_schema, {"prompt": {"value": value}})
+        assert "To use a literal brace, type \\\\{ instead." in str(ctx.value.detail)
+
+        escaped = value.replace("{", "\\{")
+        assert validate_inputs(inputs_schema, {"prompt": {"value": escaped}})["prompt"]["value"] == escaped
+
     def test_liquid_templated_input_still_accepts_liquid_syntax(self):
         inputs_schema = [{"key": "field", "type": "string", "required": True, "templating": "liquid"}]
         inputs = {"field": {"value": "Hey {{ person.properties.name }}"}}
@@ -587,6 +603,51 @@ class TestHogFunctionValidation(ClickhouseTestMixin, APIBaseTest, QueryMatchingT
         validated = validate_inputs(inputs_schema, {"email": {"value": value}})
 
         assert validated["email"]["value"]["design"] == build_html_wrap_design(new_html)
+
+    @parameterized.expand(
+        [
+            (
+                "stale_wrap",
+                build_html_wrap_design("<p>Old</p>"),
+                {"version": 1, "doc": {"type": "doc"}},
+                "<p>New</p>",
+                True,
+            ),
+            (
+                "current_wrap",
+                build_html_wrap_design("<p>Same</p>"),
+                {"version": 1, "doc": {"type": "doc"}},
+                "<p>Same</p>",
+                False,
+            ),
+            (
+                "stale_old_editor_design",
+                {"body": {"rows": [{"columns": [{"contents": [{"type": "text", "values": {"text": "<p>Old</p>"}}]}]}]}},
+                {"version": 1, "doc": {"type": "doc"}, "html": "<p>Old</p>"},
+                "<p>New</p>",
+                True,
+            ),
+            (
+                "current_old_editor_design",
+                {
+                    "body": {
+                        "rows": [{"columns": [{"contents": [{"type": "text", "values": {"text": "<p>Same</p>"}}]}]}]
+                    }
+                },
+                {"version": 1, "doc": {"type": "doc"}, "html": "<p>Same</p>"},
+                "<p>Same</p>",
+                False,
+            ),
+        ]
+    )
+    def test_email_document_stored_with_the_design(self, _name, design, document, html, replaced):
+        inputs_schema = [{"key": "email", "type": "native_email", "required": True, "templating": "liquid"}]
+        stored = {**design, "emailDocument": document}
+        value = {"from": "hi@posthog.com", "to": "a@b.com", "subject": "hi", "html": html, "design": stored}
+
+        validated = validate_inputs(inputs_schema, {"email": {"value": value}})
+
+        assert validated["email"]["value"]["design"] == (build_html_wrap_design(html) if replaced else stored)
 
     def test_wrap_design_edited_in_the_visual_editor_is_kept(self):
         inputs_schema = [{"key": "email", "type": "native_email", "required": True, "templating": "liquid"}]
@@ -1387,27 +1448,24 @@ class TestHogFunctionValidation(ClickhouseTestMixin, APIBaseTest, QueryMatchingT
             assert generate_template_bytecode(template, set(), function_type="destination"), template
 
     def test_template_globals_check_covers_every_function_type_and_input_shape(self):
-        # Every non-transformation type resolves its inputs against the same invocation globals, and a
-        # bad root inside a json input or a list fails the same way as a plain string.
         for function_type, template in (
             ("destination", {"headers": {"x-id": "{distinct_id}"}}),
             ("destination", ["ok", "{properties.foo}"]),
             ("source_webhook", "{distinct_id}"),
             ("internal_destination", "{timestamp}"),
+            ("destination", "{variables.total}"),
         ):
             with self.assertRaises(Exception) as ctx:
                 generate_template_bytecode(template, set(), function_type=function_type)
             assert "Variable not available in inputs" in str(ctx.exception), (function_type, template)
 
-        # Roots a specific path provides stay allowed everywhere, so a template valid on one path is
-        # never refused on another.
         for function_type, template in (
             ("source_webhook", "{request.body.distinct_id}"),
-            ("destination", "{variables.total}"),
             ("destination", "{groups.company.properties.name}"),
             ("transformation", "{arrayMap(a -> a, [1])}"),
         ):
             assert generate_template_bytecode(template, set(), function_type=function_type), (function_type, template)
+        assert generate_template_bytecode("{variables.total}", set(), function_type="destination", in_workflow=True)
 
     def test_destination_templates_refuse_a_python_only_callback(self):
         # max2 is in the Python standard library and not in the Node VM, so a template that passes it
@@ -1648,7 +1706,7 @@ class TestHogFunctionValidation(ClickhouseTestMixin, APIBaseTest, QueryMatchingT
         # (e.g. a tag literally named `zendesk/{variables.zendesk_ticketid}`).
         inputs_schema = [{"key": "tags", "type": "posthog_ticket_tags", "required": False}]
         inputs = {"tags": {"value": value}}
-        validated = validate_inputs(inputs_schema, inputs)
+        validated = validate_inputs(inputs_schema, inputs, context_extra={"in_workflow": True})
 
         bytecode = validated["tags"].get("bytecode")
         assert bytecode is not None, "tags input must have bytecode after the opt-in"
@@ -1706,6 +1764,21 @@ class TestTaskInputTypeValidation(SimpleTestCase):
         else:
             with pytest.raises(ValidationError):
                 validate_inputs(schema, inputs)
+
+
+class TestIntegrationFieldInputValidation(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("numeric_id", 512345678, "512345678"),
+            ("string_id", "512345678", "512345678"),
+        ]
+    )
+    def test_integration_field_value_is_stored_as_a_string(self, _name, value, expected):
+        schema = [{"key": "accountId", "type": "integration_field", "integration_key": "linkedinAdsIntegration"}]
+
+        validated = validate_inputs(schema, {"accountId": {"value": value}})
+
+        assert validated["accountId"]["value"] == expected
 
 
 class TestChoiceInputTemplating(SimpleTestCase):

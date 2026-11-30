@@ -3,6 +3,7 @@ import json
 import time
 import uuid
 from dataclasses import replace
+from datetime import datetime
 from typing import Any, cast
 from urllib.parse import urlencode
 
@@ -11,6 +12,7 @@ from django.conf import settings
 from django.contrib import messages
 from django.db.models import Model
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
+from django.template.loader import render_to_string
 from django.urls import reverse
 
 import structlog
@@ -39,7 +41,8 @@ logger = structlog.get_logger(__name__)
 RECORDINGS_QUERY_DEFAULT_DATE_FROM = RecordingsQuery.model_fields["date_from"].default
 REPLAY = Owner(name="Replay", crest="replay")
 TOOL_KEY = "recording-deletions"
-TOOL_URL = f"/admin/console/tools/{TOOL_KEY}/"
+CERTIFICATE_JSON = "certificate"
+CERTIFICATE_HTML = "certificate-html"
 PANEL_KEY = "recordings"
 REFRESH_SECONDS_WHILE_RUNNING = 5
 REFRESH_SECONDS_WHILE_TEMPORAL_IS_AWAY = 30
@@ -210,7 +213,8 @@ def _form_nonce(request: HttpRequest) -> uuid.UUID:
 
 
 def recording_deletions_url(team: Team, **params: str) -> str:
-    return f"{TOOL_URL}?{urlencode({'team': team.pk, **params})}"
+    url = RecordingDeletionsTool.url_for(team)
+    return f"{url}?{urlencode(params)}" if params else url
 
 
 def _deletion_request(request: HttpRequest, team: Team, form: forms.Form, kind: str, scope: str) -> DeletionRequest:
@@ -411,14 +415,44 @@ def _seconds_since(started_at: str) -> float | None:
         return None
 
 
+def _download_url(team: Team, download_key: str, workflow_id: str) -> str:
+    return f"{RecordingDeletionsTool.url_for(team)}download/{download_key}/?{urlencode({'certificate': workflow_id})}"
+
+
+def _certificate_html(team: Team, workflow_id: str, certificate: dict[str, Any]) -> str:
+    # The workflow ID is "delete-recordings-{team_id}-{uuid}", and the customer only needs the UUID as a reference.
+    reference = workflow_id.rsplit("-", 5)[-5:]
+    reference_id = "-".join(reference) if len(reference) == 5 else workflow_id
+    # Temporal returns the timestamps as ISO strings, and the template's date filter needs datetimes.
+    certificate = {
+        **certificate,
+        **{
+            key: datetime.fromisoformat(certificate[key])
+            for key in ("started_at", "completed_at")
+            if isinstance(certificate.get(key), str)
+        },
+    }
+    if certificate.get("query"):
+        certificate["query_display"] = describe_query(certificate["query"])
+    return render_to_string(
+        "admin_console/downloads/recording_deletion_certificate.html",
+        {"team": team, "certificate": certificate, "reference_id": reference_id},
+    )
+
+
 def _run_row(team: Team, run: DeletionRun) -> Row:
     temporal_url = _temporal_url(run.workflow_id, run.run_id)
     completed = run.status == "COMPLETED"
-    certificate_url = reverse("admin:posthog_team_deletion_certificate", args=[team.pk, run.workflow_id])
-    download_url = reverse("admin_console_tool_download", kwargs={"tool_key": TOOL_KEY, "download_key": "certificate"})
-    query = urlencode({"team": team.pk, "certificate": run.workflow_id})
-    certificate = Cell(text="View", href=certificate_url) if completed else Cell(text="-", muted=True)
-    download = Cell(text="JSON", href=f"{download_url}?{query}") if completed else Cell(text="-", muted=True)
+    certificate = (
+        Cell(text="HTML", href=_download_url(team, CERTIFICATE_HTML, run.workflow_id))
+        if completed
+        else Cell(text="-", muted=True)
+    )
+    download = (
+        Cell(text="JSON", href=_download_url(team, CERTIFICATE_JSON, run.workflow_id))
+        if completed
+        else Cell(text="-", muted=True)
+    )
     return Row(
         cells=(
             Cell(text=run.workflow_id, href=temporal_url, mono=True),
@@ -437,14 +471,14 @@ class RecordingDeletionsTool(ConsoleTool):
     key = TOOL_KEY
     title = "Recording deletions"
     owner = REPLAY
-    group = "Data"
+    group = "Data deletion"
     description = "The recording deletions of one team, followed in Temporal, and their deletion certificates."
 
+    subject = "team"
+
     def _team(self, request: HttpRequest) -> Team | None:
-        team_id = request.GET.get("team", "").strip()
-        if not (team_id.isascii() and team_id.isdigit()):
-            return None
-        return Team.objects.select_related("organization").filter(pk=int(team_id)).first()
+        team = self.subject_of(request)
+        return team if isinstance(team, Team) else None
 
     def page(self, request: HttpRequest) -> Page:
         team = self._team(request)
@@ -507,11 +541,17 @@ class RecordingDeletionsTool(ConsoleTool):
     def download(self, request: HttpRequest, key: str) -> Download | None:
         team = self._team(request)
         workflow_id = request.GET.get("certificate", "")
-        if key != "certificate" or team is None or not workflow_id:
+        if key not in (CERTIFICATE_JSON, CERTIFICATE_HTML) or team is None or not workflow_id:
             return None
         certificate, _error = RecordingDeletions.certificate(team.pk, workflow_id)
         if certificate is None:
             return None
+        if key == CERTIFICATE_HTML:
+            return Download(
+                filename=f"deletion-certificate-{workflow_id}.html",
+                content_type="text/html",
+                content=_certificate_html(team, workflow_id, certificate),
+            )
         return Download(
             filename=f"deletion-certificate-{workflow_id}.json",
             content_type="application/json",
@@ -526,5 +566,15 @@ console.register_moved_action(
 console.register_moved_page(
     old_path="admin/posthog/team/<int:pk>/delete-recordings/workflows/",
     title="Recording deletion runs",
-    url="/admin/console/tools/recording-deletions/?team={pk}",
+    url=f"/admin/console/teams/{{pk}}/tools/{TOOL_KEY}/",
+)
+console.register_moved_page(
+    old_path="admin/posthog/team/<int:pk>/delete-recordings/certificate/<str:workflow_id>/",
+    title="Deletion certificate",
+    url=f"/admin/console/teams/{{pk}}/tools/{TOOL_KEY}/download/{CERTIFICATE_HTML}/?certificate={{workflow_id}}",
+)
+console.register_moved_page(
+    old_path="admin/posthog/team/<int:pk>/delete-recordings/certificate/<str:workflow_id>/download/",
+    title="Deletion certificate download",
+    url=f"/admin/console/teams/{{pk}}/tools/{TOOL_KEY}/download/{CERTIFICATE_JSON}/?certificate={{workflow_id}}",
 )

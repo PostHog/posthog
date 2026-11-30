@@ -16,6 +16,7 @@ from posthog.schema import PrecomputationMode
 
 from posthog.dataclasses import frozen
 from posthog.models.team.team import Team
+from posthog.utils import ensure_utc
 
 from products.analytics_platform.backend.lazy_computation.lazy_computation_executor import (
     LazyComputationResult,
@@ -47,6 +48,9 @@ class ExposuresPrecompute:
     precomputation_mode: Optional[PrecomputationMode]
     is_data_warehouse_query: bool
     group_type_index: Optional[int]
+    # A rule-linked experiment always scans events. The precomputed tables hold exposures that were built from
+    # the legacy predicate, and no build or cache key tells the two predicates apart yet.
+    is_rule_linked: bool = False
 
     def ensure_precomputed(self, builder: ExperimentQueryBuilder) -> LazyComputationResult:
         if not self.window_start:
@@ -68,6 +72,19 @@ class ExposuresPrecompute:
             spill_to_disk=True,
         )
 
+    def data_until(self, result: LazyComputationResult) -> datetime:
+        """The end of the exposures that `result` serves. A window that was built before its end, such as today's,
+        holds the exposures up to the time of its build."""
+        window_end = ensure_utc(self.window_end)
+        return min(
+            (
+                window.computed_at
+                for window in result.served_windows
+                if window.computed_at is not None and window.computed_at < min(window.end, window_end)
+            ),
+            default=window_end,
+        )
+
     @property
     def applicable(self) -> bool:
         # The PRECOMPUTED mode skips the policy gates, but no mode makes these builds work.
@@ -75,7 +92,7 @@ class ExposuresPrecompute:
         # data warehouse tables. A group-aggregated build INSERT references $group_N, which
         # the INSERT ... SELECT analysis path can't resolve (MATERIALIZED on sharded_events),
         # so every build fails with UNKNOWN_IDENTIFIER.
-        if self.is_data_warehouse_query or self.group_type_index is not None:
+        if self.is_data_warehouse_query or self.group_type_index is not None or self.is_rule_linked:
             return False
         return self.ineligibility_reason() not in BLOCKING_PRECOMPUTE_SKIP_REASONS
 
@@ -105,4 +122,6 @@ class ExposuresPrecompute:
             return PrecomputeSkipReason.DATA_WAREHOUSE
         if self.group_type_index is not None:
             return PrecomputeSkipReason.GROUP_AGGREGATION
+        if self.is_rule_linked:
+            return PrecomputeSkipReason.FLAG_RULE
         return None  # precompute was attempted; a direct path means the build failed / wasn't ready
