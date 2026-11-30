@@ -166,7 +166,9 @@ When `route_git_reads` is enabled, the flag also requires a payload naming each 
 
 Every field must match the same entry.
 Selection uses the server-stamped Scout name and requires the `signals.scout_full_network` profile, read-only Git access and one private repository.
-Missing or invalid payloads, other Scouts belonging to the same actor, interactive runs, resume, snapshots and custom images are excluded.
+Missing or invalid payloads, other Scouts belonging to the same actor, interactive runs, resume, snapshots and explicitly selected custom images are excluded.
+For a selected Git run already eligible for the Modal VM runtime, the worker uses the plain VM base instead of the organization's default custom image.
+This does not require an actor-wide VM image override. Nonmatching runs and enrollment without Git routing keep their existing image; explicit run or environment images are not replaced.
 The workflow must support Git routing before enrollment starts.
 The payload narrows the rollout; existing actor, repository and credential authorization still applies.
 Enrollment without Git routing retains its existing selection behavior.
