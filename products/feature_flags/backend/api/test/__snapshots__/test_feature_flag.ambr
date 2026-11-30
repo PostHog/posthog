@@ -1940,7 +1940,8 @@
          "posthog_experiment"."name",
          "posthog_experiment"."feature_flag_id",
          "posthog_experiment"."start_date",
-         "posthog_experiment"."end_date"
+         "posthog_experiment"."end_date",
+         "posthog_experiment"."feature_flag_rule_id"
   FROM "posthog_experiment"
   WHERE ("posthog_experiment"."feature_flag_id" IN (1,
                                                     2,
