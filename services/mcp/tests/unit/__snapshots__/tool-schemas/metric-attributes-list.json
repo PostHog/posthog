@@ -45,6 +45,11 @@
             "description": "Substring filter (case-insensitive) applied to attribute keys.",
             "maxLength": 255,
             "type": "string"
+        },
+        "search_values": {
+            "default": false,
+            "description": "Also list keys whose values contain the search term, on searches of 4 or more characters. Value matches come after key matches and carry matchedOn='value' with the matching matchedValue.",
+            "type": "boolean"
         }
     },
     "type": "object"

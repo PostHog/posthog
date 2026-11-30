@@ -7,7 +7,7 @@
                 "aggregation": {
                     "anyOf": [
                         {
-                            "description": "* `sum` - sum\n* `avg` - avg\n* `count` - count\n* `min` - min\n* `max` - max\n* `p95` - p95\n* `rate` - rate\n* `increase` - increase\n* `histogram_quantile` - histogram_quantile",
+                            "description": "* `sum` - sum\n* `avg` - avg\n* `count` - count\n* `min` - min\n* `max` - max\n* `p95` - p95\n* `rate` - rate\n* `increase` - increase\n* `histogram_quantile` - histogram_quantile\n* `count_rate` - count_rate\n* `count_increase` - count_increase",
                             "enum": [
                                 "sum",
                                 "avg",
@@ -17,7 +17,9 @@
                                 "p95",
                                 "rate",
                                 "increase",
-                                "histogram_quantile"
+                                "histogram_quantile",
+                                "count_rate",
+                                "count_increase"
                             ],
                             "type": "string"
                         },
@@ -25,7 +27,7 @@
                             "type": "null"
                         }
                     ],
-                    "description": "Aggregation to characterize. Omit to auto-pick from the metric's OTel type (counter -> rate, gauge -> avg, histogram -> histogram_quantile 0.95).\n\n* `sum` - sum\n* `avg` - avg\n* `count` - count\n* `min` - min\n* `max` - max\n* `p95` - p95\n* `rate` - rate\n* `increase` - increase\n* `histogram_quantile` - histogram_quantile"
+                    "description": "Aggregation to characterize. Omit to auto-pick from the metric's OTel type (counter -> rate, gauge -> avg, histogram -> histogram_quantile 0.95).\n\n* `sum` - sum\n* `avg` - avg\n* `count` - count\n* `min` - min\n* `max` - max\n* `p95` - p95\n* `rate` - rate\n* `increase` - increase\n* `histogram_quantile` - histogram_quantile\n* `count_rate` - count_rate\n* `count_increase` - count_increase"
                 },
                 "anomalyFrom": {
                     "description": "Start of the suspicious window (inclusive). ISO 8601 — e.g. when the alert fired or the graph started looking wrong.",

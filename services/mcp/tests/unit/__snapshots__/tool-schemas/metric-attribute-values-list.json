@@ -40,6 +40,12 @@
             "minimum": 1,
             "type": "number"
         },
+        "metricName": {
+            "default": "",
+            "description": "Exact metric name to limit values to. Omit to list values across all metrics.",
+            "maxLength": 255,
+            "type": "string"
+        },
         "value": {
             "default": "",
             "description": "Substring filter (case-insensitive) applied to values. Named 'value' to match the property-values autocomplete convention.",

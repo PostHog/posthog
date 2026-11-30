@@ -1,21 +1,47 @@
 {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "properties": {
+        "first_seen": {
+            "default": true,
+            "description": "Add `first_seen`, the earliest hour each name arrived in within retention. Defaults to true.",
+            "type": "boolean"
+        },
+        "fold_histograms": {
+            "default": true,
+            "description": "Fold a Prometheus classic histogram's `_bucket`, `_sum` and `_count` names into one `_bucket` entry with `classic_histogram` set. Defaults to true.",
+            "type": "boolean"
+        },
         "limit": {
-            "default": 100,
-            "description": "Max number of names to return. Defaults to 100; maximum 1000.",
+            "default": 50,
+            "description": "Max names to return, 1 to 1000. Defaults to 50.",
             "maximum": 1000,
             "minimum": 1,
             "type": "number"
+        },
+        "match": {
+            "default": "substring",
+            "description": "How `value` matches a name. `substring` (default) and `prefix` are case-insensitive. `regex` is an RE2 pattern run with ClickHouse match(): case-sensitive and unanchored, so use `^` and `$` to anchor and `(?i)` to ignore case.\n\n* `substring` - substring\n* `prefix` - prefix\n* `regex` - regex",
+            "enum": ["substring", "prefix", "regex"],
+            "type": "string"
+        },
+        "series_stats": {
+            "default": false,
+            "description": "Add `series_count` and `tag_key_count` for each name, over the last 24 hours.",
+            "type": "boolean"
         },
         "service": {
             "description": "Comma-separated services to narrow the list to, e.g. `service=web,worker`. Omit for every service. Send it empty to select only series whose sender did not set `service.name`. A service name containing a comma cannot be selected.",
             "maxLength": 1024,
             "type": "string"
         },
+        "sparklines": {
+            "default": false,
+            "description": "Attach a 24-point sparkline of the last 6 hours to each name. Defaults to false; turn on only when you need the recent shape, since it makes the response several times larger.",
+            "type": "boolean"
+        },
         "value": {
             "default": "",
-            "description": "Substring filter (case-insensitive) applied to metric names.",
+            "description": "Filter applied to metric names; `match` decides how. Empty lists every name, ordered by how many services report it.",
             "maxLength": 255,
             "type": "string"
         }
