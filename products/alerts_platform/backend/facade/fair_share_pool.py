@@ -1,10 +1,10 @@
 """A Redis pool of tokens, shared fairly between teams, for work that must be bounded across the fleet.
 
-When the pool is full, a team below its share gets the next free token before a team at or above
-it. The share is the pool limit divided by the teams that hold a token or asked for one within the
-pool's `wanting_seconds`. A team alone in the pool can take every token, and no team can keep the
-others out, whatever its alert count. A held token cannot be taken back, so the shares settle as
-tokens free, within the longest hold.
+A team is refused a token while another team that is waiting for one holds fewer, so each free
+token goes to the waiting team with the fewest. Teams that keep asking settle at an equal share of
+the pool, and a team that asks for less keeps all it asks for. A team alone in the pool can take
+every token, and no team can keep the others out, whatever its alert count. A held token cannot be
+taken back, so the shares settle as tokens free, within the longest hold.
 """
 
 import time
@@ -13,6 +13,7 @@ from typing import Final
 from uuid import uuid4
 
 import structlog
+from redis import Redis
 
 from posthog import redis
 from posthog.dataclasses import frozen
@@ -20,10 +21,13 @@ from posthog.dataclasses import frozen
 logger = structlog.get_logger(__name__)
 
 _RETRY_SECONDS: Final = (0.1, 0.3)
+# Far below the default, so a stalled Redis costs a token wait or a lane about this long and not the
+# whole batch budget.
+_REDIS_TIMEOUT_SECONDS: Final = 1.0
 
-# Drops lapsed tokens and their team counts, then admits the request when the fleet has room and
-# the team is below its share, or when no waiting team is below its share. A refused team is
-# recorded as wanting, so the next free token goes to it rather than to a team over its share.
+# Drops lapsed tokens and their team counts, then admits the request when the pool has room and no
+# other waiting team holds fewer tokens. A refused team is recorded as wanting for
+# `wanting_seconds`, so a team that frees a token cannot take it back ahead of one that holds fewer.
 _TAKE_SCRIPT = """
 local inflight, counts, wanting = KEYS[1], KEYS[2], KEYS[3]
 local now = tonumber(ARGV[1])
@@ -44,21 +48,10 @@ end
 if redis.call('ZCARD', inflight) >= limit then
     return refuse()
 end
-local waiting = redis.call('ZRANGE', wanting, 0, -1)
-local active = {[team] = true}
-local teams = 1
-for _, other in ipairs(waiting) do
-    if not active[other] then active[other] = true; teams = teams + 1 end
-end
-for _, other in ipairs(redis.call('HKEYS', counts)) do
-    if not active[other] then active[other] = true; teams = teams + 1 end
-end
-local share = math.ceil(limit / teams)
-if tonumber(redis.call('HGET', counts, team) or '0') >= share then
-    for _, other in ipairs(waiting) do
-        if other ~= team and tonumber(redis.call('HGET', counts, other) or '0') < share then
-            return refuse()
-        end
+local held = tonumber(redis.call('HGET', counts, team) or '0')
+for _, other in ipairs(redis.call('ZRANGE', wanting, 0, -1)) do
+    if other ~= team and tonumber(redis.call('HGET', counts, other) or '0') < held then
+        return refuse()
     end
 end
 redis.call('ZADD', inflight, ARGV[3], member)
@@ -89,8 +82,8 @@ class FairSharePool:
     limit: int
     # Outlasts the longest hold, so a token lapses before its work ends only when the worker doing it died.
     lease_seconds: float
-    # A refused team counts toward the shares this long. It must outlast the caller's retry
-    # interval, so a team that keeps asking never drops out between its tries.
+    # A refused team counts as waiting this long. It must outlast the caller's retry interval, so a
+    # team that keeps asking never drops out between its tries.
     wanting_seconds: float = 1.0
 
     @property
@@ -114,11 +107,11 @@ class PoolToken:
 
 
 def take_token(pool: FairSharePool, team_id: int) -> PoolToken | None:
-    """One attempt at a token. None when the pool is full or the team is at its fair share while another waits."""
+    """One attempt at a token. None when the pool is full or a waiting team holds fewer tokens."""
     now = time.time()
     held_until = now + pool.lease_seconds
     member = f"{team_id}|{uuid4().hex}"
-    taken = redis.get_client().eval(
+    taken = _client().eval(
         _TAKE_SCRIPT,
         3,
         pool.inflight_key,
@@ -137,7 +130,7 @@ def take_token(pool: FairSharePool, team_id: int) -> PoolToken | None:
 def release_token(pool: FairSharePool, token: PoolToken) -> None:
     """Best effort, because the work already ran. A token that is not released lapses with its lease."""
     try:
-        redis.get_client().eval(
+        _client().eval(
             _RELEASE_SCRIPT, 2, pool.inflight_key, pool.teams_key, token.member, token.held_until, token.team_id
         )
     except Exception:
@@ -159,3 +152,7 @@ def wait_for_token(pool: FairSharePool, team_id: int, *, until: float) -> PoolTo
         if time.monotonic() + pause > until:
             return None
         time.sleep(pause)
+
+
+def _client() -> Redis:
+    return redis.get_client(socket_timeout=_REDIS_TIMEOUT_SECONDS, socket_connect_timeout=_REDIS_TIMEOUT_SECONDS)

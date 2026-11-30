@@ -13,6 +13,7 @@ from products.alerts_platform.backend.facade.parallel_queries import run_queries
 _KEY = "test:alerts:platform:fair-share"
 TEAM_A = 1
 TEAM_B = 2
+TEAM_C = 3
 
 
 def _pool(limit: int, lease_seconds: float = 60) -> FairSharePool:
@@ -39,6 +40,20 @@ class TestFairSharePool(SimpleTestCase):
 
         assert take_token(pool, TEAM_A) is None
         assert take_token(pool, TEAM_B) is not None
+
+    def test_a_team_that_frees_a_token_cannot_take_it_back_ahead_of_a_team_with_fewer(self) -> None:
+        pool = _pool(limit=4)
+        team_a = [take_token(pool, TEAM_A) for _ in range(2)]
+        assert all(token is not None for token in team_a)
+        assert all(take_token(pool, TEAM_B) is not None for _ in range(2))
+        assert take_token(pool, TEAM_C) is None
+
+        freed = team_a[0]
+        assert freed is not None
+        release_token(pool, freed)
+
+        assert take_token(pool, TEAM_A) is None
+        assert take_token(pool, TEAM_C) is not None
 
     def test_a_team_at_its_share_takes_free_tokens_no_other_team_wants(self) -> None:
         pool = _pool(limit=4)
