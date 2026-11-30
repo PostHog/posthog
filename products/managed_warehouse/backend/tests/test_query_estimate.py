@@ -120,7 +120,11 @@ def _run(
         ),
         patch(f"{MODULE}.connect_managed_warehouse_trino", connect),
         patch(f"{MODULE}.bounded_trino_cursor", return_value=nullcontext((cursor, MagicMock()))),
-        patch(f"{MODULE}.get_storage_overview", return_value=storage, side_effect=storage_error),
+        patch(
+            f"{MODULE}.get_table_data_bytes",
+            return_value={(t.schema, t.table): t.data_bytes for t in storage.tables},
+            side_effect=storage_error,
+        ),
         patch(f"{MODULE}.get_max_scan_bytes_per_query", return_value=cap),
     ):
         result = estimate_managed_trino_query(
@@ -203,7 +207,7 @@ def test_variables_and_filters_reach_the_compile_step() -> None:
         ) as prepare,
         patch(f"{MODULE}.connect_managed_warehouse_trino", return_value=nullcontext(MagicMock())),
         patch(f"{MODULE}.bounded_trino_cursor", return_value=nullcontext((cursor, MagicMock()))),
-        patch(f"{MODULE}.get_storage_overview", return_value=_storage(orders=GIB)),
+        patch(f"{MODULE}.get_table_data_bytes", return_value={("sales", "orders"): GIB}),
         patch(f"{MODULE}.get_max_scan_bytes_per_query", return_value=None),
     ):
         estimate_managed_trino_query(
@@ -238,6 +242,11 @@ def test_a_caller_without_warehouse_wide_access_gets_the_tables_without_sizes() 
     assert result.complete is False
     assert result.upper_bound_bytes is None
     assert "size_unknown" in result.warnings
+
+
+def test_a_plan_without_input_tables_skips_the_size_lookup() -> None:
+    result, _, _ = _run(_plan(), _storage(orders=GIB), storage_error=AssertionError("sizes must not be read"))
+    assert result.tables == ()
 
 
 def test_no_sized_table_leaves_the_bound_and_cost_unknown() -> None:

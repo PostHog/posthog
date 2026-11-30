@@ -1466,12 +1466,12 @@ export interface QueryEstimateResponseApi {
     /** Tables the query reads. */
     tables: QueryEstimateTableApi[]
     /**
-     * Most bytes the query can scan: the stored size of every table it reads. Null when no table size is known.
+     * Stored size of the distinct tables the query reads. A query that reads a table more than once can scan more. Null when no table size is known.
      * @nullable
      */
     upper_bound_bytes: number | null
     /**
-     * Compute cost of the upper bound at the marginal rate, before the monthly free tier. Null when unknown.
+     * Compute cost of upper_bound_bytes at the marginal rate, before the monthly free tier. Null when unknown.
      * @nullable
      * @pattern ^-?\d{0,14}(?:\.\d{0,6})?$
      */
@@ -1481,9 +1481,9 @@ export interface QueryEstimateResponseApi {
      * @nullable
      */
     cap_bytes: number | null
-    /** Whether the upper bound is above the cap. */
+    /** Whether upper_bound_bytes is above the cap. A query that reads a table more than once can scan more than that figure. */
     exceeds_cap: boolean
-    /** False when a table has an unknown size, so the upper bound may be too low. */
+    /** False when a table has an unknown size, so upper_bound_bytes may be too low. */
     complete: boolean
     /** Things to check before running the query. */
     warnings: QueryEstimateWarningEnumApi[]

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 
 from django.conf import settings
@@ -28,7 +28,7 @@ def highest_threshold_reached(spend: Decimal, budget: Decimal) -> int | None:
     return max(reached) if reached else None
 
 
-def _claim_alert(organization_id: str, budget: Decimal, month_start: object, threshold: int) -> bool:
+def _claim_alert(organization_id: str, budget: Decimal, month_start: date, threshold: int) -> bool:
     """Atomically record the alert. Only one caller per threshold and month gets True."""
     claimed = (
         ManagedWarehouseOrgSettings.objects.filter(organization_id=organization_id, monthly_budget_usd=budget)
@@ -41,6 +41,18 @@ def _claim_alert(organization_id: str, budget: Decimal, month_start: object, thr
         .update(budget_alert_month=month_start, budget_alert_threshold=threshold)
     )
     return claimed == 1
+
+
+def _release_alert(
+    organization_id: str, budget: Decimal, month_start: date, threshold: int, previous: tuple[date | None, int | None]
+) -> None:
+    """Undo this call's claim. A later claim of a higher threshold is left alone."""
+    ManagedWarehouseOrgSettings.objects.filter(
+        organization_id=organization_id,
+        monthly_budget_usd=budget,
+        budget_alert_month=month_start,
+        budget_alert_threshold=threshold,
+    ).update(budget_alert_month=previous[0], budget_alert_threshold=previous[1])
 
 
 def _admin_users(organization_id: str) -> list:
@@ -85,7 +97,9 @@ def _send_alert_email(organization: Organization, *, threshold: int, budget: Dec
 
 
 def check_organization_budget(organization_id: str, *, now: datetime | None = None) -> bool:
-    """Send the alert for the highest newly reached threshold. Returns whether an alert was claimed."""
+    """Send the alert for the highest newly reached threshold. Returns whether an alert was sent.
+
+    Claiming the highest threshold also covers the lower ones, so one email goes out when spend jumps past several."""
     now = now or datetime.now(UTC)
     row = ManagedWarehouseOrgSettings.objects.filter(organization_id=organization_id).first()
     budget = row.monthly_budget_usd if row else None
@@ -101,10 +115,18 @@ def check_organization_budget(organization_id: str, *, now: datetime | None = No
         organization = Organization.objects.get(id=organization_id)
         _send_alert_email(organization, threshold=threshold, budget=budget, estimate=estimate)
     except Exception:
-        # The claim stays: a failed send is not retried, so a broken mail path cannot repeat alerts every hour.
+        # The next hourly check retries with the same campaign key, so a recipient that already got the mail is skipped.
+        _release_alert(
+            organization_id,
+            budget,
+            estimate.month_start,
+            threshold,
+            (row.budget_alert_month, row.budget_alert_threshold),
+        )
         logger.exception(
             "managed_warehouse_budget_alert_send_failed", organization_id=organization_id, threshold=threshold
         )
+        return False
     return True
 
 

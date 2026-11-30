@@ -822,7 +822,11 @@ class QueryCostTable:
 
 @frozen
 class QueryCostEstimate:
-    """An upper bound on what a SQL editor query can scan, before it runs."""
+    """The stored size of the distinct tables a SQL editor query reads, before it runs.
+
+    The size counts each table once. Trino's IO plan does not show how often a query scans a table, so a query that
+    reads a table more than once can scan more than ``upper_bound_bytes``.
+    """
 
     tables: tuple[QueryCostTable, ...]
     upper_bound_bytes: int | None
@@ -830,6 +834,6 @@ class QueryCostEstimate:
     estimated_cost_usd: Decimal | None
     cap_bytes: int | None
     exceeds_cap: bool
-    # False when any table has an unknown size, so the upper bound undercounts.
+    # False when any table has an unknown size, so ``upper_bound_bytes`` undercounts.
     complete: bool
     warnings: tuple[QueryCostWarning, ...]

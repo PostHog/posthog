@@ -23,6 +23,7 @@ from posthog.auth import SessionAuthentication
 from posthog.models.team import Team
 from posthog.models.user import User
 from posthog.permissions import TimeSensitiveActionPermission, request_allows_sensitive_action
+from posthog.rate_limit import BurstRateThrottle, ManagedWarehouseEstimateThrottle, SustainedRateThrottle
 
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject
@@ -388,20 +389,22 @@ class QueryEstimateResponseSerializer(serializers.Serializer):
     tables = QueryEstimateTableSerializer(many=True, help_text="Tables the query reads.")
     upper_bound_bytes = serializers.IntegerField(
         allow_null=True,
-        help_text="Most bytes the query can scan: the stored size of every table it reads. Null when no table size is known.",
+        help_text="Stored size of the distinct tables the query reads. A query that reads a table more than once can scan more. Null when no table size is known.",
     )
     estimated_cost_usd = serializers.DecimalField(
         max_digits=20,
         decimal_places=6,
         allow_null=True,
-        help_text="Compute cost of the upper bound at the marginal rate, before the monthly free tier. Null when unknown.",
+        help_text="Compute cost of upper_bound_bytes at the marginal rate, before the monthly free tier. Null when unknown.",
     )
     cap_bytes = serializers.IntegerField(
         allow_null=True, help_text="The organization's per-query scan cap, or null for no cap."
     )
-    exceeds_cap = serializers.BooleanField(help_text="Whether the upper bound is above the cap.")
+    exceeds_cap = serializers.BooleanField(
+        help_text="Whether upper_bound_bytes is above the cap. A query that reads a table more than once can scan more than that figure."
+    )
     complete = serializers.BooleanField(
-        help_text="False when a table has an unknown size, so the upper bound may be too low."
+        help_text="False when a table has an unknown size, so upper_bound_bytes may be too low."
     )
     warnings = serializers.ListField(
         child=serializers.ChoiceField(choices=QueryEstimateWarning.choices),
@@ -721,7 +724,8 @@ class ManagedWarehouseConsoleViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         request_serializer=QueryEstimateRequestSerializer,
         responses={
             status.HTTP_200_OK: OpenApiResponse(
-                response=QueryEstimateResponseSerializer, description="The most the query can scan, and its cost."
+                response=QueryEstimateResponseSerializer,
+                description="The tables the query reads, their stored size and the compute cost of that size.",
             ),
             status.HTTP_400_BAD_REQUEST: OpenApiResponse(
                 response=ConsoleErrorSerializer, description="The query is invalid or not allowed."
@@ -729,11 +733,17 @@ class ManagedWarehouseConsoleViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             **_ERRORS,
         },
         summary="Estimate a managed warehouse query",
-        description="Plan the query without running it and report the tables it reads, the most it can scan "
-        "and the compute cost of that, before the monthly free tier. Callers without access to every project "
+        description="Plan the query without running it and report the tables it reads, their stored size "
+        "and the compute cost of that size, before the monthly free tier. The size counts each table once, so a query "
+        "that reads a table more than once can scan more. Callers without access to every project "
         "of the organization get the tables with unknown sizes.",
     )
-    @action(methods=["POST"], detail=False, required_scopes=["warehouse_view:read"])
+    @action(
+        methods=["POST"],
+        detail=False,
+        required_scopes=["warehouse_view:read"],
+        throttle_classes=[BurstRateThrottle, SustainedRateThrottle, ManagedWarehouseEstimateThrottle],
+    )
     def estimate(self, request: Request, **kwargs) -> Response:
         if (disabled := self._disabled_response()) is not None:
             return disabled
@@ -749,7 +759,7 @@ class ManagedWarehouseConsoleViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 include_sizes=self._can_view_warehouse_wide_data(request),
             )
         except Exception as error:
-            return _error_response(error)
+            return _error_response(error, "estimate")
         return Response(QueryEstimateResponseSerializer(result).data)
 
     @validated_request(

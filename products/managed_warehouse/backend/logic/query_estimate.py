@@ -28,7 +28,7 @@ from products.managed_warehouse.backend.facade.contracts import (
     WarehouseNotFoundError,
 )
 from products.managed_warehouse.backend.logic.console_pricing import COMPUTE_USD_PER_TIB, GIB, TIB
-from products.managed_warehouse.backend.logic.console_queries import get_storage_overview
+from products.managed_warehouse.backend.logic.console_queries import get_table_data_bytes
 from products.managed_warehouse.backend.logic.console_usage import get_max_scan_bytes_per_query
 from products.managed_warehouse.backend.query_execution import prepare_managed_trino_sql, validate_managed_trino_query
 from products.managed_warehouse.backend.trino_connection import connect_managed_warehouse_trino
@@ -71,6 +71,8 @@ def _read_input_tables(plan: dict[str, Any]) -> list[_InputTable]:
     Trino's ``IoPlan`` lists ``inputTableColumnInfos``. Each entry has ``table`` (``catalog`` and
     ``schemaTable.schema``/``schemaTable.table``) and a ``constraint``. The constraint has ``none`` (true when no
     row can match) and ``columnConstraints`` (one entry per constrained column).
+
+    Trino stores the inputs in a set, so the plan cannot show how often a query scans a table. Each table appears once.
     """
     tables: dict[tuple[str, str, str], bool] = {}  # (catalog, schema, table) -> has_filter; local to this function
     for info in plan.get("inputTableColumnInfos", []):
@@ -120,8 +122,8 @@ def _explain_io(team: Team, user: User, sql: str, values: dict[str, Any] | None)
 def _table_sizes(organization_id: str) -> dict[_TableKey, int]:
     try:
         return {
-            _TableKey(schema=t.schema, table=t.table): t.data_bytes
-            for t in get_storage_overview(organization_id).tables
+            _TableKey(schema=schema, table=table): data_bytes
+            for (schema, table), data_bytes in get_table_data_bytes(organization_id).items()
         }
     except _STORAGE_UNAVAILABLE as error:
         # The plan is still useful without sizes, so the estimate reports the tables with unknown sizes.
@@ -165,7 +167,7 @@ def estimate_managed_trino_query(
 
     organization_id = str(team.organization_id)
     # Table sizes are warehouse-wide data. Without them the estimate lists the tables with unknown sizes.
-    sizes = _table_sizes(organization_id) if include_sizes else {}
+    sizes = _table_sizes(organization_id) if include_sizes and input_tables else {}
     tables = tuple(
         QueryCostTable(
             catalog=t.catalog,
@@ -177,7 +179,8 @@ def estimate_managed_trino_query(
         for t in input_tables
     )
     complete = all(t.size_bytes is not None for t in tables)
-    # With no sized table at all, a zero would read as "free", so the bound stays unknown.
+    # The total counts each table once, so a query that reads a table more than once can scan more.
+    # With no sized table at all, a zero would read as "free", so the total stays unknown.
     sized = [t.size_bytes for t in tables if t.size_bytes is not None]
     upper_bound = sum(sized) if sized or complete else None
     cap = get_max_scan_bytes_per_query(organization_id)

@@ -1193,7 +1193,7 @@ export const getManagedWarehouseConsoleEstimateCreateUrl = (projectId: string) =
 }
 
 /**
- * Plan the query without running it and report the tables it reads, the most it can scan and the compute cost of that, before the monthly free tier. Callers without access to every project of the organization get the tables with unknown sizes.
+ * Plan the query without running it and report the tables it reads, their stored size and the compute cost of that size, before the monthly free tier. The size counts each table once, so a query that reads a table more than once can scan more. Callers without access to every project of the organization get the tables with unknown sizes.
  * @summary Estimate a managed warehouse query
  */
 export const managedWarehouseConsoleEstimateCreate = async (
