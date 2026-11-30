@@ -68,6 +68,7 @@ SLACK_APP_WEB_SETTINGS_FLAG = "slack-app-web-settings"
 SLACK_APP_CHATGPT_APPS_FLAG = "slack-app-chatgpt-apps"
 WEB_SETTINGS_FLAG_CACHE_SECONDS = 60
 SLACK_APP_CHANNEL_CONTEXT_FLAG = "slack-app-channel-context"
+SLACK_APP_RECURRING_NUDGE_FLAG = "slack-app-recurring-nudge"
 
 # Reading a channel's topic and purpose is a `conversations.info` call, which needs the read scope.
 CHANNEL_CONTEXT_REQUIRED_SCOPES: frozenset[str] = frozenset({"channels:read"})
@@ -267,6 +268,15 @@ def is_slack_app_daily_work_focus_enabled(integration: IntegrationRecord, distin
         SLACK_APP_DAILY_WORK_FOCUS_FLAG,
         integration,
         failure_log_key="slack_app_daily_work_focus_feature_flag_check_failed",
+        distinct_id=distinct_id,
+    )
+
+
+def is_slack_app_recurring_nudge_enabled(integration: IntegrationRecord, distinct_id: str | None) -> bool:
+    return _workspace_flag_enabled(
+        SLACK_APP_RECURRING_NUDGE_FLAG,
+        integration,
+        failure_log_key="slack_app_recurring_nudge_feature_flag_check_failed",
         distinct_id=distinct_id,
     )
 

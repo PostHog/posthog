@@ -72,6 +72,12 @@ def user_has_slack_subscription(*, team_id: int, user_id: int) -> bool:
     ).exists()
 
 
+def user_created_subscription_since(*, team_id: int, user_id: int, since: datetime) -> bool:
+    return Subscription.objects.filter(
+        team_id=team_id, created_by_id=user_id, created_at__gte=since, deleted=False
+    ).exists()
+
+
 def _active_subscriptions() -> QuerySet[Subscription]:
     # Callers pass the id of an artifact they already scoped to their team, and ids are unique, so
     # the lookup needs no team filter.

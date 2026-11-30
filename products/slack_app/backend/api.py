@@ -97,6 +97,7 @@ from products.slack_app.backend.logic.onboarding.work_focus import (
     work_focus_review_blocks,
     work_focus_started_blocks,
 )
+from products.slack_app.backend.logic.recurring_nudge import record_recurring_nudge_click
 from products.slack_app.backend.logic.shared_channels import (
     SHARED_CHANNELS_TURNED_OFF_MESSAGE,
     SharedChannelAccess,
@@ -5128,16 +5129,37 @@ def _handle_reply_suggestion_click(payload: dict, clicked: reply_suggestions.Cli
         raise
 
     record_feature_used(slack_team_id, clicker_slack_user_id, SlackFeature.REPLY_SUGGESTIONS)
+    session_id = slack_session_id(slack_team_id, channel, thread_ts)
+    if clicked.is_report_implementation:
+        reply_source = "report_implementation"
+    elif clicked.nudge is not None:
+        reply_source = "recurring_nudge"
+    else:
+        reply_source = "suggested_reply"
     capture_slack_event(
         integration,
         "slack app reply suggestion clicked",
         slack_user_id=clicker_slack_user_id,
         posthog_user=posthog_user,
         suggestion_index=clicked.index,
-        reply_source="report_implementation" if clicked.is_report_implementation else "suggested_reply",
-        slack_session_id=slack_session_id(slack_team_id, channel, thread_ts),
+        reply_source=reply_source,
+        slack_session_id=session_id,
         ai_trace_id=clicked.trace_id,
     )
+    if clicked.nudge is not None:
+        try:
+            record_recurring_nudge_click(
+                integration,
+                slack_user_id=clicker_slack_user_id,
+                posthog_user=posthog_user,
+                kind=clicked.nudge,
+                session_id=session_id,
+                trace_id=clicked.trace_id,
+            )
+        except Exception:
+            logger.warning(
+                "slack_app_recurring_nudge_click_record_failed", integration_id=integration.id, exc_info=True
+            )
     return HttpResponse(status=200)
 
 

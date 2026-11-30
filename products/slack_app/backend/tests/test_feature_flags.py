@@ -44,6 +44,7 @@ USER_KEYED_GATES = [
     feature_flags.is_slack_app_daily_work_focus_enabled,
     feature_flags.is_slack_app_slack_mcp_enabled,
     feature_flags.is_slack_app_daily_summary_enabled,
+    feature_flags.is_slack_app_recurring_nudge_enabled,
 ]
 
 
