@@ -1001,42 +1001,6 @@ class TestDropTableValidation:
         guidance = migration_risk.operations[0].guidance
         assert guidance and "SafeDropTable" in guidance
 
-    @parameterized.expand(
-        [
-            ("safe_drop_table_state_removal_in_this_pr", "safe_drop_table", False, 2),
-            ("safe_drop_table_state_removal_on_base", "safe_drop_table", True, 1),
-            # The raw form keeps the deadlock-prone lock order, so the base branch does not clear it.
-            ("raw_drop_state_removal_on_base", "raw_sql", True, 2),
-        ]
-    )
-    def test_staged_drop_table_is_safe_only_with_helper_and_state_removal_on_base(
-        self, _name, drop_form, state_removal_on_base, expected_score
-    ):
-        state_removal_key = ("posthog", "0877_delete_named_query_from_state")
-        drop_op = (
-            SafeDropTable("posthog_namedquery")
-            if drop_form == "safe_drop_table"
-            else create_mock_operation(migrations.RunSQL, sql="DROP TABLE IF EXISTS posthog_namedquery;")
-        )
-        migration = MagicMock()
-        migration.app_label = "posthog"
-        migration.name = "0878_drop_named_query"
-        migration.dependencies = [state_removal_key]
-        migration.operations = [drop_op]
-        parent_migration = MagicMock()
-        parent_migration.operations = [
-            migrations.SeparateDatabaseAndState(state_operations=[migrations.DeleteModel("NamedQuery")])
-        ]
-        loader = MagicMock()
-        loader.disk_migrations = {state_removal_key: parent_migration}
-        loader.applied_migrations = {state_removal_key: MagicMock()} if state_removal_on_base else {}
-
-        migration_risk = self.analyzer.analyze_migration_with_context(
-            migration, "posthog/migrations/0878_drop_named_query.py", loader
-        )
-
-        assert migration_risk.max_score == expected_score
-
     def test_drop_table_resolves_deleted_model_with_custom_db_table(self):
         """
         Valid pattern: the dropped table has a custom db_table, so its name does not match
@@ -1407,25 +1371,15 @@ class TestDropTableValidation:
 
     @parameterized.expand(
         [
-            ("scalar_column", "prompt", "prompt", "", False, "llm_analytics", 2),
+            ("scalar_column", "prompt", "prompt", "llm_analytics", 2),
             # A foreign key is where the two names disagree: state calls the field `owner`,
             # and the column Django made for it is `owner_id`.
-            ("foreign_key_column", "owner", "owner_id", "", False, "llm_analytics", 2),
-            ("scalar_column_state_removal_on_base", "prompt", "prompt", "", True, "llm_analytics", 1),
-            ("foreign_key_column_state_removal_on_base", "owner", "owner_id", "", True, "llm_analytics", 1),
-            ("cascade_state_removal_on_base", "prompt", "prompt", " CASCADE", True, "llm_analytics", 2),
-            ("same_named_field_removed_in_another_app", "prompt", "prompt", "", True, "experiments", 5),
+            ("foreign_key_column", "owner", "owner_id", "llm_analytics", 2),
+            ("same_named_field_removed_in_another_app", "prompt", "prompt", "experiments", 5),
         ]
     )
     def test_drop_column_with_prior_state_removal(
-        self,
-        _name: str,
-        state_field_name: str,
-        column_name: str,
-        sql_suffix: str,
-        state_removal_on_base: bool,
-        state_removal_app: str,
-        expected_score: int,
+        self, _name: str, state_field_name: str, column_name: str, state_removal_app: str, expected_score: int
     ):
         """
         Valid pattern: Prior migration removes field from state, then drop column.
@@ -1442,7 +1396,7 @@ class TestDropTableValidation:
         # Create the DROP COLUMN operation
         drop_op = create_mock_operation(
             migrations.RunSQL,
-            sql=f"ALTER TABLE llm_analytics_evaluation DROP COLUMN IF EXISTS {column_name}{sql_suffix};",
+            sql=f"ALTER TABLE llm_analytics_evaluation DROP COLUMN IF EXISTS {column_name};",
         )
         mock_migration.operations = [drop_op]
 
@@ -1465,9 +1419,6 @@ class TestDropTableValidation:
             (state_removal_app, "0006_remove_evaluation_prompt"): parent_migration,
             ("llm_analytics", "0007_drop_evaluation_prompt_column"): mock_migration,
         }
-        mock_loader.applied_migrations = (
-            {(state_removal_app, "0006_remove_evaluation_prompt"): MagicMock()} if state_removal_on_base else {}
-        )
 
         # Analyze with migration context
         migration_risk = self.analyzer.analyze_migration_with_context(

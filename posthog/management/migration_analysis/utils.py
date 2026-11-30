@@ -7,8 +7,6 @@ from django.apps import apps
 from django.db.migrations.loader import MigrationLoader
 from django.db.migrations.state import ProjectState
 
-from posthog.dataclasses import frozen
-
 if TYPE_CHECKING:
     from posthog.management.migration_analysis.models import OperationRisk
 
@@ -234,32 +232,11 @@ class OperationCategorizer:
         return ", ".join(f"#{idx + 1} {op.type}" for idx, op in ops)
 
 
-@frozen
-class StateRemoval:
-    """The earlier migration that removed a dropped table or column from Django state."""
-
-    app_label: str
-    migration_name: str
-
-
-def state_removal_on_base_branch(state_removal: StateRemoval, loader: Any) -> bool:
-    """True when the migration that removed the model or field from state is already applied.
-
-    CI builds its database from the base branch's schema and then lists the unapplied migrations,
-    so an applied migration is one the base branch has and this PR does not add. A loader without
-    a connection knows no applied migrations, so the answer is then False.
-    """
-    applied = getattr(loader, "applied_migrations", None)
-    if not isinstance(applied, dict):
-        return False
-    return (state_removal.app_label, state_removal.migration_name) in applied
-
-
-def find_state_removal(
+def check_drop_properly_staged(
     target_type: str, table_name: str, migration: Any, loader: Any, field_name: Optional[str] = None
-) -> Optional[StateRemoval]:
+) -> bool:
     """
-    Find the earlier migration that removed a dropped table or column from state.
+    Check if a DROP operation (table or column) was preceded by proper state removal.
 
     Args:
         target_type: Either "table" or "column"
@@ -269,7 +246,8 @@ def find_state_removal(
         field_name: Column name (required for target_type="column", e.g., "prompt")
 
     Returns:
-        The migration that removed the target from state, or None when no earlier migration did
+        True if drop was properly staged (state removed in prior migration),
+        False otherwise
 
     Patterns checked:
     - For "table": SeparateDatabaseAndState with DeleteModel for the model
@@ -280,10 +258,10 @@ def find_state_removal(
     # DeleteModel, so the staged-drop walk below would match a stale mapping and validate a drop of
     # a live, in-use table. Refuse it here so the drop stays BLOCKED.
     if target_type == "table" and _table_owned_by_live_model(table_name):
-        return None
+        return False
 
     if not loader or not hasattr(loader, "disk_migrations"):
-        return None
+        return False
 
     # Extract model name from table name
     # posthog_namedquery -> NamedQuery
@@ -295,11 +273,11 @@ def find_state_removal(
         or _extract_model_name_from_table(table_name, app_label)
     )
     if not model_name:
-        return None
+        return False
 
     # For column drops, field_name is required
     if target_type == "column" and not field_name:
-        return None
+        return False
 
     # Walk back through migration history via dependencies
     visited = set()
@@ -323,13 +301,13 @@ def find_state_removal(
         if dependency_key[0] == app_label and _migration_removed_from_state(
             parent_migration, target_type, model_name, field_name
         ):
-            return StateRemoval(app_label=dependency_key[0], migration_name=dependency_key[1])
+            return True
 
         # Continue walking back through dependencies
         if hasattr(parent_migration, "dependencies"):
             to_check.extend(parent_migration.dependencies)
 
-    return None
+    return False
 
 
 def _table_owned_by_live_model(table_name: str) -> bool:
