@@ -423,22 +423,22 @@ export interface commandKSearchLogicMeta {
             searchCorrection: SearchCorrection | null,
             expandedGroups: string[]
         ) => CommandKSection[]
-        tabs: (todayRailEnabled: any, shownRailPanes: any) => CommandKTab[]
-        hasTabs: (tabs: any) => boolean
+        tabs: (todayRailEnabled: boolean, shownRailPanes: TodayRailPane[]) => CommandKTab[]
+        hasTabs: (tabs: CommandKTab[]) => boolean
         tabItemCounts: (
             mode: CommandKMode,
-            querySections: any,
+            querySections: CommandKSection[],
             featureFlags: FeatureFlagsSet,
-            hasTabs: any
+            hasTabs: boolean
         ) => Partial<Record<CommandKTab, number>> | null
         sections: (
-            querySections: any,
-            activeTab: any,
+            querySections: CommandKSection[],
+            activeTab: CommandKTab,
             mode: CommandKMode,
             localLists: LocalLists,
             featureFlags: FeatureFlagsSet,
-            starredLimit: any,
-            todayRailEnabled: any
+            starredLimit: number,
+            todayRailEnabled: boolean
         ) => CommandKSection[]
         selectableRows: (sections: CommandKSection[]) => CommandKRow[]
         highlightedRow: (selectableRows: CommandKRow[], highlightedKey: string | null) => CommandKRow | null
