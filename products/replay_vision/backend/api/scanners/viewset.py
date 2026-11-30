@@ -71,6 +71,11 @@ from products.replay_vision.backend.scanner_draft import (
     draft_scanner_from_goal,
     scopes_allow_read,
 )
+from products.replay_vision.backend.scanner_lifecycle import (
+    SCANNER_DELETED_EVENT,
+    delete_scanner,
+    scanner_lifecycle_properties,
+)
 from products.replay_vision.backend.scope.load import experiment_id_of
 from products.replay_vision.backend.scout_writes import (
     check_scout_scanner_credit_limit,
@@ -240,13 +245,10 @@ class ReplayScannerViewSet(
         )
 
     def perform_destroy(self, instance: ReplayScanner) -> None:
-        # Snapshot lifecycle props before the row is deleted.
-        properties = lifecycle.scanner_lifecycle_properties(instance)
-        super().perform_destroy(instance)
         report_user_action(
             cast(User, self.request.user),
-            "replay_vision_scanner_deleted",
-            properties,
+            SCANNER_DELETED_EVENT,
+            delete_scanner(instance),
             team=self.team,
             request=self.request,
         )
@@ -340,7 +342,7 @@ class ReplayScannerViewSet(
         report_user_action(
             user,
             "replay_vision_scanner_duplicated",
-            {**lifecycle.scanner_lifecycle_properties(scanner), "source_scanner_id": str(source.id)},
+            {**scanner_lifecycle_properties(scanner), "source_scanner_id": str(source.id)},
             team=self.team,
             request=request,
         )
