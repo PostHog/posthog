@@ -161,45 +161,46 @@ describe('dashboardSceneLogic', () => {
         expect(router.values.location.pathname).toMatch(/\/dashboard-v2\/retried$/)
     })
 
-    it.each([
-        'viewer',
-        FEATURE_FLAGS.DASHBOARD_V2,
-        FEATURE_FLAGS.DASHBOARD_V2_USERS,
-        'already saved',
-    ])('refuses creation for %s', async (reason) => {
-        let creates = 0
-        const spec = { version: 2, title: 'Saved board', tabs: [{ id: 'main', title: 'Main', tiles: [] }] }
-        useMocks({
-            get: {
-                '/api/projects/:team_id/dashboard_v2/boards/existing/': () => ({
-                    uid: 'existing',
-                    version: 1,
-                    managed_by: 'native',
-                    spec,
-                }),
-            },
-            post: {
-                '/api/projects/:team_id/dashboard_v2/boards/': () => {
-                    creates++
-                    return [201, { uid: 'unexpected' }]
+    it.each(['viewer', FEATURE_FLAGS.DASHBOARD_V2, FEATURE_FLAGS.DASHBOARD_V2_USERS, 'already saved'])(
+        'refuses creation for %s',
+        async (reason) => {
+            let creates = 0
+            const spec = { version: 2, title: 'Saved board', tabs: [{ id: 'main', title: 'Main', tiles: [] }] }
+            useMocks({
+                get: {
+                    '/api/projects/:team_id/dashboard_v2/boards/existing/': () => ({
+                        uid: 'existing',
+                        version: 1,
+                        managed_by: 'native',
+                        spec,
+                    }),
                 },
-            },
-        })
-        if (reason === 'viewer') {
-            window.POSTHOG_APP_CONTEXT!.resource_access_control![AccessControlResourceType.Dashboard] =
-                AccessControlLevel.Viewer
-        } else if (reason !== 'already saved') {
-            featureFlagLogic.actions.setFeatureFlags([], { ...featureFlagLogic.values.featureFlags, [reason]: false })
-        } else {
-            logic.unmount()
-            logic = dashboardSceneLogic({ uid: 'existing' })
-            logic.mount()
-            await expectLogic(logic).toFinishAllListeners()
+                post: {
+                    '/api/projects/:team_id/dashboard_v2/boards/': () => {
+                        creates++
+                        return [201, { uid: 'unexpected' }]
+                    },
+                },
+            })
+            if (reason === 'viewer') {
+                window.POSTHOG_APP_CONTEXT!.resource_access_control![AccessControlResourceType.Dashboard] =
+                    AccessControlLevel.Viewer
+            } else if (reason !== 'already saved') {
+                featureFlagLogic.actions.setFeatureFlags([], {
+                    ...featureFlagLogic.values.featureFlags,
+                    [reason]: false,
+                })
+            } else {
+                logic.unmount()
+                logic = dashboardSceneLogic({ uid: 'existing' })
+                logic.mount()
+                await expectLogic(logic).toFinishAllListeners()
+            }
+            await expectLogic(logic, () => logic.actions.saveAsBoard()).toFinishAllListeners()
+            expect(creates).toBe(0)
+            expect(router.values.location.pathname).toMatch(/\/dashboard-v2$/)
         }
-        await expectLogic(logic, () => logic.actions.saveAsBoard()).toFinishAllListeners()
-        expect(creates).toBe(0)
-        expect(router.values.location.pathname).toMatch(/\/dashboard-v2$/)
-    })
+    )
 
     it.each(['navigate away', 'return to the fixture'])('does not redirect after %s during creation', async (leave) => {
         const unmountTeam = teamLogic.mount()
