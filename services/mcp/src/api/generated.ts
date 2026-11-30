@@ -38199,6 +38199,17 @@ export namespace Schemas {
       Incremental: 'incremental',
     } as const;
 
+    export type MaterializationRunTriggerEnum = typeof MaterializationRunTriggerEnum[keyof typeof MaterializationRunTriggerEnum];
+
+
+    export const MaterializationRunTriggerEnum = {
+      Manual: 'manual',
+      Scheduled: 'scheduled',
+      Endpoint: 'endpoint',
+      PropertySync: 'property_sync',
+      Unknown: 'unknown',
+    } as const;
+
     export interface DataModelingJob {
       readonly id: string;
       /** @nullable */
@@ -38226,6 +38237,8 @@ export namespace Schemas {
          * @nullable
          */
       readonly full_refresh_reason: string | null;
+      /** What started this run: scheduled for a run from the model's refresh schedule, manual for a run a person started. Null when neither applies, for example a run another product started. */
+      readonly trigger: MaterializationRunTriggerEnum | null;
       readonly rows_materialized: number;
       /** @nullable */
       readonly error: string | null;
