@@ -21,11 +21,13 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 DELTAS_DIR = ".depot/mirror-deltas"
 RECORD_COMMAND = "python3 tools/hogli-commands/hogli_commands/depot_mirrors.py --record"
 # Depot resolves both `./.github/actions/<name>` and `./.depot/actions/<name>` from .depot/actions/<name>.
-LOCAL_ACTION_USE = re.compile(r"""uses:\s*['"]?\./\.(?:github|depot)/actions/([A-Za-z0-9_.-]+)""")
+LOCAL_ACTION_USE = re.compile(r"""uses:\s*['"]?\./\.(?:github|depot)/actions/([A-Za-z0-9_-][A-Za-z0-9_.-]*)""")
 
 
-def used_mirrors(root: Path) -> set[str]:
-    return {name for path in (root / ".depot").rglob("*.y*ml") for name in LOCAL_ACTION_USE.findall(path.read_text())}
+def mirror_names(root: Path) -> set[str]:
+    # Every mirror directory counts, so a `uses:` path the pattern misses cannot hide a drifted mirror.
+    used = {name for path in (root / ".depot").rglob("*.y*ml") for name in LOCAL_ACTION_USE.findall(path.read_text())}
+    return used | {path.name for path in (root / ".depot/actions").iterdir() if path.is_dir()}
 
 
 def _tracked_action_texts(root: Path) -> dict[str, str]:
@@ -63,9 +65,9 @@ def _mirror_delta(texts: dict[str, str], name: str) -> str:
 
 def mirror_violations(root: Path) -> list[str]:
     texts = _tracked_action_texts(root)
-    names = used_mirrors(root)
+    names = mirror_names(root)
     violations = [
-        f"{DELTAS_DIR}/{stale.name} records a delta for an action no Depot file uses. Delete it."
+        f"{DELTAS_DIR}/{stale.name} records a delta for an action with no Depot mirror. Delete it."
         for stale in sorted((root / DELTAS_DIR).glob("*.diff"))
         if stale.stem not in names
     ]
@@ -103,8 +105,8 @@ def main(args: list[str]) -> int:
     parser.add_argument("--record", nargs="+", metavar="MIRROR", help="rewrite these mirrors' recorded deltas")
     names = set(parser.parse_args(args).record or ())
     if names:
-        if unknown := names - used_mirrors(REPO_ROOT):
-            parser.error(f"no Depot file uses these actions: {', '.join(sorted(unknown))}")
+        if unknown := names - mirror_names(REPO_ROOT):
+            parser.error(f"these actions have no Depot mirror: {', '.join(sorted(unknown))}")
         record_deltas(REPO_ROOT, names)
         return 0
     violations = mirror_violations(REPO_ROOT)

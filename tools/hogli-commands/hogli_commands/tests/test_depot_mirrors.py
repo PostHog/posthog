@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from hogli_commands.depot_mirrors import mirror_violations, record_deltas, used_mirrors
+from hogli_commands.depot_mirrors import mirror_names, mirror_violations, record_deltas
 
 TREE = {
     ".depot/workflows/ci-backend.yml": "steps:\n  - uses: ./.depot/actions/setup-uv\n  - uses: './.github/actions/pnpm-install'\n",
@@ -22,6 +22,11 @@ def _prepend(root: Path, line: str, *relatives: str) -> None:
     for relative in relatives:
         path = root / relative
         path.write_text(line + path.read_text())
+
+
+def _drift_mirror_used_through_parent_dir(root: Path) -> None:
+    (root / ".depot/workflows/ci-backend.yml").write_text("steps:\n  - uses: ./.github/actions/../actions/setup-uv\n")
+    _prepend(root, "# drift\n", ".depot/actions/setup-uv/action.yml")
 
 
 class TestMirrorViolations:
@@ -55,6 +60,11 @@ class TestMirrorViolations:
                 id="exact-mirror-drifts",
             ),
             pytest.param(
+                _drift_mirror_used_through_parent_dir,
+                ".depot/actions/setup-uv/ differs from .github/actions/setup-uv/ and has no recorded delta",
+                id="mirror-used-through-unmatched-path-drifts",
+            ),
+            pytest.param(
                 lambda root: (root / ".depot/actions/setup-uv/action.yml").write_text("name: uv\f"),
                 ".depot/actions/setup-uv/ differs from .github/actions/setup-uv/ and has no recorded delta",
                 id="mirror-differs-only-by-line-break",
@@ -78,7 +88,7 @@ class TestMirrorViolations:
             ),
             pytest.param(
                 lambda root: (root / ".depot/mirror-deltas/semgrep-ci.diff").write_text("@@\n"),
-                ".depot/mirror-deltas/semgrep-ci.diff records a delta for an action no Depot file uses",
+                ".depot/mirror-deltas/semgrep-ci.diff records a delta for an action with no Depot mirror",
                 id="stale-delta-left-behind",
             ),
         ],
@@ -95,7 +105,7 @@ class TestMirrorViolations:
             (tmp_path / relative).write_text(content)
         git(tmp_path, "init", "-q")
         git(tmp_path, "add", "-A")
-        record_deltas(tmp_path, used_mirrors(tmp_path))
+        record_deltas(tmp_path, mirror_names(tmp_path))
         mutate(tmp_path)
 
         violations = mirror_violations(tmp_path)
