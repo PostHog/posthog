@@ -19,6 +19,7 @@ import { urls } from 'scenes/urls'
 import { DashboardActions } from '../dashboard/actions/DashboardActions'
 import { DashboardUnavailable } from '../dashboard/core/DashboardUnavailable'
 import { DashboardView } from '../dashboard/core/DashboardView'
+import type { Dashboard } from '../dashboard/document/dashboardTypes'
 import { SaveConflictDialog } from '../dashboard/saved/SaveConflictDialog'
 import { savedDashboardLogic } from '../dashboard/saved/savedDashboardLogic'
 import { SaveStatus } from '../dashboard/saved/SaveStatus'
@@ -67,10 +68,10 @@ export function DashboardScene({ uid }: DashboardSceneLogicProps): JSX.Element {
 }
 
 function DashboardV2(): JSX.Element {
-    const { dashboard, disabledReasonFor, canUndo, canRedo, unavailable } = useValues(savedDashboardLogic)
-    const { undo, redo, loadBoard } = useActions(savedDashboardLogic)
-    const { activeTabId, activeTab } = useValues(dashboardSceneLogic)
-    const { applyDashboardEdit, setActiveTab } = useActions(dashboardSceneLogic)
+    const { dashboard, canUndo, canRedo, unavailable } = useValues(savedDashboardLogic)
+    const { loadBoard } = useActions(savedDashboardLogic)
+    const { activeTabId, activeTab, disabledReasonFor } = useValues(dashboardSceneLogic)
+    const { applyDashboardEdit, setActiveTab, undo, redo } = useActions(dashboardSceneLogic)
     const { featureFlags } = useValues(featureFlagLogic)
     // The app theme adds the tooltip z-index above app overlays and the Storybook snapshot switch.
     const chartTheme = useChartTheme()
@@ -159,22 +160,44 @@ function DashboardV2(): JSX.Element {
                 refresh={{}}
                 filters={filters}
                 timeRange={timeRange}
-                header={
-                    <header className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex flex-col gap-1 min-w-0">
-                            <h1 className="text-lg font-semibold m-0">{dashboard.title}</h1>
-                            {dashboard.description && (
-                                <p className="text-sm text-muted-foreground m-0">{dashboard.description}</p>
-                            )}
-                        </div>
-                        <div className="flex items-center gap-2">
-                            <SaveStatus />
-                            <DashboardActions />
-                        </div>
-                    </header>
-                }
+                header={<DashboardHeader dashboard={dashboard} />}
             />
             <SaveConflictDialog />
         </ChartThemeProvider>
+    )
+}
+
+function DashboardHeader({ dashboard }: { dashboard: Dashboard }): JSX.Element {
+    const { isUnsavedBoard, isCreatingBoard, boardCreationStatus, saveAsBoardDisabledReason } =
+        useValues(dashboardSceneLogic)
+    const { saveAsBoard } = useActions(dashboardSceneLogic)
+    return (
+        <header className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-col gap-1 min-w-0">
+                <h1 className="text-lg font-semibold m-0">{dashboard.title}</h1>
+                {dashboard.description && <p className="text-sm text-muted-foreground m-0">{dashboard.description}</p>}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+                {isUnsavedBoard && (
+                    <Button
+                        variant="primary"
+                        size="sm"
+                        data-attr="dashboard-v2-save-as-board"
+                        loading={isCreatingBoard}
+                        disabledReason={saveAsBoardDisabledReason}
+                        onClick={saveAsBoard}
+                    >
+                        Save as board
+                    </Button>
+                )}
+                <SaveStatus />
+                <DashboardActions />
+            </div>
+            {boardCreationStatus === 'failed' && (
+                <p role="alert" className="w-full text-sm text-destructive-foreground m-0">
+                    Could not save this board. Your edits are still here. Try saving again.
+                </p>
+            )}
+        </header>
     )
 }
