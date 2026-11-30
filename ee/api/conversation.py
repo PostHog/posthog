@@ -554,6 +554,9 @@ class ConversationViewSet(
         if not has_message and conversation.status == Conversation.Status.IDLE and not has_resume_payload:
             raise exceptions.ValidationError("Cannot continue streaming from an idle conversation")
 
+        # Deferred: keeps the hogql database module off this module's import path.
+        from posthog.hogql.database.database import current_credential_denied_scopes  # noqa: PLC0415
+
         is_impersonated = is_impersonated_session(request)
 
         workflow_inputs: ChatAgentWorkflowInputs | ResearchAgentWorkflowInputs
@@ -572,6 +575,7 @@ class ConversationViewSet(
                 is_agent_billable=False,
                 is_impersonated=is_impersonated,
                 resume_payload=serializer.validated_data.get("resume_payload"),
+                credential_denied_scopes=sorted(current_credential_denied_scopes()),
             )
             workflow_class = ResearchAgentWorkflow
             timeout = RESEARCH_AGENT_WORKFLOW_TIMEOUT
@@ -594,6 +598,7 @@ class ConversationViewSet(
                 is_agent_billable=is_agent_billable,
                 is_impersonated=is_impersonated,
                 resume_payload=serializer.validated_data.get("resume_payload"),
+                credential_denied_scopes=sorted(current_credential_denied_scopes()),
             )
             workflow_class = ChatAgentWorkflow
             timeout = CHAT_AGENT_WORKFLOW_TIMEOUT

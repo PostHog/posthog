@@ -6,6 +6,8 @@ from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 from posthog.schema import AgentMode
 
+from posthog.hogql.database.database import current_credential_denied_scopes
+
 from posthog.temporal.ai.chat_agent import (
     ChatAgentWorkflowInputs,
     get_conversation_stream_key,
@@ -188,6 +190,27 @@ class TestProcessChatAgentActivity:
 
             assert mock_assistant_create.call_args[1]["agent_mode"] == AgentMode.SESSION_REPLAY
             mock_redis_stream.write_to_stream.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_activity_runs_under_the_requesting_credentials_table_denials(self, team, user, conversation):
+        inputs = ChatAgentWorkflowInputs(
+            team_id=team.id,
+            user_id=user.id,
+            conversation_id=conversation.id,
+            message={"content": "Hello", "type": "human"},
+            stream_key=get_conversation_stream_key(uuid4()),
+            credential_denied_scopes=["tracing"],
+        )
+        seen: list[frozenset[str]] = []
+
+        async def capture(_inputs):
+            seen.append(frozenset(current_credential_denied_scopes()))
+
+        with patch("posthog.temporal.ai.chat_agent._process_chat_agent_activity", side_effect=capture):
+            await process_chat_agent_activity(inputs)
+
+        assert seen == [frozenset({"tracing"})]
+        assert not current_credential_denied_scopes()
 
     @pytest.mark.asyncio
     async def test_process_conversation_activity_passes_parent_span_id(
