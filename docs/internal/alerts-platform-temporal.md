@@ -584,6 +584,8 @@ Every copy adds ClickHouse load beside production's, so roll it out in steps.
 A full logs backfill hit ClickHouse's per-user concurrent query limit and had to be removed.
 
 The stored series values shadow, behind the `alerts-series-values-precompute` flag, has a rollout condition of its own.
+Keep the flag at 0% until every evaluation worker runs the code that starts these comparisons, and turn it off before rolling that code back.
+A worker on older code records a check without starting its comparison, and a worker on newer code then fails to replay that workflow's history.
 A comparison runs after its check is recorded and the check's deliveries have started, in a workflow of its own on the evaluation queue, so a notification never waits for it.
 While it builds, it holds an evaluation worker's activity slot, for up to `SHADOW_BUILD_BUDGET_SECONDS` plus `SHADOW_READ_MAX_SECONDS`.
 It runs once, so a worker that shuts down loses only that comparison.
