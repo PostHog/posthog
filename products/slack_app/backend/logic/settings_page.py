@@ -15,7 +15,7 @@ from django.db.models import Q
 from posthog.models import User
 from posthog.models.user_integration import UserIntegration
 
-from products.slack_app.backend.analytics import capture_slack_event
+from products.slack_app.backend.analytics import SettingScope, capture_setting_changed
 from products.slack_app.backend.facade.enums import SlackChannelQuestionMode, SlackReplyDefault
 from products.slack_app.backend.facade.types import (
     UNSET,
@@ -78,8 +78,6 @@ SLACK_CHANNEL_ID = re.compile(r"^[CG][A-Z0-9]{2,30}$")
 REPOSITORY = re.compile(r"^[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+$")
 # Every Slack message reads the channel rows, and the settings page lists them all on one page.
 MAX_CHANNEL_SETTINGS = 200
-# pinned: analytics event name and property values, renaming breaks dashboards
-SETTING_CHANGED_EVENT = "slack app setting changed"
 
 
 def _workspace_id(integration: WorkspaceIntegration) -> str:
@@ -503,11 +501,11 @@ def _capture_change(
     integration: WorkspaceIntegration,
     user: User,
     *,
-    scope: str,
+    scope: SettingScope,
     setting: str,
     reactions: ReactionSettings | None = None,
     **props: Any,
 ) -> None:
     if reactions is not None:
         props["changed_reactions"] = sorted(kind.value for kind in reactions)
-    capture_slack_event(integration, SETTING_CHANGED_EVENT, posthog_user=user, scope=scope, setting=setting, **props)
+    capture_setting_changed(integration, posthog_user=user, scope=scope, setting=setting, source="web", **props)

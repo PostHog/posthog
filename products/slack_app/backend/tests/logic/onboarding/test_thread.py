@@ -59,6 +59,8 @@ STEP = "products.slack_app.backend.logic.onboarding.step"
 MODEL_STEP = "products.slack_app.backend.logic.onboarding.model_step"
 INBOX_STEP = "products.slack_app.backend.logic.onboarding.inbox_channel_step"
 AI_STEP = "products.slack_app.backend.logic.onboarding.ai_consent_step"
+WELCOME_STEP = "products.slack_app.backend.logic.onboarding.channel_welcome_step"
+REPLIES_STEP = "products.slack_app.backend.logic.onboarding.replies_step"
 LINK_SCOPES = "chat:write,users:read,users:read.email"
 ADMIN_SCOPES = f"{LINK_SCOPES},channels:manage,channels:read,groups:read"
 
@@ -301,6 +303,7 @@ def test_only_a_workspace_admin_can_set_the_channel_welcome(
         patch(f"{CLICKS}.request_onboarding") as refresh,
         patch(f"{CLICKS}.post_response_url") as reply,
         patch(f"{STEP}.capture_slack_event"),
+        patch(f"{WELCOME_STEP}.capture_setting_changed") as captured,
     ):
         handle_onboarding_action(_click(integration, "slack_onboarding:channel_welcome:off", mode="off"))
 
@@ -308,6 +311,26 @@ def test_only_a_workspace_admin_can_set_the_channel_welcome(
     assert resolve_channel_welcome_mode(SLACK_TEAM_ID) == expected
     assert refresh.called is workspace_admin
     assert reply.called is not workspace_admin
+    assert captured.called is workspace_admin
+
+
+@pytest.mark.django_db
+def test_picking_a_replies_mode_stores_it_and_captures_the_change(org_team_user) -> None:
+    _, team, _ = org_team_user
+    integration = _install(team)
+
+    with (
+        patch(f"{CLICKS}.request_onboarding"),
+        patch(f"{STEP}.capture_slack_event"),
+        patch(f"{REPLIES_STEP}.capture_setting_changed") as captured,
+    ):
+        handle_onboarding_action(_click(integration, "slack_onboarding:replies:auto", mode="auto"))
+
+    assert resolve_untagged_followup_mode(integration, SLACK_USER_ID) == UntaggedFollowupMode.AUTO
+    assert (captured.call_args.kwargs["setting"], captured.call_args.kwargs["source"]) == (
+        "untagged_replies",
+        "onboarding",
+    )
 
 
 @pytest.mark.django_db
