@@ -9,6 +9,7 @@ class Migration(migrations.Migration):
     operations = [
         migrations.RunSQL(
             sql="""
+                -- migration-analyzer: safe reason=updates at most one flag row per product tour, a small table
                 UPDATE posthog_featureflag
                 SET active = false
                 WHERE active
