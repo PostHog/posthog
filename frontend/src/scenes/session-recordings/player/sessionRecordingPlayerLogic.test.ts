@@ -44,6 +44,7 @@ import {
     snapshotsAsJSONLines,
 } from './__mocks__/test-setup'
 import { debugReplayChatLogic } from './player-meta/debugReplayChatLogic'
+import { debugReplayFileName } from './player-meta/debugReplayPrompt'
 import {
     findNewEvents,
     findSegmentForTimestamp,
@@ -391,6 +392,9 @@ describe('sessionRecordingPlayerLogic', () => {
                         aiPromptLogic.values.pendingPrompts.sidepanel?.id
                     )
                 )
+                expect(aiPromptLogic.values.pendingPrompts.sidepanel?.files?.map(({ name }) => name)).toEqual([
+                    debugReplayFileName('2'),
+                ])
             } finally {
                 loadChunk.mockRestore()
                 delete (document as any).exitFullscreen
@@ -423,7 +427,10 @@ describe('sessionRecordingPlayerLogic', () => {
 
                 try {
                     logic.actions.debugRecordingWithAI('Debug this recording', false)
-                    await waitFor(() => expect(attachments.values.attachments).toHaveLength(1), { timeout: 5000 })
+                    await waitFor(() => expect(debugReplayChatLogic.values.pendingDebugChat).not.toBeNull(), {
+                        timeout: 5000,
+                    })
+                    expect(attachments.values.attachments).toHaveLength(0)
                     expect(Object.keys(attachedContextLogic.values.providers)).toContain('replay-debug-test-2')
 
                     const retryItems = [{ type: 'text', value: 'retry' }]

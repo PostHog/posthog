@@ -858,9 +858,6 @@ export interface sessionRecordingPlayerLogicActions {
         items: AttachedContextItem[]
         providerId: string
     } // attachedContextLogic
-    addFiles: (files: File[]) => {
-        files: File[]
-    } // composerAttachmentsLogic
     removeAttachments: (ids: string[]) => {
         ids: string[]
     } // composerAttachmentsLogic
@@ -1474,14 +1471,9 @@ async function loadAllSnapshots(
 function discardDebugHandoff(
     props: SessionRecordingPlayerLogicProps,
     requestId: string,
-    recordingFile: File,
     contextItems: AttachedContextItem[]
 ): void {
     debugReplayChatLogic.findMounted()?.actions.debugChatRequestFailed(requestId)
-    const attachments = composerAttachmentsLogic.findMounted({ attachmentsKey: MAX_SIDE_PANEL_ID })
-    attachments?.actions.removeAttachments(
-        attachments.values.attachments.filter(({ file }) => file === recordingFile).map(({ id }) => id)
-    )
     const providerId = debugReplayContextProviderId(props)
     const context = attachedContextLogic.findMounted()
     if (context?.values.providers[providerId] === contextItems) {
@@ -1563,7 +1555,7 @@ export const sessionRecordingPlayerLogic = kea<sessionRecordingPlayerLogicType>(
             attachedContextLogic,
             ['registerContext', 'deregisterContext'],
             composerAttachmentsLogic({ attachmentsKey: MAX_SIDE_PANEL_ID }),
-            ['addFiles', 'removeAttachments'],
+            ['removeAttachments'],
             runnerPanelLogic({ panelId: MAX_SIDE_PANEL_ID }),
             ['clearActiveCreation', 'setHistoryExpanded'],
             debugReplayChatLogic,
@@ -3726,9 +3718,7 @@ export const sessionRecordingPlayerLogic = kea<sessionRecordingPlayerLogicType>(
                 lemonToast.warning(
                     'This version of PostHog AI chat cannot take file attachments. It gets a summary of the recording instead.'
                 )
-            } else if (recordingFile.size <= ATTACHMENT_MAX_SIZE_BYTES) {
-                actions.addFiles([recordingFile])
-            } else {
+            } else if (recordingFile.size > ATTACHMENT_MAX_SIZE_BYTES) {
                 lemonToast.warning(
                     'This recording is too large to attach as a file. PostHog AI gets a summary of it instead.'
                 )
@@ -3741,12 +3731,16 @@ export const sessionRecordingPlayerLogic = kea<sessionRecordingPlayerLogicType>(
             // The side panel renders behind a fullscreen player.
             actions.setIsFullScreen(false)
             const disposables = cache.disposables
-            const opened = openAiPrompt(prompt, { isCancelled: () => disposables.isDisposed, requestId })
+            const opened = openAiPrompt(prompt, {
+                isCancelled: () => disposables.isDisposed,
+                requestId,
+                files: recordingFile.size <= ATTACHMENT_MAX_SIZE_BYTES ? [recordingFile] : undefined,
+            })
             actions.reportRecordingDebuggedWithAI(values.currentPlayerTimeSeconds, promptEdited)
             cache.debugHandoffInFlight = true
             try {
                 if (!(await opened)) {
-                    discardDebugHandoff(props, requestId, recordingFile, debugReplayContextItems)
+                    discardDebugHandoff(props, requestId, debugReplayContextItems)
                 }
             } finally {
                 cache.debugHandoffInFlight = false
