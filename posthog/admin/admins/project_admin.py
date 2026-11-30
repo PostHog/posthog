@@ -64,7 +64,7 @@ class ProjectAdmin(admin.ModelAdmin):
         )
 
     @admin.display(description="Deletion")
-    def deletion_moved(self, project: Project):
+    def deletion_moved(self, project: Project) -> str:
         if not project.pk:
             return "-"
         return MovedToConsole.action("team", project, "deletion", "Deleting the project")
