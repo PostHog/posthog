@@ -399,6 +399,13 @@ class SlackChannel(UUIDModel):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
+    @property
+    def owner_handles(self) -> tuple[str, ...]:
+        """The handles of the owner groups that Slack named, in the order the description tags them."""
+        return tuple(
+            str(group["handle"]) for group in self.owner_groups or [] if isinstance(group, dict) and group.get("handle")
+        )
+
     class Meta:
         constraints = [
             models.UniqueConstraint(
