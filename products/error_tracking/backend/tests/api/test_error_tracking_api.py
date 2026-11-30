@@ -61,12 +61,17 @@ from products.error_tracking.backend.models import (
     ErrorTrackingIssueTag,
     ErrorTrackingRelease,
     ErrorTrackingSettings,
+    ErrorTrackingSpikeEvent,
     ErrorTrackingStackFrame,
     ErrorTrackingSymbolSet,
 )
 from products.error_tracking.backend.presentation.views.issues import (
     SUMMARIZE_ERRORS,
     ErrorTrackingIssueAssignRequestSerializer,
+)
+from products.error_tracking.backend.presentation.views.stack_frames import (
+    BATCH_GET_MAX_RAW_IDS,
+    ErrorTrackingStackFrameBatchGetRequestSerializer,
 )
 from products.error_tracking.backend.presentation.views.symbol_sets import (
     BULK_CHECK_UPLOAD_MAX_SYMBOL_SETS,
@@ -147,6 +152,42 @@ class TestErrorTrackingSymbolSetBulkCheckUploadSerializer(SimpleTestCase):
         assert serializer.is_valid() == expected_valid
         if not expected_valid:
             assert "symbol_sets" in serializer.errors
+
+
+class TestErrorTrackingStackFrameBatchGetRequestSerializer(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("at_limit", BATCH_GET_MAX_RAW_IDS, 1, True),
+            ("over_limit", BATCH_GET_MAX_RAW_IDS + 1, 1, False),
+            ("repeated_frames_count_once", BATCH_GET_MAX_RAW_IDS, 3, True),
+        ]
+    )
+    def test_caps_the_distinct_raw_ids_per_request(
+        self, _name: str, distinct: int, repeats: int, expected_valid: bool
+    ) -> None:
+        serializer = ErrorTrackingStackFrameBatchGetRequestSerializer(
+            data={"raw_ids": [f"hash-{i}/0" for i in range(distinct)] * repeats}
+        )
+
+        assert serializer.is_valid() == expected_valid
+        if expected_valid:
+            assert len(serializer.validated_data["raw_ids"]) == distinct
+        else:
+            assert "raw_ids" in serializer.errors
+
+    @parameterized.expand(
+        [
+            ("no_filter", {}, False),
+            ("empty_raw_ids", {"raw_ids": []}, False),
+            ("null_symbol_set", {"symbol_set": None}, False),
+            ("raw_ids_only", {"raw_ids": ["hash/0"]}, True),
+            ("symbol_set_only", {"symbol_set": "symbol-set-id"}, True),
+        ]
+    )
+    def test_requires_a_filter(self, _name: str, data: dict, expected_valid: bool) -> None:
+        serializer = ErrorTrackingStackFrameBatchGetRequestSerializer(data=data)
+
+        assert serializer.is_valid() == expected_valid
 
 
 class TestSummarizeErrors(SimpleTestCase):
@@ -325,6 +366,7 @@ class TestErrorTracking(APIBaseTest):
                     "key": BLOCKS_CHECKOUT.key,
                     "label": BLOCKS_CHECKOUT.label,
                     "description": BLOCKS_CHECKOUT.description,
+                    "color": None,
                     "source": "jev",
                 }
             ]
@@ -346,7 +388,7 @@ class TestErrorTracking(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK
         assert response.json() == {
             "results": [
-                {"key": definition.key, "label": definition.label, "description": definition.description}
+                {"key": definition.key, "label": definition.label, "description": definition.description, "color": None}
                 for definition in expected
             ]
         }
@@ -369,6 +411,7 @@ class TestErrorTracking(APIBaseTest):
             "key": BLOCKS_CHECKOUT.key,
             "label": BLOCKS_CHECKOUT.label,
             "description": BLOCKS_CHECKOUT.description,
+            "color": None,
             "source": "manual",
             "applied": False,
         }
@@ -783,16 +826,25 @@ class TestErrorTracking(APIBaseTest):
         issue.refresh_from_db()
         assert issue.status == ErrorTrackingIssue.Status.ACTIVE
 
-    def test_issue_bulk_rejects_deprecated_status(self):
+    @parameterized.expand(
+        [
+            ("archived_status", "archived", lambda issue_id: [issue_id], None),
+            ("pending_release_status", "pending_release", lambda issue_id: [issue_id], None),
+            ("malformed_id", "resolved", lambda issue_id: [issue_id, "not-a-uuid"], "ids"),
+            ("null_ids", "resolved", lambda issue_id: None, "ids"),
+        ]
+    )
+    def test_issue_bulk_rejects_invalid_input(
+        self, _name: str, bulk_status: str, build_ids: Callable[[str], object], expected_attr: str | None
+    ) -> None:
         issue = self.create_issue()
 
-        for deprecated_status in ("archived", "pending_release"):
-            response = self.client.post(
-                f"/api/environments/{self.team.id}/error_tracking/issues/bulk",
-                data={"ids": [issue.id], "action": "set_status", "status": deprecated_status},
-            )
-            assert response.status_code == 400, response.json()
+        response = self.client.post(
+            f"/api/environments/{self.team.id}/error_tracking/issues/bulk",
+            data={"ids": build_ids(str(issue.id)), "action": "set_status", "status": bulk_status},
+        )
 
+        assert (response.status_code, response.json()["attr"]) == (400, expected_attr), response.json()
         issue.refresh_from_db()
         assert issue.status == ErrorTrackingIssue.Status.ACTIVE
 
@@ -968,6 +1020,24 @@ class TestErrorTracking(APIBaseTest):
 
         assert response.status_code == 404
 
+    def test_spike_events_issue_ids_filter(self) -> None:
+        issue = self.create_issue(["fingerprint_one"])
+        for spiking_issue in (issue, self.create_issue(["fingerprint_two"])):
+            ErrorTrackingSpikeEvent.objects.create(
+                team=self.team,
+                issue=spiking_issue,
+                detected_at=timezone.now(),
+                computed_baseline=1.0,
+                current_bucket_value=10,
+            )
+        url = f"/api/projects/{self.team.id}/error_tracking/spike_events"
+
+        valid = self.client.get(url, data={"issue_ids": str(issue.id)})
+        malformed = self.client.get(url, data={"issue_ids": f"{issue.id},not-a-uuid"})
+
+        assert [row["issue"]["id"] for row in valid.json()["results"]] == [str(issue.id)]
+        assert (malformed.status_code, malformed.json()["attr"]) == (400, "issue_ids"), malformed.content
+
     @parameterized.expand(SUMMARY_STATES)
     def test_issue_summary_status(
         self,
@@ -1082,6 +1152,60 @@ class TestErrorTracking(APIBaseTest):
 
         assert response.status_code == 404, response.content
         assert response.json()["detail"] == "Issue not found"
+
+    @parameterized.expand(
+        [
+            ("release_retrieve", "get", "releases/not-a-uuid"),
+            ("release_update", "patch", "releases/not-a-uuid"),
+            ("release_delete", "delete", "releases/not-a-uuid"),
+            ("stack_frame_retrieve", "get", "stack_frames/not-a-uuid"),
+            ("symbol_set_retrieve", "get", "symbol_sets/not-a-uuid"),
+            ("symbol_set_delete", "delete", "symbol_sets/not-a-uuid"),
+            ("symbol_set_download", "get", "symbol_sets/not-a-uuid/download"),
+        ]
+    )
+    def test_detail_routes_return_404_for_malformed_id(self, _name: str, method: str, path: str) -> None:
+        response = getattr(self.client, method)(f"/api/projects/{self.team.id}/error_tracking/{path}")
+
+        assert response.status_code == 404, response.content
+
+    @parameterized.expand(
+        [
+            (
+                "release_delete",
+                "delete",
+                "releases",
+                lambda team: ErrorTrackingRelease.objects.create(
+                    team=team, hash_id="hash", version="1.0.0", project="proj"
+                ),
+                status.HTTP_204_NO_CONTENT,
+            ),
+            (
+                "symbol_set_delete",
+                "delete",
+                "symbol_sets",
+                lambda team: ErrorTrackingSymbolSet.objects.create(ref="source_1", team=team, storage_ptr=None),
+                status.HTTP_204_NO_CONTENT,
+            ),
+            (
+                "stack_frame_retrieve",
+                "get",
+                "stack_frames",
+                lambda team: ErrorTrackingStackFrame.objects.create(
+                    raw_id="raw_id", team=team, resolved=True, contents={}
+                ),
+                status.HTTP_200_OK,
+            ),
+        ]
+    )
+    def test_detail_routes_find_object_by_valid_id(
+        self, _name: str, method: str, route: str, create: Callable[[Team], Any], expected_status: int
+    ) -> None:
+        obj = create(self.team)
+
+        response = getattr(self.client, method)(f"/api/projects/{self.team.id}/error_tracking/{route}/{obj.id}")
+
+        assert response.status_code == expected_status, response.content
 
     @parameterized.expand(
         [
@@ -1710,10 +1834,11 @@ class TestErrorTracking(APIBaseTest):
         self.assertGreaterEqual(response.json()["deleted"], 1)
         self.assertTrue(ErrorTrackingSymbolSet.objects.filter(id=other_ss.id).exists())
 
-    def test_bulk_delete_requires_ids(self) -> None:
+    @parameterized.expand([("missing_ids", {}), ("malformed_id", {"ids": ["not-a-uuid"]})])
+    def test_bulk_delete_rejects_invalid_ids(self, _name: str, data: dict) -> None:
         response = self.client.post(
             f"/api/environments/{self.team.id}/error_tracking/symbol_sets/bulk_delete",
-            data={},
+            data=data,
             format="json",
         )
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
@@ -1919,11 +2044,11 @@ class TestErrorTracking(APIBaseTest):
         self.assertEqual([page["count"] for page in pages], [2, 2])
         self.assertEqual({page["results"][0]["raw_id"] for page in pages}, {"raw_id/0", "other_raw_id/0"})
 
-        # it only fetches stack traces for the specified team
+        # a lookup without a filter is rejected
         response = self.client.post(f"/api/environments/{self.team.id}/error_tracking/stack_frames/batch_get")
-        self.assertEqual(len(response.json()["results"]), 2)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
-        # fetching can be filtered by raw_ids
+        # fetching can be filtered by raw_ids, and only returns the team's frames
         data = {"raw_ids": ["raw_id"]}
         response = self.client.post(
             f"/api/environments/{self.team.id}/error_tracking/stack_frames/batch_get", data=data
@@ -1945,6 +2070,19 @@ class TestErrorTracking(APIBaseTest):
         )
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.json()["results"], [])
+
+        data = {"raw_ids": ["raw_id", "other_raw_id/0", "missing/0"]}
+        response = self.client.post(
+            f"/api/environments/{self.team.id}/error_tracking/stack_frames/batch_get", data=data
+        )
+        self.assertEqual({frame["raw_id"] for frame in response.json()["results"]}, {"raw_id/0", "other_raw_id/0"})
+
+        data = {"raw_ids": [f"hash-{i}/0" for i in range(BATCH_GET_MAX_RAW_IDS + 1)]}
+        response = self.client.post(
+            f"/api/environments/{self.team.id}/error_tracking/stack_frames/batch_get", data=data
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.json()["attr"], "raw_ids")
 
     def test_assigning_issues(self):
         issue = self.create_issue()

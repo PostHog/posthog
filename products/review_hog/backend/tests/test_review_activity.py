@@ -44,7 +44,6 @@ from products.review_hog.backend.reviewer.persistence import SingleAgentResults
 from products.review_hog.backend.reviewer.review_design import REVIEW_DESIGN_PIPELINE, REVIEW_DESIGN_SINGLE_AGENT
 from products.review_hog.backend.reviewer.tools.coordinator_review import CoordinatorResult, CoordinatorReview
 from products.review_hog.backend.reviewer.tools.issue_deduplicator import AlreadyRaised, DedupOutcome, Duplicate
-from products.review_hog.backend.reviewer.tools.publish_review import PublishOutcome
 from products.review_hog.backend.reviewer.tools.select_perspectives import PerspectiveSelectionDTO
 from products.review_hog.backend.reviewer.tools.single_agent_review import (
     FlashSelection,
@@ -55,13 +54,11 @@ from products.review_hog.backend.temporal.activities import (
     CoordinatorReviewInput,
     LensReviewInput,
     LoadedPerspectiveDTO,
-    PublishInput,
     ReviewChunkInput,
     SandboxStageInput,
     SelectPerspectivesInput,
     _combine_and_clean,
     _current_pr_comments,
-    _publish,
     coordinator_review_activity,
     dedup_activity,
     lens_review_activity,
@@ -947,44 +944,3 @@ async def test_a_standard_turn_scope_follows_its_trigger_and_run(
         run_index == 1,
     )
     assert result.flash_stats is not None and result.flash_stats.candidates["devex"] == 0
-
-
-@pytest.mark.parametrize(
-    "trigger_source,commands_on,review_mode,note_names_deep",
-    [
-        pytest.param("stamphog", True, REVIEW_MODE_FLASH, True, id="stamphog_standard"),
-        pytest.param("automatic", True, REVIEW_MODE_FLASH, True, id="automatic_standard"),
-        pytest.param("automatic", False, REVIEW_MODE_FLASH, False, id="automatic_without_commands"),
-        pytest.param("comment", True, REVIEW_MODE_FULL, False, id="deep_review"),
-    ],
-)
-def test_a_review_points_to_the_review_ui_and_the_comment_commands(
-    trigger_source: str, commands_on: bool, review_mode: str, note_names_deep: bool
-) -> None:
-    # The note advertises `@posthog` commands, so it must not appear where they do not run.
-    publish = MagicMock(return_value=PublishOutcome(posted=True))
-    with (
-        patch(f"{_MODULE}._installation_auth", return_value=("token", "1")),
-        patch(f"{_MODULE}.comment_commands_enabled", return_value=commands_on),
-        patch(f"{_MODULE}.ReviewCadence.load", return_value=None),
-        patch(f"{_MODULE}.load_pr_snapshot", return_value=_snapshot()),
-        patch(f"{_MODULE}.publish_persisted_review", publish),
-        patch(f"{_MODULE}.ReviewReport"),
-    ):
-        _publish(
-            PublishInput(
-                team_id=1,
-                report_id="rep-1",
-                head_sha="sha1",
-                run_index=1,
-                owner="o",
-                repo="r",
-                pr_number=1,
-                review_mode=review_mode,
-                trigger_source=trigger_source,
-            )
-        )
-
-    note = publish.call_args.kwargs["first_review_note"]
-    assert "/project/1/code-review?review=rep-1" in note
-    assert ("@posthog review --deep" in note) is note_names_deep

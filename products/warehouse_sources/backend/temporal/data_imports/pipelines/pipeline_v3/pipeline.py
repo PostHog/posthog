@@ -4,7 +4,7 @@ import decimal
 import datetime
 import functools
 import contextlib
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from typing import TYPE_CHECKING, Any, Generic
 
 from django.conf import settings
@@ -150,7 +150,9 @@ PARQUET_COMPRESSION: ParquetCompression = "zstd"
 SOURCE_FENCE_TIMEOUT_SECONDS = 5.0
 
 
-def should_coalesce_tables(*, resume_manager: ResumableSourceManager[Any] | None, is_webhook: bool) -> bool:
+def should_coalesce_tables(
+    *, resume_manager: ResumableSourceManager[Any] | None, is_webhook: bool, is_cdc: bool = False
+) -> bool:
     """Whether the batcher may merge small Arrow tables before staging a batch.
 
     Coalescing keeps a driver's fetch size (e.g. a SQL cursor's 10k-row Arrow tables) from becoming
@@ -162,8 +164,17 @@ def should_coalesce_tables(*, resume_manager: ResumableSourceManager[Any] | None
     Pass the *resolved* manager, never the raw one. A resumable source class whose current run cannot
     resume commits no cursor, so it is free to coalesce — and reading the raw manager here would
     switch coalescing off for every run of every such class, most of which never checkpoint.
+
+    A change stream sizes its own batches by the rows the loader fills from the Delta table
+    (`CDCSourceManager.get_items`). DELETE and TOAST-omitted rows are small here, so coalescing by
+    rows and bytes would merge many such batches into one that runs the loader out of memory.
     """
-    return resume_manager is None and not is_webhook
+    return resume_manager is None and not is_webhook and not is_cdc
+
+
+# The shortest wait between timed writes. A ride-out set to zero would otherwise write every item as
+# its own batch.
+MIN_RESUME_FLUSH_INTERVAL_SECONDS = 5 * 60
 
 
 class StagedSchemeWithoutResetError(Exception):
@@ -221,6 +232,7 @@ class PipelineV3(Generic[ResumableData]):
     _kept_rows_synced: int | None = None
     # Set once the run handed its replace scope to the loader.
     _replace_scope_ref: ReplaceScopeRef | None = None
+    _clock: Callable[[], float] = staticmethod(time.monotonic)
 
     def __init__(
         self,
@@ -418,7 +430,9 @@ class PipelineV3(Generic[ResumableData]):
             team_id=self._job.team_id,
             schema_name=self._schema.name,
             coalesce_tables=should_coalesce_tables(
-                resume_manager=self._resumable_source_manager, is_webhook=self._schema.is_webhook
+                resume_manager=self._resumable_source_manager,
+                is_webhook=self._schema.is_webhook,
+                is_cdc=sync_type == "cdc",
             ),
             primary_keys=self._resource.primary_keys,
             masked_columns=self._schema.masked_columns,
@@ -791,6 +805,33 @@ class PipelineV3(Generic[ResumableData]):
             self._release_held_batches()
         await asyncio.to_thread(self._resumable_source_manager.commit)
 
+    def _resume_flush_interval_seconds(self) -> float:
+        """How long a run that sets `SourceResponse.flushes_held_rows_on_a_timer` holds rows before it writes them.
+
+        Half the ride-out deadline of this run, so a run that rides out a worker shutdown writes, and so
+        commits its cursor, before that deadline.
+        """
+        if self._ride_out is not None:
+            deadline = self._ride_out.deadline_seconds_after_shutdown(restarts_from_scratch=False)
+        else:
+            deadline = settings.DATA_WAREHOUSE_IMPORT_RIDE_OUT_MAX_SECONDS
+        return max(deadline / 2, MIN_RESUME_FLUSH_INTERVAL_SECONDS)
+
+    def _resume_flush_due(self, last_write_at: float, items: Any) -> bool:
+        """Whether the run should write the rows it holds so that the confirmed cursor can commit.
+
+        Only when that cursor covers every held row. A cursor behind them would make the next attempt
+        read the written rows again, and a full refresh appends them a second time.
+        """
+        manager = self._resumable_source_manager
+        return (
+            self._resource.flushes_held_rows_on_a_timer
+            and manager is not None
+            and manager.has_staged_state()
+            and framework_cursor_covers_buffered_rows(items)
+            and self._clock() - last_write_at >= self._resume_flush_interval_seconds()
+        )
+
     def _confirm_resume_state(self) -> None:
         """Make the cursors the source saved so far ready to commit.
 
@@ -1034,6 +1075,7 @@ class PipelineV3(Generic[ResumableData]):
             safe_point_scope = self._activate_safe_point(items)
             source_items = self._source_items(items, source_type)
             awaiting_source = True
+            last_write_at = self._clock()
             try:
                 async for item in source_items:
                     awaiting_source = False
@@ -1077,6 +1119,14 @@ class PipelineV3(Generic[ResumableData]):
                     # it would skip rows that never landed, and after the shutdown check it would never land.
                     if wrote_chunk:
                         await self._commit_resume_state()
+                        last_write_at = self._clock()
+                    elif self._resume_flush_due(last_write_at, items):
+                        await self._logger.ainfo(
+                            "Writing the held rows so that the resume cursor can commit",
+                            held_seconds=round(self._clock() - last_write_at, 1),
+                        )
+                        await stage_remaining_rows()
+                        last_write_at = self._clock()
 
                     if handoff_gate.may_hand_off():
                         if self._shutdown_monitor.is_worker_shutdown() and (

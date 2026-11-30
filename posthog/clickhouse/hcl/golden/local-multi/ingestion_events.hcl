@@ -1,8 +1,8 @@
-node "events" {
+node "ingestion_events" {
   macros = {
-    hostClusterRole = "events"
+    hostClusterRole = "ingestion_events"
     hostClusterType = "online"
-    replica         = "events"
+    replica         = "ingestion_events"
     shard           = "01"
   }
 }
@@ -338,6 +338,9 @@ database "posthog" {
   table "kafka_person_group_membership" {
     column "team_id" {
       type = "Int64"
+    }
+    column "event" {
+      type = "String"
     }
     column "distinct_id" {
       type = "String"
@@ -1103,6 +1106,10 @@ database "posthog" {
       type    = "LowCardinality(String)"
       default = "''"
     }
+    column "auth_type" {
+      type    = "LowCardinality(String)"
+      default = "''"
+    }
     engine "distributed" {
       cluster_name    = "logs"
       remote_database = "posthog"
@@ -1498,7 +1505,8 @@ SELECT
   toInt64OrNull(_headers.value[indexOf(_headers.name, 'bytes_compressed')]) / _record_count AS _bytes_compressed,
   ifNull(pattern, '') AS pattern,
   toUInt8(ifNull(pattern_version, 0)) AS pattern_version,
-  _headers.value[indexOf(_headers.name, 'internal-source')] AS internal_source
+  _headers.value[indexOf(_headers.name, 'internal-source')] AS internal_source,
+  _headers.value[indexOf(_headers.name, 'auth-type')] AS auth_type
 FROM posthog.kafka_logs_avro
 SQL
 
@@ -1577,6 +1585,9 @@ SQL
     column "internal_source" {
       type = "LowCardinality(String)"
     }
+    column "auth_type" {
+      type = "LowCardinality(String)"
+    }
   }
 
   materialized_view "person_group_membership_mv" {
@@ -1606,6 +1617,8 @@ FROM
       dictHas('posthog.person_group_membership_config_dict', tuple(team_id))
     AND
       (person_mode != 'propertyless')
+    AND
+      (event != '$feature_flag_called')
     AND
       (JSONExtractRaw(properties, '$update_person_last_seen_at') != 'false')
   )

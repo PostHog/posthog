@@ -91,6 +91,9 @@ import type {
     SavedQueryDescendantsApi,
     SavedQueryLineageRequestApi,
     SavedQueryMaterializeApi,
+    SavedQueryRenamePlanApi,
+    SavedQueryRenamePlanRequestApi,
+    SavedQueryRenameRequestApi,
     SavedQueryResumeApi,
     SavedQueryResumeRequestApi,
     SavedQueryResumeSchedulesRequestApi,
@@ -910,7 +913,7 @@ export const getDataWarehouseTotalRowsStatsRetrieveUrl = (projectId: string) => 
 }
 
 /**
- * Returns aggregated statistics for the data warehouse total rows processed within the current billing period.
+ * Returns this team's data warehouse rows processed within the organization's current billing period.
  * Used by the frontend data warehouse scene to display usage information.
  */
 export const dataWarehouseTotalRowsStatsRetrieve = async (
@@ -2033,6 +2036,54 @@ export const warehouseSavedQueriesMaterializeCreate = async (
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(savedQueryMaterializeApi),
+    })
+}
+
+export const getWarehouseSavedQueriesRenameCreateUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/warehouse_saved_queries/${id}/rename/`
+}
+
+/**
+ * Rename this model and update the models that read it and the joins that name it, in one change.
+ *
+ * Every reference to the old name becomes the new name, and keeps its `models.` prefix if it had one.
+ * The update does not change what those models compute, so none of them is rebuilt. Nothing is renamed
+ * when any of them is blocked.
+ */
+export const warehouseSavedQueriesRenameCreate = async (
+    projectId: string,
+    id: string,
+    savedQueryRenameRequestApi: SavedQueryRenameRequestApi,
+    options?: RequestInit
+): Promise<DataWarehouseSavedQueryApi> => {
+    return apiMutator<DataWarehouseSavedQueryApi>(getWarehouseSavedQueriesRenameCreateUrl(projectId, id), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(savedQueryRenameRequestApi),
+    })
+}
+
+export const getWarehouseSavedQueriesRenamePlanCreateUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/warehouse_saved_queries/${id}/rename_plan/`
+}
+
+/**
+ * Show what renaming this model changes in the models that read it and the joins that name it.
+ *
+ * Changes nothing.
+ */
+export const warehouseSavedQueriesRenamePlanCreate = async (
+    projectId: string,
+    id: string,
+    savedQueryRenamePlanRequestApi: SavedQueryRenamePlanRequestApi,
+    options?: RequestInit
+): Promise<SavedQueryRenamePlanApi> => {
+    return apiMutator<SavedQueryRenamePlanApi>(getWarehouseSavedQueriesRenamePlanCreateUrl(projectId, id), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(savedQueryRenamePlanRequestApi),
     })
 }
 

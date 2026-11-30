@@ -470,6 +470,25 @@ export const AnomalyIntervalEnumApi = {
 } as const
 
 /**
+ * * `spike` - Spike
+ * * `drop` - Drop
+ * * `flatline` - Flatline
+ * * `trend_break` - Trend break
+ * * `level_shift` - Level shift
+ * * `pattern_change` - Pattern change
+ */
+export type AnomalyJudgeKindEnumApi = (typeof AnomalyJudgeKindEnumApi)[keyof typeof AnomalyJudgeKindEnumApi]
+
+export const AnomalyJudgeKindEnumApi = {
+    Spike: 'spike',
+    Drop: 'drop',
+    Flatline: 'flatline',
+    TrendBreak: 'trend_break',
+    LevelShift: 'level_shift',
+    PatternChange: 'pattern_change',
+} as const
+
+/**
  * Detector-specific values for the bucket. The keys depend on the detector.
  * @nullable
  */
@@ -505,6 +524,20 @@ export interface AnomalyBucketApi {
      * @nullable
      */
     details: AnomalyBucketApiDetails
+    /** The kind of anomaly the AI judge saw in a flagged bucket. Null when the bucket is not flagged, when the judge was not asked or gave no verdict, or when it named no kind.
+     *
+     * * `spike` - Spike
+     * * `drop` - Drop
+     * * `flatline` - Flatline
+     * * `trend_break` - Trend break
+     * * `level_shift` - Level shift
+     * * `pattern_change` - Pattern change */
+    anomaly_kind: AnomalyJudgeKindEnumApi | null
+    /**
+     * Why the AI judge confirmed the flag, in its own words. It is model output, so show it as plain text. Null when the bucket is not flagged, or when the judge was not asked or gave no verdict.
+     * @nullable
+     */
+    anomaly_reason: string | null
 }
 
 export interface AnomalyInsightSeriesApi {
@@ -643,6 +676,20 @@ export interface AnomalySeriesPointApi {
     value: number | null
     /** Whether the detector flagged the bucket. */
     flag: boolean
+    /** The kind of anomaly the AI judge saw in a flagged bucket. Null when the bucket is not flagged, when the judge was not asked or gave no verdict, or when it named no kind.
+     *
+     * * `spike` - Spike
+     * * `drop` - Drop
+     * * `flatline` - Flatline
+     * * `trend_break` - Trend break
+     * * `level_shift` - Level shift
+     * * `pattern_change` - Pattern change */
+    anomaly_kind: AnomalyJudgeKindEnumApi | null
+    /**
+     * Why the AI judge confirmed the flag, in its own words. It is model output, so show it as plain text. Null when the bucket is not flagged, or when the judge was not asked or gave no verdict.
+     * @nullable
+     */
+    anomaly_reason: string | null
 }
 
 export interface AnomalySeriesPointsApi {
@@ -719,6 +766,20 @@ export interface AnomalyFlaggedPointApi {
      * @nullable
      */
     score: number | null
+    /** The kind of anomaly the AI judge saw in a flagged bucket. Null when the bucket is not flagged, when the judge was not asked or gave no verdict, or when it named no kind.
+     *
+     * * `spike` - Spike
+     * * `drop` - Drop
+     * * `flatline` - Flatline
+     * * `trend_break` - Trend break
+     * * `level_shift` - Level shift
+     * * `pattern_change` - Pattern change */
+    anomaly_kind: AnomalyJudgeKindEnumApi | null
+    /**
+     * Why the AI judge confirmed the flag, in its own words. It is model output, so show it as plain text. Null when the bucket is not flagged, or when the judge was not asked or gave no verdict.
+     * @nullable
+     */
+    anomaly_reason: string | null
 }
 
 export interface AnomalyDashboardApi {
@@ -858,7 +919,7 @@ export interface AnomalyInsightRowApi {
 export interface AnomalySearchResponseApi {
     /** Whether anomaly scoring scores this project now. False when scoring does not cover the project, or when the project turned it off in its Product analytics source. Scores written before scoring was turned off are still returned. */
     scoring_enabled: boolean
-    /** Active insights that scoring checks: saved trends insights that a person viewed, that sit on a dashboard someone opened, or that were edited in the active window (90 days by default), or that have an enabled alert or subscription. */
+    /** Active insights that scoring checks: saved trends insights that a person viewed, that sit on a dashboard someone opened, or that were edited in the active window (90 days by default), or that have an enabled alert or subscription. The count can be up to 5 minutes old. */
     watched_insights: number
     /** Insights with at least one scored bucket in the range. Results cover only these insights. */
     insights_scored_in_range: number
@@ -1157,6 +1218,71 @@ export interface InboxSummaryApi {
      * @nullable
      */
     people: InboxSummaryPersonApi[] | null
+}
+
+export interface MonitorPRRequestApi {
+    /**
+     * GitHub pull request URL for a branch in a repository connected to this project's GitHub integration. Open, draft, and merged PRs within the last 90 days are supported.
+     * @maxLength 500
+     */
+    pr_url: string
+    /**
+     * Optional team-visible steering context about what to monitor, such as a conversion step, error rate, or affected audience. Omit when the research agent should identify the key metric from the pull request and project data.
+     * @maxLength 4000
+     */
+    note?: string
+}
+
+/**
+ * * `potential` - Potential
+ * * `candidate` - Candidate
+ * * `in_progress` - In Progress
+ * * `pending_input` - Pending Input
+ * * `ready` - Ready
+ * * `monitoring` - Monitoring
+ * * `resolved` - Resolved
+ * * `closed` - Closed
+ * * `failed` - Failed
+ * * `deleted` - Deleted
+ * * `suppressed` - Suppressed
+ */
+export type SignalReportStatusEnumApi = (typeof SignalReportStatusEnumApi)[keyof typeof SignalReportStatusEnumApi]
+
+export const SignalReportStatusEnumApi = {
+    Potential: 'potential',
+    Candidate: 'candidate',
+    InProgress: 'in_progress',
+    PendingInput: 'pending_input',
+    Ready: 'ready',
+    Monitoring: 'monitoring',
+    Resolved: 'resolved',
+    Closed: 'closed',
+    Failed: 'failed',
+    Deleted: 'deleted',
+    Suppressed: 'suppressed',
+} as const
+
+export interface MonitorPRResponseApi {
+    /** The report assigned to the person who requested monitoring. */
+    report_id: string
+    /** Open the report to follow research and monitoring. */
+    report_url: string
+    /** Current report status. Research runs asynchronously; monitoring starts after research and PR merge.
+     *
+     * * `potential` - Potential
+     * * `candidate` - Candidate
+     * * `in_progress` - In Progress
+     * * `pending_input` - Pending Input
+     * * `ready` - Ready
+     * * `monitoring` - Monitoring
+     * * `resolved` - Resolved
+     * * `closed` - Closed
+     * * `failed` - Failed
+     * * `deleted` - Deleted
+     * * `suppressed` - Suppressed */
+    status: SignalReportStatusEnumApi
+    /** True when this person already requested monitoring for this PR in this project. */
+    idempotent_replay: boolean
 }
 
 export interface FirstReportStateApi {
@@ -2011,6 +2137,82 @@ export interface PauseResponseApi {
 }
 
 /**
+ * * `open` - Open
+ * * `closed` - Closed
+ * * `merged` - Merged
+ */
+export type PRStateEnumApi = (typeof PRStateEnumApi)[keyof typeof PRStateEnumApi]
+
+export const PRStateEnumApi = {
+    Open: 'open',
+    Closed: 'closed',
+    Merged: 'merged',
+} as const
+
+export interface PRBrowserReportApi {
+    /** Monitoring report assigned to the caller. */
+    id: string
+    /** Current report status, including research and waiting for merge.
+     *
+     * * `potential` - Potential
+     * * `candidate` - Candidate
+     * * `in_progress` - In Progress
+     * * `pending_input` - Pending Input
+     * * `ready` - Ready
+     * * `monitoring` - Monitoring
+     * * `resolved` - Resolved
+     * * `closed` - Closed
+     * * `failed` - Failed
+     * * `deleted` - Deleted
+     * * `suppressed` - Suppressed */
+    status: SignalReportStatusEnumApi
+}
+
+export interface PRBrowserItemApi {
+    /** GitHub URL. */
+    url: string
+    /** Repository registered with this project, in owner/name format. */
+    repository: string
+    /** GitHub pull request number. */
+    number: number
+    /** Pull request title. */
+    title: string
+    /** Current GitHub pull request state.
+     *
+     * * `open` - Open
+     * * `closed` - Closed
+     * * `merged` - Merged */
+    state: PRStateEnumApi
+    /** Whether this is a draft pull request. */
+    draft: boolean
+    /** GitHub login of the author. */
+    author: string
+    /** When the PR was opened. */
+    created_at: string
+    /** When GitHub last updated the PR. */
+    updated_at: string
+    /** The caller’s monitoring report, or null when not requested. */
+    report: PRBrowserReportApi | null
+    /**
+     * Why monitoring or retrying is unavailable for this pull request, or null when eligible.
+     * @nullable
+     */
+    monitoring_disabled_reason?: string | null
+}
+
+export interface PRBrowserPageApi {
+    /** Recent authored pull requests ordered by creation time, newest first. */
+    results: PRBrowserItemApi[]
+    /**
+     * The caller’s connected GitHub identity, or null if not connected.
+     * @nullable
+     */
+    github_login: string | null
+    /** Whether the project has a GitHub installation. */
+    has_integration: boolean
+}
+
+/**
  * Your own stored personal ranking, for every sort and also with scope=teammate. Read on the first page only. Null on later pages and when personal ranking is off for you.
  * @nullable
  */
@@ -2068,35 +2270,6 @@ export interface ReviewerControlResponseApi {
     /** Whether this report uses saved reviewer corrections. */
     enabled: boolean
 }
-
-/**
- * * `potential` - Potential
- * * `candidate` - Candidate
- * * `in_progress` - In Progress
- * * `pending_input` - Pending Input
- * * `ready` - Ready
- * * `monitoring` - Monitoring
- * * `resolved` - Resolved
- * * `closed` - Closed
- * * `failed` - Failed
- * * `deleted` - Deleted
- * * `suppressed` - Suppressed
- */
-export type SignalReportStatusEnumApi = (typeof SignalReportStatusEnumApi)[keyof typeof SignalReportStatusEnumApi]
-
-export const SignalReportStatusEnumApi = {
-    Potential: 'potential',
-    Candidate: 'candidate',
-    InProgress: 'in_progress',
-    PendingInput: 'pending_input',
-    Ready: 'ready',
-    Monitoring: 'monitoring',
-    Resolved: 'resolved',
-    Closed: 'closed',
-    Failed: 'failed',
-    Deleted: 'deleted',
-    Suppressed: 'suppressed',
-} as const
 
 /**
  * * `claude` - Claude
@@ -3824,9 +3997,9 @@ export interface EmitReportRequestApi {
      */
     metrics?: ReportMetricWriteApi[]
     /**
-     * Optional follow-up prompts to offer above the report's `Ask AI` box: questions to ask, or next-step actions to request (e.g. carrying out the report's recommendation). The reader clicks one to fill the box with it, then sends or edits it. Write the prompts your own research left open, phrased as the reader would send them.
-     * @maxItems 3
-     * @items.maxLength 200
+     * Optional follow-up prompts to offer above the report's `Ask AI` box: questions to ask, or next-step actions to request (e.g. carrying out the report's recommendation). The reader clicks one to fill the box with it, then sends or edits it. Write the prompts your own research left open, phrased as the reader would send them. The report stores at most 3 unique prompts of up to 200 characters each. A prompt past those bounds is left out, not cut, and the rest of the report is stored. `quality_hints` says which bound left a prompt out.
+     * @maxItems 10
+     * @items.maxLength 2000
      */
     suggested_prompts?: string[]
     /**
@@ -3867,6 +4040,7 @@ export const ReportQualityHintSeverityEnumApi = {
 /**
  * * `title` - title
  * * `summary` - summary
+ * * `suggested_prompts` - suggested_prompts
  */
 export type ReportQualityHintFieldEnumApi =
     (typeof ReportQualityHintFieldEnumApi)[keyof typeof ReportQualityHintFieldEnumApi]
@@ -3874,6 +4048,7 @@ export type ReportQualityHintFieldEnumApi =
 export const ReportQualityHintFieldEnumApi = {
     Title: 'title',
     Summary: 'summary',
+    SuggestedPrompts: 'suggested_prompts',
 } as const
 
 export interface ReportQualityHintApi {
@@ -3887,7 +4062,8 @@ export interface ReportQualityHintApi {
     /** The field the check matched.
      *
      * * `title` - title
-     * * `summary` - summary */
+     * * `summary` - summary
+     * * `suggested_prompts` - suggested_prompts */
     field: ReportQualityHintFieldEnumApi
     /** What the check found and what to do next time. */
     message: string
@@ -3895,19 +4071,19 @@ export interface ReportQualityHintApi {
 
 export interface EmitReportResponseApi {
     /**
-     * The authored report's id (null only when a preflight gate skipped the call). Returned even when suppressed, so you can edit/dedup against it.
+     * The authored report's id (null only when a preflight gate skipped the call). Returned even when suppressed, so you can edit/dedup against it. With `source_issue_already_reported`, the id of the open report that already names the issue: edit that report.
      * @nullable
      */
     report_id: string | null
     /**
-     * Birth status: `ready` | `pending_input` | `suppressed`, or null when gate-skipped.
+     * Birth status: `ready` | `pending_input` | `suppressed`, or null when gate-skipped. With `source_issue_already_reported`, the current status of the open report.
      * @nullable
      */
     report_status: string | null
     /** True when the report actually surfaced in the inbox (READY or PENDING_INPUT). */
     emitted: boolean
     /**
-     * `scout_config_missing` | `scout_emit_disabled` | `ai_processing_not_approved` | `source_disabled` | null when not gate-skipped.
+     * `scout_config_missing` | `scout_emit_disabled` | `ai_processing_not_approved` | `source_disabled` | `source_issue_already_reported` | null when a report was authored. `source_issue_already_reported` means an open report already names one of your `source_issues`, so no report was created: add your findings to the report in `report_id` with edit-report.
      * @nullable
      */
     skipped_reason: string | null
@@ -3923,7 +4099,7 @@ export interface EmitReportResponseApi {
     remediation: string | null
     /** True when this call authored nothing because the emission had already landed — the fields above describe that first report. Expected on a retry; treat the report as filed and don't send it again. */
     idempotent_replay: boolean
-    /** Quality checks the title or summary matched. A `repair` hint means the stored text differs from what you sent: escape the JSON one time only next time. A `hint` means the text was stored as sent: correct it with edit_report if the hint applies. Empty when no check matched. */
+    /** Quality checks the title, summary, or suggested prompts matched. A `repair` hint means what was stored differs from what you sent: escape the JSON one time only next time, and keep suggested prompts within their bounds. A `hint` means the text was stored as sent: correct it with edit_report if the hint applies. Empty when no check matched. */
     quality_hints: ReportQualityHintApi[]
 }
 
@@ -8882,6 +9058,13 @@ export interface SignalScoutConfigOptionsApi {
      * @maximum 20
      */
     max_report_actions_per_day?: number
+    /**
+     * Messages this scout may send in any 24 hours. Null uses the project default, 0 stops sending. At most the project ceiling. Changing it needs skill editor access.
+     * @minimum 0
+     * @maximum 32767
+     * @nullable
+     */
+    max_messages_per_day?: number | null
     /** Opt-in guard on this scout's lifecycle. Off by default, so anyone with scout write access may pause, resume, switch the scout to dry run, or delete it. On, only the person the scout's runs act as or a project admin may do any of those, or change this flag. Use it on a scout whose output people depend on: `signal_scout:write` is a project-wide scope held by people and by unattended agents alike, and a resume has to pass the project's enabled-scout maximum that a pause does not, so a bulk pause is not undone in one step. The lock never stops an automatic pause, such as the inactivity sweep or the repeated-failure breaker. */
     lifecycle_locked?: boolean
     /**
@@ -9106,6 +9289,69 @@ export const SignalScoutConfigManagedByEnumApi = {
     Background: 'background',
 } as const
 
+/**
+ * * `slack_dm` - Slack direct message
+ * * `slack_channel` - Slack channel
+ */
+export type SignalScoutMessageDeliveryTargetTypeEnumApi =
+    (typeof SignalScoutMessageDeliveryTargetTypeEnumApi)[keyof typeof SignalScoutMessageDeliveryTargetTypeEnumApi]
+
+export const SignalScoutMessageDeliveryTargetTypeEnumApi = {
+    SlackDm: 'slack_dm',
+    SlackChannel: 'slack_channel',
+} as const
+
+export interface SignalScoutMessageTargetApi {
+    type: SignalScoutMessageDeliveryTargetTypeEnumApi
+    /**
+     * Slack member ID, for `slack_dm`.
+     * @maxLength 255
+     */
+    user?: string
+    /**
+     * Slack channel ID, for `slack_channel`. Never a shared channel.
+     * @maxLength 255
+     */
+    channel?: string
+}
+
+export interface SignalScoutMessageRouteApi {
+    /**
+     * Slug the scout names to send on this route.
+     * @maxLength 64
+     * @pattern ^[a-z0-9]+(?:-[a-z0-9]+)*$
+     */
+    key: string
+    /**
+     * When the scout should send, shown in its run prompt.
+     * @maxLength 300
+     */
+    when: string
+    /**
+     * @minItems 1
+     * @maxItems 5
+     */
+    to: SignalScoutMessageTargetApi[]
+}
+
+/**
+ * Output destinations plus message routes. Only the config create and update paths take routes, so the
+ * scout and source-product create tools keep their schemas small.
+ */
+export interface SignalScoutRoutedOutputDestinationsApi {
+    /** Slack destination for each emitted scout finding or report. Null or omitted disables Slack delivery. */
+    slack?: SignalScoutSlackDestinationApi | null
+    /** The CDP destination another product provisioned for this scout's reports. Null or omitted means no webhook. Unlike Slack, Signals does not deliver this itself: the reference lives here so the owning product can manage the destination's lifecycle. */
+    webhook?: SignalScoutWebhookDestinationApi | null
+    /** Whether this scout's reports appear in the shared inbox. Defaults to true. Set false to keep the reports this scout authors out of the inbox and its Slack notifications, for example for a digest scout read in Slack. Reports this scout only edits are not affected. An update that omits this key keeps the stored value. */
+    inbox?: boolean
+    /**
+     * Routes the scout may message on, through `slack.integration_id`. Omit to keep, `[]` to clear.
+     * @maxItems 10
+     */
+    messages?: SignalScoutMessageRouteApi[]
+}
+
 export type ScoutPrecheckQuerySourceEnumApi =
     (typeof ScoutPrecheckQuerySourceEnumApi)[keyof typeof ScoutPrecheckQuerySourceEnumApi]
 
@@ -9197,7 +9443,7 @@ export interface SignalScoutConfigApi {
      */
     readonly run_cron_schedule: string | null
     /** Destinations that receive each finding or report this scout emits. Empty when none is configured. */
-    readonly output_destinations: SignalScoutOutputDestinationsApi
+    readonly output_destinations: SignalScoutRoutedOutputDestinationsApi
     /**
      * Optional JSON Schema (draft 2020-12) describing ONE structured record this scout produces via `scout-record-output` — e.g. a per-report quality judgment (`{"type": "object", "properties": {"verdict": {"enum": ["good", "bad", "unsure"]}, "reason": {"type": "string"}}, "required": ["verdict", "reason"]}`). The root must be `"type": "object"`. Setting a schema turns the structured-output channel on: the run prompt renders the schema and every submitted record is validated against it and recorded in the project as a `$scout_structured_output` event, queryable like any event. The channel also requires emit — a dry-run scout has nowhere to record to. Cardinality is the scout's call (one record per run, one per judged entity, ...). Null = channel off. Setting a schema requires skill-authoring authorization (the `llm_skill:write` scope and skill editor access) since the scout reads it verbatim in its prompt; clearing it needs only the config write. Records validate against the schema in force when the run was dispatched.
      * @nullable
@@ -9245,6 +9491,17 @@ export interface SignalScoutConfigApi {
      * @maximum 20
      */
     readonly max_report_actions_per_day: number
+    /**
+     * Messages this scout may send in any 24 hours. Null uses the project default, 0 stops sending. At most the project ceiling. Changing it needs skill editor access.
+     * @nullable
+     */
+    readonly max_messages_per_day: number | null
+    /** The message limit this scout's runs apply in any 24 hours: `max_messages_per_day`, or the project default when it is null, capped at the project's ceiling. */
+    readonly message_cap: number
+    /** The project default message limit, which applies while `max_messages_per_day` is null. */
+    readonly message_cap_default: number
+    /** The highest `max_messages_per_day` this project allows. */
+    readonly message_cap_ceiling: number
     /** Opt-in guard on this scout's lifecycle. Off by default, so anyone with scout write access may pause, resume, switch the scout to dry run, or delete it. On, only the person the scout's runs act as or a project admin may do any of those, or change this flag. Use it on a scout whose output people depend on: `signal_scout:write` is a project-wide scope held by people and by unattended agents alike, and a resume has to pass the project's enabled-scout maximum that a pause does not, so a bulk pause is not undone in one step. The lock never stops an automatic pause, such as the inactivity sweep or the repeated-failure breaker. */
     readonly lifecycle_locked: boolean
     /**
@@ -9425,6 +9682,13 @@ export interface SignalScoutConfigCreateApi {
      * @maximum 20
      */
     max_report_actions_per_day?: number
+    /**
+     * Messages this scout may send in any 24 hours. Null uses the project default, 0 stops sending. At most the project ceiling. Changing it needs skill editor access.
+     * @minimum 0
+     * @maximum 32767
+     * @nullable
+     */
+    max_messages_per_day?: number | null
     /** Opt-in guard on this scout's lifecycle. Off by default, so anyone with scout write access may pause, resume, switch the scout to dry run, or delete it. On, only the person the scout's runs act as or a project admin may do any of those, or change this flag. Use it on a scout whose output people depend on: `signal_scout:write` is a project-wide scope held by people and by unattended agents alike, and a resume has to pass the project's enabled-scout maximum that a pause does not, so a bulk pause is not undone in one step. The lock never stops an automatic pause, such as the inactivity sweep or the repeated-failure breaker. */
     lifecycle_locked?: boolean
     /**
@@ -9454,7 +9718,7 @@ export interface SignalScoutConfigCreateApi {
      */
     run_interval_minutes?: number
     /** Destinations that receive each finding or report this scout emits. Empty by default. */
-    output_destinations?: SignalScoutOutputDestinationsApi
+    output_destinations?: SignalScoutRoutedOutputDestinationsApi
     /** What the scout's sandbox can reach over the network while it runs. Defaults to `trusted`, the platform's trusted-domain allowlist (PostHog, GitHub, common package registries). Set `full` to let this scout reach any site, for skills that read external sources such as documentation or papers.
      *
      * * `trusted` - Trusted domains only
@@ -9511,6 +9775,10 @@ export interface SignalScoutSlackDestinationUpdateApi {
     thread_reports?: boolean
 }
 
+/**
+ * Output destinations plus message routes. Only the config create and update paths take routes, so the
+ * scout and source-product create tools keep their schemas small.
+ */
 export interface SignalScoutOutputDestinationsUpdateApi {
     /** Slack destination for each emitted scout finding or report. Null or omitted disables Slack delivery. */
     slack?: SignalScoutSlackDestinationUpdateApi | null
@@ -9518,6 +9786,11 @@ export interface SignalScoutOutputDestinationsUpdateApi {
     webhook?: SignalScoutWebhookDestinationApi | null
     /** Whether this scout's reports appear in the shared inbox. Defaults to true. Set false to keep the reports this scout authors out of the inbox and its Slack notifications, for example for a digest scout read in Slack. Reports this scout only edits are not affected. An update that omits this key keeps the stored value. */
     inbox?: boolean
+    /**
+     * Routes the scout may message on, through `slack.integration_id`. Omit to keep, `[]` to clear.
+     * @maxItems 10
+     */
+    messages?: SignalScoutMessageRouteApi[]
 }
 
 /**
@@ -9602,6 +9875,13 @@ export interface PatchedSignalScoutConfigUpdateApi {
      * @maximum 20
      */
     max_report_actions_per_day?: number
+    /**
+     * Messages this scout may send in any 24 hours. Null uses the project default, 0 stops sending. At most the project ceiling. Changing it needs skill editor access.
+     * @minimum 0
+     * @maximum 32767
+     * @nullable
+     */
+    max_messages_per_day?: number | null
     /**
      * Optional HogQL `SELECT` a scheduled run evaluates before it starts. When it returns no rows, or one row with one false value (`false`, `0`, null or empty), the run is skipped: no sandbox, no model call, and no run row. Any other result starts the run, and the scout reads the rows. A query error also starts the run. Use `{since}` (the start of the last run that ran, or when the scout was created) and `{now}` to look only at what is new, e.g. `SELECT count() FROM events WHERE event = '$exception' AND timestamp > {since}`. To run at least once a week however quiet it is, add `OR {since} < {now} - INTERVAL 7 DAY` to the condition. Only scheduled runs evaluate it: a manual or workflow run always starts. `{interval_minutes}` is the gap between two scheduled runs, so a backstop can follow the schedule: `{since} < {now} - toIntervalMinute(greatest(1440, 2 * {interval_minutes}))` runs at least daily and never more often than every two intervals. The query stops after 10 seconds and reads at most 50 rows. Try a query with `scout-config-precheck-test` before you save it. Null or blank uses the default pre-check the scout's skill ships, if any. To turn every pre-check off, set `precheck_disabled`.
      * @maxLength 10000
@@ -9773,8 +10053,9 @@ export const RunStatusEnumApi = {
 
 /**
  * Full `SignalScoutRun` projection used by `get-run`. Same shape as the summary
- * today; kept distinct so future detail-only extensions (linked Signal rows,
- * LLMA token-cost join) can land here without bloating the list response.
+ * minus `summary_lead`, which only shortens a list row; kept distinct so future detail-only
+ * extensions (linked Signal rows, LLMA token-cost join) can land here without bloating the
+ * list response.
  */
 export interface SignalScoutRunDetailApi {
     /**
@@ -9841,6 +10122,8 @@ export interface SignalScoutRunDetailApi {
     emitted_report_ids: string[]
     /** The `SignalReport` ids this run mutated via the `edit_report` channel (rewrote title/summary and/or appended a note), deduped. Distinct from `emitted_report_ids`: edit can target any inbox report, so these are generally not reports the run authored. Empty for runs that edited no report. */
     edited_report_ids: string[]
+    /** Messages this run sent through its scout's message routes. Queued, dry-run and dropped messages are not counted. */
+    readonly sent_message_count: number
     /** Scout-owned per-run context, in two regions. Top-level keys are stamped by the runner at run start. Always present: `harness_prompt_version` (id of the harness prompt build the run was given), `report_channel` (which report tools the run held: `none`, `emit`, `edit`, or `both`), `skill_origin` (`canonical` or `custom`), `github_guidance` (whether the run got the GitHub evidence section), and `business_knowledge_maintained` (whether the run got the business-knowledge section: the product flag is on and the team's knowledge base looks maintained) — the provenance set that says which instructions the run actually got, so runs are only compared against runs of the same shape. Present only when the run departed from a default: `model`, `runtime_adapter`, and `reasoning_effort` (routing overrode the agent-server default), `network_access` (`full` when the scout's config lifted the trusted-domain network restriction for this run), `write_scopes` (the extra write access the run's token carried, when the scout was granted any), `report_actions` (the report actions the run could start, when the scout was granted any), `report_action_starts` (each report action the run started, with `at`, `report_id`, and `action`), and `triggered_by` (`manual` or `workflow` when the run was fired off-schedule; absent means the run came from the coordinator's schedule). The nested `derived` object is the harness's own map of boolean run dimensions, computed server-side at finalize: `has_emit_report`, `has_edit_report`, `has_self_improvement`, `has_chart`, `has_self_validation`, `has_structured_output`, and `has_not_in_use_closeout` (the run wrote a `not-in-use:` scratchpad entry and produced no report, finding, or structured output). Use `derived` to answer 'what kind of run was this?' instead of parsing the `summary` prose. Note the flags describe the reports the run authored as they stand now, so charts attached to someone else's report via an edit are not counted. A missing `derived` object is unknown, not all-false: the run predates the field, never finalized, or its stamp failed. */
     metadata: SignalScoutRunDetailApiMetadata
 }
@@ -10459,8 +10742,18 @@ export interface ScratchpadRevivedExpiryApi {
 export interface ScratchpadEntryApi {
     /** Agent-chosen semantic key, unique per team. */
     key: string
-    /** Prose content for prompt injection. Blank when the search projected it out (`keys_only=true`); truncated to a preview when `content_max_chars` was set. */
+    /** Prose content for prompt injection. Blank when the search projected it out (`keys_only=true`); truncated to a preview when `content_max_chars` was set, and starting at `content_offset` when one was passed. */
     content: string
+    /**
+     * Length of the whole entry body in characters, on a search that returns bodies. Null otherwise.
+     * @nullable
+     */
+    content_total_length?: number | null
+    /**
+     * Where the rest of the body starts, in characters, when `content` stops before its end. Pass it as `content_offset` with the same `key` to read on. Null when `content` reaches the end of the body.
+     * @nullable
+     */
+    content_next_offset?: number | null
     /**
      * ISO-8601 creation timestamp.
      * @nullable
@@ -10819,6 +11112,150 @@ export interface ScoutMemberApi {
     teams: ScoutMemberTeamApi[]
     /** What the member worked on recently. Use it as context to check against the report, not as proof: general activity is not evidence that the member owns the affected work. Filled only when the call passes `search` or `team` and returns at most 10 members. Null when the member has no ready summary, or when activity summaries are not available for this project. */
     activity?: ScoutMemberActivityApi | null
+}
+
+/**
+ * * `queued` - Queued
+ * * `sent` - Sent
+ * * `dry_run` - Dry run
+ * * `dropped` - Dropped
+ */
+export type SignalScoutMessageStatusEnumApi =
+    (typeof SignalScoutMessageStatusEnumApi)[keyof typeof SignalScoutMessageStatusEnumApi]
+
+export const SignalScoutMessageStatusEnumApi = {
+    Queued: 'queued',
+    Sent: 'sent',
+    DryRun: 'dry_run',
+    Dropped: 'dropped',
+} as const
+
+/**
+ * * `flag_off` - Feature off
+ * * `emit_off` - Emit off
+ * * `route_removed` - Route removed
+ * * `report_missing` - Report missing
+ * * `report_hidden` - Report hidden
+ * * `no_slack_integration` - No Slack integration
+ * * `duplicate` - Duplicate
+ * * `expired` - Expired
+ * * `over_cap` - Over cap
+ */
+export type SignalScoutMessageDropReasonEnumApi =
+    (typeof SignalScoutMessageDropReasonEnumApi)[keyof typeof SignalScoutMessageDropReasonEnumApi]
+
+export const SignalScoutMessageDropReasonEnumApi = {
+    FlagOff: 'flag_off',
+    EmitOff: 'emit_off',
+    RouteRemoved: 'route_removed',
+    ReportMissing: 'report_missing',
+    ReportHidden: 'report_hidden',
+    NoSlackIntegration: 'no_slack_integration',
+    Duplicate: 'duplicate',
+    Expired: 'expired',
+    OverCap: 'over_cap',
+} as const
+
+/**
+ * * `pending` - Pending
+ * * `sent` - Sent
+ * * `failed` - Failed
+ */
+export type AnnouncementDeliveryStatusEnumApi =
+    (typeof AnnouncementDeliveryStatusEnumApi)[keyof typeof AnnouncementDeliveryStatusEnumApi]
+
+export const AnnouncementDeliveryStatusEnumApi = {
+    Pending: 'pending',
+    Sent: 'sent',
+    Failed: 'failed',
+} as const
+
+/**
+ * One Slack recipient of a sent scout message.
+ */
+export interface ScoutMessageDeliveryApi {
+    /** `slack_dm` for a direct message to a member, `slack_channel` for a channel post.
+     *
+     * * `slack_dm` - Slack direct message
+     * * `slack_channel` - Slack channel */
+    target_type: SignalScoutMessageDeliveryTargetTypeEnumApi
+    /** The Slack member or channel id the message was sent to. */
+    target_id: string
+    /** `pending`: waiting for the delivery task. `sent`: posted. `failed`: the post failed for good.
+     *
+     * * `pending` - Pending
+     * * `sent` - Sent
+     * * `failed` - Failed */
+    status: AnnouncementDeliveryStatusEnumApi
+    /**
+     * Why the post failed, for example a Slack error code. Null unless `failed`.
+     * @nullable
+     */
+    error_code: string | null
+    /** When the delivery last changed status. */
+    updated_at: string
+}
+
+/**
+ * A `SignalScoutMessage` with its deliveries, as `scout-messages-list` returns it.
+ */
+export interface ScoutMessageApi {
+    /** Id of the message. */
+    message_id: string
+    /** Id of the scout run that asked to send it. */
+    run_id: string
+    /** Skill name of the scout that asked to send it. */
+    skill_name: string
+    /**
+     * Id of the report the message is about. Null on a dry run, which writes no report.
+     * @nullable
+     */
+    report_id: string | null
+    /** Key of the route the message was sent on. */
+    route: string
+    /**
+     * The scout's stable id for the subject of the message. Null when the caller cannot read inbox reports, since the scout writes it and it can name the report's subject.
+     * @nullable
+     */
+    dedupe_key: string | null
+    /**
+     * Plain-text title. Null when the caller cannot read inbox reports, since it describes a report.
+     * @nullable
+     */
+    title: string | null
+    /**
+     * Markdown body. Null when the caller cannot read inbox reports, since it describes a report.
+     * @nullable
+     */
+    body: string | null
+    /** `queued`: waiting for its run to end. `sent`: posted. `dry_run`: recorded by a scout with `emit` off and never posted. `dropped`: not sent; see `drop_reason`.
+     *
+     * * `queued` - Queued
+     * * `sent` - Sent
+     * * `dry_run` - Dry run
+     * * `dropped` - Dropped */
+    status: SignalScoutMessageStatusEnumApi
+    /** Why a `dropped` message was not sent. `flag_off`: messaging was turned off. `emit_off`: the owner turned `emit` off after it was queued. `route_removed`: the route is gone. `report_missing` / `report_hidden`: the report is gone or not shown in the inbox. `no_slack_integration`: the Slack integration is gone. `duplicate`: another run sent the same route and key. `expired`: left queued too long. `over_cap`: the scout's cap was spent at send time. Null otherwise.
+     *
+     * * `flag_off` - Feature off
+     * * `emit_off` - Emit off
+     * * `route_removed` - Route removed
+     * * `report_missing` - Report missing
+     * * `report_hidden` - Report hidden
+     * * `no_slack_integration` - No Slack integration
+     * * `duplicate` - Duplicate
+     * * `expired` - Expired
+     * * `over_cap` - Over cap */
+    drop_reason: SignalScoutMessageDropReasonEnumApi | null
+    /** When the scout asked to send the message. */
+    created_at: string
+    /**
+     * When the message was sent. Null unless `sent`.
+     * @nullable
+     */
+    sent_at: string | null
+    /** One entry per Slack recipient of a sent message. Empty for any other status. */
+    deliveries: ScoutMessageDeliveryApi[]
 }
 
 /**
@@ -12016,6 +12453,8 @@ export interface SignalScoutRunSummaryApi {
     task_url?: string | null
     /** One-paragraph close-out the scout wrote at end-of-run. Empty string for runs that errored before close-out. The dedupe key for non-emitting runs. */
     summary: string
+    /** The start of `summary` on one line, at most 600 characters, ending in `…` when the summary is longer. Read the whole summary with the run detail. */
+    readonly summary_lead: string
     /**
      * Full `error_message` from the linked TaskRun, surfaced only for failed/cancelled runs (null otherwise, including on success). Use `failure_reason` for a concise scan-friendly summary.
      * @nullable
@@ -12034,6 +12473,8 @@ export interface SignalScoutRunSummaryApi {
     emitted_report_ids: string[]
     /** The `SignalReport` ids this run mutated via the `edit_report` channel (rewrote title/summary and/or appended a note), deduped. Distinct from `emitted_report_ids`: edit can target any inbox report, so these are generally not reports the run authored. Empty for runs that edited no report. */
     edited_report_ids: string[]
+    /** Messages this run sent through its scout's message routes. Queued, dry-run and dropped messages are not counted. */
+    readonly sent_message_count: number
     /** Scout-owned per-run context, in two regions. Top-level keys are stamped by the runner at run start. Always present: `harness_prompt_version` (id of the harness prompt build the run was given), `report_channel` (which report tools the run held: `none`, `emit`, `edit`, or `both`), `skill_origin` (`canonical` or `custom`), `github_guidance` (whether the run got the GitHub evidence section), and `business_knowledge_maintained` (whether the run got the business-knowledge section: the product flag is on and the team's knowledge base looks maintained) — the provenance set that says which instructions the run actually got, so runs are only compared against runs of the same shape. Present only when the run departed from a default: `model`, `runtime_adapter`, and `reasoning_effort` (routing overrode the agent-server default), `network_access` (`full` when the scout's config lifted the trusted-domain network restriction for this run), `write_scopes` (the extra write access the run's token carried, when the scout was granted any), `report_actions` (the report actions the run could start, when the scout was granted any), `report_action_starts` (each report action the run started, with `at`, `report_id`, and `action`), and `triggered_by` (`manual` or `workflow` when the run was fired off-schedule; absent means the run came from the coordinator's schedule). The nested `derived` object is the harness's own map of boolean run dimensions, computed server-side at finalize: `has_emit_report`, `has_edit_report`, `has_self_improvement`, `has_chart`, `has_self_validation`, `has_structured_output`, and `has_not_in_use_closeout` (the run wrote a `not-in-use:` scratchpad entry and produced no report, finding, or structured output). Use `derived` to answer 'what kind of run was this?' instead of parsing the `summary` prose. Note the flags describe the reports the run authored as they stand now, so charts attached to someone else's report via an edit are not counted. A missing `derived` object is unknown, not all-false: the run predates the field, never finalized, or its stamp failed. */
     metadata: SignalScoutRunSummaryApiMetadata
 }
@@ -12157,10 +12598,10 @@ export interface EditReportRequestApi {
      */
     metrics?: ReportMetricWriteApi[] | null
     /**
-     * The full set of follow-up prompts (questions or next-step actions) the report should offer above its `Ask AI` box. Replaces the report's prompts rather than adding to them, so send every one you want kept. Omit the field (or send null) to leave them untouched, and send an empty list to take them down, which is what you want once a rewrite has left them pointing at the old report.
-     * @maxItems 3
+     * The full set of follow-up prompts (questions or next-step actions) the report should offer above its `Ask AI` box. Replaces the report's prompts rather than adding to them, so send every one you want kept. Omit the field (or send null) to leave them untouched, and send an empty list to take them down, which is what you want once a rewrite has left them pointing at the old report. The report stores at most 3 unique prompts of up to 200 characters each. A prompt past those bounds is left out, not cut, and the rest of the report is stored. `quality_hints` says which bound left a prompt out. When every prompt you send is left out, the stored prompts stay as they were.
+     * @maxItems 10
      * @nullable
-     * @items.maxLength 200
+     * @items.maxLength 2000
      */
     suggested_prompts?: string[] | null
     /**
@@ -12279,7 +12720,7 @@ export interface EditReportResponseApi {
     decision_fields_set: string[]
     /** Request fields the edit did not apply, each with the reason. Empty when every field applied. */
     warnings: EditReportWarningApi[]
-    /** Quality checks the title or summary matched. A `repair` hint means the stored text differs from what you sent: escape the JSON one time only next time. A `hint` means the text was stored as sent: correct it with edit_report if the hint applies. Empty when no check matched. */
+    /** Quality checks the title, summary, or suggested prompts matched. A `repair` hint means what was stored differs from what you sent: escape the JSON one time only next time, and keep suggested prompts within their bounds. A `hint` means the text was stored as sent: correct it with edit_report if the hint applies. Empty when no check matched. */
     quality_hints: ReportQualityHintApi[]
     /** Whether your note raised the report's corroboration count instead of landing as its own entry. Only notes marked corroboration_only can collapse; free-form notes remain in the work log. */
     corroboration_collapsed: boolean
@@ -12763,6 +13204,76 @@ export interface CreateReportCheckRequestApi {
 }
 
 /**
+ * Request body for `scout-send-message`: one message on an owner-set route.
+ */
+export interface SendScoutMessageRequestApi {
+    /**
+     * Key of the route to send on, from the scout config's `output_destinations.messages`. The route decides who receives the message; the scout never names a recipient.
+     * @maxLength 64
+     */
+    route: string
+    /**
+     * Id of the report this message is about. Required unless the scout is on a dry run. The report must belong to this project and must have been written or edited by this run.
+     * @maxLength 64
+     * @nullable
+     */
+    report_id?: string | null
+    /**
+     * Short plain-text title. At most 80 characters.
+     * @maxLength 80
+     */
+    title: string
+    /**
+     * Markdown body with the links the reader needs. At most 500 characters. A link whose label looks like an address on another host is shown as the bare URL.
+     * @maxLength 500
+     */
+    body: string
+    /**
+     * Stable id for the subject of the message, for example `pr-12345`. A message whose route and key were sent in the last 30 days is refused as a duplicate. A second call in the same run with the same route and key replaces the queued message.
+     * @maxLength 200
+     */
+    dedupe_key: string
+}
+
+/**
+ * * `queued` - Queued
+ * * `replaced` - Replaced
+ * * `duplicate` - Duplicate
+ * * `over_cap` - Over Cap
+ * * `dry_run` - Dry Run
+ */
+export type SendMessageOutcomeEnumApi = (typeof SendMessageOutcomeEnumApi)[keyof typeof SendMessageOutcomeEnumApi]
+
+export const SendMessageOutcomeEnumApi = {
+    Queued: 'queued',
+    Replaced: 'replaced',
+    Duplicate: 'duplicate',
+    OverCap: 'over_cap',
+    DryRun: 'dry_run',
+} as const
+
+/**
+ * Outcome of a `scout-send-message` call.
+ */
+export interface SendScoutMessageResponseApi {
+    /** `queued`: saved and sent when the run ends. `replaced`: this run already queued a message on this route and key, and it now holds this content. `duplicate`: the route and key were sent in the last 30 days, so nothing was queued. `over_cap`: the scout reached its message limit, so nothing was queued. `dry_run`: recorded for review and never sent.
+     *
+     * * `queued` - Queued
+     * * `replaced` - Replaced
+     * * `duplicate` - Duplicate
+     * * `over_cap` - Over Cap
+     * * `dry_run` - Dry Run */
+    outcome: SendMessageOutcomeEnumApi
+    /**
+     * Id of the queued message, or null when nothing was queued.
+     * @nullable
+     */
+    message_id: string | null
+    /** On `duplicate`: the keys recently sent on this route, newest first. Empty otherwise. */
+    recent_dedupe_keys: string[]
+}
+
+/**
  * Request body for the batched emissions / emission-reports lookups: the set of run UUIDs to
  * resolve in one call. Collapses the findings UI's old per-run fan-out (one request — and for the
  * reports lookup, one ClickHouse round-trip — per emitted run) into a single request.
@@ -12949,6 +13460,8 @@ export interface SlackScoutChannelApi {
 export interface SlackScoutChannelSourceApi {
     /** Id of the Slack data warehouse source. */
     id: string
+    /** Name that tells the project's Slack sources apart: the source's table prefix, or the date it was connected when it has no prefix. */
+    label: string
     /** Channels the source syncs, ordered by name. */
     channels: SlackScoutChannelApi[]
 }
@@ -13202,6 +13715,8 @@ export interface SourceFilterCatalogApi {
     filter_fields: SourceFilterCatalogFieldApi[]
     /** Example expressions that are valid for this source. */
     starter_expressions: string[]
+    /** True when `inbox-source-filter-preview` can show this source's recent records. When false, a filter can still be saved, but the preview returns an error. */
+    preview_supported: boolean
 }
 
 export interface SourceFilterCatalogListApi {
@@ -13211,12 +13726,12 @@ export interface SourceFilterCatalogListApi {
 
 export interface SourceFilterPreviewRequestApi {
     /**
-     * Source product of the filter to preview, as listed by `inbox-source-filter-catalogs-list`.
+     * Source product of the filter, as listed by `inbox-source-filter-catalogs-list`.
      * @maxLength 100
      */
     source_product: string
     /**
-     * Source type of the filter to preview, as listed by `inbox-source-filter-catalogs-list`.
+     * Source type of the filter, as listed by `inbox-source-filter-catalogs-list`.
      * @maxLength 100
      */
     source_type: string
@@ -13225,6 +13740,13 @@ export interface SourceFilterPreviewRequestApi {
      * @maxLength 16384
      */
     expression: string
+    /**
+     * The source's record allowlist as it would be saved, to preview it before saving. For Linear issues, these are the Linear team ids saved in `config.linear_team_ids`. Omit it or pass null to use the saved allowlist, pass an empty list to read every team, or pass a list of non-empty ids (at most 100) to read only those. Sources without an allowlist ignore it.
+     * @maxItems 100
+     * @nullable
+     * @items.maxLength 255
+     */
+    scope_ids?: string[] | null
 }
 
 /**
@@ -13281,9 +13803,29 @@ export interface SourceFilterPreviewRecordApi {
     malformed: boolean
     /** Each catalog field's value for this record. A malformed value reads as null, or an empty array. */
     field_values: SourceFilterPreviewRecordApiFieldValues
+    /**
+     * For an excluded record, the conditions of the expression that the record does not pass, as written in the expression and in expression order. The conditions are the operands of a top-level AND, or the whole expression when it is one condition. A condition that reads a malformed value fails. Null for records that pass, and for every record when the expression's top level is OR or the expression has more than 8 conditions.
+     * @nullable
+     */
+    failed_conditions: string[] | null
 }
 
 export interface SourceFilterPreviewResponseApi {
+    /**
+     * Machine-readable reason the expression is invalid, for example `syntax`, `unknown_field`, `type`, `boolean_required` or `expression_limit`. Null when the expression is valid.
+     * @nullable
+     */
+    error_code: string | null
+    /**
+     * 0-based character offset in `expression` where the invalid part starts. Null when the expression is valid, or when the error has no position, for example an expression that is too long.
+     * @nullable
+     */
+    error_start: number | null
+    /**
+     * 0-based character offset in `expression` just after the invalid part, so the part is `expression[error_start:error_end]`. Equal to `error_start` when the error is at one point, for example an expression that ends too early. Null when `error_start` is null.
+     * @nullable
+     */
+    error_end: number | null
     /** `ok` when the counts and records are filled in. `invalid_expression` when the expression cannot be saved. `not_connected` when the project has no syncing import for the source. `not_synced` when the import has not finished a first sync. `access_denied` when you cannot read the source's warehouse table. `incompatible_table` when the table does not have the columns the filter fields read. `query_failed` when the preview query did not run.
      *
      * * `ok` - ok
@@ -13303,7 +13845,7 @@ export interface SourceFilterPreviewResponseApi {
     catalog_version: number
     /** The preview reads records created in this many past days. */
     lookback_days: number
-    /** Records in the window that emission would read before the filter. 0 unless `status` is `ok`. */
+    /** Records in the window that emission would read before the filter. Leaves out records that never become signals, such as Linear issues without a description. 0 unless `status` is `ok`. */
     total_count: number
     /** Records in the window that pass the filter. */
     passing_count: number
@@ -13315,6 +13857,58 @@ export interface SourceFilterPreviewResponseApi {
     passing: SourceFilterPreviewRecordApi[]
     /** The newest records that the filter excludes, at most 10. */
     excluded: SourceFilterPreviewRecordApi[]
+}
+
+export interface SourceFilterExpressionRequestApi {
+    /**
+     * Source product of the filter, as listed by `inbox-source-filter-catalogs-list`.
+     * @maxLength 100
+     */
+    source_product: string
+    /**
+     * Source type of the filter, as listed by `inbox-source-filter-catalogs-list`.
+     * @maxLength 100
+     */
+    source_type: string
+    /**
+     * Filter expression to try, as it would be saved in `config.hogql_filter`: a boolean expression over the fields `inbox-source-filter-catalogs-list` returns, for example `project_name = 'Core' AND assignee_id IS NULL`. An empty expression lets every record through.
+     * @maxLength 16384
+     */
+    expression: string
+    /**
+     * The source's record allowlist as it would be saved, to preview it before saving. For Linear issues, these are the Linear team ids saved in `config.linear_team_ids`. Omit it or pass null to use the saved allowlist, pass an empty list to read every team, or pass a list of non-empty ids (at most 100) to read only those. Sources without an allowlist ignore it.
+     * @maxItems 100
+     * @nullable
+     * @items.maxLength 255
+     */
+    scope_ids?: string[] | null
+}
+
+export interface SourceFilterValidateResponseApi {
+    /**
+     * Machine-readable reason the expression is invalid, for example `syntax`, `unknown_field`, `type`, `boolean_required` or `expression_limit`. Null when the expression is valid.
+     * @nullable
+     */
+    error_code: string | null
+    /**
+     * 0-based character offset in `expression` where the invalid part starts. Null when the expression is valid, or when the error has no position, for example an expression that is too long.
+     * @nullable
+     */
+    error_start: number | null
+    /**
+     * 0-based character offset in `expression` just after the invalid part, so the part is `expression[error_start:error_end]`. Equal to `error_start` when the error is at one point, for example an expression that ends too early. Null when `error_start` is null.
+     * @nullable
+     */
+    error_end: number | null
+    /** True when the expression can be saved as the source's filter. */
+    valid: boolean
+    /** Catalog version the expression was checked against. */
+    catalog_version: number
+    /**
+     * Why the expression is invalid, as a message for people. Null when it is valid.
+     * @nullable
+     */
+    error: string | null
 }
 
 export interface SourceSpendApi {
@@ -14208,6 +14802,10 @@ export type SignalsReportArtefactsListParams = {
      * The initial index from which to return the results.
      */
     offset?: number
+    /**
+     * Comma-separated artefact types to return, for example `signal_finding,note`. Omit it to return every type. `signal_finding` holds the evidence behind the report, `note` holds free-form notes such as the `## Verification plan`, and `task_run` records research and implementation runs. Values match the `type` of the returned artefacts. `count` and pagination cover only the matching artefacts. An unknown type returns 400 with the accepted values.
+     */
+    type?: string
 }
 
 export type SignalsReportChecksListParams = {
@@ -14551,6 +15149,69 @@ export type SignalsScoutMembersListParams = {
     team?: string
 }
 
+export type SignalsScoutMessagesListParams = {
+    /**
+     * ISO-8601 inclusive lower bound on `created_at`. Omit to skip the lower bound.
+     */
+    date_from?: string
+    /**
+     * ISO-8601 exclusive upper bound on `created_at`. Pass the `created_at` of the oldest message from the prior page to walk back past the result cap.
+     */
+    date_to?: string
+    /**
+     * Max messages to return (default 50, hard cap 200).
+     * @minimum 1
+     * @maximum 200
+     */
+    limit?: number
+    /**
+     * Return only the messages about this report.
+     */
+    report_id?: string
+    /**
+     * Return only the messages on this route key, from the scout config's `output_destinations.messages`.
+     * @minLength 1
+     * @maxLength 64
+     */
+    route?: string
+    /**
+     * Return only the messages of this scout run.
+     */
+    run_id?: string
+    /**
+     * Return only the messages of this scout, by its skill name.
+     * @minLength 1
+     * @maxLength 200
+     */
+    skill_name?: string
+    /**
+     * Return only the messages with this status. `queued`: waiting for its run to end. `sent`: posted. `dry_run`: recorded by a scout with `emit` off and never posted. `dropped`: not sent; see `drop_reason`.
+     *
+     * * `queued` - Queued
+     * * `sent` - Sent
+     * * `dry_run` - Dry run
+     * * `dropped` - Dropped
+     * @minLength 1
+     */
+    status?: SignalsScoutMessagesListStatus
+    /**
+     * Return only the messages whose title or body contains this text, case-insensitively. Refused with a 403 when the caller cannot read inbox reports.
+     * @minLength 1
+     * @maxLength 200
+     */
+    text?: string
+}
+
+export type SignalsScoutMessagesListStatus =
+    (typeof SignalsScoutMessagesListStatus)[keyof typeof SignalsScoutMessagesListStatus]
+
+export const SignalsScoutMessagesListStatus = {
+    Queued: 'queued',
+    Sent: 'sent',
+    DryRun: 'dry_run',
+    Dropped: 'dropped',
+} as const
+
 export type SignalsScoutNotesListParams = {
     /**
      * Truncate each note's `content` to the first N characters (a preview). Omit for the full body — use this on wide scans so stacked notes can't dominate your context.
@@ -14631,18 +15292,27 @@ export type SignalsScoutReportDiscussionsListParams = {
 
 export type SignalsScoutRunsListParams = {
     /**
+     * The `run_id` of the oldest run from the prior page. Requires `date_to`. With it, runs created at exactly `date_to` are kept when their id sorts below this one, so runs that share a timestamp at a page boundary are not skipped.
+     */
+    before_id?: string
+    /**
      * ISO-8601 inclusive lower bound on `created_at`. Omit to skip the lower bound.
      */
     date_from?: string
     /**
-     * ISO-8601 exclusive upper bound on `created_at`. Pass to walk back past the result cap on subsequent calls (cursor-style: set to the `created_at` of the oldest run from the prior page).
+     * ISO-8601 exclusive upper bound on `created_at`. Pass to walk back past the result cap on subsequent calls (cursor-style: set to the `created_at` of the oldest run from the prior page, and `before_id` to its `run_id`).
      */
     date_to?: string
     /**
-     * Filter by emit outcome. `true` returns only runs that emitted at least one finding (`emitted_count > 0`); `false` returns only runs that emitted nothing. Omit for both.
+     * Filter by output. `true` returns only runs that emitted at least one finding, authored a report, or edited a report; `false` returns only runs that did none of those. Omit for both.
      * @nullable
      */
     emitted?: boolean | null
+    /**
+     * Leave out the runs of this scout skill (e.g. your own `skill_name`), before `limit` applies. Use it on a fleet-wide `text` search, so your own runs don't fill the page.
+     * @minLength 1
+     */
+    exclude_skill_name?: string
     /**
      * Max rows to return (default 20, hard cap 100).
      * @minimum 1
@@ -14660,11 +15330,35 @@ export type SignalsScoutRunsListParams = {
      */
     skill_version?: number
     /**
+     * Keep runs in one state: `completed`, `failed` (failed or cancelled), `running`, or `queued` (queued or not started). Omit for every state.
+     *
+     * * `completed` - Completed
+     * * `failed` - Failed or cancelled
+     * * `running` - Running
+     * * `queued` - Queued or not started
+     * @minLength 1
+     */
+    status?: SignalsScoutRunsListStatus
+    /**
      * Case-insensitive substring match on the scout's end-of-run `summary`. Omit to skip the filter.
      * @minLength 1
      */
     text?: string
+    /**
+     * `true` returns only runs that authored or edited an inbox report; `false` returns only runs that did neither. Omit for both.
+     * @nullable
+     */
+    touched_report?: boolean | null
 }
+
+export type SignalsScoutRunsListStatus = (typeof SignalsScoutRunsListStatus)[keyof typeof SignalsScoutRunsListStatus]
+
+export const SignalsScoutRunsListStatus = {
+    Completed: 'completed',
+    Failed: 'failed',
+    Running: 'running',
+    Queued: 'queued',
+} as const
 
 export type SignalsScoutReportChecksListParams = {
     /**
@@ -14712,7 +15406,7 @@ export type SignalsScoutRunsRecentPerScoutParams = {
      */
     max_age_days?: number
     /**
-     * How many of each scout's most recent runs to return (default 25, hard cap 100). The count is per scout, so a scout's history depth does not depend on how often the rest of the fleet runs.
+     * How many of each scout's most recent runs to return (default 100, hard cap 100). The count is per scout, so a scout's history depth does not depend on how often the rest of the fleet runs.
      * @minimum 1
      * @maximum 100
      */
@@ -14738,6 +15432,12 @@ export type SignalsScoutScratchpadSearchParams = {
      * @minimum 0
      */
     content_max_chars?: number
+    /**
+     * Start each entry's `content` at this character. Use it with `key` to read a long entry in parts: pass the `content_next_offset` of the previous read. Combines with `content_max_chars`. Earlier versions from `include_revisions` are not paged.
+     * @minimum 0
+     * @maximum 50000
+     */
+    content_offset?: number
     /**
      * ISO-8601 inclusive lower bound on `updated_at`. Omit to skip the lower bound.
      */
