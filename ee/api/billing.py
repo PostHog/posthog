@@ -1,6 +1,6 @@
 import re
 import json
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import timedelta
 from typing import Any, Literal, NoReturn, Optional, cast
@@ -22,6 +22,7 @@ from rest_framework.exceptions import APIException, NotFound, PermissionDenied, 
 from rest_framework.request import Request
 from rest_framework.response import Response
 
+from posthog.api.documentation import PostHogAutoSchema
 from posthog.api.fields import OptionalBooleanField
 from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.routing import PARENT_LOOKUP_KWARG_PREFIX, TeamAndOrgViewSetMixin
@@ -444,7 +445,7 @@ class BillingOverviewResponseSerializer(serializers.Serializer):
 
 
 class LicenseKeySerializer(serializers.Serializer):
-    license = serializers.CharField()
+    license = serializers.CharField(help_text="License key to activate on this self-hosted instance.")
 
 
 class BillingUsageRequestSerializer(serializers.Serializer):
@@ -707,8 +708,172 @@ class BillingAuthorizationStatusResponseSerializer(serializers.Serializer):
     )
 
 
+class BillingLimitsUpdateRequestSerializer(serializers.Serializer):
+    custom_limits_usd = serializers.DictField(
+        child=serializers.FloatField(allow_null=True),
+        required=False,
+        help_text="Spend limit in USD for each product or usage key. Null removes the limit for that key.",
+    )
+    reset_limit_next_period = serializers.CharField(
+        required=False,
+        help_text="Product type whose limit for the next billing period is removed.",
+    )
+
+
+class BillingInvoiceSummaryRequestSerializer(serializers.Serializer):
+    status = serializers.CharField(
+        required=False,
+        help_text="Stripe invoice status to count, for example `open` or `uncollectible`.",
+    )
+
+
+class BillingInvoiceSummaryResponseSerializer(serializers.Serializer):
+    link = serializers.CharField(
+        required=False,
+        allow_null=True,
+        help_text="Link to pay the invoices: the hosted invoice when there is one, the billing portal otherwise.",
+    )
+    count = serializers.IntegerField(
+        required=False, allow_null=True, help_text="Number of invoices with the requested status."
+    )
+
+
+class BillingCreditBracketSerializer(serializers.Serializer):
+    annual_credit_from_inclusive = serializers.FloatField(
+        help_text="Smallest annual credit amount in USD that gets this discount."
+    )
+    annual_credit_to_exclusive = serializers.FloatField(
+        allow_null=True,
+        required=False,
+        help_text="Annual credit amount in USD where the next bracket starts. Null for the last bracket.",
+    )
+    discount = serializers.FloatField(help_text="Discount for this bracket, as a fraction from 0 to 1.")
+
+
+class BillingCreditsOverviewResponseSerializer(serializers.Serializer):
+    eligible = serializers.BooleanField(
+        required=False, help_text="Whether the organization can buy prepaid credits at a discount."
+    )
+    status = serializers.CharField(
+        required=False, help_text="State of the latest credit purchase: `none`, `pending`, or `paid`."
+    )
+    estimated_monthly_credit_amount_usd = serializers.FloatField(
+        required=False,
+        allow_null=True,
+        help_text="Monthly spend in USD that billing suggests as the base of a credit purchase.",
+    )
+    invoice_url = serializers.CharField(
+        required=False, allow_null=True, help_text="Hosted invoice for a pending credit purchase."
+    )
+    collection_method = serializers.CharField(
+        required=False,
+        allow_null=True,
+        help_text="How the pending credit purchase is paid: `charge_automatically` or `send_invoice`.",
+    )
+    cc_last_four = serializers.CharField(
+        required=False, allow_null=True, help_text="Last four digits of the card on file."
+    )
+    email = serializers.CharField(required=False, allow_null=True, help_text="Billing email that gets invoices.")
+    credit_brackets = BillingCreditBracketSerializer(
+        many=True, required=False, help_text="Discount for each range of annual credit amounts."
+    )
+
+
+class BillingCreditsPurchaseRequestSerializer(serializers.Serializer):
+    annual_credit_amount_usd = serializers.FloatField(help_text="Amount of credits in USD to buy for one year.")
+    collection_method = serializers.CharField(
+        help_text="How to pay: `charge_automatically` charges the card on file, `send_invoice` emails an invoice."
+    )
+
+
+class BillingSwitchPlanRequestSerializer(serializers.Serializer):
+    from_product_key = serializers.CharField(help_text="Product the organization is subscribed to now.")
+    from_plan_key = serializers.CharField(help_text="Plan the organization is subscribed to now.")
+    to_product_key = serializers.CharField(help_text="Product to switch to.")
+    to_plan_key = serializers.CharField(help_text="Plan to switch to.")
+
+
+class BillingTrialActivationRequestSerializer(serializers.Serializer):
+    type = serializers.CharField(help_text="Trial type: `autosubscribe` or `standard`.")
+    target = serializers.CharField(help_text="Product type or plan the trial is for.")
+
+
+class BillingStartupApplicationRequestSerializer(serializers.Serializer):
+    organization_id = serializers.UUIDField(help_text="Organization that applies to the startup program.")
+    program = serializers.CharField(help_text="Program to apply to: `YC` or `startup`.")
+    yc_merch_count = serializers.IntegerField(
+        required=False, allow_null=True, help_text="Number of YC merch items the founders want."
+    )
+    yc_verification_url = serializers.CharField(
+        required=False, allow_null=True, help_text="YC Bookface link that proves the founder is in YC."
+    )
+    yc_batch = serializers.CharField(required=False, allow_null=True, help_text="YC batch, for example `W25`.")
+    yc_proof_screenshot_url = serializers.CharField(
+        required=False, allow_null=True, help_text="Uploaded screenshot that proves the founder is in YC."
+    )
+    raised = serializers.CharField(required=False, allow_null=True, help_text="Total funding raised, in USD.")
+    incorporation_date = serializers.DateField(
+        required=False, allow_null=True, help_text="Date the company was incorporated, as YYYY-MM-DD."
+    )
+    referrer = serializers.CharField(
+        required=False, allow_null=True, help_text="Partner that referred the startup, in lowercase."
+    )
+
+
+class BillingClaimedCouponSerializer(serializers.Serializer):
+    code = serializers.CharField(help_text="Coupon code that was claimed.")
+    campaign_name = serializers.CharField(help_text="Name of the campaign the coupon belongs to.")
+    campaign_slug = serializers.CharField(allow_null=True, help_text="Slug of the campaign, if it has one.")
+    claimed_at = serializers.DateTimeField(help_text="When the coupon was claimed.")
+    expires_at = serializers.DateTimeField(allow_null=True, help_text="When the coupon credit expires, if it does.")
+    status = serializers.CharField(help_text="Coupon state: `claimed` or `expired`.")
+
+
+class BillingCouponsOverviewResponseSerializer(serializers.Serializer):
+    claimed_coupons = BillingClaimedCouponSerializer(
+        many=True, help_text="Coupons the organization has claimed, active and expired."
+    )
+
+
+class BillingCouponClaimResponseSerializer(serializers.Serializer):
+    campaign = serializers.CharField(
+        required=False, allow_null=True, help_text="Name of the campaign the claimed coupon belongs to."
+    )
+    expires_at = serializers.DateTimeField(
+        required=False, allow_null=True, help_text="When the claimed coupon credit expires, if it does."
+    )
+
+
+_LIST_ROUTE_PATHS = frozenset({"/api/billing/", "/api/organizations/{organization_id}/billing/"})
+
+
+def _is_list_route_patch(path: str, method: str) -> bool:
+    # PATCH on the list route runs the limits action, which its own route already documents. drf-spectacular can't
+    # describe one action on two routes: it inspects the other route's view, which has no request, so the schemas
+    # below leave this one out.
+    return method == "PATCH" and path in _LIST_ROUTE_PATHS
+
+
+class _BillingSchema(PostHogAutoSchema):
+    def get_operation(self, path, path_regex, path_prefix, method, registry):
+        if _is_list_route_patch(path, method):
+            return None
+        return super().get_operation(path, path_regex, path_prefix, method, registry)
+
+
+def _billing_period_response(organization: Organization) -> dict[str, Any]:
+    billing_period = organization.current_billing_period
+    return BillingPeriodResponseSerializer(
+        {
+            "current_period_start": billing_period.start if billing_period else None,
+            "current_period_end": billing_period.end if billing_period else None,
+        }
+    ).data
+
+
 @extend_schema(tags=["billing"])
 class BillingViewset(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
+    schema = _BillingSchema()
     serializer_class = BillingSerializer
     pagination_class = None
     param_derived_from_user_current_team: Literal["team_id", "project_id"] | None = "team_id"
@@ -730,6 +895,10 @@ class BillingViewset(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             actions = {**actions, "patch": "update_limits"}
         return super().as_view(actions, **initkwargs)
 
+    @property
+    def _organization_in_path(self) -> bool:
+        return f"{PARENT_LOOKUP_KWARG_PREFIX}organization_id" in self.kwargs
+
     def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
         if self.action == "update_limits":
             # The router passes an action's permission_classes only to that action's own route, so the list route
@@ -739,7 +908,11 @@ class BillingViewset(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         scoped_startup_application = self.action == "apply_startup_program" and bool(
             request.data.get("organization_id")
         )
-        if self.action in self.payment_actions or scoped_startup_application or scoped_billing_read:
+        if self._organization_in_path:
+            # The organization route names the organization, so no action follows the user's current project or an
+            # organization_id sent in the body or query.
+            self.param_derived_from_user_current_team = None
+        elif self.action in self.payment_actions or scoped_startup_application or scoped_billing_read:
             serializer = BillingPaymentOrganizationSerializer(
                 data=request.query_params if scoped_billing_read else request.data
             )
@@ -751,6 +924,24 @@ class BillingViewset(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                 serializer.validated_data["organization_id"]
             )
         super().initial(request, *args, **kwargs)
+        if self._organization_in_path:
+            self._refuse_another_organization(request)
+
+    def _refuse_another_organization(self, request: Request) -> None:
+        # The path can hold @current, so compare with the organization the route resolved.
+        path_organization_id = UUID(str(self.organization_id))
+        supplied = [request.query_params.get("organization_id")]
+        if isinstance(request.data, Mapping):
+            supplied.append(request.data.get("organization_id"))
+        for value in supplied:
+            if value is None:
+                continue
+            try:
+                matches = UUID(str(value)) == path_organization_id
+            except ValueError:
+                matches = False
+            if not matches:
+                raise ValidationError({"organization_id": "Does not match the organization in the path."})
 
     def get_billing_manager(self) -> BillingManager:
         license = get_cached_instance_license()
@@ -803,17 +994,13 @@ class BillingViewset(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         required_scopes=["llm_gateway:read"],
     )
     def period(self, request: Request, *args: Any, **kwargs: Any) -> Response:
-        billing_period = self._get_org_required().current_billing_period
-        return Response(
-            BillingPeriodResponseSerializer(
-                {
-                    "current_period_start": billing_period.start if billing_period else None,
-                    "current_period_end": billing_period.end if billing_period else None,
-                }
-            ).data
-        )
+        return Response(_billing_period_response(self._get_org_required()))
 
-    @extend_schema(exclude=True)
+    @extend_schema(
+        extensions={"x-internal": True},
+        request=BillingLimitsUpdateRequestSerializer,
+        responses={200: BillingOverviewResponseSerializer},
+    )
     @action(
         methods=["PATCH"],
         detail=False,
@@ -893,9 +1080,11 @@ class BillingViewset(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             res = billing_manager.activate_subscription(organization, data)
         return Response(res, status=status.HTTP_200_OK)
 
+    @extend_schema_serializer(component_name="BillingDeactivateRequest")
     class DeactivateSerializer(serializers.Serializer):
-        products = serializers.CharField()
+        products = serializers.CharField(help_text="Comma-separated product types to unsubscribe from.")
 
+    @extend_schema(request=DeactivateSerializer, responses={200: BillingOverviewResponseSerializer})
     @action(
         methods=["POST"],
         detail=False,
@@ -929,6 +1118,7 @@ class BillingViewset(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
 
         return self.list(request, *args, **kwargs)
 
+    @extend_schema(request=BillingSwitchPlanRequestSerializer)
     # nosemgrep: api-path-underscore -- shipped public API path, a rename breaks clients
     @action(
         methods=["POST"],
@@ -968,6 +1158,10 @@ class BillingViewset(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             return redirect(invoices_url)
         return redirect(res)
 
+    @extend_schema(
+        parameters=[BillingInvoiceSummaryRequestSerializer],
+        responses={200: BillingInvoiceSummaryResponseSerializer},
+    )
     @action(methods=["GET"], detail=False, permission_classes=[permissions.IsAuthenticated, HasBillingAccess])
     def get_invoices(self, request: Request, *args: Any, **kwargs: Any) -> HttpResponse:
         license = get_cached_instance_license()
@@ -1007,6 +1201,7 @@ class BillingViewset(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             status=status.HTTP_200_OK,
         )
 
+    @extend_schema(responses={200: BillingCreditsOverviewResponseSerializer})
     @action(methods=["GET"], detail=False, url_path="credits/overview")
     def credits_overview(self, request: Request, *args: Any, **kwargs: Any) -> HttpResponse:
         license = get_cached_instance_license()
@@ -1022,6 +1217,7 @@ class BillingViewset(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         res = billing_manager.credits_overview(organization)
         return Response(res, status=status.HTTP_200_OK)
 
+    @extend_schema(request=BillingCreditsPurchaseRequestSerializer)
     @action(
         methods=["POST"],
         detail=False,
@@ -1042,6 +1238,7 @@ class BillingViewset(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         res = billing_manager.purchase_credits(organization, request.data)
         return Response(res, status=status.HTTP_200_OK)
 
+    @extend_schema(request=BillingTrialActivationRequestSerializer)
     @action(
         methods=["POST"],
         detail=False,
@@ -1054,6 +1251,7 @@ class BillingViewset(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         res = billing_manager.activate_trial(organization, request.data)
         return Response(res, status=status.HTTP_200_OK)
 
+    @extend_schema(request=None)
     @action(
         methods=["POST"],
         detail=False,
@@ -1127,6 +1325,7 @@ class BillingViewset(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         res = billing_manager.authorize_status(organization, data)
         return Response(res, status=status.HTTP_200_OK)
 
+    @extend_schema(request=LicenseKeySerializer)
     @action(
         methods=["PATCH"],
         detail=False,
@@ -1163,6 +1362,7 @@ class BillingViewset(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         BillingManager(license, ip_address=ip_address).update_license_details(data)
         return Response({"success": True})
 
+    @extend_schema(request=BillingStartupApplicationRequestSerializer)
     @action(
         methods=["POST"],
         detail=False,
@@ -1174,13 +1374,11 @@ class BillingViewset(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         if not isinstance(user, User):
             raise PermissionDenied("You must be logged in to apply for the startup program")
 
-        organization_id = request.data.get("organization_id")
-        if not organization_id:
+        # initial() scopes the request to the organization in the path, or on /api/billing/ to the body's
+        # organization_id. Without either, there is no organization to apply for.
+        if f"{PARENT_LOOKUP_KWARG_PREFIX}organization_id" not in self.kwargs:
             raise ValidationError({"organization_id": "This field is required."})
-
-        organization = Organization.objects.get(id=organization_id)
-        if not organization:
-            raise ValidationError({"organization_id": "Organization not found."})
+        organization = self.organization
 
         if not user_has_billing_access(user, organization):
             raise PermissionDenied("You need Billing access to apply for the startup program")
@@ -1190,6 +1388,7 @@ class BillingViewset(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         # Add user info to the request
         data = {
             **request.data,
+            "organization_id": str(organization.id),
             "email": user.email,
         }
 
@@ -1215,7 +1414,7 @@ class BillingViewset(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             else:
                 raise
 
-    @extend_schema(request=ClaimCouponSerializer)
+    @extend_schema(request=ClaimCouponSerializer, responses={200: BillingCouponClaimResponseSerializer})
     @action(
         methods=["POST"],
         detail=False,
@@ -1274,6 +1473,7 @@ class BillingViewset(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             else:
                 raise
 
+    @extend_schema(responses={200: BillingCouponsOverviewResponseSerializer})
     @action(methods=["GET"], detail=False, url_path="coupons/overview")
     def coupons_overview(self, request: Request, *args: Any, **kwargs: Any) -> HttpResponse:
         license = get_cached_instance_license()
@@ -1598,8 +1798,10 @@ class BillingViewset(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             return None
 
         try:
-            if self.action in self.payment_actions or (
-                self.action == "list" and "organization_id" in self.request.query_params
+            if (
+                self._organization_in_path
+                or self.action in self.payment_actions
+                or (self.action == "list" and "organization_id" in self.request.query_params)
             ):
                 return self.organization
             return self.team.organization
@@ -1613,3 +1815,67 @@ class BillingViewset(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             raise Exception("You cannot interact with the billing service without an organization configured.")
 
         return org
+
+
+class _OrganizationPathBillingSchema(PostHogAutoSchema):
+    # Subclassing _BillingSchema would give drf-spectacular's extended schema a duplicate base class.
+    def get_operation(self, path, path_regex, path_prefix, method, registry):
+        if _is_list_route_patch(path, method):
+            return None
+        return super().get_operation(path, path_regex, path_prefix, method, registry)
+
+    # /api/billing/ serves the same actions, so the organization route needs operation ids of its own.
+    def get_operation_id(self) -> str:
+        # The nested route would otherwise derive organizations_billing_list, which loses its organizations_ prefix
+        # in postprocessing and collides with /api/billing/'s billing_list.
+        return "billing_organization_" + super().get_operation_id().removeprefix("organizations_billing_")
+
+
+class OrganizationPathBillingViewset(BillingViewset):
+    """The billing API at /api/organizations/:organization_id/billing/, which names the organization instead of
+    following the user's current project.
+
+    It shares that prefix with OrganizationBillingViewSet, which serves usage, spend and their exports at the same
+    paths in its own shapes, so this viewset leaves those reads to it.
+    """
+
+    schema = _OrganizationPathBillingSchema()
+    # The project route serves the billing period too, for callers that know only the project.
+    schema_org_paths_are_not_duplicates = True
+    _actions_served_by_organization_billing = frozenset(
+        {"usage", "spend", "usage_export", "spend_export", "usage_team_options"}
+    )
+
+    @classmethod
+    def get_extra_actions(cls):
+        return [
+            action
+            for action in super().get_extra_actions()
+            if action.__name__ not in cls._actions_served_by_organization_billing
+        ]
+
+
+@extend_schema(tags=["billing"])
+class ProjectBillingPeriodViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
+    """The billing period at /api/projects/:project_id/billing/period/, for callers that know the project but not
+    its organization."""
+
+    scope_object = "billing"
+    scope_object_read_actions: list[str] = []
+    scope_object_write_actions: list[str] = []
+    pagination_class = None
+
+    @extend_schema(
+        operation_id="billing_project_period_retrieve",
+        summary="Get the current billing period of the project's organization",
+        responses={200: BillingPeriodResponseSerializer},
+    )
+    @action(
+        methods=["GET"],
+        detail=False,
+        url_path="period",
+        permission_classes=[permissions.IsAuthenticated],
+        required_scopes=["llm_gateway:read"],
+    )
+    def period(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        return Response(_billing_period_response(self.team.organization))
