@@ -9,7 +9,7 @@ use super::{
 use crate::commit_pacer::CommitPacer;
 use crate::ledger_rejection::{report_rejection, RejectedSlice};
 use crate::order_sentinel::OffsetSpan;
-use crate::partition_budget::BudgetLimits;
+use crate::partition_budget::{BudgetLimits, Outstanding};
 
 pub(crate) struct GroupSettlement<A: Accounting = Uncommitted, D: Admission = PartitionBudget> {
     accounting: A,
@@ -40,9 +40,13 @@ impl<A: Accounting + 'static, D: Admission + 'static> Settlement for GroupSettle
             .accounting
             .charge(topic_partition, generation, charges)?
             .charge;
+        let outstanding = Outstanding {
+            open: self.accounting.open(topic_partition),
+            uncommitted,
+        };
         Ok(Charged {
             uncommitted,
-            pause: self.admission.charged(topic_partition, uncommitted),
+            pause: self.admission.charged(topic_partition, outstanding),
         })
     }
 
@@ -53,7 +57,10 @@ impl<A: Accounting + 'static, D: Admission + 'static> Settlement for GroupSettle
         offsets: &[Offset],
     ) -> anyhow::Result<RunOutcome> {
         let (Some(first), Some(last)) = (offsets.first(), offsets.last()) else {
-            return Ok(RunOutcome::Settled);
+            return Ok(RunOutcome::Settled {
+                resume: None,
+                open: self.accounting.open(topic_partition),
+            });
         };
         if let Err(rejection) =
             self.accounting
@@ -70,7 +77,11 @@ impl<A: Accounting + 'static, D: Admission + 'static> Settlement for GroupSettle
             )?;
             return Ok(RunOutcome::Stale);
         }
-        Ok(RunOutcome::Settled)
+        let open = self.accounting.open(topic_partition);
+        Ok(RunOutcome::Settled {
+            resume: self.admission.completed(topic_partition, open),
+            open,
+        })
     }
 
     fn take_due(&self, now: Instant) -> Option<Commit> {
@@ -83,6 +94,10 @@ impl<A: Accounting + 'static, D: Admission + 'static> Settlement for GroupSettle
         let handed_out = self.accounting.take_all()?;
         let resume = self.admission.handed_out(&handed_out);
         Some(Commit::new(handed_out, resume))
+    }
+
+    fn open(&self, topic_partition: &TopicPartition) -> Charge {
+        self.accounting.open(topic_partition)
     }
 
     fn on_assigned(&self, assigned: &[TopicPartition]) {
@@ -455,6 +470,29 @@ mod integration_tests {
         settlement.settle_run(&p0(), 0, &[Offset(10)]).unwrap();
 
         assert_eq!(charge(&settlement, &p0(), 11, 4), Some(Pause));
+    }
+
+    #[rstest::rstest]
+    #[case::without_a_span(BudgetLimits::new(NonZeroU64::new(10), None, 0.8), Some(Pause))]
+    #[case::with_a_span(
+        BudgetLimits::new(NonZeroU64::new(10), None, 0.8)
+            .and_then(|budget| budget.with_span(NonZeroU64::new(100), None)),
+        None
+    )]
+    fn finished_work_behind_an_unfinished_offset_pauses_only_without_a_span(
+        #[case] limits: Result<BudgetLimits, String>,
+        #[case] expected: Option<Pause>,
+    ) {
+        let settlement = GroupSettlement::new(
+            Arc::new(TopicOffsetLedger::new()),
+            HOUR,
+            limits.expect("valid limits"),
+        );
+        charge(&settlement, &p0(), 10, 1);
+        charge(&settlement, &p0(), 11, 8);
+        settlement.settle_run(&p0(), 0, &[Offset(11)]).unwrap();
+
+        assert_eq!(charge(&settlement, &p0(), 12, 2), expected);
     }
 
     enum HandOut {

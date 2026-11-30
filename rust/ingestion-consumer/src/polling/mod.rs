@@ -53,7 +53,12 @@ pub(crate) trait PollingStrategy {
 
     fn on_received<M: Message>(&mut self, message: &M, now: Instant);
 
-    fn on_completed(&mut self, completion: &GroupCompletion) -> anyhow::Result<()>;
+    /// Returns the partition to resume when the completion brought it back
+    /// under its partition budget.
+    fn on_completed(
+        &mut self,
+        completion: &GroupCompletion,
+    ) -> anyhow::Result<Option<TopicPartition>>;
 
     fn on_ticked(&mut self);
 

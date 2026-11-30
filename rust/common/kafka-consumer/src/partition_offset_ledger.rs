@@ -135,6 +135,7 @@ pub struct PartitionOffsetLedger {
     /// Charge of every slot in the window, kept current on every charge and
     /// take so `held` stays O(1).
     held_charge: Charge,
+    open_charge: Charge,
     /// A dense sliding window over one contiguous offset range: `charge`
     /// appends at the back, `take_frontier` pops the front, and `complete`
     /// indexes by offset minus `base_offset`. Every operation is amortized constant
@@ -149,6 +150,7 @@ impl PartitionOffsetLedger {
             base_offset: None,
             completed_prefix_len: 0,
             held_charge: Charge::ZERO,
+            open_charge: Charge::ZERO,
             slots: VecDeque::new(),
         }
     }
@@ -195,6 +197,7 @@ impl PartitionOffsetLedger {
             });
             total += charge;
             self.held_charge += charge;
+            self.open_charge += charge;
         }
         Ok(total)
     }
@@ -227,6 +230,7 @@ impl PartitionOffsetLedger {
                 return Err(LedgerError::CompletedTwice { offset });
             }
             slot.complete = true;
+            self.open_charge -= slot.charge;
         }
         while self
             .slots
@@ -275,6 +279,13 @@ impl PartitionOffsetLedger {
             offsets: self.slots.len(),
             charge: self.held_charge,
         }
+    }
+
+    /// The charge of delivered offsets not yet completed. A completion
+    /// removes its offset's charge at once, also while an earlier offset
+    /// still holds the frontier.
+    pub fn open(&self) -> Charge {
+        self.open_charge
     }
 }
 
@@ -460,6 +471,44 @@ mod tests {
                 }
             }
         );
+    }
+
+    #[test]
+    fn open_charge_follows_charges_and_completions_not_takes() {
+        let mut ledger = PartitionOffsetLedger::new(1);
+        ledger.charge([charge(0), charge(1), charge(3)]).unwrap();
+        assert_eq!(
+            ledger.open(),
+            Charge {
+                events: 3,
+                bytes: 30
+            },
+            "gap filler is not open"
+        );
+
+        ledger.complete([Offset(1)]).unwrap();
+        assert_eq!(
+            ledger.open(),
+            Charge {
+                events: 2,
+                bytes: 20
+            },
+            "a completion behind the frontier is no longer open"
+        );
+
+        ledger.complete([Offset(0)]).unwrap();
+        ledger.take_frontier().unwrap();
+        assert_eq!(
+            ledger.open(),
+            Charge {
+                events: 1,
+                bytes: 10
+            },
+            "a take drains only completed offsets"
+        );
+
+        ledger.complete([Offset(3)]).unwrap();
+        assert_eq!(ledger.open(), Charge::ZERO);
     }
 
     #[test]

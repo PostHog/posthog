@@ -247,31 +247,66 @@ pub struct Config {
     #[envconfig(from = "CONSUMER_REVOKE_DRAIN_TIMEOUT_MS", default = "25000")]
     pub consumer_revoke_drain_timeout_ms: u64,
 
-    /// Uncommitted events at which a partition's fetch pauses. Required.
+    /// Events at which a partition's fetch pauses: its uncommitted events, or
+    /// its open events (delivered and not yet processed) when
+    /// `CONSUMER_PARTITION_SPAN_EVENTS` is set. Required.
     #[envconfig(from = "CONSUMER_PARTITION_BUDGET_EVENTS", default = "0")]
     pub consumer_partition_budget_events: u64,
 
-    /// Uncommitted key-plus-value-plus-header bytes at which a partition's
-    /// fetch pauses. Required.
+    /// Key-plus-value-plus-header bytes at which a partition's fetch pauses:
+    /// its uncommitted bytes, or its open bytes when
+    /// `CONSUMER_PARTITION_SPAN_BYTES` is set. Required.
     #[envconfig(from = "CONSUMER_PARTITION_BUDGET_BYTES", default = "0")]
     pub consumer_partition_budget_bytes: u64,
 
-    /// Fraction of the budget a paused partition must be back under, on
-    /// every set axis, before its fetch resumes. Above 0 and at most 1.
+    /// Fraction of the budget, and of the span when it is set, that a paused
+    /// partition must be back under on every set axis before its fetch
+    /// resumes. Above 0 and at most 1.
     #[envconfig(from = "CONSUMER_PARTITION_BUDGET_LOW_WATERMARK", default = "0.8")]
     pub consumer_partition_budget_low_watermark: f64,
 
+    /// Uncommitted events at which a partition's fetch pauses when the
+    /// partition budget counts open events. It bounds the replay after a
+    /// restart or a rebalance. `0` turns the span off. Set both span axes or
+    /// neither, each at least its budget axis. The span needs
+    /// `CONSUMER_IN_FLIGHT_SPAN_EVENTS` and `CONSUMER_IN_FLIGHT_SPAN_BYTES`.
+    #[envconfig(from = "CONSUMER_PARTITION_SPAN_EVENTS", default = "0")]
+    pub consumer_partition_span_events: u64,
+
+    /// Uncommitted key-plus-value-plus-header bytes at which a partition's
+    /// fetch pauses when the partition budget counts open bytes. See
+    /// `CONSUMER_PARTITION_SPAN_EVENTS`.
+    #[envconfig(from = "CONSUMER_PARTITION_SPAN_BYTES", default = "0")]
+    pub consumer_partition_span_bytes: u64,
+
     /// Uncommitted events across all partitions at which the consumer stops
-    /// reading from Kafka. The poll in progress still completes, so the total
-    /// can pass it by `CONSUMER_BATCH_SIZE`. Required.
+    /// reading from Kafka, or open events when the partition span is set.
+    /// The poll in progress still completes, so the total can pass it by
+    /// `CONSUMER_BATCH_SIZE`. Required.
     #[envconfig(from = "CONSUMER_IN_FLIGHT_EVENTS", default = "0")]
     pub consumer_in_flight_events: u64,
 
     /// Uncommitted key-plus-value-plus-header bytes across all partitions at
-    /// which the consumer stops reading from Kafka. The poll in progress
-    /// still completes, so the total can pass it by one poll. Required.
+    /// which the consumer stops reading from Kafka, or open bytes when the
+    /// partition span is set. The poll in progress still completes, so the
+    /// total can pass it by one poll. Required.
     #[envconfig(from = "CONSUMER_IN_FLIGHT_BYTES", default = "0")]
     pub consumer_in_flight_bytes: u64,
+
+    /// Uncommitted events across all partitions at which the consumer stops
+    /// reading from Kafka when the partition span is set. It bounds the pod's
+    /// replay after a restart, because the in-flight limit then counts only
+    /// open events. Required with the partition span and refused without it.
+    /// At least both `CONSUMER_IN_FLIGHT_EVENTS` and
+    /// `CONSUMER_PARTITION_SPAN_EVENTS`.
+    #[envconfig(from = "CONSUMER_IN_FLIGHT_SPAN_EVENTS", default = "0")]
+    pub consumer_in_flight_span_events: u64,
+
+    /// Uncommitted key-plus-value-plus-header bytes across all partitions at
+    /// which the consumer stops reading from Kafka when the partition span is
+    /// set. See `CONSUMER_IN_FLIGHT_SPAN_EVENTS`.
+    #[envconfig(from = "CONSUMER_IN_FLIGHT_SPAN_BYTES", default = "0")]
+    pub consumer_in_flight_span_bytes: u64,
 
     // ---- Debug API ----
     /// Serve the real-time debug API (`/debug/load`, `/debug/state`,
@@ -599,7 +634,15 @@ impl Config {
                     .to_string(),
             );
         }
-        Ok(budget)
+        let span_events = NonZeroU64::new(self.consumer_partition_span_events);
+        let span_bytes = NonZeroU64::new(self.consumer_partition_span_bytes);
+        if span_events.is_some() != span_bytes.is_some() {
+            return Err(
+                "CONSUMER_PARTITION_SPAN_EVENTS and CONSUMER_PARTITION_SPAN_BYTES must both be set or both be 0"
+                    .to_string(),
+            );
+        }
+        budget.with_span(span_events, span_bytes)
     }
 
     pub fn in_flight_limit(&self) -> Result<ChargeLimit, String> {
@@ -614,6 +657,38 @@ impl Config {
             );
         }
         Ok(limit)
+    }
+
+    /// A span below the in-flight limit would stop reading before the limit
+    /// can, and one below the partition span would let one partition stop the
+    /// whole pod.
+    pub fn in_flight_span(&self) -> Result<Option<ChargeLimit>, String> {
+        let span = ChargeLimit::new(
+            NonZeroU64::new(self.consumer_in_flight_span_events),
+            NonZeroU64::new(self.consumer_in_flight_span_bytes),
+        );
+        let Some(partition_span) = self.partition_budget()?.span() else {
+            if span.is_set() {
+                return Err(
+                    "CONSUMER_IN_FLIGHT_SPAN_EVENTS and CONSUMER_IN_FLIGHT_SPAN_BYTES need the partition span"
+                        .to_string(),
+                );
+            }
+            return Ok(None);
+        };
+        if !span.sets_both_axes() {
+            return Err(
+                "CONSUMER_IN_FLIGHT_SPAN_EVENTS and CONSUMER_IN_FLIGHT_SPAN_BYTES must both be set with the partition span"
+                    .to_string(),
+            );
+        }
+        if !span.at_least(&self.in_flight_limit()?) || !span.at_least(&partition_span) {
+            return Err(
+                "the in-flight span must be at least the in-flight limit and the partition span on every axis"
+                    .to_string(),
+            );
+        }
+        Ok(Some(span))
     }
 
     const MIN_REQUEST_SOFT_BUDGET_MS: u64 = 100;
@@ -936,6 +1011,63 @@ mod tests {
         assert_eq!(
             config(case.vars).partition_budget().is_ok(),
             case.expected_valid
+        );
+    }
+
+    struct SpanCase {
+        span: &'static [(&'static str, &'static str)],
+        expected: Result<bool, ()>,
+    }
+
+    #[rstest]
+    #[case::off_by_default(SpanCase { span: &[], expected: Ok(false) })]
+    #[case::both_axes_above_the_budget(SpanCase { span: &[("CONSUMER_PARTITION_SPAN_EVENTS", "50000"), ("CONSUMER_PARTITION_SPAN_BYTES", "10485760")], expected: Ok(true) })]
+    #[case::both_axes_at_the_budget(SpanCase { span: &[("CONSUMER_PARTITION_SPAN_EVENTS", "5000"), ("CONSUMER_PARTITION_SPAN_BYTES", "1048576")], expected: Ok(true) })]
+    #[case::events_only(SpanCase { span: &[("CONSUMER_PARTITION_SPAN_EVENTS", "50000")], expected: Err(()) })]
+    #[case::bytes_only(SpanCase { span: &[("CONSUMER_PARTITION_SPAN_BYTES", "10485760")], expected: Err(()) })]
+    #[case::events_below_the_budget(SpanCase { span: &[("CONSUMER_PARTITION_SPAN_EVENTS", "4999"), ("CONSUMER_PARTITION_SPAN_BYTES", "10485760")], expected: Err(()) })]
+    #[case::bytes_below_the_budget(SpanCase { span: &[("CONSUMER_PARTITION_SPAN_EVENTS", "50000"), ("CONSUMER_PARTITION_SPAN_BYTES", "1048575")], expected: Err(()) })]
+    fn the_partition_span_is_off_by_default_and_needs_both_axes_at_or_above_the_budget(
+        #[case] case: SpanCase,
+    ) {
+        let mut vars = vec![
+            ("CONSUMER_PARTITION_BUDGET_EVENTS", "5000"),
+            ("CONSUMER_PARTITION_BUDGET_BYTES", "1048576"),
+        ];
+        vars.extend_from_slice(case.span);
+        assert_eq!(
+            config(&vars)
+                .partition_budget()
+                .map(|budget| budget.has_span())
+                .map_err(drop),
+            case.expected
+        );
+    }
+
+    #[rstest]
+    #[case::off_without_the_partition_span(SpanCase { span: &[], expected: Ok(false) })]
+    #[case::refused_without_the_partition_span(SpanCase { span: &[("CONSUMER_IN_FLIGHT_SPAN_EVENTS", "100000"), ("CONSUMER_IN_FLIGHT_SPAN_BYTES", "104857600")], expected: Err(()) })]
+    #[case::missing_with_the_partition_span(SpanCase { span: &[("CONSUMER_PARTITION_SPAN_EVENTS", "50000"), ("CONSUMER_PARTITION_SPAN_BYTES", "10485760")], expected: Err(()) })]
+    #[case::above_both_limits(SpanCase { span: &[("CONSUMER_PARTITION_SPAN_EVENTS", "50000"), ("CONSUMER_PARTITION_SPAN_BYTES", "10485760"), ("CONSUMER_IN_FLIGHT_SPAN_EVENTS", "100000"), ("CONSUMER_IN_FLIGHT_SPAN_BYTES", "104857600")], expected: Ok(true) })]
+    #[case::events_only(SpanCase { span: &[("CONSUMER_PARTITION_SPAN_EVENTS", "50000"), ("CONSUMER_PARTITION_SPAN_BYTES", "10485760"), ("CONSUMER_IN_FLIGHT_SPAN_EVENTS", "100000")], expected: Err(()) })]
+    #[case::bytes_below_the_in_flight_limit(SpanCase { span: &[("CONSUMER_PARTITION_SPAN_EVENTS", "50000"), ("CONSUMER_PARTITION_SPAN_BYTES", "10485760"), ("CONSUMER_IN_FLIGHT_SPAN_EVENTS", "100000"), ("CONSUMER_IN_FLIGHT_SPAN_BYTES", "20971520")], expected: Err(()) })]
+    #[case::events_below_the_partition_span(SpanCase { span: &[("CONSUMER_PARTITION_SPAN_EVENTS", "50000"), ("CONSUMER_PARTITION_SPAN_BYTES", "10485760"), ("CONSUMER_IN_FLIGHT_SPAN_EVENTS", "40000"), ("CONSUMER_IN_FLIGHT_SPAN_BYTES", "104857600")], expected: Err(()) })]
+    fn the_in_flight_span_comes_with_the_partition_span_at_or_above_both_limits(
+        #[case] case: SpanCase,
+    ) {
+        let mut vars = vec![
+            ("CONSUMER_PARTITION_BUDGET_EVENTS", "5000"),
+            ("CONSUMER_PARTITION_BUDGET_BYTES", "1048576"),
+            ("CONSUMER_IN_FLIGHT_EVENTS", "30000"),
+            ("CONSUMER_IN_FLIGHT_BYTES", "52428800"),
+        ];
+        vars.extend_from_slice(case.span);
+        assert_eq!(
+            config(&vars)
+                .in_flight_span()
+                .map(|span| span.is_some())
+                .map_err(drop),
+            case.expected
         );
     }
 

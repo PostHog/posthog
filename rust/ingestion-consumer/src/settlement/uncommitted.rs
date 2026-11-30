@@ -11,6 +11,8 @@ use crate::commit_pacer::CommitPacer;
 const UNCOMMITTED_OFFSETS: &str = "kafka_consumer_ledger_uncommitted_offsets";
 const UNCOMMITTED_EVENTS: &str = "kafka_consumer_ledger_uncommitted_events";
 const UNCOMMITTED_BYTES: &str = "kafka_consumer_ledger_uncommitted_bytes";
+const OPEN_EVENTS: &str = "kafka_consumer_ledger_open_events";
+const OPEN_BYTES: &str = "kafka_consumer_ledger_open_bytes";
 
 /// Counts each partition's charge from poll until the consumer makes the Kafka
 /// commit call that covers it: first in the ledger's window, then in the pacer.
@@ -54,6 +56,7 @@ impl Accounting for Uncommitted {
             .charge(topic_partition, generation, charges.iter().copied())?;
         let uncommitted = held + self.pacer.lock().unwrap().pending(topic_partition);
         publish(topic_partition, uncommitted);
+        publish_open(topic_partition, self.ledger.open(topic_partition));
         Ok(uncommitted)
     }
 
@@ -72,6 +75,7 @@ impl Accounting for Uncommitted {
                     .advance_frontier(topic_partition, taken);
             }
         }
+        publish_open(topic_partition, self.ledger.open(topic_partition));
         Ok(frontier)
     }
 
@@ -83,6 +87,10 @@ impl Accounting for Uncommitted {
     fn take_all(&self) -> Option<HashMap<TopicPartition, HandedOut>> {
         let due = self.pacer.lock().unwrap().take_all()?;
         Some(self.hand_out(due))
+    }
+
+    fn open(&self, topic_partition: &TopicPartition) -> Charge {
+        self.ledger.open(topic_partition)
     }
 
     fn forget_partitions(&self, topic_partitions: &[TopicPartition]) {
@@ -97,6 +105,7 @@ impl Accounting for Uncommitted {
             .forget_partitions(topic_partitions);
         for topic_partition in topic_partitions {
             publish(topic_partition, Held::default());
+            publish_open(topic_partition, Charge::ZERO);
         }
     }
 }
@@ -122,6 +131,18 @@ fn publish(topic_partition: &TopicPartition, uncommitted: Held) {
         "partition" => partition
     )
     .set(uncommitted.charge.bytes as f64);
+}
+
+fn publish_open(topic_partition: &TopicPartition, open: Charge) {
+    let topic: Arc<str> = Arc::from(topic_partition.topic.as_str());
+    let partition: Arc<str> = Arc::from(topic_partition.partition.to_string());
+    gauge!(
+        OPEN_EVENTS,
+        "topic" => topic.clone(),
+        "partition" => partition.clone()
+    )
+    .set(open.events as f64);
+    gauge!(OPEN_BYTES, "topic" => topic, "partition" => partition).set(open.bytes as f64);
 }
 
 #[cfg(test)]
@@ -354,5 +375,46 @@ mod tests {
 
         uncommitted.forget_partitions(&[p0()]);
         assert_eq!(published(&snapshotter, &p0()), Held::default());
+    }
+
+    fn published_open(snapshotter: &Snapshotter) -> Charge {
+        let mut open = Charge::ZERO;
+        for (key, _, _, value) in snapshotter.snapshot().into_vec() {
+            let DebugValue::Gauge(value) = value else {
+                continue;
+            };
+            let value = value.into_inner() as u64;
+            match key.key().name() {
+                OPEN_EVENTS => open.events = value,
+                OPEN_BYTES => open.bytes = value,
+                _ => {}
+            }
+        }
+        open
+    }
+
+    #[test]
+    fn the_open_gauges_follow_charges_and_completions() {
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let _guard = metrics::set_default_local_recorder(&recorder);
+        let uncommitted = uncommitted();
+
+        for offset in [10, 11, 12] {
+            charge(&uncommitted, 0, offset);
+        }
+        assert_eq!(published_open(&snapshotter), EACH + EACH + EACH);
+
+        uncommitted
+            .settled(&p0(), 0, [Offset(11)])
+            .expect("the ledger settles");
+        assert_eq!(
+            published_open(&snapshotter),
+            EACH + EACH,
+            "a completion behind the frontier is no longer open"
+        );
+
+        uncommitted.forget_partitions(&[p0()]);
+        assert_eq!(published_open(&snapshotter), Charge::ZERO);
     }
 }

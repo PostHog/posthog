@@ -58,6 +58,9 @@ fn main() -> Result<()> {
         .in_flight_limit()
         .map_err(|err| anyhow::anyhow!("invalid in-flight limit: {err}"))?;
     config
+        .in_flight_span()
+        .map_err(|err| anyhow::anyhow!("invalid in-flight span: {err}"))?;
+    config
         .revoke_drain_timeout()
         .map_err(|err| anyhow::anyhow!("invalid revoke drain timeout: {err}"))?;
 

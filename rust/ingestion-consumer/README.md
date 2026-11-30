@@ -42,6 +42,8 @@ The pacer keeps the latest frontier per partition and hands them out at most onc
 The consumer asks the pacer on each completion wake, at the top of each loop turn, and on the completion wait's one-second heartbeat, and commits everything pending on exit.
 The settlement publishes the uncommitted gauges, because it holds both places a partition's charge can be: the ledger's window and the pacer.
 `kafka_consumer_ledger_uncommitted_offsets{topic,partition}` gauges the offsets each partition has polled and no commit has covered yet, including those taken for a commit the pacer still holds; `kafka_consumer_ledger_uncommitted_events` and `kafka_consumer_ledger_uncommitted_bytes` gauge the charge those offsets carry, where bytes is the payload plus key plus headers of each message.
+`kafka_consumer_ledger_open_events` and `kafka_consumer_ledger_open_bytes` gauge the open charge: the charge of each partition's delivered offsets that have not completed yet.
+A completion lowers the open charge at once, also while an earlier offset still holds the frontier, so the gap between the uncommitted and the open gauges is finished work that waits for a commit.
 `ingestion_consumer_partition_commit_age_seconds{topic,partition}` gauges how long the oldest poll slice of each partition has waited for a commit past its last offset, and `ingestion_consumer_partition_commit_age_max_seconds` gauges the largest of them in the pod.
 A partition with nothing uncommitted, or one this pod no longer owns, reports 0.
 Both refresh on every commit tick and every completion, also when nothing commits.
@@ -53,7 +55,8 @@ The ledger emits its own counters, so any consumer built on the crate reports th
 
 ## Partition budget
 
-`CONSUMER_PARTITION_BUDGET_EVENTS` and `CONSUMER_PARTITION_BUDGET_BYTES` bound each partition's replay exposure: the events and bytes the settlement reports as uncommitted for it.
+`CONSUMER_PARTITION_BUDGET_EVENTS` and `CONSUMER_PARTITION_BUDGET_BYTES` bound what each partition holds.
+Without a partition span they bound its replay exposure: the events and bytes the settlement reports as uncommitted for it.
 Both are required: the consumer does not start without them.
 When either axis reaches its limit after a poll, the consumer pauses that partition's fetch through the Kafka client; when a commit brings both axes back under `CONSUMER_PARTITION_BUDGET_LOW_WATERMARK` (a fraction of the budget, default 0.8), it resumes.
 The hysteresis matters because a pause purges the partition's fetched messages from librdkafka's queue and a resume refetches them.
@@ -63,6 +66,30 @@ The budget is a fixed amount per partition, not a share of a pod-wide amount, so
 `ingestion_consumer_budget_paused_partitions` gauges how many partitions are paused and `ingestion_consumer_budget_pauses_total{topic,partition}` counts pauses; read them against `ingestion_lag_ms`.
 `ingestion_consumer_budget_pause_seconds` records how long each pause lasted, when it ends at a resume or at the revoke of its partition.
 A pause that has not ended shows in `ingestion_consumer_budget_paused_partitions` and in the commit age.
+
+### Partition span
+
+Without a span, finished work that waits behind one unfinished offset counts toward the budget, so one slow message can pause a partition whose other messages are done.
+`CONSUMER_PARTITION_SPAN_EVENTS` and `CONSUMER_PARTITION_SPAN_BYTES` separate the two limits:
+
+- The budget bounds the open charge: delivered messages that have not completed, whose bodies the consumer still holds.
+- The span bounds the uncommitted charge, which is the replay after a restart, a rebalance, or a drain that times out.
+
+A partition pauses when its open charge reaches the budget or its uncommitted charge reaches the span.
+It resumes when both are under the low watermark of their limit.
+A completion lowers the open charge without a commit, so the consumer checks the resume after each completion as well as after each commit.
+A commit is not needed, and none may come: the pacer hands out nothing while an unfinished offset holds the frontier.
+A partition paused at its span resumes only after a commit, because only a commit lowers the uncommitted charge.
+With the span set, a partition at its budget can pause and resume once per (1 − low watermark) × budget of completed work, not once per commit interval, and each pause drops the partition's prefetched messages.
+Lower `CONSUMER_PARTITION_BUDGET_LOW_WATERMARK` to slow the cycle.
+
+Both span axes must be set, or neither, and each must be at least its budget axis, or the consumer does not start.
+The span also needs the in-flight span, which bounds the uncommitted charge of the whole pod (see Polling).
+`0`, the default, turns the span off.
+`ingestion_consumer_budget_pauses_total` counts pauses that start at the budget, and `ingestion_consumer_span_pauses_total{topic,partition}` counts pauses that start at the span.
+A charge that reaches both counts as a budget pause.
+`ingestion_consumer_budget_paused_partitions` and `ingestion_consumer_budget_pause_seconds` include span pauses.
+A budget pause that the span still holds once its open charge is back under the budget also counts once as a span pause, and logs `transition=span_hold`.
 
 ## Polling
 
@@ -82,12 +109,19 @@ Any other offset out of order still reaches the ledger, which rejects it and sto
 `ingestion_consumer_redelivered_messages_total{topic,partition}` counts the dropped messages, and each drop logs a warning with its offset.
 
 The consumer admits polls without waiting on any of them.
-The partition budget bounds each partition's replay exposure, and the in-flight limit bounds the whole pod: `CONSUMER_IN_FLIGHT_EVENTS` and `CONSUMER_IN_FLIGHT_BYTES` count the uncommitted charge of every partition, as the partition budget counts it.
-The limit is approximate: it stops reading, and the poll in progress still completes, so the uncommitted charge can pass the limit by one poll. One poll holds at most `CONSUMER_BATCH_SIZE` events and `CONSUMER_BATCH_SIZE_KB` plus one message; with the byte bound off, its bytes are bounded only by the batch size times the largest message.
-Room frees when a commit hands out offsets, as it does for the partition budget, not when a completion arrives.
-At the limit the loop stops reading Kafka until a commit frees room, and rebalance callbacks wait with it, so size the limit above the budget times the partitions a pod holds.
+The partition budget bounds each partition, and the in-flight limit bounds the whole pod: `CONSUMER_IN_FLIGHT_EVENTS` and `CONSUMER_IN_FLIGHT_BYTES` count the uncommitted charge of every partition, as the partition budget counts it.
+With the partition span set they count the open charge instead, which bounds the message bodies the pod holds.
+The limit is approximate: it stops reading, and the poll in progress still completes, so the counted charge can pass the limit by one poll. One poll holds at most `CONSUMER_BATCH_SIZE` events and `CONSUMER_BATCH_SIZE_KB` plus one message; with the byte bound off, its bytes are bounded only by the batch size times the largest message.
+Without the span, room frees when a commit hands out offsets, as it does for the partition budget, not when a completion arrives.
+With the span set, room frees when a completion arrives.
+With the span set, `CONSUMER_IN_FLIGHT_SPAN_EVENTS` and `CONSUMER_IN_FLIGHT_SPAN_BYTES` bound the uncommitted charge of every partition, which a restart replays, because the in-flight limit no longer does.
+At the in-flight span the loop stops reading until a commit hands out offsets, as it does at the limit without the span.
+The in-flight span is required with the partition span and refused without it, and on every axis it must be at least both the in-flight limit and the partition span.
+Size it above the span times the partitions that can wait behind an unfinished offset at once, because each of them can hold up to its span, and at the in-flight span every partition stops reading, healthy ones included.
+At the limit the loop stops reading Kafka until room frees, and rebalance callbacks wait with it, so size the limit above the budget times the partitions a pod holds.
 The budget and the limit each need both their events and bytes settings, or the consumer does not start. A message with no key, value or headers charges zero bytes, so a byte-only limit admits any number of them.
-`ingestion_consumer_in_flight_limit_reached_total` counts each time the loop stops reading at the limit; the `kafka_consumer_ledger_uncommitted_*` gauges show each partition's share.
+`ingestion_consumer_in_flight_limit_reached_total` counts each time the loop stops reading at the limit; the `kafka_consumer_ledger_uncommitted_*` gauges show each partition's share, or the `kafka_consumer_ledger_open_*` gauges with the span set.
+`ingestion_consumer_in_flight_span_reached_total` counts each time the loop stops reading at the in-flight span.
 
 ## Revoke drain
 

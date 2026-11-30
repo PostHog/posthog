@@ -663,6 +663,13 @@ fn make_kafka_consumer_with_context(
 }
 
 /// Each FakeWorker serves gRPC on its HTTP port + 1; a 10 s ack timeout (production: 60 s) so a stalled request fences quickly.
+/// Production pairs the partition span with a bounded in-flight span. The
+/// harness leaves it unbounded, so that only the partition limits stop a
+/// partition's reads.
+fn in_flight_span(partition_budget: &BudgetLimits) -> Option<ChargeLimit> {
+    partition_budget.has_span().then(ChargeLimit::unset)
+}
+
 fn test_transport() -> GrpcTransport {
     GrpcTransport::new(GrpcPort::OffsetFromHttp(1), Duration::from_secs(10))
 }
@@ -930,6 +937,31 @@ impl Harness {
         .await
     }
 
+    /// The first frontier commits at once and the next one an hour later, so
+    /// within a test only a completion can resume a paused partition.
+    async fn start_with_an_hourly_commit_interval(
+        topic: &str,
+        partition_budget: BudgetLimits,
+    ) -> Self {
+        Self::start_inner(
+            topic,
+            1,
+            1,
+            Duration::from_secs(60),
+            fast_registry_config(),
+            0,
+            ComponentOptions::new(),
+            common::PRODUCTION_PACK_TARGETS,
+            None,
+            Duration::from_secs(3600),
+            partition_budget,
+            ChargeLimit::new(NonZeroU64::new(1_000), NonZeroU64::new(UNBOUNDED_BYTES)),
+            REVOKE_DRAIN_TIMEOUT,
+            RebalanceMode::Eager,
+        )
+        .await
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn start_inner(
         topic: &str,
@@ -1010,7 +1042,8 @@ impl Harness {
                 revoke_drain_timeout,
             },
             handle,
-        );
+        )
+        .with_in_flight_span(in_flight_span(&partition_budget));
         let observer = consumer.batcher_observer();
         spawn_reaper(
             Arc::clone(&registry),
@@ -1128,7 +1161,8 @@ impl Harness {
                 revoke_drain_timeout: self.revoke_drain_timeout,
             },
             handle,
-        );
+        )
+        .with_in_flight_span(in_flight_span(&self.partition_budget));
         self.observer = consumer.batcher_observer();
         spawn_reaper(
             Arc::clone(&registry),
@@ -1221,7 +1255,8 @@ impl Harness {
                 revoke_drain_timeout: self.revoke_drain_timeout,
             },
             handle,
-        );
+        )
+        .with_in_flight_span(in_flight_span(&self.partition_budget));
         let task = tokio::spawn(async move { consumer.process().await });
         SecondConsumer {
             shutdown,
@@ -2813,6 +2848,32 @@ fn uncommitted_offsets(metrics: &Snapshotter, topic: &str, partition: i32) -> Op
         })
 }
 
+fn budget_pauses(metrics: &Snapshotter, topic: &str, partition: i32) -> u64 {
+    let partition = partition.to_string();
+    metrics
+        .snapshot()
+        .into_vec()
+        .into_iter()
+        .find_map(|(key, _, _, value)| {
+            let key = key.key();
+            let labeled = |name: &str, expected: &str| {
+                key.labels()
+                    .any(|label| label.key() == name && label.value() == expected)
+            };
+            if key.name() != "ingestion_consumer_budget_pauses_total"
+                || !labeled("topic", topic)
+                || !labeled("partition", &partition)
+            {
+                return None;
+            }
+            match value {
+                DebugValue::Counter(count) => Some(count),
+                _ => None,
+            }
+        })
+        .unwrap_or_default()
+}
+
 const STALL_KEYS: [(i32, &str); 2] = [(0, "user-a"), (1, "user-b")];
 
 async fn stall_two_partitions_on_two_workers(
@@ -2994,6 +3055,56 @@ async fn a_partition_at_its_budget_does_not_pause_another() {
         || harness.committed_offset(stalled) == Some(10),
     )
     .await;
+
+    harness.stop().await;
+}
+
+#[tokio::test]
+async fn a_partition_paused_on_open_charge_fetches_again_before_its_next_commit() {
+    let metrics = metrics();
+    let topic = format!("e2e-partition-span-{}", Uuid::new_v4());
+    let budget = BudgetLimits::new(NonZeroU64::new(5), NonZeroU64::new(UNBOUNDED_BYTES), 0.5)
+        .and_then(|budget| {
+            budget.with_span(NonZeroU64::new(1_000), NonZeroU64::new(UNBOUNDED_BYTES))
+        })
+        .expect("a valid budget");
+    let harness = Harness::start_with_an_hourly_commit_interval(&topic, budget).await;
+    let producer = make_producer();
+
+    produce(&producer, &topic, 0, "tok", "user-a", 0).await;
+    wait_until(
+        Duration::from_secs(10),
+        "the first commit, an hour before the next one is due",
+        || harness.committed_offset(0) == Some(1),
+    )
+    .await;
+
+    let guard = harness.workers[0].block().await;
+    for seq in 1..6usize {
+        produce(&producer, &topic, 0, "tok", "user-a", seq).await;
+    }
+    wait_until(
+        Duration::from_secs(10),
+        "the open charge to pause the partition",
+        || budget_pauses(metrics, &topic, 0) == 1,
+    )
+    .await;
+    for seq in 6..11usize {
+        produce(&producer, &topic, 0, "tok", "user-a", seq).await;
+    }
+
+    drop(guard);
+    wait_until(
+        Duration::from_secs(10),
+        "the partition to resume and process what it fetches after the pause",
+        || harness.workers[0].count() == 11,
+    )
+    .await;
+    assert_eq!(
+        harness.committed_offset(0),
+        Some(1),
+        "the completions resumed the partition, not a commit"
+    );
 
     harness.stop().await;
 }

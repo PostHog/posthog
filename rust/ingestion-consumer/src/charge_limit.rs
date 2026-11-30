@@ -33,6 +33,16 @@ impl ChargeLimit {
             || self.bytes.is_some_and(|limit| charge.bytes >= limit)
     }
 
+    /// An unset axis has no limit, so it is at least any other.
+    pub(crate) fn at_least(&self, other: &ChargeLimit) -> bool {
+        let axis_at_least = |this: Option<u64>, other: Option<u64>| match (this, other) {
+            (None, _) => true,
+            (Some(_), None) => false,
+            (Some(this), Some(other)) => this >= other,
+        };
+        axis_at_least(self.events, other.events) && axis_at_least(self.bytes, other.bytes)
+    }
+
     pub(crate) fn scaled(&self, fraction: f64) -> Self {
         let scale = |limit: u64| ((limit as f64 * fraction) as u64).clamp(1, limit);
         Self {
