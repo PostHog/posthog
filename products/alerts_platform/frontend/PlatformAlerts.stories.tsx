@@ -14,6 +14,8 @@ import {
     AlertRouteApi,
     AlertRouteMatchApi,
     PlatformAlertConfigurationApi,
+    PlatformAlertDestinationApi,
+    PlatformAlertEventApi,
 } from './generated/api.schemas'
 import { routingUrl } from './routing/platformAlertRoutingFormat'
 
@@ -249,6 +251,96 @@ const ROUTES: AlertRouteApi[] = [
     },
 ]
 
+function drawerGroup(
+    index: number,
+    service: string,
+    firingSince: string | null
+): PlatformAlertConfigurationApi['alerts'][number] {
+    return {
+        id: `0192a5b0-0000-7000-8000-00000000090${index}`,
+        grouping_key: `{"service_name":"${service}"}`,
+        state: firingSince ? 'firing' : 'not_firing',
+        firing_started_at: firingSince,
+        last_notified_at: firingSince,
+        snooze_until: null,
+        labels: { service_name: service },
+    }
+}
+
+const DRAWER_CONFIGURATION: PlatformAlertConfigurationApi = {
+    ...CONFIGURATION,
+    id: '0192a5b0-0000-7000-8000-000000000009',
+    name: 'Checkout errors above 10 in 5 min',
+    owner: 'platform',
+    legacy_configuration_id: null,
+    check_interval_minutes: 5,
+    labels: { team: 'infra', severity: 'critical' },
+    annotations: {
+        summary: 'Checkout errors are above normal.',
+        runbook_url: 'https://example.com/runbooks/checkout',
+    },
+    last_checked_at: '2026-10-05T11:55:00Z',
+    state_timeline: [
+        { start: '2026-10-04T12:00:00Z', end: '2026-10-04T15:00:00Z', state: 'not_firing', enabled: true },
+        { start: '2026-10-04T15:00:00Z', end: '2026-10-04T15:30:00Z', state: 'firing', enabled: true },
+        { start: '2026-10-04T15:30:00Z', end: '2026-10-05T11:42:00Z', state: 'not_firing', enabled: true },
+        { start: '2026-10-05T11:42:00Z', end: '2026-10-05T12:00:00Z', state: 'firing', enabled: true },
+    ],
+    grouping: { mode: 'by_result_labels', keys: ['service_name'], max_instances: 100, on_overflow: 'degrade_visible' },
+    alerts: [
+        drawerGroup(1, 'checkout', '2026-10-05T11:42:00Z'),
+        drawerGroup(2, 'cart', '2026-10-05T11:50:00Z'),
+        drawerGroup(3, 'payments-api', null),
+        drawerGroup(4, 'search', null),
+    ],
+}
+
+const DRAWER_DESTINATIONS: PlatformAlertDestinationApi[] = [
+    {
+        id: '0192a5b0-0000-7000-8000-000000000911',
+        type: 'webhook',
+        enabled: true,
+        event_kinds: ['firing', 'resolved'],
+        webhook_url: 'https://hooks.example.com/checkout',
+    },
+    {
+        id: '0192a5b0-0000-7000-8000-000000000912',
+        type: 'pagerduty',
+        enabled: true,
+        event_kinds: ['firing', 'resolved', 'errored', 'broken'],
+        pagerduty_routing_key: '••••b7e1',
+        pagerduty_severity: 'critical',
+        pagerduty_region: 'us',
+    },
+]
+
+function drawerEvent(
+    occurredAt: string,
+    group: PlatformAlertConfigurationApi['alerts'][number],
+    previousState: PlatformAlertEventApi['state'],
+    state: PlatformAlertEventApi['state'],
+    value: number
+): PlatformAlertEventApi {
+    return {
+        occurred_at: occurredAt,
+        kind: 'check',
+        previous_state: previousState,
+        state,
+        value,
+        error_message: null,
+        grouping_key: group.grouping_key,
+        condition: {},
+    }
+}
+
+const [CHECKOUT_GROUP, CART_GROUP] = DRAWER_CONFIGURATION.alerts
+const DRAWER_EVENTS: PlatformAlertEventApi[] = [
+    drawerEvent('2026-10-05T11:50:00Z', CART_GROUP, 'not_firing', 'firing', 14),
+    drawerEvent('2026-10-05T11:42:00Z', CHECKOUT_GROUP, 'not_firing', 'firing', 23),
+    drawerEvent('2026-10-04T15:30:00Z', CHECKOUT_GROUP, 'firing', 'not_firing', 3),
+    drawerEvent('2026-10-04T15:00:00Z', CHECKOUT_GROUP, 'not_firing', 'firing', 12),
+]
+
 const meta: Meta = {
     component: App,
     title: 'Scenes-App/PlatformAlerts',
@@ -275,6 +367,10 @@ const meta: Meta = {
                 [`/api/projects/:team_id/platform_alerts/${CONFIGURATION.id}/`]: CONFIGURATION,
                 [`/api/projects/:team_id/platform_alerts/${GROUPED_CONFIGURATION.id}/`]: GROUPED_CONFIGURATION,
                 [`/api/projects/:team_id/platform_alerts/${ROUTED_CONFIGURATION.id}/`]: ROUTED_CONFIGURATION,
+                [`/api/projects/:team_id/platform_alerts/${DRAWER_CONFIGURATION.id}/`]: DRAWER_CONFIGURATION,
+                [`/api/projects/:team_id/platform_alerts/${DRAWER_CONFIGURATION.id}/events/`]: DRAWER_EVENTS,
+                [`/api/projects/:team_id/platform_alerts/${DRAWER_CONFIGURATION.id}/destinations/`]:
+                    DRAWER_DESTINATIONS,
                 '/api/projects/:team_id/platform_alert_receivers/': RECEIVERS,
                 '/api/projects/:team_id/platform_alert_routes/': ROUTES,
             },
@@ -519,5 +615,51 @@ export const DetailWithRouting: Story = {
     },
     play: async ({ canvasElement }) => {
         await within(canvasElement).findByText('Infra incidents')
+    },
+}
+
+const DRAWER_PARAMETERS = {
+    pageUrl: `${urls.platformAlerts()}?alert_id=${DRAWER_CONFIGURATION.id}`,
+    featureFlags: [FEATURE_FLAGS.PLATFORM_ALERTS, FEATURE_FLAGS.PLATFORM_ALERTS_ROUTING],
+    testOptions: { snapshotBrowsers: [] },
+}
+
+// The drawer keeps its tab in component state, so each story clicks it. A native click, for the reason in
+// DetailGroupedSnoozeMenuOpen.
+async function openDrawerTab(tab: string): Promise<void> {
+    const body = within(document.body)
+    await body.findByText(DRAWER_CONFIGURATION.name, { selector: '[data-attr="platform-alert-drawer"] *' })
+    ;(await body.findByRole('tab', { name: tab })).click()
+}
+
+export const DrawerOverview: Story = {
+    parameters: DRAWER_PARAMETERS,
+    play: async () => {
+        await within(document.body).findByText('Service: checkout')
+    },
+}
+
+export const DrawerConfiguration: Story = {
+    parameters: DRAWER_PARAMETERS,
+    play: async () => {
+        await openDrawerTab('Configuration')
+        await within(document.body).findByText('https://example.com/runbooks/checkout')
+    },
+}
+
+export const DrawerNotifications: Story = {
+    parameters: DRAWER_PARAMETERS,
+    play: async () => {
+        await openDrawerTab('Notifications')
+        await within(document.body).findByText('https://hooks.example.com/checkout')
+        await within(document.body).findByText('Infra incidents')
+    },
+}
+
+export const DrawerHistory: Story = {
+    parameters: DRAWER_PARAMETERS,
+    play: async () => {
+        await openDrawerTab('History')
+        await within(document.body).findAllByText('23')
     },
 }
