@@ -1,8 +1,11 @@
 import uuid
+from datetime import timedelta
 from typing import Any
 
 from posthog.test.base import BaseTest
 from unittest import mock
+
+from django.utils import timezone
 
 from parameterized import parameterized
 
@@ -72,15 +75,23 @@ class TestWebhookSubscriptionStaleCheck(BaseTest):
         )
 
     def _create_webhook_schema(
-        self, source: ExternalDataSource, name: str, table: DataWarehouseTable | None = None
+        self,
+        source: ExternalDataSource,
+        name: str,
+        table: DataWarehouseTable | None = None,
+        synced_days_ago: int | None = None,
+        status: str | None = None,
+        sync_type: str = ExternalDataSchema.SyncType.WEBHOOK,
     ) -> ExternalDataSchema:
         return ExternalDataSchema.objects.create(
             name=name,
             team=self.team,
             source=source,
-            sync_type=ExternalDataSchema.SyncType.WEBHOOK,
+            sync_type=sync_type,
             should_sync=True,
             table=table,
+            status=status,
+            last_synced_at=None if synced_days_ago is None else timezone.now() - timedelta(days=synced_days_ago),
         )
 
     def _detect(self, source_impl: _FakeStripeSource) -> list[dict]:
@@ -143,3 +154,87 @@ class TestWebhookSubscriptionStaleCheck(BaseTest):
         self._create_webhook_schema(source, "charge")
 
         assert self._detect(_FakeStripeSource(None, exists=False, error="cannot read webhook endpoint")) == []
+
+    @parameterized.expand(
+        [
+            ("deliveries_stopped_while_polled_table_syncs", 10, None, 5, None, 1, True),
+            ("delivery_landed_recently", 2, None, 5, None, 1, False),
+            ("other_webhook_table_still_receives", 10, 2, 5, None, 1, False),
+            ("polled_table_also_quiet", 10, None, 5, None, 10, False),
+            ("no_polled_table", 10, None, 5, None, None, False),
+            ("never_loaded_rows", 10, None, 0, None, 1, False),
+            ("already_failed", 10, None, 5, ExternalDataSchema.Status.FAILED, 1, False),
+            ("paused", 10, None, 5, ExternalDataSchema.Status.PAUSED, 1, False),
+        ]
+    )
+    def test_flags_webhook_tables_that_stopped_receiving_deliveries(
+        self,
+        _name: str,
+        webhook_days_ago: int,
+        other_webhook_days_ago: int | None,
+        webhook_rows: int,
+        webhook_status: str | None,
+        polled_days_ago: int | None,
+        flagged: bool,
+    ) -> None:
+        source = self._create_webhook_source()
+        self._create_webhook_schema(
+            source,
+            "customer",
+            table=self._table_with_rows("customer_tbl", webhook_rows),
+            synced_days_ago=webhook_days_ago,
+            status=webhook_status,
+        )
+        if other_webhook_days_ago is not None:
+            self._create_webhook_schema(
+                source,
+                "invoice",
+                table=self._table_with_rows("invoice_tbl", 5),
+                synced_days_ago=other_webhook_days_ago,
+            )
+        if polled_days_ago is not None:
+            self._create_webhook_schema(
+                source,
+                "event",
+                table=self._table_with_rows("event_tbl", 5),
+                synced_days_ago=polled_days_ago,
+                sync_type=ExternalDataSchema.SyncType.INCREMENTAL,
+            )
+
+        payloads = self._detect(_FakeStripeSource(["*"]))
+
+        if flagged:
+            assert payloads == [
+                {
+                    "pipeline_type": "external_data_webhook",
+                    "pipeline_id": str(source.pk),
+                    "pipeline_name": "Stripe",
+                    "source_type": "Stripe",
+                    "affected_schemas": [],
+                    "missing_events": [],
+                    "stalled_schemas": ["customer"],
+                }
+            ]
+        else:
+            assert payloads == []
+
+    def test_reports_subscription_gap_and_stalled_tables_as_one_issue(self) -> None:
+        source = self._create_webhook_source()
+        self._create_webhook_schema(source, "charge", synced_days_ago=10)
+        self._create_webhook_schema(
+            source, "customer", table=self._table_with_rows("customer_tbl", 5), synced_days_ago=10
+        )
+        self._create_webhook_schema(
+            source,
+            "event",
+            table=self._table_with_rows("event_tbl", 5),
+            synced_days_ago=1,
+            sync_type=ExternalDataSchema.SyncType.INCREMENTAL,
+        )
+
+        payloads = self._detect(_FakeStripeSource(["customer.created"]))
+
+        assert len(payloads) == 1
+        assert payloads[0]["affected_schemas"] == ["charge"]
+        assert payloads[0]["missing_events"] == ["charge.succeeded"]
+        assert payloads[0]["stalled_schemas"] == ["customer"]
