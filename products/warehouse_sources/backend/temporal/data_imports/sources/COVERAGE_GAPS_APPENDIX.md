@@ -703,7 +703,7 @@ Note (2026-11-19): Read the Dashboard REST page as .md plus the Experiment Manag
 
 ## Anthropic — gaps
 
-Today (27): `analytics_artifact_activity`, `analytics_chat_project_usage`, `analytics_connector_usage`, `analytics_cost`, `analytics_plugin_usage`, `analytics_skill_usage`, `analytics_summaries`, `analytics_usage`, `analytics_user_activity`, `analytics_user_cost`, `analytics_user_usage`, `api_keys`, `claude_code_analytics`, `claude_code_model_breakdown`, `cost_report`, `invites`, `organization`, `rbac_group_members`, `rbac_groups`, `rbac_role_permissions`, `rbac_roles`, `spend_limits`, `spend_limits_effective`, `usage_report`, `users`, `workspace_members`, `workspaces`
+Today (31): `analytics_artifact_activity`, `analytics_chat_project_usage`, `analytics_connector_usage`, `analytics_cost`, `analytics_plugin_usage`, `analytics_skill_usage`, `analytics_summaries`, `analytics_usage`, `analytics_user_activity`, `analytics_user_cost`, `analytics_user_usage`, `api_keys`, `claude_code_analytics`, `claude_code_model_breakdown`, `cost_report`, `invites`, `organization`, `plugin_marketplaces`, `plugins`, `rate_limits`, `rbac_group_members`, `rbac_groups`, `rbac_role_permissions`, `rbac_roles`, `spend_limit_increase_requests`, `spend_limits`, `spend_limits_effective`, `usage_report`, `users`, `workspace_members`, `workspaces`
 
 Diffed against: <https://platform.claude.com/llms.txt>
 
@@ -728,11 +728,11 @@ Re-audited 2026-11-19 against: <https://platform.claude.com/llms.txt>
 - [x] `Spend limits (GET /v1/organizations/spend_limits)` — organization and workspace spend limit definitions behind the effective rows (medium) → `spend_limits` (full refresh, beta header `spend-limit-reads-2026-09-26`, off by default)
 - [x] `Cost by dimension (GET /v1/organizations/analytics/cost)` — USD cost over a date range broken out by dimension, beyond the legacy cost_report (medium) → `analytics_cost` (incremental per day, beta header `analytics-usage-cost-2026-08-24`, off by default)
 - [x] `Token usage by dimension (GET /v1/organizations/analytics/usage)` — token usage over a date range broken out by dimension (medium) → `analytics_usage` (incremental per day, beta header `analytics-usage-cost-2026-08-24`, off by default)
-- [ ] `Rate limits (GET /v1/organizations/rate_limits)` — Messages API rate-limit groups per model family, to compare with usage_report (medium)
+- [x] `Rate limits (GET /v1/organizations/rate_limits)` — Messages API rate-limit groups per model family, to compare with usage_report (medium) → `rate_limits` (full refresh, Admin API key, on by default)
 - [ ] `Workspace rate limits (GET /v1/organizations/workspaces/{workspace_id}/rate_limits)` — per-workspace overrides, fan-out over the synced workspaces (low)
-- [ ] `Spend limit increase requests (GET /v1/organizations/spend_limit_increase_requests)` — requests members raised to lift a limit, with a live spend summary when pending (low)
-- [ ] `Plugins (GET /v1/organizations/plugins)` — plugin inventory that analytics_plugin_usage rows refer to (low)
-- [ ] `Plugin marketplaces (GET /v1/organizations/plugin_marketplaces)` — marketplaces that the organization's plugins live in (low)
+- [x] `Spend limit increase requests (GET /v1/organizations/spend_limit_increase_requests)` — requests members raised to lift a limit, with a live spend summary when pending (low) → `spend_limit_increase_requests` (full refresh, Claude Enterprise `read:spend_limits`, off by default)
+- [x] `Plugins (GET /v1/organizations/plugins)` — plugin inventory that analytics_plugin_usage rows refer to (low) → `plugins` (full refresh, Claude Enterprise `read:plugins`, beta header `ce-plugins-2026-09-01`, off by default)
+- [x] `Plugin marketplaces (GET /v1/organizations/plugin_marketplaces)` — marketplaces that the organization's plugins live in (low) → `plugin_marketplaces` (full refresh, Claude Enterprise `read:plugins`, beta header `ce-plugins-2026-09-01`, off by default)
 
 Note (2026-11-19): Listed every page in llms.txt under beta/organization and analytics, read the list pages as .md, and diffed against the 23 tables. Paths are taken from each page's GET line. Spend limit, rate limit and plugin pages did not state their key scope in the fetched text, so an implementer must check whether the current Admin key reaches them. Federation, MCP tunnels, external keys, telemetry destinations, webhooks, Claude Tag and the Compliance API were excluded as config or a separate credential. Service accounts remain OAuth only, as noted before.
 
@@ -860,7 +860,7 @@ Note: docs.appdynamics.com now serves an SPA shell and presents a broken TLS cha
 
 ## Appfigures — gaps
 
-Today (19): `ads_report`, `adspend_report`, `aso_keywords`, `aso_stats`, `categories`, `countries`, `estimates_report`, `events`, `featured`, `payments_report`, `products`, `ranks`, `ratings_report`, `revenue_report`, `reviews`, `sales_report`, `stores`, `subscriptions_report`, `usage_report`
+Today (23): `ads_report`, `adspend_report`, `aso_keywords`, `aso_stats`, `categories`, `complementary_apps`, `countries`, `demographics`, `estimates_report`, `events`, `external_accounts`, `featured`, `payments_report`, `products`, `ranks`, `ratings_report`, `revenue_report`, `reviews`, `sales_report`, `search_ads_keywords`, `stores`, `subscriptions_report`, `usage_report`
 
 Diffed against: <https://docs.appfigures.com/api/reference/v2>
 
@@ -881,11 +881,11 @@ Note: The v2 reference index lists the complete resource set; each candidate bel
 
 Re-audited 2026-11-19
 
-- [ ] `External accounts (GET /external_accounts)` — lists the connected store and ad accounts behind the synced reports, so report rows can be tied to a source account (medium)
-- [ ] `Search Ads keywords (GET /search-ads/products; GET /search-ads)` — paid Apple Search Ads keywords an app appears for, and which apps bid on a keyword, with estimated impression share (low)
+- [x] `External accounts (GET /external_accounts)` — lists the connected store and ad accounts behind the synced reports, so report rows can be tied to a source account (medium) — synced as `external_accounts`, full refresh. Built 2026-11-29.
+- [x] `Search Ads keywords (GET /search-ads/products; GET /search-ads)` — paid Apple Search Ads keywords an app appears for, and which apps bid on a keyword, with estimated impression share (low) — /search-ads/products synced as `search_ads_keywords`, the latest snapshot fanned out over the account's App Store products and the countries set on the source, full refresh, off by default. /search-ads skipped: it needs a keyword term as input, so it would be a second fan-out over every keyword the first route returns. Built 2026-11-29.
 - [ ] `Installed SDKs (GET /products/{product_id}/sdks)` — which mobile SDKs each app has installed, with first and last seen dates; fan-out over products (low)
-- [ ] `Demographics (GET /demographics)` — estimated age and gender counts per app from reviews; needs at least 50 reviews (low)
-- [ ] `Complementary apps (GET /complementary-apps)` — apps that share an audience with a product, with overlap scores; useful for competitor discovery (low)
+- [x] `Demographics (GET /demographics)` — estimated age and gender counts per app from reviews; needs at least 50 reviews (low) — synced as `demographics`, up to 50 products per request, full refresh, off by default (Public Data add-on, 5 partner credits per request). Built 2026-11-29.
+- [x] `Complementary apps (GET /complementary-apps)` — apps that share an audience with a product, with overlap scores; useful for competitor discovery (low) — synced as `complementary_apps`, one row per product, category and app, full refresh, off by default (Public Data add-on, 5 partner credits per request). Built 2026-11-29.
 
 Note (2026-11-19): Read the reference sidebar and each page for /search-ads, /demographics, /complementary-apps, /products/{id}/sdks, /users, /external_accounts, /usage and /. All report routes are already synced. Excluded /users (account admin plus writes), /usage (API credit meter) and the root route. The Search Ads, demographics, complementary-apps and SDK routes need the public:read scope and the Public Data add-on, like featured.
 
@@ -970,7 +970,7 @@ Note (2026-11-19): Parsed the Axon Campaign Management API page (all list endpoi
 
 ## AppsFlyer — gaps
 
-Today (24): `ad_revenue`, `ad_revenue_organic`, `ad_revenue_retargeting`, `blocked_in_app_events`, `blocked_installs`, `daily_report`, `geo_report`, `in_app_event_postbacks`, `in_app_events`, `in_app_events_organic`, `in_app_events_retargeting`, `install_postbacks`, `installs`, `installs_organic`, `installs_retargeting`, `master_report`, `partners_report`, `post_attribution_installs`, `reinstalls`, `reinstalls_organic`, `retargeting_in_app_event_postbacks`, `retargeting_install_postbacks`, `skan_performance_report`, `uninstall_events`
+Today (28): `ad_revenue`, `ad_revenue_organic`, `ad_revenue_retargeting`, `blocked_clicks`, `blocked_in_app_events`, `blocked_install_postbacks`, `blocked_installs`, `daily_report`, `geo_report`, `in_app_event_postbacks`, `in_app_events`, `in_app_events_organic`, `in_app_events_retargeting`, `install_postbacks`, `installs`, `installs_organic`, `installs_retargeting`, `master_report`, `partners_report`, `post_attribution_in_app_events`, `post_attribution_installs`, `reinstalls`, `reinstalls_organic`, `retargeting_in_app_event_postbacks`, `retargeting_install_postbacks`, `skan_performance_report`, `uninstall_events`, `uninstall_events_organic`
 
 Diffed against: <https://dev.appsflyer.com/hc/reference>
 
@@ -991,14 +991,16 @@ Note: PostHog exposes three aggregate Pull API v5 reports (daily, geo, partners)
 
 Re-audited 2026-11-19 against: <https://dev.appsflyer.com/hc/reference/overview>
 
-- [ ] `Blocked clicks (GET /api/raw-data/export/app/{app-id}/blocked_clicks_report/v5)` — Protect360 blocked click rows, the top of the fraud funnel before blocked installs (medium)
-- [ ] `Post-attribution in-app events (GET /api/raw-data/export/app/{app-id}/fraud-post-inapps/v5)` — in-app events flagged as fraud after attribution, pairs with post_attribution_installs (medium)
-- [ ] `Organic uninstalls (GET /api/raw-data/export/app/{app-id}/organic_uninstall_events_report/v5)` — uninstall events for organic users, needed for net retention beside uninstall_events (medium)
-- [ ] `Blocked install postbacks (GET /api/raw-data/export/app/{app-id}/blocked_install_postbacks/v5)` — postbacks sent for installs Protect360 blocked, for reconciling partner counts (low)
+- [x] `Blocked clicks (GET /api/raw-data/export/app/{app-id}/blocked_clicks_report/v5)` — Protect360 blocked click rows, the top of the fraud funnel before blocked installs (medium)
+- [x] `Post-attribution in-app events (GET /api/raw-data/export/app/{app-id}/fraud-post-inapps/v5)` — in-app events flagged as fraud after attribution, pairs with post_attribution_installs (medium)
+- [x] `Organic uninstalls (GET /api/raw-data/export/app/{app-id}/organic_uninstall_events_report/v5)` — uninstall events for organic users, needed for net retention beside uninstall_events (medium)
+- [x] `Blocked install postbacks (GET /api/raw-data/export/app/{app-id}/blocked_install_postbacks/v5)` — postbacks sent for installs Protect360 blocked, for reconciling partner counts (low)
 - [ ] `SKAN aggregated postbacks by arrival date (GET /api/skadnetworks-postbacks/v3/data/app/{app_id})` — SKAN postback counts by arrival date, a different grain from skan_performance_report (low)
 - [ ] `Audit logs (GET /api/audit/v1.0/logs)` — who changed account settings and when (low)
 
 Note (2026-11-19): Parsed the ~170 reference slugs from the Readme nav on the overview page and opened each candidate page to read its path. Everything in the existing appendix is built. The new gaps are the remaining raw-data v5 reports (same async CSV pull pattern as the existing ones) plus SKAN postback arrival and audit logs. Excluded S2S event posting, OneLink, audiences, app management, DSR, click signing, and credential config endpoints.
+
+Note (2026-11-29): Built the four raw-data v5 gaps as `blocked_clicks`, `post_attribution_in_app_events`, `uninstall_events_organic` and `blocked_install_postbacks`. Organic uninstalls sync incrementally on `event_time`. Blocked clicks, post-attribution in-app events and blocked install postbacks are full refresh only: a click row has no AppsFlyer ID to merge on, fraud detection arrives after the event time, and a postback can repeat.
 
 ## Appsignal — gaps
 
@@ -1110,8 +1112,8 @@ Diffed against: <https://docs.asaas.com/reference/llms.txt>
 - [x] `Financial statement (GET /v3/financialTransactions)` — reconciles account credits, debits, and fees to calculate cash movements (high)
 - [x] `Invoices (GET /v3/invoices)` — connects fiscal invoice status and tax details to customers and payments (high)
 - [x] `Received splits (GET /v3/payments/splits/received)` — measures marketplace revenue received from payments created by other accounts (high)
-- [ ] `Anticipations (GET /v3/anticipations)` — measures receivable advances, financing costs, and their effects on cash flow (medium)
-- [ ] `Paid splits (GET /v3/payments/splits/paid)` — adds settlement dates and account relationships beyond the split details embedded in Payments (medium)
+- [x] `Anticipations (GET /v3/anticipations)` — measures receivable advances, financing costs, and their effects on cash flow (medium)
+- [x] `Paid splits (GET /v3/payments/splits/paid)` — adds settlement dates and account relationships beyond the split details embedded in Payments (medium)
 - [x] `Bill payments (GET /v3/bill)` — tracks outgoing bill payments and their status for cash flow analysis (medium)
 - [x] `Payment dunnings (GET /v3/paymentDunnings)` — tracks debt recovery requests and outcomes for overdue receivables (medium)
 - [x] `Dunning event history (GET /v3/paymentDunnings/{id}/history)` — shows debt recovery progress and time spent in each state (medium)
@@ -1249,7 +1251,7 @@ Note (2026-11-19): Parsed the live OpenAPI spec (api.attio.com/openapi/api, 55 p
 
 ## Auth0 — gaps
 
-Today (13): `actions`, `clients`, `connections`, `log_streams`, `logs`, `organization_member_roles`, `organization_members`, `organizations`, `resource_servers`, `roles`, `user_roles`, `user_sessions`, `users`
+Today (16): `actions`, `clients`, `connections`, `log_streams`, `logs`, `organization_invitations`, `organization_member_roles`, `organization_members`, `organizations`, `resource_servers`, `role_permissions`, `roles`, `user_permissions`, `user_roles`, `user_sessions`, `users`
 
 Diffed against: <https://raw.githubusercontent.com/auth0/node-auth0/master/reference.md>
 
@@ -1257,9 +1259,9 @@ Diffed against: <https://raw.githubusercontent.com/auth0/node-auth0/master/refer
 - [x] `User roles (GET /api/v2/users/{id}/roles)` — connects existing users to role IDs for access and user segment analysis (high)
 - [x] `Organization member roles (GET /api/v2/organizations/{id}/members/{user_id}/roles)` — shows which roles each user holds within each customer organization (high)
 - [x] `User sessions (GET /api/v2/users/{user_id}/sessions)` — measures active sessions and connects authentication activity to devices and application clients (high)
-- [ ] `User permissions (GET /api/v2/users/{id}/permissions)` — tracks direct permission assignments and their resource servers for access analysis (medium)
-- [ ] `Role permissions (GET /api/v2/roles/{id}/permissions)` — explains the permissions granted by each existing role (medium)
-- [ ] `Organization invitations (GET /api/v2/organizations/{id}/invitations)` — measures pending and expired invitations during customer organization onboarding (medium)
+- [x] `User permissions (GET /api/v2/users/{id}/permissions)` — tracks direct permission assignments and their resource servers for access analysis (medium)
+- [x] `Role permissions (GET /api/v2/roles/{id}/permissions)` — explains the permissions granted by each existing role (medium)
+- [x] `Organization invitations (GET /api/v2/organizations/{id}/invitations)` — measures pending and expired invitations during customer organization onboarding (medium)
 
 Note: Read the official Node SDK reference and checked GET paths in its generated management resource modules. The Swagger URL returned 404, so the SDK supplied the operation inventory. Missing relationships require requests for each user, organization, role, or organization member. Excluded credential collections, authentication plumbing, settings, and user logs already covered by the tenant logs table.
 
@@ -1371,7 +1373,7 @@ Note: The wiki.awin.com URLs in the source config are dead - they now 302 to the
 
 ## AWS Batch — gaps
 
-Today (9): `compute_environments`, `consumable_resources`, `job_children`, `job_definitions`, `job_queue_snapshots`, `job_queues`, `jobs`, `scheduling_policies`, `service_jobs`
+Today (12): `compute_environments`, `consumable_resource_jobs`, `consumable_resources`, `job_children`, `job_definitions`, `job_queue_snapshots`, `job_queues`, `jobs`, `quota_shares`, `scheduling_policies`, `service_environments`, `service_jobs`
 
 Diffed against: <https://raw.githubusercontent.com/boto/botocore/develop/botocore/data/batch/2016-08-10/service-2.json>
 
@@ -1385,9 +1387,9 @@ Note: Parsed read operations, request fields, and response shapes in the officia
 
 Re-audited 2026-11-19 against: <https://raw.githubusercontent.com/boto/botocore/develop/botocore/data/batch/2016-08-10/service-2.json>
 
-- [ ] `Quota shares (ListQuotaShares, POST /v1/listquotashares; DescribeQuotaShare, POST /v1/describequotashare)` — shows how queue capacity is split between teams and workloads, which job queues alone do not explain (medium)
-- [ ] `Service environments (DescribeServiceEnvironments, POST /v1/describeserviceenvironments)` — describes the environments that service jobs run in, so service_jobs can be tied to capacity limits (medium)
-- [ ] `Jobs by consumable resource (ListJobsByConsumableResource, POST /v1/listjobsbyconsumableresource)` — maps which jobs hold or wait on each consumable resource (low)
+- [x] `Quota shares (ListQuotaShares, POST /v1/listquotashares; DescribeQuotaShare, POST /v1/describequotashare)` — shows how queue capacity is split between teams and workloads, which job queues alone do not explain (medium) — the `quota_shares` table lists the quota shares of each job queue that has a scheduling policy; ListQuotaShares returns every DescribeQuotaShare field except tags, so DescribeQuotaShare is not called
+- [x] `Service environments (DescribeServiceEnvironments, POST /v1/describeserviceenvironments)` — describes the environments that service jobs run in, so service_jobs can be tied to capacity limits (medium) — the `service_environments` table
+- [x] `Jobs by consumable resource (ListJobsByConsumableResource, POST /v1/listjobsbyconsumableresource)` — maps which jobs hold or wait on each consumable resource (low) — the `consumable_resource_jobs` table has one row per consumable resource and job
 
 Note (2026-11-19): Parsed all List/Describe/Get operations in the botocore model and removed those already built or skipped in the existing section. Quota shares are listed per job queue, so they need a fan-out over queues (a job queue must use the fair-share or quota-share strategy). ListJobsByConsumableResource needs one call per consumable resource and overlaps jobs, so it is low value.
 
@@ -1449,10 +1451,10 @@ Note: Compared the official botocore operation model with the static endpoint ma
 
 Re-audited 2026-11-19 against: <https://raw.githubusercontent.com/boto/botocore/develop/botocore/data/config/2014-11-12/service-2.json>
 
-- [ ] `Remediation configurations (DescribeRemediationConfigurations, POST /)` — shows which rules have automatic remediation, the SSM target and parameters, so remediation_execution_statuses can be read against the setup (medium)
-- [ ] `Config rule evaluation status (DescribeConfigRuleEvaluationStatus, POST /)` — gives last successful and failed evaluation times and error codes per rule, for rule health (medium)
-- [ ] `Compliance by resource (DescribeComplianceByResource, POST /)` — gives one compliance verdict per resource, with the count of non-compliant rules, without walking each rule (medium)
-- [ ] `Aggregate compliance by config rule (DescribeAggregateComplianceByConfigRules, POST /)` — gives per-rule compliance across accounts and regions for the aggregators we already read (medium)
+- [x] `Remediation configurations (DescribeRemediationConfigurations, POST /)` — shows which rules have automatic remediation, the SSM target and parameters, so remediation_execution_statuses can be read against the setup (medium)
+- [x] `Config rule evaluation status (DescribeConfigRuleEvaluationStatus, POST /)` — gives last successful and failed evaluation times and error codes per rule, for rule health (medium)
+- [x] `Compliance by resource (DescribeComplianceByResource, POST /)` — gives one compliance verdict per resource, with the count of non-compliant rules, without walking each rule (medium)
+- [x] `Aggregate compliance by config rule (DescribeAggregateComplianceByConfigRules, POST /)` — gives per-rule compliance across accounts and regions for the aggregators we already read (medium)
 - [ ] `Remediation exceptions (DescribeRemediationExceptions, POST /)` — lists resources excluded from remediation and why (low)
 - [ ] `Organization config rules (DescribeOrganizationConfigRules, POST /)` — lists rules deployed across an AWS Organization, with their deployment status (low)
 - [ ] `Discovered resource counts (GetDiscoveredResourceCounts, POST /)` — gives resource counts by type for inventory trend dashboards (low)
@@ -1461,14 +1463,14 @@ Note (2026-11-19): Parsed all List/Get/Describe/Select operations in the botocor
 
 ## AWS Cost and Usage Report — **thin**
 
-Today (1): `cost_and_usage`
+Today (3): `carbon_emissions`, `cost_and_usage`, `cost_optimization_recommendations`
 
 Diffed against: <https://docs.aws.amazon.com/cur/latest/userguide/dataexports-table-dictionary.html>
 
-- [ ] `Cost optimization recommendations export table (AWS Data Exports table, from Cost Optimization Hub, delivered to S3)` — rightsizing and savings recommendations with estimated savings per resource, next to the cost line items we sync (medium)
-- [ ] `Carbon emissions export table (AWS Data Exports table CARBON_EMISSIONS, delivered to S3 like CUR 2.0)` — estimated carbon emissions by account and region, next to the cost line items we sync (low)
+- [x] `COST_OPTIMIZATION_RECOMMENDATIONS` — recommendations from Cost Optimization Hub, with estimated savings per resource (medium)
+- [x] `CARBON_EMISSIONS` — estimated monthly carbon emissions by account, region, and service (low)
 
-Note: This source reads AWS Data Exports files from S3, so there is no endpoint list to diff. The Data Exports table dictionary documents a carbon emissions table that is delivered to S3 in the same layout. Cost and usage and FOCUS are already read through the single cost_and_usage table. The bcm-data-exports botocore model only has ListExports, GetTable and similar management calls, no data rows. An implementer would add a second table pointing at a separate export name. The table dictionary index also lists cost optimization recommendations (from Cost Optimization Hub), FOCUS 1.0 and 1.2, and a cost and usage dashboard table; I did not check their column layout.
+Note: This source reads AWS Data Exports files from S3. The `bcm-data-exports` API manages exports but does not return data rows. The `cost_and_usage` table reads CUR 2.0 or FOCUS. Each optional table reads a separate export. Carbon emissions retains all delivered months. Cost optimization recommendations retains the latest complete daily snapshot.
 
 ## AWS Cost Anomaly Detection — adequate
 
