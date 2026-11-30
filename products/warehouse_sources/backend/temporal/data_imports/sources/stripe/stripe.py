@@ -1221,7 +1221,7 @@ def get_rows(
     include_zero_balance_customers: bool = False,
     warehouse_table_id: Optional[str] = None,
     use_parent_gated_expand: bool = False,
-):
+) -> Iterator[pa.Table]:
     new_client = _client_factory(api_key, account_id, api_version)
     client = new_client(None)
     v2_client = _stripe_v2_client(api_key, account_id, api_version, _tracked_stripe_http_client())
