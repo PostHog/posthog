@@ -1,4 +1,5 @@
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
@@ -41,7 +42,6 @@ SERVICE_AUTHORIZATION_PAGE_SIZE = 100
 # Origin and Domain Inspector cap `limit` (timeseries per page) at 200.
 INSPECTOR_PAGE_LIMIT = 200
 
-# `/events` is JSON:API and pages with `page[number]` and `page[size]`, like `/service-authorizations`.
 EVENTS_PAGE_SIZE = 100
 
 # The inspector metrics families are read in whole days. Day buckets close around 2am the following day, and
@@ -467,6 +467,59 @@ def _event_second(row: dict[str, Any]) -> str | None:
     return format_datetime(moment, "iso_z") if moment is not None else None
 
 
+@frozen
+class _EventsWindow:
+    """Where the next `/events` request starts: above a `created_at` bound, or inside one `tied`
+    second that is read whole by page number."""
+
+    lower: str | None = None
+    lower_op: str = "gte"
+    tied: str | None = None
+    page: int = 1
+
+    def url(self, path: str) -> str:
+        params: dict[str, Any] = {"sort": "created_at", "page[size]": EVENTS_PAGE_SIZE}
+        if self.tied is not None:
+            params["filter[created_at][gte]"] = self.tied
+            params["filter[created_at][lte]"] = self.tied
+        elif self.lower is not None:
+            params[f"filter[created_at][{self.lower_op}]"] = self.lower
+        params["page[number]"] = self.page
+        return _build_url(f"{FASTLY_BASE_URL}{path}", params, safe="[]")
+
+    @classmethod
+    def from_url(cls, url: str) -> "_EventsWindow":
+        query = {key: values[0] for key, values in parse_qs(urlsplit(url).query).items() if values}
+        page_param = query.get("page[number]", "")
+        page = int(page_param) if page_param.isdigit() else 1
+        if "filter[created_at][lte]" in query:
+            return cls(tied=query["filter[created_at][lte]"], page=page)
+        if "filter[created_at][gt]" in query:
+            return cls(lower=query["filter[created_at][gt]"], lower_op="gt", page=page)
+        return cls(lower=query.get("filter[created_at][gte]"), page=page)
+
+
+def _next_events_window(
+    window: _EventsWindow, read: list[dict[str, Any]], seen: set[str], has_next: bool
+) -> tuple[_EventsWindow, set[str]] | None:
+    """The window after a page, and the ids already yielded in the second it starts at."""
+    if window.tied is not None:
+        if has_next:
+            return replace(window, page=window.page + 1), seen | {str(row["id"]) for row in read if row.get("id")}
+        return _EventsWindow(lower=window.tied, lower_op="gt"), set()
+    if not has_next:
+        return None
+
+    seconds = [_event_second(row) for row in read]
+    newest = max((second for second in seconds if second), default=None)
+    if newest is None:
+        return replace(window, page=window.page + 1), seen
+    at_newest = {str(row["id"]) for row, second in zip(read, seconds) if second == newest and row.get("id")}
+    if len(at_newest) * 2 > EVENTS_PAGE_SIZE or (window.lower_op == "gte" and newest == window.lower):
+        return _EventsWindow(tied=newest), at_newest
+    return _EventsWindow(lower=newest), at_newest
+
+
 def _get_events_rows(
     session: requests.Session,
     config: FastlyEndpointConfig,
@@ -483,77 +536,33 @@ def _get_events_rows(
     yielded. When that second fills much of a page, the walk reads the whole second once (`gte` and
     `lte` on it) and then goes on with `gt`, so a busy second costs one extra request, not one per
     page. `links.next` only says whether more events exist."""
-    lower = format_datetime(incremental_start, "iso_z") if incremental_start is not None else None
-    lower_op = "gte"
-    # The second being read whole, when one fills much of a page.
-    tied: str | None = None
-    page = 1
-    # Ids already yielded in the newest second read so far; the next request reads that second again.
-    seen: set[str] = set()
-
-    def page_url() -> str:
-        params: dict[str, Any] = {"sort": "created_at", "page[size]": EVENTS_PAGE_SIZE}
-        if tied is not None:
-            params["filter[created_at][gte]"] = tied
-            params["filter[created_at][lte]"] = tied
-        elif lower is not None:
-            params[f"filter[created_at][{lower_op}]"] = lower
-        params["page[number]"] = page
-        return _build_url(f"{FASTLY_BASE_URL}{config.path}", params, safe="[]")
-
     resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
     if resume is not None and resume.next_url:
         url = _require_fastly_host(resume.next_url) or ""
-        query = {key: values[0] for key, values in parse_qs(urlsplit(url).query).items() if values}
-        if "filter[created_at][lte]" in query:
-            tied = query["filter[created_at][lte]"]
-        elif "filter[created_at][gt]" in query:
-            lower, lower_op = query["filter[created_at][gt]"], "gt"
-        else:
-            lower = query.get("filter[created_at][gte]")
-        page_param = query.get("page[number]", "")
-        page = int(page_param) if page_param.isdigit() else 1
+        window = _EventsWindow.from_url(url)
         logger.debug(f"Fastly: resuming {config.name} from URL: {url}")
     else:
-        url = page_url()
+        lower = format_datetime(incremental_start, "iso_z") if incremental_start is not None else None
+        window = _EventsWindow(lower=lower)
+        url = window.url(config.path)
+    seen: set[str] = set()
 
     while True:
-        response = _fetch(session, url, headers, logger)
-        payload = response.json()
+        payload = _fetch(session, url, headers, logger).json()
         if not isinstance(payload, dict):
             return
 
         data = payload.get("data")
         read = [flatten_jsonapi(item) for item in data if isinstance(item, dict)] if isinstance(data, list) else []
         rows = [row for row in read if row.get("id") not in seen]
-        has_next = bool(read) and _next_body_link(payload) is not None
-
-        if tied is not None:
-            seen.update(str(row["id"]) for row in rows if row.get("id"))
-            if has_next:
-                page += 1
-            else:
-                lower, lower_op, tied, page = tied, "gt", None, 1
-                seen = set()
-        elif not has_next:
+        step = _next_events_window(window, read, seen, bool(read) and _next_body_link(payload) is not None)
+        if step is None:
             if rows:
                 yield rows
             return
-        else:
-            seconds = [_event_second(row) for row in read]
-            newest = max((second for second in seconds if second), default=None)
-            if newest is None:
-                page += 1
-            else:
-                at_newest = [row for row, second in zip(read, seconds) if second == newest]
-                if len(at_newest) * 2 > EVENTS_PAGE_SIZE or (lower_op == "gte" and newest == lower):
-                    tied = newest
-                else:
-                    lower, lower_op = newest, "gte"
-                page = 1
-                seen = {str(row["id"]) for row in at_newest if row.get("id")}
 
-        url = page_url()
+        window, seen = step
+        url = window.url(config.path)
         resumable_source_manager.save_state(FastlyResumeConfig(next_url=url))
         if rows:
             yield rows

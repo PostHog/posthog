@@ -216,7 +216,7 @@ FASTLY_ENDPOINTS: dict[str, FastlyEndpointConfig] = {
         primary_keys=["service_id", "domain", "start_time"],
         incremental_fields=_BUCKET_START_INCREMENTAL_FIELDS,
         incremental_lookback_seconds=METRICS_LOOKBACK_SECONDS,
-        # Domain Inspector is a paid upgrade enabled per service, like Origin Inspector.
+        # A paid upgrade enabled per service, like Origin Inspector.
         should_sync_default=False,
         description="Daily request, status code and byte counts per domain, for services with Domain Inspector enabled.",
     ),
