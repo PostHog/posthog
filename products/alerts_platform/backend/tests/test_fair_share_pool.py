@@ -6,6 +6,7 @@ from django.test import SimpleTestCase
 from parameterized import parameterized
 
 from posthog import redis
+from posthog.test.waiting import wait_until
 
 from products.alerts_platform.backend.facade.fair_share_pool import FairSharePool, release_token, take_token
 from products.alerts_platform.backend.facade.parallel_queries import StartedQuery, run_queries
@@ -159,6 +160,39 @@ class TestRunQueries(SimpleTestCase):
             concurrency=2,
             deadline=now + 20,
             first_token_by=now + 20,
+            max_query_seconds=10,
+            min_query_seconds=1,
+        )
+
+        assert [(started.index, started.error) for started in run.started] == [(0, None), (1, None)]
+
+    def test_after_its_first_token_a_batch_waits_for_more_until_its_deadline(self) -> None:
+        pool = _pool(limit=2)
+        other_team = take_token(pool, TEAM_B)
+        assert other_team is not None
+        second_started = threading.Event()
+
+        def query(index: int, timeout_seconds: float) -> None:
+            if index == 0:
+                # Frees the only other token once the batch has been refused one, which is after
+                # its first-token time.
+                wait_until(lambda: redis.get_client().zscore(pool.wanting_key, TEAM_A) is not None)
+                release_token(pool, other_team)
+                if not second_started.wait(timeout=5):
+                    raise TimeoutError("the second query never got a token")
+            else:
+                second_started.set()
+
+        now = time.monotonic()
+        run = run_queries(
+            2,
+            query,
+            lambda started: None,
+            pool=pool,
+            team_id=TEAM_A,
+            concurrency=2,
+            deadline=now + 20,
+            first_token_by=now,
             max_query_seconds=10,
             min_query_seconds=1,
         )

@@ -143,8 +143,9 @@ def release_token(pool: FairSharePool, token: PoolToken) -> None:
 
 
 def wait_for_token(pool: FairSharePool, team_id: int, *, until: float) -> PoolToken | None:
-    """Retries until a token comes or the `time.monotonic()` instant `until` passes. None when
-    Redis fails, because without the pool nothing bounds the work."""
+    """Retries until a token comes or the `time.monotonic()` instant `until` passes. No attempt
+    starts after `until`, and each one is bounded by the Redis timeout. None when Redis fails,
+    because without the pool nothing bounds the work."""
     while True:
         try:
             token = take_token(pool, team_id)
@@ -152,10 +153,6 @@ def wait_for_token(pool: FairSharePool, team_id: int, *, until: float) -> PoolTo
             logger.exception("alerts_platform.pool_token_take_failed", team_id=team_id)
             return None
         if token is not None:
-            if time.monotonic() > until:
-                # A reply that came after the wait ended must not start work the caller gave up on.
-                release_token(pool, token)
-                return None
             return token
         pause = random.uniform(*_RETRY_SECONDS)
         if time.monotonic() + pause > until:
