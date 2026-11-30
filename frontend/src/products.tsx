@@ -390,7 +390,6 @@ export const productRoutes: Record<string, [string, string]> = {
     '/heatmaps/:id': ['Heatmap', 'heatmap'],
     '/wizard/runs': ['WizardRuns', 'wizardRuns'],
     '/workflows': ['Workflows', 'workflows'],
-    '/workflows/advent': ['WorkflowsAdventCalendar', 'workflowsAdventCalendar'],
     '/workflows/:tab': ['Workflows', 'workflows'],
     '/workflows/channels/email/:id': ['WorkflowsEmailDomain', 'workflowsEmailDomain'],
     '/workflows/:id/:tab': ['Workflow', 'workflowTab'],
@@ -1431,7 +1430,6 @@ export const productConfiguration: Record<string, any> = {
     TransactionalEmailLogEntry: { name: 'Transactional', iconType: 'transactional', projectBased: true },
     TransactionalCodeEmail: { name: 'Transactional', iconType: 'transactional', projectBased: true },
     WorkflowsEmailDomain: { name: 'Workflows', iconType: 'workflows', projectBased: true },
-    WorkflowsAdventCalendar: { name: 'Advent calendar', iconType: 'workflows', projectBased: true },
 }
 
 /** This const is auto-generated, as is the whole file */
@@ -2169,7 +2167,6 @@ export const productUrls = {
     workflow: (id: string, tab: string): string => `/workflows/${id}/${tab}`,
     workflowNew: (): string => '/workflows/new/workflow',
     workflowsEmailDomain: (id: string | number): string => `/workflows/channels/email/${id}`,
-    workflowsAdventCalendar: (): string => '/workflows/advent',
     workflowsLibraryMessage: (id: string): string => `/workflows/library/messages/${id}`,
     workflowsLibraryTemplate: (id?: string): string => `/workflows/library/templates/${id}`,
     workflowsLibraryTemplateNew: (): string => '/workflows/library/templates/new',
@@ -2646,7 +2643,6 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
             'TransactionalEmailLogEntry',
             'TransactionalCodeEmail',
             'WorkflowsEmailDomain',
-            'WorkflowsAdventCalendar',
         ],
     },
     {
@@ -3526,7 +3522,6 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
             'TransactionalEmailLogEntry',
             'TransactionalCodeEmail',
             'WorkflowsEmailDomain',
-            'WorkflowsAdventCalendar',
         ],
     },
     {
@@ -3651,7 +3646,6 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
             'TransactionalEmailLogEntry',
             'TransactionalCodeEmail',
             'WorkflowsEmailDomain',
-            'WorkflowsAdventCalendar',
         ],
     },
 ]
