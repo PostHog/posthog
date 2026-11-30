@@ -570,6 +570,8 @@ class IncrementalState:
     # An integer key has no "now" to stop at, so an integer first build saves its end and span.
     backfill_until: Optional[int] = None
     backfill_span: Optional[int] = None
+    # The job that last moved the watermark forward. A failed job that did is partly done, not stuck.
+    progress_job_id: Optional[str] = None
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True, slots=True)

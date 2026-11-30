@@ -96,6 +96,7 @@ def get_incremental_state(saved_query, *, scope: Optional[str] = None) -> Increm
         first_build_in_progress=raw.get("first_build_in_progress") is True,
         backfill_until=raw.get("backfill_until"),
         backfill_span=raw.get("backfill_span"),
+        progress_job_id=raw.get("progress_job_id"),
     )
 
 
@@ -195,6 +196,7 @@ def set_incremental_state(
     mode: str,
     scope: Optional[str] = None,
     table_uri: Optional[str] = None,
+    progress_job_id: Optional[str] = None,
 ) -> None:
     """Row-locked read-modify-write of the state blob.
 
@@ -216,6 +218,8 @@ def set_incremental_state(
         target["definition_fingerprint"] = fingerprint
         if table_uri is not None:
             target["table_uri"] = table_uri
+        if progress_job_id is not None:
+            target["progress_job_id"] = progress_job_id
         locked.incremental_state = state
         locked.save(update_fields=["incremental_state"])
     saved_query.incremental_state = state
@@ -269,6 +273,7 @@ def clear_incremental_state(saved_query, *, scope: Optional[str] = None) -> None
         target.pop("watermark", None)
         target.pop("watermark_type", None)
         target.pop("definition_fingerprint", None)
+        target.pop("progress_job_id", None)
         for key in FIRST_BUILD_STATE_KEYS:
             target.pop(key, None)
         locked.incremental_state = state

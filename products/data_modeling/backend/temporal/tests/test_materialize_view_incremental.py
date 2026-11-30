@@ -1199,6 +1199,7 @@ class TestWindowedMaterialization:
             )
 
         assert interrupted.first_build_in_progress is True
+        assert interrupted.progress_job_id == str(ajob.id)
         assert interrupted.watermark == (rows[0][0] if integer_keys else rows[0][0].isoformat())
         assert retry[0].since == rows[0][0]
         assert _rows(result.table_uri) == rows

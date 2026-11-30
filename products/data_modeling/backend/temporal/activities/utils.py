@@ -39,6 +39,8 @@ __all__ = [
     "count_leading_failures",
     "get_previous_jobs",
     "is_externally_aborted",
+    "progress_saved_error",
+    "saved_progress",
     "is_node_suspended",
     "mark_node_suspended",
     "maybe_suspend_node_for_engine",
@@ -186,6 +188,22 @@ SUSPENDED_ERROR_PREFIX = (
 )
 
 
+PROGRESS_SAVED_PREFIX = "Built through "
+PROGRESS_SAVED_SENTENCE = "Progress is saved, and the next run continues from there."
+
+
+def progress_saved_error(through: object, error: str) -> str:
+    """The error of a failed job that saved progress, which says how far the build got."""
+    return f"{PROGRESS_SAVED_PREFIX}{through} so far. {PROGRESS_SAVED_SENTENCE} Last error: {error}"
+
+
+def saved_progress(error: str) -> bool:
+    """A failed job that moved the build forward is partly done, not stuck, so it is no suspension
+    strike. A window that cannot finish moves nothing on the next run, so that run still counts."""
+    error = error.removeprefix(SUSPENDED_ERROR_PREFIX)
+    return error.startswith(PROGRESS_SAVED_PREFIX) and PROGRESS_SAVED_SENTENCE in error
+
+
 def is_externally_aborted(error: str) -> bool:
     if any(marker in error for marker in EXTERNALLY_ABORTED_MARKERS):
         return True
@@ -271,7 +289,7 @@ def count_leading_failures(saved_query_id: UUID, engine: str, *, since: str | No
     rows = jobs.order_by("-created_at").values_list("status", "error")[:CONSECUTIVE_FAILURES_TO_SUSPEND]
     count = 0
     for status, error in rows:
-        if status != DataModelingJobStatus.FAILED or is_externally_aborted(error or ""):
+        if status != DataModelingJobStatus.FAILED or is_externally_aborted(error or "") or saved_progress(error or ""):
             break
         count += 1
     return count

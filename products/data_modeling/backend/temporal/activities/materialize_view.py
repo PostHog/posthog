@@ -69,6 +69,7 @@ from products.data_modeling.backend.facade.api import (
     WritePlan,
     clear_incremental_state,
     describe_ast_settings,
+    deserialize_watermark,
     duplicate_output_columns,
     duplicate_output_columns_message,
     get_incremental_state,
@@ -1779,6 +1780,10 @@ async def _materialize_in_windows(
         except FileNotFoundError:
             pass
     target_schema = None if seeding else await _target_schema(table_uri, storage_options)
+    # A window that only re-reads the rows at the saved key saves the same key again, which is not
+    # progress, so a job counts as moving the build only when the saved key changes.
+    saved_state = get_incremental_state(objects.saved_query)
+    saved_watermark = deserialize_watermark(saved_state.watermark, saved_state.watermark_type)
 
     async def has_rows_between(since: IncrementalKeyValue, until: IncrementalKeyValue) -> bool:
         return await _has_rows(hogql_query, objects.team, logger, key, since=since, until=until, progress=progress)
@@ -1833,7 +1838,9 @@ async def _materialize_in_windows(
                     fingerprint=plan.fingerprint,
                     mode=mode,
                     table_uri=table_uri,
+                    progress_job_id=str(objects.job.id) if written.watermark != saved_watermark else None,
                 )
+                saved_watermark = written.watermark
             await logger.ainfo(progress.finish_window())
             if seeding:
                 target_schema = await _target_schema(table_uri, storage_options)
