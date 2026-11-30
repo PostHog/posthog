@@ -60,6 +60,14 @@ def test_logging_config_can_be_applied() -> None:
     logging.config.dictConfig(config)
     assert logging.getLogger("posthog.github_diagnostics").isEnabledFor(logging.INFO)
 
+    parent = logging.getLogger("posthog")
+    previous_level = parent.level
+    try:
+        parent.setLevel(logging.WARNING)
+        assert logging.getLogger("posthog.auth.oidc").isEnabledFor(logging.INFO)
+    finally:
+        parent.setLevel(previous_level)
+
 
 def test_default_console_logging_handler_keeps_default_stream() -> None:
     assert "stream" not in logs.LOGGING["handlers"]["console"]

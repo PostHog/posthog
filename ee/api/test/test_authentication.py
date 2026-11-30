@@ -34,6 +34,7 @@ from rest_framework.test import APIClient
 from social_core.exceptions import AuthConnectionError, AuthFailed, AuthMissingParameter, AuthTokenError
 from social_django.models import Partial, UserSocialAuth
 from social_django.utils import load_strategy
+from structlog.testing import capture_logs
 
 from posthog.api.authentication import (
     _identity_provider_identity,
@@ -142,14 +143,20 @@ class TestOIDCAuthentication(APILicensedTest):
         request.session["oidc_organization_id"] = self.organization.id
         self.backend = MultitenantOIDCAuth(load_strategy(request), "https://app.example.com/complete/oidc/")
 
-    @parameterized.expand([("malformed", b"not-json"), ("non_object", b"[]")])
-    def test_oidc_rejects_invalid_discovery_json(self, _name, content):
+    @parameterized.expand(
+        [
+            ("malformed", b"not-json", "provider_json_invalid"),
+            ("non_object", b"[]", "provider_json_not_object"),
+        ]
+    )
+    def test_oidc_rejects_invalid_discovery_json(self, _name: str, content: bytes, reason: str) -> None:
         response = Response()
         response.status_code = 200
         response._content = content
-        with patch.object(self.backend, "request", return_value=response):
+        with patch.object(self.backend, "request", return_value=response), capture_logs() as logs:
             with self.assertRaises(AuthFailed):
                 self.backend.get_json("https://idp.example.com/.well-known/openid-configuration")
+        self.assertEqual([log["reason"] for log in logs if log["event"] == "oidc_validation_failed"], [reason])
 
     @parameterized.expand([("missing_keys", {}), ("non_list_keys", {"keys": {}}), ("non_object_key", {"keys": [None]})])
     def test_oidc_rejects_invalid_jwks_document(self, _name, document):
@@ -1508,7 +1515,9 @@ class TestOIDCAuthentication(APILicensedTest):
             ("mixed_case_https_scheme", "Https://idp.example.com", "Https://idp.example.com", True),
         ]
     )
-    def test_oidc_checks_discovery_issuer(self, _name, configured_issuer, discovered_issuer, accepted):
+    def test_oidc_checks_discovery_issuer(
+        self, _name: str, configured_issuer: str, discovered_issuer: str, accepted: bool
+    ) -> None:
         self.config.oidc_issuer_url = configured_issuer
         self.config.save()
 
@@ -1525,8 +1534,12 @@ class TestOIDCAuthentication(APILicensedTest):
             if accepted:
                 self.assertEqual(self.backend.oidc_config()["issuer"], discovered_issuer)
             else:
-                with self.assertRaises(AuthFailed):
+                with self.assertRaises(AuthFailed), capture_logs() as logs:
                     self.backend.oidc_config()
+                self.assertEqual(
+                    [log["reason"] for log in logs if log["event"] == "oidc_validation_failed"],
+                    ["discovery_issuer_mismatch"],
+                )
 
     @parameterized.expand(
         [

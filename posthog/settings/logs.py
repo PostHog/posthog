@@ -179,6 +179,7 @@ LOGGING: dict[str, Any] = {
             "propagate": False,
         },
         "posthog.auth.mfa": {"level": "INFO", "handlers": ["console"], "propagate": False},
+        "posthog.auth.oidc": {"level": "INFO", "handlers": ["console"], "propagate": False},
         "posthog.security.command_exec_audit": {"level": "INFO", "handlers": ["console"], "propagate": False},
         # Same clamp: the host guards log a matched out-of-band interaction domain at INFO,
         # while the refusal beside it logs at WARNING, so the gap is invisible without this.
