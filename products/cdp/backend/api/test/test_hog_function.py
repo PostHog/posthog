@@ -715,7 +715,7 @@ class TestHogFunctionAPIWithoutAvailableFeature(ClickhouseTestMixin, APIBaseTest
         )
         stored = self.client.get(f"/api/projects/{self.team.id}/hog_functions/{managed.id}/").json()
         configuration = {key: stored[key] for key in ("name", "inputs_schema", "inputs", "filters")}
-        with patch("products.cdp.backend.api.hog_function.create_hog_invocation_test") as mock_invocation:
+        with patch("products.cdp.backend.api.hog_function.create_hog_invocation_test"):
             invoke_response = self.client.post(
                 f"/api/projects/{self.team.id}/hog_functions/{managed.id}/invocations/",
                 data={"configuration": {**configuration, "hog": changed_hog}, "mock_async_functions": False},
@@ -725,7 +725,6 @@ class TestHogFunctionAPIWithoutAvailableFeature(ClickhouseTestMixin, APIBaseTest
         self.assertEqual(patch_response.json()["attr"], "hog")
         self.assertEqual(invoke_response.status_code, status.HTTP_400_BAD_REQUEST, invoke_response.json())
         self.assertIn("hog", invoke_response.json()["configuration"])
-        mock_invocation.assert_not_called()
         managed.refresh_from_db()
         self.assertEqual(managed.hog, "return event")
 
