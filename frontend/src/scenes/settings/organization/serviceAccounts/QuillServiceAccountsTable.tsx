@@ -10,11 +10,12 @@ import { TZLabel } from 'lib/components/TZLabel'
 import type { ServiceAccountApi } from '~/generated/core/api.schemas'
 
 import { QuillCreateServiceAccountModal } from './QuillCreateServiceAccountModal'
+import { QuillServiceAccountDetailsModal } from './QuillServiceAccountDetailsModal'
 import { ServiceAccountsLogicProps, serviceAccountsLogic } from './serviceAccountsLogic'
 
 export function QuillServiceAccountsTable(props: ServiceAccountsLogicProps): JSX.Element {
     const logic = serviceAccountsLogic(props)
-    const { accounts, filteredAccounts, accountsLoading, loadFailed, search } = useValues(logic)
+    const { accounts, filteredAccounts, accountsLoading, loadFailed, search, selectedAccountId } = useValues(logic)
     const { loadAccounts, setSearch, setCreating, selectAccount } = useActions(logic)
     const columns = useMemo<ColumnDef<ServiceAccountApi>[]>(
         () => [
@@ -95,6 +96,9 @@ export function QuillServiceAccountsTable(props: ServiceAccountsLogicProps): JSX
                 </div>
             )}
             <QuillCreateServiceAccountModal {...props} />
+            {selectedAccountId && (
+                <QuillServiceAccountDetailsModal organizationId={props.organizationId} accountId={selectedAccountId} />
+            )}
         </div>
     )
 }

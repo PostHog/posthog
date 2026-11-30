@@ -7,7 +7,6 @@ import { mswDecorator } from '~/mocks/browser'
 
 import { userEvent } from 'storybook/test'
 
-import { ServiceAccountDetails } from './ServiceAccountDetails'
 import { ServiceAccountsTable } from './ServiceAccountsTable'
 
 const account = {
@@ -53,7 +52,9 @@ type Story = StoryObj<typeof ServiceAccountsTable>
 
 export const List: Story = {}
 export const Details: Story = {
-    render: ({ organizationId }) => <ServiceAccountDetails organizationId={organizationId} accountId={account.id} />,
+    play: async ({ canvasElement }) => {
+        await userEvent.click(await within(canvasElement).findByText(account.name))
+    },
 }
 export const Create: Story = {
     play: async ({ canvasElement }) => {

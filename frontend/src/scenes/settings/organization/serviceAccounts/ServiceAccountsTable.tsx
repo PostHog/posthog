@@ -10,7 +10,7 @@ import type { ServiceAccountApi } from '~/generated/core/api.schemas'
 
 import { CreateServiceAccountModal } from './CreateServiceAccountModal'
 import { QuillServiceAccountsTable } from './QuillServiceAccountsTable'
-import { ServiceAccountDetails } from './ServiceAccountDetails'
+import { ServiceAccountDetailsModal } from './ServiceAccountDetailsModal'
 import { ServiceAccountsLogicProps, serviceAccountsLogic } from './serviceAccountsLogic'
 
 export function ServiceAccountsTable(props: ServiceAccountsLogicProps): JSX.Element {
@@ -19,9 +19,6 @@ export function ServiceAccountsTable(props: ServiceAccountsLogicProps): JSX.Elem
     const { loadAccounts, setSearch, setCreating, selectAccount } = useActions(logic)
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
 
-    if (selectedAccountId) {
-        return <ServiceAccountDetails organizationId={props.organizationId} accountId={selectedAccountId} />
-    }
     if (todayRailNav) {
         return <QuillServiceAccountsTable {...props} />
     }
@@ -92,6 +89,9 @@ export function ServiceAccountsTable(props: ServiceAccountsLogicProps): JSX.Elem
                 />
             )}
             <CreateServiceAccountModal {...props} />
+            {selectedAccountId && (
+                <ServiceAccountDetailsModal organizationId={props.organizationId} accountId={selectedAccountId} />
+            )}
         </div>
     )
 }
