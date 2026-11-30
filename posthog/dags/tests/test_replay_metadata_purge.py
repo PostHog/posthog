@@ -6,7 +6,7 @@ from clickhouse_driver import Client
 
 from posthog.clickhouse.cluster import ClickhouseCluster, Query
 from posthog.clickhouse.replay_metadata_purge import REPLAY_METADATA_PURGE_WORKLIST_TABLE
-from posthog.dags.replay_metadata_purge import replay_metadata_purge_job
+from posthog.dags.replay_metadata_purge import apply_replay_deleted_mask_job, replay_metadata_purge_job
 
 TEAM = 101
 OTHER_TEAM = 202
@@ -95,3 +95,25 @@ def test_purge_leaves_sessions_outside_its_scope(
     _run(cluster, **config)
 
     assert _sessions_left(cluster) == expected
+
+
+def _physical_rows(cluster: ClickhouseCluster) -> int:
+    rows = cluster.any_host(
+        Query(
+            "SELECT sum(rows) FROM system.parts "
+            "WHERE database = currentDatabase() AND table = 'sharded_session_replay_events' AND active"
+        )
+    ).result()
+    return rows[0][0]
+
+
+@pytest.mark.django_db
+def test_mask_job_removes_purged_rows_from_disk(cluster: ClickhouseCluster) -> None:
+    _insert(cluster, _recording("deleted", TEAM), _deletion_marker("deleted", TEAM, LONG_AGO), _recording("kept", TEAM))
+    _run(cluster)
+    assert _physical_rows(cluster) == 3
+
+    apply_replay_deleted_mask_job.execute_in_process(resources={"cluster": cluster})
+
+    assert _physical_rows(cluster) == 1
+    assert _sessions_left(cluster) == {"kept": 1}

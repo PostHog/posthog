@@ -25,6 +25,7 @@ from posthog.clickhouse.cluster import ClickhouseCluster, LightweightDeleteMutat
 from posthog.clickhouse.replay_metadata_purge import REPLAY_METADATA_PURGE_WORKLIST_TABLE
 from posthog.clickhouse.workload import Workload
 from posthog.cloud_utils import is_cloud
+from posthog.dags.apply_deleted_mask import _apply_deleted_mask_op, _find_deleted_mask_partitions_op
 from posthog.dags.clickhouse_cleanup import (
     MUTATION_POLL_SECONDS,
     MutationProgress,
@@ -32,7 +33,7 @@ from posthog.dags.clickhouse_cleanup import (
     SnapshotTable,
     read_mutation_status,
 )
-from posthog.dags.common import JobOwners, skip_if_already_running
+from posthog.dags.common import EXECUTING_RUN_STATUSES, JobOwners, describe_runs, skip_if_already_running
 from posthog.dags.common.common import ACTIVE_RUN_STATUSES, settings_with_log_comment
 from posthog.dags.common.dictionaries import Dictionary
 from posthog.dags.common.staged_dictionary import (
@@ -42,6 +43,7 @@ from posthog.dags.common.staged_dictionary import (
 )
 from posthog.dags.deletes import _mutation_reuse_floor
 from posthog.dataclasses import frozen
+from posthog.models.deletion_targets import DeletionTarget
 from posthog.session_recordings.sql.session_replay_event_sql import SESSION_REPLAY_EVENTS_DATA_TABLE
 
 SESSION_REPLAY_EVENTS_DISTRIBUTED_TABLE = "session_replay_events"
@@ -101,6 +103,11 @@ class PurgeRun:
     def dictionary(self) -> "WorklistDictionary":
         return WorklistDictionary(worklist=self.worklist, load_timeout=self.config.dictionary_load_timeout)
 
+
+# Matched by a run-queue limit of 1 in charts (argocd/dagster/deployment_settings). The purge and the mask
+# rewrite then queue behind each other instead of their mutations waiting on the same table, and the purge's
+# janitor never sees a sibling run's live assets.
+CONCURRENCY_TAG = {"replay_metadata_purge_concurrency": "v1"}
 
 # Bounds the time the job holds the Dagster run, which a stalled delete would otherwise hold until the
 # runtime limit kills the worker before its failure cleanup can run.
@@ -477,6 +484,7 @@ def drop_purge_assets_on_failure(context: dagster.HookContext) -> None:
     tags={
         "owner": JobOwners.TEAM_REPLAY.value,
         "dagster/max_runtime": MAX_RUNTIME_SECONDS,
+        **CONCURRENCY_TAG,
     },
 )
 def replay_metadata_purge_job():
@@ -496,3 +504,51 @@ def replay_metadata_purge_schedule(context: dagster.ScheduleEvaluationContext) -
     return dagster.RunRequest(
         run_config={"ops": {"snapshot_deleted_sessions": {"config": {"dry_run": False}}}},
     )
+
+
+# Not a person-data target, so it is not in the deletion registry. It only feeds the shared mask ops.
+SESSION_REPLAY_EVENTS_TARGET = DeletionTarget(
+    data_table=SESSION_REPLAY_EVENTS_DATA_TABLE(), read_table=SESSION_REPLAY_EVENTS_DISTRIBUTED_TABLE
+)
+find_replay_deleted_mask_partitions = _find_deleted_mask_partitions_op("session_replay", SESSION_REPLAY_EVENTS_TARGET)
+apply_replay_deleted_mask = _apply_deleted_mask_op("session_replay", SESSION_REPLAY_EVENTS_TARGET)
+
+
+@dagster.op(out=dagster.Out(dagster.Nothing))
+def ensure_no_purge_runs(context: dagster.OpExecutionContext) -> None:
+    # The purge's delete mutation and this rewrite queue behind each other on the same table, so
+    # running both at once only makes the purge's wait for its own mutation longer.
+    blockers = describe_runs(
+        context.instance,
+        (replay_metadata_purge_job.name,),
+        statuses=EXECUTING_RUN_STATUSES,
+        exclude_run_id=context.run_id,
+    )
+    if blockers:
+        raise dagster.Failure(f"Not rewriting while a purge runs: {', '.join(blockers)}")
+
+
+@dagster.job(
+    tags={
+        "owner": JobOwners.TEAM_REPLAY.value,
+        # A rewrite that stalls would otherwise hold the run open and skip every nightly purge behind it.
+        "dagster/max_runtime": 12 * 3600,
+        **CONCURRENCY_TAG,
+    }
+)
+def apply_replay_deleted_mask_job():
+    """Physically remove the session_replay_events rows that the purge's lightweight deletes masked."""
+    apply_replay_deleted_mask(find_replay_deleted_mask_partitions(start_after=ensure_no_purge_runs()))
+
+
+@dagster.schedule(
+    job=apply_replay_deleted_mask_job,
+    # The 2nd of the month at noon, after that night's purge has finished.
+    cron_schedule="0 12 2 * *",
+    execution_timezone="UTC",
+    # The job's ClickHouse user needs ALTER DELETE on sharded_session_replay_events before this can run.
+    default_status=dagster.DefaultScheduleStatus.STOPPED,
+)
+@skip_if_already_running
+def apply_replay_deleted_mask_schedule(context: dagster.ScheduleEvaluationContext) -> dagster.RunRequest:
+    return dagster.RunRequest()
