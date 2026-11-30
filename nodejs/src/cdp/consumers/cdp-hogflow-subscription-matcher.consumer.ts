@@ -1,6 +1,6 @@
 import { DateTime } from 'luxon'
 import { Message } from 'node-rdkafka'
-import { Pool } from 'pg'
+import { Pool, QueryResult } from 'pg'
 import { Counter, Gauge, Histogram } from 'prom-client'
 
 import { HogFlow, HogFlowAction } from '~/cdp/schema/hogflow'
@@ -80,8 +80,6 @@ import { counterTeamIdHeaderMismatch, counterTeamIdSource } from './metrics'
 const startAtLatest = START_AT_LATEST
 
 const PINNED_GOALS_REFRESH_INTERVAL_MS = 30_000
-const PINNED_GOALS_STARTUP_RETRY_MS = 5_000
-const PINNED_GOALS_STARTUP_WAIT_MS = 45_000
 // When the last successful goals read is older than this, every event of a team with goals is looked up.
 const PINNED_GOALS_MAX_READ_AGE_MS = 5 * 60 * 1000
 // A worker can start a run on a flow version for a while after the save that replaced it.
@@ -361,6 +359,8 @@ export class CdpHogflowSubscriptionMatcherConsumer<
     private pinnedGoalsByTeam: Map<number, Map<string, PinnedGoalEntry>> = new Map()
     private pinnedGoalsRead: Promise<void> | null = null
     private teamsOverGoalCap: Set<number> = new Set()
+    // Teams with an unexpired watcher, read once at start when the goals cannot be, and used only until they can.
+    private teamsWithWatchersAtStart: Set<number> = new Set()
     private pinnedGoalsReadAt = 0
     // Team -> when one of its flows changed, until a goals read that started PINNED_GOALS_CHANGE_WINDOW_MS later.
     private pinnedGoalChanges: Map<number, number> = new Map()
@@ -1231,7 +1231,8 @@ export class CdpHogflowSubscriptionMatcherConsumer<
         return (
             this.pinnedGoalsByTeam.has(teamId) ||
             this.teamsOverGoalCap.has(teamId) ||
-            this.pinnedGoalChanges.has(teamId)
+            this.pinnedGoalChanges.has(teamId) ||
+            (this.pinnedGoalsReadAt === 0 && this.teamsWithWatchersAtStart.has(teamId))
         )
     }
 
@@ -1326,6 +1327,24 @@ export class CdpHogflowSubscriptionMatcherConsumer<
                 this.pinnedGoalChanges.delete(teamId)
             }
         }
+    }
+
+    private async readTeamsWithWatchers(): Promise<void> {
+        // The pool sets no query or connection timeout, and the HTTP server only listens once start() returns.
+        let timer: NodeJS.Timeout | undefined
+        const result = await Promise.race<QueryResult<{ team_id: number }>>([
+            this.cyclotronPool.query<{ team_id: number }>(
+                'SELECT DISTINCT team_id FROM conversion_watchers WHERE expires_at > NOW()'
+            ),
+            new Promise<never>((_, reject) => {
+                timer = setTimeout(
+                    () => reject(new Error('watcher teams read timed out')),
+                    PINNED_GOALS_READ_TIMEOUT_MS
+                )
+                timer.unref?.()
+            }),
+        ]).finally(() => clearTimeout(timer))
+        this.teamsWithWatchersAtStart = new Set(result.rows.map((row) => row.team_id))
     }
 
     private async refreshPinnedGoals(): Promise<void> {
@@ -1786,26 +1805,14 @@ export class CdpHogflowSubscriptionMatcherConsumer<
 
     public override async start(): Promise<void> {
         await super.start()
-        // Until the goals are read, the parse gate cannot see a team whose only goal flow is paused while its runs
-        // still wait to convert, and would drop that team's events. Kafka keeps them while this waits. A retry starts
-        // only when it can finish within 45 seconds, which keeps the wait inside the startup probe's budget: the HTTP
-        // server only listens once every service started.
-        const waitUntil = Date.now() + PINNED_GOALS_STARTUP_WAIT_MS
         await this.refreshPinnedGoals()
-        while (
-            this.pinnedGoalsReadAt === 0 &&
-            Date.now() + PINNED_GOALS_STARTUP_RETRY_MS + PINNED_GOALS_READ_TIMEOUT_MS <= waitUntil
-        ) {
-            logger.warn('⚠️', 'Waiting for the first conversion goals read before consuming')
-            await new Promise((resolve) => setTimeout(resolve, PINNED_GOALS_STARTUP_RETRY_MS))
-            await this.refreshPinnedGoals()
-        }
         if (this.pinnedGoalsReadAt === 0) {
-            const err = new Error(
-                'Starting without conversion goals: teams with only a paused goal flow are not parsed'
-            )
-            logger.error('⚠️', err.message)
-            captureException(err)
+            // Without the goals, the parse gate cannot see a team whose only goal flow is paused while its runs still
+            // wait to convert, and would drop that team's events until a read succeeds.
+            await this.readTeamsWithWatchers().catch((err) => {
+                logger.error('⚠️', 'Starting without conversion goals or watcher teams; gating on flows alone', { err })
+                captureException(err)
+            })
         }
         this.pinnedGoalsRefreshTimer = setInterval(() => {
             void this.refreshPinnedGoals().catch((err) => {

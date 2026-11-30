@@ -421,58 +421,36 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
         })
 
         it.each([
-            {
-                name: 'until the goals are read, then parses a team whose only goal flow is paused',
-                readFixedAt: 25_000,
-            },
-            { name: 'for at most 45 seconds while the goals read keeps failing', readFixedAt: null },
-        ])('holds off consuming $name', async ({ readFixedAt }) => {
+            { name: 'admits a team with live watchers until a goals read succeeds', watchersReadable: true },
+            { name: 'starts on flows alone when the watchers cannot be read either', watchersReadable: false },
+        ])('when the goals cannot be read at start, $name', async ({ watchersReadable }) => {
             jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] })
             try {
                 const connect = jest.fn().mockResolvedValue(undefined)
                 ;(matcher as any).kafkaConsumer = { connect }
                 matcher.failGoalsRead = true
-                matcher.goalRows = [
-                    {
-                        id: 'goal-1',
-                        team_id: 7,
-                        hog_flow_id: 'paused-flow',
-                        goal: { events: [eventBytecode('wuc_cancelled')] },
-                        event_names: ['wuc_cancelled'],
-                        last_live_at: new Date(),
-                    },
-                ]
+                // Team 7's only goal flow is paused, so only its watcher shows it can still convert.
+                matcher.watcherRows = [{ id: 'watcher-7', team_id: 7 } as any]
+                if (!watchersReadable) {
+                    const pool = (matcher as any).cyclotronPool
+                    const query = pool.query
+                    pool.query = jest.fn((sql: any, params?: any[]) =>
+                        (typeof sql === 'string' ? sql : sql.text).includes('conversion_watchers')
+                            ? Promise.reject(new Error('cyclotron down'))
+                            : query(sql, params)
+                    )
+                }
                 const parsed = async (): Promise<number> =>
                     (await matcher._parseKafkaBatch([rawEvent({ team_id: 7, event: 'wuc_cancelled' })])).length
 
-                const startedAt = Date.now()
-                let startDoneAt = 0
-                const started = matcher.start().then(() => {
-                    startDoneAt = Date.now()
-                })
-                await jest.advanceTimersByTimeAsync(20_000)
-                expect(connect).not.toHaveBeenCalled()
+                await matcher.start()
+                expect(connect).toHaveBeenCalled()
+                expect(await parsed()).toBe(watchersReadable ? 1 : 0)
 
-                if (readFixedAt !== null) {
-                    matcher.failGoalsRead = false
-                    await jest.advanceTimersByTimeAsync(readFixedAt - 20_000)
-                    await started
-                    expect(connect).toHaveBeenCalled()
-                    expect(await parsed()).toBe(1)
-
-                    matcher.goalRows = []
-                    await jest.advanceTimersByTimeAsync(30_000)
-                    expect(await parsed()).toBe(0)
-                } else {
-                    // A read that starts late and then hangs must not hold the start past the deadline.
-                    await jest.advanceTimersByTimeAsync(18_000)
-                    matcher.goalsReadGate = new Promise(() => {})
-                    await jest.advanceTimersByTimeAsync(30_000)
-                    await started
-                    expect(startDoneAt - startedAt).toBeLessThanOrEqual(45_000)
-                    expect(connect).toHaveBeenCalled()
-                    expect(await parsed()).toBe(0)
-                }
+                // Once a read succeeds, the goals alone decide, and team 7 has none.
+                matcher.failGoalsRead = false
+                await jest.advanceTimersByTimeAsync(30_000)
+                expect(await parsed()).toBe(0)
             } finally {
                 matcher.clearPinnedGoalsTimer()
                 jest.useRealTimers()
