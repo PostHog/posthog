@@ -4,6 +4,8 @@ import datetime as dt
 from typing import Any
 
 from posthog.hogql import ast
+from posthog.hogql.context import HogQLContext
+from posthog.hogql.database.database import Database
 from posthog.hogql.parser import parse_select
 from posthog.hogql.query import execute_hogql_query
 
@@ -39,5 +41,11 @@ def first_sightings(team_id: int, since: dt.datetime, until: dt.datetime, limit:
         team=team,
         workload=Workload.LOGS,
         settings=fail_fast_aggregate_settings(),
+        context=HogQLContext(
+            team_id=team.pk,
+            team=team,
+            enable_select_queries=True,
+            database=Database.create_for_posthog_tables(team),
+        ),
     )
     return [tuple(row) for row in response.results]

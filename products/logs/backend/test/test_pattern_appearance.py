@@ -3,6 +3,9 @@ import datetime as dt
 from urllib.parse import parse_qs, urlparse
 
 from posthog.test.base import BaseTest, ClickhouseTestMixin
+from unittest.mock import patch
+
+from posthog.hogql.database.database import Database
 
 from posthog.clickhouse.client import sync_execute
 
@@ -43,7 +46,8 @@ class TestLogsPatternFeed(ClickhouseTestMixin, BaseTest):
         sync_execute("INSERT INTO logs_pattern_buckets FORMAT JSONEachRow\n" + "\n".join(json.dumps(r) for r in rows))
 
         # The bounds are sighting times, which are bucket ends, so this covers the buckets from T0 to T0+30.
-        seen = LOGS_PATTERN_FEED.seen(self.team.id, T0 + dt.timedelta(minutes=5), T0 + dt.timedelta(minutes=35), 10)
+        with patch.object(Database, "create_for", side_effect=AssertionError("built the full HogQL catalog")):
+            seen = LOGS_PATTERN_FEED.seen(self.team.id, T0 + dt.timedelta(minutes=5), T0 + dt.timedelta(minutes=35), 10)
 
         # Dated at the end of each bucket: the first and the last one the identity appeared in.
         assert [(s.labels["pattern"], s.labels["severity_text"], s.seen_at, s.last_seen_at) for s in seen] == [
