@@ -33,6 +33,22 @@ from products.subscriptions.backend.facade.api import (
 )
 
 
+class GatedInsight(Protocol):
+    """The insight fields the gate reads. An `Insight` has them, and so does an `InsightAccessRow`."""
+
+    @property
+    def id(self) -> int: ...
+
+    @property
+    def team_id(self) -> int: ...
+
+    @property
+    def created_by_id(self) -> int | None: ...
+
+    @property
+    def query(self) -> Any: ...
+
+
 class GatedDashboard(Protocol):
     """The dashboard fields the gate reads. A `DashboardSummary` has them, and so does a dashboard row."""
 
@@ -111,7 +127,7 @@ def check_can_add_insight_to_dashboard(
     query: Any,
     user_access_control: UserAccessControl | None = None,
     *,
-    insight: Insight | None = None,
+    insight: GatedInsight | None = None,
 ) -> None:
     """Raise if binding an insight with this query to the dashboard would expose, through the
     dashboard's public link or a subscription that delivers it in full, a query the editor can't
@@ -174,7 +190,7 @@ def share_access_error(
     )
 
 
-def insights_denied_to(user_access_control: UserAccessControl, insights: Iterable[Insight]) -> list[Insight]:
+def insights_denied_to(user_access_control: UserAccessControl, insights: Iterable[GatedInsight]) -> list[GatedInsight]:
     """The insights the user can't view at `viewer` level, each resolved with its own team's rules."""
     insights = list(insights)
     denied_ids = set(
@@ -252,7 +268,9 @@ def _breakdown_as_hogql(breakdown_type: str, key: str) -> str | None:
     return ".".join("`" + "".join(backquote_escape_chars_map.get(c, c) for c in part) + "`" for part in chain)
 
 
-def _queries_exposed_by(config: SharingConfiguration, connected_insights: Iterable[Insight]) -> list[dict[str, Any]]:
+def _queries_exposed_by(
+    config: SharingConfiguration, connected_insights: Iterable[GatedInsight]
+) -> list[dict[str, Any]]:
     queries: list[dict[str, Any]] = [insight.query for insight in connected_insights if isinstance(insight.query, dict)]
     if config.notebook:
         queries.extend(query for _node_id, query in extract_inline_query_nodes(config.notebook.content))

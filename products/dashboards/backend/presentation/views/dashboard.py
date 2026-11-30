@@ -253,10 +253,7 @@ from products.notifications.backend.facade.api import (
     create_notification,
     has_been_dispatched,
 )
-from products.product_analytics.backend.facade.api import (
-    insight_variables_for_team,
-    insights_including_soft_deleted_in_project,
-)
+from products.product_analytics.backend.facade.api import insight_variables_for_team, insights_in_project
 from products.product_analytics.backend.facade.models import Insight
 from products.product_analytics.backend.presentation.insight import (
     INCLUDE_DASHBOARDS_PARAMETER,
@@ -3073,8 +3070,9 @@ class DashboardSerializer(DashboardMetadataSerializer):
         exposure = dashboard_shared_or_subscribed(instance)
         if exposure is None:
             return
-        restored = insights_including_soft_deleted_in_project(
+        restored = insights_in_project(
             project_id=instance.team.project_id,
+            include_deleted=True,
             insight_ids=set(
                 DashboardTile.objects_including_soft_deleted.filter(dashboard_id=instance.id, deleted=True).values_list(
                     "insight_id", flat=True
