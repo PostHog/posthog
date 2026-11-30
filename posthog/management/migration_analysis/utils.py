@@ -279,7 +279,11 @@ def check_drop_properly_staged(
     if target_type == "column" and not field_name:
         return False
 
-    # Walk back through migration history via dependencies
+    # Walk back through migration history via dependencies. A later migration can add the field or
+    # model back after its state removal, so only the latest migration that touches it counts.
+    # Migration names in one app sort in the order the migrations run.
+    latest_removal: Optional[str] = None
+    latest_addition: Optional[str] = None
     visited = set()
     to_check = list(getattr(migration, "dependencies", []))
 
@@ -298,16 +302,20 @@ def check_drop_properly_staged(
 
         # A state operation names a model of its own app, so a same-named model removed in another
         # app proves nothing about this table.
-        if dependency_key[0] == app_label and _migration_removed_from_state(
-            parent_migration, target_type, model_name, field_name
-        ):
-            return True
+        if dependency_key[0] == app_label:
+            name = dependency_key[1]
+            if _migration_removed_from_state(parent_migration, target_type, model_name, field_name):
+                latest_removal = max(latest_removal or name, name)
+            if _migration_added_to_state(parent_migration, target_type, model_name, field_name):
+                latest_addition = max(latest_addition or name, name)
 
         # Continue walking back through dependencies
         if hasattr(parent_migration, "dependencies"):
             to_check.extend(parent_migration.dependencies)
 
-    return False
+    if latest_removal is None:
+        return False
+    return latest_addition is None or latest_removal > latest_addition
 
 
 def _table_owned_by_live_model(table_name: str) -> bool:
@@ -483,4 +491,26 @@ def _migration_removed_from_state(
                 ):
                     return True
 
+    return False
+
+
+def _migration_added_to_state(
+    migration: Any, target_type: str, model_name: str, field_name: Optional[str] = None
+) -> bool:
+    """Check if a migration added the model or field to Django state, directly or inside SeparateDatabaseAndState."""
+    operations = list(getattr(migration, "operations", []))
+    for op in list(operations):
+        if op.__class__.__name__ == "SeparateDatabaseAndState":
+            operations.extend(getattr(op, "state_operations", []))
+
+    for op in operations:
+        op_type = op.__class__.__name__
+        if target_type == "table" and op_type == "CreateModel":
+            if getattr(op, "name", "").lower() == model_name.lower():
+                return True
+        if target_type == "column" and op_type == "AddField" and field_name:
+            if getattr(op, "model_name", "").lower() == model_name.lower() and _field_owns_column(
+                getattr(op, "name", ""), field_name
+            ):
+                return True
     return False

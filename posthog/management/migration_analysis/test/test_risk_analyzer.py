@@ -1371,27 +1371,36 @@ class TestDropTableValidation:
 
     @parameterized.expand(
         [
-            ("scalar_column", "prompt", "prompt", "llm_analytics", 2),
+            ("scalar_column", "prompt", "prompt", "llm_analytics", False, 2),
             # A foreign key is where the two names disagree: state calls the field `owner`,
             # and the column Django made for it is `owner_id`.
-            ("foreign_key_column", "owner", "owner_id", "llm_analytics", 2),
-            ("same_named_field_removed_in_another_app", "prompt", "prompt", "experiments", 5),
+            ("foreign_key_column", "owner", "owner_id", "llm_analytics", False, 2),
+            ("same_named_field_removed_in_another_app", "prompt", "prompt", "experiments", False, 5),
+            ("field_added_back_after_its_state_removal", "prompt", "prompt", "llm_analytics", True, 5),
         ]
     )
     def test_drop_column_with_prior_state_removal(
-        self, _name: str, state_field_name: str, column_name: str, state_removal_app: str, expected_score: int
+        self,
+        _name: str,
+        state_field_name: str,
+        column_name: str,
+        state_removal_app: str,
+        added_back: bool,
+        expected_score: int,
     ):
         """
         Valid pattern: Prior migration removes field from state, then drop column.
 
-        Migration 0006: SeparateDatabaseAndState removes Evaluation.<field>
+        Migration 0005: SeparateDatabaseAndState removes Evaluation.<field>
         Migration 0007: ALTER TABLE ... DROP COLUMN IF EXISTS <column>
         """
         # Create mock migration graph with proper staging
         mock_migration = MagicMock()
         mock_migration.app_label = "llm_analytics"
         mock_migration.name = "0007_drop_evaluation_prompt_column"
-        mock_migration.dependencies = [(state_removal_app, "0006_remove_evaluation_prompt")]
+        removal_key = (state_removal_app, "0005_remove_evaluation_prompt")
+        added_back_key = ("llm_analytics", "0006_add_evaluation_prompt_back")
+        mock_migration.dependencies = [added_back_key if added_back else removal_key]
 
         # Create the DROP COLUMN operation
         drop_op = create_mock_operation(
@@ -1403,7 +1412,7 @@ class TestDropTableValidation:
         # Create parent migration with SeparateDatabaseAndState
         parent_migration = MagicMock()
         parent_migration.app_label = "llm_analytics"
-        parent_migration.name = "0006_remove_evaluation_prompt"
+        parent_migration.name = "0005_remove_evaluation_prompt"
 
         remove_field_op = create_mock_operation(migrations.RemoveField, model_name="Evaluation", name=state_field_name)
         separate_op = create_mock_operation(
@@ -1412,11 +1421,17 @@ class TestDropTableValidation:
             database_operations=[],
         )
         parent_migration.operations = [separate_op]
+        added_back_migration = MagicMock()
+        added_back_migration.dependencies = [removal_key]
+        added_back_migration.operations = [
+            migrations.AddField("Evaluation", state_field_name, models.TextField(null=True))
+        ]
 
         # Create mock loader
         mock_loader = MagicMock()
         mock_loader.disk_migrations = {
-            (state_removal_app, "0006_remove_evaluation_prompt"): parent_migration,
+            removal_key: parent_migration,
+            added_back_key: added_back_migration,
             ("llm_analytics", "0007_drop_evaluation_prompt_column"): mock_migration,
         }
 
