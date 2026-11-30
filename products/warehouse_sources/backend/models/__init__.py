@@ -10,6 +10,7 @@ from .external_data_destination import (
 from .external_data_destination_delivery import ExternalDataDestinationDelivery
 from .external_data_job import ExternalDataJob
 from .external_data_schema import ExternalDataSchema
+from .external_data_sink import ExternalDataSink, ExternalDataSinkRun
 from .external_data_source import ExternalDataSource
 from .oom_event import ExternalDataSchemaOOMEvent
 from .pending_source_credential import PendingSourceCredential
@@ -27,6 +28,8 @@ __all__ = [
     "ExternalDataSchemaDestination",
     "ExternalDataSourceDestination",
     "ExternalDataSchemaOOMEvent",
+    "ExternalDataSink",
+    "ExternalDataSinkRun",
     "ExternalDataSource",
     "PendingSourceCredential",
     "WarehouseColumnAnnotation",
