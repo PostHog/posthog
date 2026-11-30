@@ -12,6 +12,7 @@ from requests import PreparedRequest
 
 CAPTURE_HOST = "https://capture.example.com"
 CAPTURE_EVENTS_PATH = "/i/v1/analytics/events"
+CAPTURE_API_KEY = "phc_workflows_test"
 
 
 @contextmanager
@@ -19,12 +20,16 @@ def recorded_analytics_events() -> Iterator[list[dict[str, Any]]]:
     received: list[dict[str, Any]] = []
 
     def record(request: PreparedRequest) -> tuple[int, dict[str, str], str]:
+        if request.headers.get("Authorization") != f"Bearer {CAPTURE_API_KEY}":
+            return 401, {}, json.dumps({"error": "invalid api key"})
         batch = json.loads(request.body or "{}")["batch"]
+        if any(not event.get("distinct_id") or not event.get("event") or not event.get("uuid") for event in batch):
+            return 400, {}, json.dumps({"error": "invalid event"})
         received.extend(batch)
         return 200, {}, json.dumps({"results": {event["uuid"]: {"result": "ok"} for event in batch}})
 
     client = posthoganalytics.Posthog(
-        "phc_workflows_test",
+        CAPTURE_API_KEY,
         host=CAPTURE_HOST,
         sync_mode=True,
         max_retries=0,
