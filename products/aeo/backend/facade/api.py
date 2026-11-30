@@ -47,6 +47,7 @@ from products.aeo.backend import (
     dashboard,
     engine_settings,
     gaps,
+    jev,
     keyword_suggestions,
     keywords,
     movers,
@@ -54,6 +55,7 @@ from products.aeo.backend import (
     rankings,
     run_stop,
     search_details,
+    shadow,
     suggestions,
     topics,
 )
@@ -141,7 +143,9 @@ from products.aeo.backend.scope import SCOPE_SQL, CheckScope, scope_filter, scop
 from products.aeo.backend.seeding import PromptCandidate, normalize_prompt, prompt_hash, upsert_prompts
 from products.aeo.backend.stored_results import bump_data_version_on_commit, stored_result
 from products.aeo.backend.tasks.tasks import (
+    capture_aeo_brand_reviewed_task,
     enrich_aeo_check_brands_task,
+    enrich_aeo_check_keywords_task,
     recompute_aeo_own_citations_task,
     set_up_aeo_task,
     suggest_aeo_keywords_task,
@@ -1175,8 +1179,9 @@ def create_brand(team_id: int, new: BrandCreate) -> Brand:
     return _to_brand(brand)
 
 
-def update_brand(team_id: int, brand_id: str, change: BrandUpdate) -> Brand:
+def update_brand(team_id: int, brand_id: str, change: BrandUpdate, *, by_person: bool = True) -> Brand:
     brand = _get_brand_row(team_id, brand_id)
+    previous_kind, previous_status = brand.kind, brand.status
     # Only the fields sent are written, so two people editing different fields do not undo each other.
     changed: list[str] = []
     if change.name is not None:
@@ -1199,6 +1204,9 @@ def update_brand(team_id: int, brand_id: str, change: BrandUpdate) -> Brand:
         _recompute_own_citations_on_commit(brand.team_id)
         # Rankings read the catalog's competitors, so a stored ranking from before the edit is stale.
         bump_data_version_on_commit(brand.team_id)
+        # A person's verdict on a brand is the ground truth the shadow comparison scores models against.
+        if by_person and jev.mode(brand.team_id) is not None:
+            _capture_brand_reviewed_on_commit(brand, previous_kind=previous_kind, previous_status=previous_status)
     # Kind and status only label the brand rows, which reads join to the catalog. A new name or alias
     # changes which answers name the brand.
     if "name" in changed or "aliases" in changed:
@@ -1221,6 +1229,22 @@ def _recompute_own_citations_on_commit(team_id: int) -> None:
                 recompute_aeo_own_citations_task.apply_async((team_id,), countdown=RECOMPUTE_DEBOUNCE_SECONDS)
         except Exception as error:
             capture_exception(error, {"team_id": team_id})
+
+    transaction.on_commit(enqueue)
+
+
+def _capture_brand_reviewed_on_commit(brand: AEOBrand, *, previous_kind: str, previous_status: str) -> None:
+    """The review travels in the task, read from the row as this edit saved it, so a later edit cannot relabel it.
+    When the enqueue fails, the brand change stands and only this review goes unscored."""
+
+    def enqueue() -> None:
+        try:
+            review = shadow.brand_review(
+                brand.team_id, brand, previous_kind=previous_kind, previous_status=previous_status
+            )
+            capture_aeo_brand_reviewed_task.delay(brand.team_id, review)
+        except Exception as error:
+            capture_exception(error, {"team_id": brand.team_id})
 
     transaction.on_commit(enqueue)
 
@@ -1283,7 +1307,23 @@ def get_keyword(team_id: int, keyword_id: str) -> Keyword:
 
 def create_keywords(team_id: int, texts: list[str]) -> KeywordCreateResult:
     """Raises KeywordLimitError when the new keywords would take the project past its cap."""
-    return keywords.create_keywords(team_id, texts)
+    result = keywords.create_keywords(team_id, texts)
+    if result.created:
+        _match_new_keywords_on_commit(team_id)
+    return result
+
+
+def _match_new_keywords_on_commit(team_id: int) -> None:
+    """New keywords are matched against the stored answers in the background, once they are visible to
+    the task. When the enqueue fails, the refresh beat finds the unmatched keywords and starts the pass."""
+
+    def enqueue() -> None:
+        try:
+            enrich_aeo_check_keywords_task.delay(team_id)
+        except Exception as error:
+            capture_exception(error, {"team_id": team_id})
+
+    transaction.on_commit(enqueue)
 
 
 def delete_keyword(team_id: int, keyword_id: str) -> None:
