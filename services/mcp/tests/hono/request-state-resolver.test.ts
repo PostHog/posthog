@@ -11,16 +11,23 @@ const {
     mockGetApiKey,
     mockAnalyticsContext,
     mockDistinctId,
+    mockAiConsent,
     flagsBoundary,
+    mockContextApi,
 } = vi.hoisted(() => ({
     flagsBoundary: {
         response: {} as Record<string, unknown>,
         flagsRequests: [] as Record<string, unknown>[],
         events: [] as { event: string; properties: Record<string, unknown> }[],
     },
+    mockContextApi: {
+        config: { baseUrl: 'https://example.com', apiToken: 'phx_test' },
+        request: vi.fn(),
+    },
     mockGetApiKey: vi.fn(),
     mockAnalyticsContext: { current: undefined as MCPAnalyticsContext | undefined },
     mockDistinctId: { current: 'distinct-id' },
+    mockAiConsent: { current: undefined as boolean | undefined },
     mockSessionStore: new Map<string, unknown>(),
     mockTokenStore: new Map<string, unknown>(),
     mockApiKey: {
@@ -164,10 +171,12 @@ vi.mock('@/hono/request-context', async () => {
                         throw mockRedisFailures.contextError
                     }
                     return {
+                        api: mockContextApi,
                         stateManager: {
                             setDefaultOrganizationAndProject: vi.fn(async () => {}),
+                            getProjectId: vi.fn(async () => '1'),
                             getApiKey: mockGetApiKey,
-                            getAiConsentGiven: vi.fn(async () => undefined),
+                            getAiConsentGiven: vi.fn(async () => mockAiConsent.current),
                             getAvailableFeatures: vi.fn(async () => undefined),
                         },
                     }
@@ -184,8 +193,10 @@ vi.mock('@/hono/request-context', async () => {
 })
 
 import type { RedisLike } from '@/hono/cache/RedisCache'
-import { MCP_CURSOR_EXEC_MODE_FLAG, MCP_EXEC_SKILLS_FEATURE_FLAG } from '@/hono/constants'
+import { MCP_CURSOR_EXEC_MODE_FLAG, MCP_EXEC_SKILLS_FEATURE_FLAG, MCP_SERVED_SKILLS_LIST_FLAG } from '@/hono/constants'
 import { GUIDANCE_RULE_FLAGS } from '@/hono/guidance/rules'
+import { MCP_GUIDANCE_SELF_DRIVING_ACTIVATION_FLAG } from '@/hono/guidance/rules'
+import { reserveSelfDrivingCapDelivery, selfDrivingCapKeys } from '@/hono/guidance/self-driving-cap'
 import { MCP_INTENT_PROMPT_FLAG } from '@/hono/intent-prompt'
 import { MCP_INTERVIEW_RECRUITMENT_FLAG } from '@/hono/interview-recruitment'
 import { RequestStateResolver } from '@/hono/request-state-resolver'
@@ -196,9 +207,13 @@ import { getPostHogClient } from '@/lib/posthog/client'
 import { evaluateFeatureFlags, resolveFeatureFlagOverrides } from '@/lib/posthog/flags'
 import { PROJECT_SECRET_KEY_SCOPES, PROJECT_SECRET_KEY_TOOLS } from '@/lib/project-secret-key'
 import { parseRequestProperties, type RequestProperties } from '@/lib/request-properties'
+import * as servedSkills from '@/skills/served-skills'
 import { TASKS_CONTEXT_TOOL_NAMES } from '@/tools/tasksContext'
 import * as toolDefinitions from '@/tools/toolDefinitions'
 import type { Env } from '@/tools/types'
+
+import { makeGuidanceRedis } from './helpers/guidance-redis-stubs'
+import { inboxStatusReads, stubSelfDrivingRequests } from './helpers/self-driving-api-stubs'
 
 function makeProps(overrides: Partial<RequestProperties> = {}): RequestProperties {
     return {
@@ -246,6 +261,7 @@ describe('RequestStateResolver MCP client contexts', () => {
         mockPinned.last = undefined
         mockAnalyticsContext.current = undefined
         mockDistinctId.current = 'distinct-id'
+        mockAiConsent.current = undefined
         mockGetApiKey.mockReset().mockImplementation(async () => mockApiKey)
         mockApiKey.scopes = ['*']
         mockApiKey.scoped_organizations = []
@@ -743,13 +759,21 @@ describe('RequestStateResolver MCP client contexts', () => {
         MCP_INTERVIEW_RECRUITMENT_FLAG,
         MCP_INTENT_PROMPT_FLAG,
         MCP_CURSOR_EXEC_MODE_FLAG,
+        MCP_SERVED_SKILLS_LIST_FLAG,
+        'flag-only-a-served-skill-names',
     ])('evaluates %s even though no generated tool declares it', async (flag) => {
+        const servedSkillFlags = vi
+            .spyOn(servedSkills, 'getServedSkillFeatureFlags')
+            .mockReturnValue(['flag-only-a-served-skill-names'])
         vi.mocked(evaluateFeatureFlags).mockResolvedValueOnce({ flags: { [flag]: true }, payloads: {} })
+        try {
+            const result = await makeResolver().resolve(makeProps())
 
-        const result = await makeResolver().resolve(makeProps())
-
-        expect(evaluateFeatureFlags).toHaveBeenCalledWith(expect.arrayContaining([flag]), 'distinct-id', undefined)
-        expect(result.toolFeatureFlags?.[flag]).toBe(true)
+            expect(evaluateFeatureFlags).toHaveBeenCalledWith(expect.arrayContaining([flag]), 'distinct-id', undefined)
+            expect(result.toolFeatureFlags?.[flag]).toBe(true)
+        } finally {
+            servedSkillFlags.mockRestore()
+        }
     })
 
     it.each([[{ projectId: '1' }], [undefined]])('carries the analytics context %j', async (analyticsContext) => {
@@ -894,6 +918,39 @@ describe('RequestStateResolver MCP client contexts', () => {
         const state = await makeResolver().resolve(makeProps({ mcpConsumer: input.consumer }))
 
         expect(state.intentPrompt).toEqual(input.enabled ? prompt.prompt : undefined)
+    })
+
+    it('appends the Self-driving status note to the resolved tools of a project that has not activated it', async () => {
+        const flagOn = { [MCP_GUIDANCE_SELF_DRIVING_ACTIVATION_FLAG]: true }
+        vi.mocked(resolveFeatureFlagOverrides)
+            .mockReturnValueOnce(flagOn)
+            .mockReturnValueOnce(flagOn)
+            .mockReturnValueOnce(flagOn)
+        mockContextApi.request.mockReset().mockImplementation(stubSelfDrivingRequests())
+        mockAiConsent.current = true
+        const tools = ['query-error-tracking-issue', 'self-driving-status-get'].map((name) => ({
+            name,
+            description: `Synthetic ${name}`,
+            scopes: [],
+        }))
+        const catalog = { getFilteredTools: vi.fn(() => tools) }
+        const redis = makeGuidanceRedis()
+        const resolver = new RequestStateResolver(catalog as any, redis, {} as Env)
+
+        await resolver.resolve(makeProps())
+        const state = await resolver.resolve(makeProps())
+
+        expect(state.allTools.map((tool) => tool.description)).toEqual([
+            expect.stringContaining('reports from agents on this issue. Call `self-driving-status-get` once'),
+            'Synthetic self-driving-status-get',
+        ])
+        expect(mockContextApi.request).toHaveBeenCalledTimes(1)
+        expect(inboxStatusReads(mockContextApi.request)).toBe(1)
+
+        await reserveSelfDrivingCapDelivery(redis, selfDrivingCapKeys(state.context, '1', mockDistinctId.current))
+        expect((await resolver.resolve(makeProps())).allTools.map((tool) => tool.description)).toEqual(
+            tools.map((tool) => tool.description)
+        )
     })
 
     it('honors a dev/test flag override even when evaluation returns nothing', async () => {
