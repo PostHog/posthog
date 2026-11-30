@@ -54,6 +54,7 @@ from products.subscriptions.backend.facade.contracts import (
     SubscriptionTriggerType,
 )
 from products.subscriptions.backend.facade.testing import AI_QUERY_PLAN_VERSION
+from products.subscriptions.backend.logic.subscription_utils import delivery_export_context
 from products.subscriptions.backend.logic.visibility import viewable_deliveries, viewable_subscriptions
 from products.subscriptions.backend.models.subscription import (
     SUBSCRIPTION_COUNT_ALLOWED_ON_FREE_TIER,
@@ -156,6 +157,47 @@ class TestSubscriptionTemporal(APILicensedTest):
         assert response.status_code == expected_status
         if expected_status == 201:
             assert response.json()["delivery_config"]["image_size"] == size
+
+    def test_a_scoped_keys_table_denials_are_kept_on_the_subscription(self):
+        raw_key = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            label="no-tracing",
+            user=self.user,
+            secure_value=hash_key_value(raw_key),
+            scopes=["subscription:write", "insight:read"],
+        )
+        payload = {
+            "insight": self.insight.id,
+            "target_type": "email",
+            "target_value": "test@posthog.com",
+            "frequency": "weekly",
+            "interval": 1,
+            "start_date": "2022-01-01T00:00:00",
+        }
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/subscriptions", payload, headers={"authorization": f"Bearer {raw_key}"}
+        )
+        assert response.status_code == 201, response.content
+        subscription = Subscription.objects.get(id=response.json()["id"])
+        assert subscription.delivery_config["credential_denied_scopes"] == ["tracing"]
+        # Each delivery's assets carry them to the export worker, which runs the queries as the owner.
+        assert delivery_export_context(subscription.delivery_config)["credential_denied_scopes"] == ["tracing"]
+
+        # A later edit by a broader credential keeps them.
+        patched = self.client.patch(
+            f"/api/projects/{self.team.id}/subscriptions/{subscription.id}",
+            {"delivery_config": {"image_size": {"width": 800}}},
+            format="json",
+        )
+        assert patched.status_code == 200, patched.content
+        subscription.refresh_from_db()
+        assert subscription.delivery_config["credential_denied_scopes"] == ["tracing"]
+
+    def test_a_client_cannot_set_the_credential_denials_on_a_subscription(self):
+        response = self._create_subscription(delivery_config={"credential_denied_scopes": ["made_up"]})
+        assert response.status_code == 201, response.content
+        stored = Subscription.objects.get(id=response.json()["id"]).delivery_config
+        assert "credential_denied_scopes" not in stored
 
     def test_can_create_new_subscription(self):
         response = self._create_subscription()
