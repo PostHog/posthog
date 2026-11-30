@@ -256,3 +256,86 @@ def test_content_blocks_page_until_the_total() -> None:
         ClevertapResumeConfig(cursor=None, page=2),
         ClevertapResumeConfig(cursor=None, completed=True),
     ]
+
+
+@time_machine.travel("2024-04-04T12:00:00Z", tick=False)
+def test_catalogs_page_from_zero_until_the_total_pages() -> None:
+    result = driver().run(
+        "catalogs",
+        [
+            ScriptedResponse(json={"content": [{"id": 7}], "page": 0, "totalPages": 2}),
+            ScriptedResponse(json={"content": [{"id": 8}], "page": 1, "totalPages": 2}),
+        ],
+    )
+    assert result.raised is None
+    assert {request.path for request in result.requests} == {"/v2/catalogs"}
+    assert result.params("page") == ["0", "1"]
+    assert result.params("size") == ["100", "100"]
+    assert result.params("sortBy") == ["createdTs", "createdTs"]
+    assert result.params("sortOrder") == ["ASC", "ASC"]
+    assert result.rows == [{"id": 7}, {"id": 8}]
+    assert result.committed_states == [
+        ClevertapResumeConfig(cursor=None, page=1),
+        ClevertapResumeConfig(cursor=None, completed=True),
+    ]
+
+
+CATALOG_LIST = ScriptedResponse(json={"content": [{"id": 7}, {"id": 8}, {"id": 9}], "page": 0, "totalPages": 1})
+
+
+SKU_1 = {"identity": "SKU-1", "catalog_id": 7}
+SKU_2 = {"identity": "SKU-2", "catalog_id": 7}
+
+
+@pytest.mark.parametrize(
+    ("resume", "expected_requests", "expected_rows"),
+    [
+        (
+            None,
+            [
+                ("/v2/catalogs/7/products", "0"),
+                ("/v2/catalogs/7/products", "1"),
+                ("/v2/catalogs/8/products", "0"),
+                ("/v2/catalogs/9/products", "0"),
+            ],
+            [SKU_1, SKU_2],
+        ),
+        (
+            ClevertapResumeConfig(cursor=None, catalog_id=7, page=1),
+            [("/v2/catalogs/7/products", "1"), ("/v2/catalogs/8/products", "0"), ("/v2/catalogs/9/products", "0")],
+            [SKU_2],
+        ),
+        (
+            ClevertapResumeConfig(cursor=None, catalog_id=7),
+            [("/v2/catalogs/8/products", "0"), ("/v2/catalogs/9/products", "0")],
+            [],
+        ),
+    ],
+)
+@time_machine.travel("2024-04-04T12:00:00Z", tick=False)
+def test_catalog_products_fan_out_over_catalogs_and_resume_inside_a_catalog(
+    resume: ClevertapResumeConfig | None,
+    expected_requests: list[tuple[str, str]],
+    expected_rows: list[dict[str, Any]],
+) -> None:
+    responses = {
+        ("/v2/catalogs/7/products", "0"): ScriptedResponse(
+            json={"content": [{"identity": "SKU-1"}], "page": 0, "totalPages": 2}
+        ),
+        ("/v2/catalogs/7/products", "1"): ScriptedResponse(
+            json={"content": [{"identity": "SKU-2"}], "page": 1, "totalPages": 2}
+        ),
+        ("/v2/catalogs/8/products", "0"): ScriptedResponse(status=404, body=b"Catalog not found"),
+        ("/v2/catalogs/9/products", "0"): ScriptedResponse(json={"content": [], "page": 0, "totalPages": 0}),
+    }
+    result = driver().run(
+        "catalog_products",
+        [CATALOG_LIST, *[responses[request] for request in expected_requests]],
+        resume_state=resume,
+    )
+    assert result.raised is None
+    assert result.requests[0].path == "/v2/catalogs"
+    assert [(request.path, request.param("page")) for request in result.requests[1:]] == expected_requests
+    assert {request.param("sortBy") for request in result.requests[1:]} == {"createdAt"}
+    assert result.rows == expected_rows
+    assert result.committed_states[-1] == ClevertapResumeConfig(cursor=None, catalog_id=9)

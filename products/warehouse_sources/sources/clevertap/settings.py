@@ -10,6 +10,7 @@ REGIONS = {
 }
 PAGE_SIZE = 500
 CONTENT_BLOCK_PAGE_SIZE = 100
+CATALOG_PAGE_SIZE = 100
 # The campaign list docs advise date ranges of at most 31 days and reject longer spans.
 CAMPAIGN_WINDOW_DAYS = 31
 AUTH_ERROR = "CleverTap credentials are invalid. Check the account ID and passcode."
@@ -17,6 +18,7 @@ PERMISSION_ERROR = "CleverTap API access is unavailable. Check the account permi
 CURSOR_ERROR = "CleverTap export cursor expired or became invalid. Reset the table sync to start a new export."
 EXPORT_ERROR = "CleverTap rejected the export. Check the event name, date range, and API access."
 REPORT_ERROR = "CleverTap rejected the request. Check the start date and API access."
+CATALOG_ERROR = "CleverTap catalog access is unavailable. Check the credentials and that product catalogs are enabled."
 EXCLUDED_EVENTS = {
     "Notification Sent",
     "Notification Bounce",
@@ -36,6 +38,7 @@ class ClevertapEndpoint:
 
 EXPORT_ENDPOINTS = frozenset({"events", "profiles"})
 CAMPAIGNS_PATH = "/1/targets/list.json"
+CATALOGS_PATH = "/v2/catalogs"
 
 # Export rows have no documented unique event ID or required, global profile ID.
 ENDPOINTS = {
@@ -70,6 +73,17 @@ ENDPOINTS = {
         path="/v1/contentBlock/list",
         description="Reusable content blocks with their content, creator, and update details.",
         primary_keys=("id",),
+        partition_key="createdAt",
+    ),
+    "catalogs": ClevertapEndpoint(
+        path=CATALOGS_PATH,
+        description="Product catalogs in the account, with their schema, status, and product count.",
+        primary_keys=("id",),
+    ),
+    "catalog_products": ClevertapEndpoint(
+        path="/v2/catalogs/{catalog_id}/products",
+        description="Products in each product catalog, with their custom attributes.",
+        primary_keys=("catalog_id", "identity"),
         partition_key="createdAt",
     ),
 }
@@ -128,6 +142,16 @@ REPORT_RESPONSE_ACTIONS: list[ResponseAction] = [
     *RETRY_ACTIONS,
     *CREDENTIAL_ACTIONS,
     {"json_field": "status", "json_values": ["fail"], "action": "raise", "message": REPORT_ERROR},
+]
+# CleverTap answers 401 or 403 when product catalogs are not enabled for the account.
+CATALOG_RESPONSE_ACTIONS: list[ResponseAction] = [
+    {"status_code": 401, "action": "raise", "message": CATALOG_ERROR},
+    {"status_code": 403, "action": "raise", "message": CATALOG_ERROR},
+]
+# A catalog can be deleted between the catalog list and its product list.
+CATALOG_PRODUCT_RESPONSE_ACTIONS: list[ResponseAction] = [
+    {"status_code": 404, "action": "ignore"},
+    *CATALOG_RESPONSE_ACTIONS,
 ]
 # A campaign report is missing until the campaign completes, and a listed campaign can be deleted.
 CAMPAIGN_REPORT_RESPONSE_ACTIONS: list[ResponseAction] = [

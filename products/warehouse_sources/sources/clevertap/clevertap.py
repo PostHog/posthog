@@ -9,6 +9,10 @@ from products.warehouse_sources.sources.clevertap.settings import (
     CAMPAIGN_REPORT_RESPONSE_ACTIONS,
     CAMPAIGN_WINDOW_DAYS,
     CAMPAIGNS_PATH,
+    CATALOG_PAGE_SIZE,
+    CATALOG_PRODUCT_RESPONSE_ACTIONS,
+    CATALOG_RESPONSE_ACTIONS,
+    CATALOGS_PATH,
     CONTENT_BLOCK_PAGE_SIZE,
     ENDPOINTS,
     EXCLUDED_EVENTS,
@@ -46,6 +50,7 @@ class ClevertapResumeConfig:
     page: int | None = None
     window_from: str | None = None
     campaign_id: int | None = None
+    catalog_id: int | None = None
 
 
 class ClevertapPaginator(BasePaginator):
@@ -143,6 +148,15 @@ class ContentBlockPaginator(PageNumberPaginator):
             self._has_next_page = False
 
 
+def catalog_paginator() -> PageNumberPaginator:
+    return PageNumberPaginator(base_page=0, page_param="page", total_path="totalPages")
+
+
+def catalog_list_params(sort_by: str, size: int = CATALOG_PAGE_SIZE) -> dict[str, Any]:
+    # Full refresh: an explicit ascending sort keeps page boundaries stable while rows are added.
+    return {"size": size, "sortBy": sort_by, "sortOrder": "ASC"}
+
+
 def validate_configuration(config: ClevertapSourceConfig) -> date:
     if config.region not in REGIONS:
         raise ValueError("Select a supported CleverTap region.")
@@ -208,6 +222,14 @@ def _endpoint_config(config: ClevertapSourceConfig, endpoint: str, start: date, 
             "paginator": SinglePagePaginator() if probe else ContentBlockPaginator(),
             "response_actions": REPORT_RESPONSE_ACTIONS,
         }
+    if endpoint == "catalogs":
+        return {
+            "path": CATALOGS_PATH,
+            "params": catalog_list_params("createdTs", 1 if probe else CATALOG_PAGE_SIZE),
+            "data_selector": "content",
+            "paginator": SinglePagePaginator() if probe else catalog_paginator(),
+            "response_actions": CATALOG_RESPONSE_ACTIONS,
+        }
     raise ValueError(f"CleverTap endpoint {endpoint} has no list request.")
 
 
@@ -244,7 +266,12 @@ def build_rest_config(config: ClevertapSourceConfig, endpoint: str, *, probe: bo
 
 def probe_credentials(config: ClevertapSourceConfig, team_id: int, endpoint: str) -> None:
     # The message report API can allow one request per hour, so report tables probe the campaign list.
-    probe_endpoint = endpoint if endpoint in EXPORT_ENDPOINTS or endpoint == "content_blocks" else "campaigns"
+    if endpoint in EXPORT_ENDPOINTS or endpoint in ("content_blocks", "catalogs"):
+        probe_endpoint = endpoint
+    elif endpoint == "catalog_products":
+        probe_endpoint = "catalogs"
+    else:
+        probe_endpoint = "campaigns"
     resource = rest_api_resource(
         build_rest_config(config, probe_endpoint, probe=True), team_id, "clevertap-credentials", None
     )
@@ -332,6 +359,63 @@ def iter_campaign_reports(
         client.session.close()
 
 
+def iter_catalog_products(
+    config: ClevertapSourceConfig,
+    manager: ResumableSourceManager[ClevertapResumeConfig],
+    resume: ClevertapResumeConfig | None,
+) -> Iterator[list[dict[str, Any]]]:
+    list_hooks = create_response_hooks(CATALOG_RESPONSE_ACTIONS, "catalog_products")
+    product_hooks = create_response_hooks(CATALOG_PRODUCT_RESPONSE_ACTIONS, "catalog_products")
+    client = _report_client(config)
+    try:
+        catalog_ids: list[int] = []
+        for page in client.paginate(
+            path=CATALOGS_PATH,
+            params=catalog_list_params("createdTs"),
+            paginator=catalog_paginator(),
+            data_selector="content",
+            hooks=list_hooks,
+        ):
+            catalog_ids += [catalog["id"] for catalog in page if isinstance(catalog, dict) and "id" in catalog]
+            manager.safe_point()
+
+        # A resume state names the catalog in progress. With no page left, that catalog is done.
+        start_page = 0
+        if resume is not None and resume.catalog_id in catalog_ids:
+            index = catalog_ids.index(resume.catalog_id)
+            if resume.page is None:
+                catalog_ids = catalog_ids[index + 1 :]
+            else:
+                catalog_ids = catalog_ids[index:]
+                start_page = resume.page
+
+        for catalog_id in catalog_ids:
+            manager.save_state(ClevertapResumeConfig(cursor=None, catalog_id=catalog_id, page=start_page))
+
+            def stage(state: dict[str, Any] | None, has_next_page: bool, catalog_id: int = catalog_id) -> None:
+                page = state.get("page") if state is not None and has_next_page else None
+                manager.save_state(ClevertapResumeConfig(cursor=None, catalog_id=catalog_id, page=page))
+
+            for page in client.paginate(
+                path=ENDPOINTS["catalog_products"].path.format(catalog_id=catalog_id),
+                params=catalog_list_params("createdAt"),
+                paginator=catalog_paginator(),
+                data_selector="content",
+                hooks=product_hooks,
+                initial_paginator_state={"page": start_page},
+                page_state_hook=stage,
+            ):
+                rows = [{**product, "catalog_id": catalog_id} for product in page if isinstance(product, dict)]
+                if rows:
+                    yield rows
+                else:
+                    manager.safe_point()
+            start_page = 0
+            manager.safe_point()
+    finally:
+        client.session.close()
+
+
 def _paginator_state(resume: ClevertapResumeConfig | None) -> dict[str, Any] | None:
     if resume is None:
         return None
@@ -359,6 +443,18 @@ def clevertap_source(
             name=endpoint,
             items=lambda: iter_campaign_reports(config, start, resumable_source_manager, resume),
             primary_keys=list(definition.primary_keys),
+            sort_mode=None,
+        )
+
+    if endpoint == "catalog_products":
+        validate_configuration(config)
+        return SourceResponse(
+            name=endpoint,
+            items=lambda: iter_catalog_products(config, resumable_source_manager, resume),
+            primary_keys=list(definition.primary_keys),
+            partition_keys=[partition_key] if partition_key else None,
+            partition_mode="datetime" if partition_key else None,
+            partition_format="month" if partition_key else None,
             sort_mode=None,
         )
 
