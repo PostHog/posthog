@@ -907,7 +907,7 @@ def test_validate_dict_with_nested_dict():
     assert len(errors) == 1
 
 
-@config.config
+@config.config(prefix="group")
 class _SwitchGroupConfig(config.Config):
     client_id: str
     retries: int = config.value(converter=config.str_to_int, default=3)
@@ -920,32 +920,39 @@ class _SourceWithSwitchGroupConfig(config.Config):
     group: _SwitchGroupConfig | None = None
 
 
+_MISSING_CLIENT_ID = ["Required field 'client_id' is missing"]
+_INVALID_RETRIES = ["Field 'retries' has an invalid value"]
+
+
 @pytest.mark.parametrize(
-    "group, expected_errors",
+    "group_inputs, expected_errors",
     [
-        ({"enabled": False}, []),
-        ({"enabled": "false"}, []),
-        ({"enabled": "False"}, []),
-        (False, []),
-        ("false", []),
-        ({"enabled": False, "client_id": ""}, []),
-        ({"enabled": "no"}, []),
-        ({"enabled": False, "retries": "abc"}, ["Field 'retries' has an invalid value"]),
-        ({"enabled": True, "client_id": "abc"}, []),
-        ({"enabled": True}, ["Required field 'client_id' is missing"]),
-        ({"enabled": "true"}, ["Required field 'client_id' is missing"]),
-        ({}, ["Required field 'client_id' is missing"]),
-        ({"enabled": "on"}, ["Required field 'client_id' is missing"]),
-        ("on", ["Required field 'client_id' is missing"]),
+        ({"group": {"enabled": False}}, []),
+        ({"group": {"enabled": "false"}}, []),
+        ({"group": {"enabled": "False"}}, []),
+        ({"group": {"enabled": "no"}}, []),
+        ({"group": False}, []),
+        ({"group": "false"}, []),
+        ({"group": {"enabled": False, "client_id": ""}}, []),
+        ({"group": {"enabled": False, "retries": "abc"}}, _INVALID_RETRIES),
+        ({"group": False, "group_retries": "abc"}, _INVALID_RETRIES),
+        ({"group": {"enabled": True, "client_id": "abc"}}, []),
+        ({"group": {"enabled": True}}, _MISSING_CLIENT_ID),
+        ({"group": {"enabled": "true"}}, _MISSING_CLIENT_ID),
+        ({"group": {}}, _MISSING_CLIENT_ID),
+        ({"group": {"enabled": "on"}}, _MISSING_CLIENT_ID),
+        ({"group": "on"}, _MISSING_CLIENT_ID),
     ],
 )
-def test_validate_dict_skips_inner_fields_of_disabled_switch_group(group, expected_errors):
-    is_valid, errors = _SourceWithSwitchGroupConfig.validate_dict({"account_id": "1", "group": group})
+def test_validate_dict_skips_inner_fields_of_disabled_switch_group(group_inputs, expected_errors):
+    inputs = {"account_id": "1", **group_inputs}
+
+    is_valid, errors = _SourceWithSwitchGroupConfig.validate_dict(inputs)
 
     assert errors == expected_errors
     assert is_valid is (not expected_errors)
     if not expected_errors:
-        assert _SourceWithSwitchGroupConfig.from_dict({"account_id": "1", "group": group}).account_id == "1"
+        assert _SourceWithSwitchGroupConfig.from_dict(inputs).account_id == "1"
 
 
 def test_to_config_absent_nested_config_keeps_its_default():

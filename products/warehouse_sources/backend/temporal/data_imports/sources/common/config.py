@@ -252,8 +252,6 @@ def validate_config(
                     if not is_valid:
                         errors.extend(nested_errors)
                 else:
-                    if group_disabled:
-                        continue
                     # A select container sent as a bare string names the branch to use, so an
                     # unknown value would otherwise pass validation and land on the default branch.
                     selection_options = _selection_options(config_type)
@@ -273,7 +271,7 @@ def validate_config(
                             config_type, field_type_meta, field_meta, top_level_prefixes
                         )
                         is_valid, nested_errors = validate_config(
-                            config_type, d, field_prefixes, require_fields=require_fields
+                            config_type, d, field_prefixes, require_fields=require_fields and not group_disabled
                         )
                         if not is_valid:
                             errors.extend(nested_errors)
