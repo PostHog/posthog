@@ -943,7 +943,7 @@ jobs:
                       {
                         "values": {
                           "image": {
-                            "sha": "${{ steps.image.outputs.digest }}"
+                            "sha": "${{ github.sha }}@${{ steps.image.outputs.digest }}"
                           }
                         },
                         "release": "temporal-worker-session-replay",
@@ -964,7 +964,7 @@ jobs:
                       {
                         "values": {
                           "image": {
-                            "sha": "${{ steps.image.outputs.digest }}"
+                            "sha": "${{ github.sha }}@${{ steps.image.outputs.digest }}"
                           }
                         },
                         "release": "temporal-worker-replay-vision",
@@ -985,7 +985,7 @@ jobs:
                       {
                         "values": {
                           "image": {
-                            "sha": "${{ steps.image.outputs.digest }}"
+                            "sha": "${{ github.sha }}@${{ steps.image.outputs.digest }}"
                           }
                         },
                         "release": "temporal-worker-experiments-recalculation",
@@ -1006,7 +1006,7 @@ jobs:
                       {
                         "values": {
                           "image": {
-                            "sha": "${{ steps.image.outputs.digest }}"
+                            "sha": "${{ github.sha }}@${{ steps.image.outputs.digest }}"
                           }
                         },
                         "release": "temporal-worker-weekly-digest",
