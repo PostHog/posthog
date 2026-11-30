@@ -267,7 +267,7 @@ MAX_NAMED_SKILL_LOOKUPS = 1_000
 
 class LLMSkillNamedLookupRequestSerializer(serializers.Serializer):
     names = serializers.ListField(
-        child=serializers.CharField(trim_whitespace=False),
+        child=serializers.CharField(trim_whitespace=False, max_length=64),
         min_length=1,
         max_length=MAX_NAMED_SKILL_LOOKUPS,
         help_text="Candidate skill names to look up by exact name. Names that match no readable ordinary skill are ignored, so callers may pass every word of a request.",

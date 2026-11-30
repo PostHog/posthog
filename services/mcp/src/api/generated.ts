@@ -71748,6 +71748,7 @@ export namespace Schemas {
          * Candidate skill names to look up by exact name. Names that match no readable ordinary skill are ignored, so callers may pass every word of a request.
          * @minItems 1
          * @maxItems 1000
+         * @items.maxLength 64
          */
       names: string[];
     }

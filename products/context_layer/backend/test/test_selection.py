@@ -613,6 +613,9 @@ class TestSelection(SimpleTestCase):
         self.assertNotIn("Secret", serialized)
         self.assertEqual(metric_id in serialized, not privacy_mode)
 
+    def test_mentioned_names_skip_words_longer_than_a_skill_name(self) -> None:
+        self.assertEqual(mentioned_names(f"/phs self-driving-dwh {'a' * 65} --"), {"phs", "self-driving-dwh"})
+
 
 class TestSelectionPermissions(SimpleTestCase):
     def test_session_credentials_cannot_prepare_context(self) -> None:

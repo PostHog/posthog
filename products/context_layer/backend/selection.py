@@ -48,7 +48,8 @@ DEFAULT_DECISION_MODEL = settings.HOGQL_PROMPT_JEV_MODEL
 _SLACK_THREAD_CLOSINGS = ("</slack_thread_context>", "</slack_thread_context_update>")
 _SLACK_EMPTY_REQUEST = "Task from Slack"
 type SourceKind = Literal["skill", "metric", "certification", "relationship", "business_knowledge"]
-# The skills API rejects longer name lists (skill_serializers.MAX_NAMED_SKILL_LOOKUPS); importing it would close a product cycle.
+# The skills API rejects longer names and name lists (skill_serializers); importing its limits would close a product cycle.
+MAX_SKILL_NAME_LENGTH = 64
 MAX_NAMED_SKILL_LOOKUPS = 1_000
 type SourceName = Literal[SourceKind, "named_skill"]
 
@@ -144,7 +145,8 @@ class SelectionUnavailable(RuntimeError):
 
 def mentioned_names(request: str) -> set[str]:
     # Skill names are lowercase letters, digits and hyphens, so any other character ends a name.
-    return {token.strip("-") for token in re.findall(r"[a-z0-9-]+", request.lower())} - {""}
+    tokens = {token.strip("-") for token in re.findall(r"[a-z0-9-]+", request.lower())}
+    return {token for token in tokens if 0 < len(token) <= MAX_SKILL_NAME_LENGTH}
 
 
 def collapse_duplicate_passages(candidates: list[Candidate], exclude: frozenset[str]) -> list[Candidate]:

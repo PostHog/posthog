@@ -126,11 +126,13 @@ export const LlmSkillsCreateBody = /* @__PURE__ */ zod
 /**
  * @summary Look up skills by exact name
  */
+export const llmSkillsByNamesCreateBodyNamesItemMax = 64
+
 export const llmSkillsByNamesCreateBodyNamesMax = 1000
 
 export const LlmSkillsByNamesCreateBody = /* @__PURE__ */ zod.object({
     names: zod
-        .array(zod.string())
+        .array(zod.string().max(llmSkillsByNamesCreateBodyNamesItemMax))
         .min(1)
         .max(llmSkillsByNamesCreateBodyNamesMax)
         .describe(
