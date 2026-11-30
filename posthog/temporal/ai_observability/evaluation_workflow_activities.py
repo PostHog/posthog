@@ -318,6 +318,8 @@ def build_evaluation_event_properties(
         properties["$ai_evaluation_provider"] = result.get("provider", "openai")
         properties["$ai_evaluation_key_type"] = "byok" if result.get("is_byok") else "posthog"
         properties["$ai_evaluation_key_id"] = result.get("key_id")
+        if "judge_method" in result:
+            properties["$ai_evaluation_judge_method"] = result["judge_method"]
         if "probability" in result:
             properties["$ai_evaluation_probability"] = result["probability"]
 

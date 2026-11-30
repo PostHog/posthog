@@ -244,6 +244,11 @@
             "examples": ["550e8400-e29b-41d4-a716-446655440000"],
             "label": "AI Evaluation ID (LLM)"
         },
+        "$ai_evaluation_judge_method": {
+            "description": "How the judge ran: decision for a decision model, llm for a chat completion. Set on completed judge calls.",
+            "examples": ["decision", "llm"],
+            "label": "AI evaluation judge method"
+        },
         "$ai_evaluation_key_id": {
             "description": "The ID of the LLM provider key used for the evaluation.",
             "examples": ["550e8400-e29b-41d4-a716-446655440000"],
@@ -4328,6 +4333,11 @@
             "description": "The unique identifier of the evaluation configuration used to judge the AI event.",
             "examples": ["550e8400-e29b-41d4-a716-446655440000"],
             "label": "AI Evaluation ID (LLM)"
+        },
+        "$ai_evaluation_judge_method": {
+            "description": "How the judge ran: decision for a decision model, llm for a chat completion. Set on completed judge calls.",
+            "examples": ["decision", "llm"],
+            "label": "AI evaluation judge method"
         },
         "$ai_evaluation_key_id": {
             "description": "The ID of the LLM provider key used for the evaluation.",
