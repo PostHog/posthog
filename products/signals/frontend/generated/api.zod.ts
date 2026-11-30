@@ -5785,6 +5785,8 @@ export const signalsSourceConfigsFilterPreviewCreateBodySourceProductMax = 100
 
 export const signalsSourceConfigsFilterPreviewCreateBodySourceTypeMax = 100
 
+export const signalsSourceConfigsFilterPreviewCreateBodyFiltersPropertiesMax = 20
+
 export const signalsSourceConfigsFilterPreviewCreateBodyExpressionMax = 16384
 
 export const signalsSourceConfigsFilterPreviewCreateBodyScopeIdsItemMax = 255
@@ -5795,16 +5797,27 @@ export const SignalsSourceConfigsFilterPreviewCreateBody = /* @__PURE__ */ zod.o
     source_product: zod
         .string()
         .max(signalsSourceConfigsFilterPreviewCreateBodySourceProductMax)
-        .describe('Source product of the filter, as listed by `inbox-source-filter-catalogs-list`.'),
+        .describe('Source product of the filter, as listed by `inbox-source-filter-fields-list`.'),
     source_type: zod
         .string()
         .max(signalsSourceConfigsFilterPreviewCreateBodySourceTypeMax)
-        .describe('Source type of the filter, as listed by `inbox-source-filter-catalogs-list`.'),
+        .describe('Source type of the filter, as listed by `inbox-source-filter-fields-list`.'),
+    filters: zod
+        .object({
+            properties: zod
+                .array(zod.record(zod.string(), zod.unknown()))
+                .max(signalsSourceConfigsFilterPreviewCreateBodyFiltersPropertiesMax),
+        })
+        .optional()
+        .describe(
+            'Filters to try, as they would be saved in `config.filters`: an object with a `properties` list. A property is `{\"type\": \"data_warehouse\", \"key\": <field>, \"operator\": <operator>, \"value\": <value>}` or `{\"type\": \"hogql\", \"key\": <boolean HogQL expression>}`, over the fields that `inbox-source-filter-fields-list` returns. A record must pass every property. Send this or `expression`.'
+        ),
     expression: zod
         .string()
         .max(signalsSourceConfigsFilterPreviewCreateBodyExpressionMax)
+        .optional()
         .describe(
-            "Filter expression to try, as it would be saved in `config.hogql_filter`: a boolean expression over the fields `inbox-source-filter-catalogs-list` returns, for example `project_name = 'Core' AND assignee_id IS NULL`. An empty expression lets every record through."
+            "Filter expression to try, as it would be saved in `config.hogql_filter`: a boolean expression over the fields `inbox-source-filter-catalogs-list` returns, for example `project_name = 'Core' AND assignee_id IS NULL`. An empty expression lets every record through. Send this or `filters`."
         ),
     scope_ids: zod
         .array(zod.string().max(signalsSourceConfigsFilterPreviewCreateBodyScopeIdsItemMax))
@@ -5823,6 +5836,8 @@ export const signalsSourceConfigsFilterValidateCreateBodySourceProductMax = 100
 
 export const signalsSourceConfigsFilterValidateCreateBodySourceTypeMax = 100
 
+export const signalsSourceConfigsFilterValidateCreateBodyFiltersPropertiesMax = 20
+
 export const signalsSourceConfigsFilterValidateCreateBodyExpressionMax = 16384
 
 export const signalsSourceConfigsFilterValidateCreateBodyScopeIdsItemMax = 255
@@ -5833,16 +5848,27 @@ export const SignalsSourceConfigsFilterValidateCreateBody = /* @__PURE__ */ zod.
     source_product: zod
         .string()
         .max(signalsSourceConfigsFilterValidateCreateBodySourceProductMax)
-        .describe('Source product of the filter, as listed by `inbox-source-filter-catalogs-list`.'),
+        .describe('Source product of the filter, as listed by `inbox-source-filter-fields-list`.'),
     source_type: zod
         .string()
         .max(signalsSourceConfigsFilterValidateCreateBodySourceTypeMax)
-        .describe('Source type of the filter, as listed by `inbox-source-filter-catalogs-list`.'),
+        .describe('Source type of the filter, as listed by `inbox-source-filter-fields-list`.'),
+    filters: zod
+        .object({
+            properties: zod
+                .array(zod.record(zod.string(), zod.unknown()))
+                .max(signalsSourceConfigsFilterValidateCreateBodyFiltersPropertiesMax),
+        })
+        .optional()
+        .describe(
+            'Filters to try, as they would be saved in `config.filters`: an object with a `properties` list. A property is `{\"type\": \"data_warehouse\", \"key\": <field>, \"operator\": <operator>, \"value\": <value>}` or `{\"type\": \"hogql\", \"key\": <boolean HogQL expression>}`, over the fields that `inbox-source-filter-fields-list` returns. A record must pass every property. Send this or `expression`.'
+        ),
     expression: zod
         .string()
         .max(signalsSourceConfigsFilterValidateCreateBodyExpressionMax)
+        .optional()
         .describe(
-            "Filter expression to try, as it would be saved in `config.hogql_filter`: a boolean expression over the fields `inbox-source-filter-catalogs-list` returns, for example `project_name = 'Core' AND assignee_id IS NULL`. An empty expression lets every record through."
+            "Filter expression to try, as it would be saved in `config.hogql_filter`: a boolean expression over the fields `inbox-source-filter-catalogs-list` returns, for example `project_name = 'Core' AND assignee_id IS NULL`. An empty expression lets every record through. Send this or `filters`."
         ),
     scope_ids: zod
         .array(zod.string().max(signalsSourceConfigsFilterValidateCreateBodyScopeIdsItemMax))

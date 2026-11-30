@@ -1666,6 +1666,9 @@ const inboxSourceFilterPreview = (): ToolBase<
         if (params.source_type !== undefined) {
             body['source_type'] = params.source_type
         }
+        if (params.filters !== undefined) {
+            body['filters'] = params.filters
+        }
         if (params.expression !== undefined) {
             body['expression'] = params.expression
         }

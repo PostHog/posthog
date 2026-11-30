@@ -146,7 +146,8 @@ def writable_source(*, organization_id: str, source_product: str, source_type: s
 
 @frozen
 class SourceFilterValidation:
-    catalog_version: int
+    # None for `filters`, which read no catalog.
+    catalog_version: int | None
     error: str | None = None
     error_code: str | None = None
     error_start: int | None = None
