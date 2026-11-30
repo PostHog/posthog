@@ -248,17 +248,19 @@ class TestCreatePostHogCodeTaskForRepoActivity(TestCase):
 
     @parameterized.expand(
         [
-            ("setting_unavailable", False, None, None),
-            ("never_picked", True, None, True),
-            ("off", True, "off", True),
-            ("until_someone_joins", True, "until_join", None),
-            ("always", True, "always", None),
+            ("setting_unavailable", False, None, False, None),
+            ("never_picked", True, None, False, True),
+            ("off", True, "off", False, True),
+            ("until_someone_joins", True, "until_join", False, None),
+            # Replies already in the thread reach the task's context, so their authors have joined.
+            ("until_someone_joins_in_a_thread_others_wrote_in", True, "until_join", True, True),
+            ("always", True, "always", True, None),
         ]
     )
     @patch("products.tasks.backend.facade.temporal.dispatch_task_processing_workflow")
     @patch("posthog.models.integration.SlackIntegration")
     def test_a_codex_model_from_the_saved_default_bills_the_mentioners_plan(
-        self, _name, setting_flag, apps_mode, apps_disabled, mock_slack_cls, mock_execute_workflow
+        self, _name, setting_flag, apps_mode, others_wrote, apps_disabled, mock_slack_cls, mock_execute_workflow
     ):
         UserIntegration.objects.create(
             user=self.user, kind="slack", integration_id="U_ALICE", config={"slack_team_id": "T_SLACK"}
@@ -300,10 +302,19 @@ class TestCreatePostHogCodeTaskForRepoActivity(TestCase):
                 "U_ALICE",
                 self.user.id,
                 inputs.event,
-                [SlackThreadMessage(user="U_ALICE", text="fix the tests")],
+                [
+                    *(
+                        [SlackThreadMessage(user="Carol", user_id="U_CAROL", text="the build is red")]
+                        if others_wrote
+                        else []
+                    ),
+                    SlackThreadMessage(user="Alice", user_id="U_ALICE", text="fix the tests"),
+                ],
                 None,
             )
 
+        mapping = SlackThreadTaskMapping.objects.get(channel="C123", thread_ts="1234.5678")
+        assert (mapping.others_joined_at is not None) is others_wrote
         latest_run = self.Task.objects.get(team=self.team).latest_run
         assert latest_run is not None
         state = latest_run.state
@@ -1792,10 +1803,12 @@ class TestForwardPostHogCodeFollowupActivity(TestCase):
 
     @parameterized.expand(
         [
-            ("owner_stays_on_the_live_run", "U_OWNER", False, "accepted", True, False),
-            ("joiner_moves_the_thread_to_a_run_without_apps", "U_BOB", False, "accepted", False, True),
-            ("joiner_is_held_when_the_run_cannot_stop", "U_BOB", False, "refused", False, False),
-            ("joiner_after_the_run_finished", "U_BOB", True, None, False, True),
+            ("owner_stays_on_the_live_run", "U_OWNER", None, False, "accepted", True, False),
+            ("joiner_moves_the_thread_to_a_run_without_apps", "U_BOB", None, False, "accepted", False, True),
+            ("joiner_is_held_when_the_run_cannot_stop", "U_BOB", None, False, "refused", False, False),
+            ("joiner_after_the_run_finished", "U_BOB", None, True, None, False, True),
+            # An untagged reply reaches the agent in the owner's next turn, so it counts as a join.
+            ("untagged_reply_in_the_owners_turn", "U_OWNER", "U_CAROL", False, "accepted", False, True),
         ]
     )
     @patch("products.tasks.backend.facade.cancellation.cancel_task_run")
@@ -1807,6 +1820,7 @@ class TestForwardPostHogCodeFollowupActivity(TestCase):
         self,
         _name,
         speaker,
+        untagged_author,
         run_finished,
         cancel_outcome,
         delivered_live,
@@ -1843,7 +1857,19 @@ class TestForwardPostHogCodeFollowupActivity(TestCase):
 
         mock_cancel.side_effect = cancel
 
-        with self._own_plan_patches():
+        thread = [
+            SlackThreadMessage(user="Owner", user_id="U_OWNER", text="check the inbox", ts="1234.5678"),
+            *(
+                [SlackThreadMessage(user="Carol", user_id=untagged_author, text="me too", ts="1234.56785")]
+                if untagged_author
+                else []
+            ),
+        ]
+
+        with (
+            self._own_plan_patches(),
+            patch("products.slack_app.backend.services.slack_messages.collect_thread_messages", return_value=thread),
+        ):
             result = forward_posthog_code_followup_activity(
                 inputs=_make_inputs(self.integration.id, self.user.id),
                 channel="C123",
@@ -1856,7 +1882,7 @@ class TestForwardPostHogCodeFollowupActivity(TestCase):
         assert result is True
         assert mock_signal.called is delivered_live
         mapping.refresh_from_db()
-        assert (mapping.others_joined_at is not None) is (speaker == "U_BOB")
+        assert (mapping.others_joined_at is not None) is (speaker == "U_BOB" or untagged_author is not None)
         if resumed:
             new_run = self.TaskRun.objects.get(id=mock_execute_workflow.call_args.kwargs["run_id"])
             assert new_run.state["codex_apps_disabled"] is True
@@ -1865,13 +1891,14 @@ class TestForwardPostHogCodeFollowupActivity(TestCase):
         replies = [c.kwargs.get("text", "") for c in mock_slack.client.chat_postMessage.call_args_list]
         if speaker == "U_BOB" and not resumed:
             assert any("couldn't turn off the ChatGPT apps" in text for text in replies)
-        # Only the owner hears that the join turned their apps off. The thread never does.
+        # Only the owner hears that the join turned their apps off, once a run without them took over. The thread
+        # never does.
         notices = [
             c.kwargs["user"]
             for c in mock_slack.client.chat_postEphemeral.call_args_list
             if "your ChatGPT apps" in c.kwargs.get("text", "")
         ]
-        assert notices == (["U_OWNER"] if speaker == "U_BOB" else [])
+        assert notices == (["U_OWNER"] if resumed else [])
         assert not any("your ChatGPT apps" in text for text in replies)
 
     def _own_plan_with_apps_mode(self, mode: str) -> None:

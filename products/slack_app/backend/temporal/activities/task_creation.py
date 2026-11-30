@@ -1,7 +1,7 @@
 import re
 import uuid
 import textwrap
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from dataclasses import field
 from enum import StrEnum
 from functools import partial
@@ -941,14 +941,16 @@ def create_posthog_code_task_for_repo_activity(
     )
 
     run_prefs = resolve_run_preferences(override=model_override, team_id=integration.team_id, user_id=user_id)
+    # The thread is in the task's context, so anyone who already wrote in it counts as having joined.
+    other_authors = _other_thread_authors(thread_messages, slack_user_id)
     own_plan_state: dict[str, Any] = {}
     if mentioner := User.objects.filter(id=user_id, is_active=True).first():
         own_plan_state = _own_plan_state(
             integration,
             mentioner,
             slack_workspace_id=inputs.slack_team_id,
-            thread_slack_user_ids=(slack_user_id,),
-            others_joined=False,
+            thread_slack_user_ids=(slack_user_id, *other_authors),
+            others_joined=bool(other_authors),
             runtime_adapter=resolve_effective_runtime_adapter(
                 run_prefs.runtime_adapter, team_id=integration.team_id, user_id=user_id
             ),
@@ -1040,6 +1042,7 @@ def create_posthog_code_task_for_repo_activity(
                         # resolved here — once, against the live conversation — rather than
                         # re-derived on every request that gates on it.
                         "conversation_type": conversation_type,
+                        "others_joined_at": timezone.now() if other_authors else None,
                     },
                 )
     except report_tasks.ReportTaskCapExceeded as exc:
@@ -1297,7 +1300,6 @@ def forward_posthog_code_followup_activity(
         if mapping.others_joined_at is None:
             mapping.others_joined_at = timezone.now()
             mapping.save(update_fields=["others_joined_at", "updated_at"])
-            _tell_owner_chatgpt_apps_are_off(integration, slack, channel, thread_ts, mapping=mapping, task_run=task_run)
 
     if block_if_ai_processing_not_approved(
         integration=integration,
@@ -1357,12 +1359,7 @@ def forward_posthog_code_followup_activity(
     if apps_handoff == ChatGPTAppsHandoff.FAILED:
         # Sending the message to the live run would let this person use the owner's apps.
         _clear_processing_reaction(slack, channel, user_message_ts)
-        post_slack_thread_reply(
-            slack.client,
-            channel=channel,
-            thread_ts=thread_ts,
-            text="I couldn't turn off the ChatGPT apps for this thread, so I didn't pass this message on. Send it again in a minute.",
-        )
+        post_slack_thread_reply(slack.client, channel=channel, thread_ts=thread_ts, text=_CHATGPT_APPS_HOLD_REPLY)
         return True
     if apps_handoff == ChatGPTAppsHandoff.STOPPED:
         handled = _resume_task_with_new_run(
@@ -1483,6 +1480,38 @@ def forward_posthog_code_followup_activity(
         )
 
     new_watermark = update.watermark
+    if mapping.others_joined_at is None and _other_thread_authors(update.messages, mapping.mentioning_slack_user_id):
+        # Messages that never tagged PostHog still reach the agent in the catch-up block, so their authors joined.
+        mapping.others_joined_at = timezone.now()
+        mapping.save(update_fields=["others_joined_at", "updated_at"])
+        apps_handoff = _stop_run_for_chatgpt_apps(
+            integration, slack, channel, thread_ts, mapping=mapping, task_run=task_run, slack_user_id=slack_user_id
+        )
+        if apps_handoff == ChatGPTAppsHandoff.FAILED:
+            _clear_processing_reaction(slack, channel, user_message_ts)
+            post_slack_thread_reply(slack.client, channel=channel, thread_ts=thread_ts, text=_CHATGPT_APPS_HOLD_REPLY)
+            return True
+        if apps_handoff == ChatGPTAppsHandoff.STOPPED:
+            # The watermark stays put, so the new run's next follow-up still carries these messages.
+            handled = _resume_task_with_new_run(
+                mapping,
+                task_run,
+                slack,
+                inputs,
+                channel,
+                thread_ts,
+                slack_user_id,
+                event_text,
+                user_message_ts,
+                actor_user=actor_user,
+                user_text_prefix=f"{update.block}\n\n{followup_user_text_prefix or ''}"
+                if update.block
+                else followup_user_text_prefix,
+                model_override=model_override,
+                runtime_handoff=True,
+            )
+            clear_open_suggestions(slack.client, integration.id, channel, thread_ts)
+            return handled
     if update.block:
         user_text = f"{update.block}\n\n{user_text}"
     # Files posted in the thread while the agent was quiet arrive with the messages that
@@ -1638,24 +1667,34 @@ def _codex_apps_disabled_after_join(integration: Any, mapping: Any, slack_user_i
     )
 
 
+_CHATGPT_APPS_HOLD_REPLY = (
+    "I couldn't turn off the ChatGPT apps for this thread, so I didn't pass this message on. Send it again in a minute."
+)
+
 _CHATGPT_APPS_OFF_NOTICE = (
     "Someone else joined this thread, so your ChatGPT apps are off for the rest of it. "
     "You can change when this happens in your Slack app settings in PostHog."
 )
 
 
+def _other_thread_authors(messages: Iterable[Any], creator_slack_user_id: str) -> set[str]:
+    """The people other than the thread's creator who wrote one of these messages. Bot posts carry no user."""
+    return {message.user_id for message in messages if message.user_id and message.user_id != creator_slack_user_id}
+
+
 def _tell_owner_chatgpt_apps_are_off(
     integration: Any, slack: Any, channel: str, thread_ts: str, *, mapping: Any, task_run: Any
 ) -> None:
-    """Tell the plan owner, and nobody else in the thread, that the first join turned their ChatGPT apps off.
+    """Tell the plan owner, and nobody else in the thread, that a join turned their ChatGPT apps off.
 
-    Only under `UNTIL_JOIN`: under `OFF` the thread never had the apps, and under `ALWAYS` it keeps them.
-    Best-effort, because the runs are already safe without the notice.
+    Sent once the thread's new run starts without the apps that `task_run`, the run it replaces, had. Only under
+    `UNTIL_JOIN`: under `OFF` the thread never had the apps, and under `ALWAYS` it keeps them. Best-effort, because
+    the runs are already safe without the notice.
     """
     from products.slack_app.backend.feature_flags import is_slack_app_chatgpt_apps_setting_enabled  # noqa: PLC0415
 
     owner = mapping.task.created_by
-    if owner is None or (task_run.state or {}).get("codex_model_access") != "own-subscription":
+    if owner is None or mapping.others_joined_at is None or not _live_run_has_chatgpt_apps(task_run):
         return
     try:
         owner_slack_user_id = linked_slack_user_id(user=owner, slack_team_id=mapping.slack_workspace_id)
@@ -2295,6 +2334,8 @@ def _resume_task_with_new_run(
 
     mapping.task_run_id = new_run.id
     mapping.save(update_fields=["task_run", "updated_at"])
+    if (new_run.state or {}).get("codex_apps_disabled"):
+        _tell_owner_chatgpt_apps_are_off(integration, slack, channel, thread_ts, mapping=mapping, task_run=previous_run)
 
     if user_message_ts:
         safe_react(slack.client, channel, user_message_ts, "eyes")
