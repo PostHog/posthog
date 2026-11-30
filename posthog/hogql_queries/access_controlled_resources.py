@@ -346,14 +346,14 @@ def queried_access_controlled_resources(
 
         collector = TableCollector()
         collector.visit(select)
-        table_names = collector.table_names - collector.ctes
+        # CTE names are kept: a CTE is scoped to its own select, so a CTE named like a gated table or a view
+        # can sit beside a real read of it elsewhere in the query. An extra match only adds a scope.
+        table_names = collector.table_names
         system_scopes = {
             **{f"system.{name}": scope for name, scope in access_controlled_system_tables().items()},
             **access_controlled_posthog_tables(),
         }
-        # CTE names are kept here: a CTE is scoped to its own select, so a CTE named like a gated table can
-        # sit beside a real read of that table elsewhere in the query. An extra match only adds a scope.
-        scopes: set[str] = {system_scopes[name] for name in collector.table_names if name in system_scopes}
+        scopes: set[str] = {system_scopes[name] for name in table_names if name in system_scopes}
         scopes_from_system_tables = set(scopes)
 
         # Cache partitioning runs before lazy joins resolve, so their resource scopes do not appear as table names yet.
