@@ -33,9 +33,6 @@ export interface missingLinkInvestigateLogicActions {
     closeLogsViewerModal: () => {
         value: true
     } // logsViewerModalLogic
-    askSidePanelMax: (prompt: string) => {
-        prompt: string
-    } // maxGlobalLogic
     clearActiveCreation: () => {
         value: true
     } // runnerPanelLogic
@@ -104,8 +101,6 @@ export const missingLinkInvestigateLogic = kea<missingLinkInvestigateLogicType>(
             ['clearActiveCreation', 'setHistoryExpanded'],
             sidePanelStateLogic,
             ['openSidePanel'],
-            maxGlobalLogic,
-            ['askSidePanelMax'],
             logsViewerModalLogic,
             ['closeLogsViewerModal'],
         ],
