@@ -148,9 +148,7 @@ class TestSubscriptionScheduling:
             next_delivery_date=stored,
         )
 
-        with patch(
-            "products.subscriptions.backend.models.subscription.posthog_feature_flag_enabled", return_value=True
-        ):
+        with patch("posthog.permissions.posthog_feature_flag_enabled", return_value=True):
             assert subscription.nearest_scheduled_delivery_date() == expected
 
     @time_machine.travel("2024-01-01 08:00:00", tick=False)
@@ -238,7 +236,7 @@ class TestSubscription(BaseTest):
         self.team.save()
 
         with patch(
-            "products.subscriptions.backend.models.subscription.posthog_feature_flag_enabled",
+            "posthog.permissions.posthog_feature_flag_enabled",
             return_value=flag_enabled,
         ):
             subscription = self._create_subscription(

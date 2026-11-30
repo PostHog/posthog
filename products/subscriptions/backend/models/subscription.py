@@ -37,7 +37,6 @@ from posthog.models.activity_logging.activity_log import Change, ChangeAction, D
 from posthog.models.activity_logging.model_activity import ModelActivityMixin
 from posthog.models.signals import model_activity_signal, mutable_receiver
 from posthog.models.utils import UUIDModel
-from posthog.permissions import posthog_feature_flag_enabled
 from posthog.utils import absolute_uri
 
 if TYPE_CHECKING:
@@ -696,6 +695,10 @@ def log_subscription_activity(
 
 
 def schedule_timezone(team: "Team") -> tzinfo:
+    from posthog.permissions import (  # noqa: PLC0415 — keeps posthog.permissions (zxcvbn, webauthn) off the django.setup() import path
+        posthog_feature_flag_enabled,
+    )
+
     if posthog_feature_flag_enabled(
         SCHEDULE_PROJECT_TIMEZONE_FLAG,
         str(team.uuid),

@@ -3202,7 +3202,7 @@ async def test_fetch_due_subscriptions_defers_a_stale_date_onto_the_realigned_sc
         next_delivery_date=datetime(2024, 1, 12, 0, 0, tzinfo=ZoneInfo("UTC"))
     )
 
-    with patch("products.subscriptions.backend.models.subscription.posthog_feature_flag_enabled", return_value=True):
+    with patch("posthog.permissions.posthog_feature_flag_enabled", return_value=True):
         fetched = await ActivityEnvironment().run(
             fetch_due_subscriptions_activity, FetchDueSubscriptionsActivityInputs(buffer_minutes=15)
         )
