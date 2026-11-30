@@ -115,7 +115,7 @@ The table shows the waits on 2026-11-19 at `master` tip `adf1f847400`. It covers
 | `billingUsageReportAggregationWorker` |              12.7% |      21 min |           1.9 h |          16.8 h |       37.9 h |
 | `weeklyDigestWorker`                  |              19.0% |      13 min |           1.4 h |          12.2 h |       33.1 h |
 | `logsAlertingWorker`                  |              17.1% |      15 min |           1.6 h |          13.7 h |       36.3 h |
-| `experimentsRecalculationWorker`      |              18.1% |      13 min |           1.5 h |          12.1 h |       33.1 h |
+| `experimentsRecalculationWorker`      |              18.4% |      13 min |           1.5 h |          12.1 h |       33.1 h |
 | `stamphogWorker`                      |              16.9% |      15 min |           1.5 h |          14.0 h |       37.9 h |
 
 When a change must reach a worker now, force its channel. Run `container-images-cd.yml` through `workflow_dispatch` on the default branch, with `shared-image-force` set to a JSON array of channel keys, for example `["posthog-cloud/wizard"]`. Force qualifies a newer build that the publication job evaluates when no row matches. The publisher's frontier, image identity and newer-revision checks still apply, as for any publication (see [Selective publication](#selective-publication)). A force dispatch runs the CD workflow under its manual-dispatch conditions, which skip the image boot check, so a successful force is not evidence that the image passed that check. No scheduled job forces a publication.
