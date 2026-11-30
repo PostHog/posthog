@@ -452,6 +452,23 @@ class TestEvaluateAndMarkTeamBatch(ClickhouseTestMixin, BaseTest):
             datetime(2026, 6, 5, 12, 0, 0, tzinfo=UTC),
         )
 
+    def test_batch_larger_than_a_chunk_evaluates_every_team(self) -> None:
+        second_team = Team.objects.create(organization=self.organization, name="second")
+        _seed_event(self.team.id, properties={"$host": PRODUCTION_HOST})
+        _seed_event(second_team.id, properties={"$host": PRODUCTION_HOST})
+
+        with (
+            patch("posthog.models.team.production_event_activation.SWEEP_CHUNK_SIZE", 1),
+            time_machine.travel("2026-06-05T12:00:00Z", tick=False),
+            _mock_capture(),
+        ):
+            result = evaluate_and_mark_team_batch([self.team.id, second_team.id], now=_FIXED_NOW)
+
+        self.assertEqual(result, (2, 2))
+        self.assertEqual(
+            Team.objects.filter(id__in=[self.team.id, second_team.id], ingested_production_event=True).count(), 2
+        )
+
     def test_web_qualifier_emits_at_conversion_time(self) -> None:
         # End-to-end through the batch: the activation event is stamped at the
         # production event's own time, not the run time we pass as `now`.

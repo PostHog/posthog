@@ -59,6 +59,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from ipaddress import IPv4Address, IPv6Address, ip_address
+from itertools import batched
 from typing import Final, Literal
 
 from django.db import transaction
@@ -82,7 +83,7 @@ logger = structlog.get_logger(__name__)
 # Tune these to recalibrate the metric.
 
 WINDOW_DAYS: Final[int] = 30
-SWEEP_BATCH_SIZE: Final[int] = 5_000
+SWEEP_CHUNK_SIZE: Final[int] = 5_000
 
 # How long after an evaluation a still-unflagged team is left alone before the
 # sweep re-checks it. Production events stay detectable for WINDOW_DAYS, so a
@@ -644,10 +645,15 @@ def evaluate_and_mark_team_batch(team_ids: Iterable[int], now: datetime) -> tupl
     qualifying_count` because a concurrent run may have already marked
     rows under `SELECT FOR UPDATE SKIP LOCKED`.
     """
-    batch = list(team_ids)
-    if not batch:
-        return 0, 0
+    qualifying_total = marked_total = 0
+    for chunk in batched(team_ids, SWEEP_CHUNK_SIZE, strict=False):
+        qualifying, marked = _evaluate_and_mark_team_chunk(list(chunk), now)
+        qualifying_total += qualifying
+        marked_total += marked
+    return qualifying_total, marked_total
 
+
+def _evaluate_and_mark_team_chunk(batch: list[int], now: datetime) -> tuple[int, int]:
     qualifying_signals = _teams_meeting_criterion(batch)
     marked = _mark_teams_ingested_production_event(qualifying_signals, now=now) if qualifying_signals else 0
 

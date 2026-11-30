@@ -9,6 +9,7 @@ intent metric.
 
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+from itertools import batched
 
 from django.db import IntegrityError, transaction
 from django.db.models import Exists, Max, OuterRef, Q, QuerySet
@@ -39,6 +40,11 @@ logger = structlog.get_logger(__name__)
 # Re-check a not-yet-activated intent's criterion at most this often. Matches the
 # cadence of `calculate_product_activation`'s debounce.
 ACTIVATION_RECHECK_STALENESS = timedelta(days=1)
+
+# A sweep batch can hold tens of thousands of rows. The batch functions below load rows
+# and flush campaign events per chunk of this size, so each query stays small and a crash
+# loses the events of one chunk at most.
+SWEEP_CHUNK_SIZE = 500
 
 # What a custom product push campaign does when the organization is already running one.
 ON_ACTIVE_SKIP = "skip"
@@ -160,6 +166,12 @@ def evaluate_and_close_campaign_batch(campaign_ids: list[str], now: datetime) ->
     parallel run closes each campaign (and emits its event) at most once.
     """
     result = CloseBatchResult()
+    for chunk in batched(campaign_ids, SWEEP_CHUNK_SIZE, strict=False):
+        _evaluate_and_close_campaign_chunk(list(chunk), now, result)
+    return result
+
+
+def _evaluate_and_close_campaign_chunk(campaign_ids: list[str], now: datetime, result: CloseBatchResult) -> None:
     closed: list[tuple[ProductPushCampaign, str]] = []
 
     campaigns = ProductPushCampaign.objects.filter(id__in=campaign_ids, status=ProductPushCampaign.Status.ACTIVE)
@@ -214,7 +226,6 @@ def evaluate_and_close_campaign_batch(campaign_ids: list[str], now: datetime) ->
         )
 
     _capture_campaign_events(closed)
-    return result
 
 
 def start_campaigns_for_org_batch(
@@ -227,6 +238,14 @@ def start_campaigns_for_org_batch(
     idempotent. A due dated TAM pin bypasses grace and cooldown.
     """
     result = StartBatchResult()
+    for chunk in batched(organization_ids, SWEEP_CHUNK_SIZE, strict=False):
+        _start_campaigns_for_org_chunk(list(chunk), now, dry_run, result)
+    return result
+
+
+def _start_campaigns_for_org_chunk(
+    organization_ids: list[str], now: datetime, dry_run: bool, result: StartBatchResult
+) -> None:
     started: list[tuple[ProductPushCampaign, str]] = []
 
     organizations = Organization.objects.filter(id__in=organization_ids).only("id", "created_at", "customer_id")
@@ -281,7 +300,6 @@ def start_campaigns_for_org_batch(
         )
 
     _capture_campaign_events(started)
-    return result
 
 
 def create_custom_product_push_campaigns_for_org_batch(

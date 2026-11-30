@@ -1,3 +1,4 @@
+import math
 from collections.abc import Callable, Iterable, Sequence
 from contextlib import suppress
 from datetime import datetime, timedelta
@@ -176,3 +177,16 @@ def chunk_ranges(start: datetime, end: datetime, chunk_days: int) -> list[tuple[
         chunks.append((cur_start, cur_end))
         cur_end = cur_start
     return chunks
+
+
+def bounded_batches[T](items: Sequence[T], *, max_batches: int, min_batch_size: int) -> list[list[T]]:
+    """Split `items` into at most `max_batches` batches of at least `min_batch_size` items each.
+
+    Dagster+ bills one credit per op execution. A job that maps one op over each batch
+    therefore costs one credit per batch. A fixed batch count keeps that cost flat as the
+    input grows. Fixed-size batches make the cost grow with the fleet instead.
+    """
+    if max_batches < 1 or min_batch_size < 1:
+        raise ValueError(f"max_batches and min_batch_size must be >= 1, got {max_batches} and {min_batch_size}")
+    batch_size = max(min_batch_size, math.ceil(len(items) / max_batches))
+    return [list(items[index : index + batch_size]) for index in range(0, len(items), batch_size)]

@@ -30,11 +30,12 @@ import dagster
 import pydantic
 
 from posthog.clickhouse.query_tagging import get_query_tags
-from posthog.dags.common import JobOwners, dagster_tags, skip_if_already_running
+from posthog.dags.common import JobOwners, bounded_batches, dagster_tags, skip_if_already_running
 from posthog.exceptions_capture import capture_exception
 
 from products.growth.backend.models import ProductPushCampaign
 from products.growth.backend.product_push.service import (
+    SWEEP_CHUNK_SIZE,
     CloseBatchResult,
     StartBatchResult,
     evaluate_and_close_campaign_batch,
@@ -42,7 +43,7 @@ from products.growth.backend.product_push.service import (
     start_campaigns_for_org_batch,
 )
 
-SWEEP_BATCH_SIZE = 500
+MAX_BATCHES_PER_PHASE = 20
 
 _BATCH_OP_RETRY_POLICY = dagster.RetryPolicy(
     max_retries=3,
@@ -65,7 +66,11 @@ class StartSweepConfig(dagster.Config):
         default=[],
         description="Only consider these organization ids (UUIDs). Empty = all eligible organizations.",
     )
-    batch_size: int = pydantic.Field(default=SWEEP_BATCH_SIZE, gt=0)
+    max_batches: int = pydantic.Field(
+        default=MAX_BATCHES_PER_PHASE,
+        gt=0,
+        description="Split the selected organizations into at most this many batches (one op per batch).",
+    )
     rollout_percentage: float = pydantic.Field(
         default=1.0,
         ge=0.0,
@@ -106,13 +111,9 @@ def get_active_campaign_batches_op(context: dagster.OpExecutionContext):
     ]
     context.log.info(f"Found {len(campaign_ids)} active campaigns to evaluate")
 
-    if not campaign_ids:
-        yield dagster.DynamicOutput([], mapping_key="batch_0")
-        return
-    for index in range(0, len(campaign_ids), SWEEP_BATCH_SIZE):
-        yield dagster.DynamicOutput(
-            campaign_ids[index : index + SWEEP_BATCH_SIZE], mapping_key=f"batch_{index // SWEEP_BATCH_SIZE}"
-        )
+    batches = bounded_batches(campaign_ids, max_batches=MAX_BATCHES_PER_PHASE, min_batch_size=SWEEP_CHUNK_SIZE)
+    for index, batch in enumerate(batches or [[]]):
+        yield dagster.DynamicOutput(batch, mapping_key=f"batch_{index}")
 
 
 @dagster.op(retry_policy=_BATCH_OP_RETRY_POLICY)
@@ -173,15 +174,10 @@ def get_eligible_org_batches_op(
         f"(rollout={config.rollout_percentage}, max_starts={config.max_starts}, dry_run={config.dry_run})"
     )
 
-    if not organization_ids:
-        yield dagster.DynamicOutput(StartBatchSpec(organization_ids=[], dry_run=config.dry_run), mapping_key="batch_0")
-        return
-    for index in range(0, len(organization_ids), config.batch_size):
+    batches = bounded_batches(organization_ids, max_batches=config.max_batches, min_batch_size=SWEEP_CHUNK_SIZE)
+    for index, batch in enumerate(batches or [[]]):
         yield dagster.DynamicOutput(
-            StartBatchSpec(
-                organization_ids=organization_ids[index : index + config.batch_size], dry_run=config.dry_run
-            ),
-            mapping_key=f"batch_{index // config.batch_size}",
+            StartBatchSpec(organization_ids=batch, dry_run=config.dry_run), mapping_key=f"batch_{index}"
         )
 
 
