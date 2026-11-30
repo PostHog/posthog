@@ -811,6 +811,13 @@ describe("OtelRunTelemetry", () => {
               'call task-context-wiki-page-retrieve --json {"path": "projects/2/slack-channels/C0123ABCD.md"} --confirm',
           },
         });
+        tool("other-server-exec", "other", "completed", [], [], {
+          _meta: { claudeCode: { toolName: "mcp__acme__exec" } },
+          rawInput: {
+            command:
+              'call task-context-wiki-page-retrieve {"path": "org/mission.md"}',
+          },
+        });
         tool("project-folder", "other", "completed", [], [], {
           _meta: { claudeCode: { toolName: "mcp__posthog__exec" } },
           rawInput: {
@@ -841,6 +848,9 @@ describe("OtelRunTelemetry", () => {
           context_wiki_page_reads: 1,
           context_wiki_page_kinds: "slack-channels",
         });
+        expect(byId("other-server-exec")).not.toHaveProperty(
+          "context_wiki_page_reads",
+        );
         expect(byId("project-folder")).toMatchObject({
           context_wiki_page_reads: 1,
           context_wiki_page_kinds: "project",
