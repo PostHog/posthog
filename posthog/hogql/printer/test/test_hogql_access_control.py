@@ -1041,10 +1041,33 @@ class TestDeniedTableError(BaseTest):
             ("fresh_upstream_copy", "SELECT name FROM spans_src", "spans_src", -30, False),
             # The upstream view was renamed after this copy's build, so the name it read resolves to nothing.
             ("renamed_upstream_view", "SELECT name FROM old_spans_src", "spans_src", -30, True),
+            # This copy read the stale upstream copy, and the upstream was fully rebuilt only afterwards.
+            ("upstream_rebuilt_after_this_copy", "SELECT name FROM spans_src", "spans_src", -10, True, True),
+            # The upstream copy is current, but a view it reads was edited after that copy was built.
+            ("view_under_the_upstream_edited", "SELECT name FROM spans_src", "spans_src", -30, True, False, True),
+            # A table created under the old name after the build is not what the copy read.
+            (
+                "renamed_upstream_view_replaced_by_a_table",
+                "SELECT name FROM old_spans_src",
+                "spans_src",
+                -30,
+                True,
+                False,
+                False,
+                True,
+            ),
         ]
     )
     def test_materialized_view_built_from_an_upstream_copy(
-        self, _name: str, view_sql: str, upstream_name: str, upstream_edited_minutes: int, denied: bool
+        self,
+        _name: str,
+        view_sql: str,
+        upstream_name: str,
+        upstream_edited_minutes: int,
+        denied: bool,
+        upstream_rebuilt_after: bool = False,
+        upstream_reads_an_edited_view: bool = False,
+        replacement_table: bool = False,
     ) -> None:
         from posthog.hogql.parser import parse_select
         from posthog.hogql.query import create_default_modifiers_for_team
@@ -1053,7 +1076,13 @@ class TestDeniedTableError(BaseTest):
         from posthog.constants import AvailableFeature
 
         from products.access_control.backend.models.access_control import AccessControl
-        from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
+        from products.data_modeling.backend.facade.models import (
+            DataModelingJob,
+            DataModelingJobEngine,
+            DataModelingJobRunMode,
+            DataModelingJobStatus,
+            DataWarehouseSavedQuery,
+        )
         from products.warehouse_sources.backend.facade.models import DataWarehouseTable
 
         self.organization.available_product_features = [
@@ -1079,7 +1108,7 @@ class TestDeniedTableError(BaseTest):
         upstream = DataWarehouseSavedQuery.objects.create(
             team=self.team,
             name=upstream_name,
-            query={"query": "SELECT '' AS name"},
+            query={"query": "SELECT name FROM inner_src" if upstream_reads_an_edited_view else "SELECT '' AS name"},
             columns={"name": "String"},
             table=backing(f"{upstream_name}_backing"),
             is_materialized=True,
@@ -1089,6 +1118,28 @@ class TestDeniedTableError(BaseTest):
         )
         # Created well before both builds, so only the upstream copy's own age can mark this one stale.
         DataWarehouseSavedQuery.objects.filter(id=upstream.id).update(created_at=built_at - timedelta(minutes=40))
+        if upstream_rebuilt_after:
+            for run_at in (built_at - timedelta(minutes=20), built_at + timedelta(minutes=2)):
+                job = DataModelingJob.objects.create(
+                    team=self.team,
+                    saved_query=upstream,
+                    status=DataModelingJobStatus.COMPLETED,
+                    engine=DataModelingJobEngine.CLICKHOUSE,
+                    run_mode=DataModelingJobRunMode.FULL_REFRESH,
+                    last_run_at=run_at,
+                )
+                DataModelingJob.objects.filter(id=job.id).update(created_at=run_at)
+        if upstream_reads_an_edited_view:
+            inner = DataWarehouseSavedQuery.objects.create(
+                team=self.team,
+                name="inner_src",
+                query={"query": "SELECT '' AS name"},
+                columns={"name": "String"},
+                query_updated_at=built_at - timedelta(minutes=10),
+            )
+            DataWarehouseSavedQuery.objects.filter(id=inner.id).update(created_at=built_at - timedelta(minutes=40))
+        if replacement_table:
+            backing("old_spans_src")
         DataWarehouseSavedQuery.objects.create(
             team=self.team,
             name="slow_spans",

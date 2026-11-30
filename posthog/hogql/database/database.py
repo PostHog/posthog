@@ -857,18 +857,23 @@ def materialized_view_read_scopes(table: S3Table, team: Team, lookups: Any = Non
     ):
         return gated
     # A view reached only through a join or foreign key can be edited or recreated after the build too.
-    if _definition_changed_since_materialized(table.saved_query_id, {*catalog.looked_up_names, *reached_views}, team):
+    fresh_as_of = _copy_fresh_as_of(table.saved_query_id, {*catalog.looked_up_names, *reached_views}, team)
+    if fresh_as_of is None:
         return gated
     # A name that resolves to nothing, such as a view renamed after the build (renames aren't in the activity
     # log), still names whatever the copy read through it.
-    if _reads_a_name_that_resolves_to_nothing(catalog):
+    if _reads_a_name_that_resolves_to_nothing(catalog, team, fresh_as_of):
         return gated
     return frozenset(scopes & gated)
 
 
-def _reads_a_name_that_resolves_to_nothing(catalog: Any) -> bool:
-    """True when the definition reads a name that is no saved view, built-in table or warehouse table now."""
+def _reads_a_name_that_resolves_to_nothing(catalog: Any, team: Team, fresh_as_of: datetime) -> bool:
+    """True when the definition reads a name that is no saved view, built-in table or warehouse table now, or only
+    a warehouse table created after `fresh_as_of`, which is not what the copy read under that name."""
+    from products.warehouse_sources.backend.facade.models import DataWarehouseTable  # noqa: PLC0415
+
     root = build_database_root_node()
+    table_names: set[str] = set()
     for name in catalog.looked_up_names:
         if name in catalog.view_queries:
             continue
@@ -882,13 +887,34 @@ def _reads_a_name_that_resolves_to_nothing(catalog: Any) -> bool:
             continue
         if not catalog.has_table({name}):
             return True
+        table_names.add(name)
+    if not table_names:
+        return False
+    for table in (
+        DataWarehouseTable.objects.filter(team_id=team.pk, created_at__gt=fresh_as_of)
+        .exclude(deleted=True)
+        .select_related(None)
+        .prefetch_related(None)
+        .select_related("external_data_source")
+        .only(
+            "name",
+            "external_data_source__source_type",
+            "external_data_source__prefix",
+            "external_data_source__access_method",
+        )
+    ):
+        if {table.name, get_data_warehouse_table_name(table.external_data_source, table.name)} & table_names:
+            return True
     return False
 
 
-def _last_full_clickhouse_build(saved_query_id: str, team: Team, last_run_at: datetime | None) -> datetime | None:
+def _last_full_clickhouse_build(
+    saved_query_id: str, team: Team, last_run_at: datetime | None, before: datetime | None = None
+) -> datetime | None:
     """When the view's ClickHouse copy was last fully rebuilt, the point its rows are as fresh as.
 
     An incremental run keeps the rows outside its window, and other engines build their own copy, so neither counts.
+    `before` asks for the copy that existed then, the one a downstream build at that time read.
     """
     from products.data_modeling.backend.facade.models import (  # noqa: PLC0415
         DataModelingJob,
@@ -905,13 +931,16 @@ def _last_full_clickhouse_build(saved_query_id: str, team: Team, last_run_at: da
             engine=DataModelingJobEngine.CLICKHOUSE,
         )
         .exclude(run_mode=DataModelingJobRunMode.INCREMENTAL)
-        .order_by("-last_run_at")
+        .filter(**({"created_at__lte": before} if before is not None else {}))
+        .order_by("-created_at")
         .values_list("created_at", flat=True)
         .first()
     )
     if built_at is None and not DataModelingJob.objects.filter(team_id=team.pk, saved_query_id=saved_query_id).exists():
         # Views built before jobs were recorded only have the view's own timestamp. Once jobs exist,
         # `last_run_at` may come from another engine's run, which left this copy as it was.
+        if before is not None and last_run_at is not None and last_run_at > before:
+            return None
         return last_run_at
     return built_at
 
@@ -1138,8 +1167,14 @@ def _virtual_fields_changed_since(built_at: datetime, team: Team) -> bool:
     )
 
 
-def _definition_changed_since_materialized(saved_query_id: str, view_names: Collection[str], team: Team) -> bool:
-    """True when the view or a view its definition names was edited, created or deleted after its copy's build began."""
+def _copy_fresh_as_of(saved_query_id: str, view_names: Collection[str], team: Team) -> datetime | None:
+    """The time up to which nothing the view's copy read through has changed, or None when the copy is stale.
+
+    A copy built from another view's copy holds what that copy held at the time, which may predate the upstream's
+    current definition, and so on down the chain. So the bound is the oldest copy any build in the chain read: each
+    materialized upstream's last full build before the bound, repeated until it stops moving. Every view, join and
+    expression the definition reaches must be unchanged since then.
+    """
     from django.db.models import Max  # noqa: PLC0415
     from django.db.models.functions import Greatest  # noqa: PLC0415
 
@@ -1151,40 +1186,40 @@ def _definition_changed_since_materialized(saved_query_id: str, view_names: Coll
         .first()
     )
     if root is None:
-        return True
+        return None
     query_updated_at, last_run_at = root
     built_at = _last_full_clickhouse_build(saved_query_id, team, last_run_at)
     if built_at is None:
-        return True
+        return None
     if query_updated_at is not None and query_updated_at > built_at:
-        return True
-    if _virtual_fields_changed_since(built_at, team):
-        return True
+        return None
     names = {name.removeprefix("models.") for name in view_names} | set(view_names)
-    if not names:
-        return False
-    # Deleted rows count too: a view removed after the build no longer shows what the copy read through it.
     # Soft deletion moves the name to `deleted_name`.
-    latest_upstream_change = (
-        DataWarehouseSavedQuery.objects.filter(Q(name__in=names) | Q(deleted_name__in=names), team_id=team.pk)
-        .exclude(id=saved_query_id)
-        .aggregate(latest=Max(Greatest("created_at", "query_updated_at", "deleted_at")))["latest"]
-    )
-    if latest_upstream_change is not None and latest_upstream_change > built_at:
-        return True
-    # An upstream view's own copy can predate its current definition. A copy built from that copy holds what the
-    # older definition read, which the current one no longer shows, however recent this copy's build is.
-    for upstream_id, upstream_updated_at, upstream_last_run_at in (
-        DataWarehouseSavedQuery.objects.filter(
-            Q(name__in=names) | Q(deleted_name__in=names), team_id=team.pk, is_materialized=True
-        )
-        .exclude(id=saved_query_id)
-        .values_list("id", "query_updated_at", "last_run_at")
-    ):
-        upstream_built_at = _last_full_clickhouse_build(str(upstream_id), team, upstream_last_run_at)
-        if upstream_updated_at is not None and (upstream_built_at is None or upstream_updated_at > upstream_built_at):
-            return True
-    return False
+    upstream = DataWarehouseSavedQuery.objects.filter(
+        Q(name__in=names) | Q(deleted_name__in=names), team_id=team.pk
+    ).exclude(id=saved_query_id)
+    materialized = list(upstream.filter(is_materialized=True).values_list("id", "last_run_at"))
+    fresh_as_of = built_at
+    while True:
+        bound = fresh_as_of
+        for upstream_id, upstream_last_run_at in materialized:
+            upstream_built_at = _last_full_clickhouse_build(str(upstream_id), team, upstream_last_run_at, before=bound)
+            if upstream_built_at is None:
+                return None
+            fresh_as_of = min(fresh_as_of, upstream_built_at)
+        if fresh_as_of == bound:
+            break
+    if _virtual_fields_changed_since(fresh_as_of, team):
+        return None
+    if not names:
+        return fresh_as_of
+    # Deleted rows count too: a view removed after the build no longer shows what the copy read through it.
+    latest_upstream_change = upstream.aggregate(latest=Max(Greatest("created_at", "query_updated_at", "deleted_at")))[
+        "latest"
+    ]
+    if latest_upstream_change is not None and latest_upstream_change > fresh_as_of:
+        return None
+    return fresh_as_of
 
 
 _credential_denied_scopes: ContextVar[frozenset[str]] = ContextVar("credential_denied_scopes", default=frozenset())
