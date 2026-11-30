@@ -3701,7 +3701,7 @@ class SurveyViewSet(ApprovalHandlingMixin, TeamAndOrgViewSetMixin, AccessControl
             )
 
     @action(methods=["POST"], detail=True, required_scopes=["survey:write"])
-    def duplicate_to_projects(self, request: request.Request, **kwargs):
+    def duplicate_to_projects(self, request: request.Request, **kwargs) -> Response:
         """Duplicate a survey to multiple projects in a single transaction.
 
         Accepts a list of target team IDs and creates a copy of the survey in each project.
