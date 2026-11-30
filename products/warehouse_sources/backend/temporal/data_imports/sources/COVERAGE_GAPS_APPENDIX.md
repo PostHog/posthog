@@ -970,7 +970,7 @@ Note (2026-11-19): Parsed the Axon Campaign Management API page (all list endpoi
 
 ## AppsFlyer — gaps
 
-Today (24): `ad_revenue`, `ad_revenue_organic`, `ad_revenue_retargeting`, `blocked_in_app_events`, `blocked_installs`, `daily_report`, `geo_report`, `in_app_event_postbacks`, `in_app_events`, `in_app_events_organic`, `in_app_events_retargeting`, `install_postbacks`, `installs`, `installs_organic`, `installs_retargeting`, `master_report`, `partners_report`, `post_attribution_installs`, `reinstalls`, `reinstalls_organic`, `retargeting_in_app_event_postbacks`, `retargeting_install_postbacks`, `skan_performance_report`, `uninstall_events`
+Today (28): `ad_revenue`, `ad_revenue_organic`, `ad_revenue_retargeting`, `blocked_clicks`, `blocked_in_app_events`, `blocked_install_postbacks`, `blocked_installs`, `daily_report`, `geo_report`, `in_app_event_postbacks`, `in_app_events`, `in_app_events_organic`, `in_app_events_retargeting`, `install_postbacks`, `installs`, `installs_organic`, `installs_retargeting`, `master_report`, `partners_report`, `post_attribution_in_app_events`, `post_attribution_installs`, `reinstalls`, `reinstalls_organic`, `retargeting_in_app_event_postbacks`, `retargeting_install_postbacks`, `skan_performance_report`, `uninstall_events`, `uninstall_events_organic`
 
 Diffed against: <https://dev.appsflyer.com/hc/reference>
 
@@ -991,14 +991,16 @@ Note: PostHog exposes three aggregate Pull API v5 reports (daily, geo, partners)
 
 Re-audited 2026-11-19 against: <https://dev.appsflyer.com/hc/reference/overview>
 
-- [ ] `Blocked clicks (GET /api/raw-data/export/app/{app-id}/blocked_clicks_report/v5)` — Protect360 blocked click rows, the top of the fraud funnel before blocked installs (medium)
-- [ ] `Post-attribution in-app events (GET /api/raw-data/export/app/{app-id}/fraud-post-inapps/v5)` — in-app events flagged as fraud after attribution, pairs with post_attribution_installs (medium)
-- [ ] `Organic uninstalls (GET /api/raw-data/export/app/{app-id}/organic_uninstall_events_report/v5)` — uninstall events for organic users, needed for net retention beside uninstall_events (medium)
-- [ ] `Blocked install postbacks (GET /api/raw-data/export/app/{app-id}/blocked_install_postbacks/v5)` — postbacks sent for installs Protect360 blocked, for reconciling partner counts (low)
+- [x] `Blocked clicks (GET /api/raw-data/export/app/{app-id}/blocked_clicks_report/v5)` — Protect360 blocked click rows, the top of the fraud funnel before blocked installs (medium)
+- [x] `Post-attribution in-app events (GET /api/raw-data/export/app/{app-id}/fraud-post-inapps/v5)` — in-app events flagged as fraud after attribution, pairs with post_attribution_installs (medium)
+- [x] `Organic uninstalls (GET /api/raw-data/export/app/{app-id}/organic_uninstall_events_report/v5)` — uninstall events for organic users, needed for net retention beside uninstall_events (medium)
+- [x] `Blocked install postbacks (GET /api/raw-data/export/app/{app-id}/blocked_install_postbacks/v5)` — postbacks sent for installs Protect360 blocked, for reconciling partner counts (low)
 - [ ] `SKAN aggregated postbacks by arrival date (GET /api/skadnetworks-postbacks/v3/data/app/{app_id})` — SKAN postback counts by arrival date, a different grain from skan_performance_report (low)
 - [ ] `Audit logs (GET /api/audit/v1.0/logs)` — who changed account settings and when (low)
 
 Note (2026-11-19): Parsed the ~170 reference slugs from the Readme nav on the overview page and opened each candidate page to read its path. Everything in the existing appendix is built. The new gaps are the remaining raw-data v5 reports (same async CSV pull pattern as the existing ones) plus SKAN postback arrival and audit logs. Excluded S2S event posting, OneLink, audiences, app management, DSR, click signing, and credential config endpoints.
+
+Note (2026-11-29): Built the four raw-data v5 gaps as `blocked_clicks`, `post_attribution_in_app_events`, `uninstall_events_organic` and `blocked_install_postbacks`. Organic uninstalls sync incrementally on `event_time`. Blocked clicks, post-attribution in-app events and blocked install postbacks are full refresh only: a click row has no AppsFlyer ID to merge on, fraud detection arrives after the event time, and a postback can repeat.
 
 ## Appsignal — gaps
 
