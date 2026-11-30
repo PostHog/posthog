@@ -563,8 +563,6 @@ def collect_existing_tests(segment: str | None = None) -> set[str]:
         "posthog",
         "products",
         "ee/",
-        "-m",
-        "not async_migrations",
         "--ignore=posthog/temporal",
         "--ignore=posthog/dags",
         "--ignore=products/**/dags",
@@ -579,8 +577,6 @@ def collect_existing_tests(segment: str | None = None) -> set[str]:
             "pytest",
             "posthog/temporal",
             "products/batch_exports/backend/tests/temporal",
-            "-m",
-            "not async_migrations",
             "--collect-only",
             "-q",
         ]

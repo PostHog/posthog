@@ -15,8 +15,7 @@ from products.replay_vision.backend.models.replay_observation import (
     ReplayObservation,
 )
 from products.replay_vision.backend.models.replay_scanner import ScannerType
-from products.replay_vision.backend.tests.helpers import create_experiment, snapshot_for
-from products.replay_vision.backend.tests.test_api import _VisionAPITestCase
+from products.replay_vision.backend.tests.helpers import _VisionAPITestCase, create_experiment, snapshot_for
 from products.signals.backend.facade.api import ScoutStructuredRecord, SourceScout
 
 _UNSET = object()

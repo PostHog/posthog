@@ -133,7 +133,7 @@
                or(ifNull(greater(ai_events.`input_state.size`, 4), 0), ifNull(greater(ai_events.`output_state.size`, 4), 0)) AS has_state,
                replaceRegexpAll(nullIf(nullIf(JSONExtractRaw(ai_events.properties, '$ai_git_branch'), ''), 'null'), '^"|"$', '') AS git_branch,
                replaceRegexpAll(nullIf(nullIf(JSONExtractRaw(ai_events.properties, '$ai_git_repo'), ''), 'null'), '^"|"$', '') AS git_repo,
-               replaceRegexpAll(nullIf(nullIf(JSONExtractRaw(ai_events.properties, '$ai_tools_called'), ''), 'null'), '^"|"$', '') AS tools_called,
+               JSONExtractString(ai_events.properties, '$ai_tools_called') AS tools_called,
                replaceRegexpAll(nullIf(nullIf(JSONExtractRaw(ai_events.properties, 'ai_support_impersonated'), ''), 'null'), '^"|"$', '') AS is_support,
                ai_events.trace_id AS trace_id
         FROM ai_events
