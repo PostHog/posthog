@@ -5252,7 +5252,7 @@ class TestBackfillSchemaHistory(APIBaseTest):
         _mock_boundary: mock.MagicMock,
     ) -> None:
         schema = self._create_schema()
-        holder = None
+        holder: str | None = None
 
         def _release_for_real() -> None:
             if holder is not None:
