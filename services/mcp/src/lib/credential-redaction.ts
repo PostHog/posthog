@@ -126,14 +126,31 @@ interface Assignment {
     end: number
 }
 
-function skipWhitespace(text: string, index: number): number {
-    while (index < text.length && WHITESPACE_PATTERN.test(text[index]!)) {
-        index++
+// Returns the first index at or after `index` that is not whitespace.
+type WhitespaceEnd = (index: number) => number
+
+// Many quoted names can close at the same quote, so each whitespace run is scanned once and its end remembered.
+function whitespaceEnds(text: string): WhitespaceEnd {
+    const ends = new Map<number, number>()
+    return (index) => {
+        let end = ends.get(index)
+        if (end === undefined) {
+            end = index
+            while (end < text.length && WHITESPACE_PATTERN.test(text[end]!)) {
+                end++
+            }
+            ends.set(index, end)
+        }
+        return end
     }
-    return index
 }
 
-function assignmentAt(text: string, start: number, stringEnd: StringEnd): Assignment | null {
+function assignmentAt(
+    text: string,
+    start: number,
+    stringEnd: StringEnd,
+    whitespaceEnd: WhitespaceEnd
+): Assignment | null {
     let name: string
     let nameEnd: number
     if (text[start] === '"' || text[start] === "'") {
@@ -152,19 +169,22 @@ function assignmentAt(text: string, start: number, stringEnd: StringEnd): Assign
         }
         name = text.slice(start, nameEnd)
     }
-    const operatorIndex = skipWhitespace(text, nameEnd)
+    const operatorIndex = whitespaceEnd(nameEnd)
     const operator = text[operatorIndex]
     if (operator !== '=' && operator !== ':') {
         return null
     }
-    return { name, operator, end: skipWhitespace(text, operatorIndex + 1) }
+    return { name, operator, end: whitespaceEnd(operatorIndex + 1) }
 }
 
 function* findAssignments(text: string, stringEnd: StringEnd): Generator<Assignment> {
+    const whitespaceEnd = whitespaceEnds(text)
     let index = 0
     while (index < text.length) {
         const assignment =
-            index === 0 || NAME_PREFIX_PATTERN.test(text[index - 1]!) ? assignmentAt(text, index, stringEnd) : null
+            index === 0 || NAME_PREFIX_PATTERN.test(text[index - 1]!)
+                ? assignmentAt(text, index, stringEnd, whitespaceEnd)
+                : null
         if (assignment) {
             yield assignment
             index = assignment.end

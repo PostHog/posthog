@@ -186,6 +186,13 @@ describe('credential redaction', () => {
         )
     })
 
+    it('skips whitespace after quoted names that close at the same quote in linear time', () => {
+        // Every escaped quote opens a name that closes at the final quote, so rescanning the spaces after it is quadratic.
+        const prefix = `"${'\\"'.repeat(50_000)}"${' '.repeat(50_000)}`
+
+        expect(redactCredentialsInText(`${prefix}token=${OTHER_SECRET}`)).toBe(`${prefix}token=[REDACTED]`)
+    })
+
     it.each([
         { name: 'a dictionary key', input: "assert {'key': 'beta-feature'} == {'key': 'beta-feature-2'}" },
         { name: 'an HTTP status code', input: 'Request failed with status code: 500' },
