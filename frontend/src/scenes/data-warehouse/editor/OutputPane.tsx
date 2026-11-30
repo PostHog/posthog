@@ -1198,6 +1198,19 @@ const QueryWarningsBanner = ({ warnings }: { warnings?: HogQLQueryResponse['warn
     )
 }
 
+const OutputWarnings = ({
+    warnings,
+    showQueryScan,
+}: {
+    warnings?: HogQLQueryResponse['warnings']
+    showQueryScan: boolean
+}): JSX.Element => (
+    <div className="shrink-0 max-h-[40%] overflow-y-auto" data-attr="sql-editor-output-pane-warnings">
+        <QueryWarningsBanner warnings={warnings} />
+        {showQueryScan && <EditorQueryScanBanner />}
+    </div>
+)
+
 const ErrorState = ({
     responseError,
     sourceQuery,
@@ -1371,8 +1384,7 @@ const Content = ({
 
         return (
             <div className="absolute inset-0 flex flex-col border-t overflow-hidden">
-                <QueryWarningsBanner warnings={response?.warnings} />
-                {showQueryScan && <EditorQueryScanBanner />}
+                <OutputWarnings warnings={response?.warnings} showQueryScan={showQueryScan} />
                 <div className="flex flex-col flex-1 min-h-0 hide-scrollbar overflow-auto">
                     <InternalDataTableVisualization
                         uniqueKey={vizKey}
@@ -1451,8 +1463,7 @@ const Content = ({
     if (activeTab === OutputTab.Results) {
         return (
             <div className="flex flex-col flex-1 min-h-0 w-full overflow-hidden">
-                <QueryWarningsBanner warnings={response?.warnings} />
-                {showQueryScan && <EditorQueryScanBanner />}
+                <OutputWarnings warnings={response?.warnings} showQueryScan={showQueryScan} />
                 {rows.length === 0 ? (
                     <EmptyResultsState />
                 ) : (
