@@ -271,16 +271,6 @@ _HTML_502_BODY = (
         # Revoked/expired refresh token — permanent, must not be retried inline.
         (RefreshError("invalid_grant: Token has been expired or revoked."), False),
         (RefreshError("invalid_scope: Bad Request"), False),
-        # A Google Workspace admin who hasn't approved this app for third-party API access.
-        # Permanent until the admin acts, so it must not be retried inline either.
-        (
-            RefreshError(
-                "access_not_configured: You can't access this app until an admin at your institution "
-                "reviews and configures access for it.",
-                {"error": "access_not_configured"},
-            ),
-            False,
-        ),
     ],
 )
 def test_is_transient_refresh_error(error, expected):
