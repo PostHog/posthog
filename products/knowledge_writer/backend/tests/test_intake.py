@@ -342,14 +342,7 @@ class DocsGitHub:
             self.commit_shas.append(_content_sha({**kwargs["json_body"], "created": len(self.commits)}))
             return _created({"sha": self.commit_shas[-1]})
         if path.endswith("/git/refs"):
-            if self.branch_tip is not None:
-                return MagicMock(status_code=422, text=BRANCH_EXISTS_REFUSAL)
-            created_commit = self.created_commit(kwargs["json_body"]["sha"])
-            if self.is_signing_refused or created_commit.keys() & {"author", "committer"}:
-                return MagicMock(status_code=422, text=UNSIGNED_COMMIT_REFUSAL)
-            self.created_branches.append(kwargs["json_body"])
-            self.branch_tip = kwargs["json_body"]["sha"]
-            return MagicMock(status_code=201)
+            return self.create_ref(kwargs["json_body"])
         if path.startswith("/repos/PostHog/posthog/commits/"):
             return MagicMock(status_code=200, text=SOURCE_DIFF)
         if "/contents/docs/published/docs/" in path:
@@ -369,6 +362,16 @@ class DocsGitHub:
         if head is not None:
             return _replied([listed for listed in self.listed if f"PostHog:{listed['head']['ref']}" == head])
         return _replied(self.listed)
+
+    def create_ref(self, ref: dict) -> MagicMock:
+        if self.branch_tip is not None:
+            return MagicMock(status_code=422, text=BRANCH_EXISTS_REFUSAL)
+        created_commit = self.created_commit(ref["sha"])
+        if self.is_signing_refused or created_commit.keys() & {"author", "committer"}:
+            return MagicMock(status_code=422, text=UNSIGNED_COMMIT_REFUSAL)
+        self.created_branches.append(ref)
+        self.branch_tip = ref["sha"]
+        return MagicMock(status_code=201)
 
     def created_commit(self, sha: str) -> dict:
         return dict(zip(self.commit_shas, self.commits))[sha]
@@ -460,6 +463,14 @@ def _grounding_gateway(quote_by_line: Mapping[str, str] | None):
 
 def _blob_oid(path: str) -> str:
     return hashlib.sha1(path.encode()).hexdigest()
+
+
+def _captured_drafts(scoped_capture: MagicMock) -> list[dict]:
+    return [
+        captured.kwargs["properties"]
+        for captured in scoped_capture.return_value.__enter__.return_value.call_args_list
+        if captured.args[0] == DRAFT_EVENT
+    ]
 
 
 def _replied(payload: object) -> MagicMock:
@@ -1004,7 +1015,7 @@ def test_a_finished_writer_run_commits_only_a_gated_change_and_opens_one_linked_
         )
     monkeypatch.setattr(START_PUBLISH, _run_publish_workflow_inline)
     create_for_new_page.assert_called_once()
-    assert retried_attempt_capture.return_value.__enter__.return_value.call_args_list == []
+    assert _captured_drafts(retried_attempt_capture) == []
     issued_branch = _issued_branch(started.task_id)
     if create_reply is ALREADY_EXISTS:
         docs_github.listed.append(
@@ -1056,12 +1067,7 @@ def test_a_finished_writer_run_commits_only_a_gated_change_and_opens_one_linked_
     assert isinstance(stored, dict)
     assert stored["number"] == OPENED_PULL_REQUEST_NUMBER
     assert docs_github.review_requests == ([{"reviewers": [author_login]}] if author_login else [])
-    [opened_draft] = [
-        captured
-        for captured in scoped_capture.return_value.__enter__.return_value.call_args_list
-        if captured.args[0] == DRAFT_EVENT
-    ]
-    draft_properties = opened_draft.kwargs["properties"]
+    [draft_properties] = _captured_drafts(scoped_capture)
     assert draft_properties["outcome"] == "opened"
     assert (
         draft_properties["grounding_ran"],
@@ -1120,11 +1126,7 @@ def test_a_finished_writer_run_that_cannot_start_its_publish_workflow_records_wh
     create_pull_request.assert_not_called()
     failure = tasks_facade.read_task_state_entry(started.task_id, team.id, PULL_REQUEST_FAILURE_STATE_KEY)
     assert failure == "publish_not_started"
-    [not_started_draft] = [
-        captured.kwargs["properties"]
-        for captured in scoped_capture.return_value.__enter__.return_value.call_args_list
-        if captured.args[0] == DRAFT_EVENT
-    ]
+    [not_started_draft] = _captured_drafts(scoped_capture)
     assert (not_started_draft["outcome"], not_started_draft["refusal"], not_started_draft["failure"]) == (
         "failed",
         "publish_not_started",
@@ -1460,11 +1462,7 @@ def test_a_failed_docs_base_read_raises_for_a_retry_and_a_missing_docs_integrati
     assert without_integration.status == "unconfigured"
     start_workflow.assert_not_called()
     capture_alert.assert_not_called()
-    drafts = [
-        captured.kwargs["properties"]
-        for captured in scoped_capture.return_value.__enter__.return_value.call_args_list
-        if captured.args[0] == DRAFT_EVENT
-    ]
+    drafts = _captured_drafts(scoped_capture)
     assert [(draft["task_id"], draft["outcome"], draft["refusal"]) for draft in drafts] == [
         (str(refused_branch_task), "failed", "publish_failed"),
         (str(missing_change_task), "failed", "no_writer_change"),
