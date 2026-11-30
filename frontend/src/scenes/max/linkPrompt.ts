@@ -1,7 +1,7 @@
 const BIDI_CONTROLS = /\p{Bidi_Control}/gu
 
 const STRAY_FORMAT_CHARACTERS = new Set([0xad, 0x34f, 0x180e, 0x200b, 0x2060, 0x2061, 0x2062, 0x2063, 0x2064, 0xfeff])
-const BLANK_GLYPHS = new Set([0x115f, 0x1160, 0x2800, 0x3164, 0xffa0, 0xfffc])
+const BLANK_GLYPHS = new Set([0x115f, 0x1160, 0x2800, 0x3164, 0xffa0, 0xfffc, 0x1d159])
 const DEFAULT_IGNORABLE = /\p{Default_Ignorable_Code_Point}/u
 const CONTENT = /[\p{L}\p{N}\p{P}\p{S}]/u
 const LINE_BREAKS = /\r\n|[\r\n\v\f\u0085\u2028\u2029]/

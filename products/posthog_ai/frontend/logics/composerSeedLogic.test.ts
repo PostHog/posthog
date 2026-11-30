@@ -52,6 +52,20 @@ describe('composerSeedLogic', () => {
             kept: true,
         },
         {
+            shown: 'a handed-off scene seed when another task is selected',
+            panelId: undefined,
+            handoffRequestId: 'request-1',
+            act: () => router.actions.push('/insights/first', { task: 'task-1' }),
+            kept: false,
+        },
+        {
+            shown: 'a handed-off scene seed when another query changes',
+            panelId: undefined,
+            handoffRequestId: 'request-1',
+            act: () => router.actions.replace('/insights/first', { source: 'today' }),
+            kept: true,
+        },
+        {
             shown: 'a handed-off scene seed when the page changes',
             panelId: undefined,
             handoffRequestId: 'request-1',

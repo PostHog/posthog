@@ -195,9 +195,10 @@ describe('aiPromptLogic', () => {
     })
 
     it.each([
-        { shown: 'leaves the AI scene', path: '/insights', kept: false },
-        { shown: 'stays on the AI scene', path: '/ai', kept: true },
-    ])('clears a queued scene request when the person $shown', ({ path, kept }) => {
+        { shown: 'leaves the AI scene', path: '/insights', search: {}, kept: false },
+        { shown: 'opens a task on the AI scene', path: '/ai', search: { task: 'task-1' }, kept: false },
+        { shown: 'stays on the AI scene', path: '/ai', search: { chat: 'new' }, kept: true },
+    ])('clears a queued scene request when the person $shown', ({ path, search, kept }) => {
         router.actions.push('/ai')
         const logic = aiPromptLogic()
         logic.mount()
@@ -205,7 +206,7 @@ describe('aiPromptLogic', () => {
         sessionStorage.setItem(AI_PROMPT_HANDOFF_KEY, JSON.stringify(pending))
         logic.actions.requestPrompt('scene', pending)
 
-        router.actions.push(path, kept ? { chat: 'new' } : {})
+        router.actions.push(path, search)
 
         expect(logic.values.pendingPrompts.scene).toEqual(kept ? pending : null)
         expect(sessionStorage.getItem(AI_PROMPT_HANDOFF_KEY)).toEqual(kept ? JSON.stringify(pending) : null)

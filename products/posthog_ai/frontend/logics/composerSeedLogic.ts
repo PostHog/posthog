@@ -77,6 +77,8 @@ export const composerSeedLogic = kea<composerSeedLogicType>([
     }),
 
     listeners(({ actions, values, props, cache }) => {
+        const selection = (): string =>
+            `${router.values.location.pathname}?task=${router.values.searchParams.task ?? ''}`
         const dropHandoff = (): void => {
             const requestId = values.seed?.handoffRequestId
             if (!requestId) {
@@ -92,10 +94,10 @@ export const composerSeedLogic = kea<composerSeedLogicType>([
         }
         return {
             setSeed: () => {
-                cache.seedPath = router.values.location.pathname
+                cache.seedSelection = selection()
             },
-            [router.actionTypes.locationChanged]: ({ pathname }) => {
-                if (pathname !== cache.seedPath) {
+            [router.actionTypes.locationChanged]: () => {
+                if (selection() !== cache.seedSelection) {
                     dropHandoff()
                 }
             },

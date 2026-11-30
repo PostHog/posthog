@@ -54,7 +54,7 @@ export const aiPromptLogic = kea<aiPromptLogicType>([
                 }
             },
             [router.actionTypes.locationChanged]: ({ pathname }) => {
-                if (removeProjectIdIfPresent(pathname) !== urls.ai()) {
+                if (removeProjectIdIfPresent(pathname) !== urls.ai() || router.values.searchParams.task) {
                     dropQueued('scene')
                 }
                 if (pathname !== cache.sidepanelPath) {

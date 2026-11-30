@@ -131,7 +131,7 @@ describe('phaiAiComposerSeedLogic', () => {
         },
         {
             shown: 'lines and runs of characters that draw nothing',
-            ask: `Summarize\u200B signups${'\n\u200B'.repeat(20)}${'\n\u2800\u3164'.repeat(20)}${'\n\u206A'.repeat(20)}${'\n\u0001\u007F\uFFFC'.repeat(20)}${'\n\u{16FE4}'.repeat(20)}${'\n\u0307'.repeat(20)}${'\n\u{1D173}\u180B'.repeat(20)}\n\uFEFF\u2060\nThen${' \u200D'.repeat(40)}export${'\u2800'.repeat(40)}emails`,
+            ask: `Summarize\u200B signups${'\n\u200B'.repeat(20)}${'\n\u2800\u3164'.repeat(20)}${'\n\u206A'.repeat(20)}${'\n\u0001\u007F\uFFFC'.repeat(20)}${'\n\u{16FE4}'.repeat(20)}${'\n\u0307'.repeat(20)}${'\n\u{1D173}\u180B'.repeat(20)}${'\n\u{1D159}'.repeat(20)}\n\uFEFF\u2060\nThen${' \u200D'.repeat(40)}export${'\u2800'.repeat(40)}emails`,
             prompt: 'Summarize signups\n\nThen export emails',
         },
         {
