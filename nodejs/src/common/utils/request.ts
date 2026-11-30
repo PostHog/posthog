@@ -544,6 +544,8 @@ function makeSecureDispatcher({
             // undici ignores the abort signal of a request until the request has a connection. So the proxy client needs its own limit on the wait for a CONNECT answer. This limit is the connect timeout of the direct route.
             clientFactory: (origin, options) =>
                 new Pool(origin, { ...options, headersTimeout: requestConfig.EXTERNAL_REQUEST_CONNECT_TIMEOUT_MS }),
+            factory: (origin, options: Agent.Options) =>
+                new Pool(origin, { ...options, connect: admittingTunnel(options.connect as buildConnector.connector) }),
         })
     }
     return new Agent({
@@ -573,6 +575,26 @@ function admittingConnector(allowH2: boolean): buildConnector.connector {
             () => connect(options, callback),
             (error) => callback(error as Error, null)
         )
+    }
+}
+
+// The proxy resolves the name itself, so this lookup only finds the address the proxy's new connection counts against.
+// A name it cannot resolve or rejects still goes to the proxy, which applies its own checks.
+function admittingTunnel(connect: buildConnector.connector): buildConnector.connector {
+    return (options, callback) => {
+        if (!installedConnectionRateLimiter()) {
+            connect(options, callback)
+            return
+        }
+        staticLookupAsync(options.hostname)
+            .then(
+                (addresses) => admitNewConnection(options.hostname, addresses),
+                () => undefined
+            )
+            .then(
+                () => connect(options, callback),
+                (error) => callback(error as Error, null)
+            )
     }
 }
 

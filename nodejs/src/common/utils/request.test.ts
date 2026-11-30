@@ -95,7 +95,8 @@ async function withIsolatedRequestModule(
 
 async function withIsolatedProxy(
     proxy: net.Server,
-    run: (fresh: typeof import('./request')) => Promise<void>
+    run: (fresh: typeof import('./request')) => Promise<void>,
+    overrides: Record<string, string> = {}
 ): Promise<void> {
     const proxySockets = new Set<net.Socket>()
     proxy.on('connection', (socket: net.Socket) => proxySockets.add(socket))
@@ -105,6 +106,7 @@ async function withIsolatedProxy(
             {
                 HTTPS_PROXY: `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`,
                 EXTERNAL_REQUEST_CONNECT_TIMEOUT_MS: '200',
+                ...overrides,
             },
             run
         )
@@ -501,6 +503,8 @@ describe('fetch', () => {
             expected: (number | string)[]
             expectedConnections: number
             teams?: number[]
+            proxied?: boolean
+            keepAlive?: boolean
         }>([
             {
                 name: 'rejects over the limit',
@@ -559,20 +563,44 @@ describe('fetch', () => {
                 expected: [200, 200, 'ConnectionRateLimitError', 200],
                 expectedConnections: 3,
             },
+            {
+                name: 'limits each new tunnel through the proxy',
+                enforced: 'true',
+                addresses: [ipv4],
+                proxied: true,
+                expected: [200, 200, 'ConnectionRateLimitError'],
+                expectedConnections: 2,
+            },
+            {
+                name: 'takes no token for a kept-alive tunnel',
+                enforced: 'true',
+                addresses: [ipv4],
+                proxied: true,
+                keepAlive: true,
+                teams: [1, 1, 1, 1],
+                expected: [200, 200, 200, 200],
+                expectedConnections: 2,
+            },
         ])(
-            '$name, for an origin that closes every connection',
-            async ({ enforced, addresses, expected, expectedConnections, teams }) => {
+            '$name, counting new connections to the origin',
+            async ({ enforced, addresses, expected, expectedConnections, teams, proxied, keepAlive }) => {
                 let connections = 0
                 const closing = http.createServer((_req, res) => {
-                    res.setHeader('connection', 'close')
+                    if (!keepAlive) {
+                        res.setHeader('connection', 'close')
+                    }
                     res.end('ok')
                 })
                 closing.on('connection', () => connections++)
                 await new Promise<void>((resolve) => closing.listen(0, '127.0.0.1', resolve))
                 const host = addresses.length === 0 ? '127.0.0.1' : 'localhost'
                 const url = `http://${host}:${(closing.address() as AddressInfo).port}/`
+                const isolated = proxied
+                    ? (env: Record<string, string>, run: (fresh: typeof import('./request')) => Promise<void>) =>
+                          withIsolatedProxy(createTunnelingProxy(), run, env)
+                    : withIsolatedRequestModule
                 try {
-                    await withIsolatedRequestModule(
+                    await isolated(
                         {
                             EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_PER_SECOND: '0.001',
                             EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_BURST: '2',
