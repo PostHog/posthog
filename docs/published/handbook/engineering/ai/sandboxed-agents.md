@@ -222,7 +222,16 @@ Import it from your module, or look it up by key with `get_task_profile("your_pr
 In the new PostHog AI view, `/ai?ask=...` hands the prompt to the task composer once.
 The handoff removes `ask` from the current browser history entry while preserving other query parameters and the hash.
 Changing the panel state or remounting the view therefore does not submit the prompt again.
-Without organization-level AI data-processing consent, the prompt only prefills the composer.
+Prompts from `/ai?ask=...` and AI side-panel links only fill the composer, including links with a leading `!`.
+The user must review the prompt and press Send to start a run.
+Organization-level AI data-processing consent does not send the prompt automatically.
+In the legacy AI view, query links preserve recent attached context until Send and initialize the selected mode.
+
+In-app actions use `openAiPrompt` instead of placing a prompt in the URL.
+They retain one-click submission, attached context, and the selected legacy mode, with the existing AI consent check.
+The request is consumed once when the destination composer mounts.
+A new browser tab receives a short-lived, single-use request through its own session storage, then removes it.
+Reloading the destination does not submit the request again.
 
 ## Task navigation
 

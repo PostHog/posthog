@@ -3,8 +3,14 @@ import { loaders } from 'kea-loaders'
 import posthog from 'posthog-js'
 
 import api from 'lib/api'
+import { getCurrentTeamId } from 'lib/utils/getAppContext'
+
+import { errorTrackingStackFramesBatchGetCreate } from 'products/error_tracking/frontend/generated/api'
 
 import { ErrorTrackingStackFrame, ErrorTrackingStackFrameRecord, ErrorTrackingSymbolSet } from '../types'
+
+// The API rejects a lookup with more raw IDs than this.
+const STACK_FRAME_BATCH_SIZE = 1000
 
 export type KeyedStackFrameRecords = Record<ErrorTrackingStackFrameRecord['raw_id'], ErrorTrackingStackFrameRecord>
 
@@ -89,11 +95,21 @@ export const stackFrameLogic = kea<stackFrameLogicType>([
             {
                 loadFromRawIds: async ({ rawIds }: { rawIds: ErrorTrackingStackFrame['raw_id'][] }) => {
                     const loadedRawIds = Object.keys(values.stackFrameRecords)
-                    rawIds = rawIds.filter((rawId) => !loadedRawIds.includes(rawId))
+                    rawIds = [...new Set(rawIds)].filter((rawId) => !loadedRawIds.includes(rawId))
                     if (rawIds.length === 0) {
                         return values.stackFrameRecords
                     }
-                    const { results } = await api.errorTracking.stackFrames(rawIds)
+                    const batches: string[][] = []
+                    for (let i = 0; i < rawIds.length; i += STACK_FRAME_BATCH_SIZE) {
+                        batches.push(rawIds.slice(i, i + STACK_FRAME_BATCH_SIZE))
+                    }
+                    const projectId = String(getCurrentTeamId())
+                    const responses = await Promise.all(
+                        batches.map((batch) => errorTrackingStackFramesBatchGetCreate(projectId, { raw_ids: batch }))
+                    )
+                    const results = responses.flatMap(
+                        (response) => response.results as unknown as ErrorTrackingStackFrameRecord[]
+                    )
 
                     return mapStackFrameRecords(results, values.stackFrameRecords)
                 },
