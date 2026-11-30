@@ -6,10 +6,14 @@ import { DropRuleFilterEditor } from 'products/logs/frontend/components/LogsSamp
 
 const EMPTY_FILTER_GROUP: UniversalFiltersGroup = { type: FilterLogicalOperator.And, values: [] }
 
-// Stored wrapped (`{type, values: [innerGroup]}`) like other logs filter groups; the editor works on the inner group.
+// Stored wrapped (`{type, values: [innerGroup]}`) like other logs filter groups. Only a single-group envelope is
+// unwrapped, so API-written roots with several groups keep every group when edited.
 function unwrapFilterGroup(stored: UniversalFiltersGroup | undefined): UniversalFiltersGroup {
-    const inner = stored?.values?.[0] as UniversalFiltersGroup | undefined
-    return inner && Array.isArray(inner.values) ? inner : EMPTY_FILTER_GROUP
+    if (!stored || !Array.isArray(stored.values)) {
+        return EMPTY_FILTER_GROUP
+    }
+    const inner = stored.values[0] as UniversalFiltersGroup | undefined
+    return stored.values.length === 1 && inner && Array.isArray(inner.values) ? inner : stored
 }
 
 export function HogFunctionLogFilters(): JSX.Element {
