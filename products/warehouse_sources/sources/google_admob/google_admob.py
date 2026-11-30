@@ -1,3 +1,4 @@
+import math
 from collections.abc import Callable, Iterable, Iterator
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, NamedTuple, Optional
@@ -46,6 +47,10 @@ DEFAULT_API_VERSION = "v1"
 # DEADLINE_EXCEEDED, and a heavy report can also end in a 500 or a 503.
 SLOW_REPORT_STATUSES = frozenset({500, 503, 504})
 
+# A report too big to generate in time times out, or Google cuts the connection before or while it
+# sends the body.
+SLOW_REPORT_TRANSPORT_ERRORS = (requests.Timeout, requests.ConnectionError, requests.exceptions.ChunkedEncodingError)
+
 # The message of every error for a report day the sync cannot read whole. The condition does not
 # pass on its own, so `get_non_retryable_errors` matches this fragment.
 REPORT_TOO_LARGE_FRAGMENT = "so the sync cannot read it completely"
@@ -67,6 +72,10 @@ class AdMobResumeConfig:
     next_start_date: str
     # The report window size the run had reached, so a resumed run does not re-learn it.
     window_days: int | None = None
+    # Rows of the window at `next_start_date` that an earlier attempt already handed over, and the
+    # window's last day, so a resumed run skips those rows instead of writing them again.
+    rows_done: int = 0
+    window_end: str | None = None
 
 
 class AdMobAuthError(Exception):
@@ -80,10 +89,6 @@ class AdMobReportTooLargeError(Exception):
 class AdMobReportTooSlowError(Exception):
     """A report request timed out or hit Google's deadline. Asking for less, not again, clears it, so
     it is not one of the network errors that `vendor_retry` retries."""
-
-
-class AdMobReportIncompleteError(Exception):
-    """The slices of a split day hold fewer rows than the whole day, so some rows were not fetched."""
 
 
 class ReportResult(NamedTuple):
@@ -179,7 +184,7 @@ def is_report_too_slow(error: BaseException) -> bool:
     """Whether a failed report request means the report is too big to generate in time."""
     if isinstance(error, RetryableHTTPError):
         return error.status in SLOW_REPORT_STATUSES
-    return isinstance(error, (AdMobReportTooSlowError, requests.Timeout, requests.ConnectionError))
+    return isinstance(error, (AdMobReportTooSlowError, *SLOW_REPORT_TRANSPORT_ERRORS))
 
 
 class AdMobClient:
@@ -243,7 +248,7 @@ class AdMobClient:
                     headers={"Authorization": f"Bearer {token}"},
                     timeout=self._timeout,
                 )
-            except requests.ReadTimeout as e:
+            except (requests.ReadTimeout, requests.exceptions.ChunkedEncodingError) as e:
                 if slow_means_too_large:
                     raise AdMobReportTooSlowError(f"The AdMob report request timed out: {e}") from e
                 raise
@@ -254,8 +259,10 @@ class AdMobClient:
             self._token = self._refresh_access_token()
             response = _send(self._token)
 
-        if slow_means_too_large and response.status_code == 504:
-            raise AdMobReportTooSlowError("AdMob could not generate the report before its deadline (status 504).")
+        if slow_means_too_large and response.status_code in SLOW_REPORT_STATUSES:
+            raise AdMobReportTooSlowError(
+                f"AdMob could not generate the report before its deadline (status {response.status_code})."
+            )
         raise_for_retryable_status(response, vendor="AdMob", url=url)
         if not response.ok and self._logger is not None:
             self._logger.error(f"AdMob API error: status={response.status_code}, body={response.text[:500]}")
@@ -279,7 +286,7 @@ class AdMobClient:
         filters: tuple[tuple[str, tuple[str, ...]], ...] = (),
         dimensions: tuple[str, ...] | None = None,
         metrics: tuple[str, ...] | None = None,
-        max_rows: int = REPORT_ROW_BUDGET,
+        max_rows: int | None = None,
         slow_means_too_large: bool = True,
     ) -> list[dict[str, Any]]:
         """The raw rows of one report request."""
@@ -296,7 +303,7 @@ class AdMobClient:
         filters: tuple[tuple[str, tuple[str, ...]], ...] = (),
         dimensions: tuple[str, ...] | None = None,
         metrics: tuple[str, ...] | None = None,
-        max_rows: int = REPORT_ROW_BUDGET,
+        max_rows: int | None = None,
         slow_means_too_large: bool = True,
     ) -> ReportResult:
         """The raw rows of one report request, with the count of rows that matched it.
@@ -307,7 +314,7 @@ class AdMobClient:
             "dateRange": {"startDate": _api_date(start_day), "endDate": _api_date(end_day)},
             "dimensions": list(dimensions or report.dimensions),
             "metrics": list(metrics or report.metrics),
-            "maxReportRows": max_rows,
+            "maxReportRows": max_rows or REPORT_ROW_BUDGET,
         }
         if filters:
             spec["dimensionFilters"] = [
@@ -364,7 +371,7 @@ def validate_credentials(
                 "The connected Google account cannot read this AdMob account. Pick an account the Google "
                 "account has access to, or reconnect with a Google account that has access.",
             )
-        return False, f"Unexpected response from the AdMob API (status {status})."
+        return False, f"Unexpected response from the AdMob API (status {status}). Please retry in a few minutes."
     except Exception as e:
         return False, f"Could not reach the AdMob API ({e}). Please retry."
 
@@ -424,8 +431,33 @@ def _dimension_values(
             f"The AdMob {report.name} for {day.isoformat()} has more than {ADMOB_MAX_REPORT_ROWS} values of "
             f"{dimension} for {dict(filters)}, {REPORT_TOO_LARGE_FRAGMENT}."
         )
-    values = {((row.get("dimensionValues") or {}).get(dimension) or {}).get("value") for row in rows}
-    return tuple(sorted(value for value in values if value))
+    values = [((row.get("dimensionValues") or {}).get(dimension) or {}).get("value") for row in rows]
+    if not all(values):
+        # A filter can only select rows by a value, so slices by this dimension would miss these rows.
+        raise AdMobReportTooLargeError(
+            f"The AdMob {report.name} for {day.isoformat()} has rows without a {dimension} value for "
+            f"{dict(filters)}, which no filter can select, {REPORT_TOO_LARGE_FRAGMENT}."
+        )
+    return tuple(sorted({str(value) for value in values}))
+
+
+def _groups(values: tuple[str, ...], rows: int | None) -> list[tuple[str, ...]]:
+    """`values` cut into contiguous groups sized from a row count, so each group's slice fits the budget.
+
+    AdMob's `matchingRowCount` is only an estimate, so a slice that still fills the budget is cut again.
+    """
+    # Aim each slice at three quarters of the budget, so a slice rarely fills it.
+    target = max(1, REPORT_ROW_BUDGET * 3 // 4)
+    count = max(2, math.ceil(rows / target)) if rows else 2
+    count = min(count, len(values))
+    size, extra = divmod(len(values), count)
+    groups: list[tuple[str, ...]] = []
+    start = 0
+    for index in range(count):
+        end = start + size + (1 if index < extra else 0)
+        groups.append(values[start:end])
+        start = end
+    return groups
 
 
 def _split_day(
@@ -436,20 +468,19 @@ def _split_day(
     safe_point: Callable[[], None],
     filters: Filters = (),
     dimensions: tuple[str, ...] | None = None,
-    expected_rows: int | None = None,
+    rows_hint: int | None = None,
 ) -> Iterator[list[dict[str, Any]]]:
     """The raw rows of a day that fills the row budget or is too slow to generate, fetched in slices
     that each fit the budget.
 
-    The day is split by the values of the report's first split dimension, halving the value list
-    until each slice fits. A single value that still fills the budget is split by the next dimension.
-    A slice that no dimension can split further is read with AdMob's own row limit, and the sync fails
-    rather than keep a truncated slice. With `expected_rows`, the count of rows in the unsplit day,
-    the sync also fails when the slices hold fewer rows, which rows without a value of a split
-    dimension cause.
+    The day is split into groups of the values of the report's first split dimension, sized from
+    `rows_hint` (the rows the unsplit day matched), and a group that still fills the budget is cut
+    again. A single value that still fills the budget is split by the next dimension. A slice that no
+    dimension can split further is read with AdMob's own row limit, and the sync fails rather than
+    keep a truncated slice.
 
     `safe_point` runs after each request whose response is dropped, so a long split can still hand
-    the run to another worker. The staged cursor is still the window's start then.
+    the run to another worker. The staged cursor covers only rows already handed over then.
     """
     if dimensions is None:
         dimensions = report.split_dimensions
@@ -473,18 +504,14 @@ def _split_day(
     dimension, rest = dimensions[0], dimensions[1:]
     values = _dimension_values(client, publisher_id, report, day, filters, dimension)
     safe_point()
-    fetched = 0
-    for rows in _fetch_slices(
-        client, publisher_id, report, day, safe_point, filters, dimension, rest, values, known_full=True
-    ):
-        fetched += len(rows)
-        yield rows
-    if expected_rows is not None and fetched < expected_rows:
-        raise AdMobReportIncompleteError(
-            f"The AdMob {report.name} for {day.isoformat()} has {expected_rows} rows for {dict(filters)}, but its "
-            f"slices by {dimension} hold only {fetched}. Rows without a {dimension} value cannot be selected by a "
-            "filter, so the sync cannot split this day."
+    if len(values) == 1:
+        # The one value selects the same rows as the unsplit day, so split it by the next dimension.
+        yield from _split_day(
+            client, publisher_id, report, day, safe_point, (*filters, (dimension, values)), rest, rows_hint
         )
+        return
+    for group in _groups(values, rows_hint):
+        yield from _fetch_slices(client, publisher_id, report, day, safe_point, filters, dimension, rest, group)
 
 
 def _fetch_slices(
@@ -497,45 +524,61 @@ def _fetch_slices(
     dimension: str,
     rest: tuple[str, ...],
     values: tuple[str, ...],
-    known_full: bool = False,
 ) -> Iterator[list[dict[str, Any]]]:
     if not values:
         return
     matching: int | None = None
-    if not known_full:
-        result: ReportResult | None = None
-        try:
-            result = client.generate_report_result(
-                publisher_id, report, day, day, filters=(*filters, (dimension, values))
-            )
-        except (AdMobReportTooSlowError, RetryableHTTPError, requests.Timeout, requests.ConnectionError) as e:
-            if not is_report_too_slow(e):
-                raise
-        if result is not None:
-            if len(result.rows) < REPORT_ROW_BUDGET:
-                yield result.rows
-                return
-            matching = result.matching_row_count
-        result = None
-        safe_point()
+    try:
+        result = client.generate_report_result(publisher_id, report, day, day, filters=(*filters, (dimension, values)))
+    except (AdMobReportTooSlowError, RetryableHTTPError, *SLOW_REPORT_TRANSPORT_ERRORS) as e:
+        if not is_report_too_slow(e):
+            raise
+    else:
+        if len(result.rows) < REPORT_ROW_BUDGET:
+            yield result.rows
+            return
+        matching = result.matching_row_count
+        del result
+    safe_point()
     if len(values) > 1:
-        middle = len(values) // 2
-        yield from _fetch_slices(
-            client, publisher_id, report, day, safe_point, filters, dimension, rest, values[:middle]
-        )
-        yield from _fetch_slices(
-            client, publisher_id, report, day, safe_point, filters, dimension, rest, values[middle:]
-        )
+        for group in _groups(values, matching):
+            yield from _fetch_slices(client, publisher_id, report, day, safe_point, filters, dimension, rest, group)
         return
     yield from _split_day(
-        client, publisher_id, report, day, safe_point, (*filters, (dimension, values)), rest, expected_rows=matching
+        client, publisher_id, report, day, safe_point, (*filters, (dimension, values)), rest, rows_hint=matching
     )
+
+
+def _row_order(report: AdMobReportConfig) -> Callable[[dict[str, Any]], tuple[str, ...]]:
+    """The sort key of a window's rows: the date, the split dimensions in split order, then the rest.
+
+    Slices hold contiguous runs of sorted split values, so slices sorted by this key join into one
+    order, whatever the slice sizes. A resumed run then reads a window's rows in the same order and
+    can skip the rows an earlier attempt handed over.
+    """
+    order = (
+        "DATE",
+        *report.split_dimensions,
+        *(
+            dimension
+            for dimension in report.dimensions
+            if dimension != "DATE" and dimension not in report.split_dimensions
+        ),
+    )
+
+    def key(row: dict[str, Any]) -> tuple[str, ...]:
+        values = row.get("dimensionValues") or {}
+        return tuple(str((values.get(dimension) or {}).get("value") or "") for dimension in order)
+
+    return key
 
 
 def _chunks(
     slices: Iterable[list[dict[str, Any]]], report: AdMobReportConfig, currency_code: str | None
 ) -> Iterator[list[dict[str, Any]]]:
+    key = _row_order(report)
     for raw_rows in slices:
+        raw_rows.sort(key=key)
         for start in range(0, len(raw_rows), YIELD_CHUNK_ROWS):
             yield [shape_report_row(row, report, currency_code) for row in raw_rows[start : start + YIELD_CHUNK_ROWS]]
 
@@ -543,17 +586,29 @@ def _chunks(
 def _emit_window(
     chunks: Iterable[list[dict[str, Any]]],
     resumable_source_manager: ResumableSourceManager[AdMobResumeConfig],
+    window_state: Callable[[int], AdMobResumeConfig],
     next_state: AdMobResumeConfig,
+    skip_rows: int = 0,
 ) -> Iterator[list[dict[str, Any]]]:
-    """Yield a window's chunks, staging the cursor past the window only before the last one.
+    """Yield a window's chunks, each after staging a cursor that covers it.
 
-    A run that stops mid-window then resumes from the window's start and reads the window's earlier
-    chunks again. An incremental sync merges them on the primary key, but a resumed full refresh
-    appends them a second time.
+    Inside the window the cursor counts the rows handed over (`window_state`), and before the last
+    chunk it moves past the window (`next_state`). A resumed run reads the window again in the same
+    order and skips `skip_rows`, so no row is written twice.
     """
+    done = 0
     pending: list[dict[str, Any]] | None = None
     for chunk in chunks:
+        if skip_rows:
+            dropped = min(skip_rows, len(chunk))
+            skip_rows -= dropped
+            done += dropped
+            chunk = chunk[dropped:]
+            if not chunk:
+                continue
         if pending:
+            done += len(pending)
+            resumable_source_manager.save_state(window_state(done))
             yield pending
         pending = chunk
     resumable_source_manager.save_state(next_state)
@@ -561,6 +616,23 @@ def _emit_window(
         yield pending
     else:
         resumable_source_manager.safe_point()
+
+
+def _inside_window_state(start: date, end: date, window_days: int) -> Callable[[int], AdMobResumeConfig]:
+    """The cursor for a point inside the window `start`..`end`, after `done` of its rows."""
+
+    def state(done: int) -> AdMobResumeConfig:
+        return AdMobResumeConfig(
+            next_start_date=start.isoformat(), window_days=window_days, rows_done=done, window_end=end.isoformat()
+        )
+
+    return state
+
+
+def _counted(slices: Iterable[list[dict[str, Any]]], counter: list[int]) -> Iterator[list[dict[str, Any]]]:
+    for rows in slices:
+        counter[0] += len(rows)
+        yield rows
 
 
 def get_report_rows(
@@ -579,6 +651,9 @@ def get_report_rows(
     end_day = today - timedelta(days=1)
     cursor = resolve_start_day(start_date, should_use_incremental_field, db_incremental_field_last_value, today)
     window_days = REPORT_WINDOW_DAYS
+    # The rows and the last day of a window an earlier attempt stopped inside.
+    skip_rows = 0
+    resumed_window_end: date | None = None
 
     resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
     if resume is not None:
@@ -586,42 +661,57 @@ def get_report_rows(
         if resumed is not None:
             cursor = resumed
             window_days = min(max(resume.window_days or REPORT_WINDOW_DAYS, 1), REPORT_WINDOW_DAYS)
+            if resume.rows_done and resume.window_end:
+                resumed_window_end = _parse_start_date(resume.window_end)
+                skip_rows = resume.rows_done if resumed_window_end is not None else 0
             logger.debug(f"AdMob: resuming {report.name} from {cursor.isoformat()}")
 
     # Report rows carry no currency, so stamp the account's earnings currency on each row.
     currency_code = client.get_account(publisher_id).get("currencyCode")
+    # The rows of the last day the sync had to split. While days stay that large, the next day goes
+    # straight to the split, without a whole-day request whose full response is thrown away.
+    split_day_rows: int | None = None
 
     while cursor <= end_day:
-        window_end = min(cursor + timedelta(days=window_days - 1), end_day)
+        window_end = resumed_window_end or min(cursor + timedelta(days=window_days - 1), end_day)
         span = (window_end - cursor).days + 1
-        result: ReportResult | None
-        try:
-            result = client.generate_report_result(publisher_id, report, cursor, window_end)
-        except (AdMobReportTooSlowError, RetryableHTTPError, requests.Timeout, requests.ConnectionError) as e:
-            # A report too big to generate in time times out, hits Google's deadline (a 504 or a 500)
-            # or drops the connection.
-            if not is_report_too_slow(e):
-                raise
-            result = None
+        result: ReportResult | None = None
+        predicted_split = span == 1 and split_day_rows is not None
+        if not predicted_split:
+            try:
+                result = client.generate_report_result(publisher_id, report, cursor, window_end)
+            except (AdMobReportTooSlowError, RetryableHTTPError, *SLOW_REPORT_TRANSPORT_ERRORS) as e:
+                # A report too big to generate in time times out, hits Google's deadline or drops
+                # the connection.
+                if not is_report_too_slow(e):
+                    raise
 
         full = result is None or len(result.rows) >= REPORT_ROW_BUDGET
         if full and span > 1:
             # A full response is missing rows and a failed one has none, so ask again for a smaller
             # window. The smaller size is staged, so a resumed run does not repeat the larger windows.
+            # A smaller window reads the rows in another order, so rows an earlier attempt handed over
+            # are read again here, and an incremental sync merges them.
             window_days = max(1, span // 2)
+            resumed_window_end = None
+            skip_rows = 0
             resumable_source_manager.save_state(
                 AdMobResumeConfig(next_start_date=cursor.isoformat(), window_days=window_days)
             )
             resumable_source_manager.safe_point()
             continue
 
+        split_rows = [0]
         slices: Iterable[list[dict[str, Any]]]
         if full:
-            expected_rows = result.matching_row_count if result is not None else None
+            rows_hint = split_day_rows if result is None else result.matching_row_count
             result = None
             resumable_source_manager.safe_point()
-            slices = _split_day(
-                client, publisher_id, report, cursor, resumable_source_manager.safe_point, expected_rows=expected_rows
+            slices = _counted(
+                _split_day(
+                    client, publisher_id, report, cursor, resumable_source_manager.safe_point, rows_hint=rows_hint
+                ),
+                split_rows,
             )
             next_window_days = window_days
         else:
@@ -636,8 +726,14 @@ def get_report_rows(
         yield from _emit_window(
             _chunks(slices, report, currency_code),
             resumable_source_manager,
+            _inside_window_state(cursor, window_end, window_days),
             AdMobResumeConfig(next_start_date=next_cursor.isoformat(), window_days=next_window_days),
+            skip_rows,
         )
+        skip_rows = 0
+        resumed_window_end = None
+        # Keep going straight to the split while split days stay near the budget.
+        split_day_rows = split_rows[0] if full and split_rows[0] >= REPORT_ROW_BUDGET // 2 else None
         cursor = next_cursor
         window_days = next_window_days
 

@@ -1,3 +1,4 @@
+from datetime import timedelta
 from typing import Optional, cast
 
 import requests
@@ -87,9 +88,9 @@ class GoogleAdMobSource(ResumableSource[GoogleAdMobSourceConfig, AdMobResumeConf
             ),
             "Integration not found": "The Google account for this source is no longer connected. Please reconnect it.",
             REPORT_TOO_LARGE_FRAGMENT: (
-                "One day of this AdMob report has more rows than the AdMob API returns, even split by app, "
-                "country and ad unit, so the sync cannot read it completely. Set the start date after that "
-                "day, or contact support."
+                "One day of this AdMob report is too large for the AdMob API to return whole, even when the "
+                "sync splits it by every dimension it can filter on, so the sync cannot read it completely. "
+                "Set the start date after that day, or contact support."
             ),
             # Already the actionable message, so keep it rather than substituting another.
             RECONNECT_MESSAGE: None,
@@ -119,9 +120,9 @@ class GoogleAdMobSource(ResumableSource[GoogleAdMobSourceConfig, AdMobResumeConf
                 # endpoint can pass, so the sync retries instead of asking the user to reconnect.
                 if integration.config.get("refresh_terminal"):
                     raise AdMobAuthError(RECONNECT_MESSAGE)
-                if not force_refresh:
-                    # The expiry check refreshes halfway through the token's life, so the current
-                    # token still works. A 401 later forces a refresh, which does raise.
+                if not force_refresh and not oauth.access_token_expired(time_threshold=timedelta(0)):
+                    # The expiry check refreshes halfway through the token's life, so a token that has
+                    # not reached its expiry still works. A 401 later forces a refresh, which does raise.
                     return self._current_access_token(integration)
                 raise AdMobTokenRefreshError(
                     "Could not refresh the Google access token for this AdMob connection. The sync will retry."
@@ -230,7 +231,11 @@ class GoogleAdMobSource(ResumableSource[GoogleAdMobSourceConfig, AdMobResumeConf
 
         try:
             access_token = self.access_token(config.google_admob_integration_id, team_id)
-        except (ValueError, AdMobAuthError, AdMobTokenRefreshError) as e:
+        except ValueError:
+            return False, "The Google account for this source is no longer connected. Please reconnect it."
+        except AdMobTokenRefreshError:
+            return False, "Could not reach Google to refresh this connection. Please try again in a few minutes."
+        except AdMobAuthError as e:
             return False, str(e)
         except requests.RequestException as e:
             return False, f"Could not reach Google to refresh this connection ({e}). Please retry."
@@ -251,6 +256,9 @@ class GoogleAdMobSource(ResumableSource[GoogleAdMobSourceConfig, AdMobResumeConf
         resumable_source_manager: ResumableSourceManager[AdMobResumeConfig],
         inputs: SourceInputs,
     ) -> SourceResponse:
+        if inputs.schema_name not in ADMOB_REPORTS and inputs.schema_name not in ADMOB_LISTS:
+            raise ValueError(f"Unknown Google AdMob schema: {inputs.schema_name}")
+
         integration_id = config.google_admob_integration_id
         team_id = inputs.team_id
 

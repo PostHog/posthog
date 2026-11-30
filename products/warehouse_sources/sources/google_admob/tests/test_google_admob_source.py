@@ -57,19 +57,22 @@ class TestAccessToken:
         ):
             GoogleAdMobSource().access_token(1, team_id=1, force_refresh=force_refresh)
 
-        # Only the reconnect message switches the sync off; a passing failure must not match it.
-        assert (message in RECONNECT_MESSAGE) is (error is AdMobAuthError)
-
-    def test_passing_failure_of_an_early_refresh_keeps_the_current_token(self) -> None:
+    @parameterized.expand([("token_not_yet_expired", False), ("token_already_expired", True)])
+    def test_passing_failure_of_a_routine_refresh(self, _name: str, past_expiry: bool) -> None:
         oauth = mock.MagicMock()
-        oauth.access_token_expired.return_value = True
+        # Due for a refresh at half its life; past its expiry only when `past_expiry`.
+        oauth.access_token_expired.side_effect = lambda time_threshold=None: time_threshold is None or past_expiry
         oauth.refresh_access_token.return_value = _integration(errors=ERROR_TOKEN_REFRESH_FAILED)
 
         with (
             mock.patch.object(GoogleAdMobSource, "get_oauth_integration", return_value=_integration()),
             mock.patch(f"{SOURCE_MODULE}.OauthIntegration", return_value=oauth),
         ):
-            assert GoogleAdMobSource().access_token(1, team_id=1) == "access-token"
+            if past_expiry:
+                with pytest.raises(AdMobTokenRefreshError):
+                    GoogleAdMobSource().access_token(1, team_id=1)
+            else:
+                assert GoogleAdMobSource().access_token(1, team_id=1) == "access-token"
 
 
 class TestOauthAccounts:

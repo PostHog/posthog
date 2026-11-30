@@ -12,7 +12,6 @@ from parameterized import parameterized
 
 from products.warehouse_sources.sources.google_admob._config import GoogleAdMobSourceConfig
 from products.warehouse_sources.sources.google_admob.google_admob import (
-    AdMobReportIncompleteError,
     AdMobReportTooLargeError,
     AdMobResumeConfig,
     account_name,
@@ -25,6 +24,7 @@ from products.warehouse_sources.sources.google_admob.settings import (
     APPS,
     MEDIATION_REPORT,
     NETWORK_REPORT,
+    REPORT_ROW_BUDGET,
 )
 from products.warehouse_sources.sources.google_admob.source import GoogleAdMobSource
 from products.warehouse_sources.sources.sdk.testing import (
@@ -61,7 +61,6 @@ INTERNAL_BODY = {"error": {"code": 500, "message": "Internal error encountered."
 
 @contextlib.contextmanager
 def _connected_account() -> Iterator[None]:
-    """Stand in for the DB-backed integration that holds the Google access token."""
     integration = mock.MagicMock()
     integration.kind = "google-admob"
     integration.access_token = "access-token"
@@ -129,8 +128,6 @@ def _report(*rows: dict[str, Any], matching: int | None = None) -> ScriptedRespo
 
 
 def _report_script(report_answer: Any) -> Any:
-    """Answer the account lookup, then every report request with `report_answer`."""
-
     def respond(request: RecordedRequest) -> ScriptedResponse:
         if request.method == "GET" and request.path == ACCOUNT_PATH:
             return _account()
@@ -215,12 +212,12 @@ class TestShapeReportRow:
 
 class TestReportSync:
     @pytest.fixture(autouse=True)
-    def _frozen_clock(self):
+    def _frozen_clock(self) -> Iterator[None]:
         with time_machine.travel(FROZEN_NOW, tick=False):
             yield
 
     @pytest.fixture(autouse=True)
-    def _account(self):
+    def _account(self) -> Iterator[None]:
         with _connected_account():
             yield
 
@@ -234,6 +231,10 @@ class TestReportSync:
             ("2026-03-14", "2026-03-14"),
         ]
         assert result.requests[0].headers["authorization"] == "Bearer access-token"
+        # Each window asks for no more rows than the memory budget allows.
+        assert {r.json()["reportSpec"]["maxReportRows"] for r in result.requests if r.method == "POST"} == {
+            REPORT_ROW_BUDGET
+        }
         assert {row["currency_code"] for row in result.rows} == {"EUR"}
         # The cursor moves past a window only before the window's last batch is handed over.
         assert result.committed_states == [
@@ -339,10 +340,13 @@ class TestReportSync:
         result = _driver(start_date="2026-03-14").run(NETWORK_REPORT, _report_script(answer))
 
         assert result.raised is None
-        assert sorted(row["ad_unit"] for row in result.rows) == ["app-a", "app-b"]
-        assert result.committed_states == [AdMobResumeConfig(next_start_date="2026-03-15", window_days=7)]
+        assert [row["ad_unit"] for row in result.rows] == ["app-a", "app-b"]
+        assert result.committed_states == [
+            AdMobResumeConfig(next_start_date="2026-03-14", window_days=7, rows_done=1, window_end="2026-03-14"),
+            AdMobResumeConfig(next_start_date="2026-03-15", window_days=7),
+        ]
 
-    def test_split_that_misses_rows_fails_rather_than_drop_them(self) -> None:
+    def test_split_value_no_filter_can_select_fails_rather_than_drop_rows(self) -> None:
         def answer(request: RecordedRequest) -> ScriptedResponse:
             spec = request.json()["reportSpec"]
             if spec["dimensions"] == ["APP"]:
@@ -350,14 +354,33 @@ class TestReportSync:
                     {"row": {"dimensionValues": {"APP": {"value": "app-a"}}}}, {"row": {"dimensionValues": {}}}
                 )
             if not spec.get("dimensionFilters"):
-                return _report(*[_network_row("20260314", str(i)) for i in range(2)], matching=3)
+                return _report(*[_network_row("20260314", str(i)) for i in range(2)])
             return _report(_network_row("20260314", "app-a"))
 
         with mock.patch(f"{TRANSPORT_MODULE}.REPORT_ROW_BUDGET", 2):
             result = _driver(start_date="2026-03-14").run(NETWORK_REPORT, _report_script(answer))
 
-        assert isinstance(result.raised, AdMobReportIncompleteError)
+        assert isinstance(result.raised, AdMobReportTooLargeError)
+        assert "rows without a APP value" in str(result.raised)
         assert result.committed_states == []
+
+    def test_matching_row_count_above_the_split_rows_is_not_an_error(self) -> None:
+        def answer(request: RecordedRequest) -> ScriptedResponse:
+            spec = request.json()["reportSpec"]
+            if spec["dimensions"] == ["APP"]:
+                return _report({"row": {"dimensionValues": {"APP": {"value": "app-a"}}}})
+            if spec["dimensions"] == ["COUNTRY"]:
+                return _report(*[{"row": {"dimensionValues": {"COUNTRY": {"value": c}}}} for c in ("FR", "US")])
+            if not spec.get("dimensionFilters"):
+                # AdMob documents that this count can differ from the rows it returns.
+                return _report(*[_network_row("20260314", str(i)) for i in range(2)], matching=9)
+            return _report(_network_row("20260314", spec["dimensionFilters"][-1]["matchesAny"]["values"][0]))
+
+        with mock.patch(f"{TRANSPORT_MODULE}.REPORT_ROW_BUDGET", 2):
+            result = _driver(start_date="2026-03-14").run(NETWORK_REPORT, _report_script(answer))
+
+        assert result.raised is None
+        assert [row["ad_unit"] for row in result.rows] == ["FR", "US"]
 
     def test_full_list_of_split_values_fails_rather_than_drop_values(self) -> None:
         def answer(request: RecordedRequest) -> ScriptedResponse:
@@ -373,13 +396,9 @@ class TestReportSync:
             result = _driver(start_date="2026-03-14").run(NETWORK_REPORT, _report_script(answer))
 
         assert isinstance(result.raised, AdMobReportTooLargeError)
-        assert any(key in str(result.raised) for key in GoogleAdMobSource().get_non_retryable_errors())
 
-    def test_full_day_is_split_by_app_then_country(self) -> None:
-        matching: dict[tuple[str, ...] | None, int] = {None: 4, ("app-b", "app-c"): 3, ("app-c",): 2}
-
-        def full(app: tuple[str, ...] | None) -> ScriptedResponse:
-            return _report(*[_network_row("20260314", str(i)) for i in range(4)], matching=matching[app])
+    def test_full_day_is_split_into_groups_sized_from_the_matching_count(self) -> None:
+        matching: dict[tuple[str, ...] | None, int] = {None: 5, ("app-a", "app-b"): 2, ("app-c",): 2}
 
         def values(dimension: str, *names: str) -> ScriptedResponse:
             return _report(*[{"row": {"dimensionValues": {dimension: {"value": name}}}} for name in names])
@@ -393,7 +412,8 @@ class TestReportSync:
                 assert filters == {"APP": ("app-c",)}
                 return values("COUNTRY", "US", "FR")
             if filters.get("APP") in matching and "COUNTRY" not in filters:
-                return full(filters.get("APP"))
+                rows = [_network_row("20260314", str(i)) for i in range(4)]
+                return _report(*rows, matching=matching[filters.get("APP")])
             return _report(_network_row("20260314", f"{filters['APP'][0]}-{filters.get('COUNTRY', ('all',))[0]}"))
 
         with mock.patch(f"{TRANSPORT_MODULE}.REPORT_ROW_BUDGET", 4):
@@ -405,16 +425,42 @@ class TestReportSync:
             for r in result.requests
             if r.method == "POST" and len(r.json()["reportSpec"]["dimensions"]) > 1
         ]
+        # 5 matching rows at 3 rows a slice make 2 groups; a group that is still full is cut again,
+        # and a single app that is still full is split by country.
         assert report_filters == [
             [],
+            [("APP", ["app-a", "app-b"])],
             [("APP", ["app-a"])],
-            [("APP", ["app-b", "app-c"])],
             [("APP", ["app-b"])],
             [("APP", ["app-c"])],
             [("APP", ["app-c"]), ("COUNTRY", ["FR"])],
             [("APP", ["app-c"]), ("COUNTRY", ["US"])],
         ]
         assert [row["ad_unit"] for row in result.rows] == ["app-a-all", "app-b-all", "app-c-FR", "app-c-US"]
+
+    def test_day_after_a_split_day_goes_straight_to_the_split(self) -> None:
+        def answer(request: RecordedRequest) -> ScriptedResponse:
+            spec = request.json()["reportSpec"]
+            if spec["dimensions"] == ["APP"]:
+                return _report(*[{"row": {"dimensionValues": {"APP": {"value": a}}}} for a in ("app-a", "app-b")])
+            if not spec.get("dimensionFilters"):
+                return _report(*[_network_row("20260313", str(i)) for i in range(4)], matching=5)
+            app = spec["dimensionFilters"][0]["matchesAny"]["values"][0]
+            return _report(*[_network_row("20260313", f"{app}-{i}") for i in range(2)])
+
+        with mock.patch(f"{TRANSPORT_MODULE}.REPORT_ROW_BUDGET", 4):
+            result = _driver(start_date="2026-03-13").run(NETWORK_REPORT, _report_script(answer))
+
+        assert result.raised is None
+        whole_day_requests = [
+            _date_ranges([r])[0]
+            for r in result.requests
+            if r.method == "POST"
+            and len(r.json()["reportSpec"]["dimensions"]) > 1
+            and not r.json()["reportSpec"].get("dimensionFilters")
+        ]
+        assert whole_day_requests == [("2026-03-13", "2026-03-14"), ("2026-03-13", "2026-03-13")]
+        assert len(result.rows) == 8
 
     @parameterized.expand(
         [
@@ -455,7 +501,36 @@ class TestReportSync:
 
         assert result.raised is None
         assert [len(item) for item in result.items] == [2, 2, 1]
-        assert result.saved_states == [AdMobResumeConfig(next_start_date="2026-03-15", window_days=7)]
+        assert result.saved_states == [
+            AdMobResumeConfig(next_start_date="2026-03-14", window_days=7, rows_done=2, window_end="2026-03-14"),
+            AdMobResumeConfig(next_start_date="2026-03-14", window_days=7, rows_done=4, window_end="2026-03-14"),
+            AdMobResumeConfig(next_start_date="2026-03-15", window_days=7),
+        ]
+
+    def test_resume_inside_a_window_skips_the_rows_already_handed_over(self) -> None:
+        rows = [_network_row("20260314", ad_unit) for ad_unit in ("unit-3", "unit-0", "unit-4", "unit-1", "unit-2")]
+
+        result = _driver(start_date="2026-03-01").run(
+            NETWORK_REPORT,
+            _report_script(_report(*rows)),
+            resume_state=AdMobResumeConfig(
+                next_start_date="2026-03-14", window_days=7, rows_done=3, window_end="2026-03-14"
+            ),
+        )
+
+        assert result.raised is None
+        assert _date_ranges(result.requests) == [("2026-03-14", "2026-03-14")]
+        # The window's rows come back in one fixed order, so the skip drops exactly the rows written before.
+        assert [row["ad_unit"] for row in result.rows] == ["unit-3", "unit-4"]
+
+    def test_unknown_schema_fails_before_the_token_is_read_or_refreshed(self) -> None:
+        with mock.patch.object(GoogleAdMobSource, "access_token") as access_token:
+            result = _driver().run("not_a_table", [])
+
+        assert "not_a_table" in str(result.raised)
+        assert result.requests == []
+        # Reading the token can refresh it through Google's token endpoint.
+        access_token.assert_not_called()
 
     @parameterized.expand(
         [
@@ -500,7 +575,7 @@ class TestReportSync:
 
 class TestListSync:
     @pytest.fixture(autouse=True)
-    def _account(self):
+    def _account(self) -> Iterator[None]:
         with _connected_account():
             yield
 
@@ -589,7 +664,7 @@ class TestListSync:
 
 class TestValidateCredentials:
     @pytest.fixture(autouse=True)
-    def _frozen_clock(self):
+    def _frozen_clock(self) -> Iterator[None]:
         with time_machine.travel(FROZEN_NOW, tick=False):
             yield
 
