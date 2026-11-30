@@ -65,6 +65,31 @@ class OperationAnalyzer:
     operation_type: str
     default_score: int = 2
 
+    def _state_before(self, migration) -> Optional[ProjectState]:
+        return state_before_migration(migration)
+
+    def _state_before_operation(self, op, migration) -> Optional[ProjectState]:
+        """Django state just before this operation runs, or None when it cannot be rebuilt.
+
+        Returns None for an operation nested in another operation, because its state is not the
+        state of the migration's own operation list.
+        """
+        if migration is None:
+            return None
+        index = next((i for i, top_level_op in enumerate(migration.operations) if top_level_op is op), None)
+        if index is None:
+            return None
+        state = self._state_before(migration)
+        if state is None:
+            return None
+        state = state.clone()
+        try:
+            for earlier_op in migration.operations[:index]:
+                earlier_op.state_forwards(migration.app_label, state)
+        except Exception:
+            return None
+        return state
+
     def analyze(self, op) -> OperationRisk:
         """Override in subclasses to provide specific analysis logic"""
         return OperationRisk(
@@ -319,28 +344,10 @@ While the lock request waits behind running queries, every new query on the tabl
 [See the migration safety guide]({SAFE_MIGRATIONS_DOCS_URL}#altering-hot-tables)""",
         )
 
-    def _state_before(self, migration) -> Optional[ProjectState]:
-        return state_before_migration(migration)
-
     def _emitted_sql(self, op, migration) -> Optional[AlterFieldSql]:
-        """The SQL this AlterField runs, rebuilt from the state the migration leaves it in.
-
-        Returns None for an AlterField nested in another operation, because its state is not the
-        state of the migration's own operation list.
-        """
-        if migration is None:
-            return None
-        index = next((i for i, top_level_op in enumerate(migration.operations) if top_level_op is op), None)
-        if index is None:
-            return None
-        state = self._state_before(migration)
+        """The SQL this AlterField runs, rebuilt from the state the migration leaves it in."""
+        state = self._state_before_operation(op, migration)
         if state is None:
-            return None
-        state = state.clone()
-        try:
-            for earlier_op in migration.operations[:index]:
-                earlier_op.state_forwards(migration.app_label, state)
-        except Exception:
             return None
         return AlterFieldSql.collect(state, migration.app_label, op)
 
@@ -1016,18 +1023,47 @@ class RemoveIndexAnalyzer(OperationAnalyzer):
 
 
 class RemoveConstraintAnalyzer(OperationAnalyzer):
-    """Scores with DropColumnConstraints: a check or unique constraint drop is a catalog change and scans nothing."""
+    """A constraint drop is a catalog change and scans nothing, like DropColumnConstraints.
+
+    A check constraint scores with that helper. Code on the old release can still rely on a unique
+    constraint while the deploy rolls out, for example an upsert whose ON CONFLICT needs the
+    unique index, so a unique constraint, or one the analyzer cannot resolve, needs review.
+    """
 
     operation_type = "RemoveConstraint"
-    default_score = 1
+    default_score = 2
 
-    def analyze(self, op) -> OperationRisk:
+    def analyze(self, op, migration=None) -> OperationRisk:
+        constraint = self._removed_constraint(op, migration)
+        details = {"model": op.model_name, "constraint": op.name}
+        guidance = "Code still on the old release may rely on the constraint, for example an upsert whose ON CONFLICT needs the unique index. Remove that reliance one deploy before the constraint."
+        if isinstance(constraint, models.CheckConstraint):
+            return OperationRisk(
+                type=self.operation_type,
+                score=1,
+                reason="Removing a check constraint is a catalog change (brief lock, no table scan)",
+                details=details,
+                guidance=guidance,
+            )
+
         return OperationRisk(
             type=self.operation_type,
-            score=1,
-            reason="Removing a constraint is a catalog change (brief lock, no table scan)",
-            details={"model": op.model_name, "constraint": op.name},
-            guidance="Code still on the old release may rely on the constraint, for example an upsert whose ON CONFLICT needs the unique index. Remove that reliance one deploy before the constraint.",
+            score=2,
+            reason="Removing a unique or unresolved constraint can break old-release code that relies on it during the deploy",
+            details=details,
+            guidance=guidance,
+        )
+
+    def _removed_constraint(self, op, migration) -> Optional[models.BaseConstraint]:
+        state = self._state_before_operation(op, migration)
+        if state is None:
+            return None
+        model_state = state.models.get((migration.app_label, op.model_name_lower))
+        if model_state is None:
+            return None
+        return next(
+            (constraint for constraint in model_state.options.get("constraints", []) if constraint.name == op.name),
+            None,
         )
 
 

@@ -13,7 +13,7 @@ from parameterized import parameterized
 
 from posthog.management.migration_analysis.analyzer import RiskAnalyzer
 from posthog.management.migration_analysis.models import MigrationRisk, OperationRisk, RiskLevel
-from posthog.management.migration_analysis.operations import AlterFieldAnalyzer
+from posthog.management.migration_analysis.operations import AlterFieldAnalyzer, RemoveConstraintAnalyzer
 from posthog.management.migration_analysis.policies import (
     AtomicFalsePolicy,
     ConcurrentIndexIdempotencyPolicy,
@@ -461,15 +461,47 @@ class TestIndexOperations:
 
     @parameterized.expand(
         [
-            ("remove_constraint", migrations.RemoveConstraint(model_name="testmodel", name="one_owner"), 1),
+            ("remove_constraint_without_migration_context", migrations.RemoveConstraint("testmodel", "one_owner"), 2),
             ("rename_index", migrations.RenameIndex(model_name="testmodel", new_name="new_idx", old_name="old_idx"), 0),
         ]
     )
-    def test_catalog_only_index_and_constraint_ops_score_safe(self, _name, op, expected_score):
+    def test_catalog_only_index_and_constraint_ops_are_scored(self, _name, op, expected_score):
         risk = self.analyzer.analyze_operation(op)
 
         assert risk.score == expected_score
         assert "Unscored" not in risk.reason
+
+    @parameterized.expand(
+        [
+            ("unique_constraint", "one_owner", 2),
+            ("check_constraint", "positive_count", 1),
+            ("constraint_missing_from_state", "never_declared", 2),
+        ]
+    )
+    def test_remove_constraint_needs_review_unless_it_is_a_check(self, _name, constraint_name, expected_score):
+        state = ProjectState()
+        state.add_model(
+            ModelState(
+                app_label="posthog",
+                name="Widget",
+                fields=[("id", models.AutoField(primary_key=True)), ("count", models.IntegerField())],
+                options={
+                    "constraints": [
+                        models.UniqueConstraint(fields=["count"], name="one_owner"),
+                        models.CheckConstraint(condition=models.Q(count__gte=0), name="positive_count"),
+                    ]
+                },
+            )
+        )
+        migration = MagicMock()
+        migration.app_label = "posthog"
+        migration.name = "0001_test"
+        migration.operations = [migrations.RemoveConstraint("widget", constraint_name)]
+
+        with patch.object(RemoveConstraintAnalyzer, "_state_before", lambda _self, _migration: state):
+            migration_risk = self.analyzer.analyze_migration(migration, "posthog/migrations/0001_test.py")
+
+        assert migration_risk.max_score == expected_score
 
 
 class TestRunSQLOperations:
