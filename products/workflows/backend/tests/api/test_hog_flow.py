@@ -41,6 +41,7 @@ from products.cdp.backend.flag_gated_templates import gated_template_enabled
 from products.cdp.backend.models.hog_functions.hog_function import HogFunction
 from products.cdp.backend.templates.fixtures import template_slack
 from products.cdp.backend.templates.hog_function_template import sync_template_to_db
+from products.cdp.backend.test.liquid_validate_fake import BROKEN_LIQUID, BROKEN_LIQUID_ERROR, fake_liquid_validate_api
 from products.cohorts.backend.models.backfill import (
     CohortBackfillChunk,
     CohortBackfillChunkStatus,
@@ -301,6 +302,86 @@ class TestHogFlowAPI(APIBaseTest):
         if title is None:
             saved_title = active.json()["actions"][1]["config"]["inputs"]["title"]["value"]
             assert saved_title == "Notification from {event.event}"
+
+    def _flow_with_stored_broken_liquid(self, status: str) -> HogFlow:
+        hog_flow, _ = self._create_hog_flow_with_action(
+            {
+                "template_id": "template-webhook",
+                "inputs": {
+                    "url": {"value": "https://example.com/{event.event}"},
+                    "body": {"value": {"event": BROKEN_LIQUID}, "templating": "liquid"},
+                },
+            }
+        )
+        return HogFlow.objects.create(
+            team=self.team,
+            name="Stored broken liquid",
+            status=status,
+            trigger=hog_flow["actions"][0]["config"],
+            actions=hog_flow["actions"],
+            edges=[{"from": "trigger_node", "to": "action_1", "type": "continue"}],
+        )
+
+    @parameterized.expand(
+        [
+            ("disable_with_its_actions", HogFlow.State.ACTIVE, "draft", True, status.HTTP_200_OK),
+            ("archive_with_its_actions", HogFlow.State.ACTIVE, "archived", True, status.HTTP_200_OK),
+            ("enable", HogFlow.State.DRAFT, "active", False, status.HTTP_400_BAD_REQUEST),
+        ]
+    )
+    def test_only_a_save_that_leaves_the_workflow_on_checks_its_stored_liquid(
+        self, _name: str, stored_status: str, new_status: str, resend_actions: bool, expected_status: int
+    ) -> None:
+        flow = self._flow_with_stored_broken_liquid(stored_status)
+        payload: dict[str, Any] = {"status": new_status}
+        if resend_actions:
+            payload["actions"] = flow.actions
+        key = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            label="workflows", user=self.user, secure_value=hash_key_value(key), scopes=["hog_flow:write"]
+        )
+        self.client.logout()
+        with fake_liquid_validate_api() as api:
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/hog_flows/{flow.id}", payload, HTTP_AUTHORIZATION=f"Bearer {key}"
+            )
+
+        assert response.status_code == expected_status, response.json()
+        flow.refresh_from_db()
+        if expected_status == status.HTTP_400_BAD_REQUEST:
+            assert BROKEN_LIQUID_ERROR in response.json()["detail"]
+            assert flow.status == stored_status
+        else:
+            assert flow.status == new_status
+            assert api.received == []
+
+    def test_a_staged_draft_saves_its_liquid_unchecked_and_publish_checks_it(self) -> None:
+        flow = self._flow_with_stored_broken_liquid(HogFlow.State.ACTIVE)
+        with fake_liquid_validate_api() as api:
+            staged = self.client.patch(
+                f"/api/projects/{self.team.id}/hog_flows/{flow.id}", {"actions": flow.actions, "stage_draft": True}
+            )
+            assert staged.status_code == 200, staged.json()
+            assert api.received == []
+
+            with patch(
+                "products.workflows.backend.presentation.views.hog_flow.get_hog_flow_in_flight_count",
+                side_effect=Exception("down"),
+            ):
+                token = self.client.post(f"/api/projects/{self.team.id}/hog_flows/{flow.id}/publish", {}).json()[
+                    "confirm_token"
+                ]
+            published = self.client.post(
+                f"/api/projects/{self.team.id}/hog_flows/{flow.id}/publish",
+                {"confirm": True, "confirm_token": token},
+            )
+
+        assert published.status_code == 400, published.json()
+        assert BROKEN_LIQUID_ERROR in published.json()["detail"]
+        assert [sent.values for sent in api.received] == [{"body": {"event": BROKEN_LIQUID}}]
+        flow.refresh_from_db()
+        assert flow.draft is not None
+        assert "bytecode" in flow.draft["actions"][1]["config"]["inputs"]["url"]
 
     @patch("products.workflows.backend.presentation.views.hog_flow.publish_resource_edited")
     def test_emits_resource_edited_on_create_and_update(self, mock_emit):

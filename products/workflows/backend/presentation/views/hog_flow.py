@@ -2362,7 +2362,7 @@ class HogFlowActionSerializer(serializers.Serializer):
             )
         return self.context["_sandbox_adoption_enabled"]
 
-    def validate(self, data):
+    def validate(self, data: dict[str, Any]) -> dict[str, Any]:
         is_draft = self.context.get("is_draft")
         # Drafts from the web builder stay lenient (incomplete graphs save fine); programmatic callers
         # (MCP/API) get full validation even on drafts so a broken or unsupported config fails at create
@@ -2629,6 +2629,9 @@ class HogFlowActionSerializer(serializers.Serializer):
                     # Request-scoped: a drip sequence's steps share senders, and the actions
                     # list validates one action at a time (mirrors _message_template_cache).
                     "email_integration_domain_cache": self.context.setdefault("_email_integration_domain_cache", {}),
+                    "skip_liquid_validation": bool(
+                        self.context.get("is_draft") or self.context.get("skip_liquid_validation")
+                    ),
                 }
                 function_config_serializer = HogFlowConfigFunctionInputsSerializer(
                     data={

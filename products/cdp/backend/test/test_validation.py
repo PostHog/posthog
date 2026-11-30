@@ -1,14 +1,13 @@
 import json
+from copy import deepcopy
 from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin, QueryMatchingTest
-from unittest.mock import patch
 
-from django.test import SimpleTestCase, override_settings
+from django.test import SimpleTestCase
 
-import jwt
 import requests
 from parameterized import parameterized
 from rest_framework.exceptions import ValidationError
@@ -18,6 +17,13 @@ from posthog.hogql import ast
 from posthog.models.integration import ANY, WAREHOUSE_SOURCE_TYPE_CONFIG_KEY, Integration
 
 from products.cdp.backend.filters import RUNTIME_CONTRACT
+from products.cdp.backend.test.liquid_validate_fake import (
+    BROKEN_LIQUID,
+    BROKEN_LIQUID_ERROR,
+    cdp_response,
+    fake_liquid_validate_api,
+    fake_monotonic_clock,
+)
 from products.cdp.backend.validation import (
     MAX_TASK_REPOSITORIES,
     FunctionInputsSerializer,
@@ -28,7 +34,6 @@ from products.cdp.backend.validation import (
     build_html_wrap_design,
     compile_hog,
     generate_template_bytecode,
-    liquid_template_errors,
     reject_new_non_email_senders,
     reserved_functions_used,
 )
@@ -1834,99 +1839,96 @@ class TestReservedFunctionsUsed(SimpleTestCase):
         assert reserved_functions_used(hog) == expected
 
 
-def _cdp_response(status_code: int, body: dict) -> requests.Response:
-    response = requests.Response()
-    response.status_code = status_code
-    response._content = json.dumps(body).encode()
-    return response
-
-
-@override_settings(CDP_LIQUID_VALIDATE_JWT_SECRETS=["test-liquid-key"])
 class TestLiquidValidationOnSave(SimpleTestCase):
     schema: list[dict[str, Any]] = [
         {"key": "body", "type": "json", "required": True, "templating": "liquid"},
-        {"key": "headers", "type": "dictionary", "required": False, "templating": "liquid"},
-        {"key": "subject", "type": "string", "required": False},
-        {"key": "token", "type": "string", "required": False, "secret": True, "templating": "liquid"},
     ]
-    inputs: dict[str, dict[str, Any]] = {
-        "body": {"value": {"event": {"name": "{% invalid %}"}}},
-        "headers": {"value": {"X-Name": "{{ person.properties.name }}"}},
-        "subject": {"value": "{{'plan': 'pro'}}", "templating": "hog"},
-        "token": {"value": "{{ secret }}"},
-    }
+    inputs: dict[str, dict[str, Any]] = {"body": {"value": {"event": {"name": BROKEN_LIQUID}}}}
 
-    def setUp(self) -> None:
-        patcher = patch("products.cdp.backend.validation._liquid_validation_paused_until", 0.0)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-
-    def _validate(self) -> dict:
-        return validate_inputs(self.schema, self.inputs, context_extra={"get_team": lambda: SimpleNamespace(id=7)})
-
-    def test_rejects_the_input_the_plugin_server_cannot_parse(self) -> None:
-        error = 'Liquid template error at "event.name": tag "invalid" not found, line:1, col:1'
-        with patch(
-            "posthog.plugins.plugin_server_api.internal_requests.post",
-            return_value=_cdp_response(200, {"errors": {"body": error}}),
-        ) as post:
-            with pytest.raises(ValidationError) as ctx:
-                self._validate()
-
-        assert cast(dict, ctx.value.detail)["inputs"] == {"body": error}
-        assert post.call_args.args[0].endswith("/api/projects/7/liquid/validate")
-        assert post.call_args.kwargs["json"] == {
-            "values": {"body": self.inputs["body"]["value"], "headers": self.inputs["headers"]["value"]}
-        }
-        claims = jwt.decode(
-            post.call_args.kwargs["headers"]["Authorization"].removeprefix("Bearer "),
-            "test-liquid-key",
-            audience="posthog:cdp:liquid_validate",
-            algorithms=["HS256"],
+    def _save(self) -> dict:
+        return validate_inputs(
+            self.schema, deepcopy(self.inputs), context_extra={"get_team": lambda: SimpleNamespace(id=7)}
         )
-        assert claims["team_id"] == 7
+
+    def _assert_rejected(self) -> None:
+        with pytest.raises(ValidationError) as ctx:
+            self._save()
+        assert cast(dict, ctx.value.detail)["inputs"] == {"body": BROKEN_LIQUID_ERROR}
 
     @parameterized.expand(
         [
-            ("valid_templates", _cdp_response(200, {"errors": {}})),
-            ("plugin_server_down", requests.ConnectionError("connection refused")),
-            ("plugin_server_without_its_key", _cdp_response(503, {"error": "not configured"})),
+            ("timeout", requests.Timeout("read timed out"), "request_failed", True),
+            ("connection_refused", requests.ConnectionError("connection refused"), "request_failed", True),
+            ("server_without_its_key", cdp_response(503, {"error": "not configured"}), "server_error", True),
+            ("server_error", cdp_response(500, {"error": "internal"}), "server_error", True),
+            ("body_over_parse_budget", cdp_response(413, {"error": "Too large"}), "request_refused", False),
+            ("key_mismatch", cdp_response(401, {"error": "Unauthorized"}), "request_refused", False),
+            ("no_errors_field", cdp_response(200, {}), "unexpected_response", False),
+            ("errors_not_a_dict", cdp_response(200, {"errors": ["body"]}), "unexpected_response", False),
+            ("not_json", cdp_response(200, b"<html>ok</html>"), "unexpected_response", False),
         ]
     )
-    def test_saves_when_the_plugin_server_reports_no_error(self, _name: str, outcome: Any) -> None:
-        with patch(
-            "posthog.plugins.plugin_server_api.internal_requests.post",
-            **({"side_effect": outcome} if isinstance(outcome, Exception) else {"return_value": outcome}),
-        ):
-            validated = self._validate()
+    def test_a_failed_check_saves_and_pauses_only_while_the_server_is_unavailable(
+        self, _name: str, failure: Exception | requests.Response, reason: str, pauses: bool
+    ) -> None:
+        with fake_liquid_validate_api() as api, fake_monotonic_clock() as clock:
+            api.fail_next(failure)
+            with self.assertLogs("products.cdp.backend.validation", level="WARNING") as logs:
+                saved = self._save()
+            assert saved["body"]["value"] == self.inputs["body"]["value"]
+            assert [(record.getMessage(), getattr(record, "reason", None)) for record in logs.records] == [
+                ("liquid_validation_skipped", reason)
+            ]
 
-        assert validated["body"]["value"] == self.inputs["body"]["value"]
+            clock.advance(30)
+            if pauses:
+                assert self._save()["body"]["value"] == self.inputs["body"]["value"]
+                assert len(api.received) == 1
+                clock.advance(31)
+            self._assert_rejected()
 
-    def test_never_sends_a_key_that_any_schema_entry_marks_secret(self) -> None:
-        schema = [*self.schema, {"key": "token", "type": "string", "required": False}]
-        inputs = {key: {**value, "templating": "liquid"} for key, value in self.inputs.items()}
-        with patch(
-            "posthog.plugins.plugin_server_api.internal_requests.post",
-            return_value=_cdp_response(200, {"errors": {}}),
-        ) as post:
-            liquid_template_errors(schema, inputs, {"get_team": lambda: SimpleNamespace(id=7)})
+        assert len(api.received) == 2
 
-        assert "token" not in post.call_args.kwargs["json"]["values"]
-
-    def test_pauses_the_check_after_a_failed_call(self) -> None:
-        with patch(
-            "posthog.plugins.plugin_server_api.internal_requests.post",
-            side_effect=requests.Timeout("read timed out"),
-        ) as post:
-            self._validate()
-            self._validate()
-
-        assert post.call_count == 1
-
-    @override_settings(CDP_LIQUID_VALIDATE_JWT_SECRETS=[])
     def test_makes_no_call_until_the_key_is_provisioned(self) -> None:
-        with patch("posthog.plugins.plugin_server_api.internal_requests.post") as post:
-            validated = self._validate()
+        with fake_liquid_validate_api(key_provisioned=False) as api:
+            saved = self._save()
 
-        post.assert_not_called()
-        assert validated["body"]["value"] == self.inputs["body"]["value"]
+        assert saved["body"]["value"] == self.inputs["body"]["value"]
+        assert api.received == []
+
+    @parameterized.expand(
+        [
+            ("email_broken_subject", "email", f"Hello {BROKEN_LIQUID}", "clean", True),
+            ("native_email_broken_subject", "native_email", f"Hello {BROKEN_LIQUID}", "clean", True),
+            ("native_email_broken_design_only", "native_email", "Hello {{ person.name }}", BROKEN_LIQUID, False),
+        ]
+    )
+    def test_validates_email_liquid_inputs_without_sending_editor_design(
+        self, _name: str, email_type: str, subject: str, design_html: str, expect_error: bool
+    ) -> None:
+        schema: list[dict[str, Any]] = [{"key": "email", "type": email_type, "required": True}]
+        inputs: dict[str, dict[str, Any]] = {
+            "email": {
+                "templating": "liquid",
+                "value": {
+                    "subject": subject,
+                    "html": "<p>{{ person.name }}</p>",
+                    "text": "Hi {{ person.name }}",
+                    "to": {"email": "{{ person.properties.email }}", "name": ""},
+                    "from": {"email": "sender@example.com", "name": "PostHog"},
+                    "design": {"body": {"rows": [{"html": design_html}]}},
+                },
+            }
+        }
+        with fake_liquid_validate_api() as api:
+            if expect_error:
+                with pytest.raises(ValidationError) as ctx:
+                    validate_inputs(schema, inputs, context_extra={"get_team": lambda: SimpleNamespace(id=7)})
+                assert cast(dict, ctx.value.detail)["inputs"] == {"email": BROKEN_LIQUID_ERROR}
+            else:
+                saved = validate_inputs(schema, inputs, context_extra={"get_team": lambda: SimpleNamespace(id=7)})
+                assert saved["email"]["value"]["subject"] == subject
+
+        [sent] = api.received
+        assert "design" not in sent.values["email"]
+        assert sent.values["email"]["subject"] == subject

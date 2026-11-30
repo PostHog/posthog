@@ -8,10 +8,9 @@ from unittest.mock import ANY, MagicMock, patch
 
 from django.conf import UserSettingsHolder, settings
 from django.db import DatabaseError, connection
-from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 
-import requests
+import jwt
 from parameterized import parameterized
 from rest_framework import status
 
@@ -41,6 +40,12 @@ from products.cdp.backend.services.hog_function_content import comparable_conten
 from products.cdp.backend.templates.fixtures import template_slack
 from products.cdp.backend.templates.helpers import mock_transpile
 from products.cdp.backend.templates.hog_function_template import sync_template_to_db
+from products.cdp.backend.test.liquid_validate_fake import (
+    BROKEN_LIQUID,
+    BROKEN_LIQUID_ERROR,
+    LIQUID_VALIDATE_KEY,
+    fake_liquid_validate_api,
+)
 from products.cohorts.backend.models.cohort import Cohort
 
 from common.hogvm.python.operation import HOGQL_BYTECODE_VERSION, Operation
@@ -978,50 +983,143 @@ class TestHogFunctionAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
         )
         assert response.status_code == status.HTTP_201_CREATED, response.json()
 
-    @override_settings(CDP_LIQUID_VALIDATE_JWT_SECRETS=["test-liquid-key"])
-    def test_create_with_liquid_the_plugin_server_cannot_parse_is_blocked(self) -> None:
-        error = 'Liquid template error at "event.name": tag "invalid" not found, line:1, col:1'
-        cdp_response = requests.Response()
-        cdp_response.status_code = 200
-        cdp_response._content = json.dumps({"errors": {"body": error}}).encode()
-        with patch("posthog.plugins.plugin_server_api.internal_requests.post", return_value=cdp_response) as post:
+    @parameterized.expand(
+        [
+            ("broken", BROKEN_LIQUID, status.HTTP_400_BAD_REQUEST),
+            ("valid", "{{ event.event }}", status.HTTP_201_CREATED),
+        ]
+    )
+    def test_create_checks_liquid_inputs_with_the_plugin_server(
+        self, _name: str, template: str, expected_status: int
+    ) -> None:
+        body = {"event": {"name": template}}
+        with fake_liquid_validate_api() as api:
             response = self.client.post(
                 f"/api/projects/{self.team.id}/hog_functions/",
                 data={
                     "type": "destination",
-                    "name": "Broken liquid",
+                    "name": "Liquid destination",
                     "hog": "return inputs.body",
-                    "inputs_schema": [{"key": "body", "type": "json", "required": True}],
-                    "inputs": {"body": {"value": {"event": {"name": "{% invalid %}"}}, "templating": "liquid"}},
+                    "enabled": True,
+                    "inputs_schema": [
+                        {"key": "body", "type": "json", "required": True},
+                        {"key": "token", "type": "string", "secret": True},
+                        {"key": "url", "type": "string"},
+                    ],
+                    "inputs": {
+                        "body": {"value": body, "templating": "liquid"},
+                        "token": {"value": "{{ secret }}", "templating": "liquid"},
+                        "url": {"value": "https://example.com/{event.event}"},
+                    },
                 },
             )
 
-        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
-        assert response.json()["attr"] == "inputs__body"
-        assert response.json()["detail"] == error
-        assert post.call_args.args[0].endswith(f"/api/projects/{self.team.id}/liquid/validate")
-        assert not HogFunction.objects.filter(team=self.team, name="Broken liquid").exists()
+        assert response.status_code == expected_status, response.json()
+        if expected_status == status.HTTP_400_BAD_REQUEST:
+            assert response.json()["attr"] == "inputs__body"
+            assert response.json()["detail"] == BROKEN_LIQUID_ERROR
+        assert HogFunction.objects.filter(team=self.team, name="Liquid destination").exists() == (
+            expected_status == status.HTTP_201_CREATED
+        )
+        [sent] = api.received
+        assert sent.url.endswith(f"/api/projects/{self.team.id}/liquid/validate")
+        assert sent.values == {"body": body}
+        claims = jwt.decode(
+            sent.authorization.removeprefix("Bearer "),
+            LIQUID_VALIDATE_KEY,
+            audience="posthog:cdp:liquid_validate",
+            algorithms=["HS256"],
+        )
+        assert claims["team_id"] == self.team.id
 
-    @override_settings(CDP_LIQUID_VALIDATE_JWT_SECRETS=["test-liquid-key"])
-    def test_disabling_a_function_with_stored_broken_liquid_is_allowed(self) -> None:
+    @parameterized.expand(
+        [
+            ("disable", True, {"enabled": False}, status.HTTP_200_OK),
+            ("delete", True, {"deleted": True}, status.HTTP_200_OK),
+            (
+                "disable_with_its_inputs_resent",
+                True,
+                {"enabled": False, "inputs": {"body": {"value": {"event": BROKEN_LIQUID}, "templating": "liquid"}}},
+                status.HTTP_200_OK,
+            ),
+            ("enable", False, {"enabled": True}, status.HTTP_400_BAD_REQUEST),
+        ]
+    )
+    def test_only_a_save_that_leaves_the_function_on_checks_its_stored_liquid(
+        self, _name: str, stored_enabled: bool, payload: dict, expected_status: int
+    ) -> None:
         function = HogFunction.objects.create(
             team=self.team,
             name="Stored broken liquid",
             hog="return inputs.body",
             type="destination",
-            enabled=True,
+            enabled=stored_enabled,
             inputs_schema=[{"key": "body", "type": "json", "required": True}],
-            inputs={"body": {"value": {"event": "{% invalid %}"}, "templating": "liquid"}},
+            inputs={"body": {"value": {"event": BROKEN_LIQUID}, "templating": "liquid"}},
         )
-        with patch("posthog.plugins.plugin_server_api.internal_requests.post") as post:
+        with fake_liquid_validate_api() as api:
+            response = self.client.patch(f"/api/projects/{self.team.id}/hog_functions/{function.id}/", data=payload)
+
+        assert response.status_code == expected_status, response.json()
+        function.refresh_from_db()
+        if payload.get("deleted"):
+            assert function.deleted is True
+        else:
+            assert function.enabled is False
+        if expected_status == status.HTTP_400_BAD_REQUEST:
+            assert response.json()["detail"] == BROKEN_LIQUID_ERROR
+        else:
+            assert api.received == []
+
+    @parameterized.expand([("enabled_false", {"enabled": False}), ("enabled_left_out", {})])
+    def test_creating_a_disabled_function_does_not_check_its_liquid(self, _name: str, enabled: dict) -> None:
+        with fake_liquid_validate_api() as api:
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/hog_functions/",
+                data={
+                    "type": "destination",
+                    "name": "Disabled liquid destination",
+                    "hog": "return inputs.body",
+                    "inputs_schema": [{"key": "body", "type": "json", "required": True}],
+                    "inputs": {"body": {"value": {"event": BROKEN_LIQUID}, "templating": "liquid"}},
+                    **enabled,
+                },
+            )
+
+        assert response.status_code == status.HTTP_201_CREATED, response.json()
+        assert response.json()["enabled"] is False
+        assert api.received == []
+
+    def test_never_sends_a_stored_secret_whose_key_the_schema_repeats(self) -> None:
+        function = HogFunction.objects.create(
+            team=self.team,
+            name="Repeated secret key",
+            hog="return inputs.body",
+            type="destination",
+            enabled=True,
+            inputs_schema=[
+                {"key": "body", "type": "json", "required": True},
+                {"key": "token", "type": "string", "secret": True},
+                {"key": "token", "type": "string"},
+            ],
+            inputs={"body": {"value": {"event": "{{ event.event }}"}, "templating": "liquid"}},
+            encrypted_inputs={"token": {"value": "{{ stored_secret }}", "templating": "liquid"}},
+        )
+        with fake_liquid_validate_api() as api:
             response = self.client.patch(
-                f"/api/projects/{self.team.id}/hog_functions/{function.id}/", data={"enabled": False}
+                f"/api/projects/{self.team.id}/hog_functions/{function.id}/",
+                data={
+                    "inputs": {
+                        "body": {"value": {"event": "{{ event.event }}"}, "templating": "liquid"},
+                        "token": {"secret": True},
+                    }
+                },
             )
 
         assert response.status_code == status.HTTP_200_OK, response.json()
-        post.assert_not_called()
+        assert [sent.values for sent in api.received] == [{"body": {"event": "{{ event.event }}"}}]
         function.refresh_from_db()
-        assert function.enabled is False
+        assert function.encrypted_inputs["token"]["value"] == "{{ stored_secret }}"
 
     @parameterized.expand(
         [

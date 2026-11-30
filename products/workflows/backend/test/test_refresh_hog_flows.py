@@ -14,6 +14,7 @@ from posthog.models import Team
 from products.cdp.backend.api.test.test_hog_function_templates import MOCK_NODE_TEMPLATES
 from products.cdp.backend.filters import RUNTIME_CONTRACT
 from products.cdp.backend.templates.hog_function_template import sync_template_to_db
+from products.cdp.backend.test.liquid_validate_fake import BROKEN_LIQUID, fake_liquid_validate_api
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 
 
@@ -442,3 +443,39 @@ class TestRefreshHogFlows(BaseTest):
         }
         assert live_values == {"action_1": {"api_key": "fake-live-key"}}
         assert flow.draft_encrypted_inputs == draft_secrets
+
+    @patch("products.workflows.backend.models.hog_flow.hog_flow.reload_hog_flows_on_workers")
+    def test_refreshes_a_live_workflow_whose_stored_liquid_is_broken(self, mock_reload):
+        trigger_config = {"type": "event", "filters": {"events": [{"id": "$pageview", "type": "events"}]}}
+        flow = HogFlow.objects.create(
+            team=self.team,
+            name="Stored broken liquid",
+            status=HogFlow.State.ACTIVE,
+            trigger=trigger_config,
+            edges=[{"from": "trigger_node", "to": "action_1", "type": "continue"}],
+            actions=[
+                {"id": "trigger_node", "name": "trigger", "type": "trigger", "config": trigger_config},
+                {
+                    "id": "action_1",
+                    "name": "webhook",
+                    "type": "function",
+                    "config": {
+                        "template_id": "template-webhook",
+                        "inputs": {
+                            "url": {"value": "https://example.com/{event.event}"},
+                            "body": {"value": {"event": BROKEN_LIQUID}, "templating": "liquid"},
+                        },
+                    },
+                },
+            ],
+        )
+        sync_template_to_db(MOCK_NODE_TEMPLATES[0])
+
+        out = StringIO()
+        with fake_liquid_validate_api() as api:
+            call_command("refresh_hog_flows", hog_flow_id=str(flow.id), stdout=out)
+
+        assert "Updated: 1" in out.getvalue()
+        assert api.received == []
+        flow.refresh_from_db()
+        assert "bytecode" in flow.actions[1]["config"]["inputs"]["url"]
