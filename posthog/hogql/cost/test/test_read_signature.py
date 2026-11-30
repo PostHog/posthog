@@ -208,6 +208,11 @@ class TestReadSignature(SimpleTestCase):
                 "SELECT count() FROM persons ARRAY JOIN (SELECT groupArray(event) FROM events WHERE event = 'b') AS names",
             ),
             (
+                "opaque_bound_in_another_timezone",
+                "SELECT count() FROM events WHERE timestamp >= toDateTime(concat('2024-01-01', ' 01:00:00'), 'UTC')",
+                "SELECT count() FROM events WHERE timestamp >= toDateTime(concat('2024-01-01', ' 01:00:00'), 'Asia/Tokyo')",
+            ),
+            (
                 "event_condition_narrowed_by_another_filter",
                 "SELECT count() FROM events WHERE event = 'a' OR event = 'b'",
                 "SELECT count() FROM events WHERE event = 'a' OR (event = 'b' AND properties.plan = 'pro')",
@@ -262,12 +267,41 @@ class TestReadSignature(SimpleTestCase):
 
         assert read_signature(parse_select(f"SELECT count() FROM {sources} WHERE {conditions}")) is None
 
+    def test_long_literal_copied_by_doubling_aliases_exceeds_the_work_budget(self):
+        aliases = ", ".join(f"concat(a{i - 1}, a{i - 1}) AS a{i}" for i in range(1, 11))
+        sql = f"WITH '{'x' * 50_000}' AS a0, {aliases} SELECT count() FROM events WHERE timestamp >= toDateTime(a10)"
+
+        assert read_signature(parse_select(sql)) is None
+
+    def test_large_placeholder_list_hashed_for_every_source_exceeds_the_work_budget(self):
+        sources = " CROSS JOIN ".join(f"events AS e{i}" for i in range(40))
+        query = parse_select(
+            f"SELECT count() FROM {sources} WHERE timestamp >= {{bound}}",
+            placeholders={"bound": ast.Constant(value=[1] * 100_000)},
+        )
+
+        assert read_signature(query) is None
+
+    def test_wide_condition_scanned_for_every_source_exceeds_the_work_budget(self):
+        sources = " CROSS JOIN ".join(f"events AS e{i}" for i in range(100))
+        condition = " OR ".join(f"e0.properties.p{i} = {i}" for i in range(2000))
+
+        assert read_signature(parse_select(f"SELECT count() FROM {sources} WHERE {condition}")) is None
+
     def test_nested_scalar_subqueries_reusing_an_alias_are_read_once(self):
         sql = "SELECT count() FROM events WHERE event = 'x'"
         for _ in range(22):
             sql = f"SELECT ({sql}) AS n FROM events WHERE n > 0"
 
         assert read_signature(parse_select(sql)) is not None
+
+    def test_wide_scalar_subquery_referenced_many_times_is_read_once(self):
+        constants = ", ".join(str(i) for i in range(2000))
+        cte = f"WITH (SELECT count() FROM events WHERE event = 'x' AND length([{constants}]) > 0) AS n"
+        referenced_once = parse_select(f"{cte} SELECT n FROM events")
+        referenced_often = parse_select(f"{cte} SELECT {', '.join(['n'] * 250)} FROM events")
+
+        assert read_signature(referenced_often) == read_signature(referenced_once) is not None
 
     def test_query_reading_no_table_has_no_signature(self):
         assert read_signature(parse_select("SELECT 1")) is None
