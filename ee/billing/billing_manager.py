@@ -1418,7 +1418,10 @@ class BillingManager:
             json=envelope,
             timeout=10,
         )
-        handle_billing_service_error(res, valid_codes=(202,))
+        if res.status_code != 202:
+            # Not handle_billing_service_error: it raises billing's rate limit and public messages as API errors,
+            # and the reload route answers the gateway only in its own words.
+            raise BillingServiceResponseError(res.status_code, res.text)
         return res.json()
 
     def send_ai_withdrawal_answer(self, organization: Organization, answer: SignedMessage) -> None:

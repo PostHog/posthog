@@ -103,6 +103,10 @@ class AIGatewayReloadView(APIView):
         except requests.RequestException:
             logger.exception("ai_gateway_reload_billing_unreachable", organization_id=str(organization.id))
             return Response(RETRY, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+        except Exception:
+            # Whatever else the call raises stays in PostHog, and the gateway asks again with the same reload key.
+            logger.exception("ai_gateway_reload_failed", organization_id=str(organization.id))
+            return Response(RETRY, status=status.HTTP_503_SERVICE_UNAVAILABLE)
         return Response(_answer(answer), status=status.HTTP_202_ACCEPTED)
 
 

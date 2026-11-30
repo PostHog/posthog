@@ -2672,14 +2672,18 @@ class TestAICreditRelayToBilling(BaseTest):
 
     @parameterized.expand(
         [
-            ("answered_synchronously", 200),
-            ("refused", 403),
-            ("not_deployed", 404),
-            ("auth_failure", 401),
+            ("answered_synchronously", 200, {"detail": "nope"}),
+            ("refused", 403, {"detail": "nope"}),
+            ("not_deployed", 404, {"detail": "nope"}),
+            ("auth_failure", 401, {"detail": "nope"}),
+            ("rate_limited", 429, {"detail": "nope"}),
+            ("refused_with_a_public_message", 400, {"detail": "nope", "extra": {"public_message": "Billing says no"}}),
         ]
     )
-    def test_a_reload_raises_on_any_answer_but_202(self, _name, status_code):
-        response = MagicMock(status_code=status_code, json=MagicMock(return_value={"detail": "nope"}), ok=False)
+    def test_a_reload_raises_on_any_answer_but_202(self, _name, status_code, body):
+        response = MagicMock(
+            status_code=status_code, json=MagicMock(return_value=body), ok=False, text=json.dumps(body)
+        )
         with patch("ee.billing.billing_manager.http_session.post", return_value=response):
             with self.assertRaises(BillingServiceResponseError) as context:
                 BillingManager(self._license()).reload_ai_balance(self.organization, self.ENVELOPE)

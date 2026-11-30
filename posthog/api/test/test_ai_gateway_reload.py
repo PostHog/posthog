@@ -9,6 +9,7 @@ from django.test import override_settings
 import requests
 from parameterized import parameterized
 from rest_framework import status
+from rest_framework.exceptions import ValidationError
 from rest_framework.test import APIClient
 
 from ee.billing.billing_manager import BillingServiceResponseError
@@ -97,6 +98,22 @@ class TestAIGatewayReload(BaseTest):
         response = self._reload()
 
         self.assertEqual(response.status_code, expected_status)
+        self.assertNotIn("billing's own words", response.content.decode())
+
+    @parameterized.expand(
+        [
+            ("an_api_error", ValidationError("billing's own words")),
+            ("an_unreadable_answer", ValueError("billing's own words")),
+        ]
+    )
+    def test_any_other_failure_asks_for_a_retry_in_its_own_words(
+        self, manager: MagicMock, license: MagicMock, _name, error
+    ):
+        manager.return_value.reload_ai_balance.side_effect = error
+
+        response = self._reload()
+
+        self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
         self.assertNotIn("billing's own words", response.content.decode())
 
     def test_a_billing_timeout_asks_for_a_retry(self, manager: MagicMock, license: MagicMock):
