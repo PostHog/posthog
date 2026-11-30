@@ -52,6 +52,9 @@ class AivenEndpointConfig:
     # profile object) that a name-based sample scrubber can't reliably strip — keeps request/response
     # bodies out of HTTP sample capture. See ``ClientConfig.capture``.
     capture: bool = True
+    # Skip a parent whose child request returns 404 instead of failing the whole table. Only for
+    # ``fan_out="two_level"``.
+    skip_missing_parent: bool = False
 
 
 AIVEN_ENDPOINTS: dict[str, AivenEndpointConfig] = {
@@ -233,6 +236,8 @@ AIVEN_ENDPOINTS: dict[str, AivenEndpointConfig] = {
         # within a service, so both parents are injected into the key.
         primary_keys=["project_name", "service_name", "backup_name"],
         partition_key="backup_time",
+        # A service deleted between the service listing and its backups request returns 404.
+        skip_missing_parent=True,
         two_level=TwoLevelFanOut(
             intermediate_name="services",
             intermediate_path="/project/{project}/service",

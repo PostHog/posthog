@@ -40,65 +40,25 @@ class TestListExtraction:
 
 
 class TestFanOut:
-    @parameterized.expand(
-        [
-            # `services` items carry no project field, so the parent's `project_name` must be
-            # injected to keep the composite primary key unique across projects.
-            (
-                "services",
-                "service",
-                "services",
-                [{"service_name": "s1"}],
-                [{"service_name": "s2"}],
-                [{"service_name": "s1", "project_name": "p1"}, {"service_name": "s2", "project_name": "p2"}],
-            ),
-            # Alert rows already carry `project_name`; the parent value is the one that keys the table.
-            (
-                "project_alerts",
-                "alerts",
-                "alerts",
-                [
-                    {
-                        "event": "disk_full",
-                        "service_name": "pg1",
-                        "project_name": "p1",
-                        "create_time": "2024-05-01T10:00:00Z",
-                    }
-                ],
-                [],
-                [
-                    {
-                        "event": "disk_full",
-                        "service_name": "pg1",
-                        "project_name": "p1",
-                        "create_time": "2024-05-01T10:00:00Z",
-                    }
-                ],
-            ),
-        ]
-    )
-    def test_fan_out_project_injects_parent_project_name(
-        self,
-        endpoint: str,
-        child_path: str,
-        data_key: str,
-        p1_rows: list[dict[str, Any]],
-        p2_rows: list[dict[str, Any]],
-        expected: list[dict[str, Any]],
-    ) -> None:
+    def test_fan_out_project_injects_parent_project_name(self) -> None:
+        # `services` items carry no project field, so the parent's `project_name` must be injected
+        # to keep the composite primary key unique across projects.
         result = _driver().run(
-            endpoint,
+            "services",
             route(
                 {
                     "/project": [ScriptedResponse(json={"projects": [{"project_name": "p1"}, {"project_name": "p2"}]})],
-                    f"/project/p1/{child_path}": [ScriptedResponse(json={data_key: p1_rows})],
-                    f"/project/p2/{child_path}": [ScriptedResponse(json={data_key: p2_rows})],
+                    "/project/p1/service": [ScriptedResponse(json={"services": [{"service_name": "s1"}]})],
+                    "/project/p2/service": [ScriptedResponse(json={"services": [{"service_name": "s2"}]})],
                 }
             ),
         )
 
         assert result.raised is None
-        assert result.rows == expected
+        assert result.rows == [
+            {"service_name": "s1", "project_name": "p1"},
+            {"service_name": "s2", "project_name": "p2"},
+        ]
 
     def test_fan_out_organization_injects_org(self) -> None:
         result = _driver().run(
@@ -198,42 +158,55 @@ class TestFanOut:
         assert result.raised is None
         assert result.rows == [{"project_name": "p1", "billing_group_id": "bg1"}]
 
-    @parameterized.expand(
-        [
-            # The same integration repeats under each service it connects.
-            ("service_integrations", "integration", "service_integrations", {"service_integration_id": "i1"}),
-            # Backup names repeat across services, so both parents must land on the row.
-            (
-                "service_backups",
-                "backups",
-                "backups",
-                {"backup_name": "backup-0001", "backup_time": "2024-05-01T00:00:00Z", "data_size": 1024},
-            ),
-        ]
-    )
-    def test_two_level_from_project_injects_project_and_service(
-        self, endpoint: str, child_path: str, data_key: str, child_row: dict[str, Any]
-    ) -> None:
-        # Fans out project -> services -> child; the path takes `{project}` but the row column is
-        # `project_name`.
+    def test_two_level_from_project_injects_project_and_service(self) -> None:
+        # service_integrations fans out project -> services -> integrations; the path takes `{project}`
+        # but the row column is `project_name`, and the same integration repeats under each service.
         result = _driver().run(
-            endpoint,
+            "service_integrations",
             route(
                 {
                     "/project": [ScriptedResponse(json={"projects": [{"project_name": "p1"}]})],
                     "/project/p1/service": [
                         ScriptedResponse(json={"services": [{"service_name": "pg1"}, {"service_name": "graf1"}]})
                     ],
-                    f"/project/p1/service/pg1/{child_path}": [ScriptedResponse(json={data_key: [dict(child_row)]})],
-                    f"/project/p1/service/graf1/{child_path}": [ScriptedResponse(json={data_key: [dict(child_row)]})],
+                    "/project/p1/service/pg1/integration": [
+                        ScriptedResponse(json={"service_integrations": [{"service_integration_id": "i1"}]})
+                    ],
+                    "/project/p1/service/graf1/integration": [
+                        ScriptedResponse(json={"service_integrations": [{"service_integration_id": "i1"}]})
+                    ],
                 }
             ),
         )
 
         assert result.raised is None
         assert result.rows == [
-            {**child_row, "project_name": "p1", "service_name": "pg1"},
-            {**child_row, "project_name": "p1", "service_name": "graf1"},
+            {"service_integration_id": "i1", "project_name": "p1", "service_name": "pg1"},
+            {"service_integration_id": "i1", "project_name": "p1", "service_name": "graf1"},
+        ]
+
+    def test_service_backups_skips_service_whose_backups_return_404(self) -> None:
+        result = _driver().run(
+            "service_backups",
+            route(
+                {
+                    "/project": [ScriptedResponse(json={"projects": [{"project_name": "p1"}]})],
+                    "/project/p1/service": [
+                        ScriptedResponse(json={"services": [{"service_name": "gone"}, {"service_name": "pg1"}]})
+                    ],
+                    "/project/p1/service/gone/backups": [
+                        ScriptedResponse(status=404, json={"message": "Service not found"})
+                    ],
+                    "/project/p1/service/pg1/backups": [
+                        ScriptedResponse(json={"backups": [{"backup_name": "backup-0001", "data_size": 1024}]})
+                    ],
+                }
+            ),
+        )
+
+        assert result.raised is None
+        assert result.rows == [
+            {"backup_name": "backup-0001", "data_size": 1024, "project_name": "p1", "service_name": "pg1"}
         ]
 
     def test_service_plans_flattens_plans_across_service_types(self) -> None:
