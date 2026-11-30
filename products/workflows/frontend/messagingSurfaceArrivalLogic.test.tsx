@@ -110,15 +110,23 @@ describe('messagingSurfaceArrivalLogic', () => {
         })
     }
 
+    const boot = async (persistedFlags: string[]): Promise<void> => {
+        window.localStorage.setItem(
+            'lib.logic.featureFlagLogic.featureFlags',
+            JSON.stringify(Object.fromEntries(persistedFlags.map((flag) => [flag, true])))
+        )
+        initKeaTests()
+        sceneLogic({ scenes }).mount()
+        render(<ActiveScene />)
+        await navigate({ push: urls.dashboards() })
+    }
+
     beforeEach(async () => {
         jest.mocked(posthog.capture).mockClear()
         workflowsSuspends = null
         transactionalLoads = Promise.resolve()
         insightsLoads = Promise.resolve()
-        initKeaTests()
-        sceneLogic({ scenes }).mount()
-        render(<ActiveScene />)
-        await navigate({ push: urls.dashboards() })
+        await boot([])
     })
 
     afterEach(() => {
@@ -190,10 +198,16 @@ describe('messagingSurfaceArrivalLogic', () => {
         expect(homeFlagExposures()).toEqual([])
     })
 
-    it.each<[string, string | null, string[]]>([
-        ['records one arrival when the next scene loads behind a spinner', null, ['broadcasts', 'transactional']],
-        ['records no arrival for a scene left while its spinner shows', urls.dashboards(), ['broadcasts']],
-    ])('%s', async (_, urlDuringSpinner, surfaces) => {
+    it.each<[string, boolean, string | null, string[]]>([
+        [
+            'records one arrival when the next scene loads behind a spinner',
+            false,
+            null,
+            ['broadcasts', 'transactional'],
+        ],
+        ['records no arrival for a scene left while its spinner shows', false, urls.dashboards(), ['broadcasts']],
+        ['records no arrival when flags change while the spinner shows', true, urls.dashboards(), ['broadcasts']],
+    ])('%s', async (_, flagsChangeWithSpinner, urlDuringSpinner, surfaces) => {
         setFlags([FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API])
         await navigate({ push: urls.broadcasts() })
         let finishLoading = (): void => {}
@@ -203,7 +217,14 @@ describe('messagingSurfaceArrivalLogic', () => {
         jest.useFakeTimers()
 
         act(() => router.actions.push(urls.transactional()))
-        act(() => jest.advanceTimersByTime(500))
+        act(() => {
+            jest.advanceTimersByTime(500)
+            if (flagsChangeWithSpinner) {
+                featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API], {
+                    [FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API]: true,
+                })
+            }
+        })
         expect(screen.getByText('Loading')).toBeInTheDocument()
         jest.useRealTimers()
         if (urlDuringSpinner) {
@@ -251,9 +272,15 @@ describe('messagingSurfaceArrivalLogic', () => {
     })
 
     it('records an arrival on persisted flags before fresh flags arrive', async () => {
+        cleanup()
+        await boot([FEATURE_FLAGS.EMAIL_MESSAGING_HOME])
         await navigate({ push: urls.broadcasts() })
+        const arrival = { surface: 'broadcasts', via: 'legacy', flag_enabled: true }
+        expect(arrivals()).toEqual([arrival])
 
-        expect(arrivals()).toEqual([{ surface: 'broadcasts', via: 'legacy', flag_enabled: false }])
+        setFlags([FEATURE_FLAGS.EMAIL_MESSAGING_HOME])
+
+        expect(arrivals()).toEqual([arrival])
     })
 
     it('keeps the surface when flags change while the next scene loads', async () => {

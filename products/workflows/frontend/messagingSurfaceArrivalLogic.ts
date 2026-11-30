@@ -113,7 +113,7 @@ export const messagingSurfaceArrivalLogic = kea<messagingSurfaceArrivalLogicType
             }
         },
         setFeatureFlags: () => {
-            if (sceneLogic.values.loadingScene) {
+            if (sceneLogic.values.loadingScene || !sceneLogic.values.activeExportedScene) {
                 return
             }
             actions.syncSurface(sceneLogic.values.activeSceneId, sceneLogic.values.sceneParams)
