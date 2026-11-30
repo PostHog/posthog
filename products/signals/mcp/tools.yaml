@@ -188,6 +188,49 @@ tools:
                 description: Always `@me`. The tool changes the settings of the authenticated user and ignores other values.
                 default: '@me'
         hooks: signals/inboxMySettingsHooks
+    inbox-pr-generation-get:
+        operation: signals_config_list
+        enabled: true
+        scopes:
+            - inbox:read
+        title: Get project PR generation
+        description: >
+            Read whether agents open pull requests for actionable reports in the current project, and from which
+            priority. This setting applies to everyone in the project. `autostart_enabled: false` means PR generation is
+            off: agents still investigate and send reports, but they open no pull requests. `true` or `null` means it is
+            on. `default_autostart_priority` is the lowest priority that gets a pull request; P1 includes P0 and P1. A
+            personal `autostart_priority` from inbox-my-settings-update cannot turn PR generation on when the project
+            setting is off. Quick setup turns PR generation off.
+        response:
+            include:
+                - autostart_enabled
+                - default_autostart_priority
+    inbox-pr-generation-update:
+        operation: signals_config_create
+        enabled: true
+        scopes:
+            - inbox:write
+            - task:write
+        annotations:
+            readOnly: false
+            destructive: false
+            idempotent: true
+        title: Update project PR generation
+        description: >
+            Turn PR generation on or off for the current project, or change the lowest priority that gets a pull request
+            (`default_autostart_priority`; P1 includes P0 and P1). This changes the setting for everyone in the project
+            and lets agents open pull requests on their own, so read inbox-pr-generation-get first and confirm the
+            change with the user before you call this tool. Send only the fields you change. Turning PR generation on
+            does not start reports that already exist. A report starts on a new research pass, when its reviewers
+            change, or when someone selects Implement on it. Use inbox-my-settings-update for a personal threshold
+            instead.
+        include_params:
+            - autostart_enabled
+            - default_autostart_priority
+        response:
+            include:
+                - autostart_enabled
+                - default_autostart_priority
     inbox-ranking-outcomes-list:
         operation: signals_reports_ranking_outcomes_list
         enabled: true
@@ -1175,49 +1218,6 @@ tools:
                 - research_instructions
                 - implementation_instructions
                 - scout_instructions
-    inbox-pr-generation-get:
-        operation: signals_config_list
-        enabled: true
-        scopes:
-            - inbox:read
-        title: Get project PR generation
-        description: >
-            Read whether agents open pull requests for actionable reports in the current project, and from which
-            priority. This setting applies to everyone in the project. `autostart_enabled: false` means PR generation is
-            off: agents still investigate and send reports, but they open no pull requests. `true` or `null` means it is
-            on. `default_autostart_priority` is the lowest priority that gets a pull request; P1 includes P0 and P1. A
-            personal `autostart_priority` from inbox-my-settings-update cannot turn PR generation on when the project
-            setting is off. Quick setup turns PR generation off.
-        response:
-            include:
-                - autostart_enabled
-                - default_autostart_priority
-    inbox-pr-generation-update:
-        operation: signals_config_create
-        enabled: true
-        scopes:
-            - inbox:write
-            - task:write
-        annotations:
-            readOnly: false
-            destructive: false
-            idempotent: true
-        title: Update project PR generation
-        description: >
-            Turn PR generation on or off for the current project, or change the lowest priority that gets a pull request
-            (`default_autostart_priority`; P1 includes P0 and P1). This changes the setting for everyone in the project
-            and lets agents open pull requests on their own, so read inbox-pr-generation-get first and confirm the
-            change with the user before you call this tool. Send only the fields you change. Turning PR generation on
-            does not start reports that already exist. A report starts on a new research pass, when its reviewers
-            change, or when someone selects Implement on it. Use inbox-my-settings-update for a personal threshold
-            instead.
-        include_params:
-            - autostart_enabled
-            - default_autostart_priority
-        response:
-            include:
-                - autostart_enabled
-                - default_autostart_priority
     inbox-usage-get:
         operation: signals_monthly_usage
         enabled: true
@@ -2271,9 +2271,9 @@ tools:
             github_optional_available is true, they can also start without GitHub at /inbox/activate/without-github.
 
             When pr_generation_enabled is false, agents investigate and send reports but open no pull requests. Quick
-            setup turns it off, so this explains why no pull requests start. The user turns it on in the Inbox
-            settings, or you call inbox-pr-generation-update after the user confirms. Turning it on does not start
-            reports that already exist.
+            setup turns it off, so this explains why no pull requests start. The user turns it on in the Inbox settings,
+            or you call inbox-pr-generation-update after the user confirms. Turning it on does not start reports that
+            already exist.
         agent_note:
             When completed_at is null, Self-driving is not active in this project. Tell the user in your answer and link
             them to this project's /inbox/activate page.
