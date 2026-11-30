@@ -761,6 +761,7 @@ describe('release channels', () => {
         })
 
         expect(result.stdout).toContain('Switched to stable releases')
+        expect(result.stdout).not.toContain('is the latest stable version')
         expect(result.stdout).toContain('Run hog upgrade --version 0.1.0 to go back to 0.1.0 now.')
         expect(result.executables).toEqual({})
         expect(readJson(result.files[CHANNEL_FILE] ?? '')).toEqual({ channel: 'stable' })

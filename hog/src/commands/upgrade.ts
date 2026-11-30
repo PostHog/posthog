@@ -315,7 +315,10 @@ export default defineCommand({
                 if (result.switchedChannel) {
                     out.report({
                         result: `Switched to ${result.channel} releases`,
-                        effects: [`hog ${result.current} is the latest ${result.channel} version`],
+                        effects:
+                            result.current === result.latest
+                                ? [`hog ${result.current} is the latest ${result.channel} version`]
+                                : [],
                         notes: stayNotes(result, out),
                     })
                     return
