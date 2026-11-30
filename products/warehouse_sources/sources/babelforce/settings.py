@@ -20,6 +20,9 @@ class BabelforceEndpointConfig:
     # Whether the endpoint accepts the `dateCreated.start` / `dateCreated.end` unix-timestamp
     # filters documented on the Manager API's call reporting endpoint.
     supports_date_created_filter: bool = False
+    # Seconds subtracted from the incremental `dateCreated.start`, so a later run reads again the
+    # rows that changed after an earlier run read them. Merge on the primary key dedupes the overlap.
+    incremental_lookback_seconds: int = 0
     # Whether the endpoint's documented response carries a `pagination` object. The outbound
     # and event endpoints return the whole collection as `{"items": [...], "success": true}`
     # and take no `page`/`max` params, so they are read as a single page.
@@ -31,6 +34,8 @@ class BabelforceEndpointConfig:
     # refresh. Kept so the config satisfies FanoutEndpointLike.
     default_incremental_field: Optional[str] = None
 
+
+CALL_REPORT_LOOKBACK_SECONDS = 6 * 60 * 60
 
 DATE_CREATED_INCREMENTAL_FIELDS: list[IncrementalField] = [
     {
@@ -51,6 +56,9 @@ def _call_report_endpoint(report_type: str) -> BabelforceEndpointConfig:
         partition_key="dateCreated",
         supports_date_created_filter=True,
         incremental_fields=DATE_CREATED_INCREMENTAL_FIELDS,
+        # The timing figures are final only after the call and its wrap-up end, so rows created
+        # while a call was in progress are read again on the next runs.
+        incremental_lookback_seconds=CALL_REPORT_LOOKBACK_SECONDS,
     )
 
 
