@@ -1219,9 +1219,8 @@ class Task(Taggable, DeletedMetaFields, models.Model):
         dedicated_stream = (extra_state or {}).get("use_dedicated_stream")
         if dedicated_stream is None:
             dedicated_stream = dedicated_stream_configured()
-        from products.tasks.backend.task_done import check_wake, warm_done_mode
+        from products.tasks.backend.task_done import check_wake
 
-        warm_done_mode(self)
         with transaction.atomic():
             if trial_admission is not None:
                 trial_admission.lock_report(self.signal_report_source_id)

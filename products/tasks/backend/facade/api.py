@@ -279,7 +279,6 @@ from products.tasks.backend.task_done import (
     check_wake_by_task_id as check_wake_by_task_id,
     close_task as close_task,
     wake_refusal,
-    warm_done_mode,
 )
 from products.tasks.backend.task_profiles import (
     PUBLIC_RUN_OPTIONS as PUBLIC_RUN_OPTIONS,
@@ -289,8 +288,6 @@ from products.tasks.backend.task_profiles import (
 )
 from products.tasks.backend.task_run_sync import (
     collect_status_mismatches,
-    done_mode,
-    keeps_done,
     repair_status_mismatches,
     sync_task_pr_urls,
     sync_task_status,
@@ -2213,7 +2210,7 @@ def fence_ended_task_runs() -> list[contracts.FencedRunTokensRow]:
     from products.tasks.backend.temporal.process_task.ai_gateway_token import revoke_scoped_token_hashes
 
     return [
-        contracts.FencedRunTokensRow(profile=row.profile, outcome=row.outcome.value, count=row.count)
+        contracts.FencedRunTokensRow(profile=row.profile, count=row.count)
         for row in fence_ended_runs(revoke_scoped_token_hashes)
     ]
 
@@ -2733,10 +2730,6 @@ def signal_task_run_client_activity(run_id: str | UUID, task_id: str | UUID, tea
         logger.warning("Failed to signal client activity for task run %s", run_id)
 
 
-def _task_keeps_done(task: Task) -> bool:
-    return task.status == Task.Status.DONE and keeps_done(done_mode(task.profile, task.team_id))
-
-
 def record_local_task_run_heartbeat(
     run_id: str | UUID, task_id: str | UUID, team_id: int
 ) -> Literal["recorded", "not_found", "not_live_local"]:
@@ -2746,7 +2739,6 @@ def record_local_task_run_heartbeat(
         return "not_found"
     if run.environment != TaskRun.Environment.LOCAL:
         return "not_live_local"
-    warm_done_mode(task)
     with transaction.atomic():
         locked_task = (
             Task.objects.select_for_update().only("id", "team_id", "profile", "status", "state").get(pk=task.pk)
@@ -2761,7 +2753,7 @@ def record_local_task_run_heartbeat(
             locked_run.completed_at = None
             locked_run.queued_at = django_timezone.now()
             locked_run.save(update_fields=["status", "completed_at", "queued_at", "updated_at"])
-        elif locked_run.is_terminal or _task_keeps_done(locked_task):
+        elif locked_run.is_terminal or locked_task.status == Task.Status.DONE:
             return "not_live_local"
         locked_run.record_client_heartbeat()
     return "recorded"
@@ -7416,7 +7408,6 @@ def start_task_run(
             state_updates["pending_user_artifact_ids"] = pending_user_artifact_ids
 
     previous_state = dict(run.state or {})
-    warm_done_mode(task)
     try:
         with transaction.atomic():
             task = Task.objects.select_for_update().get(id=task_id, team_id=team_id)
@@ -7503,7 +7494,6 @@ def resume_task_run_in_cloud(
         },
     )
 
-    warm_done_mode(run.task)
     with transaction.atomic():
         task = Task.objects.select_for_update().get(id=task_id, team_id=team_id)
         run = (
@@ -11262,7 +11252,6 @@ def run_task(
     )
     if trial_admission is None and not pipeline_rerun and task.uses_self_driving_billing(mode):
         enforce_self_driving_pr_quota(task.team, report_id=report_id_for_slot_check, stage="task_run")
-    warm_done_mode(task)
     try:
         with transaction.atomic():
             if only_if_no_runs:
@@ -13711,7 +13700,6 @@ def request_canvas_fix(task_id: str | UUID, team_id: int, *, prompt: str, acting
         return "not_found"
     if acting_user_id is None or admission_task.created_by_id != acting_user_id:
         return "forbidden"
-    warm_done_mode(admission_task)
     trial_admission = prepare_task_trial(
         team=admission_task.team,
         origin=admission_task.origin_product,
