@@ -116,10 +116,10 @@ export function QuillServiceAccountPage(props: ServiceAccountLogicProps): JSX.El
                             <Badge variant={account.is_active ? 'success' : 'default'}>
                                 {account.is_active ? 'Active' : 'Disabled'}
                             </Badge>
+                            <Text size="xs" variant="muted" render={<span />}>
+                                Created <TZLabel time={account.created_at} />
+                            </Text>
                         </div>
-                        <Text size="xs" variant="muted">
-                            Created <TZLabel time={account.created_at} />
-                        </Text>
                         <div className="flex flex-wrap items-center justify-between gap-2">
                             <Heading render={<h2 className="m-0" />}>API keys</Heading>
                             <Button

@@ -52,9 +52,9 @@ export function ServiceAccountPage(props: ServiceAccountLogicProps): JSX.Element
                             <LemonTag type={account.is_active ? 'success' : 'default'}>
                                 {account.is_active ? 'Active' : 'Disabled'}
                             </LemonTag>
-                        </div>
-                        <div className="text-muted">
-                            Created <TZLabel time={account.created_at} />
+                            <span className="text-muted">
+                                Created <TZLabel time={account.created_at} />
+                            </span>
                         </div>
                         <div className="flex flex-wrap items-center justify-between gap-2">
                             <h2 className="m-0">API keys</h2>
