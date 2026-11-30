@@ -37,6 +37,7 @@ from django.db.models.expressions import RawSQL
 from django.db.models.functions import Coalesce, Collate, Lower, TruncDate
 from django.utils import timezone
 
+from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
 from posthog.models.scoping.manager import resolve_effective_team_id
 from posthog.models.team import Team
@@ -56,6 +57,7 @@ from products.aeo.backend import (
     movers,
     prompt_limit,
     rankings,
+    run_stats,
     run_stop,
     search_details,
     shadow,
@@ -144,7 +146,15 @@ from products.aeo.backend.facade.contracts import (
 from products.aeo.backend.models import AEOBrand, AEOCitationCheck, AEOPrompt, AEOPromptVersion
 from products.aeo.backend.page_urls import page_url, page_url_sql
 from products.aeo.backend.runner import run_citation_checks
-from products.aeo.backend.scope import SCOPE_SQL, CheckScope, scope_filter, scope_sql_params, scope_without_segment
+from products.aeo.backend.scope import (
+    NAMED_SCOPE_SQL,
+    SCOPE_SQL,
+    CheckScope,
+    named_scope_sql_params,
+    scope_filter,
+    scope_sql_params,
+    scope_without_segment,
+)
 from products.aeo.backend.seeding import PromptCandidate, normalize_prompt, prompt_hash, upsert_prompts
 from products.aeo.backend.stored_results import bump_data_version_on_commit, stored_result
 from products.aeo.backend.tasks.tasks import (
@@ -827,23 +837,12 @@ def _compute_prompt_set_overview(
 ) -> PromptSetOverview:
     scope = CheckScope(segment=branded, engine=engine, topic=topic, current_prompts=current_prompts)
     target_domains = catalog.own_domains(team_id)
-    tz = ZoneInfo(timezone_name)
-    counts = _check_counts(prompts=True)
-
-    # The branded split counts both sides, so it narrows by engine and topic only.
-    all_checks = AEOCitationCheck.objects.for_team(team_id).filter(
-        scope_filter(scope_without_segment(scope)), mode=CheckMode.WEB_SEARCH
-    )
-    split = all_checks.filter(created_at__gte=window.start, created_at__lt=window.until, check_failed=False).aggregate(
-        branded=Count("id", filter=check_segment_filter(BrandedSegment.BRANDED)),
-        answers=Count("id"),
-    )
-    checks = all_checks.filter(check_segment_filter(branded))
-    current = checks.filter(created_at__gte=window.start, created_at__lt=window.until)
-    previous = checks.filter(created_at__gte=window.previous_start, created_at__lt=window.start)
-    engines = tuple(
-        PromptSetEngineCounts(engine=row["engine"], **_set_counts(row))
-        for row in current.values("engine").annotate(**counts).order_by("engine")
+    # The run stats have no prompt, so a read of the current prompts only counts the checks.
+    use_stats = not current_prompts and run_stats.ready(team_id, timezone_name=timezone_name)
+    counts = (
+        _overview_counts_from_run_stats(team_id, window=window, scope=scope)
+        if use_stats
+        else _overview_counts_from_checks(team_id, window=window, scope=scope, tz=ZoneInfo(timezone_name))
     )
 
     # Checks carry the topic they ran with, and prompts carry their topic now, so a topic with no
@@ -859,12 +858,7 @@ def _compute_prompt_set_overview(
         .annotate(prompts=Count("id"), label=_topic_label("topic"))
         .order_by("topic_key")
     }
-    topic_checks = {
-        row["topic_key"]: row
-        for row in current.values(topic_key=Lower("prompt_topic"))
-        .annotate(**counts, label=_topic_label("prompt_topic"))
-        .order_by("topic_key")
-    }
+    topic_checks = counts.topics
     no_checks: dict[str, Any] = {**dict.fromkeys(_SET_COUNT_KEYS, 0), "avg_position": None}
     topics = tuple(
         PromptSetTopicCounts(
@@ -880,21 +874,17 @@ def _compute_prompt_set_overview(
     engine_topics = tuple(
         PromptSetEngineTopicCounts(
             engine=row["engine"],
+            # The topics and these rows are separate reads, so a rename between them leaves a key only these rows have.
             topic=topic_labels.get(row["topic_key"], row["label"]),
             answers=row["answers"],
             mentioned=row["mentioned"],
         )
-        for row in current.filter(check_failed=False)
-        .values("engine", topic_key=Lower("prompt_topic"))
-        .annotate(
-            answers=Count("id"), mentioned=Count("id", filter=mention_filter()), label=_topic_label("prompt_topic")
-        )
-        .order_by("engine", "topic_key")
+        for row in counts.engine_topics
     )
 
-    current_counts = PromptSetCounts(**_set_counts(current.aggregate(**counts)))
+    current_counts = PromptSetCounts(**_set_counts(counts.current))
     return PromptSetOverview(
-        daily=_daily_engine_counts(current, tz),
+        daily=counts.daily,
         days=window.days,
         window_from=window.window_from,
         window_to=window.window_to,
@@ -905,10 +895,10 @@ def _compute_prompt_set_overview(
         engine=engine,
         topic=topic,
         current=current_counts,
-        previous=PromptSetCounts(**_set_counts(previous.aggregate(**counts))),
-        branded_answers=split["branded"],
-        non_branded_answers=split["answers"] - split["branded"],
-        engines=engines,
+        previous=PromptSetCounts(**_set_counts(counts.previous)),
+        branded_answers=counts.branded_answers,
+        non_branded_answers=counts.answers - counts.branded_answers,
+        engines=tuple(PromptSetEngineCounts(engine=row["engine"], **_set_counts(row)) for row in counts.engines),
         topics=topics,
         engine_topics=engine_topics,
         top_domains=_top_domains(
@@ -919,12 +909,218 @@ def _compute_prompt_set_overview(
             scope=scope,
         ),
         top_searches=_top_searches(team_id, window=window, target_domains=target_domains, scope=scope),
-        avg_mention_place=current.filter(check_failed=False).aggregate(place=Avg("mention_place"))["place"],
+        avg_mention_place=_avg_mention_place(team_id, window=window, scope=scope),
         tracked_competitors=AEOBrand.objects.for_team(team_id)
         .filter(kind=BrandKind.COMPETITOR)
         .exclude(status=BrandStatus.IGNORED)
         .count(),
     )
+
+
+def _avg_mention_place(team_id: int, *, window: CheckWindow, scope: CheckScope) -> float | None:
+    # The run stats hold no mention place, so both overview paths read it from the checks in the window.
+    return (
+        AEOCitationCheck.objects.for_team(team_id)
+        .filter(
+            scope_filter(scope),
+            mode=CheckMode.WEB_SEARCH,
+            created_at__gte=window.start,
+            created_at__lt=window.until,
+            check_failed=False,
+        )
+        .aggregate(place=Avg("mention_place"))["place"]
+    )
+
+
+@frozen
+class _OverviewCounts:
+    """The overview's counts of the checks in a window, before they are joined to the prompts. Each counts
+    row holds `_SET_COUNT_KEYS`; `topics` is keyed by the lowercased topic and adds its `label`."""
+
+    current: Mapping[str, Any]
+    previous: Mapping[str, Any]
+    engines: tuple[Mapping[str, Any], ...]
+    topics: dict[str, Mapping[str, Any]]
+    # The engine and topic pairs with an answer, as engine, topic_key, answers and mentioned.
+    engine_topics: tuple[Mapping[str, Any], ...]
+    daily: tuple[PromptDailyEngineStats, ...]
+    # Answered checks on both sides of the branded split, and on the branded side.
+    answers: int
+    branded_answers: int
+
+
+def _overview_counts_from_checks(
+    team_id: int, *, window: CheckWindow, scope: CheckScope, tz: ZoneInfo
+) -> _OverviewCounts:
+    counts = _check_counts(prompts=True)
+    # The branded split counts both sides, so it narrows by engine and topic only.
+    all_checks = AEOCitationCheck.objects.for_team(team_id).filter(
+        scope_filter(scope_without_segment(scope)), mode=CheckMode.WEB_SEARCH
+    )
+    split = all_checks.filter(created_at__gte=window.start, created_at__lt=window.until, check_failed=False).aggregate(
+        branded=Count("id", filter=check_segment_filter(BrandedSegment.BRANDED)),
+        answers=Count("id"),
+    )
+    checks = all_checks.filter(check_segment_filter(scope.segment))
+    current = checks.filter(created_at__gte=window.start, created_at__lt=window.until)
+    previous = checks.filter(created_at__gte=window.previous_start, created_at__lt=window.start)
+    return _OverviewCounts(
+        current=current.aggregate(**counts),
+        previous=previous.aggregate(**counts),
+        engines=tuple(current.values("engine").annotate(**counts).order_by("engine")),
+        topics={
+            row["topic_key"]: row
+            for row in current.values(topic_key=Lower("prompt_topic"))
+            .annotate(**counts, label=_topic_label("prompt_topic"))
+            .order_by("topic_key")
+        },
+        engine_topics=tuple(
+            current.filter(check_failed=False)
+            .values("engine", topic_key=Lower("prompt_topic"))
+            .annotate(
+                answers=Count("id"), mentioned=Count("id", filter=mention_filter()), label=_topic_label("prompt_topic")
+            )
+            .order_by("engine", "topic_key")
+        ),
+        daily=_daily_engine_counts(current, tz),
+        answers=split["answers"],
+        branded_answers=split["branded"],
+    )
+
+
+# Distinct prompts do not add up across runs, so they are counted from the checks, in one read of the
+# window index: per window, and per engine and per topic in the current window.
+_DISTINCT_PROMPTS_SQL = f"""
+    SELECT check_row.created_at >= %(window_start)s, check_row.engine, lower(check_row.prompt_topic),
+        grouping(check_row.engine), grouping(lower(check_row.prompt_topic)),
+        count(DISTINCT check_row.prompt_id), count(DISTINCT check_row.prompt_id) FILTER (WHERE check_row.cited)
+    FROM posthog_aeo_citation_check AS check_row
+    WHERE check_row.team_id = %(team_id)s AND check_row.created_at >= %(previous_start)s
+        AND check_row.created_at < %(until)s AND check_row.mode = 'web_search' AND {NAMED_SCOPE_SQL}
+    GROUP BY GROUPING SETS ((1), (1, check_row.engine), (1, lower(check_row.prompt_topic)))
+"""
+
+
+def _overview_counts_from_run_stats(team_id: int, *, window: CheckWindow, scope: CheckScope) -> _OverviewCounts:
+    previous_from = window.window_from - dt.timedelta(days=window.days)
+    slices = run_stats.check_slices(
+        team_id, scope=scope_without_segment(scope), since=previous_from, until=window.window_to
+    )
+    current, previous = _Tally(), _Tally()
+    engines: defaultdict[str, _Tally] = defaultdict(_Tally)
+    topics: defaultdict[str, _Tally] = defaultdict(_Tally)
+    labels: dict[str, str] = {}
+    engine_topics: defaultdict[tuple[str, str], list[int]] = defaultdict(lambda: [0, 0])
+    daily: defaultdict[tuple[dt.date, str], _Tally] = defaultdict(_Tally)
+    answers = branded_answers = 0
+    for row in slices:
+        in_window = row["day"] >= window.window_from
+        answered = row["checks"] - row["failed"]
+        if in_window:
+            answers += answered
+            branded_answers += answered if row["branded"] is True else 0
+        if scope.segment != BrandedSegment.ALL and row["branded"] is not (scope.segment == BrandedSegment.BRANDED):
+            continue
+        if not in_window:
+            previous.add(row)
+            continue
+        topic_key = row["topic_key"]
+        # The spelling that sorts first by code point, as `_topic_label` picks it from the checks.
+        labels[topic_key] = min(labels.get(topic_key, row["topic"]), row["topic"])
+        for tally in (current, engines[row["engine"]], topics[topic_key], daily[(row["day"], row["engine"])]):
+            tally.add(row)
+        engine_topics[(row["engine"], topic_key)][0] += answered
+        engine_topics[(row["engine"], topic_key)][1] += row["mentioned"]
+    prompts = _distinct_prompts(team_id, window=window, scope=scope)
+    return _OverviewCounts(
+        current=current.counts(prompts.get(_PromptGroup(current=True))),
+        previous=previous.counts(prompts.get(_PromptGroup(current=False))),
+        engines=tuple(
+            {"engine": engine, **tally.counts(prompts.get(_PromptGroup(current=True, engine=engine)))}
+            for engine, tally in sorted(engines.items())
+        ),
+        topics={
+            key: {**tally.counts(prompts.get(_PromptGroup(current=True, topic_key=key))), "label": labels[key]}
+            for key, tally in sorted(topics.items())
+        },
+        engine_topics=tuple(
+            {"engine": engine, "topic_key": key, "label": labels[key], "answers": answered, "mentioned": mentioned}
+            for (engine, key), (answered, mentioned) in sorted(engine_topics.items())
+            if answered
+        ),
+        daily=tuple(
+            PromptDailyEngineStats(date=day, engine=engine, **tally.daily_counts())
+            for (day, engine), tally in sorted(daily.items())
+        ),
+        answers=answers,
+        branded_answers=branded_answers,
+    )
+
+
+@frozen
+class _PromptGroup:
+    """The checks of one window, of one engine in it or of one topic in it."""
+
+    current: bool
+    engine: str | None = None
+    topic_key: str | None = None
+
+
+@frozen
+class _DistinctPrompts:
+    prompts: int
+    cited: int
+
+
+def _distinct_prompts(team_id: int, *, window: CheckWindow, scope: CheckScope) -> dict[_PromptGroup, _DistinctPrompts]:
+    with connection.cursor() as cursor:
+        cursor.execute(
+            _DISTINCT_PROMPTS_SQL,
+            {
+                # The ORM reads map a child environment to its parent; raw SQL has to do the same.
+                "team_id": resolve_effective_team_id(team_id),
+                "window_start": window.start,
+                "previous_start": window.previous_start,
+                "until": window.until,
+                **named_scope_sql_params(scope),
+            },
+        )
+        rows = cursor.fetchall()
+    return {
+        _PromptGroup(
+            current=current, engine=None if no_engine else engine, topic_key=None if no_topic else topic_key
+        ): _DistinctPrompts(prompts=prompts, cited=prompts_cited)
+        for current, engine, topic_key, no_engine, no_topic, prompts, prompts_cited in rows
+    }
+
+
+class _Tally:
+    """Sums of run stat rows, and the averages the overview shows from them."""
+
+    def __init__(self) -> None:
+        self.checks = self.failed = self.cited = self.mentioned = self.position_sum = self.position_count = 0
+
+    def add(self, row: Mapping[str, Any]) -> None:
+        self.checks += row["checks"]
+        self.failed += row["failed"]
+        self.cited += row["cited"]
+        self.mentioned += row["mentioned"]
+        self.position_sum += row["position_sum"]
+        self.position_count += row["position_count"]
+
+    def daily_counts(self) -> dict[str, Any]:
+        avg = self.position_sum / self.position_count if self.position_count else None
+        return {
+            "checks": self.checks,
+            "failed": self.failed,
+            "cited": self.cited,
+            "mentioned": self.mentioned,
+            "avg_position": avg,
+        }
+
+    def counts(self, prompts: _DistinctPrompts | None) -> dict[str, Any]:
+        prompts = prompts or _DistinctPrompts(prompts=0, cited=0)
+        return {**self.daily_counts(), "prompts": prompts.prompts, "prompts_cited": prompts.cited}
 
 
 def get_prompt_set_rankings(
@@ -1047,6 +1243,7 @@ def get_prompt_set_movers(
         lambda: movers.get_movers(
             team_id,
             target_domains=catalog.own_domains(team_id),
+            timezone_name=timezone_name,
             window=window,
             scope=CheckScope(segment=branded, engine=engine, topic=topic),
         ),
@@ -1262,6 +1459,10 @@ def update_brand(team_id: int, brand_id: str, change: BrandUpdate, *, by_person:
     # like no change and still make the brand own together. A recompute with nothing stale writes nothing.
     if "kind" in changed or "status" in changed:
         _recompute_own_citations_on_commit(brand.team_id)
+        # The stats count own mentions from the own brands when they were written, so they wait for a
+        # rewrite from here. The pass starts once the debounced recompute above finishes.
+        if _counts_as_own(previous_kind, previous_status) != _counts_as_own(brand.kind, brand.status):
+            run_stats.mark_all_run_stats_pending(brand.team_id)
         # Rankings read the catalog's competitors, so a stored ranking from before the edit is stale.
         bump_data_version_on_commit(brand.team_id)
         # A person's verdict on a brand is the ground truth the shadow comparison scores models against.
@@ -1275,6 +1476,10 @@ def update_brand(team_id: int, brand_id: str, change: BrandUpdate, *, by_person:
     if changed:
         _enrich_check_brands_on_commit(brand.team_id)
     return _to_brand(brand)
+
+
+def _counts_as_own(kind: str, status: str) -> bool:
+    return kind == BrandKind.OWN and status != BrandStatus.IGNORED
 
 
 def _recompute_own_citations_on_commit(team_id: int) -> None:
