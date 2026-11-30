@@ -601,69 +601,11 @@ jobs:
                         - bin/temporal-django-worker
                         - 'posthog/clickhouse/migrations/**'
 
-                      experimentsRecalculation:
-                        - 'products/experiments/backend/temporal/**'
-                        - 'posthog/temporal/common/**'
-                        - 'posthog/management/commands/start_temporal_worker.py'
-                        - 'products/*/backend/facade/temporal.py'
-                        - pyproject.toml
-                        - bin/temporal-django-worker
-                        - 'posthog/clickhouse/migrations/**'
-
-                      billing:
-                        - 'ee/billing/**'
-                        - 'posthog/entitlements/**'
-                        - 'posthog/temporal/entitlement_reactions/**'
-                        - 'products/billing_alerts/**'
-                        - 'posthog/temporal/quota_limiting/**'
-                        - 'posthog/temporal/salesforce_enrichment/**'
-                        - 'posthog/temporal/usage_report/**'
-                        - 'posthog/temporal/common/**'
-                        - 'posthog/management/commands/start_temporal_worker.py'
-                        - 'products/*/backend/facade/temporal.py'
-                        - pyproject.toml
-                        - bin/temporal-django-worker
-                        - 'posthog/clickhouse/migrations/**'
-
                       selfDriving:
                         - 'products/signals/backend/**'
                         - 'products/signals/skills/**'
                         - 'products/autoresearch/backend/**'
                         - 'posthog/settings/temporal.py'
-                        - 'posthog/temporal/common/**'
-                        - 'posthog/management/commands/start_temporal_worker.py'
-                        - 'products/*/backend/facade/temporal.py'
-                        - pyproject.toml
-                        - bin/temporal-django-worker
-                        - 'posthog/clickhouse/migrations/**'
-
-                      sessionReplay:
-                        - 'posthog/temporal/session_replay/**'
-                        - 'products/replay/backend/**'
-                        - '.github/workflows/container-images-cd.yml'
-                        - 'products/signals/backend/**'
-                        - 'posthog/temporal/common/**'
-                        - 'posthog/management/commands/start_temporal_worker.py'
-                        - 'products/*/backend/facade/temporal.py'
-                        - pyproject.toml
-                        - bin/temporal-django-worker
-                        - 'posthog/clickhouse/migrations/**'
-
-                      replayVision:
-                        - 'products/replay_vision/backend/**'
-                        - '.github/workflows/container-images-cd.yml'
-                        - 'posthog/temporal/common/**'
-                        - 'posthog/management/commands/start_temporal_worker.py'
-                        - 'products/*/backend/facade/temporal.py'
-                        - pyproject.toml
-                        - bin/temporal-django-worker
-                        - 'posthog/clickhouse/migrations/**'
-
-                      weeklyDigest:
-                        - 'posthog/temporal/weekly_digest/**'
-                        - 'products/data_catalog/backend/**'
-                        - 'posthog/tasks/email.py'
-                        - 'posthog/models/organization_notification_lock.py'
                         - 'posthog/temporal/common/**'
                         - 'posthog/management/commands/start_temporal_worker.py'
                         - 'products/*/backend/facade/temporal.py'
@@ -753,20 +695,6 @@ jobs:
                       mcpAnalytics:
                         - 'posthog/temporal/mcp_analytics/intent_clustering/**'
                         - 'products/mcp_analytics/backend/**'
-                        - 'posthog/temporal/common/**'
-                        - 'posthog/management/commands/start_temporal_worker.py'
-                        - 'products/*/backend/facade/temporal.py'
-                        - 'posthog/clickhouse/migrations/**'
-                        - pyproject.toml
-                        - bin/temporal-django-worker
-                      # posthog/egress is included because the stamphog worker routes its
-                      # GitHub calls through the egress transport. products/stamphog/packages is
-                      # included because the worker copies the review engine from its own image
-                      # into every review sandbox, so an engine change ships only on a redeploy.
-                      stamphog:
-                        - 'products/stamphog/backend/**'
-                        - 'products/stamphog/packages/**'
-                        - 'posthog/egress/**'
                         - 'posthog/temporal/common/**'
                         - 'posthog/management/commands/start_temporal_worker.py'
                         - 'products/*/backend/facade/temporal.py'
@@ -890,27 +818,6 @@ jobs:
                       echo "changed=false" >> "$GITHUB_OUTPUT"
                   fi
 
-            - name: Trigger Billing Temporal Worker Cloud deployment
-              if: steps.check_temporal_worker_changes.outputs.billing == 'true'
-              uses: peter-evans/repository-dispatch@28959ce8df70de7be546dd1250a005dd32156697 # v4.0.1
-              with:
-                  token: ${{ steps.deployer.outputs.token }}
-                  repository: PostHog/charts
-                  event-type: commit_state_update
-                  client-payload: |
-                      {
-                        "values": {
-                          "image": {
-                            "sha": "${{ github.sha }}@${{ steps.image.outputs.digest }}"
-                          }
-                        },
-                        "release": "temporal-worker-billing",
-                        "commit": ${{ toJson(github.event.head_commit) }},
-                        "repository": "PostHog/posthog",
-                        "labels": ${{ steps.labels.outputs.labels }},
-                        "timestamp": "${{ steps.commit-time.outputs.timestamp }}"
-                      }
-
             - name: Trigger Self-driving Temporal Worker Cloud deployment
               if: steps.check_temporal_worker_changes.outputs.selfDriving == 'true'
               uses: peter-evans/repository-dispatch@28959ce8df70de7be546dd1250a005dd32156697 # v4.0.1
@@ -926,90 +833,6 @@ jobs:
                           }
                         },
                         "release": "temporal-worker-self-driving",
-                        "commit": ${{ toJson(github.event.head_commit) }},
-                        "repository": "PostHog/posthog",
-                        "labels": ${{ steps.labels.outputs.labels }},
-                        "timestamp": "${{ steps.commit-time.outputs.timestamp }}"
-                      }
-
-            - name: Trigger Session Replay Temporal Worker Cloud deployment
-              if: steps.check_temporal_worker_changes.outputs.sessionReplay == 'true'
-              uses: peter-evans/repository-dispatch@28959ce8df70de7be546dd1250a005dd32156697 # v4.0.1
-              with:
-                  token: ${{ steps.deployer.outputs.token }}
-                  repository: PostHog/charts
-                  event-type: commit_state_update
-                  client-payload: |
-                      {
-                        "values": {
-                          "image": {
-                            "sha": "${{ github.sha }}@${{ steps.image.outputs.digest }}"
-                          }
-                        },
-                        "release": "temporal-worker-session-replay",
-                        "commit": ${{ toJson(github.event.head_commit) }},
-                        "repository": "PostHog/posthog",
-                        "labels": ${{ steps.labels.outputs.labels }},
-                        "timestamp": "${{ steps.commit-time.outputs.timestamp }}"
-                      }
-
-            - name: Trigger Replay Vision Temporal Worker Cloud deployment
-              if: steps.check_temporal_worker_changes.outputs.replayVision == 'true'
-              uses: peter-evans/repository-dispatch@28959ce8df70de7be546dd1250a005dd32156697 # v4.0.1
-              with:
-                  token: ${{ steps.deployer.outputs.token }}
-                  repository: PostHog/charts
-                  event-type: commit_state_update
-                  client-payload: |
-                      {
-                        "values": {
-                          "image": {
-                            "sha": "${{ github.sha }}@${{ steps.image.outputs.digest }}"
-                          }
-                        },
-                        "release": "temporal-worker-replay-vision",
-                        "commit": ${{ toJson(github.event.head_commit) }},
-                        "repository": "PostHog/posthog",
-                        "labels": ${{ steps.labels.outputs.labels }},
-                        "timestamp": "${{ steps.commit-time.outputs.timestamp }}"
-                      }
-
-            - name: Trigger Experiments Recalculation Temporal Worker Cloud deployment
-              if: steps.check_temporal_worker_changes.outputs.experimentsRecalculation == 'true'
-              uses: peter-evans/repository-dispatch@28959ce8df70de7be546dd1250a005dd32156697 # v4.0.1
-              with:
-                  token: ${{ steps.deployer.outputs.token }}
-                  repository: PostHog/charts
-                  event-type: commit_state_update
-                  client-payload: |
-                      {
-                        "values": {
-                          "image": {
-                            "sha": "${{ github.sha }}@${{ steps.image.outputs.digest }}"
-                          }
-                        },
-                        "release": "temporal-worker-experiments-recalculation",
-                        "commit": ${{ toJson(github.event.head_commit) }},
-                        "repository": "PostHog/posthog",
-                        "labels": ${{ steps.labels.outputs.labels }},
-                        "timestamp": "${{ steps.commit-time.outputs.timestamp }}"
-                      }
-
-            - name: Trigger Weekly Digest Temporal Worker Cloud deployment
-              if: steps.check_temporal_worker_changes.outputs.weeklyDigest == 'true'
-              uses: peter-evans/repository-dispatch@28959ce8df70de7be546dd1250a005dd32156697 # v4.0.1
-              with:
-                  token: ${{ steps.deployer.outputs.token }}
-                  repository: PostHog/charts
-                  event-type: commit_state_update
-                  client-payload: |
-                      {
-                        "values": {
-                          "image": {
-                            "sha": "${{ github.sha }}@${{ steps.image.outputs.digest }}"
-                          }
-                        },
-                        "release": "temporal-worker-weekly-digest",
                         "commit": ${{ toJson(github.event.head_commit) }},
                         "repository": "PostHog/posthog",
                         "labels": ${{ steps.labels.outputs.labels }},
@@ -1097,27 +920,6 @@ jobs:
                           }
                         },
                         "release": "temporal-worker-logs-alerting",
-                        "commit": ${{ toJson(github.event.head_commit) }},
-                        "repository": "PostHog/posthog",
-                        "labels": ${{ steps.labels.outputs.labels }},
-                        "timestamp": "${{ steps.commit-time.outputs.timestamp }}"
-                      }
-
-            - name: Trigger Stamphog Temporal Worker Cloud deployment
-              if: steps.check_temporal_worker_changes.outputs.stamphog == 'true'
-              uses: peter-evans/repository-dispatch@28959ce8df70de7be546dd1250a005dd32156697 # v4.0.1
-              with:
-                  token: ${{ steps.deployer.outputs.token }}
-                  repository: PostHog/charts
-                  event-type: commit_state_update
-                  client-payload: |
-                      {
-                        "values": {
-                          "image": {
-                            "sha": "${{ github.sha }}@${{ steps.image.outputs.digest }}"
-                          }
-                        },
-                        "release": "temporal-worker-stamphog",
                         "commit": ${{ toJson(github.event.head_commit) }},
                         "repository": "PostHog/posthog",
                         "labels": ${{ steps.labels.outputs.labels }},
