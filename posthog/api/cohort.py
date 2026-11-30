@@ -106,7 +106,7 @@ from posthog.models.property.property import (
 from posthog.models.property.relative_date import determine_parsed_date_for_property_matching
 from posthog.models.team.team import DEPRECATED_ATTRS, Team
 from posthog.models.utils import UUIDT
-from posthog.permissions import get_authenticator_scoped_team_ids, get_authenticator_scopes, request_subject
+from posthog.permissions import get_authenticator_scopes, request_subject
 from posthog.personhog_client.caller_tag import personhog_caller_tag
 from posthog.ph_client import feature_enabled_or_false
 from posthog.renderers import SafeJSONRenderer
@@ -280,12 +280,15 @@ def _flag_names_suffix(
 
 
 def _viewable_experiments(
-    request: Request, experiments: tuple[ExperimentCohortReference, ...]
+    request: Request,
+    user_access_control: Optional[UserAccessControl],
+    experiments: tuple[ExperimentCohortReference, ...],
 ) -> list[ExperimentCohortReference]:
-    # The check's subject is the user, so a credential confined to some environments is filtered here.
-    scoped_teams = get_authenticator_scoped_team_ids(request.successful_authenticator)
-    if scoped_teams is not None:
-        experiments = tuple(experiment for experiment in experiments if experiment.team_id in scoped_teams)
+    # The check below reads the access rules of the experiment, but not whether the caller may open the environment
+    # of the experiment. So, as with flags, an experiment of another environment in the project is counted and not
+    # named.
+    team = user_access_control.team if user_access_control is not None else None
+    experiments = tuple(experiment for experiment in experiments if team is not None and experiment.team_id == team.id)
     if not experiments or not _token_can_read(request, "experiment"):
         return []
     subject = request_subject(request)
@@ -307,9 +310,11 @@ def _viewable_experiments(
     return [experiment for experiment, ok in zip(experiments, viewable, strict=True) if ok]
 
 
-def _experiments_block(request: Request, cohort: Cohort) -> dict[str, Any]:
+def _experiments_block(
+    request: Request, user_access_control: Optional[UserAccessControl], cohort: Cohort
+) -> dict[str, Any]:
     experiments = experiments_using_cohort(project_id=cohort.team.project_id, cohort_id=cohort.id)
-    visible = _viewable_experiments(request, experiments)
+    visible = _viewable_experiments(request, user_access_control, experiments)
     page = [
         {"id": experiment.id, "name": experiment.name or "Unnamed"} for experiment in visible[:COHORT_USED_IN_PAGE_SIZE]
     ]
@@ -2609,7 +2614,7 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
 
                 experiments = experiments_using_cohort(project_id=cohort.team.project_id, cohort_id=cohort.id)
                 if experiments:
-                    visible_experiments = _viewable_experiments(request, experiments)
+                    visible_experiments = _viewable_experiments(request, self._user_access_control(), experiments)
                     names = _names_suffix(
                         [experiment.name or "Unnamed" for experiment in visible_experiments], len(experiments)
                     )
@@ -3434,7 +3439,7 @@ class CohortViewSet(TeamAndOrgViewSetMixin, ForbidDestroyModel, viewsets.ModelVi
                     environments_data[:COHORT_USED_IN_PAGE_SIZE], len(environments_data)
                 ),
                 "workflows": _workflows_block(request, uac, cohort),
-                "experiments": _experiments_block(request, cohort),
+                "experiments": _experiments_block(request, uac, cohort),
             }
         )
 

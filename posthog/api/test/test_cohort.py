@@ -46,7 +46,6 @@ from posthog.models.async_deletion.async_deletion import AsyncDeletion, Deletion
 from posthog.models.event.new_events_schema import use_new_events_schema
 from posthog.models.file_system.file_system import FileSystem
 from posthog.models.person.util import get_person_by_id
-from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.property import BehavioralPropertyType, Property
 from posthog.models.team.team import Team
 from posthog.redis import get_client as get_redis_client
@@ -6873,7 +6872,7 @@ email@example.org,
         [
             ("without_experiment_read", ["cohort:write"], False, False),
             ("with_experiment_read", ["cohort:write", "experiment:read"], False, True),
-            ("experiment_outside_the_keys_environment", ["cohort:write", "experiment:read"], True, False),
+            ("experiment_in_another_environment", ["cohort:write", "experiment:read"], True, False),
         ]
     )
     @patch("posthog.api.cohort.report_user_action")
@@ -6901,7 +6900,6 @@ email@example.org,
             created_by_id=self.user.id,
         )
         key = self.create_personal_api_key_with_scopes(scopes)
-        PersonalAPIKey.objects.filter(user=self.user).update(scoped_teams=[self.team.id])
         self.client.logout()
 
         response = self.client.patch(
