@@ -15,13 +15,21 @@ import { ServiceAccountsLogicProps, serviceAccountsLogic } from './serviceAccoun
 export function QuillServiceAccountsTable(props: ServiceAccountsLogicProps): JSX.Element {
     const logic = serviceAccountsLogic(props)
     const { accounts, filteredAccounts, accountsLoading, loadFailed, search } = useValues(logic)
-    const { loadAccounts, setSearch, setCreating } = useActions(logic)
+    const { loadAccounts, setSearch, setCreating, selectAccount } = useActions(logic)
     const columns = useMemo<ColumnDef<ServiceAccountApi>[]>(
         () => [
             {
                 accessorKey: 'name',
                 header: 'Name',
-                cell: ({ row }) => <span className="block truncate max-w-60 font-semibold">{row.original.name}</span>,
+                cell: ({ row }) => (
+                    <Button
+                        variant="link-foreground"
+                        onClick={() => selectAccount(row.original.id)}
+                        data-attr="service-account-open"
+                    >
+                        <span className="block truncate max-w-60 font-semibold">{row.original.name}</span>
+                    </Button>
+                ),
             },
             {
                 accessorKey: 'is_active',
@@ -38,7 +46,7 @@ export function QuillServiceAccountsTable(props: ServiceAccountsLogicProps): JSX
                 cell: ({ row }) => <TZLabel time={row.original.created_at} />,
             },
         ],
-        []
+        [selectAccount]
     )
 
     return (

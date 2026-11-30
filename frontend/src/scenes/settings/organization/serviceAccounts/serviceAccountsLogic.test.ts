@@ -34,7 +34,7 @@ describe('serviceAccountsLogic', () => {
         expect(logic.values.filteredAccounts.map((item) => item.id)).toEqual(['second'])
     })
 
-    it('keeps a failed form open and closes it after a successful retry', async () => {
+    it('keeps a failed form open and opens the created account after retry', async () => {
         let fail = true
         const bodies: unknown[] = []
         useMocks({
@@ -67,5 +67,19 @@ describe('serviceAccountsLogic', () => {
         await expectLogic(logic, () => logic.actions.submitNewAccount()).toDispatchActions(['submitNewAccountSuccess'])
         expect(bodies).toEqual([{ name: 'Build runner' }, { name: 'Build runner' }])
         expect(logic.values.creating).toBe(false)
+        expect(logic.values.selectedAccountId).toBe(account.id)
+        expect(router.values.searchParams.service_account).toBe(account.id)
+        logic.actions.selectAccount(null)
+        expect(router.values.searchParams.service_account).toBeUndefined()
+    })
+
+    it('restores selection from a detail link and browser navigation', () => {
+        useMocks({ get: { '/api/organizations/:organization_id/service_accounts/': { results: [], next: null } } })
+        router.actions.push(`/settings/organization-members?service_account=${account.id}#service-accounts`)
+        const logic = serviceAccountsLogic({ organizationId: 'org-one' })
+        logic.mount()
+        expect(logic.values.selectedAccountId).toBe(account.id)
+        router.actions.push('/settings/organization-members#service-accounts')
+        expect(logic.values.selectedAccountId).toBeNull()
     })
 })

@@ -7,6 +7,7 @@ import { mswDecorator } from '~/mocks/browser'
 
 import { userEvent } from 'storybook/test'
 
+import { ServiceAccountDetails } from './ServiceAccountDetails'
 import { ServiceAccountsTable } from './ServiceAccountsTable'
 
 const account = {
@@ -27,6 +28,20 @@ const meta: Meta<typeof ServiceAccountsTable> = {
         mswDecorator({
             get: {
                 '/api/organizations/:organization_id/service_accounts/': { results: [account], next: null },
+                '/api/organizations/:organization_id/service_accounts/:id/': account,
+                '/api/organizations/:organization_id/service_accounts/:id/api_keys/': [
+                    {
+                        id: 'example-key',
+                        label: 'Build reports',
+                        mask_value: 'phx_...demo',
+                        scopes: ['insight:read'],
+                        scoped_teams: null,
+                        scoped_organizations: null,
+                        created_at: '2026-01-02T00:00:00Z',
+                        last_used_at: null,
+                        expires_at: null,
+                    },
+                ],
             },
             post: { '/api/organizations/:organization_id/service_accounts/': [201, account] },
         }),
@@ -37,12 +52,19 @@ export default meta
 type Story = StoryObj<typeof ServiceAccountsTable>
 
 export const List: Story = {}
+export const Details: Story = {
+    render: ({ organizationId }) => <ServiceAccountDetails organizationId={organizationId} accountId={account.id} />,
+}
 export const Create: Story = {
     play: async ({ canvasElement }) => {
         await userEvent.click(await within(canvasElement).findByText('Create service account'))
     },
 }
 export const QuillList: Story = { parameters: { featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV] } }
+export const QuillDetails: Story = {
+    ...Details,
+    parameters: { ...Details.parameters, featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV] },
+}
 export const QuillCreate: Story = { ...Create, parameters: { featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV] } }
 export const Empty: Story = {
     decorators: [
