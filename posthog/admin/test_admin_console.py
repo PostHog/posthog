@@ -122,6 +122,7 @@ from posthog.paging import (
 )
 from posthog.session.models import Session
 from posthog.session_recordings.models.session_recording_event import SessionRecordingViewed
+from posthog.templatetags.admin_console import opens_django_admin
 from posthog.test.api_keys import create_project_secret_api_key
 
 from products.posthog_ai.backend.models.assistant import Conversation
@@ -781,6 +782,21 @@ class TestAdminConsoleOverriddenAdminViews(BaseTest):
             match.func(request, *match.args, **match.kwargs)
 
 
+class TestAdminConsoleDjangoAdminLinks(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("raw_record", "/admin/posthog/team/7/change/", True),
+            ("django_admin_home", "/admin/", True),
+            ("console_page", "/admin/console/teams/7/", False),
+            ("app_page", "/project/7/insights", False),
+            ("other_site", "https://example.com/admin/", False),
+            ("no_link", None, False),
+        ]
+    )
+    def test_only_links_into_django_admin_get_the_mark(self, _name: str, href: str | None, expected: bool) -> None:
+        assert opens_django_admin(href) is expected
+
+
 class TestAdminConsoleLongFacts(SimpleTestCase):
     @parameterized.expand(
         [
@@ -1015,6 +1031,15 @@ class TestAdminConsoleViews(BaseTest):
         for panel in console.panels_for(record):
             assert escape(panel.title) in content, f"{panel.key} is missing from the {record} page"
             assert len(panel.facts(obj)) <= MAX_FACTS_PER_PANEL, f"{panel.key} shows too many facts"
+
+    def test_a_record_page_marks_only_its_link_into_django_admin(self) -> None:
+        content = self.client.get(f"/admin/console/teams/{self.team.pk}/").content.decode()
+
+        raw_record = re.search(
+            rf'href="/admin/posthog/team/{self.team.pk}/change/"\s+target="_blank"[^>]*>(.*?)</a>', content, re.S
+        )
+        assert raw_record is not None and "Django admin" in raw_record.group(1)
+        assert not re.search(rf'href="/admin/console/organizations/{self.organization.pk}/"\s+target=', content)
 
     def test_record_pages_link_their_related_records(self) -> None:
         self.organization_membership.level = OrganizationMembership.Level.OWNER
