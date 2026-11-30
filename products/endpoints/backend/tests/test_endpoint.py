@@ -1375,6 +1375,17 @@ class TestEndpointTags(ClickhouseTestMixin, APIBaseTest):
         self.assertEqual(sorted(response_data["tags"]), ["alpha", "beta"])
         self.assertEqual(Tag.objects.filter(team_id=self.team.id).count(), 2)
 
+        logs = list(
+            ActivityLog.objects.filter(team_id=self.team.id, scope="Endpoint", item_id=response_data["id"]).values(
+                "activity", "detail"
+            )
+        )
+        self.assertEqual([log["activity"] for log in logs], ["created"], logs)
+        self.assertEqual(
+            [(c["field"], c["after"]) for c in logs[0]["detail"]["changes"]],
+            [("tags", ["alpha", "beta"])],
+        )
+
     def test_create_without_tags_returns_empty_list(self):
         response_data = self._create("ep_no_tags")
         self.assertEqual(response_data["tags"], [])
@@ -1390,6 +1401,15 @@ class TestEndpointTags(ClickhouseTestMixin, APIBaseTest):
 
         self.assertEqual(status.HTTP_200_OK, response.status_code, response.json())
         self.assertEqual(response.json()["tags"], ["gamma"])
+
+        logs = list(
+            ActivityLog.objects.filter(team_id=self.team.id, scope="Endpoint", activity="updated").values("detail")
+        )
+        self.assertEqual(len(logs), 1, logs)
+        self.assertEqual(
+            [(c["field"], c["before"], c["after"]) for c in logs[0]["detail"]["changes"]],
+            [("tags", ["alpha", "beta"], ["gamma"])],
+        )
 
     def test_patch_with_empty_list_clears_tags(self):
         from posthog.models import Tag
