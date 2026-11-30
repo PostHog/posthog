@@ -5,7 +5,8 @@ import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 import { AccessControlLevel, AccessControlResourceType } from '~/types'
 
-import { dashboardSceneLogic } from './dashboardSceneLogic'
+import { savedDashboardLogic } from '../dashboard/saved/savedDashboardLogic'
+import { dashboardSceneLogic, savedDashboardLogicProps } from './dashboardSceneLogic'
 
 describe('dashboardSceneLogic', () => {
     let logic: ReturnType<typeof dashboardSceneLogic.build>
@@ -35,6 +36,27 @@ describe('dashboardSceneLogic', () => {
         logic.actions.applyDashboardEdit({ edit: 'addTab', title: 'New tab' })
 
         expect(logic.values.activeTab!.title).toBe('New tab')
+    })
+
+    it('goes back to the tab that was showing when an opened board is undone', () => {
+        logic.actions.applyDashboardEdit({ edit: 'addTab', title: 'New tab' })
+        const shown = logic.values.activeTab!.id
+        const tab = logic.values.dashboard!.tabs.find((candidate) => candidate.id === shown)!
+        logic.actions.openDashboard({
+            ...logic.values.dashboard!,
+            tabs: [
+                { ...tab, id: 'imported-1' },
+                { ...tab, id: 'imported-2' },
+            ],
+        })
+        expect(logic.values.activeTabId).toBe('imported-1')
+        logic.actions.setActiveTab('imported-2')
+
+        savedDashboardLogic(savedDashboardLogicProps({})).actions.undo()
+        expect(logic.values.activeTabId).toBe(shown)
+
+        savedDashboardLogic(savedDashboardLogicProps({})).actions.redo()
+        expect(logic.values.activeTabId).toBe('imported-2')
     })
 
     it('keeps the tab asked for in the URL while the board loads', async () => {

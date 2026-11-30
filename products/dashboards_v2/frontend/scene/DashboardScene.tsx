@@ -1,6 +1,6 @@
 import { BindLogic, useActions, useValues } from 'kea'
 import { router } from 'kea-router'
-import { useMemo, useRef } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 
 import { Button, Spinner } from '@posthog/quill'
 import { ChartThemeProvider } from '@posthog/quill-charts'
@@ -25,6 +25,8 @@ import { SaveStatus } from '../dashboard/saved/SaveStatus'
 import { ANALYTICS_FILTER_TYPES } from '../filters/analytics/analyticsFilterTypes'
 import { useDashboardFilters } from '../filters/useDashboardFilters'
 import { runSampleQuery } from '../fixtures/runSampleQuery'
+import { ImportDashboardDialog } from '../import/ImportDashboardDialog'
+import type { MenuAction } from '../menu/menuAction'
 import type { ChartBackgroundColor } from '../panels/chart/ChartPanel'
 import { createChartPanel } from '../panels/chart/createChartPanel'
 import { ACCENT_COLORS } from '../panels/core/accentColors'
@@ -70,7 +72,8 @@ function DashboardV2(): JSX.Element {
     const { dashboard, disabledReasonFor, canUndo, canRedo, unavailable } = useValues(savedDashboardLogic)
     const { undo, redo, loadBoard } = useActions(savedDashboardLogic)
     const { activeTabId, activeTab } = useValues(dashboardSceneLogic)
-    const { applyDashboardEdit, setActiveTab } = useActions(dashboardSceneLogic)
+    const { applyDashboardEdit, setActiveTab, openDashboard } = useActions(dashboardSceneLogic)
+    const [importing, setImporting] = useState(false)
     const { featureFlags } = useValues(featureFlagLogic)
     // The app theme adds the tooltip z-index above app overlays and the Storybook snapshot switch.
     const chartTheme = useChartTheme()
@@ -119,6 +122,23 @@ function DashboardV2(): JSX.Element {
         types: runsRealQueries ? undefined : ANALYTICS_FILTER_TYPES,
         time: { timezone },
     })
+    const dashboardActions = useCallback(
+        (actions: MenuAction[]): MenuAction[] => [
+            {
+                key: 'import',
+                label: 'Import from Grafana or New Relic',
+                dataAttr: 'dashboard-v2-import-open-dialog',
+                // Without real queries, charts show sample numbers, which would pass as the imported board's own.
+                disabledReason: runsRealQueries
+                    ? disabledReasonFor('addTab')
+                    : 'Importing needs live queries, which are not on for you yet',
+                onSelect: () => setImporting(true),
+                group: 'dashboard',
+            },
+            ...actions,
+        ],
+        [disabledReasonFor, runsRealQueries]
+    )
     if (!dashboard) {
         return unavailable ? (
             <DashboardUnavailable
@@ -156,6 +176,7 @@ function DashboardV2(): JSX.Element {
                 onEdit={applyDashboardEdit}
                 onActiveTabChange={setActiveTab}
                 history={{ canUndo, canRedo, onUndo: undo, onRedo: redo }}
+                dashboardActions={dashboardActions}
                 refresh={{}}
                 filters={filters}
                 timeRange={timeRange}
@@ -175,6 +196,15 @@ function DashboardV2(): JSX.Element {
                 }
             />
             <SaveConflictDialog />
+            <ImportDashboardDialog
+                open={importing}
+                onClose={() => setImporting(false)}
+                onOpenBoard={(imported) => {
+                    openDashboard(imported)
+                    // A time range picked on the last board would hide the one the import saved.
+                    timeRange?.onChange(undefined)
+                }}
+            />
         </ChartThemeProvider>
     )
 }

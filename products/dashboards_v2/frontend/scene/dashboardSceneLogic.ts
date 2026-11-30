@@ -44,12 +44,21 @@ export interface dashboardSceneLogicActions {
         edit: DashboardEdit
         view: View | undefined
     } // saved
+    openSavedDashboard: (dashboard: Dashboard) => {
+        dashboard: Dashboard
+    } // saved
+    stepHistory: (step: 'back' | 'forward') => {
+        step: 'back' | 'forward'
+    } // saved
     applyDashboardEdit: (
         edit: DashboardEdit,
         view?: View
     ) => {
         edit: DashboardEdit
         view: View | undefined
+    }
+    openDashboard: (dashboard: Dashboard) => {
+        dashboard: Dashboard
     }
     setActiveTab: (tabId: string | null) => {
         tabId: string | null
@@ -71,6 +80,10 @@ export type dashboardSceneLogicType = MakeLogicType<
     dashboardSceneLogicMeta
 >
 
+// History holds only boards, so stepping onto a board whose tabs don't include the selected one (an import and its
+// undo) reselects the tab last shown on that board.
+const tabWhenLeft = new WeakMap<Dashboard, string>()
+
 /** The scene's own layer over `savedDashboardLogic`: which tab shows, kept in the URL. */
 export const dashboardSceneLogic = kea<dashboardSceneLogicType>([
     props({} as DashboardSceneLogicProps),
@@ -78,11 +91,19 @@ export const dashboardSceneLogic = kea<dashboardSceneLogicType>([
     path((key) => ['products', 'dashboardsV2', 'scene', 'dashboardSceneLogic', key]),
     connect((props: DashboardSceneLogicProps) => {
         const saved = savedDashboardLogic(savedDashboardLogicProps(props))
-        return { values: [saved, ['dashboard']], actions: [saved, ['applyDashboardEdit as applySavedEdit']] }
+        return {
+            values: [saved, ['dashboard']],
+            actions: [
+                saved,
+                ['applyDashboardEdit as applySavedEdit', 'openDashboard as openSavedDashboard', 'stepHistory'],
+            ],
+        }
     }),
     actions({
         applyDashboardEdit: (edit: DashboardEdit, view?: View) => ({ edit, view }),
         setActiveTab: (tabId: string | null) => ({ tabId }),
+        /** Shows an imported dashboard in place of this one, on its first tab. */
+        openDashboard: (dashboard: Dashboard) => ({ dashboard }),
     }),
     reducers({
         activeTabId: [null as string | null, { setActiveTab: (_, { tabId }) => tabId }],
@@ -108,6 +129,29 @@ export const dashboardSceneLogic = kea<dashboardSceneLogicType>([
             }
             if (edit.edit === 'addTab') {
                 actions.setActiveTab(next.tabs[next.tabs.length - 1].id)
+            }
+        },
+        openDashboard: ({ dashboard }) => {
+            const { dashboard: before, activeTab } = values
+            actions.openSavedDashboard(dashboard)
+            const next = values.dashboard
+            if (!next || next === before) {
+                return
+            }
+            if (before && activeTab) {
+                tabWhenLeft.set(before, activeTab.id)
+            }
+            actions.setActiveTab(activeGridTab(next, null).id)
+        },
+        setActiveTab: () => {
+            if (values.dashboard && values.activeTab) {
+                tabWhenLeft.set(values.dashboard, values.activeTab.id)
+            }
+        },
+        stepHistory: () => {
+            const { activeTabId, dashboard } = values
+            if (dashboard && activeTabId !== null && !dashboard.tabs.some((tab) => tab.id === activeTabId)) {
+                actions.setActiveTab(tabWhenLeft.get(dashboard) ?? activeGridTab(dashboard, null).id)
             }
         },
     })),
