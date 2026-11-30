@@ -1,5 +1,6 @@
 ---
 name: signals-scout-web-vitals
+disable-model-invocation: true
 scout-display-name: Web vitals
 description: >
   Signals scout for Core Web Vitals (`$web_vitals`). Watches each page's p75 LCP / INP / CLS /
@@ -16,6 +17,7 @@ allowed_tools:
   - emit_report
   - edit_report
 metadata:
+  audience: scout
   owner_team: signals
   scope: web_vitals
 scout-precheck-query: |

@@ -25,6 +25,7 @@ from urllib.parse import urlparse
 from django.conf import settings
 
 import requests
+import structlog
 
 from posthog.dataclasses import frozen
 from posthog.llm.gateway_client import AIGatewayConfig, ai_gateway_headers, resolve_ai_gateway_config
@@ -37,7 +38,10 @@ from posthog.security.llm_prompt_sanitization import (
 from products.aeo.backend.brand import names_brand
 from products.aeo.backend.facade.contracts import CheckMode
 
+logger = structlog.get_logger(__name__)
+
 GATEWAY_TIMEOUT_SECONDS = 420  # web-search turns routinely take 10-60s, and multi-search answers several minutes
+AI_VISIBILITY_AI_PRODUCT = "ai_visibility"
 # Engine ids are stored on every check, so renaming one splits its history in two.
 CLAUDE_WEB_SEARCH = "claude-web-search"
 OPENAI_WEB_SEARCH = "openai-web-search"
@@ -53,7 +57,11 @@ EXA_ANSWER_URL = "https://api.exa.ai/answer"
 # blocks through unchanged on the native /messages path.
 ANTHROPIC_WEB_SEARCH_TOOL_TYPE = "web_search_20260209"
 MAX_WEB_SEARCHES_PER_PROMPT = 3
-MAX_ANSWER_TOKENS = 4096
+# A cap bounds what an engine may write, not what it usually writes, so a higher cap costs more only on an
+# answer that the lower cap would cut. A cut Claude answer that has not cited yet fails the check.
+# Target: room for a 40,000-character answer, plus OpenAI's reasoning tokens.
+CLAUDE_MAX_OUTPUT_TOKENS = 12000
+PERPLEXITY_MAX_OUTPUT_TOKENS = 4096
 # Reasoning models spend output budget on reasoning before emitting the annotated
 # answer; too small a cap yields incomplete, citation-less responses that would
 # otherwise read as "not cited".
@@ -63,7 +71,10 @@ OPENAI_MAX_OUTPUT_TOKENS = 12000
 MAX_URLS_PER_CHECK = 40
 MAX_QUERIES_PER_CHECK = 10
 MAX_ERROR_LENGTH = 500
-MAX_ANSWER_TEXT_LENGTH = 8000
+# Sized to what the largest output cap above lets an engine write, so an answer is stored whole and the
+# brand matching sees every brand it names. Postgres stores a long value out of line (TOAST), and no index
+# includes this column.
+MAX_ANSWER_TEXT_LENGTH = 60000
 # Longest prompt seeding will keep and a check event will record. Above the
 # signup free-text limit, so no real user-reported prompt is dropped, and far
 # below anything that would inflate an engine call. Seeding imports this, so the
@@ -88,6 +99,7 @@ class CitationCheck:
     # Engine-reported cost (Exa, and Perplexity when its response carries usage.cost). Gateway
     # engines also report cost on their $ai_generation event, which joins on trace_id.
     cost_usd: float | None = None
+    billed_searches: int | None = None
     trace_id: str | None = None
     error: str | None = None
 
@@ -105,6 +117,7 @@ class ParsedAnswer:
     retrieved_urls: list[str] = field(default_factory=list)
     search_queries: list[str] = field(default_factory=list)
     cost_usd: float | None = None
+    billed_searches: int | None = None
 
 
 class CitationEngine(Protocol):
@@ -178,6 +191,30 @@ class _SharedBackoff:
 
 GATEWAY_BACKOFF = _SharedBackoff()
 
+CREDIT_REFUSAL_DENIAL = "credit_bucket_exhausted"
+
+
+class AICreditsExhausted(Exception):
+    pass
+
+
+def gateway_request_headers(
+    gateway: AIGatewayConfig, *, trace_id: str, properties: dict[str, str], anthropic: bool = False
+) -> dict[str, str]:
+    headers = {
+        "Authorization": f"Bearer {gateway.api_key}",
+        **(ai_gateway_headers(ai_product=AI_VISIBILITY_AI_PRODUCT, trace_id=trace_id, properties=properties) or {}),
+    }
+    if anthropic:
+        headers["anthropic-version"] = "2023-06-01"
+    return headers
+
+
+def raise_for_gateway_status(response: requests.Response) -> None:
+    if response.status_code == 402 and response.headers.get("X-PostHog-Denial", "").startswith(CREDIT_REFUSAL_DENIAL):
+        raise AICreditsExhausted(response.headers["X-PostHog-Denial"])
+    response.raise_for_status()
+
 
 def gateway_post_json(
     session: requests.Session,
@@ -187,14 +224,15 @@ def gateway_post_json(
     timeout: int = GATEWAY_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
     """POST and decode JSON, retrying throttled and transient errors a bounded number of
-    times; raises requests.RequestException once the attempts run out or on any other failure."""
+    times; raises requests.RequestException once the attempts run out or on any other failure,
+    and AICreditsExhausted when the gateway refuses the team for lack of AI credits."""
     for attempt in range(GATEWAY_MAX_ATTEMPTS):
         GATEWAY_BACKOFF.wait()
         response = session.post(url, headers=headers, json=payload, timeout=timeout)
         if response.status_code in RETRYABLE_STATUS_CODES and attempt < GATEWAY_MAX_ATTEMPTS - 1:
             GATEWAY_BACKOFF.pause(_retry_delay_seconds(response, attempt))
             continue
-        response.raise_for_status()
+        raise_for_gateway_status(response)
         return response.json()
     raise AssertionError("unreachable: the last attempt returns or raises")
 
@@ -274,9 +312,11 @@ def parse_openai_responses_citations(body: dict[str, Any]) -> ParsedAnswer:
         item_type = item.get("type")
         if item_type == "web_search_call":
             action = item.get("action")
-            query = action.get("query") if isinstance(action, dict) else None
-            if query:
-                queries.append(str(query))
+            if isinstance(action, dict):
+                item_queries = action.get("queries")
+                if not (isinstance(item_queries, list) and item_queries):
+                    item_queries = [action.get("query")]
+                queries.extend(str(query) for query in item_queries if query)
         elif item_type == "message":
             for content in item.get("content") or []:
                 if content.get("type") != "output_text":
@@ -286,7 +326,30 @@ def parse_openai_responses_citations(body: dict[str, Any]) -> ParsedAnswer:
                     if annotation.get("type") == "url_citation" and annotation.get("url"):
                         cited.append(str(annotation["url"]))
 
-    return ParsedAnswer(answer_text="".join(answer_parts), cited_urls=_dedupe_urls(cited), search_queries=queries)
+    return ParsedAnswer(
+        answer_text="".join(answer_parts),
+        cited_urls=_dedupe_urls(cited),
+        search_queries=queries,
+        billed_searches=openai_billed_searches(body),
+    )
+
+
+def openai_billed_searches(body: dict[str, Any]) -> int:
+    """How many web searches OpenAI billed for one response.
+
+    A response can hold a `web_search_call` item that never ran, left with status `searching` when
+    `max_tool_calls` stopped it, so the items alone overcount. `tool_usage.web_search.num_requests` is
+    the billed count; a body without it counts the completed items."""
+    tool_usage = body.get("tool_usage")
+    web_search = tool_usage.get("web_search") if isinstance(tool_usage, dict) else None
+    num_requests = web_search.get("num_requests") if isinstance(web_search, dict) else None
+    if isinstance(num_requests, int) and not isinstance(num_requests, bool):
+        return num_requests
+    return sum(
+        1
+        for item in body.get("output") or []
+        if item.get("type") == "web_search_call" and item.get("status") == "completed"
+    )
 
 
 def _has_answer_text(body: dict[str, Any]) -> bool:
@@ -522,6 +585,7 @@ def build_check_fields(
         "target_best_position": target_position(check.cited_urls, target_domains),
         "top_cited_domains": _safe_values(top_domains(check.cited_urls)),
         "cost_usd": check.cost_usd,
+        "billed_searches": check.billed_searches,
         "gateway_trace_id": check.trace_id,
     }
 
@@ -552,7 +616,7 @@ class ClaudeWebSearchEngine:
     def run(self, prompt: str, *, trace_id: str, custom_properties: dict[str, str]) -> CitationCheck:
         payload: dict[str, Any] = {
             "model": self.model,
-            "max_tokens": MAX_ANSWER_TOKENS,
+            "max_tokens": CLAUDE_MAX_OUTPUT_TOKENS,
             "messages": [{"role": "user", "content": prompt}],
         }
         if self.mode == CheckMode.WEB_SEARCH:
@@ -568,11 +632,9 @@ class ClaudeWebSearchEngine:
                     "allowed_callers": ["direct"],
                 }
             ]
-        headers = {
-            "Authorization": f"Bearer {self._gateway.api_key}",
-            "anthropic-version": "2023-06-01",
-            **(ai_gateway_headers(trace_id=trace_id, properties=custom_properties) or {}),
-        }
+        headers = gateway_request_headers(
+            self._gateway, trace_id=trace_id, properties=custom_properties, anthropic=True
+        )
         try:
             body = gateway_post_json(
                 self._sessions.get(), self._gateway.url.rstrip("/") + "/messages", headers, payload
@@ -596,10 +658,7 @@ def _post_gateway_responses(
     trace_id: str,
     custom_properties: dict[str, str],
 ) -> dict[str, Any]:
-    headers = {
-        "Authorization": f"Bearer {gateway.api_key}",
-        **(ai_gateway_headers(trace_id=trace_id, properties=custom_properties) or {}),
-    }
+    headers = gateway_request_headers(gateway, trace_id=trace_id, properties=custom_properties)
     return gateway_post_json(sessions.get(), gateway.url.rstrip("/") + "/responses", headers, payload)
 
 
@@ -626,18 +685,42 @@ class OpenAIWebSearchEngine:
         }
         if self.mode == CheckMode.WEB_SEARCH:
             payload["tools"] = [{"type": "web_search"}]
+            # The same search budget as the Claude engine's max_uses, so the two engines' citation rates compare.
+            payload["max_tool_calls"] = MAX_WEB_SEARCHES_PER_PROMPT
         try:
             body = _post_gateway_responses(
                 self._gateway, self._sessions, payload, trace_id=trace_id, custom_properties=custom_properties
             )
         except requests.RequestException as e:
             return self._check(trace_id, error=_request_error(e))
+        # Counted before the error check, because a response that ran out of budget mid-search was
+        # still billed for each search it ran.
+        billed = openai_billed_searches(body) if self.mode == CheckMode.WEB_SEARCH else None
+        self._warn_over_search_cap(billed)
         if (error := openai_response_error(body)) is not None:
-            return self._check(trace_id, error=error)
+            return self._check(trace_id, error=error, billed_searches=billed)
         return _answered_check(self, trace_id, parse_openai_responses_citations(body))
 
-    def _check(self, trace_id: str, *, error: str) -> CitationCheck:
-        return CitationCheck(engine=self.name, model=self.model, mode=self.mode, trace_id=trace_id, error=error)
+    def _warn_over_search_cap(self, searches: int | None) -> None:
+        # OpenAI does not always enforce max_tool_calls, and each search over the cap is billed.
+        if searches is not None and searches > MAX_WEB_SEARCHES_PER_PROMPT:
+            logger.warning(
+                "aeo_openai_search_cap_exceeded",
+                engine=self.name,
+                model=self.model,
+                count=searches,
+                cap=MAX_WEB_SEARCHES_PER_PROMPT,
+            )
+
+    def _check(self, trace_id: str, *, error: str, billed_searches: int | None = None) -> CitationCheck:
+        return CitationCheck(
+            engine=self.name,
+            model=self.model,
+            mode=self.mode,
+            trace_id=trace_id,
+            error=error,
+            billed_searches=billed_searches,
+        )
 
 
 def _answered_check(engine: CitationEngine, trace_id: str, parsed: ParsedAnswer) -> CitationCheck:
@@ -655,6 +738,7 @@ def _answered_check(engine: CitationEngine, trace_id: str, parsed: ParsedAnswer)
         retrieved_urls=parsed.retrieved_urls,
         search_queries=parsed.search_queries,
         answer_text=parsed.answer_text,
+        billed_searches=parsed.billed_searches,
     )
 
 
@@ -728,7 +812,7 @@ class PerplexityWebSearchEngine:
             # One research step is what Perplexity's own fast effort level uses with web_search.
             # Each extra step can run another billed search.
             "max_steps": 1,
-            "max_output_tokens": MAX_ANSWER_TOKENS,
+            "max_output_tokens": PERPLEXITY_MAX_OUTPUT_TOKENS,
         }
         try:
             body = _post_gateway_responses(

@@ -7,7 +7,7 @@ How the AI visibility data is written and read, and the rule that decides where 
 
 **Store a value when the answer is written. Count stored values when the page is read.**
 
-An answer holds up to 8,000 characters and a check row is wide, so a read that scans answer text or unpacks JSON for every check in a window gets slower with every run.
+An answer holds up to 60,000 characters and a check row is wide, so a read that scans answer text or unpacks JSON for every check in a window gets slower with every run.
 A page that people open rarely finds few of those rows in the database cache, so a wide read pays for cold disk reads as well.
 
 Two kinds of stored value follow different rules:
@@ -31,10 +31,13 @@ The catalog is small, so the join is cheap, and a relabel needs no recompute.
 | Brand catalog rows for newly cited domains                                      | After each run (`sync_brands_from_run` in `catalog.py`)                   | `posthog_aeo_brand`                                      | Never: the sync only inserts                         |
 | Brand sentiment and its scored sentences                                        | On the AEO Temporal queue, after each run and from a backlog every 10 min | The check row                                            | The reconcile clears them when the own brands change |
 | One row per brand an answer names, cites or retrieved                           | With the check (`write_check_brands` in `check_brands.py`)                | `posthog_aeo_check_brand`                                | That brand's name, aliases or domain change          |
-| Keyword matches                                                                 | At read, from the answer text                                             | Not stored                                               | Not applicable                                       |
+| One row per keyword an answer's prompt, searches or text contains               | With the check (`write_check_keywords` in `check_keywords.py`)            | `posthog_aeo_check_keyword`                              | Never: a keyword's text cannot change                |
 
-The last row breaks the rule.
-It is the slow read that remains.
+A new keyword has no rows for the answers stored before it.
+`enrich_aeo_check_keywords_task` matches its history right after it is added, the refresh starts the same pass for a keyword whose `history_matched_at` is null, and `backfill_aeo_check_keywords` does it on demand.
+The pass saves each keyword's place after every page, so a pass that its task's time limit stops resumes there.
+A check whose keyword write failed keeps a null `keywords_matched_at`, and the same pass writes its rows against the whole list.
+The match runs in SQL with the expressions the report ran at read time, so the rows count what the report counted.
 
 ### Brand rows
 
@@ -47,6 +50,7 @@ The runner writes the rows with the check, against the catalog of that moment.
 
 - After every run, once the brand sync added the domains the run cited, it resolves the brands the sync added over the history, and the run's checks again.
 - About a minute after a person adds a brand or changes a name or alias, it resolves that brand over the history. A brand whose `mentions_key` is not the hash of its identity waits for that pass. Kind and status only label the rows, so a relabel needs no pass.
+  The pass reads only the checks whose text, cited hosts or retrieved URLs hold one of the brand's names or its domain, or that have a row for the brand already. It reads the history a bounded range at a time and saves its place after each page and each range, so a pass that its task's time limit stops resumes there, even before its first match.
 - When the refresh finds a check without `brands_resolved_at` or a waiting brand, it starts the task instead of storing results. A backfill first gives every cited domain a catalog row, so each cited brand has an entity. `backfill_aeo_check_brands` does the same on demand.
 
 A row is replaced, never added to, so a pass that runs twice writes the same rows.
@@ -59,12 +63,13 @@ A check that carries the current key is correct for the current own brands, so a
 
 ## Reads and the indexes that serve them
 
-| Read                                                                   | Served by                                                               | Columns it may use                                                                                                                                             |
-| ---------------------------------------------------------------------- | ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Counts over a window: checks, citations, mentions, failures, positions | `aeo_check_window_cover_idx`                                            | `team_id`, `created_at`, `id`, `mode`, `engine`, `prompt_id`, `prompt_topic`, `check_failed`, `cited`, `names_brand`, `prompt_branded`, `target_best_position` |
-| The latest check of each prompt and engine                             | `aeo_check_latest_idx`                                                  | `team_id`, `prompt_id`, `engine`, `created_at`, `id`                                                                                                           |
-| Cited domains and pages                                                | `aeo_check_citation_window_idx`, joined to `aeo_check_window_cover_idx` | `team_id`, `created_at`, `citation_check_id`, `host`, `domain`. A read that needs `url` loads the narrow citation rows                                         |
-| Searches the engines ran                                               | `aeo_check_search_window_idx`, joined to `aeo_check_window_cover_idx`   | `team_id`, `created_at`, `citation_check_id`, `query`                                                                                                          |
+| Read                                                                   | Served by                                                                                                                                                                | Columns it may use                                                                                                                                             |
+| ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Counts over a window: checks, citations, mentions, failures, positions | `aeo_check_window_cover_idx`                                                                                                                                             | `team_id`, `created_at`, `id`, `mode`, `engine`, `prompt_id`, `prompt_topic`, `check_failed`, `cited`, `names_brand`, `prompt_branded`, `target_best_position` |
+| The latest check of each prompt and engine                             | `aeo_check_latest_idx`                                                                                                                                                   | `team_id`, `prompt_id`, `engine`, `created_at`, `id`                                                                                                           |
+| Cited domains and pages                                                | `aeo_check_citation_window_idx`, joined to `aeo_check_window_cover_idx`                                                                                                  | `team_id`, `created_at`, `citation_check_id`, `host`, `domain`. A read that needs `url` loads the narrow citation rows                                         |
+| Searches the engines ran                                               | `aeo_check_search_window_idx`, joined to `aeo_check_window_cover_idx`                                                                                                    | `team_id`, `created_at`, `citation_check_id`, `query`                                                                                                          |
+| One search's cited domains, related searches and prompts               | `aeo_check_search_window_idx` for the checks that ran it, then the citation and search rows of those checks by their unique indexes, which lead with `citation_check_id` | `citation_check_id`, `domain`, `query`                                                                                                                         |
 
 A count that stays inside its index's columns never reads the wide rows.
 A count that names one more column reads every row in the window in full, and loses the whole benefit.
@@ -109,8 +114,8 @@ Three narrow tables hold facts about each answer, written once and joined to the
 Each row copies `team_id` and `created_at` from its check, so a read finds the rows of a window in the table's own index.
 A read that narrows by engine, topic or the branded split joins them to `aeo_check_window_cover_idx`, which holds those columns.
 
-The cited URL, search and brand rows are built.
-The overview and the rankings read the cited URL and search rows; the rankings, the competitor suggestions and the keyword report read the brand rows.
+The cited URL, search, brand and keyword rows are built.
+The overview and the rankings read the cited URL and search rows; the rankings, the competitor suggestions and the keyword report read the brand rows; the keyword report reads the keyword rows.
 The reconcile after a run writes the fact rows once for checks recorded before the rows existed, and `backfill_aeo_check_facts` does the same on demand.
 Until then such a check counts no citations and no searches.
 
@@ -119,6 +124,7 @@ Until then such a check counts no citations and no searches.
 | Cited URLs     | Check and cited URL                                  | With the check | Unpacking `cited_urls` and `top_cited_domains` at read |
 | Search queries | Check and normalized search query                    | With the check | Unpacking and normalizing `search_queries` at read     |
 | Brands         | Check and catalog brand it names, cites or retrieved | With the check | Matching each brand's pattern against the answer text  |
+| Keywords       | Check and keyword it contains                        | With the check | Scanning each answer's text for every keyword at read  |
 
 - A brand row only resolves the catalog's brands, so a company the catalog does not have is not counted until the brand sync or a person adds it, and then its pass fills its history.
 - A change to the parser reprocesses every answer: clear `brands_resolved_at` and let the refresh start the backfill.
