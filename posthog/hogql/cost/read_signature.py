@@ -285,6 +285,8 @@ class _ReadCollector:
         ]
         join = node.select_from
         while join is not None:
+            # Each join copies every earlier alias, so a long join chain is charged for that quadratic copying.
+            self.budget.spend(len(sources))
             preceding = frozenset(source.alias for source in sources)
             source = self._source(join, ctes)
             if source is not None:
