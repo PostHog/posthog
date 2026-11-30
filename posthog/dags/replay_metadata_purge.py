@@ -194,6 +194,18 @@ def _count_readable_rows(
     return count
 
 
+def _count_sessions_with_live_rows(
+    client: Client, dictionary: WorklistDictionary, query_settings: dict[str, str | int]
+) -> int:
+    [[count]] = client.execute(
+        f"SELECT uniqExact(team_id, session_id) FROM {settings.CLICKHOUSE_DATABASE}.{SESSION_REPLAY_EVENTS_DISTRIBUTED_TABLE} "
+        "WHERE dictHas(%(dictionary)s, (team_id, session_id)) AND is_deleted = 0",
+        {"dictionary": dictionary.qualified_name},
+        settings=query_settings,
+    )
+    return count
+
+
 def _count_restored_sessions(
     client: Client, dictionary: WorklistDictionary, query_settings: dict[str, str | int]
 ) -> int:
@@ -434,12 +446,33 @@ def delete_deleted_sessions(
             raise dagster.Failure(f"{restored} worklist session(s) were restored after the snapshot")
 
         _delete_and_verify(context, cluster, run, dictionary, rows="is_deleted = 0")
-        _delete_and_verify(context, cluster, run, dictionary, rows="1")
+        # A block ingested after the snapshot can merge into an original row and lift its _timestamp past the
+        # bound, so that row survives the delete. Deleting the markers then would show the recording again with
+        # nothing left to find it by. Keeping them hides it, and a later run purges the session once the late
+        # row is past the grace period.
+        live = cluster.any_host_by_role(
+            partial(
+                _count_sessions_with_live_rows, dictionary=dictionary, query_settings=_verify_settings(context, run)
+            ),
+            NodeRole.DATA,
+            Workload.OFFLINE,
+        ).result()
+        if live:
+            context.log.warning(
+                f"Keeping the deletion markers: {live} session(s) still have rows written after the snapshot"
+            )
+        else:
+            _delete_and_verify(context, cluster, run, dictionary, rows="1")
     except Exception:
         _kill_and_drop_run_assets(cluster, run.worklist)
         raise
 
-    context.add_output_metadata({"sessions_purged": dagster.MetadataValue.int(run.session_count)})
+    context.add_output_metadata(
+        {
+            "sessions_purged": dagster.MetadataValue.int(run.session_count),
+            "markers_kept_for_late_rows": dagster.MetadataValue.int(live),
+        }
+    )
     return run
 
 
