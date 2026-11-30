@@ -248,13 +248,15 @@ class TestCreatePostHogCodeTaskForRepoActivity(TestCase):
 
     @parameterized.expand(
         [
-            ("setting_unavailable", False, None, False, None),
-            ("never_picked", True, None, False, True),
-            ("off", True, "off", False, True),
-            ("until_someone_joins", True, "until_join", False, None),
+            ("setting_unavailable", False, None, None, None),
+            ("never_picked", True, None, None, True),
+            ("off", True, "off", None, True),
+            ("until_someone_joins", True, "until_join", None, None),
             # Replies already in the thread reach the task's context, so their authors have joined.
-            ("until_someone_joins_in_a_thread_others_wrote_in", True, "until_join", True, True),
-            ("always", True, "always", True, None),
+            ("until_someone_joins_in_a_thread_others_wrote_in", True, "until_join", "U_CAROL", True),
+            # Another app's post has no Slack user, and someone may have written its text.
+            ("until_someone_joins_in_a_thread_an_app_wrote_in", True, "until_join", "", True),
+            ("always", True, "always", "U_CAROL", None),
         ]
     )
     @patch("products.tasks.backend.facade.temporal.dispatch_task_processing_workflow")
@@ -303,18 +305,24 @@ class TestCreatePostHogCodeTaskForRepoActivity(TestCase):
                 self.user.id,
                 inputs.event,
                 [
+                    SlackThreadMessage(user="Alert bot", user_id="", text="checkout errors are up", ts="1234.5678"),
                     *(
-                        [SlackThreadMessage(user="Carol", user_id="U_CAROL", text="the build is red")]
-                        if others_wrote
+                        [
+                            SlackThreadMessage(
+                                user="Carol", user_id=others_wrote, text="the build is red", ts="1234.56785"
+                            )
+                        ]
+                        if others_wrote is not None
                         else []
                     ),
-                    SlackThreadMessage(user="Alice", user_id="U_ALICE", text="fix the tests"),
+                    SlackThreadMessage(user="Alice", user_id="U_ALICE", text="fix the tests", ts="1234.5679"),
                 ],
                 None,
             )
 
         mapping = SlackThreadTaskMapping.objects.get(channel="C123", thread_ts="1234.5678")
-        assert (mapping.others_joined_at is not None) is others_wrote
+        # The alert at the thread's root is what the owner started the task on, so it is not a join.
+        assert (mapping.others_joined_at is not None) is (others_wrote is not None)
         latest_run = self.Task.objects.get(team=self.team).latest_run
         assert latest_run is not None
         state = latest_run.state
@@ -1886,6 +1894,9 @@ class TestForwardPostHogCodeFollowupActivity(TestCase):
         if resumed:
             new_run = self.TaskRun.objects.get(id=mock_execute_workflow.call_args.kwargs["run_id"])
             assert new_run.state["codex_apps_disabled"] is True
+            # The session that had the apps holds what they returned, so the new run starts from the Slack thread.
+            assert "resume_from_run_id" not in new_run.state
+            assert "check the inbox" in new_run.state["initial_prompt_override"]
         else:
             mock_execute_workflow.assert_not_called()
         replies = [c.kwargs.get("text", "") for c in mock_slack.client.chat_postMessage.call_args_list]

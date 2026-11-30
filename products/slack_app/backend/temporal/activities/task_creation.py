@@ -942,7 +942,7 @@ def create_posthog_code_task_for_repo_activity(
 
     run_prefs = resolve_run_preferences(override=model_override, team_id=integration.team_id, user_id=user_id)
     # The thread is in the task's context, so anyone who already wrote in it counts as having joined.
-    other_authors = _other_thread_authors(thread_messages, slack_user_id)
+    other_authors = _other_thread_authors(thread_messages, slack_user_id, thread_ts=thread_ts)
     own_plan_state: dict[str, Any] = {}
     if mentioner := User.objects.filter(id=user_id, is_active=True).first():
         own_plan_state = _own_plan_state(
@@ -1480,7 +1480,9 @@ def forward_posthog_code_followup_activity(
         )
 
     new_watermark = update.watermark
-    if mapping.others_joined_at is None and _other_thread_authors(update.messages, mapping.mentioning_slack_user_id):
+    if mapping.others_joined_at is None and _other_thread_authors(
+        update.messages, mapping.mentioning_slack_user_id, thread_ts=thread_ts
+    ):
         # Messages that never tagged PostHog still reach the agent in the catch-up block, so their authors joined.
         mapping.others_joined_at = timezone.now()
         mapping.save(update_fields=["others_joined_at", "updated_at"])
@@ -1492,7 +1494,6 @@ def forward_posthog_code_followup_activity(
             post_slack_thread_reply(slack.client, channel=channel, thread_ts=thread_ts, text=_CHATGPT_APPS_HOLD_REPLY)
             return True
         if apps_handoff == ChatGPTAppsHandoff.STOPPED:
-            # The watermark stays put, so the new run's next follow-up still carries these messages.
             handled = _resume_task_with_new_run(
                 mapping,
                 task_run,
@@ -1504,9 +1505,7 @@ def forward_posthog_code_followup_activity(
                 event_text,
                 user_message_ts,
                 actor_user=actor_user,
-                user_text_prefix=f"{update.block}\n\n{followup_user_text_prefix or ''}"
-                if update.block
-                else followup_user_text_prefix,
+                user_text_prefix=followup_user_text_prefix,
                 model_override=model_override,
                 runtime_handoff=True,
             )
@@ -1677,9 +1676,48 @@ _CHATGPT_APPS_OFF_NOTICE = (
 )
 
 
-def _other_thread_authors(messages: Iterable[Any], creator_slack_user_id: str) -> set[str]:
-    """The people other than the thread's creator who wrote one of these messages. Bot posts carry no user."""
-    return {message.user_id for message in messages if message.user_id and message.user_id != creator_slack_user_id}
+def _other_thread_authors(messages: Iterable[Any], creator_slack_user_id: str, *, thread_ts: str) -> set[str]:
+    """Who other than the thread's creator wrote one of these messages.
+
+    A post by another app or workflow has no Slack user, and someone may have written its text, so it counts too.
+    The thread root does not: the creator chose to start the task on it. Our own bot's replies are filtered when
+    the thread is fetched.
+    """
+    authors: set[str] = set()
+    for message in messages:
+        if message.user_id:
+            if message.user_id != creator_slack_user_id:
+                authors.add(message.user_id)
+        elif message.ts != thread_ts:
+            authors.add(f"app:{message.ts}")
+    return authors
+
+
+_FRESH_SESSION_NOTE = (
+    "You are continuing this Slack thread in a new session. The earlier session is not available: the thread owner's "
+    "ChatGPT apps were turned off when someone else joined, and what those apps returned stays private. Use the "
+    "thread below for context, and ask the owner to share anything else you need."
+)
+
+
+def _fresh_session_prompt(
+    slack: Any, integration: Any, channel: str, thread_ts: str, user_message_ts: str | None, user_text: str
+) -> str:
+    """The first message of a run that starts without the previous session: the Slack thread, then the request.
+
+    The thread includes PostHog's own replies, because they are what the people in it already saw.
+    """
+    from products.slack_app.backend.services.slack_messages import collect_thread_messages  # noqa: PLC0415
+
+    try:
+        thread_messages = collect_thread_messages(slack, integration, channel, thread_ts, None)
+        update = build_thread_context_update(thread_messages, last_forwarded_ts=None, event_ts=user_message_ts)
+    except Exception:
+        logger.exception("slack_app_fresh_session_thread_fetch_failed", channel=channel, thread_ts=thread_ts)
+        return f"{_FRESH_SESSION_NOTE}\n\n{user_text}"
+    if not update.block:
+        return f"{_FRESH_SESSION_NOTE}\n\n{user_text}"
+    return f"{_FRESH_SESSION_NOTE}\n\n{update.block}\n\n{user_text}"
 
 
 def _tell_owner_chatgpt_apps_are_off(
@@ -2178,12 +2216,23 @@ def _resume_task_with_new_run(
     )
     extra_state.update(own_plan_state)
 
-    extra_state.update(tasks_facade.get_resume_snapshot_carry_state(previous_state))
-    extra_state["resume_from_run_id"] = str(previous_run.id)
+    # The run that had the owner's ChatGPT apps holds what they returned, in its conversation and in the sandbox
+    # snapshot. A run that drops the apps because someone else joined starts without either, from the Slack thread.
+    fresh_session = _live_run_has_chatgpt_apps(previous_run) and bool(own_plan_state.get("codex_apps_disabled"))
+    if not fresh_session:
+        extra_state.update(tasks_facade.get_resume_snapshot_carry_state(previous_state))
+        extra_state["resume_from_run_id"] = str(previous_run.id)
 
     previous_pr_url = (previous_run.output or {}).get("pr_url")
-    recovery_strategy = None if runtime_handoff else _terminal_recovery_strategy(previous_run)
-    initial_prompt_override = user_text if runtime_handoff else _build_terminal_recovery_prompt(previous_run, user_text)
+    recovery_strategy = None if runtime_handoff or fresh_session else _terminal_recovery_strategy(previous_run)
+    if fresh_session:
+        initial_prompt_override = _fresh_session_prompt(
+            slack, integration, channel, thread_ts, user_message_ts, user_text
+        )
+    elif runtime_handoff:
+        initial_prompt_override = user_text
+    else:
+        initial_prompt_override = _build_terminal_recovery_prompt(previous_run, user_text)
     if create_pr and previous_pr_url:
         initial_prompt_override = (
             f"[CONTEXT: This task already has an open pull request: {previous_pr_url}\n"
@@ -2333,7 +2382,12 @@ def _resume_task_with_new_run(
         return True
 
     mapping.task_run_id = new_run.id
-    mapping.save(update_fields=["task_run", "updated_at"])
+    update_fields = ["task_run", "updated_at"]
+    if fresh_session and user_message_ts:
+        # The new run read the whole thread up to this message, so the next catch-up starts after it.
+        mapping.last_forwarded_ts = user_message_ts
+        update_fields.append("last_forwarded_ts")
+    mapping.save(update_fields=update_fields)
     if (new_run.state or {}).get("codex_apps_disabled"):
         _tell_owner_chatgpt_apps_are_off(integration, slack, channel, thread_ts, mapping=mapping, task_run=previous_run)
 
