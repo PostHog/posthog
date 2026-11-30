@@ -61,9 +61,22 @@ const ExperimentActionExposureConfigSchema = z.object({
     properties: z.array(z.any()).optional(),
 })
 
+// The backend runs this config in the customer's warehouse and validates it. The MCP reads none of
+// its fields, so looseObject passes the stored config through whole instead of naming fields that
+// z.object would strip.
+const ExperimentWarehouseNativeExposureConfigSchema = z.looseObject({
+    kind: z.literal('ExperimentWarehouseNativeExposureConfig'),
+})
+
+const ExperimentActivationConfigSchema = z.union([
+    ExperimentEventExposureConfigSchema,
+    ExperimentActionExposureConfigSchema,
+])
+
 const ExperimentExposureConfigSchema = z.union([
     ExperimentEventExposureConfigSchema,
     ExperimentActionExposureConfigSchema,
+    ExperimentWarehouseNativeExposureConfigSchema,
 ])
 
 const ExperimentExposureCriteriaSchema = z.object({
@@ -72,7 +85,7 @@ const ExperimentExposureCriteriaSchema = z.object({
     exposure_config: ExperimentExposureConfigSchema.nullish(),
     // Zod 4 z.object strips unknown keys on parse, and getExposures round-trips the stored
     // criteria through this schema, so omitting a field here silently degrades the query.
-    activation_config: ExperimentExposureConfigSchema.nullish(),
+    activation_config: ExperimentActivationConfigSchema.nullish(),
     multiple_variant_handling: z.enum(['exclude', 'first_seen']).optional(),
 })
 
@@ -211,6 +224,7 @@ export type ExperimentHealthSummary = {
     findings: HealthFinding[]
     checks: HealthCheck[]
     setup?: Schemas.ExperimentHealthSetup
+    stale_before?: Schemas.ExperimentHealth['stale_before']
     exposures?: ExposureCounts
 }
 
@@ -514,7 +528,8 @@ export function transformExperimentHealth(
     experimentId: number,
     details: ExperimentHealthDetails,
     setup: Schemas.ExperimentHealthSetup | null,
-    exposures: ExperimentExposureQueryResponse | null
+    exposures: ExperimentExposureQueryResponse | null,
+    staleBefore: Schemas.ExperimentHealth['stale_before'] = null
 ): ExperimentHealthSummary {
     return {
         experiment_id: experimentId,
@@ -522,6 +537,7 @@ export function transformExperimentHealth(
         findings: details.findings,
         checks: details.checks,
         ...(setup ? { setup } : {}),
+        ...(staleBefore ? { stale_before: staleBefore } : {}),
         ...(exposures ? { exposures: exposureCounts(exposures) } : {}),
     }
 }

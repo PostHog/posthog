@@ -380,6 +380,7 @@ def _ensure_own_brand(team_id: int, request: SetupRequest) -> SetupStepState:
             team_id,
             str(existing.id),
             BrandUpdate(kind=BrandKind.OWN, status=BrandStatus.CONFIRMED, name=request.brand or None),
+            by_person=False,
         )
     else:
         create_brand(team_id, BrandCreate(domain=request.domain, kind=BrandKind.OWN, name=request.brand or None))
@@ -688,7 +689,12 @@ def reset(team_id: int) -> None:
             )
             # Inside the transaction, so a brand removed meanwhile rolls the whole reset back.
             for brand_id in list(setup_brands):
-                update_brand(team_id, str(brand_id), BrandUpdate(kind=BrandKind.UNKNOWN, status=BrandStatus.SUGGESTED))
+                update_brand(
+                    team_id,
+                    str(brand_id),
+                    BrandUpdate(kind=BrandKind.UNKNOWN, status=BrandStatus.SUGGESTED),
+                    by_person=False,
+                )
         bump_data_version_on_commit(team_id)
     finally:
         _save_job(team_id, SetupJob(id=job.id, status=SuggestionJobStatus.COMPLETED, steps=job.steps))
