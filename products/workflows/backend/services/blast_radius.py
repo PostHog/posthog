@@ -1,11 +1,10 @@
-"""Batch audience sizing and paging: the preview counts the editor shows, and the pages the Node
+"""Batch audience sizing: the preview counts the editor shows, and the account audience pages the Node
 batch resolver walks when it sends."""
 
 import json
 import hashlib
 from typing import Any
 
-from django.conf import settings
 from django.core.cache import cache
 
 from posthog.models.property import GroupTypeIndex
@@ -14,7 +13,6 @@ from posthog.models.user import User
 
 from products.access_control.backend.facade import api as access_control_api
 from products.access_control.backend.facade.property_access import restriction_fingerprint
-from products.feature_flags.backend.person_sampling import bounded_memory_settings
 from products.feature_flags.backend.user_blast_radius import (
     BlastRadiusResult,
     blast_radius_data_scopes,
@@ -31,9 +29,7 @@ from products.workflows.backend.services.account_audience import (
 from products.workflows.backend.services.audience_v2 import get_dedupe_audience_count_v2, get_person_audience_count_v2
 from products.workflows.backend.services.batch_audience import (
     EMAIL_DEDUPE_KEY,
-    audience_page_size,
     can_read_email,
-    get_batch_audience_person_ids,
     reject_audience_reading_restricted_properties,
 )
 from products.workflows.backend.services.batch_audience_cohorts import (
@@ -43,6 +39,7 @@ from products.workflows.backend.services.batch_audience_cohorts import (
     realtime_cohort_is_ready,
     realtime_cohort_status,
 )
+from products.workflows.backend.services.batch_audience_test_accounts import skipped_test_account_filter_keys
 from products.workflows.backend.utils.batch_trigger_limit import resolve_batch_audience_limit
 
 # An open send screen re-sizes a realtime cohort audience every few seconds while the cohort calculates. The
@@ -96,7 +93,13 @@ def _cached_count_audience(
         user=None, team_id=team.pk
     )
     audience = json.dumps(
-        [filters, group_type_index, dedupe_key, restriction_fingerprint(default_restrictions)],
+        [
+            filters,
+            group_type_index,
+            dedupe_key,
+            team.test_account_filters,
+            restriction_fingerprint(default_restrictions),
+        ],
         sort_keys=True,
         default=str,
     )
@@ -186,6 +189,9 @@ def get_audience_size(
         limit=audience_limit.limit,
         dedupe_key=applied_dedupe_key,
         rate_limited=audience_limit.rate_limited,
+        skipped_test_account_filters=(
+            skipped_test_account_filter_keys(team, filters) if group_type_index is None else []
+        ),
         realtime_cohort_with_other_conditions=(
             RealtimeAudienceCohort(
                 id=mixed_realtime_cohort.pk,
@@ -211,25 +217,6 @@ def get_account_audience_size(
         dedupe_key=None,
         rate_limited=audience_limit.rate_limited,
     )
-
-
-def get_audience_person_page(
-    *,
-    team_id: int,
-    filters: dict,
-    group_type_index: GroupTypeIndex | None,
-    cursor: str | None,
-    dedupe_key: str | None,
-) -> AudiencePage:
-    team = Team.objects.get(id=team_id)
-    enumeration_settings = None
-    if group_type_index is None:
-        enumeration_settings = bounded_memory_settings()
-        enumeration_settings.max_execution_time = settings.WORKFLOWS_BATCH_AUDIENCE_QUERY_TIMEOUT_SECONDS
-    ids = get_batch_audience_person_ids(
-        team, filters, group_type_index, cursor, dedupe_key=dedupe_key, settings=enumeration_settings
-    )
-    return AudiencePage(ids=ids, has_more=len(ids) == audience_page_size(group_type_index))
 
 
 def get_account_audience_ids_page(*, team_id: int, filters: dict, cursor: str | None) -> AudiencePage:

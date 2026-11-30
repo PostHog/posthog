@@ -32,6 +32,7 @@ from products.workflows.backend.services.batch_audience import (
     email_dedupe_group_expr,
 )
 from products.workflows.backend.services.batch_audience_cohorts import reject_excluded_cohort_without_members
+from products.workflows.backend.services.batch_audience_test_accounts import with_person_test_account_filters
 
 QUERY_TYPE = "workflows_audience_count_v2"
 
@@ -44,7 +45,7 @@ def get_person_audience_count_v2(team: Team, filters: dict, user: Optional[User]
     where the exact dedup count exceeds the query memory limit.
     """
     with unevaluable_filters_as_validation_errors():
-        cleaned_filter = replace_proxy_properties(team, filters)
+        cleaned_filter = replace_proxy_properties(team, with_person_test_account_filters(team, filters))
         reject_excluded_cohort_without_members(team.project_id, cleaned_filter)
 
         tag_queries(product=Product.WORKFLOWS, feature=Feature.QUERY)
@@ -73,7 +74,7 @@ def get_dedupe_audience_count_v2(
         raise ValidationError({"dedupe_key": "Sizing a deduplicated audience needs access to the email property."})
 
     with unevaluable_filters_as_validation_errors():
-        cleaned_filter = replace_proxy_properties(team, filters)
+        cleaned_filter = replace_proxy_properties(team, with_person_test_account_filters(team, filters))
         reject_excluded_cohort_without_members(team.project_id, cleaned_filter)
 
         tag_queries(product=Product.WORKFLOWS, feature=Feature.QUERY)
