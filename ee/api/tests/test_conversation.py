@@ -329,6 +329,34 @@ class TestConversation(APIBaseTest):
         )
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
+    @parameterized.expand(
+        [
+            ("without_tracing_scope", ["conversation:write"], ["tracing"]),
+            ("with_tracing_scope", ["conversation:write", "tracing:read"], []),
+        ]
+    )
+    def test_a_scoped_keys_table_denials_travel_with_the_chat_turn(
+        self, _name: str, scopes: list[str], expected_denied: list[str]
+    ) -> None:
+        self.client.logout()
+        token = "phx_fake_conversation_denials_test"
+        PersonalAPIKey.objects.create(
+            user=self.user, label="Denials test", secure_value=hash_key_value(token), scopes=scopes
+        )
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+        with patch(
+            "ee.hogai.core.executor.AgentExecutor.astream",
+            return_value=_async_generator(),
+        ) as mock_start_workflow_and_stream:
+            with patch("posthog.api.streaming.StreamingHttpResponse", side_effect=self._create_mock_streaming_response):
+                response = self.client.post(
+                    f"/api/environments/{self.team.id}/conversations/",
+                    {"content": "test query", "trace_id": str(uuid.uuid4()), "conversation": str(uuid.uuid4())},
+                )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        workflow_inputs = mock_start_workflow_and_stream.call_args[0][1]
+        self.assertEqual(workflow_inputs.credential_denied_scopes, expected_denied)
+
     def test_unauthenticated_request(self):
         self.client.logout()
         response = self.client.post(
