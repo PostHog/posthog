@@ -38,6 +38,7 @@ from posthog.models.organization_external_project_link import OrganizationExtern
 from posthog.models.organization_ip_restrictions import OrganizationIPRestrictions
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.uploaded_media import UploadedMedia
+from posthog.models.user import UserType
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.user_permissions import UserPermissions
 
@@ -704,6 +705,9 @@ class TestOrganizationAPI(APIBaseTest):
         owner = User.objects.create_and_join(
             self.organization, "owner@hedgebox.net", None, level=OrganizationMembership.Level.OWNER
         )
+        service_account = User.objects.create_and_join(
+            self.organization, "deploys@hedgebox.net", None, type=UserType.SERVICE_ACCOUNT
+        )
 
         # The modal previews the removals with these filters, so the two must agree — an owner shown
         # there would promise a removal that never happens.
@@ -729,7 +733,7 @@ class TestOrganizationAPI(APIBaseTest):
         self.assertTrue(self.organization.enforce_verified_domains)
         self.assertCountEqual(
             self.organization.memberships.values_list("user__email", flat=True),
-            [self.user.email, admitted.email, owner.email],
+            [self.user.email, admitted.email, owner.email, service_account.email],
         )
         self.assertFalse(blocked.organization_memberships.exists())
 
@@ -1355,11 +1359,16 @@ class TestOrganizationAPI(APIBaseTest):
         self.client.delete(f"/api/organizations/{self.organization.id}")
 
         response = self.client.get(f"/api/organizations/{self.organization.id}")
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertTrue(response.json()["is_pending_deletion"])
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(response.json()["code"], "organization_pending_deletion")
+
+        listing = self.client.get("/api/organizations/")
+        self.assertEqual(listing.status_code, status.HTTP_200_OK)
+        organization = next(org for org in listing.json()["results"] if org["id"] == str(self.organization.id))
+        self.assertTrue(organization["is_pending_deletion"])
 
     @patch("posthog.temporal.delete_teams.dispatch.start_delete_organization_workflow")
-    def test_delete_organization_already_pending_deletion_returns_400(self, mock_delete_task):
+    def test_delete_organization_already_pending_deletion_is_forbidden(self, mock_delete_task):
         self.organization_membership.level = OrganizationMembership.Level.OWNER
         self.organization_membership.save()
 
@@ -1367,8 +1376,8 @@ class TestOrganizationAPI(APIBaseTest):
         self.organization.save(update_fields=["is_pending_deletion"])
 
         response = self.client.delete(f"/api/organizations/{self.organization.id}")
-        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertIn("already being deleted", response.json()["detail"])
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(response.json()["code"], "organization_pending_deletion")
         mock_delete_task.assert_not_called()
 
     @patch("posthog.temporal.delete_teams.dispatch.start_delete_organization_workflow")
