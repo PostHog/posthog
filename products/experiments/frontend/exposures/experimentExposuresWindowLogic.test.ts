@@ -15,9 +15,13 @@ const EXPERIMENT = experimentJson as unknown as Experiment
 const FIRST_WINDOW = '2024-03-01T12:00:00Z'
 const NEXT_WINDOW = '2024-03-02T12:00:00Z'
 
-const run = (status: RecalculationPayload['status'], queryTo: string): RecalculationPayload =>
+const run = (
+    status: RecalculationPayload['status'],
+    queryTo: string,
+    id = `run-${status}-${queryTo}`
+): RecalculationPayload =>
     ({
-        id: `run-${status}-${queryTo}`,
+        id,
         status,
         total_metrics: 0,
         completed_metrics: 0,
@@ -68,21 +72,38 @@ describe('experimentExposuresWindowLogic', () => {
     })
 
     it.each([
-        ['a finished run moves the window', run('completed', NEXT_WINDOW), true],
-        ['a partly failed run moves the window', run('failed', NEXT_WINDOW), true],
-        ['a run in flight keeps the window', run('in_progress', NEXT_WINDOW), false],
-        ['a finished run on the same window', run('completed', FIRST_WINDOW), false],
-    ])('%s', async (_, recalculation, reloads) => {
+        ['a finished run moves the window', run('completed', NEXT_WINDOW), true, true],
+        ['a partly failed run moves the window', run('failed', NEXT_WINDOW), true, true],
+        ['a later run on the same window, such as a retry', run('completed', FIRST_WINDOW, 'retry'), true, false],
+        ['a run in flight', run('in_progress', NEXT_WINDOW), false, false],
+        ['the same run again', run('completed', FIRST_WINDOW), false, false],
+    ])('%s', async (_, recalculation, reloadsHealth, movesWindow) => {
         const assertion = expectLogic(mainLogic, () => {
             metricsLogic.actions.setCurrentRecalculation(recalculation)
         })
-        if (reloads) {
-            await assertion.toDispatchActions(['loadExposures']).toFinishAllListeners()
-            expect(mainLogic.values.exposuresAsOf).toEqual(NEXT_WINDOW)
+        if (reloadsHealth) {
+            await assertion.toDispatchActions([
+                ({ type, payload }) =>
+                    type === mainLogic.actionTypes.loadExperimentHealth && (payload as unknown) === 'results_run',
+            ])
         } else {
-            await assertion.toNotHaveDispatchedActions(['loadExposures'])
-            expect(mainLogic.values.exposuresAsOf).toEqual(FIRST_WINDOW)
+            await assertion.toNotHaveDispatchedActions(['loadExperimentHealth'])
         }
+        await expectLogic(mainLogic).toFinishAllListeners()
+        expect(mainLogic.values.exposuresAsOf).toEqual(movesWindow ? NEXT_WINDOW : FIRST_WINDOW)
+    })
+
+    it("doesn't reload the health for the page's first read of the latest run", async () => {
+        logic.unmount()
+        metricsLogic.unmount()
+
+        await expectLogic(mainLogic, () => {
+            logic.mount()
+        })
+            .toDispatchActions([experimentMetricsLogic({ experiment: EXPERIMENT }).actionTypes.setCurrentRecalculation])
+            .toFinishAllListeners()
+            .toNotHaveDispatchedActions(['loadExperimentHealth'])
+        metricsLogic.mount()
     })
 
     it.each([

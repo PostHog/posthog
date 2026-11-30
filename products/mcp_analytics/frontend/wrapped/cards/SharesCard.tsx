@@ -41,7 +41,7 @@ export function SharesCard({ cardKey, card, kicker, headline, otherLabel, footno
     return (
         <WrappedCard cardKey={cardKey} kicker={kicker}>
             {leader && (
-                <h2 className="MCPWrapped__rise m-0 text-4xl font-bold leading-tight [overflow-wrap:anywhere]">
+                <h2 className="MCPWrapped__rise m-0 text-4xl font-semibold leading-tight [overflow-wrap:anywhere]">
                     {headline(leader.name, formatPercent(leader.share))}
                 </h2>
             )}
