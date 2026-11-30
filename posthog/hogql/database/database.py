@@ -744,6 +744,70 @@ def _construct_database_root_node(*, include_posthog_tables: bool) -> TableNode:
     return TableNode(children=children)
 
 
+# Built-in tables that hold a product's own data, by the access-control resource of that product. A
+# member with "none" for the resource can't read these tables, matching the product's own API.
+PRODUCT_RESOURCE_TABLES: Mapping[APIScopeObject, tuple[str, ...]] = MappingProxyType(
+    {
+        "logs": (
+            "logs",
+            "log_attributes",
+            "posthog.logs",
+            "posthog.log_attributes",
+            "posthog.logs_volume_buckets",
+            "posthog.logs_pattern_buckets",
+            "logs_kafka_metrics",
+            "posthog.logs_kafka_metrics",
+        ),
+        "tracing": ("posthog.trace_spans", "posthog.trace_attributes", "posthog.trace_spans_kafka_metrics"),
+        "metrics": (
+            "posthog.metrics",
+            "posthog.metric_samples",
+            "posthog.metric_names",
+            "posthog.metric_series",
+            "posthog.metric_attributes",
+            "posthog.metrics_kafka_metrics",
+        ),
+    }
+)
+
+# A stored async result carries one of these per product its submitter could read, since the result can hold
+# rows from any of them. Reading it back needs access to every product it names.
+PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX = "product-access:"
+# Stands in for an empty set, so a submitter who could read no product still marks the result as labelled.
+NO_PRODUCT_ACCESS_LABEL_VALUE = "none"
+# A result a shared link computed names that share, so only the same share can read it back.
+SHARED_LINK_QUERY_STATUS_LABEL_PREFIX = "shared-link:"
+
+
+def readable_product_resources(
+    *, user_id: int | None, team_id: int | None, user_access_control: Optional[UserAccessControl] = None
+) -> frozenset[str]:
+    """The products in PRODUCT_RESOURCE_TABLES whose tables the user may read in the team. A missing user or
+    team reads none. Pass the UserAccessControl a caller already loaded to skip loading the rules again."""
+    if user_id is None or team_id is None:
+        return frozenset()
+
+    from products.authorization.backend.facade import api as authorization  # noqa: PLC0415
+    from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject  # noqa: PLC0415
+    from products.authorization.backend.facade.enums import Action, ResourceType  # noqa: PLC0415
+
+    resources = list(PRODUCT_RESOURCE_TABLES)
+    with authorization.authorization_session():
+        if user_access_control is not None:
+            authorization.reuse_current_rules(user_access_control)
+        allowed = authorization.check(
+            [
+                CheckRequest(
+                    resource=Resource(type=ResourceType(resource), project_id=team_id),
+                    action=Action.VIEW,
+                    subject=Subject(user_id=user_id),
+                )
+                for resource in resources
+            ]
+        )
+    return frozenset(resource for resource, is_allowed in zip(resources, allowed) if is_allowed)
+
+
 @cache
 def _scoped_system_tables() -> Mapping[str, PostgresTable | ScopedLazyTable]:
     """Table name -> the access-controlled system table itself, Postgres-backed or a scoped select over them.
@@ -1356,9 +1420,11 @@ class Database(BaseModel):
 
     # These are the tables exposed via SQL editor autocomplete and data management
     def get_posthog_table_names(self, include_hidden: bool = False) -> list[str]:
+        # Product tables removed for a member without access to the product are no longer root children.
+        root_children = self.tables.children
         if include_hidden:
-            root_keys = set(ROOT_TABLES__DO_NOT_ADD_ANY_MORE.keys())
-            posthog_node = self.tables.children.get("posthog")
+            root_keys = {name for name in ROOT_TABLES__DO_NOT_ADD_ANY_MORE.keys() if name in root_children}
+            posthog_node = root_children.get("posthog")
             if posthog_node and posthog_node.children:
                 posthog_only_keys = {f"posthog.{k}" for k in posthog_node.children.keys() if k not in root_keys}
             else:
@@ -1366,13 +1432,8 @@ class Database(BaseModel):
             return sorted(root_keys | posthog_only_keys)
 
         return [
-            "events",
-            "groups",
-            "persons",
-            "sessions",
-            "logs",
-            *self.get_system_table_names(),
-        ]
+            name for name in ("events", "groups", "persons", "sessions", "logs") if name in root_children
+        ] + self.get_system_table_names()
 
     def get_system_table_names(self) -> list[str]:
         system_tables = self.tables.children.get("system")
@@ -1575,6 +1636,31 @@ class Database(BaseModel):
                         removed.add(name)
 
         self._denied_tables = {f"system.{name}" for name in removed}
+        self._apply_product_table_access(user_access_control)
+
+    def _apply_product_table_access(self, user_access_control: Optional[UserAccessControl]) -> None:
+        """Remove a product's tables for a user with no access to that product. Builds without a real
+        user have no UserAccessControl here and keep every table, as internal product queries need them."""
+        if user_access_control is None:
+            return
+
+        team = user_access_control.team
+        readable = readable_product_resources(
+            user_id=getattr(user_access_control.user, "pk", None),
+            team_id=team.id if team is not None else None,
+            user_access_control=user_access_control,
+        )
+
+        for resource, table_names in PRODUCT_RESOURCE_TABLES.items():
+            if resource in readable:
+                continue
+            for table_name in table_names:
+                *parent_path, name = table_name.split(".")
+                parent: TableNode | None = self.tables
+                for part in parent_path:
+                    parent = parent.children.get(part) if parent is not None else None
+                if parent is not None and parent.children.pop(name, None) is not None:
+                    self._denied_tables.add(table_name)
 
     def _is_warehouse_table_denied(self, table: DataWarehouseTable) -> bool:
         """
