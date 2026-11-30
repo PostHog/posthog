@@ -126,7 +126,16 @@ def _user_prompt(output: dict[str, Any] | None) -> str:
 
 
 def _urls(text: str) -> list[str]:
-    return [url.rstrip(_URL_TRAILING_PUNCTUATION) for url in _URL_RE.findall(text or "")]
+    urls = (url.rstrip(_URL_TRAILING_PUNCTUATION) for url in _URL_RE.findall(text or ""))
+    return [url for url in urls if _parses(url)]
+
+
+def _parses(url: str) -> bool:
+    try:
+        urlsplit(url)
+    except ValueError:
+        return False
+    return True
 
 
 def _links_to(url: str, target: str) -> bool:

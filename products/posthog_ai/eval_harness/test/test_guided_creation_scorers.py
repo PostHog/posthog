@@ -116,8 +116,17 @@ def _two_turn_output(turn1: list[list[str]], turn2: list[list[str]], *, last_mes
         ("Your draft is ready. Open the experiment page to review it.", 0.0),
         ("See https://us.posthog.com/project/7/experiments/421", 0.0),
         ("See https://us.posthog.com/project/8/experiments/42", 0.0),
+        ("Your draft is ready: https://[::1]:8000/project/7/experiments/42", 0.0),
     ],
-    ids=["markdown-link", "tab-link", "sandbox-host", "no-link", "other-experiment", "other-project"],
+    ids=[
+        "markdown-link",
+        "tab-link",
+        "sandbox-host",
+        "no-link",
+        "other-experiment",
+        "other-project",
+        "unparseable-url",
+    ],
 )
 def test_experiment_url_in_report(message: str, expected_score: float) -> None:
     score = ExperimentUrlInReport()._run_eval_sync(_output(_create(), _text(message), last_message=message))
@@ -157,8 +166,9 @@ def test_report_is_the_creation_turn_when_a_later_turn_only_acknowledges() -> No
         ("Your flag: https://us.posthog.com/project/999/feature-flags/9", 0.0),
         ("Your flag: http://host.docker.internal:18000/project/7/feature-flags/9", 1.0),
         ("Your flag is homepage-headline.", 0.0),
+        ("Your flag: https://[::1]:8000/project/7/feature-flags/9", 0.0),
     ],
-    ids=["flag-url", "legacy-path", "other-flag", "other-project", "sandbox-host", "key-only"],
+    ids=["flag-url", "legacy-path", "other-flag", "other-project", "sandbox-host", "key-only", "unparseable-url"],
 )
 def test_flag_url_in_report(message: str, expected_score: float) -> None:
     output = _output(_create(), _text(message), last_message=message, seed={"team_id": 7})
