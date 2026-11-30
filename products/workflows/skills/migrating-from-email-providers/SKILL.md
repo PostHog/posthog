@@ -2,7 +2,7 @@
 name: migrating-from-email-providers
 metadata:
   audience: customer
-description: 'Move a team from an email API provider such as Resend, Postmark, SendGrid, Mailgun or Mailchimp to PostHog: import the suppression list, unsubscribes, topics, mailing lists, templates and automations with the provider-imports tools, then walk through DNS, template review and the cutover. Use when asked to migrate, move, switch, copy or import from Resend, Postmark, SendGrid, Mailgun or Mailchimp to PostHog, "switch to PostHog", or to bring suppressions, unsubscribes or email templates from another provider. For Customer.io automations use migrating-from-customer-io.'
+description: 'Move a team from an email API provider such as Resend, Postmark, SendGrid, Mailgun or Mailchimp to PostHog: import the suppression list, unsubscribes, topics, mailing lists, templates and automations with the provider-imports tools, then walk through DNS, template review and the cutover. Use when asked to migrate, move, switch, copy or import from Resend, Postmark, SendGrid, Mailgun or Mailchimp to PostHog, "switch to PostHog", or to bring suppressions, unsubscribes, email templates or the images they use from another provider. For Customer.io automations use migrating-from-customer-io.'
 ---
 
 # Moving from another email provider
@@ -37,7 +37,8 @@ API keys, webhooks, send history and stats stay with the old provider. The `cont
 6. **Follow it.** Poll `provider-imports-get` every minute or so. A `running` step with a `last_error` is retrying by itself, so don't start again. Report each step's `counts`.
 7. **Handle failure.** `status: failed` means the key is gone too. Read `last_error`: a rejected key needs a new key, anything else can run again. Importing again adds what's missing and doesn't duplicate anything.
 8. **Report the notes.** Go through `items` with the user: each template and workflow with its link and notes. A link is a path in the PostHog app, so put the project's PostHog URL in front of it. Say plainly how many spam complaints imported, because PostHog still sends them transactional email while Resend doesn't.
-9. **Walk through the switch.** See below. Once every step has finished, tell the user to delete the key in Resend.
+9. **Copy hosted images.** Imported templates still load images from the old provider, and they break once the team closes that account. Read each imported template with `workflows-get-email-template` and collect the image URLs on the provider's hosts, such as Mailchimp's `mcusercontent.com`, `gallery.mailchimp.com` and `cdn-images.mailchimp.com`, or SendGrid's hosts under `sendgrid.net`. Leave images on the team's own domains. Download each image once, re-host it as the Images section of the `designing-email-templates` skill describes, put the new `url` in place of every use of the old one in the design, and save with `workflows-update-email-template`. Then name each image you couldn't copy and its template, so the team uploads it by hand.
+10. **Walk through the switch.** See below. Once every step has finished, tell the user to delete the key in Resend.
 
 ## SendGrid
 
@@ -148,4 +149,4 @@ Follow the same steps, with these differences.
 | Saved templates                                         | Library templates in Liquid, from a campaign made from each                 | Exports the rest as HTML from Mailchimp          |
 | Campaigns                                               | Library templates in Liquid                                                 | Fixes the notes and sends a test                 |
 
-`*|FNAME|*`, `*|LNAME|*` and `*|EMAIL|*` read the person properties `first_name`, `last_name` and `email`. Other merge tags read the person property of the same name, such as `*|COMPANY|*` reading `COMPANY`, and `contacts` copies those from the merge fields to each subscribed contact's person. The team sends them to PostHog for people who join later. Simple `*|IF:|*` conditions convert to Liquid. Any tag PostHog can't convert stays as written and is named in the template's notes. Images stay on Mailchimp's servers, so the team uploads them to PostHog before closing the account. Hidden groups, customer journeys, classic automations, signup forms and reports stay behind.
+`*|FNAME|*`, `*|LNAME|*` and `*|EMAIL|*` read the person properties `first_name`, `last_name` and `email`. Other merge tags read the person property of the same name, such as `*|COMPANY|*` reading `COMPANY`, and `contacts` copies those from the merge fields to each subscribed contact's person. The team sends them to PostHog for people who join later. Simple `*|IF:|*` conditions convert to Liquid. Any tag PostHog can't convert stays as written and is named in the template's notes. Images stay on Mailchimp's servers until step 9 copies them, so do that before the team closes the account. Hidden groups, customer journeys, classic automations, signup forms and reports stay behind.
