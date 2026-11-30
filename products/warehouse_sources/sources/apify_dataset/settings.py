@@ -1,7 +1,7 @@
 from dataclasses import field
 from typing import Any, Optional
 
-from products.warehouse_sources.sources.sdk import IncrementalField, frozen, incremental_field
+from products.warehouse_sources.sources.sdk import DependentEndpointConfig, IncrementalField, frozen, incremental_field
 
 APIFY_BASE_URL = "https://api.apify.com/v2"
 
@@ -147,6 +147,30 @@ PLATFORM_ENDPOINTS: dict[str, ApifyPlatformEndpointConfig] = {
     ),
 }
 
-# GET /schedules/{scheduleId}/log answers `{"data": [...]}` with up to the last 1000 invocations of
-# one schedule, in a single unpaginated response. The table fans out over every schedule.
-SCHEDULE_LOG_PATH = "/schedules/{scheduleId}/log"
+
+@frozen
+class ApifyFanoutEndpointConfig:
+    # Child table read once per row of a parent in PLATFORM_ENDPOINTS. The parent is listed with
+    # its own platform config; the child answers in one unpaginated `{"data": [...]}` response.
+    path: str
+    fanout: DependentEndpointConfig
+    data_selector: str = "data"
+    partition_key: Optional[str] = None
+
+
+FANOUT_ENDPOINTS: dict[str, ApifyFanoutEndpointConfig] = {
+    # Up to the last 1000 invocations of one schedule. Each row carries the schedule's id.
+    SCHEDULE_LOGS_ENDPOINT: ApifyFanoutEndpointConfig(
+        path="/schedules/{scheduleId}/log",
+        partition_key="createdAt",
+        fanout=DependentEndpointConfig(
+            parent_name=SCHEDULES_ENDPOINT,
+            resolve_param="scheduleId",
+            resolve_field="id",
+            include_from_parent=["id"],
+            parent_field_renames={"id": "scheduleId"},
+            # A schedule deleted between the listing and its log request is skipped, not a failed sync.
+            child_response_actions=[{"status_code": 404, "action": "ignore"}],
+        ),
+    ),
+}

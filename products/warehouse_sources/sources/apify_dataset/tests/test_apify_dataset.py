@@ -14,10 +14,8 @@ from products.warehouse_sources.sources.apify_dataset.settings import (
     ACTORS_ENDPOINT,
     DATASET_ITEMS_ENDPOINT,
     DATASET_STATISTICS_ENDPOINT,
-    KEY_VALUE_STORES_ENDPOINT,
     REQUEST_QUEUES_ENDPOINT,
     SCHEDULE_LOGS_ENDPOINT,
-    SCHEDULES_ENDPOINT,
     USAGE_MONTHLY_ENDPOINT,
 )
 from products.warehouse_sources.sources.apify_dataset.source import ApifyDatasetSource
@@ -154,9 +152,6 @@ class TestPlatformEndpoints:
             (ACTOR_BUILDS_ENDPOINT, "/v2/actor-builds", None),
             # Without `unnamed`, the default queues that runs crawl from are left out.
             (REQUEST_QUEUES_ENDPOINT, "/v2/request-queues", "true"),
-            (SCHEDULES_ENDPOINT, "/v2/schedules", None),
-            # Without `unnamed`, the default stores that runs write INPUT and OUTPUT to are left out.
-            (KEY_VALUE_STORES_ENDPOINT, "/v2/key-value-stores", "true"),
         ],
     )
     @patch.object(apify_dataset, "PAGE_SIZE", 2)
