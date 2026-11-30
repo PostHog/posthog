@@ -269,7 +269,9 @@ class TestProcessChatAgentActivity:
             assert len(callback_invocations) == 20
 
     @pytest.mark.asyncio
-    async def test_starts_queued_workflow(self, conversation_inputs, mock_redis_stream, mock_assistant):
+    @pytest.mark.parametrize("turn_denied", [[], ["tracing"]])
+    async def test_starts_queued_workflow(self, conversation_inputs, mock_redis_stream, mock_assistant, turn_denied):
+        conversation_inputs.credential_denied_scopes = turn_denied
         queue_store = Mock()
         queue_store.pop_next_async = AsyncMock(return_value={"id": "queue-1", "content": "Next up"})
         queue_store.clear_async = AsyncMock()
@@ -287,6 +289,7 @@ class TestProcessChatAgentActivity:
             await process_chat_agent_activity(conversation_inputs)
 
         mock_client.start_workflow.assert_called_once()
+        assert mock_client.start_workflow.call_args[0][1].credential_denied_scopes == turn_denied
         assert not mock_redis_stream.mark_complete.called
         queue_store.requeue_front_async.assert_not_called()
 
