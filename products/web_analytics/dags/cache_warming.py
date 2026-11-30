@@ -1086,8 +1086,6 @@ class _TeamDemand:
         except Exception:
             logger.warning("web_analytics_warming_read_history_failed", team_id=team_id, exc_info=True)
             return None
-        if not shape_hours:
-            return None
         return shape_hours, {hour for hours in shape_hours.values() for hour in hours}
 
 
