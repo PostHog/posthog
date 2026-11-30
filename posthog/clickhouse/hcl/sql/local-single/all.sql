@@ -1830,6 +1830,12 @@ CREATE TABLE posthog.raw_error_tracking_issue_tags (
   _partition UInt64,
   INDEX kafka_timestamp_minmax_raw_error_tracking_issue_tags _timestamp TYPE minmax GRANULARITY 3
 ) ENGINE = ReplicatedReplacingMergeTree('/clickhouse/tables/noshard/posthog.raw_error_tracking_issue_tags', '{replica}-{shard}', version) ORDER BY (team_id, key, issue_id) SETTINGS index_granularity = 512;
+CREATE TABLE posthog.replay_metadata_purge_worklist (
+  run_id String,
+  team_id Int64,
+  session_id String,
+  created_at DateTime64(6, 'UTC') DEFAULT now64()
+) ENGINE = ReplicatedReplacingMergeTree('/clickhouse/tables/noshard/posthog.replay_metadata_purge_worklist', '{replica}-{shard}', created_at) ORDER BY (run_id, team_id, session_id) PARTITION BY run_id TTL created_at + toIntervalDay(7) SETTINGS index_granularity = 8192, ttl_only_drop_parts = 1;
 CREATE TABLE posthog.sharded_ai_events (
   uuid UUID,
   event LowCardinality(String),

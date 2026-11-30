@@ -10432,6 +10432,34 @@ SQL
     }
   }
 
+  table "replay_metadata_purge_worklist" {
+    order_by     = ["run_id", "team_id", "session_id"]
+    partition_by = "run_id"
+    ttl          = "created_at + toIntervalDay(7)"
+    settings = {
+      index_granularity   = "8192"
+      ttl_only_drop_parts = "1"
+    }
+    column "run_id" {
+      type = "String"
+    }
+    column "team_id" {
+      type = "Int64"
+    }
+    column "session_id" {
+      type = "String"
+    }
+    column "created_at" {
+      type    = "DateTime64(6, 'UTC')"
+      default = "now64()"
+    }
+    engine "replicated_replacing_merge_tree" {
+      zoo_path       = "/clickhouse/tables/noshard/posthog.replay_metadata_purge_worklist"
+      replica_name   = "{replica}-{shard}"
+      version_column = "created_at"
+    }
+  }
+
   table "series_values_preaggregated" {
     column "team_id" {
       type = "Int64"
