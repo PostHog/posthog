@@ -4,9 +4,14 @@
 +# Depot mirror of .github/actions/setup-sqlx-cli. The cache restore sets timeout-minutes and
 +# continue-on-error, and GitHub Actions rejects timeout-minutes in a composite step. A run started
 +# with `depot ci run` (event `api`) never saves the cache.
+ name: Setup sqlx-cli
 @@
+           id: cache-sqlx-cli
 +          timeout-minutes: 2
 +          continue-on-error: true
+           uses: actions/cache/restore@9255dc7a253b0ccc959486e2bca901246202afeb # v5.0.1
 @@
+         - name: Save sqlx-cli binary to cache
 -          if: steps.cache-sqlx-cli.outputs.cache-hit != 'true' && github.ref == 'refs/heads/master'
 +          if: steps.cache-sqlx-cli.outputs.cache-hit != 'true' && github.ref == 'refs/heads/master' && github.event_name != 'api'
+           uses: actions/cache/save@9255dc7a253b0ccc959486e2bca901246202afeb # v5.0.1

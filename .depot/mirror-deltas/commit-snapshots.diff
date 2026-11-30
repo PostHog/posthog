@@ -6,12 +6,16 @@
 +# so the section posts with inputs.ci-report-token. An empty token skips the section, because an
 +# empty GITHUB_TOKEN leaves the ambient one in place. A checkout whose update-ci-report.mjs does
 +# not adopt tests-posthog[bot] comments skips it too, because it would add a comment per write.
+ name: Commit Aggregated Snapshots
 @@
+         required: true
 +    ci-report-token:
 +        description: 'GitHub token that posts the CI report section; empty skips the section'
 +        required: false
 +        default: ''
+     extra-files:
 @@
+         - name: Post skipped snapshot update to CI report
 -          if: steps.verify.outputs.branch-advanced == 'true'
 -          shell: bash
 -          env:
@@ -20,9 +24,13 @@
 +          shell: bash
 +          env:
 +              GITHUB_TOKEN: ${{ inputs.ci-report-token }}
+               TESTED_SHA: ${{ inputs.commit-sha }}
 @@
+           run: |
 +              grep -qF 'tests-posthog[bot]' frontend/bin/ci-report/update-ci-report.mjs || { echo "Skipping snapshot section: this checkout predates Depot CI authorship"; exit 0; }
+               node .github/scripts/post-snapshot-section.mjs \
 @@
+         - name: Post snapshot section to CI report comment
 -          if: steps.commit.outputs.committed == 'true'
 -          shell: bash
 -          env:
@@ -35,5 +43,8 @@
 +          shell: bash
 +          env:
 +              GITHUB_TOKEN: ${{ inputs.ci-report-token }}
+               SNAPSHOT_SHA: ${{ steps.ghcommit.outputs.commit-hash }}
 @@
+           run: |
 +              grep -qF 'tests-posthog[bot]' frontend/bin/ci-report/update-ci-report.mjs || { echo "Skipping snapshot section: this checkout predates Depot CI authorship"; exit 0; }
+               if [ -f .github/scripts/post-snapshot-section.mjs ]; then

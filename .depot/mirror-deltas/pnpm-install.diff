@@ -6,46 +6,67 @@
 +# only on master, the text that says who writes the cache, and timeout-minutes and
 +# continue-on-error on both restores. GitHub Actions rejects timeout-minutes in a composite step.
 +# actions/cache routes to Depot Cache, so shared keys do not collide.
+ name: Install pnpm dependencies
 @@
+     Sets up pnpm + Node via `setup-pnpm`, restores the shared pnpm store cache,
 -    and installs.
 +    installs, and saves the cache only on the default branch.
+ 
 @@
+     instead of fragmenting across runner-arch casings or per-workflow keys.
 -    Restore only: .github/workflows/pnpm-store-cache.yml writes the entry on
 -    master from a cold install, and explains why no consumer may save it.
 -    A job that installs a small part of the workspace can set `store-key-prefix`
 -    to restore a smaller store, which pnpm-store-cache.yml writes from a cold install.
+ 
 @@
+             Prefix of the pnpm store cache key. Keep the default for an install that links most of
 -            the workspace. A job whose filtered install links a small part of it can restore a
 -            store of only those packages under its own prefix, which pnpm-store-cache.yml writes.
 +            the workspace. A job whose filtered install links a small part of it can keep a store
 +            of only those packages under its own prefix, which pnpm-store-cache.yml writes.
+         required: false
 @@
+         - name: Set up pnpm and Node
 -          uses: ./.github/actions/setup-pnpm
 +          uses: ./.depot/actions/setup-pnpm
+           with:
 @@
+           id: pnpm-store
 +          if: inputs.install != 'false'
+           shell: bash
 @@
+         - name: Restore pnpm store
 -          if: inputs.cache == 'true'
 +          id: restore
 +          if: inputs.install != 'false' && inputs.cache == 'true'
 +          timeout-minutes: 2
 +          continue-on-error: true
+           uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
 @@
+         # pnpm records a passed check in lockfile-verified.jsonl, keyed by lockfile path, content
 -        # and policy, and skips the check when the record matches. pnpm-store-cache.yml writes
 -        # this file on master. No restore-keys: a record for another lockfile cannot match.
 +        # and policy, and skips the check when the record matches. No restore-keys: a record for
 +        # another lockfile cannot match.
-@@
+         - name: Get pnpm cache path
+           id: pnpm-cache
 +          if: inputs.install != 'false'
+           shell: bash
 @@
+         - name: Restore pnpm lockfile verdict
 -          if: inputs.cache == 'true'
 +          id: restore-verdict
 +          if: inputs.install != 'false' && inputs.cache == 'true'
 +          timeout-minutes: 2
 +          continue-on-error: true
+           uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
 @@
+         - name: Install dependencies
 +          if: inputs.install != 'false'
+           shell: bash
 @@
+           run: eval "$INSTALL_COMMAND"
 +
 +        # Save only on the default branch. Caches written on a PR/branch ref are
 +        # scoped to that ref alone — no other branch can read them, they evict

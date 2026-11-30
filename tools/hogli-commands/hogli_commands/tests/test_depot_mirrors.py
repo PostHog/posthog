@@ -60,6 +60,13 @@ class TestMirrorViolations:
                 id="delta-mirror-drifts",
             ),
             pytest.param(
+                lambda root: (root / ".depot/actions/pnpm-install/action.yml").write_text(
+                    "name: pnpm\nsteps:\n  - restore\n  - save\n  - install\n"
+                ),
+                ".depot/actions/pnpm-install/ differs from .github/actions/pnpm-install/ by more than",
+                id="delta-line-moves",
+            ),
+            pytest.param(
                 lambda root: shutil.rmtree(root / ".depot/actions/pnpm-install"),
                 "but .depot/actions/pnpm-install/ does not exist",
                 id="used-mirror-deleted",
@@ -78,7 +85,7 @@ class TestMirrorViolations:
             (tmp_path / relative).write_text(content)
         git(tmp_path, "init", "-q")
         git(tmp_path, "add", "-A")
-        record_deltas(tmp_path)
+        record_deltas(tmp_path, {"setup-uv", "pnpm-install"})
         mutate(tmp_path)
 
         violations = mirror_violations(tmp_path)

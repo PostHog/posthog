@@ -41,7 +41,8 @@ def _tracked_action_texts(root: Path) -> dict[str, str]:
 
 
 def _mirror_delta(texts: dict[str, str], name: str) -> str:
-    """Returns the mirror's diff from its canonical action without line numbers, so a change made in both copies leaves it the same."""
+    """Returns the mirror's diff from its canonical action without line numbers, so a change made in both copies
+    leaves it the same. One line of context ties each delta line to its place, so moving it changes the delta."""
     canonical_dir, mirror_dir = f".github/actions/{name}/", f".depot/actions/{name}/"
     relative_paths = {path.removeprefix(d) for path in texts for d in (canonical_dir, mirror_dir) if path.startswith(d)}
     lines: list[str] = []
@@ -51,7 +52,7 @@ def _mirror_delta(texts: dict[str, str], name: str) -> str:
             texts.get(mirror_dir + path, "").splitlines(),
             canonical_dir + path,
             mirror_dir + path,
-            n=0,
+            n=1,
             lineterm="",
         )
         lines.extend("@@" if line.startswith("@@") else line for line in diff)
@@ -73,27 +74,32 @@ def mirror_violations(root: Path) -> list[str]:
             delta = f"by more than {DELTAS_DIR}/{name}.diff" if expected else "and has no recorded delta"
             violations.append(
                 f"{mirror} differs from {canonical} {delta}. Make the change in both copies, "
-                f"or run `{RECORD_COMMAND}` to record an intended delta."
+                f"or run `{RECORD_COMMAND} {name}` to record an intended delta."
             )
     return violations
 
 
-def record_deltas(root: Path) -> None:
+def record_deltas(root: Path, names: set[str]) -> None:
+    texts = _tracked_action_texts(root)
+    deltas = {name: _mirror_delta(texts, name) for name in names}
     deltas_dir = root / DELTAS_DIR
     deltas_dir.mkdir(exist_ok=True)
-    for stale in deltas_dir.glob("*.diff"):
-        stale.unlink()
-    texts = _tracked_action_texts(root)
-    for name in used_mirrors(root):
-        if delta := _mirror_delta(texts, name):
-            (deltas_dir / f"{name}.diff").write_text(delta)
+    for name, delta in deltas.items():
+        recorded = deltas_dir / f"{name}.diff"
+        if delta:
+            recorded.write_text(delta)
+        else:
+            recorded.unlink(missing_ok=True)
 
 
 def main(args: list[str]) -> int:
     parser = argparse.ArgumentParser(description="Check the Depot action mirrors against their recorded deltas.")
-    parser.add_argument("--record", action="store_true", help="rewrite the recorded deltas from the current mirrors")
-    if parser.parse_args(args).record:
-        record_deltas(REPO_ROOT)
+    parser.add_argument("--record", nargs="+", metavar="MIRROR", help="rewrite these mirrors' recorded deltas")
+    names = parser.parse_args(args).record
+    if names:
+        if unknown := set(names) - used_mirrors(REPO_ROOT):
+            parser.error(f"no Depot file uses these actions: {', '.join(sorted(unknown))}")
+        record_deltas(REPO_ROOT, set(names))
         return 0
     violations = mirror_violations(REPO_ROOT)
     sys.stdout.writelines(f"::error::{violation}\n" for violation in violations)

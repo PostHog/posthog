@@ -4,9 +4,14 @@
 +# Depot mirror of .github/actions/setup-python-cached. The tool cache restore sets timeout-minutes
 +# and continue-on-error, and GitHub Actions rejects timeout-minutes in a composite step. A run started
 +# with `depot ci run` (event `api`) never saves the cache.
+ name: Set up Python
 @@
+           if: steps.python-version.outputs.version != ''
 +          timeout-minutes: 2
 +          continue-on-error: true
+           uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
 @@
+         - name: Save Python tool cache
 -          if: github.ref == 'refs/heads/master' && steps.python-version.outputs.version != '' && steps.python-toolcache.outputs.cache-hit != 'true'
 +          if: github.ref == 'refs/heads/master' && github.event_name != 'api' && steps.python-version.outputs.version != '' && steps.python-toolcache.outputs.cache-hit != 'true'
+           uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
