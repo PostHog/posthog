@@ -16,6 +16,8 @@ from __future__ import annotations
 import time
 import datetime as dt
 import threading
+import contextlib
+from collections.abc import Iterator
 
 from django.db import InterfaceError, OperationalError
 from django.utils import timezone
@@ -290,6 +292,28 @@ def run_aeo_citation_checks_for_team_task(
         except LockError:
             # The lease expired during a gap longer than its TTL and a later dispatch may own it now.
             logger.warning("aeo_citation_task_lease_expired", team_id=team_id)
+
+
+@contextlib.contextmanager
+def holding_run_lease(team_id: int) -> Iterator[threading.Event | None]:
+    """Hold the task's run lease for a run started outside a task, so no task run overlaps it and the stats
+    sweep sees it as live. Yields the event that ends the run once the lease is lost, or None when another
+    run holds the lease."""
+    lease = get_client().lock(run_stop.lease_key(team_id), timeout=RUN_LEASE_SECONDS, thread_local=False)
+    if not lease.acquire(blocking=False):
+        yield None
+        return
+    stop_renewing = threading.Event()
+    stop = threading.Event()
+    renewer = threading.Thread(target=_renew_lease, args=(lease, stop_renewing, stop, team_id), daemon=True)
+    renewer.start()
+    try:
+        yield stop
+    finally:
+        stop_renewing.set()
+        renewer.join(timeout=RUN_LEASE_RENEW_SECONDS)
+        with contextlib.suppress(LockError):
+            lease.release()
 
 
 def _renew_lease(lease: Lock, stop: threading.Event, lost: threading.Event, team_id: int) -> None:

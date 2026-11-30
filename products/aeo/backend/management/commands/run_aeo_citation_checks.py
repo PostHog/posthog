@@ -13,6 +13,7 @@ from products.aeo.backend.engines import (
     OpenAIWebSearchEngine,
     PerplexityWebSearchEngine,
 )
+from products.aeo.backend.facade.api import hold_run_lease
 from products.aeo.backend.runner import run_citation_checks
 
 ENGINES_BY_NAME = {
@@ -64,12 +65,13 @@ class Command(BaseCommand):
         except Team.DoesNotExist:
             raise CommandError(f"Team {options['team_id']} does not exist")
 
-        summary, checks = run_citation_checks(
-            team,
-            engines=engines,
-            limit=options["limit"],
-            record=not options["dry_run"],
-        )
+        if options["dry_run"]:
+            summary, checks = run_citation_checks(team, engines=engines, limit=options["limit"], record=False)
+        else:
+            with hold_run_lease(team.id) as stop:
+                if stop is None:
+                    raise CommandError(f"A citation run is already in progress for team {team.id}")
+                summary, checks = run_citation_checks(team, engines=engines, limit=options["limit"], stop=stop)
 
         for check in checks:
             marker = "CITED" if check["cited"] else ("FAILED" if check["check_failed"] else "not cited")

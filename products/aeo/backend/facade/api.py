@@ -9,9 +9,11 @@ from __future__ import annotations
 import re
 import uuid
 import datetime as dt
+import threading
+import contextlib
 import dataclasses
 from collections import Counter, defaultdict
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -146,6 +148,7 @@ from products.aeo.backend.tasks.tasks import (
     capture_aeo_brand_reviewed_task,
     enrich_aeo_check_brands_task,
     enrich_aeo_check_keywords_task,
+    holding_run_lease,
     recompute_aeo_own_citations_task,
     set_up_aeo_task,
     suggest_aeo_keywords_task,
@@ -160,6 +163,14 @@ def run_citation_checks_for_team(team_id: int) -> CitationRunSummary:
     team = Team.objects.get(id=team_id)
     summary, _ = run_citation_checks(team)
     return summary
+
+
+@contextlib.contextmanager
+def hold_run_lease(team_id: int) -> Iterator[threading.Event | None]:
+    """Hold the team's run lease while a run started by hand records checks. Yields the event that ends the
+    run once the lease is lost, or None when a run is already in progress."""
+    with holding_run_lease(team_id) as stop:
+        yield stop
 
 
 def list_citation_gaps(team_id: int, *, since: dt.datetime) -> list[CitationGap]:
