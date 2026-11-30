@@ -6,6 +6,7 @@ from pathlib import Path
 
 from posthog.test.base import APIBaseTest
 
+from django.conf import settings
 from django.template.loader import render_to_string
 from django.test import RequestFactory, SimpleTestCase, override_settings
 from django.urls import URLResolver, resolve
@@ -23,6 +24,7 @@ from posthog.frontend_views import (
     region_host_from_current_instance,
 )
 from posthog.models.instance_setting import override_instance_config
+from posthog.models.user import User, UserType
 from posthog.temporal.codec_server import decode_payloads
 from posthog.views import handler500, metrics_view
 
@@ -30,6 +32,16 @@ from products.ai_observability.backend.api.personal_spend import PersonalSpendEU
 
 
 class TestUrls(APIBaseTest):
+    @override_settings(AUTO_LOGIN=True)
+    def test_auto_login_skips_service_accounts(self) -> None:
+        self.client.logout()
+        User.objects.all().update(type=UserType.SERVICE_ACCOUNT)
+
+        response = self.client.get("/")
+
+        self.assertRedirects(response, "/login", fetch_redirect_response=False)
+        self.assertNotIn("_auth_user_id", self.client.session)
+
     def test_logged_out_user_is_redirected_to_login(self):
         self.client.logout()
 
@@ -126,6 +138,133 @@ class TestUrls(APIBaseTest):
 
     @parameterized.expand(
         [
+            ("share_link", "/workflows/advent", "US", "/login?next=/workflows/advent", "calendar"),
+            ("share_link_trailing_slash", "/workflows/advent/", "US", "/login?next=/workflows/advent/", "calendar"),
+            (
+                "project_share_link",
+                "/project/{team_id}/workflows/advent",
+                "EU",
+                "/login?next=/project/{team_id}/workflows/advent",
+                "calendar",
+            ),
+            ("login_with_share_link_next", "/login?next=/workflows/advent", "US", None, "calendar"),
+            (
+                "login_with_encoded_project_next",
+                "/login?next=%2Fproject%2F123%2Fworkflows%2Fadvent%2F",
+                "US",
+                None,
+                "calendar",
+            ),
+            ("other_page", "/project/{team_id}/insights", "US", "/login?next=/project/{team_id}/insights", "login"),
+            ("other_next", "/login?next=/insights", "US", None, "login"),
+            ("extra_path", "/login?next=/workflows/advent/2", "US", None, "login"),
+            ("extra_query", "/login?next=%2Fworkflows%2Fadvent%3Fday%3D1", "US", None, "login"),
+            ("trailing_newline", "/login?next=%2Fworkflows%2Fadvent%0A", "US", None, "login"),
+            ("prefix", "/login?next=/foo/workflows/advent", "US", None, "login"),
+            ("non_numeric_project", "/login?next=/project/abc/workflows/advent", "US", None, "login"),
+            ("project_extra_path", "/login?next=/project/123/workflows/advent/2", "US", None, "login"),
+            ("project_extra_query", "/login?next=%2Fproject%2F123%2Fworkflows%2Fadvent%3Fday%3D1", "US", None, "login"),
+            ("signup_with_share_link_next", "/signup?next=/workflows/advent", "US", None, "signup"),
+            ("self_hosted_share_link", "/workflows/advent", None, "/login?next=/workflows/advent", "self_hosted_login"),
+        ]
+    )
+    def test_signed_out_link_preview_shows_the_calendar_only_for_its_share_link(
+        self, _name, path, cloud_deployment, redirect_path, card
+    ):
+        self.client.logout()
+        source_page_templates = [
+            {
+                **settings.TEMPLATES[0],
+                "DIRS": [Path(settings.BASE_DIR) / "frontend/src", Path(settings.BASE_DIR) / "posthog/templates"],
+            }
+        ]
+
+        with override_settings(
+            SITE_URL="https://app.example.com", CLOUD_DEPLOYMENT=cloud_deployment, TEMPLATES=source_page_templates
+        ):
+            response = self.client.get(path.format(team_id=self.team.id), follow=True)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            [location for location, _status in response.redirect_chain],
+            [redirect_path.format(team_id=self.team.id)] if redirect_path else [],
+        )
+        html = response.content.decode()
+        login_page_tags = [
+            "<title>Log in • PostHog</title>",
+            '<link rel="canonical" href="https://app.example.com/login">',
+        ]
+        expected_tags = {
+            "calendar": [
+                *login_page_tags,
+                '<meta name="description" content="Log in to PostHog, the single platform',
+                '<meta property="og:title" content="A very merry PostHog">',
+                '<meta property="og:description" content="The Workflows advent calendar. Open each door on its day',
+                '<meta property="og:url" content="https://app.posthog.com/workflows/advent">',
+                '<meta property="og:image" content="https://app.example.com/static/workflows/advent-link-preview.png">',
+                '<meta property="og:image:width" content="1200">',
+                '<meta property="og:image:height" content="630">',
+                '<meta property="og:image:alt" content="The closed doors of the Workflows advent calendar',
+                '<meta name="twitter:card" content="summary_large_image">',
+            ],
+            "login": [
+                *login_page_tags,
+                '<meta property="og:title" content="Log in • PostHog">',
+                '<meta property="og:url" content="https://app.example.com/login">',
+                '<meta property="og:image" content="https://posthog.com/images/og/default.png">',
+            ],
+            "signup": [
+                "<title>Sign up • PostHog</title>",
+                '<meta property="og:title" content="Sign up • PostHog">',
+                '<meta property="og:url" content="https://app.example.com/signup">',
+                '<meta property="og:image" content="https://posthog.com/images/og/default.png">',
+            ],
+            "self_hosted_login": [
+                *login_page_tags,
+                '<meta property="og:title" content="Log in • PostHog">',
+                '<meta property="og:url" content="https://app.example.com/login">',
+                '<meta name="twitter:card" content="summary">',
+            ],
+        }[card]
+        for tag in expected_tags:
+            self.assertIn(tag, html)
+        if card == "calendar":
+            structured_data = json.loads(html.split('<script type="application/ld+json">')[1].split("</script>")[0])
+            self.assertEqual(structured_data["name"], "Log in • PostHog")
+        else:
+            self.assertNotIn("A very merry PostHog", html)
+            self.assertNotIn("advent-link-preview.png", html)
+
+    @parameterized.expand(
+        [
+            ("app_route_redirect", "/project/1/settings", status.HTTP_302_FOUND, "noindex"),
+            ("admin_redirect", "/admin/", status.HTTP_302_FOUND, "noindex"),
+            ("invite_signup", f"/signup/{uuid.uuid4()}", status.HTTP_200_OK, "noindex"),
+            ("login", "/login?next=/project/1/settings", status.HTTP_200_OK, None),
+            ("signup", "/signup/", status.HTTP_200_OK, None),
+        ]
+    )
+    @override_settings(ADMIN_PORTAL_ENABLED=True)
+    def test_only_login_and_signup_are_indexable(self, _name, request_path, expected_status, expected_robots_tag):
+        self.client.logout()
+
+        response = self.client.get(request_path, follow=False)
+
+        self.assertEqual(response.status_code, expected_status)
+        self.assertEqual(response.headers.get("X-Robots-Tag"), expected_robots_tag)
+
+    @override_settings(SECURE_SSL_REDIRECT=True)
+    def test_https_redirect_of_an_app_route_is_not_indexable(self):
+        self.client.logout()
+
+        response = self.client.get("/project/1/settings", follow=False)
+
+        self.assertEqual(response.status_code, status.HTTP_301_MOVED_PERMANENTLY)
+        self.assertEqual(response["Location"], "https://testserver/project/1/settings")
+        self.assertEqual(response.headers.get("X-Robots-Tag"), "noindex")
+
+    @parameterized.expand(
+        [
             ("no_slash_no_qs", "/sign-up", "/signup"),
             ("trailing_slash_no_qs", "/sign-up/", "/signup"),
             ("no_slash_with_qs", "/sign-up?email=foo%40bar.com", "/signup?email=foo%40bar.com"),
@@ -209,6 +348,42 @@ class TestUrls(APIBaseTest):
         #     response,
         #     "Do you want to give the PostHog Toolbar on <strong>https://domain.com/sdf</strong> access to your PostHog data?",
         # )
+
+
+class TestStockTwoFactorViewsAreNotMounted(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("login", "/account/login/"),
+            ("setup", "/account/two_factor/setup/"),
+            ("setup_complete", "/account/two_factor/setup/complete/"),
+            ("backup_tokens", "/account/two_factor/backup/tokens/"),
+            ("profile", "/account/two_factor/"),
+            ("disable", "/account/two_factor/disable/"),
+        ]
+    )
+    def test_path_does_not_resolve_to_a_stock_two_factor_view(self, _name: str, path: str) -> None:
+        view = resolve(path).func
+        view_module = getattr(view, "view_class", view).__module__
+
+        self.assertFalse(view_module.startswith("two_factor."), f"{path} resolves to {view_module}")
+
+
+class TestAccountLoginPath(APIBaseTest):
+    def test_account_login_path_does_not_start_a_session(self) -> None:
+        self.client.logout()
+
+        self.client.post(
+            "/account/login/",
+            {
+                "login_view-current_step": "auth",
+                "auth-username": self.CONFIG_EMAIL,
+                "auth-password": self.CONFIG_PASSWORD,
+            },
+            format="multipart",
+        )
+
+        self.assertNotIn("_auth_user_id", self.client.session)
+        self.assertEqual(self.client.get("/api/users/@me/").status_code, status.HTTP_401_UNAUTHORIZED)
 
 
 class TestRegionHostFromCurrentInstance(SimpleTestCase):
@@ -350,6 +525,16 @@ class TestAgentDiscoveryFiles(SimpleTestCase):
             assert body.startswith("# ")
             assert "](https://mcp.posthog.com/mcp)" in body
             assert "](https://us.example.com/settings/user-api-keys)" in body
+
+    @parameterized.expand([("no_slash", "/.well-known/security.txt"), ("trailing_slash", "/.well-known/security.txt/")])
+    def test_security_txt_redirects_to_the_posthog_com_copy(self, _name: str, request_path: str) -> None:
+        request = RequestFactory().get(request_path)
+        match = resolve(request.path)
+
+        response = match.func(request, *match.args, **match.kwargs)
+
+        assert response.status_code == 301
+        assert response["Location"] == "https://posthog.com/.well-known/security.txt"
 
 
 class TestConditionalRoutes(SimpleTestCase):
