@@ -1,3 +1,4 @@
+import json
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
@@ -39,7 +40,12 @@ from products.tasks.backend.constants import (
     vm_sandbox_origin_in_rollout,
     vm_sandbox_origin_rollout_percentages,
 )
-from products.tasks.backend.exceptions import ProcessTaskFatalError, TaskInvalidStateError, TaskRunNotReadyError
+from products.tasks.backend.exceptions import (
+    ProcessTaskFatalError,
+    TaskInvalidStateError,
+    TaskRunEnrollmentUnavailableError,
+    TaskRunNotReadyError,
+)
 from products.tasks.backend.facade.profiles import get_task_profile
 from products.tasks.backend.logic.services.agent_egress_enrollment import AgentEgressEnrollmentConfig
 from products.tasks.backend.logic.services.agent_egress_probe import AgentEgressProbeConfig
@@ -210,6 +216,21 @@ def test_egress_observation_requires_an_explicit_eligible_development_run(case: 
         "handoff_flag_off",
         "handoff_restricted",
         "handoff_backend_changed",
+        "git_selected",
+        "git_missing_payload",
+        "git_malformed_payload",
+        "git_empty_cohort",
+        "git_unknown_field",
+        "git_wrong_team",
+        "git_wrong_scout",
+        "git_wrong_repository",
+        "git_wrong_profile",
+        "git_wrong_origin",
+        "git_legacy_workflow",
+        "git_missing_scout",
+        "git_string_team",
+        "git_resumed",
+        "git_write",
         "git_without_grant",
         "git_without_maintenance",
     ],
@@ -222,7 +243,10 @@ def test_enrollment_requires_a_selected_compatible_run_and_regional_config(case:
         team_uuid=str(uuid4()),
         organization_id=str(uuid4()),
         github_integration_id=None,
-        repository=None,
+        repository="example/private",
+        origin_product="signals_scout",
+        profile_key="signals.scout_full_network",
+        state={"github_read_access": True, "ai_agent_name": "example-scout"},
         distinct_id="enrollment",
         environment="cloud",
         use_modal_vm_sandbox=True,
@@ -238,10 +262,10 @@ def test_enrollment_requires_a_selected_compatible_run_and_regional_config(case:
             client_ca_key_file=tmp_path / "client-key.pem",
             maintain_for_run=(case.startswith("handoff") and case != "handoff_bounded")
             or case.startswith("interactive_maintained")
-            or case == "git_without_grant",
+            or (case.startswith("git_") and case != "git_without_maintenance"),
             renew_relay_certificate=True,
             route_git_reads=case.startswith("git_"),
-            publish_git_read_grant=case == "git_without_maintenance",
+            publish_git_read_grant=case.startswith("git_") and case != "git_without_grant",
         ).model_dump_json()
     )
     if case == "missing":
@@ -270,6 +294,31 @@ def test_enrollment_requires_a_selected_compatible_run_and_regional_config(case:
             context.allowed_domains = []
         elif case == "handoff_backend_changed":
             context.state["sandbox_backend"] = "hogland"
+    target_overrides: dict[str, dict[str, int | str]] = {
+        "git_wrong_team": {"team_id": 2},
+        "git_wrong_scout": {"skill_name": "another-scout"},
+        "git_wrong_repository": {"repository": "example/other"},
+        "git_string_team": {"team_id": "1"},
+    }
+    target = {"team_id": 1, "skill_name": "example-scout", "repository": "example/private"} | target_overrides.get(
+        case, {}
+    )
+    payload: object = {
+        "git_missing_payload": None,
+        "git_malformed_payload": "{",
+        "git_empty_cohort": {"scouts": []},
+        "git_unknown_field": {"scouts": [target], "teams": [1]},
+        "git_selected": json.dumps({"scouts": [target]}),
+    }.get(case, {"scouts": [target]})
+    context.profile_key = {"git_wrong_profile": "signals.first_report_scout_full_network"}.get(
+        case, context.profile_key
+    )
+    context.origin_product = {"git_wrong_origin": "user_created"}.get(case, context.origin_product)
+    state_overrides: dict[str, dict[str, bool | str]] = {
+        "git_missing_scout": {"github_read_access": True},
+        "git_write": {"github_read_access": False, "ai_agent_name": "example-scout"},
+    }
+    context.state = state_overrides.get(case, context.state)
     with override_settings(
         DEBUG=False,
         CLOUD_DEPLOYMENT="DEV",
@@ -285,10 +334,16 @@ def test_enrollment_requires_a_selected_compatible_run_and_regional_config(case:
     ):
         config = _agent_egress_enrollment_config(
             context,
-            flags=_flags({AGENT_EGRESS_ENROLLMENT_FEATURE_FLAG: not case.endswith("flag_off")}),
+            flags=_flags(
+                {AGENT_EGRESS_ENROLLMENT_FEATURE_FLAG: not case.endswith("flag_off")},
+                {AGENT_EGRESS_ENROLLMENT_FEATURE_FLAG: payload},
+            ),
             input=GetTaskProcessingContextInput(
                 run_id=context.run_id,
-                resumed_sandbox_id="sb-current" if case == "resumed" or case.startswith("handoff") else None,
+                resumed_sandbox_id="sb-current"
+                if case in {"resumed", "git_resumed"} or case.startswith("handoff")
+                else None,
+                supports_agent_egress_git_reads=case != "git_legacy_workflow",
                 resume_agent_egress_enrollment=case.startswith("handoff"),
             ),
         )
@@ -296,6 +351,7 @@ def test_enrollment_requires_a_selected_compatible_run_and_regional_config(case:
             case
             in {
                 "enabled",
+                "git_selected",
                 "implicit_provider",
                 "empty_provider",
                 "interactive_maintained",
@@ -361,6 +417,129 @@ def test_git_route_requires_a_fresh_readonly_single_repository_run(case: str, tm
     )
 
 
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    "case,expected_image,enrolled,git_reads",
+    [
+        ("selected", None, True, True),
+        ("other_scout", DEV_STACK_IMAGE_NAME, False, False),
+        ("other_team", DEV_STACK_IMAGE_NAME, False, False),
+        ("other_repository", DEV_STACK_IMAGE_NAME, False, False),
+        ("flag_off", DEV_STACK_IMAGE_NAME, False, False),
+        ("missing_config", DEV_STACK_IMAGE_NAME, False, False),
+        ("legacy_workflow", DEV_STACK_IMAGE_NAME, False, False),
+        ("run_image", DEV_STACK_IMAGE_NAME, False, False),
+        ("environment_image", DEV_STACK_IMAGE_NAME, False, False),
+        ("unavailable_environment_image", DEV_STACK_IMAGE_NAME, False, False),
+        ("unavailable_image", DEV_STACK_IMAGE_NAME, False, False),
+        ("probe_only", DEV_STACK_IMAGE_NAME, True, False),
+        ("not_launching", DEV_STACK_IMAGE_NAME, False, False),
+        ("resumed", DEV_STACK_IMAGE_NAME, False, False),
+    ],
+)
+def test_git_scout_selection_replaces_only_the_organization_default_image(
+    activity_environment: ActivityEnvironment,
+    test_task: Task,
+    tmp_path: Path,
+    case: str,
+    expected_image: str | None,
+    enrolled: bool,
+    git_reads: bool,
+) -> None:
+    test_task.origin_product = Task.OriginProduct.SIGNALS_SCOUT
+    test_task.profile = "signals.scout_full_network"
+    test_task.save(update_fields=["origin_product", "profile"])
+    state: dict[str, Any] = {
+        "github_read_access": True,
+        "repositories": ["example/private"],
+        "ai_agent_name": "example-scout",
+    }
+    if case in {"run_image", "environment_image", "unavailable_environment_image"}:
+        image = SandboxCustomImage.objects.for_team(test_task.team_id).create(
+            team_id=test_task.team_id,
+            created_by=test_task.created_by,
+            name="selected-image",
+            status=SandboxCustomImage.Status.BUILD_FAILED
+            if case == "unavailable_environment_image"
+            else SandboxCustomImage.Status.READY,
+            modal_image_name=DEV_STACK_IMAGE_NAME,
+        )
+        if case == "run_image":
+            state["custom_image_id"] = str(image.id)
+        else:
+            environment = SandboxEnvironment.objects.create(
+                team_id=test_task.team_id,
+                created_by=test_task.created_by,
+                name="Selected image environment",
+                custom_image=image,
+                network_access_level=SandboxEnvironment.NetworkAccessLevel.FULL,
+            )
+            state["sandbox_environment_id"] = str(environment.id)
+    elif case == "unavailable_image":
+        state["custom_image_id"] = str(uuid4())
+    task_run = test_task.create_run(extra_state=state)
+    config_path = tmp_path / "enrollment.json"
+    config_path.write_text(
+        AgentEgressEnrollmentConfig(
+            endpoint_domain="egress.example.com",
+            region="test-us",
+            relay_image_id="im-example",
+            server_ca_file=tmp_path / "server.pem",
+            client_ca_file=tmp_path / "client.pem",
+            client_ca_key_file=tmp_path / "client-key.pem",
+            maintain_for_run=True,
+            renew_relay_certificate=True,
+            publish_git_read_grant=True,
+            route_git_reads=case != "probe_only",
+        ).model_dump_json()
+    )
+    flags = _flags(
+        flags={AGENT_EGRESS_ENROLLMENT_FEATURE_FLAG: case != "flag_off"},
+        payloads={
+            MODAL_VM_SANDBOX_FEATURE_FLAG: {
+                "origin_product_rollout_percentages": {"signals_scout": 100},
+                "default_custom_image": DEV_STACK_IMAGE_NAME,
+            },
+            AGENT_EGRESS_ENROLLMENT_FEATURE_FLAG: {
+                "scouts": [
+                    {
+                        "team_id": test_task.team_id + (case == "other_team"),
+                        "skill_name": "other-scout" if case == "other_scout" else "example-scout",
+                        "repository": "example/other" if case == "other_repository" else "example/private",
+                    }
+                ]
+            },
+        },
+    )
+    with (
+        override_settings(
+            DEBUG=False,
+            CLOUD_DEPLOYMENT="DEV",
+            SANDBOX_PROVIDER="modal",
+            AGENT_EGRESS_REGION="test-us",
+            AGENT_EGRESS_ENROLLMENT_CONFIG="" if case == "missing_config" else str(config_path),
+            AGENT_EGRESS_PROBE_CONFIG_DIR=str(tmp_path),
+            AGENT_EGRESS_OBSERVATION_CONFIG="",
+        ),
+        patch(ALL_FLAGS_TARGET, return_value=flags),
+    ):
+        context = async_to_sync(_run_context)(
+            activity_environment,
+            GetTaskProcessingContextInput(
+                run_id=str(task_run.id),
+                launches_agent=case != "not_launching",
+                supports_agent_egress_git_reads=case != "legacy_workflow",
+                resumed_sandbox_id="sb-current" if case == "resumed" else None,
+            ),
+        )
+    task_run.refresh_from_db()
+    assert context.use_modal_vm_sandbox
+    assert context.custom_image_name == expected_image
+    assert context.agent_egress_enrollment_enabled is enrolled
+    assert context.agent_egress_git_reads is git_reads
+    assert bool(task_run.state.get("agent_egress_git_reads")) is git_reads
+
+
 @pytest.mark.parametrize(
     "state,expected",
     [
@@ -409,6 +588,7 @@ def test_snapshot_resume_requires_a_resume_marker_and_snapshot(state: dict[str, 
         ("posthog_ai", "posthog_ai", "gpt-6-sol", "gpt-6-sol"),
         ("posthog_ai", "posthog_ai", None, None),
         ("slack", "slack_app", "zai-org/glm-5.3", None),
+        ("slack", "slack_app", "zai-org/glm-5.3-flash", "zai-org/glm-5.3-flash"),
         ("feature_flags", "posthog_ai", "zai-org/glm-5.3-flash", None),
         ("signal_report", "posthog_ai", "deepseek-ai/deepseek-v4-flash-0731", None),
         ("user_created", "workflows", "zai-org/glm-5.2", None),
@@ -746,6 +926,22 @@ class TestGetTaskProcessingContextActivity:
         assert exc_info.value.non_retryable is False
 
     @pytest.mark.django_db(transaction=True)
+    def test_get_task_processing_context_reports_lost_git_egress_enrollment(self, activity_environment, test_task):
+        task_run = test_task.create_run(extra_state={"agent_egress_git_reads": True})
+        input_data = GetTaskProcessingContextInput(
+            run_id=str(task_run.id), launches_agent=True, supports_agent_egress_git_reads=True
+        )
+
+        with (
+            override_settings(AGENT_EGRESS_ENROLLMENT_CONFIG=""),
+            patch(ALL_FLAGS_TARGET, return_value=_flags()),
+        ):
+            with pytest.raises(TaskRunEnrollmentUnavailableError) as exc_info:
+                async_to_sync(activity_environment.run)(get_task_processing_context, input_data)
+
+        assert exc_info.value.non_retryable is False
+
+    @pytest.mark.django_db(transaction=True)
     def test_get_task_processing_context_invalid_uuid(self, activity_environment):
         invalid_run_id = "not-a-uuid"
         input_data = GetTaskProcessingContextInput(run_id=invalid_run_id)
@@ -1072,6 +1268,10 @@ class TestGetTaskProcessingContextActivity:
             network_access_level=SandboxEnvironment.NetworkAccessLevel.FULL,
             allowed_domains=[],
         )
+        if configuration.startswith("enrollment_git"):
+            test_task.origin_product = Task.OriginProduct.SIGNALS_SCOUT
+            test_task.profile = "signals.scout_full_network"
+            test_task.save(update_fields=["origin_product", "profile"])
         task_run = test_task.create_run(extra_state={"sandbox_environment_id": str(sandbox_environment.id)})
 
         directory = tmp_path / "approved"
@@ -1091,7 +1291,12 @@ class TestGetTaskProcessingContextActivity:
         if enrollment:
             if configuration.startswith("enrollment_git"):
                 TaskRun.update_state_atomic(
-                    task_run.id, updates={"github_read_access": True, "repositories": ["example/private"]}
+                    task_run.id,
+                    updates={
+                        "github_read_access": True,
+                        "repositories": ["example/private"],
+                        "ai_agent_name": "example-scout",
+                    },
                 )
             Path(path).write_text(
                 AgentEgressEnrollmentConfig(
@@ -1123,9 +1328,16 @@ class TestGetTaskProcessingContextActivity:
             return _flags(
                 flags={key: enrollment for key in flag_keys_to_evaluate if key == AGENT_EGRESS_ENROLLMENT_FEATURE_FLAG},
                 payloads={
-                    key: '{"default_base_origin_products": ["user_created"]}'
-                    for key in flag_keys_to_evaluate
-                    if key == MODAL_VM_SANDBOX_FEATURE_FLAG
+                    MODAL_VM_SANDBOX_FEATURE_FLAG: '{"default_base_origin_products": ["user_created", "signals_scout"]}',
+                    AGENT_EGRESS_ENROLLMENT_FEATURE_FLAG: {
+                        "scouts": [
+                            {
+                                "team_id": task_run.team_id,
+                                "skill_name": "example-scout",
+                                "repository": "example/private",
+                            }
+                        ]
+                    },
                 },
             )
 
@@ -1144,6 +1356,7 @@ class TestGetTaskProcessingContextActivity:
         ):
             result = async_to_sync(activity_environment.run)(get_task_processing_context, input_data)
 
+        enrollment = enrollment and configuration != "enrollment_git_legacy"
         assert result.sandbox_environment_id == str(sandbox_environment.id)
         assert result.allowed_domains is None
         assert result.agent_egress_observation_config == (path if configuration == "valid" or enrollment else None)
@@ -1157,7 +1370,7 @@ class TestGetTaskProcessingContextActivity:
             assert not result.use_modal_resume_snapshots
             assert not result.sandbox_rotation_enabled
             assert not result.continue_as_new_enabled
-        invalid = configuration not in {"disabled", "valid"} and not enrollment
+        invalid = configuration not in {"disabled", "valid", "enrollment_git_legacy"} and not enrollment
         warnings = [record for record in logs if record["event"] == "agent_egress_observation_disabled"]
         assert len(warnings) == int(invalid)
         assert marker not in str(logs)

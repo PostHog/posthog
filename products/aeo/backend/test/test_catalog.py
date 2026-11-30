@@ -3,7 +3,9 @@ import datetime as dt
 from typing import Any
 
 from posthog.test.base import BaseTest
+from unittest.mock import patch
 
+from django.core.cache import caches
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
@@ -13,6 +15,7 @@ from parameterized import parameterized
 from posthog.models.team import Team
 
 from products.aeo.backend.catalog import (
+    add_suggested_competitors,
     competitor_candidates,
     recompute_own_citations,
     registrable_domain,
@@ -20,14 +23,23 @@ from products.aeo.backend.catalog import (
 )
 from products.aeo.backend.engines import MAX_URLS_PER_CHECK, own_domains_key, top_domains
 from products.aeo.backend.facade.api import list_domains_across_teams
-from products.aeo.backend.facade.contracts import BrandKind, BrandSource, BrandStatus, CompetitorCandidate
+from products.aeo.backend.facade.contracts import (
+    BrandKind,
+    BrandSource,
+    BrandStatus,
+    CompetitorCandidate,
+    SuggestedCompetitor,
+)
 from products.aeo.backend.models import AEOBrand, AEOCitationCheck, AEOPrompt
+from products.aeo.backend.suggestions import SUGGESTION_CACHE_ALIAS
 from products.aeo.backend.test.factories import (
     create_brand,
     create_citation_check,
     create_own_brand,
     store_what_the_runner_stores,
 )
+from products.aeo.backend.test.test_shadow import fake_jev
+from products.ml_inference.backend.facade.contracts import DEFAULT_DECISION_MODEL, DecisionGatewayError
 
 
 class TestSyncBrandsFromRun(BaseTest):
@@ -315,6 +327,9 @@ class TestSyncBrandsFromRun(BaseTest):
         assert registrable_domain(url) == expected
 
 
+BOTH = ["lantern.example.org", "beacon.example.org"]
+
+
 class TestCompetitorCandidates(BaseTest):
     def setUp(self) -> None:
         super().setUp()
@@ -327,6 +342,33 @@ class TestCompetitorCandidates(BaseTest):
         return AEOBrand.objects.for_team(self.team.id).create(
             team=self.team, name=name, domain=domain, status=status, source=BrandSource.CITATIONS
         )
+
+    def test_research_promotes_a_cataloged_unknown_brand_and_keeps_peoples_decisions(self) -> None:
+        unknown = self._brand("Lumen", "lumen.example")
+        ignored = self._brand("Glow", "glow.example", status=BrandStatus.IGNORED)
+        confirmed = self._brand("Shade", "shade.example", status=BrandStatus.CONFIRMED)
+
+        added = add_suggested_competitors(
+            self.team.id,
+            tuple(
+                SuggestedCompetitor(name=name, domain=domain)
+                for name, domain in [
+                    ("Lumen", "lumen.example"),
+                    ("Glow", "glow.example"),
+                    ("Shade", "shade.example"),
+                    ("Beam", "beam.example"),
+                ]
+            ),
+        )
+
+        assert added == 2
+        brands = {b.domain: (b.kind, b.status) for b in AEOBrand.objects.for_team(self.team.id).exclude(kind="own")}
+        assert brands == {
+            unknown.domain: (BrandKind.COMPETITOR, BrandStatus.SUGGESTED),
+            ignored.domain: (BrandKind.UNKNOWN, BrandStatus.IGNORED),
+            confirmed.domain: (BrandKind.UNKNOWN, BrandStatus.CONFIRMED),
+            "beam.example": (BrandKind.COMPETITOR, BrandStatus.SUGGESTED),
+        }
 
     def _answer(
         self, text: str, hosts: list[str], *, prompt_text: str = "which lighting tools?", days_ago: int = 0
@@ -403,6 +445,124 @@ class TestCompetitorCandidates(BaseTest):
         assert [candidate.domain for candidate in competitor_candidates(self.team.id, limit=1)] == [
             "lantern.example.org"
         ]
+        AEOBrand.objects.for_team(self.team.id).filter(id=beacon.id).update(kind=BrandKind.COMPETITOR)
+        assert [candidate.domain for candidate in competitor_candidates(self.team.id, limit=20)] == [
+            "beacon.example.org",
+            "lantern.example.org",
+        ]
+
+    def test_only_answers_to_the_current_prompts_suggest_competitors(self) -> None:
+        self._brand("Lantern", "lantern.example.org")
+        self._answer("Lantern is the one.", ["lantern.example.org"])
+        AEOPrompt.objects.for_team(self.team.id).filter(id=self.prompt.id).update(
+            archived_at=timezone.now(), active=False
+        )
+        self.prompt = AEOPrompt.objects.for_team(self.team.id).create(
+            team=self.team, prompt="which beacon tools?", prompt_hash="b", prompt_source=AEOPrompt.Source.MANUAL
+        )
+        beacon = self._brand("Beacon", "beacon.example.org")
+        quiet = self._brand("Quiet", "quiet.example.org")
+        AEOBrand.objects.for_team(self.team.id).filter(id__in=[beacon.id, quiet.id]).update(kind=BrandKind.COMPETITOR)
+        self._answer("Beacon is great.", [], prompt_text="which beacon tools?")
+
+        assert [candidate.domain for candidate in competitor_candidates(self.team.id, limit=20)] == [
+            "beacon.example.org"
+        ]
+
+    @parameterized.expand(
+        [
+            # The second read reuses the live verdicts, or, after a failed ask, waits out the cooldown, so the model
+            # is asked once.
+            (
+                "live_jev_drops_the_brands_it_rejects",
+                "live",
+                True,
+                None,
+                ["beacon.example.org"],
+                DEFAULT_DECISION_MODEL,
+                1,
+            ),
+            (
+                "live_falls_back_without_an_answer",
+                "live",
+                True,
+                DecisionGatewayError(429, "busy"),
+                BOTH,
+                "heuristic",
+                1,
+            ),
+            ("shadow_keeps_every_brand", "shadow", True, None, BOTH, "heuristic", 0),
+            ("no_ai_approval_turns_it_off", "live", False, None, BOTH, None, 0),
+        ]
+    )
+    def test_decision_model_flag(
+        self,
+        _name: str,
+        variant: str,
+        approved: bool,
+        failure: Exception | None,
+        shown: list[str],
+        live_model: str | None,
+        jev_requests: int,
+    ) -> None:
+        caches[SUGGESTION_CACHE_ALIAS].clear()
+        self.organization.is_ai_data_processing_approved = approved
+        self.organization.save()
+        self._brand("Lantern", "lantern.example.org")
+        self._brand("Beacon", "beacon.example.org")
+        self._answer("Lantern and Beacon.", ["lantern.example.org", "beacon.example.org"])
+        self._answer("Lantern again.", ["lantern.example.org"])
+        jev = fake_jev(lambda text: 0.1 if text.startswith("Lantern") else 0.9)
+
+        with (
+            patch("posthog.ph_client.posthoganalytics.get_feature_flag", return_value=variant),
+            patch(
+                "products.ml_inference.backend.facade.api.decide_when_available", side_effect=failure or jev
+            ) as decide,
+            patch("products.aeo.backend.tasks.tasks.shadow_aeo_competitors_task.delay") as delay,
+        ):
+            assert [c.domain for c in competitor_candidates(self.team.id, limit=20)] == shown
+            competitor_candidates(self.team.id, limit=20)
+
+        assert decide.call_count == jev_requests
+        # A second read inside the debounce window queues no shadow run.
+        assert [call.args[1]["live_model"] for call in delay.call_args_list] == ([live_model] if live_model else [])
+        if live_model:
+            payload = delay.call_args.args[1]
+            assert payload["site"]["site"] == "example.com"
+            assert [b["domain"] for b in payload["brands"]] == list(BOTH)
+            assert payload["live"] == {domain: domain in shown for domain in BOTH}
+
+    @parameterized.expand(
+        [
+            # Verdicts were about the old site, so the new one is asked again.
+            ("a_new_own_brand_asks_again", "renamed", 2),
+            # Another read is asking, so this one shows the heuristic list rather than ask too.
+            ("a_read_already_asking_holds_the_others_off", "asking", 0),
+        ]
+    )
+    def test_live_decision_reuse(self, _name: str, change: str, jev_requests: int) -> None:
+        cache = caches[SUGGESTION_CACHE_ALIAS]
+        cache.clear()
+        self.organization.is_ai_data_processing_approved = True
+        self.organization.save()
+        self._brand("Lantern", "lantern.example.org")
+        self._answer("Lantern.", ["lantern.example.org"])
+        with (
+            patch("posthog.ph_client.posthoganalytics.get_feature_flag", return_value="live"),
+            patch(
+                "products.ml_inference.backend.facade.api.decide_when_available", side_effect=fake_jev(lambda _: 0.9)
+            ) as decide,
+            patch("products.aeo.backend.tasks.tasks.shadow_aeo_competitors_task.delay"),
+        ):
+            if change == "renamed":
+                competitor_candidates(self.team.id, limit=20)
+                AEOBrand.objects.for_team(self.team.id).filter(kind="own").update(name="Renamed")
+            else:
+                cache.add(f"aeo_jev_live_asking:{self.team.id}", 1)
+            assert [c.domain for c in competitor_candidates(self.team.id, limit=20)] == ["lantern.example.org"]
+
+        assert decide.call_count == jev_requests
 
 
 class TestListDomainsAcrossTeams(BaseTest):

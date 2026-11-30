@@ -8,6 +8,7 @@ import type { NotebookVariable } from 'scenes/notebooks/Notebook/notebookVariabl
 
 import type { NotebookAppBlockApi, NotebookAppLayoutApi } from '../generated/api.schemas'
 import { appCellTitle } from './notebookAppLayout'
+import { NotebookAppSizeControls } from './NotebookAppSizeControls'
 
 const SLIDER_FIELDS = [
     { key: 'min', label: 'Minimum', defaultValue: 0 },
@@ -84,19 +85,11 @@ export function NotebookAppInspector({
                         onChange={(title) => onBlock(block.id, { title })}
                         aria-label="Component title"
                     />
-                    <LemonLabel>Width</LemonLabel>
-                    <LemonSelect
-                        fullWidth
-                        value={block.width ?? 12}
-                        options={[
-                            { value: 3, label: 'Quarter' },
-                            { value: 4, label: 'Third' },
-                            { value: 6, label: 'Half' },
-                            { value: 8, label: 'Two thirds' },
-                            { value: 9, label: 'Three quarters' },
-                            { value: 12, label: 'Full' },
-                        ]}
-                        onChange={(width) => onBlock(block.id, { width })}
+                    <NotebookAppSizeControls
+                        key={block.id}
+                        width={block.width}
+                        height={block.height}
+                        onChange={(size) => onBlock(block.id, size)}
                     />
                     <LemonLabel>Tab</LemonLabel>
                     <LemonSelect
@@ -155,7 +148,14 @@ export function NotebookAppInspector({
                                 fullWidth
                                 value={block.variable}
                                 options={variables.map((variable) => ({ value: variable.name, label: variable.name }))}
-                                onChange={(variable) => onBlock(block.id, { variable })}
+                                onChange={(variable) =>
+                                    onBlock(
+                                        block.id,
+                                        block.input_kind === 'table'
+                                            ? { variable, input_kind: 'auto', table_columns: [] }
+                                            : { variable }
+                                    )
+                                }
                             />
                             <LemonLabel>Control</LemonLabel>
                             <LemonSelect
@@ -163,6 +163,12 @@ export function NotebookAppInspector({
                                 value={block.input_kind ?? 'auto'}
                                 options={[
                                     { value: 'auto', label: 'Match variable type' },
+                                    {
+                                        value: 'table',
+                                        label: 'Editable table',
+                                        disabledReason:
+                                            variableType !== 'list' ? 'Choose a list variable first' : undefined,
+                                    },
                                     {
                                         value: 'select',
                                         label: variableType === 'list' ? 'Multi-select dropdown' : 'Dropdown',
@@ -174,8 +180,33 @@ export function NotebookAppInspector({
                                             variableType !== 'number' ? 'Select a number variable first' : undefined,
                                     },
                                 ]}
-                                onChange={(input_kind) => onBlock(block.id, { input_kind })}
+                                onChange={(input_kind) => onBlock(block.id, { input_kind, table_columns: undefined })}
                             />
+                            {block.input_kind === 'table' && (
+                                <>
+                                    <LemonLabel>Additional columns</LemonLabel>
+                                    {variables
+                                        .filter((v) => v.type === 'list' && v.name !== block.variable)
+                                        .map((v) => (
+                                            <LemonCheckbox
+                                                key={v.name}
+                                                label={v.name}
+                                                checked={block.table_columns?.includes(v.name) ?? false}
+                                                onChange={(checked) =>
+                                                    onBlock(block.id, {
+                                                        table_columns: checked
+                                                            ? [...(block.table_columns ?? []), v.name]
+                                                            : block.table_columns?.filter((name) => name !== v.name),
+                                                    })
+                                                }
+                                            />
+                                        ))}
+                                    <p className="text-xs text-secondary">
+                                        Each column writes to a list variable. Add list variables in the notebook to
+                                        offer more columns.
+                                    </p>
+                                </>
+                            )}
                             {block.input_kind === 'select' && (
                                 <>
                                     <LemonLabel>Options (one per line)</LemonLabel>

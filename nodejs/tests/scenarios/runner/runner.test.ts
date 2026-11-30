@@ -1,6 +1,5 @@
 import { createMockJobQueue } from '~/tests/helpers/mocks/job-queue.mock'
 
-import { SESv2Client } from '@aws-sdk/client-sesv2'
 import { randomUUID } from 'crypto'
 import { once } from 'events'
 import fs, {
@@ -21,7 +20,7 @@ import { KafkaConsumer } from 'node-rdkafka'
 import os from 'os'
 import path from 'path'
 import { Client } from 'pg'
-import { Registry, collectDefaultMetrics } from 'prom-client'
+import { Counter, Registry, collectDefaultMetrics, register } from 'prom-client'
 // eslint-disable-next-line no-restricted-imports
 import { ProxyAgent } from 'undici'
 import { stringify } from 'yaml'
@@ -38,6 +37,7 @@ import {
     WARPSTREAM_CYCLOTRON_PRODUCER,
     WARPSTREAM_INGESTION_PRODUCER,
 } from '~/cdp/outputs/producers'
+import { SesTransport } from '~/cdp/services/messaging/ses-transport'
 import { template as emailTemplate } from '~/cdp/templates/_destinations/email/email.template'
 import { template as webhookTemplate } from '~/cdp/templates/_destinations/webhook/webhook.template'
 import { CyclotronJobInvocation } from '~/cdp/types'
@@ -60,13 +60,22 @@ import { FakeCloud } from '../cloud/fake-cloud'
 import { pinClockAfterMinuteStart } from '../cloud/fixtures'
 import { devEnvironment, devTarget } from '../dev-target/target'
 import { Environment, RoleExit, createEnvironment, defaultStateDir } from '../environment/environment'
-import { Role, RoleSpec, SCENARIO_SESSION_PREFIX, consumerGroupsOf, roleSpecs, secretsOf } from '../environment/roles'
+import {
+    Role,
+    RoleSpec,
+    SCENARIO_SESSION_PREFIX,
+    SES_WEBHOOKS_GROUP,
+    consumerGroupsOf,
+    roleSpecs,
+    secretsOf,
+} from '../environment/roles'
 import { RESIDENT_TEAMS_FROM, cyclotronUrlOf, scratchSchema, withPostgres } from '../environment/stack'
 import { KafkaGroup, WORKFLOWS_ADAPTER, Wiring, wiringOf } from '../environment/topology'
+import * as judgeModule from '../judge/judge'
 import { JournalEntry } from '../judge/judge'
 import { DriveWindow } from '../judge/measurements'
 import { main } from '../main'
-import { ProviderEdge, TruthRecord, WEBHOOK_HOST, startProviderEdge } from '../provider-edge'
+import { FeedbackShares, ProviderEdge, TruthRecord, WEBHOOK_HOST, startProviderEdge } from '../provider-edge'
 import { FakeProjectApi, startFakeProjectApi } from '../scorecard/fake-project-api'
 import { STORE_URL } from '../store/client'
 import { TestStore, UNREACHABLE_STORE, startTestStore, storeEnvOf } from '../store/test-store'
@@ -96,7 +105,10 @@ const withSettings = (settings: Record<string, string>): LoadedCard => ({
 // The loader refuses an email claim target of 500 a second at a 2x step on the default SES limiter.
 const SES_ROOM = { CDP_SES_RATE_LIMIT_REFILL_PER_SECOND: '2200', CDP_SES_RATE_LIMIT_CAPACITY: '500' }
 
+const SES_SENDS = 'cdp_ses_send_results_total'
+
 let processMetrics: { url: string; server: http.Server }
+let servingSends = false
 let janitor: { scrapes: number; resetsAfterFirstScrape: number }
 
 beforeAll(async () => {
@@ -106,7 +118,11 @@ beforeAll(async () => {
         const resets = req.url?.includes('role=cdp-cyclotron-v2-janitor')
             ? [`cdp_cyclotron_v2_janitor_stalled ${janitor.scrapes++ === 0 ? 0 : janitor.resetsAfterFirstScrape}`]
             : []
-        res.end([await registry.metrics(), ...resets].join('\n'))
+        const sends =
+            servingSends && req.url?.includes('role=cdp-cyclotron-worker-email')
+                ? [await register.getSingleMetricAsString(SES_SENDS)]
+                : []
+        res.end([await registry.metrics(), ...sends, ...resets].join('\n'))
     })
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
     processMetrics = { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/_metrics`, server }
@@ -322,6 +338,7 @@ describe('runner', () => {
         const closed: TargetRun = {
             truth: { head: () => Promise.resolve(0), after: (next) => Promise.resolve({ records: [], next }) },
             fetchRetries: 0,
+            drainsFeedback: false,
             probe: { unfinishedJobs: () => Promise.resolve(0), runningJobs: () => Promise.resolve(0) },
             groups: [],
             connect: () => Promise.reject(new Error('the given target refused the connection')),
@@ -1000,13 +1017,13 @@ async function startDeliveringRoles(
         },
     ] = consumerGroupsOf(specs)
     const cyclotronUrl = cyclotronUrlOf(specs[0])
-    const ses = new SESv2Client({
+    const ses = new SesTransport({
         endpoint: worker.SES_ENDPOINT,
         region: worker.SES_REGION,
         credentials: { accessKeyId: worker.AWS_ACCESS_KEY_ID!, secretAccessKey: worker.AWS_SECRET_ACCESS_KEY! },
         maxAttempts: 1,
     })
-    cdp.email.emailService.sesV2Client = ses
+    cdp.email.emailService.sesTransport = ses
     let jobsToLeaveRunning = leaveOneJobRunning ? 1 : 0
     const failures: unknown[] = []
     let work = Promise.resolve()
@@ -1095,6 +1112,8 @@ describe('runner through seed, drive and judge', () => {
     let cacheHome: string
     let env: NodeJS.ProcessEnv
     let edge: ProviderEdge
+    let feedbackReceiver: http.Server
+    let feedbackPosts: string[]
     let throughTheEdge: ProxyAgent
     let api: FakeProjectApi
     let roles: DeliveringRoles | undefined
@@ -1209,7 +1228,9 @@ describe('runner through seed, drive and judge', () => {
             warmUp,
             convergeWithin,
             settings = {},
+            feedback,
         }: {
+            feedback?: Profile['feedback']
             replicas?: Profile['replicas']
             parks?: number
             invariants?: Named[]
@@ -1255,6 +1276,7 @@ describe('runner through seed, drive and judge', () => {
                 replicas,
                 ...(loadTargets ? { load: loadTargets } : {}),
                 ...(backlog ? { backlog } : {}),
+                ...(feedback ? { feedback } : {}),
                 settings: {
                     CDP_EVENTS_CONSUMER_TOPIC: topic,
                     KAFKA_PRODUCER_METADATA_BROKER_LIST: defaultConfig.KAFKA_HOSTS,
@@ -1304,10 +1326,23 @@ describe('runner through seed, drive and judge', () => {
             CYCLOTRON_NODE_DATABASE_URL: cyclotronUrl,
             ...api.credentials,
         }
+        feedbackPosts = []
+        feedbackReceiver = http.createServer((request, response) => {
+            let body = ''
+            request.on('data', (chunk) => (body += chunk))
+            request.on('end', () => {
+                feedbackPosts.push(
+                    (parseJSON((parseJSON(body) as { Message: string }).Message) as { eventType: string }).eventType
+                )
+                response.writeHead(200, { 'content-type': 'application/json' }).end('{}')
+            })
+        })
+        await new Promise<void>((resolve) => feedbackReceiver.listen(0, '127.0.0.1', resolve))
         edge = await startProviderEdge({
             port: 0,
             trackingKeys: secretsOf(env).encryptionSaltKeys,
             caDir: path.join(cacheHome, 'edge-ca'),
+            feedbackUrl: `http://127.0.0.1:${(feedbackReceiver.address() as AddressInfo).port}/public/m/ses_webhook`,
         })
         throughTheEdge = new ProxyAgent({
             uri: edge.url,
@@ -1337,6 +1372,8 @@ describe('runner through seed, drive and judge', () => {
     const cleanUp = async (): Promise<void> => {
         await throughTheEdge.close()
         await edge.close()
+        feedbackReceiver.closeAllConnections()
+        await new Promise((resolve) => feedbackReceiver.close(resolve))
         const teams = [
             ...new Set(
                 results.flatMap((result) =>
@@ -1627,6 +1664,30 @@ describe('runner through seed, drive and judge', () => {
         })
     }, 30_000)
 
+    it('posts the feedback shares the profile names for each email the edge accepts', async () => {
+        await run('all', [], 'event_email', { feedback: FeedbackShares.parse({ delivery: 1 }) })
+
+        expect(edge.sent.length).toBeGreaterThan(0)
+        expect(feedbackPosts).toEqual(edge.sent.map(() => 'Delivery'))
+    }, 30_000)
+
+    it('does not converge a feedback run while the SES webhooks group still holds a notification', async () => {
+        const result = await createRunner(
+            {
+                ...environmentOf('all'),
+                groupLag: (group) => Promise.resolve(group === SES_WEBHOOKS_GROUP ? 1 : 0),
+            },
+            env,
+            { topologyWithinMs: 1000, topologyEveryMs: 10, counterRead: { withinMs: 5000, quietMs: 0, pollMs: 100 } }
+        ).run(
+            shortSmoke([], 'event_email', { feedback: FeedbackShares.parse({ delivery: 1 }), convergeWithin: '1s' }),
+            NEVER_ABORTED
+        )
+        results.push(result)
+
+        expect(result.convergence?.converged).toBe(false)
+    }, 30_000)
+
     it('spreads the intake offers over every cdp-api replica the profile starts', async () => {
         const received = [0, 0]
         const intakes = await Promise.all(
@@ -1787,6 +1848,78 @@ describe('runner through seed, drive and judge', () => {
         30_000
     )
 
+    it('records the alerts a profile names in the evidence, the live record and the result', async () => {
+        const rules = path.join(cacheHome, 'rules.yaml')
+        const labels = path.join(cacheHome, 'labels.yaml')
+        writeFileSync(
+            rules,
+            stringify({
+                groups: [
+                    {
+                        name: 'synthetic',
+                        interval: '1s',
+                        rules: [
+                            {
+                                alert: 'SyntheticEmailSent',
+                                expr: `sum by (environment) (${SES_SENDS}{environment="synthetic-env"}) > 0`,
+                            },
+                            { alert: 'SyntheticNeedsMissingSeries', expr: 'sum(synthetic_lost_total) > 0' },
+                        ],
+                    },
+                ],
+            })
+        )
+        writeFileSync(labels, stringify({ labels: { environment: 'synthetic-env' } }))
+        const { card, profile } = shortSmoke([], 'event_email', { driveFor: '5s' })
+        const profilePath = path.join(cacheHome, 'profile.yaml')
+        writeFileSync(
+            profilePath,
+            stringify({ ...profile, alerts: { rules: 'rules.yaml', labels: 'labels.yaml', exclude: [] } })
+        )
+        const cardPath = path.join(cacheHome, 'card.yaml')
+        writeFileSync(cardPath, stringify(card))
+        const loaded = load(cardPath, { profilePath })
+        const sends = register.getSingleMetric(SES_SENDS) as Counter
+        sends.reset()
+        sends.labels({ result: 'success' }).inc(0)
+        servingSends = true
+
+        const result = await createRunner(environmentOf('all'), env, {
+            topologyWithinMs: 1000,
+            topologyEveryMs: 10,
+            counterRead: { withinMs: 5000, quietMs: 0, pollMs: 100 },
+            alertScrapeIntervalMs: 1000,
+        })
+            .run(loaded, NEVER_ABORTED)
+            .finally(() => (servingSends = false))
+        results.push(result)
+
+        expect(result.alerts).toEqual({
+            evaluated: ['SyntheticEmailSent'],
+            fired: ['SyntheticEmailSent'],
+            unevaluable: [{ rule: 'SyntheticNeedsMissingSeries', selectors: ['synthetic_lost_total'] }],
+            excluded: [],
+            gaps: expect.any(Array),
+        })
+        const linesOf = (file: string): Record<string, unknown>[] =>
+            readFileSync(path.join(result.evidenceDir, file), 'utf8')
+                .trim()
+                .split('\n')
+                .map((line) => parseJSON(line) as Record<string, unknown>)
+        expect(linesOf('alerts.jsonl')).toContainEqual(
+            expect.objectContaining({
+                type: 'transition',
+                rule: 'SyntheticEmailSent',
+                state: 'firing',
+                labels: expect.objectContaining({ environment: 'synthetic-env' }),
+                sinceDriveMs: expect.any(Number),
+            })
+        )
+        expect(linesOf(LIVE_FILE)).toContainEqual(
+            expect.objectContaining({ type: 'alert', rule: 'SyntheticEmailSent', state: 'firing' })
+        )
+    }, 60_000)
+
     const KILL_EMAIL_WORKER: ValveEntry = {
         valve: 'role.kill',
         target: 'cdp-cyclotron-worker-email',
@@ -1860,8 +1993,20 @@ describe('runner through seed, drive and judge', () => {
                 drive: { startedAt: expect.any(Number), endedAt: expect.any(Number) },
                 writer: expect.arrayContaining([expect.objectContaining({ ok: true, inRecovery: false })]),
                 queue: expect.arrayContaining([expect.objectContaining({ due: expect.any(Number) })]),
+                vacuum: expect.arrayContaining([expect.objectContaining({ deadTuples: expect.any(Number) })]),
+                vacuumSettings: expect.objectContaining({
+                    settings: expect.objectContaining({ autovacuum: expect.stringMatching(/^(on|off)$/) }),
+                    storage: expect.objectContaining({ cyclotron_jobs: null }),
+                }),
+                activity: expect.arrayContaining([{ at: expect.any(Number), backends: expect.any(Array) }]),
                 dependencies: [],
             })
+            const { drive, vacuum } = evidenceOf(result, 'probes.json') as {
+                drive: { endedAt: number }
+                vacuum: { at: number }[]
+            }
+            expect(vacuum.at(-1)).toMatchObject({ at: expect.any(Number), deadTuples: expect.any(Number) })
+            expect(vacuum.at(-1)!.at).toBeGreaterThanOrEqual(drive.endedAt)
             expect(existsSync(path.join(result.evidenceDir, 'writer-cpu.json'))).toBe(false)
         },
         30_000
@@ -2495,6 +2640,131 @@ describe('runner through seed, drive and judge', () => {
         } finally {
             slowIntake.closeAllConnections()
             await new Promise((resolve) => slowIntake.close(resolve))
+        }
+    }, 30_000)
+    it('marks every webhook row incomplete when an interrupt drops a trigger cdp-api has not answered yet', async () => {
+        const interrupt = new AbortController()
+        const createJudge = judgeModule.createJudge
+        let journaled: () => void = () => undefined
+        const firstJournaled = new Promise<void>((resolve) => (journaled = resolve))
+        jest.spyOn(judgeModule, 'createJudge').mockImplementation((options) => {
+            const judge = createJudge(options)
+            return {
+                ...judge,
+                record: (unit) => {
+                    judge.record(unit)
+                    if (unit.answer.accepted) {
+                        journaled()
+                    }
+                },
+            }
+        })
+        let triggers = 0
+        let answerFirst = (): void => undefined
+        const intake = http.createServer((request, response) => {
+            triggers += 1
+            request.resume()
+            if (triggers === 1) {
+                answerFirst = () => response.writeHead(200).end('{}')
+            } else if (triggers === 2) {
+                answerFirst()
+                void firstJournaled.then(() => interrupt.abort())
+            }
+        })
+        await new Promise<void>((resolve) => intake.listen(0, '127.0.0.1', resolve))
+        try {
+            const result = await createRunner(
+                environmentOf('none', `http://127.0.0.1:${(intake.address() as AddressInfo).port}`),
+                env
+            ).run(
+                shortSmoke([], 'workflow_webhook', {
+                    measures: [
+                        { name: 'webhook_trigger_answer_ms', params: {} },
+                        { name: 'webhook_trigger_outcomes', params: {} },
+                    ],
+                }),
+                interrupt.signal
+            )
+            results.push(result)
+
+            expect(result).toMatchObject({ status: 'invalid', statusReason: 'the run was interrupted' })
+            expect(result.measurements.map(({ name, key, incomplete }) => ({ name, key, incomplete }))).toEqual(
+                expect.arrayContaining([
+                    { name: 'webhook_trigger_outcomes', key: 'offered_1x', incomplete: true },
+                    { name: 'webhook_trigger_answer_ms', key: 'p99_1x', incomplete: true },
+                ])
+            )
+            expect(result.measurements.filter(({ incomplete }) => !incomplete)).toEqual([])
+            expect(
+                result.measurements.find(
+                    ({ name, key }) => name === 'webhook_trigger_outcomes' && key === 'accepted_1x'
+                )?.value
+            ).toBe(1)
+        } finally {
+            jest.mocked(judgeModule.createJudge).mockRestore()
+            intake.closeAllConnections()
+            await new Promise((resolve) => intake.close(resolve))
+        }
+    }, 30_000)
+    it('keeps the webhook intake counts exact and censors the lost count when an interrupt comes during convergence', async () => {
+        const interrupt = new AbortController()
+        let triggers = 0
+        const intake = http.createServer((request, response) => {
+            triggers += 1
+            request.resume()
+            response.writeHead(200).end('{}')
+        })
+        await new Promise<void>((resolve) => intake.listen(0, '127.0.0.1', resolve))
+        const actual = jest.requireActual<{ internalFetch: typeof internalFetch }>('~/common/utils/request')
+        const stateDir = path.join(cacheHome, 'posthog-scenarios')
+        const converging = (): boolean =>
+            readdirSync(stateDir)
+                .map((name) => path.join(stateDir, name, LIVE_FILE))
+                .filter((file) => existsSync(file))
+                .some((file) =>
+                    readFileSync(file, 'utf8')
+                        .split('\n')
+                        .filter((line) => line !== '')
+                        .some((line) => (parseJSON(line) as { phase?: string }).phase === 'converge')
+                )
+        jest.mocked(internalFetch).mockImplementation((url, options) => {
+            if (url.includes('/_truth') && converging()) {
+                interrupt.abort()
+            }
+            return actual.internalFetch(url, options)
+        })
+        try {
+            const result = await createRunner(
+                environmentOf('none', `http://127.0.0.1:${(intake.address() as AddressInfo).port}`),
+                env
+            ).run(
+                shortSmoke([], 'workflow_webhook', {
+                    measures: [{ name: 'webhook_trigger_outcomes', params: {} }],
+                }),
+                interrupt.signal
+            )
+            results.push(result)
+
+            expect(result).toMatchObject({ status: 'invalid', statusReason: 'the run was interrupted' })
+            expect(triggers).toBeGreaterThan(0)
+            expect(
+                result.measurements.map(({ key, value, censored, incomplete }) => ({
+                    key,
+                    value,
+                    censored,
+                    incomplete,
+                }))
+            ).toEqual([
+                { key: 'offered_1x', value: triggers, censored: undefined, incomplete: undefined },
+                { key: 'accepted_1x', value: triggers, censored: undefined, incomplete: undefined },
+                { key: 'rejected_1x', value: 0, censored: undefined, incomplete: undefined },
+                { key: 'errors_1x', value: 0, censored: undefined, incomplete: undefined },
+                { key: 'lost_1x', value: null, censored: true, incomplete: undefined },
+            ])
+        } finally {
+            jest.mocked(internalFetch).mockImplementation(actual.internalFetch)
+            intake.closeAllConnections()
+            await new Promise((resolve) => intake.close(resolve))
         }
     }, 30_000)
 })
