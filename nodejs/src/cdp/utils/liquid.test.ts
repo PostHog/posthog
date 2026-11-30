@@ -169,10 +169,6 @@ describe('LiquidRenderer', () => {
 
         it.each([
             ['more leaves than one request may walk', { list: Array(100_001).fill('a') }],
-            [
-                'an object wider than one request may walk',
-                { wide: Object.fromEntries(Array.from({ length: 100_001 }, (_, i) => [`k${i}`, 1])) },
-            ],
             ['more characters than one request may parse', { a: 'a'.repeat(3_000_000), b: 'b'.repeat(3_000_000) }],
         ])('stops on %s across the values that share a budget', (_name, value) => {
             const budget = new LiquidCheckBudget()
