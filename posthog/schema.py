@@ -3884,6 +3884,14 @@ class WebAnalyticsQueryModifiers(BaseModel):
             " the normal path otherwise."
         ),
     )
+    useDimensionalTopKPaths: bool | None = Field(
+        default=None,
+        description=(
+            "Serve the Page, Entry page and Exit page breakdowns from the dimensional"
+            " tables by first picking the paths with the most views, then computing the"
+            " metrics for those paths only. Unset, a per-project flag decides."
+        ),
+    )
 
 
 class WebAnalyticsSampling(BaseModel):
@@ -33279,6 +33287,16 @@ class ExperimentEventExposureConfig(BaseModel):
 class ExperimentExposureHealthCheck(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
+    )
+    as_of: AwareDatetime | None = Field(
+        default=None,
+        description=(
+            "The end of the data that the check read, in UTC: the end of the exposures"
+            " that the answer counts, or the time of the check for a check that reads"
+            " only settings. Precomputed exposures of the current day end at the time"
+            " of their last build. A cached answer keeps the time of its calculation."
+            " Null on an answer cached before the field existed."
+        ),
     )
     description: str | None = Field(
         default=None,

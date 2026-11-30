@@ -1,6 +1,6 @@
 import json
 import hashlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from pathlib import Path
 from typing import Any, Literal
@@ -48,6 +48,7 @@ from products.tasks.backend.exceptions import (
     ProcessTaskFatalError,
     SandboxNetworkPolicyError,
     TaskInvalidStateError,
+    TaskRunEnrollmentUnavailableError,
     TaskRunNotReadyError,
 )
 from products.tasks.backend.facade.api import ensure_task_run_session
@@ -58,6 +59,7 @@ from products.tasks.backend.logic.services.agent_egress_enrollment import (
     AgentEgressEnrollmentConfig,
     AgentEgressScoutCohort,
 )
+from products.tasks.backend.logic.services.agent_egress_git import git_read_repositories
 from products.tasks.backend.logic.services.agent_egress_probe import AgentEgressProbeConfig
 from products.tasks.backend.logic.services.agent_instructions import (
     agent_instructions_state_update,
@@ -1021,11 +1023,16 @@ def _agent_egress_enrollment_config(
 def _agent_egress_git_enabled(
     context: TaskProcessingContext, enrollment: AgentEgressEnrollmentConfig | None, *, resumed: bool
 ) -> bool:
+    try:
+        repositories = git_read_repositories(context.state or {}, context.repository)
+    except ValueError:
+        return False
     return bool(
         enrollment is not None
         and enrollment.route_git_reads
         and context.github_read_access
         and len(context.repositories) == 1
+        and tuple(repository.lower() for repository in repositories) == (context.repositories[0].lower(),)
         and not is_public_sandbox_repo(context.repositories[0])
         and not context.has_gitlab_credentials
         and context.mode != "interactive"
@@ -1124,6 +1131,7 @@ def get_task_processing_context(input: GetTaskProcessingContextInput) -> TaskPro
     sandbox_environment_name: str | None = None
     allowed_domains: list[str] | None = None
     environment_custom_image_name: str | None = None
+    has_explicit_custom_image = bool(state.get("custom_image_id"))
 
     if sandbox_environment_id:
         with StepTimer("load_sandbox_environment"):
@@ -1140,6 +1148,7 @@ def get_task_processing_context(input: GetTaskProcessingContextInput) -> TaskPro
             sandbox_environment_name = sandbox_environment.name
             custom_image = sandbox_environment.custom_image
             if custom_image is not None:
+                has_explicit_custom_image = True
                 if not custom_image.is_accessible_to_user(task.created_by_id):
                     emit_agent_log(
                         run_id,
@@ -1559,18 +1568,25 @@ def get_task_processing_context(input: GetTaskProcessingContextInput) -> TaskPro
         and _flag_enabled(flags, PERSIST_AGENT_MEMORY_FEATURE_FLAG),
     )
     if input.launches_agent:
-        enrollment = _agent_egress_enrollment_config(context, flags=flags, input=input)
+        egress_context = context
+        if vm_sandbox_decision.default_custom_image and not has_explicit_custom_image:
+            egress_context = replace(context, custom_image_name=None)
+        enrollment = _agent_egress_enrollment_config(egress_context, flags=flags, input=input)
         context.agent_egress_enrollment_enabled = enrollment is not None
         context.agent_egress_maintain_for_run = enrollment is not None and enrollment.maintain_for_run
         git_selected = input.supports_agent_egress_git_reads and _agent_egress_git_enabled(
-            context, enrollment, resumed=input.resumed_sandbox_id is not None
+            egress_context, enrollment, resumed=input.resumed_sandbox_id is not None
         )
         if state.get("agent_egress_git_reads") and not git_selected:
-            raise TaskRunNotReadyError("This run requires Git egress enrollment", {"run_id": context.run_id})
+            raise TaskRunEnrollmentUnavailableError(
+                "This run requires Git egress enrollment", {"run_id": context.run_id}
+            )
         if git_selected:
             TaskRun.update_state_atomic(context.run_id, updates={"agent_egress_git_reads": True})
             context.state = {**(context.state or {}), "agent_egress_git_reads": True}
             context.agent_egress_git_reads = True
+            context.custom_image_name = egress_context.custom_image_name
+            context.dev_stack_preview_enabled = False
             context.baked_repo_clone_enabled = False
             context.use_modal_resume_snapshots = False
             context.sandbox_rotation_enabled = False

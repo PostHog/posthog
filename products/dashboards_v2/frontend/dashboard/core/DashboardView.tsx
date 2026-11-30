@@ -14,22 +14,37 @@ import {
 } from 'react'
 import { useContainerWidth } from 'react-grid-layout'
 
+import { IconDashboard } from '@posthog/icons'
+import {
+    Button,
+    Empty,
+    EmptyContent,
+    EmptyDescription,
+    EmptyHeader,
+    EmptyMedia,
+    EmptyTitle,
+    IconStack,
+    IconStackItem,
+} from '@posthog/quill'
+
 import { getJSHeapMemory } from 'lib/utils/dom'
 
 import { FilterBar } from '../../filters/bar/FilterBar'
-import { type ActiveFilters, FiltersContext, appliedFilters } from '../../filters/filtersContext'
+import { type ActiveFilters, FilterControlsContext, FiltersContext, appliedFilters } from '../../filters/filtersContext'
 import { TimeRangePicker } from '../../filters/time/TimeRangePicker'
 import type { DropTarget } from '../../grid/drag/dropTargets'
 import { GridDragContext, type GridDragState } from '../../grid/drag/gridDrag'
 import { stackTiles } from '../../grid/layout/gridTiles'
 import { CapturingTileContext, TileMountContext, createTileMountScheduler } from '../../grid/tileMounting'
+import { ErrorBoundary } from '../../panels/core/ErrorBoundary'
 import { PanelHostContext } from '../../panels/core/panelHostContext'
 import { sizeOfPanels } from '../../panels/core/panelSpec'
+import { AddTileMenu } from '../../tiles/menu/AddTileMenu'
 import { TileSlideshow } from '../../tiles/TileSlideshow'
 import { useDashboardImage } from '../actions/useDashboardImage'
 import { useDashboardRefresh } from '../actions/useDashboardRefresh'
 import { type Dashboard, GRID, activeGridTab } from '../document/dashboardTypes'
-import { everyTile } from '../document/tileTree'
+import { allTiles, everyTile } from '../document/tileTree'
 import { withFolds } from '../edits/dashboardEdits'
 import { useUndoShortcut } from '../edits/useUndoShortcut'
 import { type DashboardLoadTrigger, createDashboardTiming } from '../timing/dashboardTiming'
@@ -39,9 +54,9 @@ import {
     type DashboardState,
     DashboardStateContext,
 } from './dashboardContext'
-import { DashboardErrorBoundary } from './DashboardErrorBoundary'
 import { DashboardTabs } from './DashboardTabs'
 import { DashboardTileGrid } from './DashboardTileGrid'
+import { DashboardUnavailable } from './DashboardUnavailable'
 import { useStableController } from './useStableController'
 
 // A stacked column is not the saved layout, so only dragging and resizing tiles in it is blocked.
@@ -60,9 +75,56 @@ export type DashboardViewProps = DashboardController & {
 /** A whole dashboard: tabs and grid. Its own state is only what the screen and a drag in progress decide. */
 export function DashboardView(props: DashboardViewProps): JSX.Element {
     return (
-        <DashboardErrorBoundary dashboard={props.dashboard}>
+        <ErrorBoundary
+            resetKey={props.dashboard}
+            tag="dashboards-v2-dashboard"
+            fallback={<DashboardFailed history={props.history} />}
+        >
             <DashboardViewContent {...props} />
-        </DashboardErrorBoundary>
+        </ErrorBoundary>
+    )
+}
+
+/** A bad edit is the likeliest cause, and the boundary tries again on the document an undo gives. */
+function DashboardFailed({ history }: { history: DashboardController['history'] }): JSX.Element {
+    return (
+        <DashboardUnavailable
+            problem="error"
+            actions={
+                history?.canUndo && (
+                    <Button variant="outline" onClick={history.onUndo} data-attr="dashboard-v2-error-undo">
+                        Undo last change
+                    </Button>
+                )
+            }
+        />
+    )
+}
+
+function EmptyTab({ gridId, canAdd }: { gridId: string; canAdd: boolean }): JSX.Element {
+    return (
+        <Empty className="border-none py-16" data-attr="dashboard-v2-empty-tab">
+            <EmptyHeader>
+                <EmptyMedia>
+                    <IconStack>
+                        <IconStackItem color="var(--color-product-product-analytics-light)">
+                            <IconDashboard />
+                        </IconStackItem>
+                    </IconStack>
+                </EmptyMedia>
+                <EmptyTitle>This tab is empty</EmptyTitle>
+                <EmptyDescription>
+                    {canAdd
+                        ? 'Add a chart, text or section to get started.'
+                        : 'No tiles have been added to this tab yet.'}
+                </EmptyDescription>
+            </EmptyHeader>
+            {canAdd && (
+                <EmptyContent>
+                    <AddTileMenu gridId={gridId} label="Add tile" />
+                </EmptyContent>
+            )}
+        </Empty>
     )
 }
 
@@ -78,10 +140,22 @@ function DashboardViewContent({ header, surface, ...props }: DashboardViewProps)
         (id: string, collapsed: boolean) => setFolds((previous) => ({ ...previous, [id]: collapsed })),
         []
     )
+    // A new section can get the id of a removed one, and must not take over its fold.
+    useEffect(() => {
+        setFolds((previous) => {
+            const ids = new Set(allTiles(controller.dashboard).map((tile) => tile.id))
+            const kept = Object.entries(previous).filter(([id]) => ids.has(id))
+            return kept.length === Object.keys(previous).length ? previous : Object.fromEntries(kept)
+        })
+    }, [controller.dashboard])
     const rootRef = useRef<HTMLDivElement>(null)
     const [slideshowTileId, showSlideshow] = useState<string | null>(null)
     const refresh = useDashboardRefresh(controller.refresh)
-    const { capturing, downloadImage } = useDashboardImage(rootRef, controller.dashboard, controller.activeTabId)
+    const { capturing, downloadImage, copyImage } = useDashboardImage(
+        rootRef,
+        controller.dashboard,
+        controller.activeTabId
+    )
     const downloadingImage = capturing !== null
 
     const state = useMemo<DashboardState>(() => {
@@ -100,6 +174,7 @@ function DashboardViewContent({ header, surface, ...props }: DashboardViewProps)
             onEdit: (edit) => hostOnEdit(edit, view),
             onSectionFoldedChange,
             downloadImage: (format, tileId) => void downloadImage(format, tileId),
+            copyImage: (tileId) => void copyImage(tileId),
             downloadingImage,
             slideshowTileId,
             showSlideshow,
@@ -112,6 +187,7 @@ function DashboardViewContent({ header, surface, ...props }: DashboardViewProps)
         folds,
         onSectionFoldedChange,
         downloadImage,
+        copyImage,
         downloadingImage,
         slideshowTileId,
         refresh.button,
@@ -155,6 +231,10 @@ function DashboardViewContent({ header, surface, ...props }: DashboardViewProps)
         [filtersOn, savedFilters, filterValues]
     )
     const time = controller.timeRange?.value ?? controller.dashboard.time
+    const filterControls = useMemo(
+        () => ({ filters: filtersOn ? controller.filters : undefined, timeRange: controller.timeRange }),
+        [filtersOn, controller.filters, controller.timeRange]
+    )
     const activeFilters = useMemo<ActiveFilters>(() => ({ time, filters: applied }), [time, applied])
     const tiles = useMemo(
         () => (stacked ? stackTiles(activeTab.tiles, GRID.columns, sizeOf) : activeTab.tiles),
@@ -188,76 +268,89 @@ function DashboardViewContent({ header, surface, ...props }: DashboardViewProps)
         <DashboardStateContext.Provider value={state}>
             <GridDragContext.Provider value={drag}>
                 <FiltersContext.Provider value={activeFilters}>
-                    <PanelHostContext.Provider value={panelHost}>
-                        <TileMountContext.Provider value={capturing && !capturing.tileId ? null : mountScheduler}>
-                            <CapturingTileContext.Provider value={capturing?.tileId ?? null}>
-                                <div
-                                    ref={rootRef}
-                                    data-quill
-                                    className={clsx(
-                                        'DashboardV2 flex shrink-0 flex-col gap-4 p-4 min-h-full bg-background text-foreground',
-                                        downloadingImage && 'DashboardView--capturing'
-                                    )}
-                                >
-                                    {header}
-                                    {(filtersOn || controller.timeRange) && (
-                                        <div className="flex items-start gap-2">
-                                            {controller.timeRange && (
-                                                <TimeRangePicker
-                                                    value={time}
-                                                    onChange={controller.timeRange.onChange}
-                                                    ranges={controller.timeRange.ranges}
-                                                    timezone={controller.timeRange.timezone}
-                                                />
-                                            )}
-                                            <div className="min-w-0 flex-1">
-                                                {filtersOn && controller.filters && (
-                                                    <FilterBar
-                                                        filters={savedFilters ?? []}
-                                                        types={controller.filters.types}
-                                                        values={controller.filters.values}
-                                                        onValueChange={controller.filters.onValueChange}
-                                                        onAdd={
-                                                            can('addFilter')
-                                                                ? (filter) =>
-                                                                      state.onEdit({
-                                                                          edit: 'addFilter',
-                                                                          filter,
-                                                                      })
-                                                                : undefined
-                                                        }
-                                                        onRemove={
-                                                            can('removeFilter')
-                                                                ? (id) => state.onEdit({ edit: 'removeFilter', id })
-                                                                : undefined
-                                                        }
+                    <FilterControlsContext.Provider value={filterControls}>
+                        <PanelHostContext.Provider value={panelHost}>
+                            <TileMountContext.Provider value={capturing && !capturing.tileId ? null : mountScheduler}>
+                                <CapturingTileContext.Provider value={capturing?.tileId ?? null}>
+                                    <div
+                                        ref={rootRef}
+                                        data-quill
+                                        className={clsx(
+                                            'DashboardV2 flex shrink-0 flex-col gap-4 p-4 min-h-full bg-background text-foreground',
+                                            downloadingImage && 'DashboardView--capturing'
+                                        )}
+                                    >
+                                        {header}
+                                        {(filtersOn || controller.timeRange) && (
+                                            <div className="flex items-start gap-2">
+                                                {controller.timeRange && (
+                                                    <TimeRangePicker
+                                                        value={time}
+                                                        onChange={controller.timeRange.onChange}
+                                                        ranges={controller.timeRange.ranges}
+                                                        timezone={controller.timeRange.timezone}
                                                     />
                                                 )}
+                                                <div className="min-w-0 flex-1">
+                                                    {filtersOn && controller.filters && (
+                                                        <FilterBar
+                                                            filters={savedFilters ?? []}
+                                                            types={controller.filters.types}
+                                                            values={controller.filters.values}
+                                                            onValueChange={controller.filters.onValueChange}
+                                                            onAdd={
+                                                                can('addFilter')
+                                                                    ? (filter) =>
+                                                                          state.onEdit({
+                                                                              edit: 'addFilter',
+                                                                              filter,
+                                                                          })
+                                                                    : undefined
+                                                            }
+                                                            onRemove={
+                                                                can('removeFilter')
+                                                                    ? (id) => state.onEdit({ edit: 'removeFilter', id })
+                                                                    : undefined
+                                                            }
+                                                        />
+                                                    )}
+                                                </div>
                                             </div>
-                                        </div>
-                                    )}
-
-                                    <DashboardTabs />
-                                    <div
-                                        ref={containerRef as RefObject<HTMLDivElement>}
-                                        className="DashboardView__canvas"
-                                    >
-                                        {mounted && width > 0 && (
-                                            <DashboardTileGrid
-                                                key={`${activeTab.id}-${stacked ? 'stacked' : 'grid'}`}
-                                                gridId={activeTab.id}
-                                                tiles={tiles}
-                                                cols={GRID.columns}
-                                                width={width}
-                                                editable={can('placeTiles')}
-                                            />
                                         )}
+
+                                        <DashboardTabs />
+                                        <div
+                                            ref={containerRef as RefObject<HTMLDivElement>}
+                                            className="DashboardView__canvas"
+                                        >
+                                            {/* The header, filters and tabs stay outside, so a broken tab still lets a person switch tabs or undo. */}
+                                            <ErrorBoundary
+                                                key={activeTab.id}
+                                                resetKey={state.dashboard}
+                                                tag="dashboards-v2-grid"
+                                                fallback={<DashboardFailed history={history} />}
+                                            >
+                                                {mounted && width > 0 && (
+                                                    <DashboardTileGrid
+                                                        key={`${activeTab.id}-${stacked ? 'stacked' : 'grid'}`}
+                                                        gridId={activeTab.id}
+                                                        tiles={tiles}
+                                                        cols={GRID.columns}
+                                                        width={width}
+                                                        editable={can('placeTiles')}
+                                                    />
+                                                )}
+                                                {activeTab.tiles.length === 0 && (
+                                                    <EmptyTab gridId={activeTab.id} canAdd={can('addTile')} />
+                                                )}
+                                            </ErrorBoundary>
+                                        </div>
                                     </div>
-                                </div>
-                                <TileSlideshow />
-                            </CapturingTileContext.Provider>
-                        </TileMountContext.Provider>
-                    </PanelHostContext.Provider>
+                                    <TileSlideshow />
+                                </CapturingTileContext.Provider>
+                            </TileMountContext.Provider>
+                        </PanelHostContext.Provider>
+                    </FilterControlsContext.Provider>
                 </FiltersContext.Provider>
             </GridDragContext.Provider>
         </DashboardStateContext.Provider>

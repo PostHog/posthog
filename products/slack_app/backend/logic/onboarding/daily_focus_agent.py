@@ -44,6 +44,7 @@ from products.slack_app.backend.logic.onboarding.work_focus import (
 from products.slack_app.backend.services.workspace_integrations import WorkspaceIntegration
 from products.slack_app.backend.task_profiles import DAILY_FOCUS
 from products.tasks.backend.facade.agents import CustomPromptSandboxContext, MultiTurnSession
+from products.tasks.backend.facade.api import slack_actor_state_updates
 from products.tasks.backend.facade.model_catalogue import model_allowed_by_product_pin
 from products.tasks.backend.facade.profiles import GithubAccess
 
@@ -275,6 +276,9 @@ async def _ask_agent(
             runtime_adapter=AGENT_RUNTIME_ADAPTER,
             # Slack messages steer the run and it has no repository work, so it gets no GitHub credential at all.
             github_access=GithubAccess.NONE,
+            # A Slack app run, which the AI gateway only funds when the run says so. The task is tied to no Slack
+            # thread, so nothing replies into one.
+            interaction_origin="slack",
         ),
         model=DailyFocusAgentOutput,
         profile=DAILY_FOCUS,
@@ -287,6 +291,8 @@ async def _ask_agent(
             "config_snapshot": {"connectors": {"mcp_installation_ids": [installation_id]}},
             "sandbox_cpu_cores": AGENT_CPU_CORES,
             "sandbox_memory_gb": AGENT_MEMORY_GB,
+            # A Slack run's credentials go to the recorded actor, never a fallback, so name the owner.
+            **slack_actor_state_updates(user_id=owner_id),
         },
         output_schema=DailyFocusAgentOutput.model_json_schema(),
     )

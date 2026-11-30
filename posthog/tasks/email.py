@@ -103,13 +103,6 @@ NotificationSettingType = Literal[
 ]
 
 
-def send_message_to_all_staff_users(message: EmailMessage) -> None:
-    for user in User.objects.filter(is_active=True, is_staff=True):
-        message.add_user_recipient(user)
-
-    message.send()
-
-
 def get_members_to_notify(
     team: Team, notification_setting: NotificationSettingType, *, user_ids: Collection[int] | None = None
 ) -> list[OrganizationMembership]:
@@ -1420,32 +1413,6 @@ def send_email_change_emails(now_iso: str, user_name: str, old_address: str, new
     message_new_address.add_recipient(email=new_address)
     message_old_address.send()
     message_new_address.send()
-
-
-@shared_task(**EMAIL_TASK_KWARGS)
-def send_async_migration_complete_email(migration_key: str, time: str) -> None:
-    message = EmailMessage(
-        campaign_key=f"async_migration_complete_{migration_key}",
-        subject=f"Async migration {migration_key} completed",
-        template_name="async_migration_status",
-        template_context={
-            "migration_status_update": f"Async migration {migration_key} completed successfully at {time}."
-        },
-    )
-
-    send_message_to_all_staff_users(message)
-
-
-@shared_task(**EMAIL_TASK_KWARGS)
-def send_async_migration_errored_email(migration_key: str, time: str, error: str) -> None:
-    message = EmailMessage(
-        campaign_key=f"async_migration_error_{migration_key}",
-        subject=f"Async migration {migration_key} errored",
-        template_name="async_migration_error",
-        template_context={"migration_key": migration_key, "time": time, "error": error},
-    )
-
-    send_message_to_all_staff_users(message)
 
 
 @shared_task(**EMAIL_TASK_KWARGS)

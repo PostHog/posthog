@@ -102,7 +102,7 @@ AwsCloudformation,,,,,,aws-cloudformation
 AwsComputeOptimizer,aws_auth region,aws_auth=role,,,,aws-compute-optimizer
 AwsConfig,aws_auth region,aws_auth=role,,,,aws-config
 AwsConnect,,,,,,aws-connect
-AwsCostAndUsageReport,aws_auth aws_region bucket,aws_auth=role,,prefix export_name first_billing_period,,aws-cost-and-usage-report
+AwsCostAndUsageReport,aws_auth aws_region bucket,aws_auth=role,,prefix export_name first_billing_period carbon_emissions_export_name cost_optimization_recommendations_export_name,,aws-cost-and-usage-report
 AwsCostAnomalyDetection,aws_auth,aws_auth=role,,,,aws-cost-anomaly-detection
 AwsCostExplorer,aws_auth,aws_auth=role,,start_date,,aws-cost-explorer
 AwsDocumentDB,connection_string database_name,,,,,aws-documentdb
@@ -951,7 +951,7 @@ Partnerize,application_key user_api_key publisher_id,,,,,partnerize
 Patreon,,,,,,patreon
 Pax8,,,,,,pax8
 PayFit,api_key,,,,,pay-fit
-PayPal,,,,,,pay-pal
+PayPal,environment client_id client_secret,,,,,pay-pal
 Paychex,,,,,,paychex
 Paylocity,,,,,,paylocity
 Paymob,,,,,,paymob
@@ -1071,6 +1071,7 @@ Retently,api_key,,,,,retently
 Retreaver,,,,,,retreaver
 RevenueCat,secret_api_key project_id,,,,,revenue-cat
 Reverb,api_token,,,,,reverb
+RevolutBusiness,api_key environment,,,,,revolut-business
 RevolutMerchant,api_key environment,,,,,revolut-merchant
 Rewardful,api_secret,,,,,rewardful
 RingCentral,,,,,,ring-central
@@ -1362,7 +1363,7 @@ Vultr,api_key,,,,,vultr
 WHMCS,,,,,,whmcs
 WPSOffice,,,,,,wps-office
 Waiteraid,,,,,,waiteraid
-WalmartMarketplace,,,,,,walmart-marketplace
+WalmartMarketplace,client_id client_secret,,,,,walmart-marketplace
 Wasabi,api_key,,,,,wasabi
 Watchmode,api_key,,,,,watchmode
 Waydev,api_key,,,,,waydev

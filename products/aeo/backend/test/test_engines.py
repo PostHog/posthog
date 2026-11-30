@@ -11,6 +11,7 @@ from django.core.management import CommandError, call_command
 from django.test import override_settings
 
 import requests
+import structlog.testing
 from parameterized import parameterized
 
 from products.aeo.backend.engines import (
@@ -156,6 +157,24 @@ def test_parse_openai_responses_citations() -> None:
 
 @parameterized.expand(
     [
+        (
+            "queries_list",
+            {"type": "search", "queries": ["flags pricing", "flags open source"]},
+            ["flags pricing", "flags open source"],
+        ),
+        ("single_query", {"type": "search", "query": "flags pricing"}, ["flags pricing"]),
+        ("empty_list_falls_back", {"type": "search", "queries": [], "query": "flags pricing"}, ["flags pricing"]),
+        ("open_page", {"type": "open_page", "url": "https://example.com/flags"}, []),
+    ]
+)
+def test_parse_openai_responses_search_queries(_name: str, action: dict[str, Any], expected: list[str]) -> None:
+    body = {"output": [{"type": "web_search_call", "id": "ws_1", "status": "completed", "action": action}]}
+
+    assert parse_openai_responses_citations(body).search_queries == expected
+
+
+@parameterized.expand(
+    [
         ("utm_only", "https://example.com/flags?utm_source=openai", "https://example.com/flags"),
         ("utm_and_others", "https://example.com/a?id=7&utm_source=openai#top", "https://example.com/a?id=7#top"),
         ("no_utm", "https://example.com/a?id=7&page=2", "https://example.com/a?id=7&page=2"),
@@ -276,6 +295,77 @@ def test_openai_engine_run_wires_response_error(_name: str, body: dict, expected
         assert check.cited_urls  # completed body carries citations
 
 
+# OpenAI's deprecations page lists these as shut down or shutting down: https://developers.openai.com/api/docs/deprecations
+RETIRED_OPENAI_MODELS = {
+    "gpt-4o-search-preview",
+    "gpt-4o-mini-search-preview",
+    "o4-mini",
+    "o3",
+    "o3-pro",
+    "gpt-5",
+    "gpt-5-2025-08-07",
+    "gpt-5-mini",
+    "gpt-5-nano",
+    "gpt-5-pro",
+}
+
+
+def _search_calls(*statuses: str) -> list[dict[str, Any]]:
+    return [
+        {"type": "web_search_call", "id": f"ws_{i}", "status": status, "action": {"type": "search", "queries": ["q"]}}
+        for i, status in enumerate(statuses)
+    ]
+
+
+@parameterized.expand(
+    [
+        ("at_the_cap", _search_calls("completed", "completed", "completed"), None, 3, False),
+        ("over_the_cap", _search_calls(*["completed"] * 5), None, 5, True),
+        # max_tool_calls leaves the search it stopped as an item with status `searching`, which OpenAI never bills.
+        (
+            "unfinished_searches_not_billed",
+            _search_calls("completed", "completed", "completed", "searching"),
+            None,
+            3,
+            False,
+        ),
+        ("tool_usage_wins_over_items", _search_calls(*["completed"] * 5), 1, 1, False),
+        ("tool_usage_over_the_cap", _search_calls("completed"), 4, 4, True),
+        ("failed_response_keeps_its_searches", _search_calls(*["completed"] * 5), None, 5, True, False),
+    ]
+)
+def test_openai_engine_warns_when_a_response_searches_past_the_cap(
+    _name: str,
+    calls: list[dict[str, Any]],
+    num_requests: int | None,
+    billed: int,
+    warns: bool,
+    answered: bool = True,
+) -> None:
+    body: dict[str, Any] = {"output": calls + (OPENAI_RESPONSES_BODY["output"][1:] if answered else [])}
+    if not answered:
+        body |= {"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}}
+    if num_requests is not None:
+        body["tool_usage"] = {"web_search": {"num_requests": num_requests}}
+    with (
+        patch("products.aeo.backend.engines.resolve_ai_gateway_config", return_value=GATEWAY_CONFIG),
+        patch("products.aeo.backend.engines.gateway_post_json", return_value=body),
+        structlog.testing.capture_logs() as logs,
+    ):
+        check = OpenAIWebSearchEngine(model="gpt-6-luna").run("best flags tool", trace_id="t1", custom_properties={})
+
+    assert (check.error is None) == answered
+    assert check.billed_searches == billed
+    warnings = [log for log in logs if log["event"] == "aeo_openai_search_cap_exceeded"]
+    expected = [{"engine": "openai-web-search", "model": "gpt-6-luna", "count": billed, "cap": 3}] if warns else []
+    assert [{k: log[k] for k in ("engine", "model", "count", "cap")} for log in warnings] == expected
+
+
+def test_openai_engine_does_not_default_to_a_retired_model() -> None:
+    with patch("products.aeo.backend.engines.resolve_ai_gateway_config", return_value=GATEWAY_CONFIG):
+        assert OpenAIWebSearchEngine().model not in RETIRED_OPENAI_MODELS
+
+
 CLAUDE_SEARCH_TOOLS = [
     {
         "type": ANTHROPIC_WEB_SEARCH_TOOL_TYPE,
@@ -297,8 +387,18 @@ OPENAI_SEARCH_TOOLS = [{"type": "web_search"}]
             "/messages",
             CLAUDE_SEARCH_TOOLS,
             "claude-web-search",
+            None,
         ),
-        ("claude_no_search", ClaudeWebSearchEngine, False, ANTHROPIC_BODY, "/messages", None, "claude-no-search"),
+        (
+            "claude_no_search",
+            ClaudeWebSearchEngine,
+            False,
+            ANTHROPIC_BODY,
+            "/messages",
+            None,
+            "claude-no-search",
+            None,
+        ),
         (
             "openai_web_search",
             OpenAIWebSearchEngine,
@@ -307,6 +407,7 @@ OPENAI_SEARCH_TOOLS = [{"type": "web_search"}]
             "/responses",
             OPENAI_SEARCH_TOOLS,
             "openai-web-search",
+            MAX_WEB_SEARCHES_PER_PROMPT,
         ),
         (
             "openai_no_search",
@@ -316,6 +417,7 @@ OPENAI_SEARCH_TOOLS = [{"type": "web_search"}]
             "/responses",
             None,
             "openai-no-search",
+            None,
         ),
     ]
 )
@@ -327,6 +429,7 @@ def test_gateway_engines_send_the_search_tool_only_with_search(
     path: str,
     expected_tools: list[dict[str, Any]] | None,
     expected_engine: str,
+    expected_max_tool_calls: int | None,
 ) -> None:
     captured: dict[str, Any] = {}
 
@@ -356,6 +459,7 @@ def test_gateway_engines_send_the_search_tool_only_with_search(
     )
     assert (captured["url"], captured["payload"]["model"]) == (f"https://gw.test/v1{path}", web_search_model)
     assert captured["headers"]["X-PostHog-Product"] == "ai_visibility"
+    assert captured["payload"].get("max_tool_calls") == expected_max_tool_calls
     assert check.error is None and fields["answer_text"]
     assert (fields["engine"], fields["mode"]) == (expected_engine, "web_search" if search else "no_search")
     assert captured["payload"].get("tools") == expected_tools
@@ -428,6 +532,7 @@ def test_build_check_fields_cited() -> None:
         cited_urls=["https://example.com/a", "https://posthog.com/session-replay"],
         retrieved_urls=["https://example.com/a"],
         search_queries=["session replay tools"],
+        billed_searches=2,
         trace_id="trace-1",
     )
     fields = build_check_fields(
@@ -447,6 +552,7 @@ def test_build_check_fields_cited() -> None:
     assert fields["gateway_trace_id"] == "trace-1"
     assert fields["error"] is None
     assert fields["cost_usd"] is None
+    assert fields["billed_searches"] == 2
 
 
 @pytest.mark.parametrize(
@@ -456,6 +562,7 @@ def test_build_check_fields_cited() -> None:
         ("A counterexample, nothing more.", None, False),
         ("", None, False),
         ("", "HTTPError: status=500", None),
+        ("Funnels need event data. " * 1800 + "Try Example for funnels.", None, True),
     ],
 )
 def test_build_check_fields_record_whether_the_answer_names_the_brand(
@@ -471,6 +578,7 @@ def test_build_check_fields_record_whether_the_answer_names_the_brand(
         target_domains=["example.com"],
     )
     assert fields["names_brand"] is expected
+    assert fields["answer_text"] == (answer_text or None)
 
 
 @pytest.mark.parametrize(

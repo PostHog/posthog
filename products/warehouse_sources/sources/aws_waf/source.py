@@ -143,10 +143,15 @@ Grant `wafv2:ListAvailableManagedRuleGroups` and `wafv2:DescribeManagedRuleGroup
 Grant `wafv2:ListWebACLs` and `wafv2:ListResourcesForWebACL`, plus the read permissions for each protected resource type, to sync protected resources.
 Grant `wafv2:ListWebACLs`, `wafv2:GetWebACL`, and `wafv2:GetSampledRequests` to sync sampled requests.
 Grant `cloudwatch:ListMetrics` and `cloudwatch:GetMetricData` to sync request metrics.
+Grant `wafv2:ListWebACLs`, `wafv2:GetWebACL`, `wafv2:GetRuleGroup`, and `wafv2:GetRateBasedStatementManagedKeys` to sync rate-based managed keys.
+Grant `wafv2:ListWebACLs` and `wafv2:GetTopPathStatisticsByTraffic` to sync bot traffic top paths.
+Grant `wafv2:ListSettlementRecords` to sync settlement records.
+Grant `wafv2:GetRevenueStatisticsTimeSeries` to sync revenue statistics.
 
 Select a region for regional resources. CloudFront resources use us-east-1.
 Sampled requests cover at most the last 3 hours, so sync them at least every 3 hours to keep a continuous history.
-Protected resources are only listed for the regional scope.""",
+Protected resources are only listed for the regional scope.
+Settlement records and revenue statistics are only available for the CloudFront scope.""",
             iconPath="/static/services/aws_waf.png",
             docsUrl="https://docs.aws.amazon.com/waf/latest/APIReference/Welcome.html",
             releaseStatus=ReleaseStatus.BETA,
