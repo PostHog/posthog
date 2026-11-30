@@ -318,8 +318,6 @@ def babelforce_source(
             initial_paginator_state = {"next_page": resume.next_page}
         else:
             from_timestamp = _to_epoch(db_incremental_field_last_value) if should_use_incremental_field else None
-            if from_timestamp is not None:
-                from_timestamp -= config.incremental_lookback_seconds
             to_timestamp = int(time.time()) if config.supports_date_created_filter else None
             params = _build_params(config, from_timestamp, to_timestamp)
 

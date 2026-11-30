@@ -12,11 +12,7 @@ from products.warehouse_sources.sources.babelforce.babelforce import (
     _to_epoch,
     validate_credentials,
 )
-from products.warehouse_sources.sources.babelforce.settings import (
-    BABELFORCE_ENDPOINTS,
-    CALL_REPORT_LOOKBACK_SECONDS,
-    ENDPOINTS,
-)
+from products.warehouse_sources.sources.babelforce.settings import BABELFORCE_ENDPOINTS, ENDPOINTS
 from products.warehouse_sources.sources.babelforce.source import BabelforceSource
 from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver, scripted_network
 
@@ -139,17 +135,16 @@ class TestPagination:
         assert len(result.requests) == 1
 
     @pytest.mark.parametrize(
-        "endpoint, expected_start",
+        "endpoint, path",
         [
-            ("calls", "1700000000"),
-            # Call-report timing figures change until the call ends, so recent rows are read again.
-            ("inbound_call_reports", str(1700000000 - CALL_REPORT_LOOKBACK_SECONDS)),
+            ("calls", "/api/v2/calls/reporting"),
+            ("inbound_call_reports", "/api/v2/calls/reporting/simple/inbound"),
+            ("outbound_call_reports", "/api/v2/calls/reporting/simple/outbound"),
+            ("dialer_call_reports", "/api/v2/calls/reporting/simple/dialer"),
         ],
     )
     @mock.patch("products.warehouse_sources.sources.babelforce.babelforce.time")
-    def test_incremental_run_windows_the_query(
-        self, mock_time: mock.MagicMock, endpoint: str, expected_start: str
-    ) -> None:
+    def test_incremental_run_windows_the_query(self, mock_time: mock.MagicMock, endpoint: str, path: str) -> None:
         mock_time.time.return_value = 1700000100
         result = _driver().run(
             endpoint,
@@ -159,7 +154,8 @@ class TestPagination:
         )
 
         assert result.raised is None
-        assert result.params("dateCreated.start") == [expected_start]
+        assert result.paths == [path]
+        assert result.params("dateCreated.start") == ["1700000000"]
         assert result.params("dateCreated.end") == ["1700000100"]
 
 
