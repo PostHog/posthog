@@ -286,12 +286,11 @@ jobs:
             # for hog, so it stamps no release: symbolication resolves by GNU build id alone, and
             # the image jobs run concurrently, so a shared lookup-then-create release would race.
             - name: Upload native debug symbols
-              if: steps.hog.outputs.hog-path != ''
+              if: steps.hog.outcome == 'success'
               continue-on-error: true
               timeout-minutes: 5
               env:
                   BIN: ${{ matrix.bin || matrix.image }}
-                  HOG: ${{ steps.hog.outputs.hog-path }}
                   HOG_PROJECT_ID: '2'
               run: |
                   set -euo pipefail
@@ -336,7 +335,7 @@ jobs:
                       mkdir -p "$platform_dir/binary"
                       mv "$platform_dir/$BIN" "$platform_dir/binary/"
                       status=0
-                      env -u GITHUB_SHA "$HOG" error-tracking upload "$platform_dir/binary" --include-source || status=$?
+                      env -u GITHUB_SHA hog error-tracking upload "$platform_dir/binary" --include-source || status=$?
                       sudo umount /app
                       if [ "$status" -ne 0 ]; then
                           exit "$status"
