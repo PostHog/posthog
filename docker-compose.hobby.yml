@@ -628,20 +628,6 @@ services:
             LOG_LEVEL: warn
             DEBUG: '-*'
 
-    asyncmigrationscheck:
-        extends:
-            file: docker-compose.base.yml
-            service: asyncmigrationscheck
-        image: $REGISTRY_URL:$POSTHOG_APP_TAG
-        logging: *default-logging
-        environment:
-            SITE_URL: https://$DOMAIN
-            SECRET_KEY: $POSTHOG_SECRET
-            SKIP_ASYNC_MIGRATIONS_SETUP: 0
-            # Replaces the dev object storage keys that .env.services sets.
-            OBJECT_STORAGE_ACCESS_KEY_ID: ${OBJECT_STORAGE_ACCESS_KEY_ID:?}
-            OBJECT_STORAGE_SECRET_ACCESS_KEY: ${OBJECT_STORAGE_SECRET_ACCESS_KEY:?}
-
     # Temporal containers
     temporal:
         extends:

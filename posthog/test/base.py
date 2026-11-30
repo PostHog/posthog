@@ -759,11 +759,6 @@ class PostHogTestCase(SimpleTestCase):
         get_instance_setting("CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA_TEAMS")
         get_instance_setting("HOGQL_DEFERRED_REVENUE_VIEWS_ENABLED")
 
-        if get_instance_setting("PERSON_ON_EVENTS_ENABLED"):
-            from posthog.models.team import util
-
-            util.can_enable_actor_on_events = True
-
         if self._shares_organization_and_user_across_tests():
             _setup_test_project_and_team(self)
         elif not self.CLASS_DATA_LEVEL_SETUP:

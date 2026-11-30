@@ -4,7 +4,7 @@ sidebar: Handbook
 showTitle: true
 ---
 
-This document outlines how to do large-scale data migrations on PostHog Cloud without using [Async Migrations](./async-migrations).
+This document outlines how to do large-scale data migrations on PostHog Cloud.
 
 ## Background
 

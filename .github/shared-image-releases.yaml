@@ -257,7 +257,6 @@ filters:
         - posthog/taxonomy/taxonomy.py
         - posthog/llm/system_one.py
         - products/canvas/backend/artifacts.py
-        - 'posthog/async_migrations/**'
         - posthog/version_requirement.py
         - ee/clickhouse/materialized_columns/columns.py
         - posthog/errors.py
@@ -634,7 +633,6 @@ filters:
         - 'posthog/temporal/alerts/**'
         - posthog/temporal/__init__.py
         - posthog/tasks/__init__.py
-        - 'posthog/async_migrations/**'
         - 'posthog/tasks/alerts/**'
         - posthog/tasks/email.py
         - posthog/tasks/team_metadata.py
@@ -794,7 +792,6 @@ filters:
         - 'products/exports/backend/models/**'
         - posthog/temporal/__init__.py
         - posthog/tasks/__init__.py
-        - 'posthog/async_migrations/**'
         - 'posthog/tasks/alerts/**'
         - posthog/tasks/email.py
         - posthog/tasks/team_metadata.py
