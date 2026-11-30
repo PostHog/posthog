@@ -103,6 +103,9 @@ MSSQLErrors = {
     # sources use and match the stable prefix, not the volatile "'<username>'." that follows it.
     "Login failed for user": "Invalid user or password",
     "Adaptive Server is unavailable or does not exist": _SERVER_UNREACHABLE_VALIDATION_ERROR,
+    # Same DB-Lib error 20009 as above, worded by a different FreeTDS build (see
+    # `_SERVER_UNREACHABLE_ERRORS` in mssql.py).
+    "TDS server is unavailable or does not exist": _SERVER_UNREACHABLE_VALIDATION_ERROR,
     # Azure SQL error 40615 — the server-level firewall rejected the connecting client IP. The full
     # message echoes the server name and client IP, so match the stable, distinctive phrase instead.
     "is not allowed to access the server": _FIREWALL_BLOCKED_ERROR,
@@ -229,6 +232,12 @@ class MSSQLSource(
             # (security group doesn't allow PostHog's IPs, the instance is stopped, or the
             # hostname is wrong), not a momentary blip, so retrying the job won't recover it.
             "Adaptive Server is unavailable or does not exist": (
+                "PostHog couldn't reach your SQL Server. Check that it's running and that PostHog's IP addresses "
+                "are allowed through your firewall, then re-enable the sync."
+            ),
+            # Same DB-Lib error 20009 as above, worded by a different FreeTDS build (see
+            # `_SERVER_UNREACHABLE_ERRORS` in mssql.py).
+            "TDS server is unavailable or does not exist": (
                 "PostHog couldn't reach your SQL Server. Check that it's running and that PostHog's IP addresses "
                 "are allowed through your firewall, then re-enable the sync."
             ),

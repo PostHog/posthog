@@ -689,6 +689,14 @@ class TestConnectDialsTheValidatedAddress:
                 None,
             ),
             (
+                "unreachable_address_falls_over_tds_server_wording",
+                pymssql.OperationalError(
+                    20009, b"Unable to connect: TDS server is unavailable or does not exist (52.1.2.3)"
+                ),
+                ["52.1.2.3", "52.1.2.4"],
+                None,
+            ),
+            (
                 "login_failure_stops",
                 pymssql.OperationalError(18456, b"Login failed for user 'u'."),
                 ["52.1.2.3"],
@@ -799,6 +807,21 @@ class TestMSSQLSourceNonRetryableErrors:
         ],
     )
     def test_column_permission_denied_errors_are_non_retryable(self, error_msg):
+        non_retryable = MSSQLSource().get_non_retryable_errors()
+        assert any(pattern in error_msg for pattern in non_retryable.keys()), error_msg
+
+    @pytest.mark.parametrize(
+        "error_msg",
+        [
+            # Real pymssql DB-Lib error 20009 for a host it cannot reach at connect time.
+            "DB-Lib error message 20009, severity 9:\nUnable to connect: Adaptive Server is "
+            "unavailable or does not exist (15.204.247.209)\nNet-Lib error during Connection refused (111)",
+            # Same error, worded by a different FreeTDS build (see `_SERVER_UNREACHABLE_ERRORS` in mssql.py).
+            "DB-Lib error message 20009, severity 9:\nUnable to connect: TDS server is "
+            "unavailable or does not exist (15.204.247.209)\nNet-Lib error during Connection refused (111)",
+        ],
+    )
+    def test_server_unreachable_is_non_retryable(self, error_msg):
         non_retryable = MSSQLSource().get_non_retryable_errors()
         assert any(pattern in error_msg for pattern in non_retryable.keys()), error_msg
 
@@ -994,6 +1017,12 @@ class TestMSSQLSourceValidateCredentials:
             # thing for a wrong host or port, so the copy has to cover the values and the network.
             (
                 "DB-Lib error message 20009, severity 9:\nUnable to connect: Adaptive Server is "
+                "unavailable or does not exist (db.example.com)",
+                ("host and port", "firewall"),
+            ),
+            (
+                # Same DB-Lib error 20009, worded by a different FreeTDS build.
+                "DB-Lib error message 20009, severity 9:\nUnable to connect: TDS server is "
                 "unavailable or does not exist (db.example.com)",
                 ("host and port", "firewall"),
             ),
