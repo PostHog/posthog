@@ -735,12 +735,29 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
                     {"mappings": {str(index): {"inputs_schema": [DUPLICATE_INPUT_KEYS_ERROR]}}}
                 )
 
-        if self.context.get("function_will_be_enabled") and "mappings" not in attrs and stored_mappings:
+        was_enabled = isinstance(instance, HogFunction) and instance.enabled and not instance.deleted
+        is_publish = getattr(self.context.get("view"), "action", None) == "publish"
+        if (
+            self.context.get("function_will_be_enabled")
+            and (not was_enabled or is_publish)
+            and "mappings" not in attrs
+            and stored_mappings
+        ):
             top_level_email_keys = email_design_input_keys(attrs.get("inputs_schema"))
-            mapping_errors: dict[str, dict[str, dict[str, str]]] = {}
+            mapping_errors: dict[str, dict[str, Any]] = {}
+            schema_validator = InputsSchemaSerializer(unique_keys=False)
             for index, stored_mapping in enumerate(stored_mappings):
+                raw_schema = stored_mapping.get("inputs_schema")
+                if raw_schema is None:
+                    validated_schema: list[dict] = []
+                else:
+                    try:
+                        validated_schema = schema_validator.run_validation(raw_schema)
+                    except serializers.ValidationError as error:
+                        mapping_errors[str(index)] = {"inputs_schema": error.detail}
+                        continue
                 errors = liquid_template_errors(
-                    stored_mapping.get("inputs_schema") or [],
+                    validated_schema,
                     stored_mapping.get("inputs") or {},
                     self.context,
                     email_design_keys=top_level_email_keys,

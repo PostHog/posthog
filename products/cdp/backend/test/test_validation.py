@@ -1,12 +1,16 @@
 import json
+import threading
+import http.server
 from copy import deepcopy
+from time import monotonic, sleep
 from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin, QueryMatchingTest
+from unittest.mock import patch
 
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
 
 import requests
 from parameterized import parameterized
@@ -21,6 +25,7 @@ from posthog.models.integration import ANY, WAREHOUSE_SOURCE_TYPE_CONFIG_KEY, In
 from products.cdp.backend.filters import RUNTIME_CONTRACT
 from products.cdp.backend.test.liquid_validate_fake import (
     BROKEN_LIQUID,
+    LIQUID_VALIDATE_KEY,
     broken_liquid_error,
     cdp_response,
     fake_liquid_validate_api,
@@ -2026,61 +2031,153 @@ class TestLiquidValidationOnSave(SimpleTestCase):
         assert "design" not in sent.values["email"]
         assert sent.values["email"]["subject"] == subject
 
-    def test_streaming_response_exceeding_save_deadline_aborts_closes_and_pauses(self) -> None:
-        closed = False
+    def _start_http_stub(self, handler_cls: type[http.server.BaseHTTPRequestHandler]):
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        return server, thread
 
-        class TricklingResponse(requests.Response):
-            def __init__(self, clock: Any) -> None:
-                super().__init__()
-                self.status_code = 200
-                self._clock = clock
+    def test_streaming_response_exceeding_save_deadline_aborts_pending_read_without_pausing(self) -> None:
+        from products.cdp.backend import validation
 
-            def iter_content(self, chunk_size: int | None = 1, decode_unicode: bool = False):
-                yield b'{"errors":'
-                self._clock.advance(6.0)
-                yield b'{"body":"late"}}'
+        peer_saw_disconnect = threading.Event()
+        calls = 0
 
-            def close(self) -> None:
-                nonlocal closed
-                closed = True
+        class StallingThenValidatingHandler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                nonlocal calls
+                length = int(self.headers.get("Content-Length", "0"))
+                if length:
+                    self.rfile.read(length)
+                calls += 1
+                if calls == 1:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", "4096")
+                    self.end_headers()
+                    try:
+                        self.wfile.write(b'{"errors":')
+                        self.wfile.flush()
+                        # Hold the connection open past the client's 0.35s deadline while remaining well
+                        # below the 5.0s read timeout, then write to detect the client closing the socket.
+                        for _ in range(30):
+                            sleep(0.1)
+                            self.wfile.write(b" ")
+                            self.wfile.flush()
+                    except OSError:
+                        peer_saw_disconnect.set()
+                    return
+                payload = json.dumps({"errors": {"body": broken_liquid_error("event.name")}}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
 
-        with fake_liquid_validate_api() as api, fake_monotonic_clock() as clock:
-            api.fail_next(TricklingResponse(clock))
-            with capture_logs() as logs:
-                saved = self._save()
-            assert saved["body"]["value"] == self.inputs["body"]["value"]
-            assert closed is True
-            assert [entry.get("reason") for entry in logs if entry.get("event") == "liquid_validation_skipped"] == [
-                "request_failed"
-            ]
-            # The 60-second pause is now active, so the next save skips without calling cdp-api.
-            self._save()
-            assert len(api.received) == 1
+            def log_message(self, format: str, *args: Any) -> None:
+                return
 
-    def test_streaming_response_exceeding_byte_limit_aborts_closes_and_pauses(self) -> None:
-        closed = False
+        server, thread = self._start_http_stub(StallingThenValidatingHandler)
+        previous_paused_until = validation._liquid_validation_paused_until
+        validation._liquid_validation_paused_until = float("-inf")
+        try:
+            url = f"http://127.0.0.1:{server.server_port}"
+            with (
+                override_settings(CDP_LIQUID_VALIDATE_JWT_SECRETS=[LIQUID_VALIDATE_KEY]),
+                patch("posthog.plugins.plugin_server_api.CDP_API_URL", url),
+                patch("products.cdp.backend.validation.LIQUID_VALIDATION_READ_TIMEOUT_SECONDS", 5.0),
+                patch("products.cdp.backend.validation.LIQUID_VALIDATION_REQUEST_TIMEOUT_SECONDS", 0.2),
+            ):
+                started = monotonic()
+                with capture_logs() as logs:
+                    saved = validate_inputs(
+                        self.schema,
+                        self.inputs,
+                        context_extra={
+                            "get_team": lambda: SimpleNamespace(id=7),
+                            "_liquid_validation_deadline": started + 0.35,
+                        },
+                    )
+                elapsed = monotonic() - started
+                assert saved["body"]["value"] == self.inputs["body"]["value"]
+                assert elapsed < 1.5
+                assert [entry.get("reason") for entry in logs if entry.get("event") == "liquid_validation_skipped"] == [
+                    "budget_exceeded"
+                ]
+                assert peer_saw_disconnect.wait(timeout=2.0)
 
-        class OversizedResponse(requests.Response):
-            def __init__(self) -> None:
-                super().__init__()
-                self.status_code = 200
+                # Per-save budget cutoff must not pause validation for the next save.
+                with pytest.raises(ValidationError) as ctx:
+                    self._save()
+                assert cast(dict, ctx.value.detail)["inputs"] == {"body": broken_liquid_error("event.name")}
+                assert calls == 2
+        finally:
+            validation._liquid_validation_paused_until = previous_paused_until
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2.0)
 
-            def iter_content(self, chunk_size: int | None = 1, decode_unicode: bool = False):
-                for _ in range(40):
-                    yield b"x" * 8192
+    def test_streaming_response_exceeding_byte_limit_aborts_over_http_without_pausing(self) -> None:
+        from products.cdp.backend import validation
 
-            def close(self) -> None:
-                nonlocal closed
-                closed = True
+        peer_saw_disconnect = threading.Event()
+        calls = 0
 
-        with fake_liquid_validate_api() as api, fake_monotonic_clock():
-            api.fail_next(OversizedResponse())
-            with capture_logs() as logs:
-                saved = self._save()
-            assert saved["body"]["value"] == self.inputs["body"]["value"]
-            assert closed is True
-            assert [entry.get("reason") for entry in logs if entry.get("event") == "liquid_validation_skipped"] == [
-                "request_failed"
-            ]
-            self._save()
-            assert len(api.received) == 1
+        class OversizedThenValidatingHandler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                nonlocal calls
+                length = int(self.headers.get("Content-Length", "0"))
+                if length:
+                    self.rfile.read(length)
+                calls += 1
+                if calls == 1:
+                    total = 1024 * 1024
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(total))
+                    self.end_headers()
+                    chunk = b"x" * 8192
+                    try:
+                        for _ in range(total // len(chunk)):
+                            self.wfile.write(chunk)
+                            self.wfile.flush()
+                    except OSError:
+                        peer_saw_disconnect.set()
+                    return
+                payload = json.dumps({"errors": {"body": broken_liquid_error("event.name")}}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, format: str, *args: Any) -> None:
+                return
+
+        server, thread = self._start_http_stub(OversizedThenValidatingHandler)
+        previous_paused_until = validation._liquid_validation_paused_until
+        validation._liquid_validation_paused_until = float("-inf")
+        try:
+            url = f"http://127.0.0.1:{server.server_port}"
+            with (
+                override_settings(CDP_LIQUID_VALIDATE_JWT_SECRETS=[LIQUID_VALIDATE_KEY]),
+                patch("posthog.plugins.plugin_server_api.CDP_API_URL", url),
+            ):
+                with capture_logs() as logs:
+                    saved = self._save()
+                assert saved["body"]["value"] == self.inputs["body"]["value"]
+                assert [entry.get("reason") for entry in logs if entry.get("event") == "liquid_validation_skipped"] == [
+                    "response_too_large"
+                ]
+                assert peer_saw_disconnect.wait(timeout=2.0)
+
+                # Oversized response is a per-save outcome and must not pause subsequent saves.
+                with pytest.raises(ValidationError) as ctx:
+                    self._save()
+                assert cast(dict, ctx.value.detail)["inputs"] == {"body": broken_liquid_error("event.name")}
+                assert calls == 2
+        finally:
+            validation._liquid_validation_paused_until = previous_paused_until
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2.0)

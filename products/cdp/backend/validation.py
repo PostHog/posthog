@@ -29,7 +29,12 @@ from posthog.integrations import IntegrationManager
 from posthog.models.integration import POSTHOG_CONNECT_KIND, WAREHOUSE_SOURCE_TYPE_CONFIG_KEY
 from posthog.models.team.team import Team
 from posthog.models.user import User
-from posthog.plugins.plugin_server_api import CDP_LIQUID_VALIDATE_JWT_PURPOSE, validate_liquid_templates
+from posthog.plugins.plugin_server_api import (
+    CDP_LIQUID_VALIDATE_JWT_PURPOSE,
+    LiquidValidationDeadlineExceeded,
+    LiquidValidationResponseTooLarge,
+    validate_liquid_templates,
+)
 
 from products.actions.backend.facade.api import get_actions
 from products.cdp.backend.filters import (
@@ -1285,25 +1290,42 @@ def _pause_liquid_validation(reason: str, context: dict, *, team_id: int | None 
 
 
 def liquid_template_errors(
-    inputs_schema: list[dict],
-    inputs: dict[str, dict],
+    inputs_schema: Any,
+    inputs: Any,
     context: dict,
     *,
     email_design_keys: set[str] | None = None,
 ) -> dict[str, str]:
-    secret_keys = {str(schema["key"]) for schema in inputs_schema if schema.get("secret")}
+    if not isinstance(inputs_schema, list) or not isinstance(inputs, dict):
+        return {}
+    secret_keys = {
+        str(schema["key"])
+        for schema in inputs_schema
+        if isinstance(schema, dict) and schema.get("key") is not None and schema.get("secret")
+    }
     if email_design_keys is None:
         email_design_keys = email_design_input_keys(inputs_schema)
     unchanged_live = context.get("unchanged_live_liquid_inputs") or {}
     live_schema = context.get("unchanged_live_liquid_schema")
     live_email_design_keys = email_design_input_keys(live_schema) if live_schema is not None else email_design_keys
-    live_secret_keys = {
-        str(live_entry["key"])
-        for live_entry in (live_schema if isinstance(live_schema, list) else [])
-        if isinstance(live_entry, dict) and live_entry.get("key") is not None and live_entry.get("secret")
-    }
+    live_non_secret_keys: set[str] | None = None
+    if live_schema is not None:
+        live_secret_keys = {
+            str(live_entry["key"])
+            for live_entry in (live_schema if isinstance(live_schema, list) else [])
+            if isinstance(live_entry, dict) and live_entry.get("key") is not None and live_entry.get("secret")
+        }
+        live_non_secret_keys = {
+            str(live_entry["key"])
+            for live_entry in (live_schema if isinstance(live_schema, list) else [])
+            if isinstance(live_entry, dict)
+            and live_entry.get("key") is not None
+            and str(live_entry["key"]) not in live_secret_keys
+        }
     values: dict[str, Any] = {}
     for schema in inputs_schema:
+        if not isinstance(schema, dict) or schema.get("key") is None:
+            continue
         key = str(schema["key"])
         if key in secret_keys:
             continue
@@ -1313,7 +1335,7 @@ def liquid_template_errors(
         val = _liquid_value_for_validation(key, item.get("value"), email_design_keys)
         live_item = unchanged_live.get(key)
         if (
-            key not in live_secret_keys
+            (live_non_secret_keys is None or key in live_non_secret_keys)
             and isinstance(live_item, dict)
             and live_item.get("templating") == "liquid"
             and _liquid_value_for_validation(key, live_item.get("value"), live_email_design_keys) == val
@@ -1347,6 +1369,12 @@ def liquid_template_errors(
             timeout=(LIQUID_VALIDATION_CONNECT_TIMEOUT_SECONDS, LIQUID_VALIDATION_READ_TIMEOUT_SECONDS),
             deadline=deadline,
         )
+    except LiquidValidationDeadlineExceeded:
+        _record_liquid_validation_skip("budget_exceeded", context, team_id=team_id)
+        return {}
+    except LiquidValidationResponseTooLarge:
+        _record_liquid_validation_skip("response_too_large", context, team_id=team_id)
+        return {}
     except (
         requests.ConnectionError,
         requests.Timeout,
@@ -1788,7 +1816,7 @@ class MappingsSerializer(FunctionInputsSerializer):
     def to_internal_value(self, data: Any) -> dict[str, Any]:
         if isinstance(data, dict) and "inputs_schema" in data:
             try:
-                inputs_schema = self.fields["inputs_schema"].run_validation(data["inputs_schema"])
+                inputs_schema = InputsSchemaSerializer(unique_keys=False).run_validation(data["inputs_schema"])
             except ValidationError as error:
                 raise serializers.ValidationError({"inputs_schema": error.detail}) from error
             if any(schema.get("secret") for schema in inputs_schema):

@@ -527,6 +527,46 @@ class TestHogFlowAPI(APIBaseTest):
         assert broken_liquid_error() in response.json()["detail"]
         assert [sent.values for sent in api.received] == [{"body": BROKEN_LIQUID}]
 
+    def test_live_edit_replacing_delay_with_unused_inputs_rejects_broken_liquid(self) -> None:
+        hog_flow, _ = self._create_hog_flow_with_action(
+            {
+                "template_id": "template-webhook",
+                "inputs": {
+                    "url": {"value": "https://example.com/{event.event}"},
+                    "body": {"value": {"event": {"name": BROKEN_LIQUID}}, "templating": "liquid"},
+                },
+            }
+        )
+        delay_action = {
+            "id": hog_flow["actions"][1]["id"],
+            "name": "Wait",
+            "type": "delay",
+            "config": {
+                "delay_duration": "1h",
+                "inputs": {
+                    "body": {"value": {"event": {"name": BROKEN_LIQUID}}, "templating": "liquid"},
+                },
+            },
+        }
+        flow = HogFlow.objects.create(
+            team=self.team,
+            name="Active delay with unused inputs",
+            status=HogFlow.State.ACTIVE,
+            trigger=hog_flow["actions"][0]["config"],
+            actions=[hog_flow["actions"][0], delay_action],
+            edges=hog_flow.get("edges", []),
+        )
+
+        with fake_liquid_validate_api() as api:
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/hog_flows/{flow.id}",
+                {"actions": hog_flow["actions"]},
+            )
+
+        assert response.status_code == 400, response.json()
+        assert broken_liquid_error("event.name") in response.json()["detail"]
+        assert [sent.values for sent in api.received] == [{"body": {"event": {"name": BROKEN_LIQUID}}}]
+
     @patch("products.workflows.backend.presentation.views.hog_flow.publish_resource_edited")
     def test_emits_resource_edited_on_create_and_update(self, mock_emit):
         hog_flow, _ = self._create_hog_flow_with_action(

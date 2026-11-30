@@ -1,5 +1,6 @@
 import re
 import json
+import http.client
 from datetime import timedelta
 from time import monotonic
 from typing import Any, Optional, Union
@@ -295,6 +296,37 @@ CDP_LIQUID_VALIDATE_JWT_PURPOSE = ScopedServiceJwtPurpose(
 LIQUID_VALIDATE_MAX_RESPONSE_BYTES = 256 * 1024
 
 
+class LiquidValidationDeadlineExceeded(Exception):
+    pass
+
+
+class LiquidValidationResponseTooLarge(Exception):
+    pass
+
+
+def _set_response_socket_timeout(response: requests.Response, seconds: float) -> None:
+    raw = getattr(response, "raw", None)
+    fp = getattr(getattr(raw, "_fp", None), "fp", None)
+    sock = getattr(getattr(fp, "raw", None), "_sock", None)
+    if sock is None:
+        sock = getattr(getattr(raw, "_connection", None), "sock", None)
+    if sock is not None and hasattr(sock, "settimeout"):
+        sock.settimeout(max(seconds, 0.001))
+
+
+def _iter_response_chunks(response: requests.Response) -> Any:
+    raw_fp = getattr(getattr(response, "raw", None), "_fp", None)
+    content_encoding = (response.headers.get("Content-Encoding") or "").lower()
+    if raw_fp is not None and hasattr(raw_fp, "read1") and (not content_encoding or content_encoding == "identity"):
+        while True:
+            chunk = raw_fp.read1(8192)
+            if not chunk:
+                break
+            yield chunk
+        return
+    yield from response.iter_content(chunk_size=8192)
+
+
 def validate_liquid_templates(
     team_id: int,
     values: dict[str, Any],
@@ -304,10 +336,14 @@ def validate_liquid_templates(
 ) -> requests.Response:
     """Parse the Liquid in each value with the plugin server's LiquidJS, which renders it at send time.
     A 200 maps each input key with a broken template to its error. Raises when the key is unset."""
+    read_timeout = timeout[1] if isinstance(timeout, tuple) else timeout
     response = internal_requests.post(
         CDP_API_URL + f"/api/projects/{team_id}/liquid/validate",
         json={"values": values},
-        headers={"Authorization": f"Bearer {CDP_LIQUID_VALIDATE_JWT_PURPOSE.mint({'team_id': team_id})}"},
+        headers={
+            "Authorization": f"Bearer {CDP_LIQUID_VALIDATE_JWT_PURPOSE.mint({'team_id': team_id})}",
+            "Accept-Encoding": "identity",
+        },
         timeout=timeout,
         stream=True,
     )
@@ -315,13 +351,30 @@ def validate_liquid_templates(
         chunks: list[bytes] = []
         total = 0
         try:
-            for chunk in response.iter_content(chunk_size=8192):
-                if deadline is not None and monotonic() > deadline:
-                    raise requests.ReadTimeout("Liquid validation response exceeded deadline")
-                total += len(chunk)
-                if total > LIQUID_VALIDATE_MAX_RESPONSE_BYTES:
-                    raise requests.exceptions.ContentDecodingError("Liquid validation response exceeded byte limit")
-                chunks.append(chunk)
+            if deadline is not None:
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    raise LiquidValidationDeadlineExceeded("Liquid validation response exceeded deadline")
+                _set_response_socket_timeout(response, min(read_timeout, remaining))
+            try:
+                for chunk in _iter_response_chunks(response):
+                    total += len(chunk)
+                    if total > LIQUID_VALIDATE_MAX_RESPONSE_BYTES:
+                        raise LiquidValidationResponseTooLarge("Liquid validation response exceeded byte limit")
+                    chunks.append(chunk)
+                    if deadline is not None:
+                        remaining = deadline - monotonic()
+                        if remaining <= 0:
+                            raise LiquidValidationDeadlineExceeded("Liquid validation response exceeded deadline")
+                        _set_response_socket_timeout(response, min(read_timeout, remaining))
+            except (requests.Timeout, requests.ConnectionError, TimeoutError, OSError, http.client.HTTPException) as e:
+                if deadline is not None and monotonic() >= deadline:
+                    raise LiquidValidationDeadlineExceeded("Liquid validation response exceeded deadline") from e
+                if isinstance(e, TimeoutError):
+                    raise requests.ReadTimeout(str(e)) from e
+                if isinstance(e, (OSError, http.client.HTTPException)):
+                    raise requests.ConnectionError(str(e)) from e
+                raise
             response._content = b"".join(chunks)
         finally:
             response.close()

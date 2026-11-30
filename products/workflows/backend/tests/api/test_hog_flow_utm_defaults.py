@@ -474,12 +474,22 @@ class TestHogFlowUtmDefaults(APIBaseTest):
         )
 
     def test_apply_utm_defaults_succeeds_on_active_workflow_with_stored_broken_email_liquid(self) -> None:
+        template_response = self.client.post(
+            f"/api/projects/{self.team.id}/messaging_templates/",
+            {
+                "name": "Broken Liquid email template",
+                "content": {"email": {"subject": f"Hello {BROKEN_LIQUID}", "html": "<p>Hello</p>"}},
+                "type": "email",
+            },
+            format="json",
+        )
+        assert template_response.status_code == 201, template_response.json()
         action = _email_action(
             utm_tags_enabled=True,
-            template_uuid="0199aabb-ccdd-0000-1122-334455667788",
+            template_uuid=template_response.json()["id"],
         )
         # Leave the stored body empty so _apply_email_template_content materializes the broken Liquid
-        # from the referenced template during apply_utm_defaults, ensuring the live-edit unchanged-input
+        # from the saved MessageTemplate during apply_utm_defaults, ensuring the live-edit unchanged-input
         # exemption cannot satisfy this test if the utm_defaults_apply bypass is removed.
         action["config"]["inputs"]["email"]["value"] = {
             "to": "{{ person.properties.email }}",
@@ -492,13 +502,7 @@ class TestHogFlowUtmDefaults(APIBaseTest):
             actions=[TRIGGER, action],
         )
 
-        with (
-            fake_liquid_validate_api() as api,
-            patch(
-                "products.workflows.backend.presentation.views.hog_flow.get_email_template_content",
-                return_value={"subject": f"Hello {BROKEN_LIQUID}", "html": "<p>Hello</p>"},
-            ),
-        ):
+        with fake_liquid_validate_api() as api:
             applied = self.client.post(
                 f"/api/projects/{self.team.id}/hog_flows/apply_utm_defaults", {"dry_run": False}, format="json"
             )

@@ -4356,7 +4356,9 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
                             cached_schema = schema_cache[template_id]
                             live_schema = list(cached_schema.inputs_schema or []) if cached_schema else []
                     else:
-                        live_schema = []
+                        continue
+                    if not live_schema:
+                        continue
                     live_state[action["id"]] = (inputs, live_schema)
                 self.context["live_action_liquid_state"] = live_state
 
