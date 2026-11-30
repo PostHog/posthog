@@ -36,8 +36,8 @@ inputs:
     ci-report-token:
         description: 'GitHub token that posts the CI report section; empty skips the section'
         required: false
-        # Post as github-actions[bot] or tests-posthog[bot], not with inputs.github-token: the report
-        # engine adopts only their comments, so any other identity spawns duplicate reports.
+        # Post as github-actions[bot] or tests-posthog[bot], never with inputs.github-token. The report
+        # engine adopts only their comments, so any other identity creates duplicate reports.
         default: ''
     extra-files:
         description: 'Additional file paths to include in the commit (space-separated)'

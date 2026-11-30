@@ -59,8 +59,8 @@ runs:
 
         - name: Fix node-gyp permissions
           shell: bash
-          # A restored pnpm store can land node-gyp's gyp_main.py without +x.
-          # Locate it across pnpm/action-setup layouts and never fail if it is absent.
+          # A restored pnpm store can hold node-gyp's gyp_main.py without the execute bit. The find
+          # covers every pnpm/action-setup layout and never fails when the file is absent.
           run: find ~/setup-pnpm -name gyp_main.py -path '*/node-gyp/*' -exec chmod +x {} + 2>/dev/null || true
 
         - name: Resolve Node version

@@ -7,7 +7,7 @@
 +# CI report section, because it would add a comment per write.
  name: Commit Aggregated Snapshots
 @@
-         # engine adopts only their comments, so any other identity spawns duplicate reports.
+         # engine adopts only their comments, so any other identity creates duplicate reports.
 -        default: ${{ github.token }}
 +        default: ''
      extra-files:
