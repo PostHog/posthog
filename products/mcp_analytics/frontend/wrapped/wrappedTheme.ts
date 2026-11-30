@@ -162,7 +162,6 @@ export const ARCHETYPE_HOGGIES: Record<ArchetypeEnumApi, Hoggie> = {
     all_rounder: hoggies.maestro,
 }
 
-// Each personality's color sets off its hedgehog: the superhero's cape, the night sky the owl and the rocket fly in.
 const ARCHETYPE_COLORS: Record<ArchetypeEnumApi, string> = {
     one_hit_wonder: GROUNDS.purple,
     swiss_army_knife: GROUNDS.cobalt,
@@ -174,7 +173,6 @@ const ARCHETYPE_COLORS: Record<ArchetypeEnumApi, string> = {
     all_rounder: GROUNDS.violet,
 }
 
-/** The personality reveal, in the personality's color. */
 export function archetypeTheme(archetype: ArchetypeEnumApi): WrappedCardTheme {
     return {
         background: ARCHETYPE_COLORS[archetype],
