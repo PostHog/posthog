@@ -813,12 +813,10 @@ def test_savings_plans_purchase_recommendations_yield_a_row_per_detail_per_plan_
     assert not any("summary" in column for column in rows[0])
     assert rows[0]["recommendation_key"] != rows[1]["recommendation_key"]
 
-    # The page token of the first plan type persists, so a hand-off reads the second page next.
     assert result.committed_states[0] == AwsCostExplorerResumeConfig(
         window_start="2024-03-03", next_page_token="page-2", slice_key="COMPUTE_SP"
     )
     assert result.final_state is None
 
-    # New estimates for the same plan on the next sync must keep the same key.
     later = run_savings_plans_recommendations("40")
     assert later.rows[0]["recommendation_key"] == rows[0]["recommendation_key"]
