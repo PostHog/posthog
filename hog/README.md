@@ -332,6 +332,8 @@ hog reads only the `HOG_` names. posthog-cli's `POSTHOG_CLI_` variables, `POSTHO
 hog sends usage events to PostHog, so the team can see who uses which commands and where they fail.
 
 - `posthog cli command run`, once per command, the same event posthog-cli sends: the command, exit code, duration, the names of the options passed, the detected agent, the CI provider and runner (such as GitHub Actions on Depot or Blacksmith), the OS, and counts from the result, such as rows returned or endpoints pushed.
+  `hog` alone, `hog --version` and help count too, with `shown` set to `overview`, `version` or `help`.
+- `$mcp_tool_call`, once per `hog api call`, the event posthog-cli and PostHog's MCP server send for a tool call: the tool, its category, the duration, and whether it failed, with an error class and PostHog's error code. It never carries the input or the answer.
 - `$exception` when a command fails, with the error code, message, hint and HTTP status. A message can name a file, or quote part of a query or an API answer.
 - `error_tracking_cli_sourcemaps_upload_started`, `_finished` and `_endpoint_fallback`, as in posthog-cli.
 - `cli notice shown`, once for each notice hog shows, with its ID and level, where it came from and whether it was a GitHub Actions annotation.

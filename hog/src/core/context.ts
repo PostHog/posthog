@@ -131,7 +131,12 @@ export class Context {
             insecureTls: tlsVerificationOff(this.runtime.env, this.globals),
         })
         this.catalog = resolved
-        const library = await this.runtime.loadApiTools(resolved.catalog ? { catalog: resolved.catalog } : {})
+        // The library's own events, such as `$mcp_tool_call`, go out with hog's usage event, after the
+        // command ends and only when telemetry is on.
+        const library = await this.runtime.loadApiTools({
+            ...(resolved.catalog ? { catalog: resolved.catalog } : {}),
+            capture: (event, properties) => this.telemetry.capture(event, properties),
+        })
 
         if (this.globals.debug) {
             const status = library.catalog()
