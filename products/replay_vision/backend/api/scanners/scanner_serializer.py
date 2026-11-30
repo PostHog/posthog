@@ -64,6 +64,7 @@ from products.replay_vision.backend.scanner_dashboard import (
     live_dashboard_ids,
     scanners_ready_for_dashboard,
 )
+from products.replay_vision.backend.scanner_lifecycle import scanner_lifecycle_properties
 from products.replay_vision.backend.scope.experiment import ExperimentScope
 from products.replay_vision.backend.scope.flag import scope_api_enabled
 from products.replay_vision.backend.scope.load import experiment_id_of, scope_for
@@ -1173,7 +1174,7 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
             # scanners turn out better. It names the calling surface when the caller is not the app,
             # since only the UI knows how the form was filled.
             {
-                **lifecycle.scanner_lifecycle_properties(scanner),
+                **scanner_lifecycle_properties(scanner),
                 "creation_method": _reported_creation_method(self.context, creation_method),
                 "entry_point": _reported_entry_point(self.context, entry_point),
             },
@@ -1245,7 +1246,7 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
             report_user_action(
                 user,
                 "replay_vision_scanner_enabled" if scanner.enabled else "replay_vision_scanner_disabled",
-                lifecycle.scanner_lifecycle_properties(scanner),
+                scanner_lifecycle_properties(scanner),
                 team=team,
                 **source_kwargs,
             )
@@ -1255,7 +1256,7 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
                 user,
                 "replay_vision_scanner_edited",
                 {
-                    **lifecycle.scanner_lifecycle_properties(scanner),
+                    **scanner_lifecycle_properties(scanner),
                     "edited_fields": changed_fields,
                     # Applying a recommendation edits the scanner too, and reports itself as such.
                     "edit_source": "manual",

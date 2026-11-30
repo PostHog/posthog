@@ -57,13 +57,6 @@ return {'channel': res.body.channel, 'ts': res.body.ts};
 `.trim(),
     inputs_schema: [
         {
-            key: 'attachments',
-            type: 'json',
-            label: 'Attachments',
-            description: 'Optional Slack attachments for grouped message content.',
-            required: false,
-        },
-        {
             key: 'slack_workspace',
             type: 'integration',
             integration: 'slack',
@@ -160,6 +153,13 @@ return {'channel': res.body.channel, 'ts': res.body.ts};
             secret: false,
             required: false,
             hidden: false,
+        },
+        {
+            key: 'attachments',
+            type: 'json',
+            label: 'Attachments',
+            description: 'Optional Slack attachments for grouped message content.',
+            required: false,
         },
     ],
 }

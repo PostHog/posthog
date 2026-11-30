@@ -21,6 +21,7 @@ from products.replay_vision.backend.billing import observation_credits_for_model
 from products.replay_vision.backend.core.metrics import record_scanner_limit_reached
 from products.replay_vision.backend.models.replay_observation import ObservationTrigger, ReplayObservation
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerType
+from products.replay_vision.backend.scan_outcomes import ScanOutcome, scan_outcome_counts
 from products.replay_vision.backend.scan_trigger import (
     WorkflowStartOutcome,
     check_observation_quota,
@@ -28,7 +29,7 @@ from products.replay_vision.backend.scan_trigger import (
     check_team_in_flight_capacity,
     start_apply_scanner_workflow,
 )
-from products.replay_vision.backend.scanning import run_inline_scan, scan_existing_scanner, scan_outcome_counts
+from products.replay_vision.backend.scanning import run_inline_scan, scan_existing_scanner
 
 from . import action_schemas, lifecycle, viewset_base
 
@@ -162,7 +163,7 @@ class ScanActionsMixin(viewset_base.ScannerViewSetBase):
         user = cast(User, request.user)
 
         started, results = scan_existing_scanner(scanner=scanner, session_ids=session_ids, user=user)
-        if any(r["scan_outcome"] == "skipped_scanner_limit" for r in results):
+        if any(r.scan_outcome is ScanOutcome.SKIPPED_SCANNER_LIMIT for r in results):
             record_scanner_limit_reached("bulk")
 
         report_user_action(
@@ -195,7 +196,7 @@ class ScanActionsMixin(viewset_base.ScannerViewSetBase):
         )
         # Key off the outcomes, not skip_reason: skip_reason only names the limit that would bind
         # first, and a batch that never reached the cap must not report exhaustion.
-        if any(result["scan_outcome"] == "skipped_quota" for result in results):
+        if any(result.scan_outcome is ScanOutcome.SKIPPED_QUOTA for result in results):
             self._report_quota_exhausted(scanner, "bulk")
         return Response(
             action_schemas.BulkObserveResponseSerializer({"started": started, "results": results}).data,
@@ -272,7 +273,7 @@ class ScanActionsMixin(viewset_base.ScannerViewSetBase):
                 request=request,
             )
             # Key off the outcomes: the in-flight cap can bind here too, and that is not exhaustion.
-            if any(result["scan_outcome"] == "skipped_quota" for result in scan.results):
+            if any(result.scan_outcome is ScanOutcome.SKIPPED_QUOTA for result in scan.results):
                 self._report_quota_exhausted(None, "inline")
             return Response(
                 action_schemas.InlineScanResponseSerializer(
@@ -296,7 +297,7 @@ class ScanActionsMixin(viewset_base.ScannerViewSetBase):
             team=self.team,
             request=request,
         )
-        if any(result["scan_outcome"] == "skipped_quota" for result in results):
+        if any(result.scan_outcome is ScanOutcome.SKIPPED_QUOTA for result in results):
             self._report_quota_exhausted(scanner, "inline")
         return Response(
             action_schemas.InlineScanResponseSerializer(
