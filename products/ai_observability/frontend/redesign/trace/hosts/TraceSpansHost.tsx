@@ -4,13 +4,9 @@ import { useShortcut } from 'lib/components/Shortcuts/useShortcut'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 
-import { useOpenTraceDialog } from 'products/tracing/frontend/components/TraceDialog/useOpenTraceDialog'
-
 import { SaveToDatasetButton } from '../../../datasets/SaveToDatasetButton'
-import { OpenDistributedTraceButton } from '../components/OpenDistributedTraceButton'
 import { TraceSplitView } from '../components/TraceSplitView'
 import { isOverlayOpen } from '../shouldCloseOnEscape'
-import { traceDistributedTraceLogic } from '../traceDistributedTraceLogic'
 import { traceFeedbackLogic } from '../traceFeedbackLogic'
 import { traceMessagesOpeningLogic } from '../traceMessagesOpeningLogic'
 import { traceSearchLogic } from '../traceSearchLogic'
@@ -18,6 +14,7 @@ import { traceViewHostLogic } from '../traceViewHostLogic'
 import { traceViewLogic } from '../traceViewLogic'
 import { traceViewModelLogic } from '../traceViewModelLogic'
 import { StepDirection, TraceViewKey } from '../types'
+import { StepDistributedTraceHost } from './StepDistributedTraceHost'
 
 export function TraceSpansHost({ hostId, traceId, timestampHint }: TraceViewKey): JSX.Element | null {
     const { trace, evaluationResults, evaluationResultsFailed, evalOutcomes, stepLabels, createdAt } = useValues(
@@ -42,8 +39,6 @@ export function TraceSpansHost({ hostId, traceId, timestampHint }: TraceViewKey)
     const { setMessagesOpening } = useActions(traceMessagesOpeningLogic)
     const { featureFlags } = useValues(featureFlagLogic)
     const { canStepTraces } = useValues(traceViewHostLogic({ hostId }))
-    const { storedTraceIdSet } = useValues(traceDistributedTraceLogic({ traceId, timestampHint }))
-    const openTraceDialog = useOpenTraceDialog()
 
     // A dropdown or modal opened from the step belongs to that step, so a key never moves the selection under one.
     const stepUnlessOverlayOpen = (direction: StepDirection): void => {
@@ -72,30 +67,6 @@ export function TraceSpansHost({ hostId, traceId, timestampHint }: TraceViewKey)
         return null
     }
     const datasetsEnabled = !!featureFlags[FEATURE_FLAGS.LLM_ANALYTICS_DATASETS]
-    const stepTraceId = selectedTreeNode?.distributedTraceId
-    const stepSpanId = selectedTreeNode?.distributedSpanId
-    const stepTraceAction =
-        stepTraceId && storedTraceIdSet.has(stepTraceId) ? (
-            <OpenDistributedTraceButton
-                traceId={stepTraceId}
-                spanId={stepSpanId}
-                data-attr="trace-view-step-open-distributed-trace"
-                onOpen={(event) =>
-                    openTraceDialog(
-                        event,
-                        { traceId: stepTraceId, spanId: stepSpanId },
-                        { entryPoint: 'ai_trace_step' }
-                    )
-                }
-            />
-        ) : null
-    const datasetAction =
-        datasetsEnabled && createdAt ? (
-            <SaveToDatasetButton
-                key={selectedNodeId}
-                step={{ traceId, nodeId: selectedNodeId, timestamp: createdAt }}
-            />
-        ) : null
     return (
         <TraceSplitView
             tree={trace.tree}
@@ -125,13 +96,21 @@ export function TraceSpansHost({ hostId, traceId, timestampHint }: TraceViewKey)
                           onViewInThread: canViewInThread ? viewInThread : null,
                           messagesOpening,
                           onMessagesOpeningChange: setMessagesOpening,
-                          actions:
-                              stepTraceAction || datasetAction ? (
-                                  <>
-                                      {stepTraceAction}
-                                      {datasetAction}
-                                  </>
-                              ) : null,
+                          actions: (
+                              <>
+                                  <StepDistributedTraceHost
+                                      traceId={traceId}
+                                      timestampHint={timestampHint}
+                                      node={selectedTreeNode}
+                                  />
+                                  {datasetsEnabled && createdAt ? (
+                                      <SaveToDatasetButton
+                                          key={selectedNodeId}
+                                          step={{ traceId, nodeId: selectedNodeId, timestamp: createdAt }}
+                                      />
+                                  ) : null}
+                              </>
+                          ),
                           stepFeedback: selectedStepFeedback
                               ? {
                                     feedback: selectedStepFeedback,
