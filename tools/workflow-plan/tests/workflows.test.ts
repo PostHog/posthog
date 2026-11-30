@@ -629,6 +629,87 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
         },
         runs,
     })),
+    // Pull requests read the Hoglint fact cache. turbo-discover reads it only where it runs Hoglint,
+    // on a diff without a legacy change. The merge queue never reads it, so a cache entry a pull
+    // request forged cannot change what lands.
+    ...[
+        { name: 'ready product-only PR', legacy: false, github: pullRequest(), runs: true },
+        { name: 'draft product-only PR', legacy: false, github: pullRequest({ draft: true }), runs: true },
+        { name: 'ready legacy PR', legacy: true, github: pullRequest(), runs: false },
+        { name: 'merge queue product-only PR', legacy: false, github: mergeQueue(), runs: false },
+        { name: 'hourly schedule', legacy: false, github: schedule(), runs: false },
+    ].map(({ name, legacy, github, runs }) => ({
+        file: DEPOT_BACKEND,
+        job: 'turbo-discover',
+        step: 'hoglint-facts-key',
+        scenario: { name, github, steps: { changes: { filter: pathsFilter({ backend: true, legacy }) } } },
+        runs,
+    })),
+    ...[
+        { name: 'ready PR', github: pullRequest(), runs: true },
+        { name: 'draft PR', github: pullRequest({ draft: true }), runs: true },
+        { name: 'merge queue', github: mergeQueue(), runs: false },
+        { name: 'master push', github: push(), runs: false },
+    ].map(({ name, github, runs }) => ({
+        file: DEPOT_BACKEND,
+        job: 'repo-checks',
+        step: 'hoglint-facts-key',
+        scenario: { name, github, steps: allFiltersChanged(workflow(DEPOT_BACKEND)) },
+        runs,
+    })),
+    ...[
+        { name: 'restored entry', restore: { outputs: { 'cache-matched-key': 'hoglint-facts-v1-x-1' } }, runs: true },
+        { name: 'cache miss', restore: { outputs: { 'cache-matched-key': '' } }, runs: false },
+        {
+            name: 'restore timed out',
+            restore: { outcome: 'failure' as const, outputs: { 'cache-matched-key': 'hoglint-facts-v1-x-1' } },
+            runs: false,
+        },
+    ].flatMap(({ name, restore, runs }) =>
+        ['turbo-discover', 'repo-checks'].map((job) => ({
+            file: DEPOT_BACKEND,
+            job,
+            step: 'hoglint-facts-install',
+            scenario: {
+                name,
+                github: pullRequest(),
+                steps: {
+                    changes: { filter: pathsFilter({ backend: true, legacy: false }) },
+                    [job]: { 'hoglint-facts-restore': restore },
+                },
+            },
+            runs,
+        }))
+    ),
+    // Only a master push whose boundary check passed writes the cache, once per bucket.
+    ...[
+        { name: 'master push', github: push(), stubs: {}, runs: true },
+        {
+            name: 'master push, bucket already saved',
+            github: push(),
+            stubs: { 'hoglint-facts-lookup': { outputs: { 'cache-hit': 'true' } } },
+            runs: false,
+        },
+        {
+            name: 'master push, staging failed',
+            github: push(),
+            stubs: { 'hoglint-facts-stage': { outcome: 'failure' as const } },
+            runs: false,
+        },
+        { name: 'ready PR', github: pullRequest(), stubs: {}, runs: false },
+        { name: 'merge queue', github: mergeQueue(), stubs: {}, runs: false },
+        { name: 'manual dispatch on master', github: workflowDispatch(), stubs: {}, runs: false },
+    ].map(({ name, github, stubs, runs }) => ({
+        file: DEPOT_BACKEND,
+        job: 'repo-checks',
+        step: 'hoglint-facts-save',
+        scenario: {
+            name,
+            github,
+            steps: { ...allFiltersChanged(workflow(DEPOT_BACKEND)), 'repo-checks': stubs },
+        },
+        runs,
+    })),
     ...[
         { name: 'exact schema hit', matched: 'posthog-schema-mig-v2-exact', runs: false },
         { name: 'schema cache miss', matched: '', runs: false },
