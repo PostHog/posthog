@@ -1641,7 +1641,8 @@
   SELECT "alerts_platformalertconfiguration"."id" AS "id",
          "alerts_platformalertconfiguration"."source_config" AS "source_config"
   FROM "alerts_platformalertconfiguration"
-  WHERE ("alerts_platformalertconfiguration"."legacy_configuration_id" IS NULL
+  WHERE (("alerts_platformalertconfiguration"."legacy_configuration_id" IS NULL
+          OR "alerts_platformalertconfiguration"."owner" = 'platform')
          AND "alerts_platformalertconfiguration"."source_kind" = 'insight'
          AND "alerts_platformalertconfiguration"."team_id" = 99999
          AND ("alerts_platformalertconfiguration"."source_config" @> '{"insight_id": 99999}'::jsonb
@@ -3889,7 +3890,8 @@
   SELECT "alerts_platformalertconfiguration"."id" AS "id",
          "alerts_platformalertconfiguration"."source_config" AS "source_config"
   FROM "alerts_platformalertconfiguration"
-  WHERE ("alerts_platformalertconfiguration"."legacy_configuration_id" IS NULL
+  WHERE (("alerts_platformalertconfiguration"."legacy_configuration_id" IS NULL
+          OR "alerts_platformalertconfiguration"."owner" = 'platform')
          AND "alerts_platformalertconfiguration"."source_kind" = 'insight'
          AND "alerts_platformalertconfiguration"."team_id" = 99999
          AND ("alerts_platformalertconfiguration"."source_config" @> '{"insight_id": 99999}'::jsonb
@@ -7796,7 +7798,8 @@
   SELECT "alerts_platformalertconfiguration"."id" AS "id",
          "alerts_platformalertconfiguration"."source_config" AS "source_config"
   FROM "alerts_platformalertconfiguration"
-  WHERE ("alerts_platformalertconfiguration"."legacy_configuration_id" IS NULL
+  WHERE (("alerts_platformalertconfiguration"."legacy_configuration_id" IS NULL
+          OR "alerts_platformalertconfiguration"."owner" = 'platform')
          AND "alerts_platformalertconfiguration"."source_kind" = 'insight'
          AND "alerts_platformalertconfiguration"."team_id" = 99999
          AND "alerts_platformalertconfiguration"."source_config" @> '{"insight_id": 99999}'::jsonb)
