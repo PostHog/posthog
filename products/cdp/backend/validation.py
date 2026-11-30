@@ -1426,7 +1426,6 @@ class HogFunctionFiltersSerializer(serializers.Serializer):
     filter_test_accounts = serializers.BooleanField(required=False)
     filter_group = serializers.JSONField(
         required=False,
-        allow_null=True,
         help_text="Log transformations only. An AND/OR tree of log property filters; only matching records are transformed.",
     )
     bytecode_error = serializers.CharField(required=False)
@@ -1437,7 +1436,7 @@ class HogFunctionFiltersSerializer(serializers.Serializer):
         self.initial_data = data
         return super().to_internal_value(data)
 
-    def validate(self, data):
+    def validate(self, data: dict[str, Any] | None) -> dict[str, Any]:
         function_type = self.context.get("function_type")
         team = self.context["get_team"]()
 
