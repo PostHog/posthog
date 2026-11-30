@@ -356,6 +356,31 @@ describe('sessionRecordingPlayerLogic', () => {
     })
 
     describe('debug with PostHog AI', () => {
+        it('waits for the chat of the request it hands off', async () => {
+            featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.PHAI_SANDBOX_MODE], {
+                [FEATURE_FLAGS.PHAI_SANDBOX_MODE]: true,
+            })
+            composerAttachmentsLogic({ attachmentsKey: MAX_SIDE_PANEL_ID }).mount()
+            attachedContextLogic.mount()
+            debugReplayChatLogic.mount()
+            aiPromptLogic.mount()
+            sidePanelStateLogic.mount()
+            router.actions.push(urls.replaySingle('2'))
+            ;(document as any).exitFullscreen = async (): Promise<void> => {}
+
+            try {
+                logic.actions.debugRecordingWithAI('Debug this recording', false)
+                await waitFor(() => expect(aiPromptLogic.values.pendingPrompts.sidepanel).not.toBeNull(), {
+                    timeout: 5000,
+                })
+                expect(debugReplayChatLogic.values.pendingDebugChat?.requestId).toBe(
+                    aiPromptLogic.values.pendingPrompts.sidepanel?.id
+                )
+            } finally {
+                delete (document as any).exitFullscreen
+            }
+        })
+
         it.each([false, true])(
             'unstages only its own data when the handoff is cancelled, retried %s',
             async (retried) => {

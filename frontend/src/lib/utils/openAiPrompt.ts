@@ -12,6 +12,7 @@ export interface OpenAiPromptOptions extends Partial<
 > {
     target?: 'scene' | 'sidepanel' | 'new-tab'
     isCancelled?: () => boolean
+    requestId?: string
 }
 
 type LaunchResult = 'opened' | 'cancelled' | 'failed'

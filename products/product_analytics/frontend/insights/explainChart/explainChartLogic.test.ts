@@ -1,6 +1,8 @@
 import * as retryImportModule from 'lib/utils/retryImport'
 
+import { MAX_SIDE_PANEL_ID } from '~/layout/ai/aiPanelIds'
 import { aiPromptLogic } from '~/layout/ai/aiPromptLogic'
+import { runnerPanelLogic } from '~/layout/ai/runnerPanelLogic'
 import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
@@ -21,7 +23,7 @@ describe('explainChartLogic', () => {
         sessionStorage.clear()
     })
 
-    it('keeps an investigation whose handoff loads while another run ends', async () => {
+    it('keeps an investigation whose handoff loads while another run starts and ends', async () => {
         aiPromptLogic.mount()
         sidePanelStateLogic.mount()
         toolStreamEventsLogic.mount()
@@ -38,13 +40,18 @@ describe('explainChartLogic', () => {
         })
 
         try {
+            const panel = runnerPanelLogic({ panelId: MAX_SIDE_PANEL_ID })
             logic.actions.startInvestigation()
+            panel.actions.setActiveCreation({ streamKey: 'another-run' })
             toolStreamEventsLogic.actions.emitRunLifecycleEvent({ streamKey: 'another-run', status: 'completed' })
             releaseChunk()
             await new Promise((resolve) => setImmediate(resolve))
+            const handoff = aiPromptLogic.values.pendingPrompts.sidepanel
+            panel.actions.setActiveCreation({ streamKey: 'handoff-run', handoffRequestId: handoff?.id })
 
             expect(logic.values.investigating).toBe(true)
-            expect(aiPromptLogic.values.pendingPrompts.sidepanel?.prompt).toMatch(/^Explain why the insight /)
+            expect(handoff?.prompt).toMatch(/^Explain why the insight /)
+            expect(logic.values.investigationStreamKey).toBe('handoff-run')
         } finally {
             loadChunk.mockRestore()
             logic.unmount()

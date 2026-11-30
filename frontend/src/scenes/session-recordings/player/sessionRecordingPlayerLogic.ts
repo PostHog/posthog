@@ -3741,7 +3741,7 @@ export const sessionRecordingPlayerLogic = kea<sessionRecordingPlayerLogicType>(
             // The side panel renders behind a fullscreen player.
             actions.setIsFullScreen(false)
             const disposables = cache.disposables
-            const opened = openAiPrompt(prompt, { isCancelled: () => disposables.isDisposed })
+            const opened = openAiPrompt(prompt, { isCancelled: () => disposables.isDisposed, requestId })
             actions.reportRecordingDebuggedWithAI(values.currentPlayerTimeSeconds, promptEdited)
             if (!(await opened)) {
                 discardDebugHandoff(props, requestId, recordingFile, debugReplayContextItems)

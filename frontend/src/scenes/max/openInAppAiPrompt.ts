@@ -17,7 +17,7 @@ import { maxContextLogic } from './maxContextLogic'
 
 function buildAiPromptRequest(prompt: string, options: OpenAiPromptOptions): AiPromptRequest {
     return {
-        id: uuid(),
+        id: options.requestId ?? uuid(),
         createdAt: Date.now(),
         projectId: getCurrentTeamId(),
         userId: getCurrentUserIdOrNone(),

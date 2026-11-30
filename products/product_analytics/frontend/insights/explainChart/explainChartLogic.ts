@@ -11,6 +11,7 @@ import { keyForInsightLogicProps } from 'lib/insights/sharedUtils'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import type { FeatureFlagsSet } from 'lib/logic/featureFlagLogic'
+import { uuid } from 'lib/utils/dom'
 import { getCurrentTeamId } from 'lib/utils/getAppContext'
 import { isUUIDLike } from 'lib/utils/guards'
 import { openAiPrompt } from 'lib/utils/openAiPrompt'
@@ -598,7 +599,12 @@ export const explainChartLogic: LogicWrapper<explainChartLogicType> = kea<explai
         startInvestigation: async () => {
             posthog.capture('explain chart investigation started')
             const disposables = cache.disposables
-            const opened = await openAiPrompt(values.investigationPrompt, { isCancelled: () => disposables.isDisposed })
+            const requestId = uuid()
+            cache.investigationRequestId = requestId
+            const opened = await openAiPrompt(values.investigationPrompt, {
+                isCancelled: () => disposables.isDisposed,
+                requestId,
+            })
             if (disposables.isDisposed || !values.investigating) {
                 return
             }
@@ -617,9 +623,6 @@ export const explainChartLogic: LogicWrapper<explainChartLogicType> = kea<explai
                     toolStreamEventsLogic.actions.registerToolListener(listenerId, {
                         tools: '*',
                         onEvent: (event) => {
-                            if (values.investigationStreamKey === null) {
-                                actions.setInvestigationStream(event.streamKey)
-                            }
                             if (
                                 event.streamKey === values.investigationStreamKey &&
                                 event.toolName === 'explain-chart' &&
@@ -645,7 +648,11 @@ export const explainChartLogic: LogicWrapper<explainChartLogicType> = kea<explai
             )
         },
         setActiveCreation: ({ creation }) => {
-            if (values.investigating && values.investigationStreamKey === null) {
+            if (
+                values.investigating &&
+                values.investigationStreamKey === null &&
+                creation.handoffRequestId === cache.investigationRequestId
+            ) {
                 actions.setInvestigationStream(creation.streamKey)
             }
         },
