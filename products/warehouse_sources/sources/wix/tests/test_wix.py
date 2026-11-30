@@ -6,7 +6,7 @@ from unittest import mock
 
 import requests
 
-from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver, always
+from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver, always, scripted_network
 from products.warehouse_sources.sources.wix._config import WixSourceConfig
 from products.warehouse_sources.sources.wix.source import WixSource
 from products.warehouse_sources.sources.wix.wix import (
@@ -485,13 +485,11 @@ class TestWixCredentials:
     def test_permission_probe_flags_tables_the_key_cannot_read(
         self, status_code: int, expected_reason: str | None
     ) -> None:
-        session = mock.MagicMock()
-        session.post.return_value = _response(status_code=status_code)
-
-        with mock.patch(f"{_MODULE}._get_session", return_value=session):
+        with scripted_network(always(ScriptedResponse(status=status_code, json={}))) as network:
             results = check_endpoint_permissions("key", "site", ["orders"])
 
         assert results == {"orders": expected_reason}
+        assert network.requests_log[0].path == "/ecom/v1/orders/search"
 
     def test_permission_probe_keeps_a_table_selectable_when_the_request_fails(self) -> None:
         session = mock.MagicMock()
