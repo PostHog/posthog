@@ -292,11 +292,9 @@ class MatcherUnderTest extends CdpHogflowSubscriptionMatcherConsumer {
         await (this as any).wakeMatchingWorkflows(invocationGlobals, source ?? 'events', () => now, 1)
     }
 
-    // start() arms the watcher sweep and team-refresh intervals, and only stop() clears them. This
-    // suite starts a consumer without a matching stop, and CI runs the whole shard --runInBand, so a
-    // leaked pair keeps firing in that one process for the rest of the run — long after the mocks
-    // they call have been reset.
-    public clearWatcherTimers(): void {
+    // start() arms the goals refresh interval, and only stop() clears it. CI runs the whole shard --runInBand,
+    // so a leaked one keeps firing for the rest of the run, long after the mocks it calls have been reset.
+    public clearPinnedGoalsTimer(): void {
         clearInterval((this as any).pinnedGoalsRefreshTimer)
     }
 }
@@ -401,7 +399,7 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
     })
 
     afterEach(() => {
-        matcher.clearWatcherTimers()
+        matcher.clearPinnedGoalsTimer()
     })
 
     describe('consumer wiring', () => {
@@ -422,35 +420,40 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
             expect(byTopic[KAFKA_EVENTS_JSON]?.['metadata.broker.list']).toBeUndefined()
         })
 
-        it('retries a failed goals read within a minute, and stops admitting a team once its goals drop out', async () => {
+        it('consumes nothing until the goals are read, then parses a team whose only goal flow is paused', async () => {
             jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] })
             try {
-                ;(matcher as any).kafkaConsumer = { connect: jest.fn().mockResolvedValue(undefined) }
+                const connect = jest.fn().mockResolvedValue(undefined)
+                ;(matcher as any).kafkaConsumer = { connect }
                 matcher.failGoalsRead = true
                 matcher.goalRows = [
                     {
                         id: 'goal-1',
                         team_id: 7,
-                        hog_flow_id: 'flow-7',
+                        hog_flow_id: 'paused-flow',
                         goal: { events: [eventBytecode('wuc_cancelled')] },
                         event_names: ['wuc_cancelled'],
                         last_live_at: new Date(),
                     },
                 ]
-                const admitted = (): boolean => (matcher as any).mayHaveLiveWatchers(7)
+                const parsed = async (): Promise<number> =>
+                    (await matcher._parseKafkaBatch([rawEvent({ team_id: 7, event: 'wuc_cancelled' })])).length
 
-                await matcher.start()
-                expect(admitted()).toBe(false)
+                const started = matcher.start()
+                await jest.advanceTimersByTimeAsync(20_000)
+                expect(connect).not.toHaveBeenCalled()
 
                 matcher.failGoalsRead = false
-                await jest.advanceTimersByTimeAsync(30_000)
-                expect(admitted()).toBe(true)
+                await jest.advanceTimersByTimeAsync(5_000)
+                await started
+                expect(connect).toHaveBeenCalled()
+                expect(await parsed()).toBe(1)
 
                 matcher.goalRows = []
                 await jest.advanceTimersByTimeAsync(30_000)
-                expect(admitted()).toBe(false)
+                expect(await parsed()).toBe(0)
             } finally {
-                matcher.clearWatcherTimers()
+                matcher.clearPinnedGoalsTimer()
                 jest.useRealTimers()
             }
         })
@@ -2088,7 +2091,7 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
                 },
             })
 
-        describe('with the goal lookups gated on every goal a flow has had', () => {
+        describe('looking up only events that could meet a goal a workflow has had live', () => {
             const minutes = (n: number): number => n * 60 * 1000
             let nextGoalId = 0
             const pinnedGoal = (
@@ -2109,11 +2112,11 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
             const watcherLookup = (m: MatcherUnderTest): QueryCall | undefined =>
                 m.calls.find((c) => c.sql.includes('FROM conversion_watchers') && !c.sql.startsWith('DELETE'))
             const lookedUpPairs = [[1], ['user-1'], [1], ['person-uuid-1']]
-            const gatedMatcher = async (goals: any[], flows: HogFlow[]): Promise<MatcherUnderTest> => {
+            const matcherWithGoals = async (goals: any[], flows: HogFlow[]): Promise<MatcherUnderTest> => {
                 const gated = new MatcherUnderTest()
                 gated.goalRows = goals
                 gated.setHogFlows(Object.fromEntries(flows.map((flow) => [flow.id, flow])))
-                await (gated as any).refreshWatcherState()
+                await (gated as any).refreshPinnedGoals()
                 return gated
             }
             const wake = async (gated: MatcherUnderTest, eventName: string): Promise<unknown> => {
@@ -2174,7 +2177,7 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
                     lookedUp: false,
                 },
             ])('looks up watchers for $name', async ({ goals, flows, eventName, lookedUp }) => {
-                const gated = await gatedMatcher(goals, flows)
+                const gated = await matcherWithGoals(goals, flows)
 
                 expect(await wake(gated, eventName)).toEqual(lookedUp ? lookedUpPairs : null)
             })
@@ -2185,15 +2188,15 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
             ])(
                 'after a flow change, looks up every event of the team on reads that start $name of it',
                 async ({ at, lookedUp }) => {
-                    const gated = await gatedMatcher([pinnedGoal('goal-flow-1', 'wuc_upgraded')], [goalFlow(1)])
+                    const gated = await matcherWithGoals([pinnedGoal('goal-flow-1', 'wuc_upgraded')], [goalFlow(1)])
 
                     gated.pubSubHandlers['reload-hog-flows']({ teamId: 1 })
-                    await (gated as any).refreshWatcherState()
+                    await (gated as any).refreshPinnedGoals()
                     expect(await wake(gated, 'wuc_other')).toEqual(lookedUpPairs)
 
                     const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + minutes(at))
                     try {
-                        await (gated as any).refreshWatcherState()
+                        await (gated as any).refreshPinnedGoals()
                         expect(await wake(gated, 'wuc_other')).toEqual(lookedUp ? lookedUpPairs : null)
                     } finally {
                         clock.mockRestore()
@@ -2203,10 +2206,10 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
 
             it('picks up new goals and drops a deleted flow on the next read', async () => {
                 const kept = pinnedGoal('goal-flow-1', 'wuc_upgraded', 120)
-                const gated = await gatedMatcher([kept, pinnedGoal('deleted-flow', 'wuc_paid', 120)], [goalFlow(1)])
+                const gated = await matcherWithGoals([kept, pinnedGoal('deleted-flow', 'wuc_paid', 120)], [goalFlow(1)])
 
                 gated.goalRows = [kept, pinnedGoal('goal-flow-1', 'wuc_trial', 0)]
-                await (gated as any).refreshWatcherState()
+                await (gated as any).refreshPinnedGoals()
 
                 expect(await wake(gated, 'wuc_trial')).toEqual(lookedUpPairs)
                 expect(await wake(gated, 'wuc_paid')).toBeNull()
@@ -2221,13 +2224,13 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
                 gated.goalRows = [pinnedGoal('goal-flow-1', 'wuc_upgraded')]
                 gated.setHogFlows({ 'goal-flow-1': goalFlow(1) })
                 gated.failGoalsRead = firstReadFails
-                await (gated as any).refreshWatcherState()
+                await (gated as any).refreshPinnedGoals()
                 gated.failGoalsRead = true
 
                 const now = Date.now()
                 const clock = jest.spyOn(Date, 'now').mockReturnValue(now + minutes(ageMinutes))
                 try {
-                    await (gated as any).refreshWatcherState()
+                    await (gated as any).refreshPinnedGoals()
                     expect(await wake(gated, 'wuc_other')).toEqual(lookedUp ? lookedUpPairs : null)
                 } finally {
                     clock.mockRestore()
@@ -2236,7 +2239,7 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
 
             it('looks up every event of a team with more goals than the cap', async () => {
                 const goals = Array.from({ length: 501 }, (_, i) => pinnedGoal('goal-flow-1', `wuc_goal_${i}`))
-                const gated = await gatedMatcher(goals, [goalFlow(1)])
+                const gated = await matcherWithGoals(goals, [goalFlow(1)])
 
                 expect(await wake(gated, 'wuc_other')).toEqual(lookedUpPairs)
                 // Its goals are not held in memory.
@@ -2254,8 +2257,8 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
                         const gated = new MatcherUnderTest()
                         gated.goalsReadGate = new Promise(() => {})
                         gated.goalsReadQueued = queued
-                        const tick = (gated as any).refreshWatcherState()
-                        const overlappingTick = (gated as any).refreshWatcherState()
+                        const tick = (gated as any).refreshPinnedGoals()
+                        const overlappingTick = (gated as any).refreshPinnedGoals()
                         const reads = (): number =>
                             gated.calls.filter((c) => c.sql.includes('workflows_hogflowconversiongoal')).length
                         expect(reads()).toBe(1)
@@ -2263,7 +2266,7 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
                         await jest.advanceTimersByTimeAsync(20_000)
                         await Promise.all([tick, overlappingTick])
 
-                        const nextTick = (gated as any).refreshWatcherState()
+                        const nextTick = (gated as any).refreshPinnedGoals()
                         await jest.advanceTimersByTimeAsync(20_000)
                         await nextTick
                         expect(reads()).toBe(readsAfter)

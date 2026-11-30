@@ -80,6 +80,7 @@ import { counterTeamIdHeaderMismatch, counterTeamIdSource } from './metrics'
 const startAtLatest = START_AT_LATEST
 
 const PINNED_GOALS_REFRESH_INTERVAL_MS = 30_000
+const PINNED_GOALS_STARTUP_RETRY_MS = 5_000
 // When the last successful goals read is older than this, every event of a team with goals is looked up.
 const PINNED_GOALS_MAX_READ_AGE_MS = 5 * 60 * 1000
 // A worker can start a run on a flow version for a while after the save that replaced it.
@@ -510,13 +511,13 @@ export class CdpHogflowSubscriptionMatcherConsumer<
         const eventsOnly = source === 'cohort_membership'
         const hogFlowsByTeam = await this.hogFlowManager.getHogFlowsForTeams(teamIds)
 
-        // Claimed before the parked-job work and independently of it: a watcher's run may have
+        // Looked up before the parked-job work and independently of it: a watcher's run may have
         // finished long ago, so gating this on the flow still having something parked would put back
         // exactly the blind spot watchers exist to remove. Only a goal flow's run writes a watcher.
         const pinnedGoalsByTeam = new Map<number, PinnedGoalEntry[] | 'any'>()
         for (const teamId of teamIds) {
             const flows = hogFlowsByTeam[teamId] ?? []
-            if (this.mayHaveLiveWatchers(teamId) || flows.some(hasConversionGoal)) {
+            if (this.hasPinnedGoals(teamId) || flows.some(hasConversionGoal)) {
                 pinnedGoalsByTeam.set(teamId, this.pinnedGoalsForTeam(teamId, flows))
             }
         }
@@ -1210,9 +1211,9 @@ export class CdpHogflowSubscriptionMatcherConsumer<
 
     /**
      * Whether a team's messages are worth the full parse. True when it has a flow the matcher can act
-     * on, or when it still has live conversion watchers.
+     * on, or when one of its workflows has had a conversion goal live within the longest conversion window.
      *
-     * The watcher half matters because the flow cache is active-only. Pausing or archiving a team's
+     * The goal half matters because the flow cache is active-only. Pausing or archiving a team's
      * only goal workflow, or removing its goal, would otherwise drop every message for that team, and
      * its already-enrolled watchers would expire uncounted — silently under-reporting, and defeating
      * the point of pinning the goal to the run in the first place.
@@ -1222,10 +1223,10 @@ export class CdpHogflowSubscriptionMatcherConsumer<
         if (teamHogFlows.some(hasWaitUntilOrConversion)) {
             return true
         }
-        return this.mayHaveLiveWatchers(teamId)
+        return this.hasPinnedGoals(teamId)
     }
 
-    private mayHaveLiveWatchers(teamId: number): boolean {
+    private hasPinnedGoals(teamId: number): boolean {
         return (
             this.pinnedGoalsByTeam.has(teamId) ||
             this.teamsOverGoalCap.has(teamId) ||
@@ -1259,7 +1260,7 @@ export class CdpHogflowSubscriptionMatcherConsumer<
     }
 
     // Reads every goal live within the longest conversion window, so older goals and deleted workflows drop out.
-    private async refreshPinnedGoals(): Promise<void> {
+    private async readPinnedGoals(): Promise<void> {
         const startedAt = Date.now()
         const windowStart = startedAt - MAX_CONVERSION_WINDOW_MINUTES * 60_000 - PINNED_GOALS_WINDOW_MARGIN_MS
         const goalsRead = {
@@ -1326,9 +1327,9 @@ export class CdpHogflowSubscriptionMatcherConsumer<
         }
     }
 
-    private async refreshWatcherState(): Promise<void> {
+    private async refreshPinnedGoals(): Promise<void> {
         if (!this.pinnedGoalsRead) {
-            this.pinnedGoalsRead = this.refreshPinnedGoals()
+            this.pinnedGoalsRead = this.readPinnedGoals()
                 .catch((err) => {
                     logger.error('⚠️', 'Failed to read conversion goals', { err })
                     captureException(err)
@@ -1784,15 +1785,19 @@ export class CdpHogflowSubscriptionMatcherConsumer<
 
     public override async start(): Promise<void> {
         await super.start()
-        // Awaited so the first batches are gated against the goals rather than none, which would drop messages for
-        // teams whose only goal flow is paused. A failed read must not stop the matcher starting: until a retry
-        // succeeds, only teams with a live goal flow are admitted.
-        await this.refreshWatcherState().catch((err) => {
-            logger.error('⚠️', 'Initial conversion goals read failed; gating on flows alone', { err })
-            captureException(err)
-        })
+        // Until the goals are read, the parse gate cannot see a team whose only goal flow is paused while its runs
+        // still wait to convert, and would drop that team's events. Kafka keeps them while this waits.
+        await this.refreshPinnedGoals()
+        while (this.pinnedGoalsReadAt === 0) {
+            if (this.isStopping) {
+                return
+            }
+            logger.warn('⚠️', 'Waiting for the first conversion goals read before consuming')
+            await new Promise((resolve) => setTimeout(resolve, PINNED_GOALS_STARTUP_RETRY_MS))
+            await this.refreshPinnedGoals()
+        }
         this.pinnedGoalsRefreshTimer = setInterval(() => {
-            void this.refreshWatcherState().catch((err) => {
+            void this.refreshPinnedGoals().catch((err) => {
                 logger.error('⚠️', 'Failed to refresh conversion goals', { err })
                 captureException(err)
             })
