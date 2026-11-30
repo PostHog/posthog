@@ -30,6 +30,7 @@ import {
 export type ContextMillRevalidationSource = 'warmup' | 'initialize' | 'discover'
 
 export const REVALIDATE_INTERVAL_MS = 30_000
+export const REVALIDATE_DEADLINE_MS = 2_000
 
 // A skill (`posthog://skills/<category>/…`) is in `skills` and its category, so clients can keep one category.
 function resourceGroups(uri: string): string[] {
@@ -73,10 +74,27 @@ export class ResourceCatalog {
         if (Date.now() - this.revalidatedAt < REVALIDATE_INTERVAL_MS) {
             return
         }
-        this.revalidation ??= this.revalidate(source).finally(() => {
+        this.revalidation ??= this.revalidateWithinDeadline(source).finally(() => {
             this.revalidation = undefined
         })
         await this.revalidation
+    }
+
+    // The upstream download has no deadline of its own, so the shared wait ends at this one and the refresh
+    // finishes in the background. Otherwise one stalled download would hold every later handshake on the pod.
+    private async revalidateWithinDeadline(source: ContextMillRevalidationSource): Promise<void> {
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const deadline = new Promise<'timeout'>((resolve) => {
+            timer = setTimeout(() => resolve('timeout'), REVALIDATE_DEADLINE_MS)
+        })
+        try {
+            const outcome = await Promise.race([this.revalidate(source), deadline])
+            if (outcome === 'timeout' && this.contextMillEntriesByUri.size > 0) {
+                this.revalidatedAt = Date.now()
+            }
+        } finally {
+            clearTimeout(timer)
+        }
     }
 
     private async revalidate(source: ContextMillRevalidationSource): Promise<void> {

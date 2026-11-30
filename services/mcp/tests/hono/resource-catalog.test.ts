@@ -39,7 +39,7 @@ vi.mock('@/resources/ui-apps.generated', async (importOriginal) => importOrigina
 vi.mock('@/resources/ui-apps', async (importOriginal) => importOriginal())
 
 import type { RedisLike } from '@/hono/cache/RedisCache'
-import { REVALIDATE_INTERVAL_MS, ResourceCatalog } from '@/hono/resource-catalog'
+import { REVALIDATE_DEADLINE_MS, REVALIDATE_INTERVAL_MS, ResourceCatalog } from '@/hono/resource-catalog'
 import { getPromptsFromManifest } from '@/resources'
 import { fetchAndExtractEntries } from '@/resources/internals'
 import type { ContextMillResource } from '@/resources/manifest-types'
@@ -294,6 +294,29 @@ describe('ResourceCatalog', () => {
             ])
 
             expect(mockRevalidationsInc.mock.calls.filter(([labels]) => labels.source === 'initialize')).toHaveLength(1)
+        })
+
+        it('stops holding handshakes on a stalled refresh after the deadline', async () => {
+            vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+            vi.mocked(fetchAndExtractEntries)
+                .mockResolvedValueOnce({ entries: [makeEntry('stable')], omnibusSkillsArchive: null })
+                .mockImplementationOnce(() => new Promise(() => {}))
+            vi.mocked(getPromptsFromManifest).mockResolvedValue([])
+            const catalog = new ResourceCatalog(mockEnv, redis)
+            await catalog.warmup()
+            redis._store.delete(MANIFEST_CURRENT_KEY)
+            vi.advanceTimersByTime(REVALIDATE_INTERVAL_MS)
+
+            let settled = false
+            void catalog.revalidateContextMillResources('initialize').then(() => {
+                settled = true
+            })
+            await vi.advanceTimersByTimeAsync(REVALIDATE_DEADLINE_MS)
+
+            expect({
+                settled,
+                names: catalog.getResourcesList().resources.map((r) => r.name),
+            }).toEqual({ settled: true, names: expect.arrayContaining(['name-stable']) })
         })
 
         it.each([
