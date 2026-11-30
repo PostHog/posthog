@@ -112,8 +112,8 @@ jobs:
                   shellcheck "$d/mq-queue-state.sh" "$d/mq-queue-state.test.sh" "$d/mq-triage-marker.sh"
                   bash "$d/mq-queue-state.test.sh"
 
-            # Runs in this required job so a PR that leaves a Depot action mirror out of step
-            # with its canonical action cannot merge.
+            # Runs in this required job, so a PR cannot merge while a Depot action mirror differs
+            # from its canonical action by more than its recorded delta.
             - name: Check Depot action mirrors
               run: python3 tools/hogli-commands/hogli_commands/depot_mirrors.py
 
