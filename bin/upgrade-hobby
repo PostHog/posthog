@@ -21,8 +21,6 @@ then
 export REGISTRY_URL="posthog/posthog"
 fi
 
-export POSTHOG_APP_TAG="${POSTHOG_APP_TAG:-latest}"
-
 echo "Checking for named postgres and clickhouse volumes to avoid data loss when upgrading from < 1.39"
 if docker volume ls | grep -Pzoq 'clickhouse-data\n(.|\n)*postgres-data\n'
 then
@@ -282,7 +280,7 @@ if ! grep -q "OBJECT_STORAGE_MINIO_REMOVED" .env; then
   source .env
 fi
 
-export POSTHOG_APP_TAG="${POSTHOG_APP_TAG:-latest-release}"
+export POSTHOG_APP_TAG="${POSTHOG_APP_TAG:-latest}"
 
 # Check if current compose file uses postgres:12-alpine (needs migration before upgrade)
 if grep -qE 'postgres:12-alpine|postgres:12' posthog/docker-compose.hobby.yml 2>/dev/null; then

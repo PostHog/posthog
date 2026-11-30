@@ -48240,10 +48240,10 @@ export namespace Schemas {
     }
 
     export interface ErrorTrackingStackFrameBatchGetRequest {
-      /** Raw frame IDs in 'hash/part' format to resolve in a single request. */
-      raw_ids: string[];
+      /** Raw frame IDs in 'hash/part' format to resolve in a single request. Send at most 1000 distinct IDs per request. Required when symbol_set is not set. */
+      raw_ids?: string[];
       /**
-         * Optional symbol set reference to scope the lookup to a single symbol set.
+         * Symbol set reference to scope the lookup to a single symbol set. Required when raw_ids is not set.
          * @nullable
          */
       symbol_set?: string | null;
@@ -79466,6 +79466,7 @@ export namespace Schemas {
      * * `auto` - Automatic
      * * `select` - Dropdown
      * * `slider` - Slider
+     * * `table` - Editable table
      */
     export type NotebookAppInputKindEnum = typeof NotebookAppInputKindEnum[keyof typeof NotebookAppInputKindEnum];
 
@@ -79474,6 +79475,7 @@ export namespace Schemas {
       Auto: 'auto',
       Select: 'select',
       Slider: 'slider',
+      Table: 'table',
     } as const;
 
     /**
@@ -79544,8 +79546,15 @@ export namespace Schemas {
        *
        * * `auto` - Automatic
        * * `select` - Dropdown
-       * * `slider` - Slider */
+       * * `slider` - Slider
+       * * `table` - Editable table */
       input_kind?: NotebookAppInputKindEnum;
+      /**
+         * Additional list variables displayed alongside the first column of a table input.
+         * @maxItems 9
+         * @items.maxLength 80
+         */
+      table_columns?: string[];
       /**
          * Allowed values for a dropdown.
          * @maxItems 100
