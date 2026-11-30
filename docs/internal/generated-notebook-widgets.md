@@ -32,6 +32,8 @@ SQL inputs read the completed query's cached rows, rather than only its saved pr
 
 Each visitor to a published app starts with its published defaults. Changing an input updates affected native HogQL outputs for that browser view using the visitor's query permissions. Selecting a point on a SQL line or bar chart can set the input named by its x-axis column. Turn off **Auto-update results** to apply several changes together. A failed refresh keeps the last successful outputs visible. Python, directly connected SQL, saved insights, and generated widgets retain their existing output or source bindings.
 
+For an editable table, declare one **List of text** variable per column. Add an input to the app, choose its first variable, set **Control** to **Editable table**, and select any additional columns. Viewers can edit values, add rows and remove rows. **Apply changes** updates every column together. SQL cells can pair column arrays with `arrayZip({segment}, {target})`, and Python cells can use `zip(segment, target)` when the notebook runs. Shorter column defaults display empty cells so rows stay aligned.
+
 Choose **Copy view link** in a published app to share its active tab and applied inputs. The link opens in the original project and uses the recipient’s permissions. Referenced inputs or tabs that have since been removed fall back to the current release.
 
 When you publish a SQL result, the app keeps up to 300 cached rows. Published results share an 8 MiB limit per release. If the original query cache expired before publication or a result exceeds the remaining space, the viewer shows the saved first page and labels it as partial. Reading these rows requires access to the notebook, queries, and any connected data source.
