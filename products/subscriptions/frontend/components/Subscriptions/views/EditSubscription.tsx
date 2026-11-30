@@ -267,7 +267,7 @@ export function EditSubscription({
         testDeliveryLoading,
         storedTeamsWebhookHost,
     } = useValues(logic)
-    const { previewLoading, previewError, previewImageUrl } = useValues(logic)
+    const { previewLoading, previewError, previewImageUrl, scheduleTimezone } = useValues(logic)
     const { applyDefaultSelectedInsights, generatePreview, sendTestDelivery, replaceTeamsWebhook } = useActions(logic)
     const { preflight, siteUrlMisconfigured } = useValues(preflightLogic)
     const { currentOrganization } = useValues(organizationLogic)
@@ -316,7 +316,7 @@ export function EditSubscription({
         onDelete()
     }
 
-    const nextDeliveryDate = subscription ? getNextDeliveryDate(subscription, timezone) : null
+    const nextDeliveryDate = subscription ? getNextDeliveryDate(subscription, scheduleTimezone) : null
 
     let saveDisabledReason: string | undefined = undefined
     if (aiGate.submitBlocked) {

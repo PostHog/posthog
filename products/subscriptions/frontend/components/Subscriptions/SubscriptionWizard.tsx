@@ -545,10 +545,10 @@ function SubscriptionContentStep({
 }
 
 function SubscriptionScheduleStep({ logicProps }: { logicProps: SubscriptionLogicProps }): JSX.Element {
-    const { subscription } = useValues(subscriptionLogic(logicProps))
+    const { subscription, scheduleTimezone } = useValues(subscriptionLogic(logicProps))
     const { currentTeam, timezone } = useValues(teamLogic)
     const availableFrequencyOptions = subscription?.interval === 1 ? frequencyOptionsSingular : frequencyOptionsPlural
-    const nextDeliveryDate = subscription ? getNextDeliveryDate(subscription, timezone) : null
+    const nextDeliveryDate = subscription ? getNextDeliveryDate(subscription, scheduleTimezone) : null
 
     return (
         <div className="flex flex-col gap-4">
@@ -750,12 +750,12 @@ function SubscriptionReviewStep({
     dashboard?: DashboardType | null
     insightShortId?: InsightShortId
 }): JSX.Element {
-    const { previewLoading, previewError, previewImageUrl } = useValues(subscriptionLogic(logicProps))
+    const { previewLoading, previewError, previewImageUrl, scheduleTimezone } = useValues(subscriptionLogic(logicProps))
     const { generatePreview } = useActions(subscriptionLogic(logicProps))
     const { timezone } = useValues(teamLogic)
     const selectedInsightsCount = subscription.dashboard_export_insights?.length ?? 0
     const advancedSettings = getSubscriptionAdvancedSettings(subscription)
-    const nextDeliveryDate = getNextDeliveryDate(subscription, timezone)
+    const nextDeliveryDate = getNextDeliveryDate(subscription, scheduleTimezone)
     const isAiPrompt = subscription.resource_type === SubscriptionResourceTypes.AiPrompt
     let reviewNotice: JSX.Element
 

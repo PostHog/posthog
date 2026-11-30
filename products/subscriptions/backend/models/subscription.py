@@ -37,17 +37,20 @@ from posthog.models.activity_logging.activity_log import Change, ChangeAction, D
 from posthog.models.activity_logging.model_activity import ModelActivityMixin
 from posthog.models.signals import model_activity_signal, mutable_receiver
 from posthog.models.utils import UUIDModel
+from posthog.permissions import posthog_feature_flag_enabled
 from posthog.utils import absolute_uri
 
 if TYPE_CHECKING:
     from posthog.event_usage import AnalyticsProps
     from posthog.models.organization import Organization
+    from posthog.models.team import Team
     from posthog.models.user import User
 
     # Resolved lazily via __getattr__ below; declared here so consumers type-check as int.
     SUBSCRIPTION_COUNT_ALLOWED_ON_FREE_TIER: int
 
 UNSUBSCRIBE_TOKEN_EXP_DAYS = 30
+SCHEDULE_PROJECT_TIMEZONE_FLAG = "subscription-schedule-project-timezone"
 
 # Carries request-derived analytics props (source, referer, ...) into the post_save signal,
 # which has no request context. Set by the API layer around request-originated saves so the
@@ -374,7 +377,7 @@ class Subscription(ModelActivityMixin, models.Model):
         # Authoritative schedule — a client-side preview mirror lives in
         # products/subscriptions/frontend/components/Subscriptions/nextDeliveryDate.ts (getNextDeliveryDate).
         self.next_delivery_date = self._compute_next_delivery_date(
-            timezone_info=self.team.timezone_info,
+            timezone_info=schedule_timezone(self.team),
             from_dt=from_dt,
             **{f: getattr(self, f) for f in self.RRULE_FIELDS},
         )
@@ -670,6 +673,18 @@ def log_subscription_activity(
         )
     except Exception as exc:  # never let activity logging break a save
         capture_exception(exc)
+
+
+def schedule_timezone(team: "Team") -> tzinfo:
+    if posthog_feature_flag_enabled(
+        SCHEDULE_PROJECT_TIMEZONE_FLAG,
+        str(team.uuid),
+        organization_id=team.organization_id,
+        team_id=team.pk,
+        only_evaluate_locally=True,
+    ):
+        return team.timezone_info
+    return UTC
 
 
 def to_rrule_weekdays(weekday: Subscription.SubscriptionByWeekDay) -> set[rrule_weekday]:

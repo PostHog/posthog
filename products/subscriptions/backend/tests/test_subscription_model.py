@@ -171,14 +171,37 @@ class TestSubscription(BaseTest):
 
     def _create_subscription(self, **kwargs) -> Subscription:
         return Subscription.objects.create(
-            team=self.team,
-            target_type="email",
-            target_value="tests@posthog.com",
-            frequency="weekly",
-            interval=1,
-            start_date=datetime(2022, 1, 1, tzinfo=ZoneInfo("UTC")),
-            **kwargs,
+            **{
+                "team": self.team,
+                "target_type": "email",
+                "target_value": "tests@posthog.com",
+                "frequency": "weekly",
+                "interval": 1,
+                "start_date": datetime(2022, 1, 1, tzinfo=ZoneInfo("UTC")),
+                **kwargs,
+            }
         )
+
+    @parameterized.expand(
+        [
+            ("flag_on_uses_project_timezone", True, datetime(2022, 1, 7, 18, tzinfo=ZoneInfo("America/Chicago"))),
+            ("flag_off_keeps_utc", False, datetime(2022, 1, 14, 0, tzinfo=ZoneInfo("UTC"))),
+        ]
+    )
+    def test_schedule_timezone_follows_flag(self, _name: str, flag_enabled: bool, expected: datetime) -> None:
+        self.team.timezone = "America/Chicago"
+        self.team.save()
+
+        with patch(
+            "products.subscriptions.backend.models.subscription.posthog_feature_flag_enabled",
+            return_value=flag_enabled,
+        ):
+            subscription = self._create_subscription(
+                start_date=datetime(2022, 1, 7, 18, tzinfo=ZoneInfo("America/Chicago")),
+                byweekday=["friday"],
+            )
+
+        assert subscription.next_delivery_date == expected
 
     def test_analytics_event_runs_after_the_subscription_transaction_commits(self) -> None:
         with (
