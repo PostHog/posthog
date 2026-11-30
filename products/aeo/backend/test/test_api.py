@@ -9,7 +9,7 @@ import time_machine
 from posthog.test.base import APIBaseTest
 from unittest.mock import MagicMock, patch
 
-from django.core.cache import cache
+from django.core.cache import cache, caches
 from django.core.management import call_command
 from django.db import connection, transaction
 from django.test.utils import CaptureQueriesContext
@@ -48,6 +48,7 @@ from products.aeo.backend.models import (
     AEOPromptVersion,
 )
 from products.aeo.backend.stored_results import bump_data_version_on_commit
+from products.aeo.backend.suggestions import SUGGESTION_CACHE_ALIAS
 from products.aeo.backend.test.factories import create_citation_check, create_own_brand, store_what_the_runner_stores
 
 
@@ -2102,16 +2103,37 @@ class TestAEOPromptAPI(APIBaseTest):
 
         first_page = self.client.get(f"{url}?limit=2").json()
         second_page = self.client.get(f"{url}?limit=2&offset=2").json()
-        response = self.client.patch(
-            f"{url}{amplitude_id}/",
-            {
-                "kind": "competitor",
-                "status": "confirmed",
-                "aliases": [" Amplitude Analytics ", "Amplitude Analytics"],
-            },
-            format="json",
-        )
+        # A later shadow run that did not ask about amplitude.com leaves its trace alone.
+        caches[SUGGESTION_CACHE_ALIAS].set(f"aeo_shadow_trace:{self.team.id}:amplitude.com", "trace-amplitude")
+        caches[SUGGESTION_CACHE_ALIAS].set(f"aeo_shadow_trace:{self.team.id}:statsig.com", "trace-later")
+        with (
+            patch("posthog.ph_client.posthoganalytics.get_feature_flag", return_value="shadow"),
+            patch("products.aeo.backend.shadow.capture_internal") as capture,
+            patch("products.aeo.backend.shadow.get_team_api_token", return_value="phc_test"),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            response = self.client.patch(
+                f"{url}{amplitude_id}/",
+                {
+                    "kind": "competitor",
+                    "status": "confirmed",
+                    "aliases": [" Amplitude Analytics ", "Amplitude Analytics"],
+                },
+                format="json",
+            )
 
+        # The person's verdict is the ground truth the shadow models are scored against.
+        reviewed = capture.call_args.kwargs
+        assert reviewed["event_name"] == "aeo brand reviewed"
+        assert {
+            k: reviewed["properties"][k]
+            for k in ("aeo_brand_domain", "aeo_is_competitor", "aeo_previous_kind", "aeo_shadow_trace_id")
+        } == {
+            "aeo_brand_domain": "amplitude.com",
+            "aeo_is_competitor": True,
+            "aeo_previous_kind": "unknown",
+            "aeo_shadow_trace_id": "trace-amplitude",
+        }
         assert first_page["count"] == 3
         assert [brand["domain"] for brand in first_page["results"] + second_page["results"]] == [
             "amplitude.com",
@@ -2128,6 +2150,28 @@ class TestAEOPromptAPI(APIBaseTest):
         assert [brand["domain"] for brand in competitors] == ["amplitude.com"]
         searched = self.client.get(f"{url}?search=STAT").json()["results"]
         assert [brand["domain"] for brand in searched] == ["statsig.com"]
+
+    def test_brand_reviews_carry_each_edit_as_saved_and_a_failed_enqueue_keeps_the_edit(self) -> None:
+        url = f"/api/projects/{self.team.id}/aeo_brands/{self._brand(self.team, 'amplitude.com')}/"
+        with (
+            patch("posthog.ph_client.posthoganalytics.get_feature_flag", return_value="shadow"),
+            patch("products.aeo.backend.tasks.tasks.capture_aeo_brand_reviewed_task.delay") as delay,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            # Both edits land before any worker runs, so the confirmation must not be read back as ignored.
+            self.client.patch(url, {"kind": "competitor", "status": "confirmed"}, format="json")
+            self.client.patch(url, {"status": "ignored"}, format="json")
+            delay.side_effect = ConnectionError
+            failed = self.client.patch(url, {"status": "confirmed"}, format="json")
+
+        reviews = [call.args[1] for call in delay.call_args_list]
+        assert [(r["aeo_previous_status"], r["aeo_is_competitor"]) for r in reviews] == [
+            ("suggested", True),
+            ("confirmed", False),
+            ("ignored", True),
+        ]
+        assert failed.status_code == status.HTTP_200_OK
+        assert AEOBrand.objects.for_team(self.team.id).get(domain="amplitude.com").status == "confirmed"
 
     @parameterized.expand(
         [
@@ -2235,6 +2279,25 @@ class TestAEOPromptAPI(APIBaseTest):
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert "Update the existing brand" in json.dumps(response.json())
+
+    @parameterized.expand(
+        [
+            ("create_with_one_character_name", "post", {"domain": "x.com", "kind": "competitor", "name": "X"}, "name"),
+            ("update_with_punctuation_alias", "patch", {"aliases": ["Acme", "!!"]}, "aliases"),
+        ]
+    )
+    def test_brands_reject_a_name_answers_cannot_be_searched_for(
+        self, _name: str, method: str, body: dict, field: str
+    ) -> None:
+        brand_id = self._brand(self.team, "example.com")
+        url = f"/api/projects/{self.team.id}/aeo_brands/" + (f"{brand_id}/" if method == "patch" else "")
+
+        response = getattr(self.client, method)(url, body, format="json")
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json()["attr"].startswith(field)
+        assert AEOBrand.objects.for_team(self.team.id).count() == 1
+        assert AEOBrand.objects.for_team(self.team.id).get(id=brand_id).aliases == []
 
     @parameterized.expand([("get", None), ("patch", {"status": "ignored"})])
     def test_another_teams_brand_is_not_found(self, method: str, body: dict | None) -> None:
@@ -2554,7 +2617,9 @@ class TestAEOKeywordAPI(APIBaseTest):
         assert rows["zebra"]["answer_rate"] == 0.0
         assert rows["zebra"]["uses_per_answer"] is None
 
-        self.client.post(self.url, {"keywords": ["acme"]}, format="json")
+        # A keyword added after the answers gets its history from the match its creation queues.
+        with self.captureOnCommitCallbacks(execute=True):
+            self.client.post(self.url, {"keywords": ["acme"]}, format="json")
         refreshed = self.client.get(f"{self.url}report/?date_from=-7d").json()
         assert [row["keyword"] for row in refreshed["keywords"]] == ["acme", "pricing", "session replay", "zebra"]
         assert next(row for row in refreshed["keywords"] if row["keyword"] == "acme")["answer_checks"] == 2

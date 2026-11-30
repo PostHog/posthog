@@ -23,3 +23,5 @@ class AwsCostAndUsageReportSourceConfig(config.Config):
     export_name: str
     first_billing_period: str
     prefix: str | None = None
+    carbon_emissions_export_name: str | None = None
+    cost_optimization_recommendations_export_name: str | None = None
