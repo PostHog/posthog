@@ -52,7 +52,7 @@ logger = structlog.get_logger(__name__)
 FLAG_DEFINITIONS_V2_CACHE_VALUE = "flags_with_cohorts_v2.json"
 FLAG_DEFINITIONS_V2_CACHE_EXPIRY_SORTED_SET = "flag_definitions_v2_cache_expiry"
 FLAG_DEFINITIONS_V2_CACHE_TYPE = "flag_definitions_v2"
-# Each repair builds the team's legacy response again, so a run repairs at most this many teams.
+# Each repair builds the team's legacy response again, so a run makes at most this many repair attempts, failed ones included.
 FLAG_DEFINITIONS_V2_MISS_REPAIR_LIMIT = 100
 
 
@@ -218,7 +218,7 @@ def update_flag_definitions_v2_cache(
 
 
 def _holder_team_ids() -> "QuerySet[FeatureFlag, int]":
-    """The teams that hold a live config version 2 flag.
+    """The teams that hold a config version 2 flag that is not deleted.
 
     The partial index ``featureflag_live_v2_team_idx`` serves this query only while it repeats
     the index condition: this lookup plus the default manager's deleted filter.
@@ -256,8 +256,8 @@ def repair_missing_flag_definitions_v2_entries(
     A reader takes a missing entry for "no v2 flags" and serves the legacy feed. The check reads
     key existence only: a payload can be large, and its ETag is a separate key that can outlive it.
     Teams are checked in random order and repaired as they are found, so neither a slow Redis nor
-    teams whose repair keeps failing hold back the same teams on every run. After ``limit`` repairs
-    the run only counts misses. Those, and the teams not checked before ``stop_time`` (from
+    teams whose repair keeps failing hold back the same teams on every run. After ``limit`` repair
+    attempts, failed ones included, the run only counts misses. Those, and the teams not checked before ``stop_time`` (from
     ``time.monotonic()``), wait for the next run.
     """
     cache = flag_definitions_v2_hypercache

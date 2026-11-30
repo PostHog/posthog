@@ -235,11 +235,11 @@ Nothing reads the entry yet.
 
 A reader takes a missing entry for "no v2 flags" and serves the legacy feed, and the self-heal queue only hears about legacy misses.
 So `repair_missing_flag_definitions_v2_cache_entries` runs every 5 minutes and rebuilds the entries that Redis lost.
-It finds the teams that hold a live config version 2 flag through the partial index `featureflag_live_v2_team_idx`, and checks that each one's payload key exists on the primary tier.
+It finds the teams that hold a config version 2 flag that is not deleted, through the partial index `featureflag_live_v2_team_idx`, and checks that each one's payload key exists on the primary tier.
 It checks the payload key and not the ETag key, because Redis can evict the two separately, and it reads no payload.
 It checks the teams in random order and repairs a missing entry as soon as it finds it.
 So neither a slow Redis nor teams whose repair keeps failing hold back the same teams on every run.
-A run repairs at most 100 teams, then only counts the misses it finds.
+A run makes at most 100 repair attempts, failed ones included, then only counts the misses it finds.
 It stops halfway to its soft time limit, also in the middle of the checks; the next run continues.
 Its log line counts the holders, the teams checked, the missing entries, the repairs, the failures and the misses skipped by the cap.
 Each run pushes its counts as gauges: `posthog_flag_definitions_v2_miss_repair_missing_count`, `_repaired_count`, `_failed_count` and `_unscanned_count`.

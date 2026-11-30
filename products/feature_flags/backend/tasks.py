@@ -678,7 +678,7 @@ def repair_missing_flag_definitions_v2_cache_entries(self: PushGatewayTask) -> N
         )
         unscanned_gauge = Gauge(
             "posthog_flag_definitions_v2_miss_repair_unscanned_count",
-            "Number of teams holding a live config version 2 flag that the run did not check before its deadline",
+            "Number of teams with a config version 2 flag that is not deleted and that the run did not check before its deadline",
             registry=self.metrics_registry,
         )
 

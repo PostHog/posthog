@@ -883,6 +883,30 @@ class TestDefinitionsV2MissRepair(PushGatewayTaskTestMixin, DefinitionsV2TestCas
         assert (second.missing, second.repaired, second.skipped_by_cap) == (2, 2, 0)
         assert all(_stored(V2, team) != ABSENT for team in teams)
 
+    def test_failed_repairs_count_toward_the_cap(self) -> None:
+        teams = [self.team, self._other_team("Second"), self._other_team("Third"), self._other_team("Fourth")]
+        for team in teams:
+            _create_flag(team, "v2-boolean", BOOLEAN_V2)
+
+        with patch.object(V2, "set_cache_value", side_effect=ConnectionError("redis down")):
+            result = repair_missing_flag_definitions_v2_entries(limit=2)
+
+        assert (result.missing, result.repaired, result.failed, result.skipped_by_cap) == (4, 0, 2, 2)
+
+    def test_a_payload_missing_only_on_the_primary_is_rebuilt(self) -> None:
+        mirror = LocMemCache("flag-definitions-v2-repair-mirror", {})
+        self.addCleanup(mirror.clear)
+        _create_flag(self.team, "v2-boolean", BOOLEAN_V2)
+        with patch.object(V2, "secondary_cache_client", mirror):
+            self._rebuild()
+            V2.cache_client.delete(V2.get_cache_key(self.team))
+            assert mirror.get(V2.get_cache_key(self.team)) is not None
+
+            result = repair_missing_flag_definitions_v2_entries()
+
+        assert (result.missing, result.repaired) == (1, 1)
+        assert _keys(_body(V2, self.team)) == ["v2-boolean"]
+
     def test_failing_teams_do_not_hold_the_cap_on_every_run(self) -> None:
         _create_flag(self.team, "v2-boolean", BOOLEAN_V2)
         other = self._other_team()
