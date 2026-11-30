@@ -533,6 +533,44 @@ class TestMetricsAlertEvaluation(APIBaseTest):
 
         assert self._kinds(self._evaluate()) == {}
 
+    def test_each_check_in_a_parallel_batch_gets_its_own_query_result(self) -> None:
+        queries = {"single": "sum(up)", "rejected": "sum(rate(broken"}
+        with team_scope(self.team.id):
+            ids = {
+                name: create_configuration(
+                    team_id=self.team.id,
+                    source_kind=SourceKind.METRICS,
+                    edit=PlatformAlertConfigurationEdit(
+                        name=name,
+                        enabled=True,
+                        source_config={"query": query, "condition": {"operator": "gt", "threshold": 1}},
+                        grouping=Grouping(mode=GroupingMode.SINGLE, keys=()),
+                        schedule_restriction=None,
+                        evaluation_periods=1,
+                        datapoints_to_alarm=1,
+                        cooldown_minutes=0,
+                    ),
+                    created_by_id=self.user.id,
+                ).id
+                for name, query in queries.items()
+            }
+            for configuration_id in ids.values():
+                platform_testing.set_due_at(configuration_id, self.due_at)
+        responses = {
+            _QUERY: lambda: _response(200, _vector(({"group": "a"}, "2000"), ({"group": "b"}, "10"))),
+            queries["single"]: lambda: _response(200, _vector(({"job": "api"}, "5"))),
+            queries["rejected"]: lambda: _response(400, {"status": "error", "error": "parse error"}),
+        }
+        # Threads call Snuffle in any order, so each response follows the query it answers.
+        self.snuffle.side_effect = lambda *args, **kwargs: responses[kwargs["data"]["query"]]()
+
+        outcomes = {str(outcome.configuration_id): outcome for outcome in self._evaluate_batch().outcomes}
+
+        assert self._kinds(outcomes[str(self.configuration_id)]) == {"a": AlertEventKind.FIRING}
+        assert outcomes[str(ids["single"])].failure is None
+        assert [group.kind for group in outcomes[str(ids["single"])].groups] == [AlertEventKind.FIRING]
+        assert outcomes[str(ids["rejected"])].failure is not None
+
     def test_team_missing_counts_skipped(self) -> None:
         # Deleting the team would cascade its configurations, leaving no check due, so the read misses instead.
         with team_scope(self.team.id):
