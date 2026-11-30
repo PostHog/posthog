@@ -23,20 +23,42 @@ describe('debugReplayChatLogic', () => {
         logic?.unmount()
     })
 
-    test.each<[string, ActiveCreation[], Record<string, string>]>([
+    test.each<[string, ActiveCreation[], Record<string, string>, string | undefined]>([
         [
             'the task the panel creates for the debug prompt',
             [{ streamKey: 'draft-1' }, { streamKey: 'draft-1', taskId: 'task-1', runId: 'run-1' }],
             { 'session-1': 'task-1' },
+            undefined,
         ],
-        ['no task when the user opens another chat from history', [{ streamKey: 'run-9', taskId: 'task-9' }], {}],
+        [
+            'no task when the user opens another chat from history',
+            [{ streamKey: 'run-9', taskId: 'task-9' }],
+            {},
+            undefined,
+        ],
+        [
+            'no task when the handoff fails before a later unrelated send',
+            [{ streamKey: 'draft-2' }, { streamKey: 'draft-2', taskId: 'task-2', runId: 'run-2' }],
+            {},
+            'request-2',
+        ],
+        [
+            'the task of a retry when an older request for the recording fails',
+            [{ streamKey: 'draft-2' }, { streamKey: 'draft-2', taskId: 'task-2', runId: 'run-2' }],
+            { 'session-1': 'task-2' },
+            'request-1',
+        ],
         [
             'no task when the user leaves the pending run for another chat',
             [{ streamKey: 'draft-1' }, { streamKey: 'run-9', taskId: 'task-9', runId: 'run-9' }],
             {},
+            undefined,
         ],
-    ])('remembers %s', (_, creations, expected) => {
-        logic.actions.debugChatRequested('session-1')
+    ])('remembers %s', (_, creations, expected, failedRequestId) => {
+        logic.actions.debugChatRequested('session-1', 'request-2')
+        if (failedRequestId) {
+            logic.actions.debugChatRequestFailed(failedRequestId)
+        }
         for (const creation of creations) {
             panel.actions.setActiveCreation(creation)
         }

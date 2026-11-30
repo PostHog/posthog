@@ -42,12 +42,12 @@ import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { preflightLogic } from 'lib/logic/preflightLogic'
 import { findLastIndex } from 'lib/utils/arrays'
 import { delay } from 'lib/utils/async'
-import { downloadFile } from 'lib/utils/dom'
+import { downloadFile, uuid } from 'lib/utils/dom'
 import { clamp } from 'lib/utils/numbers'
 import { objectsEqual } from 'lib/utils/objects'
+import { openAiPrompt } from 'lib/utils/openAiPrompt'
 import { openBillingPopupModal } from 'scenes/billing/BillingPopup'
 import { maxGlobalLogic } from 'scenes/max/maxGlobalLogic'
-import { autoRunMaxPrompt } from 'scenes/max/maxPrompt'
 import { playerCommentModel } from 'scenes/session-recordings/player/commenting/playerCommentModel'
 import { sessionPlayerModalLogic } from 'scenes/session-recordings/player/modal/sessionPlayerModalLogic'
 import { debugReplayChatLogic } from 'scenes/session-recordings/player/player-meta/debugReplayChatLogic'
@@ -864,7 +864,14 @@ export interface sessionRecordingPlayerLogicActions {
     removeAttachments: (ids: string[]) => {
         ids: string[]
     } // composerAttachmentsLogic
-    debugChatRequested: (sessionRecordingId: string) => {
+    debugChatRequestFailed: (requestId: string) => {
+        requestId: string
+    } // debugReplayChatLogic
+    debugChatRequested: (
+        sessionRecordingId: string,
+        requestId?: string | undefined
+    ) => {
+        requestId: string | undefined
         sessionRecordingId: string
     } // debugReplayChatLogic
     addDeletedRecordings: (ids: string[]) => {
@@ -1464,6 +1471,24 @@ async function loadAllSnapshots(
     }
 }
 
+function discardDebugHandoff(
+    props: SessionRecordingPlayerLogicProps,
+    requestId: string,
+    recordingFile: File,
+    contextItems: AttachedContextItem[]
+): void {
+    debugReplayChatLogic.findMounted()?.actions.debugChatRequestFailed(requestId)
+    const attachments = composerAttachmentsLogic.findMounted({ attachmentsKey: MAX_SIDE_PANEL_ID })
+    attachments?.actions.removeAttachments(
+        attachments.values.attachments.filter(({ file }) => file === recordingFile).map(({ id }) => id)
+    )
+    const providerId = debugReplayContextProviderId(props)
+    const context = attachedContextLogic.findMounted()
+    if (context?.values.providers[providerId] === contextItems) {
+        context.actions.deregisterContext(providerId)
+    }
+}
+
 function debugReplayContextProviderId(props: SessionRecordingPlayerLogicProps): string {
     return `replay-debug-${props.playerKey}-${props.sessionRecordingId}`
 }
@@ -1542,7 +1567,7 @@ export const sessionRecordingPlayerLogic = kea<sessionRecordingPlayerLogicType>(
             runnerPanelLogic({ panelId: MAX_SIDE_PANEL_ID }),
             ['clearActiveCreation', 'setHistoryExpanded'],
             debugReplayChatLogic,
-            ['debugChatRequested'],
+            ['debugChatRequested', 'debugChatRequestFailed'],
             exportsLogic,
             ['startReplayExport'],
             deletedRecordingsLogic,
@@ -3686,9 +3711,8 @@ export const sessionRecordingPlayerLogic = kea<sessionRecordingPlayerLogicType>(
             }
             const exportedRecording = values.createExportJSON()
             // Registered before the panel opens so that the auto-submitted prompt carries the data.
-            actions.registerContext(debugReplayContextProviderId(props), [
-                buildDebugReplayDataContextItem(buildDebugReplayData(exportedRecording)),
-            ])
+            const debugReplayContextItems = [buildDebugReplayDataContextItem(buildDebugReplayData(exportedRecording))]
+            actions.registerContext(debugReplayContextProviderId(props), debugReplayContextItems)
 
             // An open run in the panel would take the prompt as a follow-up. Start a new chat for it.
             actions.clearActiveCreation()
@@ -3709,14 +3733,19 @@ export const sessionRecordingPlayerLogic = kea<sessionRecordingPlayerLogicType>(
                     'This recording is too large to attach as a file. PostHog AI gets a summary of it instead.'
                 )
             }
+            const requestId = uuid()
             if (values.effectivePhaiView === 'new') {
                 // The legacy chat does not create a task, so it leaves no chat to reopen.
-                actions.debugChatRequested(values.sessionRecordingId)
+                actions.debugChatRequested(values.sessionRecordingId, requestId)
             }
             // The side panel renders behind a fullscreen player.
             actions.setIsFullScreen(false)
-            actions.openSidePanel(SidePanelTab.Max, autoRunMaxPrompt(prompt))
+            const disposables = cache.disposables
+            const opened = openAiPrompt(prompt, { isCancelled: () => disposables.isDisposed })
             actions.reportRecordingDebuggedWithAI(values.currentPlayerTimeSeconds, promptEdited)
+            if (!(await opened)) {
+                discardDebugHandoff(props, requestId, recordingFile, debugReplayContextItems)
+            }
         },
 
         exportRecordingToFile: async () => {
