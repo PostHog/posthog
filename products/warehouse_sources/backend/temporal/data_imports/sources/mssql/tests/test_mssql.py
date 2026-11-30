@@ -689,7 +689,7 @@ class TestConnectDialsTheValidatedAddress:
                 None,
             ),
             (
-                "unreachable_address_falls_over_tds_server_wording",
+                "unreachable_address_falls_over_freetds_1_5",
                 pymssql.OperationalError(
                     20009, b"Unable to connect: TDS server is unavailable or does not exist (52.1.2.3)"
                 ),
@@ -959,17 +959,8 @@ class TestMSSQLSourceValidateCredentials:
         assert error == _LOCK_TIMEOUT_VALIDATION_ERROR
         capture.assert_not_called()
 
-    @pytest.mark.parametrize(
-        "server_wording",
-        [
-            "Adaptive Server connection failed",
-            # FreeTDS 1.5 wording of the entry above; see `_SERVER_UNREACHABLE_ERRORS` in mssql.py.
-            "TDS server connection failed",
-        ],
-    )
-    def test_adaptive_server_connection_failed_names_likely_causes_without_capturing(
-        self, source, mocker, server_wording
-    ):
+    @pytest.mark.parametrize("server_name", ["Adaptive Server", "TDS server"], ids=["freetds_1_4", "freetds_1_5"])
+    def test_server_connection_failed_names_likely_causes_without_capturing(self, source, mocker, server_name):
         capture = mocker.patch(
             "products.warehouse_sources.backend.temporal.data_imports.sources.mssql.source.capture_exception"
         )
@@ -978,8 +969,8 @@ class TestMSSQLSourceValidateCredentials:
         # FreeTDS reports as both an EOF and a generic "connection failed".
         dropped_connection_error = pymssql.OperationalError(
             20017,
-            "DB-Lib error message 20017, severity 9:\nUnexpected EOF from the server (203.0.113.10)\n"
-            f"DB-Lib error message 20002, severity 9:\n{server_wording} (203.0.113.10)\n".encode(),
+            "DB-Lib error message 20017, severity 9:\nUnexpected EOF from the server (127.0.0.1)\n"
+            f"DB-Lib error message 20002, severity 9:\n{server_name} connection failed (127.0.0.1)\n".encode(),
         )
         mocker.patch.object(source, "get_schemas", side_effect=dropped_connection_error)
 
@@ -1016,7 +1007,6 @@ class TestMSSQLSourceValidateCredentials:
                 ("host and port", "firewall"),
             ),
             (
-                # FreeTDS 1.5 wording of the case above.
                 "DB-Lib error message 20009, severity 9:\nUnable to connect: TDS server is "
                 "unavailable or does not exist (db.example.com)",
                 ("host and port", "firewall"),
@@ -1038,6 +1028,7 @@ class TestMSSQLSourceValidateCredentials:
         for fragment in expected_guidance:
             assert fragment in error
         assert "Adaptive Server" not in error
+        assert "TDS server" not in error
 
 
 class TestRetryOnTransientConnectionError:

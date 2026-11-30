@@ -115,13 +115,15 @@ _AZURE_SQL_DNS_ZONES = (
     "sql.azuresynapse.azure.cn",
 )
 
-# DB-Lib error 20009's wording for a connect-time-unreachable server. FreeTDS 1.5 (bundled by
-# pymssql 2.4.x) renamed every DB-Lib message from "Adaptive Server" (its original Sybase-derived
-# branding) to "TDS server"; a worker still on an older pymssql/FreeTDS build can report either
-# wording, so both are matched.
-_SERVER_UNREACHABLE_ERRORS = (
+# DB-Lib errors 20009 and 20002. FreeTDS 1.5 says "TDS server" where older versions say "Adaptive Server",
+# so a matcher must list both wordings to work with the driver build in use.
+MSSQL_SERVER_UNREACHABLE_ERRORS = (
     "Adaptive Server is unavailable or does not exist",
     "TDS server is unavailable or does not exist",
+)
+MSSQL_SERVER_CONNECTION_FAILED_ERRORS = (
+    "Adaptive Server connection failed",
+    "TDS server connection failed",
 )
 
 # The longest a metadata statement waits for a lock before SQL Server ends it with error 1222. The
@@ -752,7 +754,7 @@ def _connect_first_reachable(servers: list[str], **connect_kwargs: Any) -> pymss
             return pymssql.connect(server=server, **connect_kwargs)
         except pymssql.OperationalError as e:
             message = " ".join(str(arg) for arg in e.args)
-            if not any(error in message for error in _SERVER_UNREACHABLE_ERRORS):
+            if not any(wording in message for wording in MSSQL_SERVER_UNREACHABLE_ERRORS):
                 raise
     return pymssql.connect(server=servers[-1], **connect_kwargs)
 
