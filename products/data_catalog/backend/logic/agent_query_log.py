@@ -90,10 +90,6 @@ class AgentRun:
     runs: int
 
 
-# Add each earlier name of a Signals application when it is renamed, and keep it until the scan window has passed
-# the rename, because the rows in the window still carry the earlier name.
-EARLIER_SCOUT_CLIENT_NAMES: frozenset[str] = frozenset()
-
 _NOT_LATIN_1 = re.compile(r"[\x00-\x1f\x7f]|[^\x00-\xff]")
 
 
@@ -112,11 +108,12 @@ def _logged_client_name(name: str) -> str | None:
 def scout_client_names() -> frozenset[str]:
     """The names that the MCP server sends for the Signals OAuth applications of this region, in their logged form.
 
-    The present names come from the database at run time. The database keeps only the present name, and the query
-    tags hold no client id, so the earlier names come from ``EARLIER_SCOUT_CLIENT_NAMES``.
+    The names come from the database at run time. The database keeps only the present name, and the query tags hold
+    no client id. So after a rename of a Signals application, the read counts the earlier rows of that application
+    as agent runs until the scan window passes the rename.
     """
     names = OAuthApplication.objects.filter(client_id__in=SIGNALS_OAUTH_APP_CLIENT_IDS).values_list("name", flat=True)
-    return frozenset(logged for name in (*names, *EARLIER_SCOUT_CLIENT_NAMES) if (logged := _logged_client_name(name)))
+    return frozenset(logged for name in names if (logged := _logged_client_name(name)))
 
 
 def fetch_agent_runs(
