@@ -1,4 +1,6 @@
+import re
 import json
+import math
 import uuid
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
@@ -27,8 +29,11 @@ REQUIRED_HEADERS = (
 )
 
 
+RFC3339_DATE_TIME = re.compile(r"\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})")
+
+
 def _is_rfc3339(value: object) -> bool:
-    if not isinstance(value, str):
+    if not isinstance(value, str) or not RFC3339_DATE_TIME.fullmatch(value):
         return False
     try:
         return datetime.fromisoformat(value).tzinfo is not None
@@ -61,6 +66,34 @@ def _request_error(request: PreparedRequest) -> str | None:
     return None
 
 
+BOOLEAN_OPTIONS = ("cookieless_mode", "disable_skew_correction", "process_person_profile")
+BOOLEAN_WORDS = frozenset({"true", "t", "yes", "y", "on", "false", "f", "no", "n", "off"})
+
+
+def _boolean_option_readable(value: object) -> bool:
+    if value is None or isinstance(value, bool | int | float):
+        return True
+    if not isinstance(value, str):
+        return False
+    word = value.strip().lower()
+    if not word or word in BOOLEAN_WORDS:
+        return True
+    try:
+        return math.isfinite(float(word))
+    except ValueError:
+        return False
+
+
+def _options_readable(options: object) -> bool:
+    if options is None:
+        return True
+    if not isinstance(options, dict):
+        return False
+    tour_id = options.get("product_tour_id")
+    tour_id_readable = tour_id is None or isinstance(tour_id, str) or type(tour_id) is int
+    return tour_id_readable and all(_boolean_option_readable(options.get(key)) for key in BOOLEAN_OPTIONS)
+
+
 def _drop_reason(event: Mapping[str, Any]) -> str | None:
     if not isinstance(event.get("event"), str) or not event["event"]:
         return "missing_event_name"
@@ -70,6 +103,8 @@ def _drop_reason(event: Mapping[str, Any]) -> str | None:
         return "invalid_timestamp"
     if not isinstance(event.get("properties", {}), dict):
         return "invalid_properties"
+    if not _options_readable(event.get("options")):
+        return "invalid_options"
     return None
 
 
