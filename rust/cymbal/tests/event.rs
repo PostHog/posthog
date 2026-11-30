@@ -1,4 +1,4 @@
-use std::{collections::HashMap, fs, sync::Arc};
+use std::{collections::HashMap, fs, sync::Arc, time::Duration};
 
 use axum::{body::Body, http::Request};
 use chrono::{DateTime, Utc};
@@ -11,7 +11,7 @@ use cymbal::{
     error::UnhandledError,
     fingerprinting::{Fingerprint, FingerprintVersion},
     frames::Frame,
-    modes::processing::ProcessingConfig,
+    modes::processing::{lane::LANE_HEADER, ProcessingConfig},
     router::get_router,
     symbolication::symbol_store::saving::SymbolSetRecord,
     types::{
@@ -26,7 +26,10 @@ use posthog_symbol_data::{write_symbol_data, SourceAndMap};
 use reqwest::StatusCode;
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Value as JsonValue};
-use sqlx::PgPool;
+use sqlx::{
+    postgres::{PgConnectOptions, PgPoolOptions},
+    PgPool,
+};
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -786,6 +789,174 @@ async fn a_batch_over_its_shadow_budget_still_links_every_event(db: PgPool) {
         "shadow mode dropped the event"
     );
     assert!(!body.take_properties().issue_id().is_nil());
+}
+
+fn lane_request(events: &[AnyEvent], lane: &str) -> Request<Body> {
+    Request::builder()
+        .method("POST")
+        .header("content-type", "application/json")
+        .header(ITEM_RESULTS_HEADER, ITEM_RESULTS_VERSION)
+        .header(LANE_HEADER, lane)
+        .uri("/process")
+        .body(Body::from(serde_json::to_vec(events).unwrap()))
+        .unwrap()
+}
+
+async fn item_results(response: axum::response::Response) -> Vec<JsonValue> {
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let body: JsonValue = serde_json::from_slice(&body).unwrap();
+    body["results"].as_array().unwrap().clone()
+}
+
+fn retry_code(result: &JsonValue) -> Option<&str> {
+    (result["result"] == "retry").then(|| result["error"]["code"].as_str().unwrap())
+}
+
+#[sqlx::test(migrations = "./tests/test_migrations")]
+async fn enforced_slots_shed_new_fingerprints_on_the_main_lane_and_wait_on_overflow(db: PgPool) {
+    let events: Vec<AnyEvent> = (0..4)
+        .map(|i| make_event(vec![make_exception(&format!("FloodError{i}"), "new value")]))
+        .collect();
+
+    for (lane, sheds) in [("redirect", true), ("consume", false)] {
+        let ctx = utils::build_context(
+            db.clone(),
+            STORAGE_BUCKET.to_string(),
+            Arc::new(TestHarness::create_s3_mock()),
+            |config| {
+                config.team_db_slots_mode = "enforce".to_string();
+                config.team_db_slots = 1;
+            },
+        )
+        .await;
+
+        let response = get_router(ctx)
+            .oneshot(lane_request(&events, lane))
+            .await
+            .unwrap();
+        let results = item_results(response).await;
+
+        let busy = results
+            .iter()
+            .filter(|result| retry_code(result) == Some("team_busy"))
+            .count();
+        let linked = results
+            .iter()
+            .filter(|result| result["result"] == "ok")
+            .count();
+        assert_eq!(busy + linked, events.len(), "{lane}: {results:?}");
+        assert_eq!(busy > 0, sheds, "{lane}: {results:?}");
+        assert!(linked > 0, "{lane}: no event took the one slot");
+    }
+}
+
+#[sqlx::test(migrations = "./tests/test_migrations")]
+#[ignore = "races a real Postgres pool against a wall-clock budget"]
+async fn an_enforcing_budget_sheds_events_still_waiting_for_a_connection(
+    _: PgPoolOptions,
+    connect: PgConnectOptions,
+) {
+    let db = PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(connect)
+        .await
+        .unwrap();
+    let ctx = utils::build_context(
+        db.clone(),
+        STORAGE_BUCKET.to_string(),
+        Arc::new(TestHarness::create_s3_mock()),
+        |config| {
+            config.main_lane_budget_mode = "enforce".to_string();
+            config.main_lane_budget_ms = 1000;
+        },
+    )
+    .await;
+    let known = make_event(vec![make_exception("Error", "known")]);
+    let results = item_results(
+        get_router(ctx.clone())
+            .oneshot(lane_request(std::slice::from_ref(&known), "redirect"))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(results[0]["result"], "ok", "{results:?}");
+
+    // A known fingerprint skips Grouping's lookup and waits in Linking. A new one waits in
+    // Grouping's lookup.
+    let new = make_event(vec![make_exception("Error", "new")]);
+    let held = db.acquire().await.unwrap();
+    for event in [known, new] {
+        let response = get_router(ctx.clone())
+            .oneshot(lane_request(&[event], "redirect"))
+            .await
+            .unwrap();
+        let results = item_results(response).await;
+        assert_eq!(
+            retry_code(&results[0]),
+            Some("deadline_exceeded"),
+            "{results:?}"
+        );
+    }
+    drop(held);
+
+    let issues: i64 = sqlx::query_scalar("SELECT count(*) FROM posthog_errortrackingissue")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(issues, 1, "a shed event created an issue");
+}
+
+#[sqlx::test(migrations = "./tests/test_migrations")]
+#[ignore = "races a real Postgres lock against a wall-clock budget"]
+async fn an_event_holding_its_connection_at_the_deadline_still_links(db: PgPool) {
+    const BUDGET: Duration = Duration::from_millis(300);
+    let ctx = utils::build_context(
+        db.clone(),
+        STORAGE_BUCKET.to_string(),
+        Arc::new(TestHarness::create_s3_mock()),
+        |config| {
+            config.main_lane_budget_mode = "enforce".to_string();
+            config.main_lane_budget_ms = BUDGET.as_millis() as u64;
+        },
+    )
+    .await;
+    let event = make_event(vec![make_exception("Error", "holds its connection")]);
+
+    // The lock makes the new issue's insert wait inside Linking, after the event took its
+    // connection, until the test commits.
+    let mut locker = db.begin().await.unwrap();
+    sqlx::query("LOCK TABLE posthog_errortrackingissue IN SHARE ROW EXCLUSIVE MODE")
+        .execute(&mut *locker)
+        .await
+        .unwrap();
+    let started = tokio::time::Instant::now();
+    let request = tokio::spawn(get_router(ctx).oneshot(lane_request(&[event], "redirect")));
+    loop {
+        let waiting: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_locks WHERE NOT granted AND relation = 'posthog_errortrackingissue'::regclass",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        if waiting > 0 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    // The deadline passing while the event holds its connection is the behaviour under test.
+    tokio::time::sleep_until(started + BUDGET).await;
+    locker.commit().await.unwrap();
+
+    let results = item_results(request.await.unwrap().unwrap()).await;
+    assert_eq!(results[0]["result"], "ok", "{results:?}");
+    let issues: i64 = sqlx::query_scalar("SELECT count(*) FROM posthog_errortrackingissue")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(issues, 1);
 }
 
 #[sqlx::test(migrations = "./tests/test_migrations")]

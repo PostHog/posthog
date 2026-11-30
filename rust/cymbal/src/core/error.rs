@@ -59,6 +59,9 @@ pub enum UnhandledError {
     Poison(String),
     #[error("Resolution incomplete ({code}): {message}")]
     ResolutionIncomplete { code: &'static str, message: String },
+    /// A flood protection gave the event back before it wrote anything, so a retry is safe.
+    #[error("Shed ({code}): {message}")]
+    Shed { code: &'static str, message: String },
     #[error("Unhandled error: {0}")]
     Other(String),
 }
@@ -68,8 +71,23 @@ impl UnhandledError {
     pub fn is_item_failure(&self) -> bool {
         matches!(
             self,
-            Self::Poison(_) | Self::SerdeError(_) | Self::ResolutionIncomplete { .. }
+            Self::Poison(_)
+                | Self::SerdeError(_)
+                | Self::ResolutionIncomplete { .. }
+                | Self::Shed { .. }
         )
+    }
+
+    /// Rebuilds an error that a cache handed to every waiter on one key. A shed keeps its kind,
+    /// because it decides the event's result instead of failing the batch.
+    pub fn from_shared(err: Arc<UnhandledError>) -> Self {
+        match *err {
+            Self::Shed { code, ref message } => Self::Shed {
+                code,
+                message: message.clone(),
+            },
+            _ => Self::Other(err.to_string()),
+        }
     }
 
     /// True when a dependency could not be reached or could not take the work. The events are
@@ -314,6 +332,16 @@ pub enum EventError {
     },
 }
 
+impl EventError {
+    pub fn shed(code: &'static str, message: &str) -> Self {
+        Self::ProcessingFailed {
+            code,
+            message: message.to_string(),
+            retriable: true,
+        }
+    }
+}
+
 /// A failure that can come from a dependency still fails the batch, as the response contract requires.
 pub fn contain_failure<T>(
     operator: &'static str,
@@ -324,7 +352,8 @@ pub fn contain_failure<T>(
         Err(err) if err.is_item_failure() => {
             metrics::counter!(EVENT_PROCESSING_FAILURES, "operator" => operator).increment(1);
             let (code, retriable) = match &err {
-                UnhandledError::ResolutionIncomplete { code, .. } => (*code, true),
+                UnhandledError::ResolutionIncomplete { code, .. }
+                | UnhandledError::Shed { code, .. } => (*code, true),
                 _ => (codes::INVALID_INPUT, false),
             };
             if retriable {

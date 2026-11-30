@@ -1,11 +1,12 @@
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 
 use common_ingestion_response::codes;
 
 use crate::{
     app_context::AppContext,
     error::{contain_failure, EventError, UnhandledError},
-    metric_consts::{HTTP_EXCEPTION_PIPELINE, POST_PROCESSING_STAGE},
+    metric_consts::{HTTP_EXCEPTION_PIPELINE, POST_PROCESSING_STAGE, SHED_EVENTS},
+    modes::processing::{lane::Lane, team_db_slots::TEAM_BUSY},
     stages::pipeline::{create_pre_post_processing, ExceptionEventPipeline, HandledError},
     types::{
         batch::Batch,
@@ -15,16 +16,24 @@ use crate::{
     },
 };
 
+const HOT_TEAM_MESSAGE: &str = "the team went over its database slot limit in the hot window";
+
 pub struct HttpEventPipeline {
     app_context: Arc<AppContext>,
     isolate_event_failures: bool,
+    lane: Option<Lane>,
 }
 
 impl HttpEventPipeline {
-    pub fn new(app_context: Arc<AppContext>, isolate_event_failures: bool) -> Self {
+    pub fn new(
+        app_context: Arc<AppContext>,
+        isolate_event_failures: bool,
+        lane: Option<Lane>,
+    ) -> Self {
         Self {
             app_context,
             isolate_event_failures,
+            lane,
         }
     }
 }
@@ -39,9 +48,14 @@ impl Stage for HttpEventPipeline {
 
     async fn process(self, batch: Batch<Self::Input>) -> StageResult<Self> {
         // Counted before any processing starts, so the count covers every event of a hot team.
-        if let Some(slots) = &self.app_context.team_db_slots {
-            slots.record_hot_arrivals(batch.inner_ref().iter().map(|event| event.team_id));
-        }
+        let shed_teams = match &self.app_context.team_db_slots {
+            Some(slots) => {
+                let team_ids = || batch.inner_ref().iter().map(|event| event.team_id);
+                slots.record_hot_arrivals(team_ids());
+                slots.teams_to_shed(self.lane, team_ids().collect::<HashSet<_>>())
+            }
+            None => HashSet::new(),
+        };
         let (preprocess, postprocess) =
             create_pre_post_processing(batch.len(), Box::new(handle_result));
         // Sanitize first: pre-processing keeps this copy and returns it unchanged on failure.
@@ -58,12 +72,25 @@ impl Stage for HttpEventPipeline {
             },
             &mut (),
         );
+        let mut shed = 0;
+        let batch = batch.apply_stage(preprocess).await?.map(
+            |item, shed: &mut u64| match item {
+                Ok(event) if shed_teams.contains(&event.team_id()) => {
+                    *shed += 1;
+                    Err(EventError::shed(TEAM_BUSY, HOT_TEAM_MESSAGE))
+                }
+                item => item,
+            },
+            &mut shed,
+        );
+        if shed > 0 {
+            metrics::counter!(SHED_EVENTS, "stage" => "start", "code" => TEAM_BUSY).increment(shed);
+        }
         batch
-            .apply_stage(preprocess)
-            .await?
             .apply_stage(ExceptionEventPipeline::new(
                 self.app_context.clone(),
                 self.isolate_event_failures,
+                self.lane,
             ))
             .await?
             .apply_stage(postprocess)

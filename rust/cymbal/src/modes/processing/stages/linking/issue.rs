@@ -14,10 +14,13 @@ use crate::{
         infer_issue_severity, send_fingerprint_issue_state, send_issue_created_notification,
         send_issue_reopened_notification, Issue, IssueFingerprintOverride,
     },
-    metric_consts::{ISSUE_CREATED, ISSUE_LINKER_OPERATOR},
+    metric_consts::{ISSUE_CREATED, ISSUE_LINKER_OPERATOR, SHED_EVENTS},
     modes::processing::rules::assignment::{try_assignment_rules, Assignment},
     modes::processing::rules::severity::try_severity_rules,
-    modes::processing::{batch_budget::record_linked_event, team_db_slots::acquire_connection},
+    modes::processing::{
+        batch_budget::{acquire_before, record_linked_event},
+        team_db_slots::{acquire_connection, ConnectionLimits},
+    },
     stages::linking::LinkingStage,
     teams::TeamManager,
     types::{
@@ -33,6 +36,7 @@ impl IssueLinker {
     pub async fn fetch_or_create_issue(
         input: &ExceptionEvent<Fingerprinted>,
         ctx: Arc<AppContext>,
+        limits: ConnectionLimits,
     ) -> Result<Issue, UnhandledError> {
         // Extract name and description for the issue
         let name = input
@@ -55,7 +59,15 @@ impl IssueLinker {
         });
 
         // Resolve issue (create new or find existing)
-        let issue = resolve_issue(ctx.as_ref(), name, description, event_timestamp, input).await?;
+        let issue = resolve_issue(
+            ctx.as_ref(),
+            name,
+            description,
+            event_timestamp,
+            input,
+            limits,
+        )
+        .await?;
         Ok(issue)
     }
 }
@@ -72,7 +84,14 @@ impl IssueLinker {
     ) -> Result<PipelineItem<Linked>, UnhandledError> {
         match item {
             Err(error) => Ok(Err(error)),
-            Ok(input) => contain_failure(self.name(), self.link(input, ctx).await),
+            Ok(input) => {
+                let linked = self.link(input, ctx).await;
+                if let Err(UnhandledError::Shed { code, .. }) = &linked {
+                    metrics::counter!(SHED_EVENTS, "stage" => "linking", "code" => *code)
+                        .increment(1);
+                }
+                contain_failure(self.name(), linked)
+            }
         }
     }
 
@@ -106,7 +125,7 @@ impl IssueLinker {
                 resolve_via_id_cache(input_for_load, &ctx_for_load).await
             })
             .await
-            .map_err(|e: Arc<UnhandledError>| UnhandledError::Other(e.to_string()))?;
+            .map_err(UnhandledError::from_shared)?;
 
         // The only `Arc` clones were captured by this call's loader closures, which have
         // all completed (or been dropped when moka deduped them), so we uniquely own the
@@ -137,17 +156,18 @@ async fn resolve_via_id_cache(
     let slot = just_resolved.clone();
     let app_ctx = ctx.app_context.clone();
     let cloned_input = input.clone();
+    let limits = ctx.limits;
 
     let issue_id: Uuid = ctx
         .issue_cache
         .try_get_with(key.clone(), async move {
-            let issue = IssueLinker::fetch_or_create_issue(&cloned_input, app_ctx).await?;
+            let issue = IssueLinker::fetch_or_create_issue(&cloned_input, app_ctx, limits).await?;
             let id = issue.id;
             *slot.lock().expect("just_resolved mutex poisoned") = Some(issue);
             Ok::<Uuid, UnhandledError>(id)
         })
         .await
-        .map_err(|e: Arc<UnhandledError>| UnhandledError::Other(e.to_string()))?;
+        .map_err(UnhandledError::from_shared)?;
 
     // If we ran the loader, the just-resolved Issue is current — return it directly.
     if let Some(issue) = just_resolved
@@ -165,6 +185,7 @@ async fn resolve_via_id_cache(
         issue_id,
         &fingerprint,
         &input,
+        ctx.limits,
     )
     .await?
     {
@@ -172,7 +193,7 @@ async fn resolve_via_id_cache(
         None => {
             // Cached id no longer exists in PG. Invalidate and run the slow path.
             ctx.issue_cache.invalidate(&key).await;
-            IssueLinker::fetch_or_create_issue(&input, ctx.app_context.clone()).await
+            IssueLinker::fetch_or_create_issue(&input, ctx.app_context.clone(), ctx.limits).await
         }
     }
 }
@@ -187,8 +208,9 @@ async fn load_and_maybe_reopen(
     issue_id: Uuid,
     fingerprint: &str,
     event_properties: &ExceptionEvent<Fingerprinted>,
+    limits: ConnectionLimits,
 ) -> Result<Option<Issue>, UnhandledError> {
-    let mut conn = context.posthog_pool.acquire().await?;
+    let mut conn = acquire_before(limits.deadline, context.posthog_pool.acquire()).await?;
     let Some(mut issue) = Issue::load(&mut *conn, team_id, issue_id).await? else {
         return Ok(None);
     };
@@ -237,6 +259,7 @@ async fn resolve_issue(
     description: String,
     event_timestamp: DateTime<Utc>,
     event_properties: &ExceptionEvent<Fingerprinted>,
+    limits: ConnectionLimits,
 ) -> Result<Issue, UnhandledError> {
     let team_id = event_properties.team_id();
     let fingerprint = event_properties.fingerprint().value().to_string();
@@ -247,6 +270,7 @@ async fn resolve_issue(
         context.team_db_slots.as_deref(),
         &context.posthog_pool,
         team_id,
+        limits,
     )
     .await?;
     // Fast path - just fetch the issue directly, and then reopen it if needed

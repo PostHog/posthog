@@ -364,13 +364,21 @@ pub fn init_global_state(config: &ProcessingConfig) {
     BATCH_APPLY_CONCURRENCY.store(config.batch_apply_concurrency.max(1), Ordering::Relaxed);
 }
 
-/// Reads an `off | shadow` mode variable. Any other value stops startup.
-pub fn shadow_enabled(var: &str, value: &str) -> Result<bool, UnhandledError> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SheddingMode {
+    Shadow,
+    Enforce,
+}
+
+/// Reads an `off | shadow | enforce` mode variable, with `off` as `None`. Any other value stops
+/// startup.
+pub fn parse_shedding_mode(var: &str, value: &str) -> Result<Option<SheddingMode>, UnhandledError> {
     match value {
-        "off" => Ok(false),
-        "shadow" => Ok(true),
+        "off" => Ok(None),
+        "shadow" => Ok(Some(SheddingMode::Shadow)),
+        "enforce" => Ok(Some(SheddingMode::Enforce)),
         other => Err(UnhandledError::Other(format!(
-            "invalid {var}: {other} (expected off or shadow)"
+            "invalid {var}: {other} (expected off, shadow or enforce)"
         ))),
     }
 }

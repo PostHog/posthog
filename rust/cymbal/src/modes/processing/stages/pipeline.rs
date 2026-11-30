@@ -6,7 +6,7 @@ use crate::{
     app_context::AppContext,
     error::{EventError, UnhandledError},
     metric_consts::EXCEPTION_PROCESSING_PIPELINE,
-    modes::processing::batch_budget::BatchBudget,
+    modes::processing::{batch_budget::BatchBudget, lane::Lane, team_db_slots::ConnectionLimits},
     stages::{
         adaptive_ingestion::AdaptiveIngestionStage,
         alerting::AlertingStage,
@@ -30,13 +30,19 @@ use crate::{
 pub struct ExceptionEventPipeline {
     app_context: Arc<AppContext>,
     isolate_event_failures: bool,
+    lane: Option<Lane>,
 }
 
 impl ExceptionEventPipeline {
-    pub fn new(app_context: Arc<AppContext>, isolate_event_failures: bool) -> Self {
+    pub fn new(
+        app_context: Arc<AppContext>,
+        isolate_event_failures: bool,
+        lane: Option<Lane>,
+    ) -> Self {
         Self {
             app_context,
             isolate_event_failures,
+            lane,
         }
     }
 }
@@ -61,14 +67,19 @@ impl Stage for ExceptionEventPipeline {
 
     async fn process(self, batch: Batch<Self::Input>) -> StageResult<Self> {
         let ctx = &self.app_context;
-        let mut budget = BatchBudget::start(ctx.main_lane_budget);
+        let mut budget = BatchBudget::start(ctx.main_lane_budget, self.lane);
         let budget_deadline = budget.deadline();
+        let limits = ConnectionLimits {
+            lane: self.lane,
+            deadline: budget.shed_deadline(),
+        };
 
         // Resolve stack traces and the event-level release
-        let batch = budget.end_stage(
-            "resolution",
-            batch.apply_stage(ResolutionStage::from(ctx)).await,
-        )?;
+        let batch = budget
+            .run_cuttable_stage("resolution", batch, |batch| {
+                batch.apply_stage(ResolutionStage::from(ctx))
+            })
+            .await?;
         if !self.isolate_event_failures {
             // A caller that cannot take a per-event failure retries the whole batch, so the
             // other events must not create issues, produce, or charge rate limits first.
@@ -81,13 +92,15 @@ impl Stage for ExceptionEventPipeline {
             }
         }
         // Group events by fingerprint
-        let batch = budget.end_stage(
-            "grouping",
-            batch.apply_stage(GroupingStage::from(ctx)).await,
-        )?;
+        let batch = budget
+            .run_cuttable_stage("grouping", batch, |batch| {
+                batch.apply_stage(GroupingStage::from(ctx))
+            })
+            .await?;
         // Link events to issues and suppress
         let linking = LinkingStage {
             budget_deadline,
+            limits,
             ..LinkingStage::from(ctx)
         };
         let batch = budget.end_stage("linking", batch.apply_stage(linking).await)?;

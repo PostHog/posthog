@@ -6,6 +6,11 @@
 //!
 //! In `shadow` mode the count is only measured. A team whose count goes over its limit is marked hot
 //! for a short window, and the events that arrive for it in that window are counted.
+//!
+//! In `enforce` mode a team holds at most its limit of slots for requests that name their lane. A
+//! main-lane call over the limit is refused, so Node sends its event to the overflow lane, and a
+//! hot team's main-lane events are given back before any work starts. An overflow-lane call over
+//! the limit waits for a slot, because the overflow lane has nowhere else to send the event.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -18,6 +23,7 @@ use std::{
 };
 
 use sqlx::{pool::PoolConnection, PgConnection, PgPool, Postgres};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tracing::warn;
 
 use crate::{
@@ -25,9 +31,15 @@ use crate::{
     metric_consts::{
         TEAM_DB_SLOTS_CALLS, TEAM_DB_SLOTS_HOT_EVENTS, TEAM_DB_SLOTS_IN_FLIGHT, TEAM_DB_SLOTS_TEAMS,
     },
-    modes::processing::config::{shadow_enabled, ProcessingConfig},
+    modes::processing::{
+        batch_budget::{acquire_before, shed_if_spent},
+        config::{parse_shedding_mode, ProcessingConfig, SheddingMode},
+        lane::Lane,
+    },
     types::operator::TeamId,
 };
+
+pub const TEAM_BUSY: &str = "team_busy";
 
 const SWEEP_INTERVAL: Duration = Duration::from_secs(1);
 const WARN_INTERVAL: Duration = Duration::from_secs(60);
@@ -40,6 +52,7 @@ pub struct TeamDbSlots {
     overrides: HashMap<TeamId, usize>,
     hot_window: Duration,
     max_labelled_teams: usize,
+    enforce: bool,
     state: Mutex<State>,
 }
 
@@ -49,19 +62,62 @@ struct State {
     labelled_teams: HashSet<TeamId>,
 }
 
-#[derive(Default)]
 struct TeamUsage {
-    in_flight: Arc<AtomicUsize>,
+    slots: Arc<TeamSlots>,
     hot_until: Option<Instant>,
     quiet_until: Option<Instant>,
 }
 
-struct SlotGuard(Arc<AtomicUsize>);
+struct TeamSlots {
+    in_flight: AtomicUsize,
+    permits: Arc<Semaphore>,
+}
+
+impl TeamUsage {
+    fn new(limit: usize) -> Self {
+        Self {
+            slots: Arc::new(TeamSlots {
+                in_flight: AtomicUsize::new(0),
+                permits: Arc::new(Semaphore::new(limit)),
+            }),
+            hot_until: None,
+            quiet_until: None,
+        }
+    }
+}
+
+enum Begun {
+    Taken(SlotGuard),
+    Full(Arc<TeamSlots>),
+}
+
+struct SlotGuard {
+    slots: Arc<TeamSlots>,
+    _permit: Option<OwnedSemaphorePermit>,
+}
+
+impl SlotGuard {
+    fn take(slots: Arc<TeamSlots>, permit: Option<OwnedSemaphorePermit>) -> (Self, usize) {
+        let in_flight = slots.in_flight.fetch_add(1, Ordering::Relaxed) + 1;
+        let guard = Self {
+            slots,
+            _permit: permit,
+        };
+        (guard, in_flight)
+    }
+}
 
 impl Drop for SlotGuard {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Relaxed);
+        self.slots.in_flight.fetch_sub(1, Ordering::Relaxed);
     }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ConnectionLimits {
+    pub lane: Option<Lane>,
+    /// An enforcing main-lane budget's deadline. A call that has no connection by then is shed.
+    pub deadline: Option<Instant>,
 }
 
 /// A pooled connection that holds one of its team's slots until it goes back to the pool.
@@ -89,17 +145,25 @@ pub async fn acquire_connection(
     slots: Option<&TeamDbSlots>,
     pool: &PgPool,
     team_id: TeamId,
-) -> Result<TeamConnection, sqlx::Error> {
-    let slot = slots.map(|slots| slots.acquire_at(team_id, Instant::now()));
-    let conn = pool.acquire().await?;
+    limits: ConnectionLimits,
+) -> Result<TeamConnection, UnhandledError> {
+    // An event shed at the deadline must not take a slot or mark its team hot on the way out.
+    shed_if_spent(limits.deadline)?;
+    let slot = match slots {
+        Some(slots) => Some(slots.acquire(team_id, limits.lane).await?),
+        None => None,
+    };
+    let conn = acquire_before(limits.deadline, pool.acquire()).await?;
     Ok(TeamConnection { conn, _slot: slot })
 }
 
 impl TeamDbSlots {
     pub fn from_config(config: &ProcessingConfig) -> Result<Option<Arc<Self>>, UnhandledError> {
-        if !shadow_enabled("CYMBAL_TEAM_DB_SLOTS_MODE", &config.team_db_slots_mode)? {
+        let Some(mode) =
+            parse_shedding_mode("CYMBAL_TEAM_DB_SLOTS_MODE", &config.team_db_slots_mode)?
+        else {
             return Ok(None);
-        }
+        };
         if config.team_db_slots == 0 {
             return Err(UnhandledError::Other(
                 "CYMBAL_TEAM_DB_SLOTS must be at least 1".to_string(),
@@ -110,15 +174,22 @@ impl TeamDbSlots {
             config.team_db_slots,
             overrides,
             Duration::from_secs(config.team_hot_window_secs),
+            mode == SheddingMode::Enforce,
         ))))
     }
 
-    fn new(default_limit: usize, overrides: HashMap<TeamId, usize>, hot_window: Duration) -> Self {
+    fn new(
+        default_limit: usize,
+        overrides: HashMap<TeamId, usize>,
+        hot_window: Duration,
+        enforce: bool,
+    ) -> Self {
         Self {
             default_limit,
             overrides,
             hot_window,
             max_labelled_teams: MAX_LABELLED_TEAMS,
+            enforce,
             state: Mutex::new(State {
                 teams: HashMap::new(),
                 last_sweep: Instant::now(),
@@ -131,6 +202,23 @@ impl TeamDbSlots {
         self.is_hot_at(team_id, Instant::now())
     }
 
+    /// Shedding a hot team before any work starts keeps its resolution work off the main lane too.
+    pub fn teams_to_shed(
+        &self,
+        lane: Option<Lane>,
+        team_ids: impl IntoIterator<Item = TeamId>,
+    ) -> HashSet<TeamId> {
+        if !self.enforce || lane != Some(Lane::Main) {
+            return HashSet::new();
+        }
+        let now = Instant::now();
+        let state = self.lock(now);
+        team_ids
+            .into_iter()
+            .filter(|team_id| state.is_hot(*team_id, now))
+            .collect()
+    }
+
     pub fn record_hot_arrivals(&self, team_ids: impl IntoIterator<Item = TeamId>) {
         for (team_id, events) in self.hot_arrivals_at(team_ids, Instant::now()) {
             let team: Arc<str> = match team_id {
@@ -141,12 +229,54 @@ impl TeamDbSlots {
         }
     }
 
-    fn acquire_at(&self, team_id: TeamId, now: Instant) -> SlotGuard {
+    async fn acquire(
+        &self,
+        team_id: TeamId,
+        lane: Option<Lane>,
+    ) -> Result<SlotGuard, UnhandledError> {
+        let capped = lane.filter(|_| self.enforce);
+        match self.begin_at(team_id, capped, Instant::now()) {
+            Begun::Taken(guard) => Ok(guard),
+            Begun::Full(_) if capped == Some(Lane::Main) => Err(UnhandledError::Shed {
+                code: TEAM_BUSY,
+                message: "the team is at its database slot limit".to_string(),
+            }),
+            Begun::Full(slots) => {
+                let permit = slots.permits.clone().acquire_owned().await.map_err(|_| {
+                    UnhandledError::Other("team db slot semaphore closed".to_string())
+                })?;
+                let (guard, in_flight) = SlotGuard::take(slots, Some(permit));
+                metrics::histogram!(TEAM_DB_SLOTS_IN_FLIGHT).record(in_flight as f64);
+                Ok(guard)
+            }
+        }
+    }
+
+    fn begin_at(&self, team_id: TeamId, capped: Option<Lane>, now: Instant) -> Begun {
         let limit = self.limit(team_id);
         let mut state = self.lock(now);
-        let usage = state.teams.entry(team_id).or_default();
-        let in_flight = usage.in_flight.fetch_add(1, Ordering::Relaxed) + 1;
-        let over_limit = in_flight > limit;
+        let usage = state
+            .teams
+            .entry(team_id)
+            .or_insert_with(|| TeamUsage::new(limit));
+        let slots = usage.slots.clone();
+        let (begun, in_flight) = match capped {
+            Some(_) => match slots.permits.clone().try_acquire_owned() {
+                Ok(permit) => {
+                    let (guard, in_flight) = SlotGuard::take(slots, Some(permit));
+                    (Begun::Taken(guard), in_flight)
+                }
+                Err(_) => {
+                    let in_flight = slots.in_flight.load(Ordering::Relaxed);
+                    (Begun::Full(slots), in_flight)
+                }
+            },
+            None => {
+                let (guard, in_flight) = SlotGuard::take(slots, None);
+                (Begun::Taken(guard), in_flight)
+            }
+        };
+        let over_limit = matches!(begun, Begun::Full(_)) || in_flight > limit;
         let warn_now = over_limit && usage.quiet_until.is_none_or(|quiet| now >= quiet);
         if over_limit {
             usage.hot_until = usage.hot_until.max(Some(now + self.hot_window));
@@ -154,22 +284,25 @@ impl TeamDbSlots {
         if warn_now {
             usage.quiet_until = Some(now + WARN_INTERVAL);
         }
-        let guard = SlotGuard(usage.in_flight.clone());
         drop(state);
 
-        metrics::histogram!(TEAM_DB_SLOTS_IN_FLIGHT).record(in_flight as f64);
-        if over_limit {
-            metrics::counter!(TEAM_DB_SLOTS_CALLS, "outcome" => "over_limit").increment(1);
-        } else {
-            metrics::counter!(TEAM_DB_SLOTS_CALLS, "outcome" => "within").increment(1);
+        let outcome = match (&begun, capped) {
+            (Begun::Full(_), Some(Lane::Main)) => "refused",
+            (Begun::Full(_), _) => "waited",
+            (Begun::Taken(_), _) if over_limit => "over_limit",
+            (Begun::Taken(_), _) => "within",
+        };
+        if let Begun::Taken(_) = begun {
+            metrics::histogram!(TEAM_DB_SLOTS_IN_FLIGHT).record(in_flight as f64);
         }
+        metrics::counter!(TEAM_DB_SLOTS_CALLS, "outcome" => outcome).increment(1);
         if warn_now {
             warn!(
                 team_id,
                 in_flight, limit, "Team is over its database slot limit"
             );
         }
-        guard
+        begun
     }
 
     fn is_hot_at(&self, team_id: TeamId, now: Instant) -> bool {
@@ -198,11 +331,11 @@ impl TeamDbSlots {
     fn lock(&self, now: Instant) -> MutexGuard<'_, State> {
         let mut state = self.state.lock().expect("team db slots mutex poisoned");
         if now.saturating_duration_since(state.last_sweep) >= SWEEP_INTERVAL {
-            // Each guard holds a clone of its team's count, so a count with one owner has nothing
-            // in flight. Removing a count that a guard still holds would start a second count for
-            // the same team.
+            // Each guard and each waiter holds a clone of its team's slots, so slots with one owner
+            // have nothing in flight. Removing slots that a guard still holds would start a second
+            // count and a second set of permits for the same team.
             state.teams.retain(|_, usage| {
-                Arc::strong_count(&usage.in_flight) > 1
+                Arc::strong_count(&usage.slots) > 1
                     || usage.hot_until.is_some_and(|until| until > now)
                     || usage.quiet_until.is_some_and(|until| until > now)
             });
@@ -261,12 +394,99 @@ fn parse_overrides(value: &str) -> Result<HashMap<TeamId, usize>, UnhandledError
 
 #[cfg(test)]
 mod tests {
+    use futures::FutureExt;
+
     use super::*;
 
     const WINDOW: Duration = Duration::from_secs(10);
 
     fn slots(default_limit: usize, overrides: &[(TeamId, usize)]) -> TeamDbSlots {
-        TeamDbSlots::new(default_limit, overrides.iter().copied().collect(), WINDOW)
+        TeamDbSlots::new(
+            default_limit,
+            overrides.iter().copied().collect(),
+            WINDOW,
+            false,
+        )
+    }
+
+    fn enforcing(default_limit: usize) -> TeamDbSlots {
+        TeamDbSlots::new(default_limit, HashMap::new(), WINDOW, true)
+    }
+
+    impl TeamDbSlots {
+        fn acquire_at(&self, team_id: TeamId, now: Instant) -> SlotGuard {
+            match self.begin_at(team_id, None, now) {
+                Begun::Taken(guard) => guard,
+                Begun::Full(_) => unreachable!("a call without a cap never finds the team full"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_enforcing_main_lane_call_over_the_limit_is_refused_and_sheds_the_team() {
+        let slots = enforcing(1);
+        let held = slots.acquire(1, Some(Lane::Main)).await.unwrap();
+
+        let refused = slots.acquire(1, Some(Lane::Main)).await;
+
+        assert!(
+            matches!(
+                refused,
+                Err(UnhandledError::Shed {
+                    code: TEAM_BUSY,
+                    ..
+                })
+            ),
+            "a main-lane call over the limit was not refused"
+        );
+        assert_eq!(
+            slots.teams_to_shed(Some(Lane::Main), [1, 2]),
+            HashSet::from([1])
+        );
+        assert!(
+            slots.teams_to_shed(Some(Lane::Overflow), [1]).is_empty(),
+            "the overflow lane shed a hot team's events"
+        );
+        drop(held);
+        assert!(
+            slots.acquire(1, Some(Lane::Main)).await.is_ok(),
+            "a released slot was not given to the next call"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_enforcing_overflow_call_over_the_limit_waits_for_a_released_slot() {
+        let slots = enforcing(1);
+        let held = slots.acquire(1, Some(Lane::Overflow)).await.unwrap();
+
+        let mut waiting = Box::pin(slots.acquire(1, Some(Lane::Overflow)));
+        assert!(
+            futures::poll!(&mut waiting).is_pending(),
+            "an overflow call over the limit did not wait"
+        );
+        assert!(slots.acquire(2, Some(Lane::Overflow)).await.is_ok());
+
+        drop(held);
+        assert!(waiting.await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn calls_without_an_enforced_lane_go_over_the_limit() {
+        for (slots, lane) in [
+            (enforcing(1), None),
+            (slots(1, &[]), Some(Lane::Main)),
+            (slots(1, &[]), Some(Lane::Overflow)),
+        ] {
+            let _first = slots.acquire(1, lane).await.unwrap();
+            let second = slots.acquire(1, lane).now_or_never();
+
+            assert!(
+                matches!(second, Some(Ok(_))),
+                "a call with lane {lane:?} was refused or waited"
+            );
+            assert!(slots.is_hot(1), "a call over the limit did not count");
+            assert!(slots.teams_to_shed(lane, [1]).is_empty());
+        }
     }
 
     #[test]

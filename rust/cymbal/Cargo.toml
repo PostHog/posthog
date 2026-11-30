@@ -77,6 +77,8 @@ tower.workspace = true
 zstd = "0.13"
 testcontainers = { workspace = true }
 metrics-util = { workspace = true }
+# `test-util` enables the paused clock (`start_paused`) the batch budget tests run on.
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

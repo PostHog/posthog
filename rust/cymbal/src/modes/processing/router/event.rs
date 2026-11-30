@@ -22,6 +22,7 @@ use crate::{
         ERRORS, EVENT_PROCESSING_FAILURES, PROCESS_BATCH_EVENTS, PROCESS_IN_FLIGHT,
         PROCESS_REQUESTS_TOTAL, PROCESS_REQUEST_DURATION_MS,
     },
+    modes::processing::lane::Lane,
     stages::http_pipeline::HttpEventPipeline,
     types::{
         batch::Batch,
@@ -364,7 +365,8 @@ async fn run_pipeline(
         })?;
 
     let slow_log_threshold_ms = ctx.config.process_slow_log_threshold_ms;
-    let pipeline = HttpEventPipeline::new(ctx.clone(), item_results);
+    let lane = Lane::from_request(&headers, item_results);
+    let pipeline = HttpEventPipeline::new(ctx.clone(), item_results, lane);
     let input = Batch::from(events);
     let output = pipeline.process(input).await;
 
