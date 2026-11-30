@@ -1,5 +1,6 @@
 import uuid
 import datetime as dt
+from zoneinfo import ZoneInfo
 
 import pytest
 from posthog.test.base import BaseTest
@@ -14,7 +15,8 @@ from posthog.models.scoping import team_scope
 from products.aeo.backend import catalog, run_stats
 from products.aeo.backend.catalog import recompute_own_citations
 from products.aeo.backend.check_brands import enrich_check_brands, has_stale_brands
-from products.aeo.backend.facade.contracts import CheckMode
+from products.aeo.backend.facade.api import get_prompt_set_movers, get_prompt_set_overview, get_prompt_set_rankings
+from products.aeo.backend.facade.contracts import BrandedSegment, BrandKind, BrandStatus, CheckMode
 from products.aeo.backend.models import AEOBrand, AEOCheckBrand, AEOCitationCheck, AEOPrompt, AEORun, AEORunStat
 from products.aeo.backend.run_stats import (
     has_pending_run_stats,
@@ -42,7 +44,7 @@ STAT_FIELDS = (
 )
 
 
-class TestRunStats(BaseTest):
+class RunStatsTestCase(BaseTest):
     def setUp(self) -> None:
         super().setUp()
         self.team.timezone = "America/New_York"
@@ -93,9 +95,17 @@ class TestRunStats(BaseTest):
         store_what_the_runner_stores(check.id)
         return check.id
 
+    def _prompt(self, text: str, topic: str = "Pricing") -> AEOPrompt:
+        with team_scope(self.team.pk):
+            return AEOPrompt.objects.create(
+                team=self.team, prompt=text, prompt_hash=text, prompt_source=AEOPrompt.Source.MANUAL, topic=topic
+            )
+
     def _stats(self) -> set[tuple]:
         return set(AEORunStat.objects.for_team(self.team.pk).values_list(*STAT_FIELDS))
 
+
+class TestRunStats(RunStatsTestCase):
     def test_a_runs_stats_count_its_web_search_checks_and_brand_rows_and_a_second_write_changes_nothing(self) -> None:
         late_evening = dt.datetime(2026, 11, 10, 3, tzinfo=dt.UTC)
         afternoon = dt.datetime(2026, 11, 10, 15, tzinfo=dt.UTC)
@@ -120,12 +130,6 @@ class TestRunStats(BaseTest):
             (nov_10, "exa-answer", "pricing", False, self.rival, 0, 0, 0, 1, 0, 0, 0),
         }
         assert not has_pending_run_stats(self.team.pk)
-
-    def _prompt(self, text: str, topic: str = "Pricing") -> AEOPrompt:
-        with team_scope(self.team.pk):
-            return AEOPrompt.objects.create(
-                team=self.team, prompt=text, prompt_hash=text, prompt_source=AEOPrompt.Source.MANUAL, topic=topic
-            )
 
     def _newco_check(self) -> None:
         self._check(
@@ -234,3 +238,87 @@ class TestRunStats(BaseTest):
         assert has_pending_run_stats(self.team.pk)
         write_pending_run_stats(self.team.pk)
         assert AEORunStat.objects.for_team(self.team.pk).get(brand_id__isnull=True).day == dt.date(2026, 11, 10)
+
+
+class TestRunStatReads(RunStatsTestCase):
+    def _fixtures(self) -> None:
+        with team_scope(self.team.pk):
+            AEOBrand.objects.filter(id=self.rival).update(
+                domain="rival.com", kind=BrandKind.COMPETITOR, status=BrandStatus.CONFIRMED
+            )
+            # The brand rows match an alias, which `names_brand` does not read.
+            AEOBrand.objects.filter(domain="acme.com").update(aliases=["hogly"])
+        branded = self._prompt("does acme track events", "Pricing")
+        generic = self._prompt("best analytics tool", "Setup")
+        tz = ZoneInfo(self.team.timezone)
+        today = dt.datetime.now(tz).date()
+
+        def at(days_ago: int, hour: int = 12, minute: int = 0) -> dt.datetime:
+            return dt.datetime.combine(today - dt.timedelta(days=days_ago), dt.time(hour, minute), tzinfo=tz)
+
+        current_run, previous_run = str(uuid.uuid4()), str(uuid.uuid4())
+        cited = ["https://acme.com/pricing", "https://rival.com/compare"]
+        for days_ago in (1, 2, 3):
+            for engine in ("e1", "e2"):
+                self._check(
+                    at=at(days_ago),
+                    engine=engine,
+                    prompt=generic,
+                    topic="Setup" if days_ago != 2 else "setup",
+                    cited=engine == "e1",
+                    position=1 if engine == "e1" else None,
+                    cited_urls=cited if engine == "e1" else ["https://rival.com/compare"],
+                    run_id=current_run,
+                )
+            self._check(at=at(days_ago), engine="e1", prompt=branded, text="hogly and rival", run_id=current_run)
+        self._check(at=at(1, 23, 30), engine="e1", prompt=generic, topic="Setup", failed=True, run_id=current_run)
+        self._check(at=at(2), engine="e1", prompt=generic, mode=CheckMode.NO_SEARCH, run_id=current_run)
+        for days_ago in (10, 11, 12):
+            self._check(
+                at=at(days_ago), engine="e1", prompt=generic, topic="Setup", text="rival wins", run_id=previous_run
+            )
+            self._check(
+                at=at(days_ago),
+                engine="e1",
+                prompt=branded,
+                cited=True,
+                position=3,
+                cited_urls=cited,
+                run_id=previous_run,
+            )
+
+    @parameterized.expand(
+        [
+            ("all", BrandedSegment.ALL, None, None),
+            ("branded", BrandedSegment.BRANDED, None, None),
+            ("non_branded", BrandedSegment.NON_BRANDED, None, None),
+            ("engine", BrandedSegment.ALL, "e2", None),
+            ("topic", BrandedSegment.ALL, None, "setup"),
+        ]
+    )
+    def test_reads_from_the_run_stats_equal_reads_from_the_checks(
+        self, _name: str, segment: BrandedSegment, engine: str | None, topic: str | None
+    ) -> None:
+        self._fixtures()
+
+        def reads() -> tuple:
+            return tuple(
+                read(
+                    self.team.pk,
+                    timezone_name=self.team.timezone,
+                    date_from="-7d",
+                    branded=segment,
+                    engine=engine,
+                    topic=topic,
+                    refresh=True,
+                )
+                for read in (get_prompt_set_overview, get_prompt_set_rankings, get_prompt_set_movers)
+            )
+
+        from_checks = reads()
+        assert not run_stats.ready(self.team.pk)
+        write_pending_run_stats(self.team.pk)
+        assert run_stats.ready(self.team.pk)
+
+        assert reads() == from_checks
+        assert from_checks[0].current.checks > 0

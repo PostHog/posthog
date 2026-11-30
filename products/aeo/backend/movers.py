@@ -7,6 +7,7 @@ for a page.
 from __future__ import annotations
 
 import uuid
+import datetime as dt
 
 from django.db import connection
 from django.db.models import Count, Q
@@ -14,6 +15,7 @@ from django.db.models import Count, Q
 from posthog.dataclasses import frozen
 from posthog.models.scoping.manager import resolve_effective_team_id
 
+from products.aeo.backend import run_stats
 from products.aeo.backend.brand import mention_filter
 from products.aeo.backend.facade.contracts import (
     MAX_MOVERS,
@@ -129,9 +131,17 @@ def get_movers(team_id: int, *, target_domains: list[str], window: CheckWindow, 
         check_failed=False,
         mode=CheckMode.WEB_SEARCH,
     )
-    totals = answered.aggregate(
-        answers=Count("id", filter=in_current), previous_answers=Count("id", filter=in_previous)
-    )
+    if run_stats.ready(team_id):
+        totals = {"answers": 0, "previous_answers": 0}
+        previous_from = window.window_from - dt.timedelta(days=window.days)
+        for row in run_stats.check_slices(team_id, scope=scope, since=previous_from, until=window.window_to):
+            totals["answers" if row["day"] >= window.window_from else "previous_answers"] += (
+                row["checks"] - row["failed"]
+            )
+    else:
+        totals = answered.aggregate(
+            answers=Count("id", filter=in_current), previous_answers=Count("id", filter=in_previous)
+        )
 
     prompt_changes: dict[uuid.UUID, _Change] = {
         row["prompt_id"]: _Change(

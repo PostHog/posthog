@@ -13,17 +13,20 @@ from __future__ import annotations
 
 import uuid
 import datetime as dt
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
+from typing import Any
 
 from django.db import connection, transaction
-from django.db.models import F, Q
+from django.db.models import F, Q, QuerySet, Sum
 from django.utils import timezone
 
 from posthog.models.scoping.manager import resolve_effective_team_id
 from posthog.models.team import Team
 
-from products.aeo.backend.facade.contracts import BrandKind, BrandStatus
-from products.aeo.backend.models import AEOCitationCheck, AEORun
+from products.aeo.backend.facade.contracts import BrandedSegment, BrandKind, BrandStatus
+from products.aeo.backend.models import AEOCitationCheck, AEORun, AEORunStat
+from products.aeo.backend.scope import CheckScope
+from products.aeo.backend.stored_results import bump_data_version_on_commit
 
 # `own_mentioned` counts what the ranking counts for the project: a citation of an own domain, or a
 # brand row of an own brand.
@@ -156,6 +159,7 @@ def write_run_stats(team_id: int, run_id: str) -> bool:
         AEORun.objects.for_team(team.id, canonical=True).filter(run_id=run_id).update(
             stats_written_at=started, stats_timezone=team.timezone
         )
+        bump_data_version_on_commit(team.id)
     return True
 
 
@@ -222,3 +226,63 @@ def _discover(team_id: int) -> None:
             """,
             [team_id],
         )
+
+
+def ready(team_id: int) -> bool:
+    """Whether the team's stats cover its history, so a read can sum them. Until the backfill writes every
+    past run, reads count the checks. A run that has not ended is left out: its stats follow every sweep."""
+    team_id = resolve_effective_team_id(team_id)
+    if _undiscovered(team_id):
+        return False
+    return not (
+        AEORun.objects.for_team(team_id, canonical=True)
+        .filter(ended_at__isnull=False, stats_written_at__isnull=True)
+        .exists()
+    )
+
+
+def _in_scope(team_id: int, scope: CheckScope, since: dt.date, until: dt.date) -> QuerySet[AEORunStat]:
+    rows = AEORunStat.objects.for_team(team_id).filter(day__gte=since, day__lte=until)
+    if scope.segment != BrandedSegment.ALL:
+        rows = rows.filter(branded=scope.segment == BrandedSegment.BRANDED)
+    if scope.engine is not None:
+        rows = rows.filter(engine=scope.engine)
+    if scope.topic is not None:
+        rows = rows.filter(topic__iexact=scope.topic)
+    return rows
+
+
+def check_slices(team_id: int, *, scope: CheckScope, since: dt.date, until: dt.date) -> list[Mapping[str, Any]]:
+    """The checks' counts from `since` to `until`, both days included, summed over the runs, per day,
+    engine, topic and branded side. `scope.current_prompts` cannot be read here."""
+    return list(
+        _in_scope(team_id, scope, since, until)
+        .filter(brand_id__isnull=True)
+        .values("day", "engine", "topic", "branded")
+        .annotate(
+            checks=Sum("checks"),
+            failed=Sum("failed"),
+            cited=Sum("cited"),
+            mentioned=Sum("mentioned"),
+            own_mentioned=Sum("own_mentioned"),
+            position_sum=Sum("position_sum"),
+            position_count=Sum("position_count"),
+        )
+        .order_by()
+    )
+
+
+def brand_days(
+    team_id: int, *, brand_ids: list[uuid.UUID], scope: CheckScope, since: dt.date, until: dt.date
+) -> dict[tuple[uuid.UUID | None, dt.date], int]:
+    """Per brand and day, the answers that name or cite the brand."""
+    if not brand_ids:
+        return {}
+    rows = (
+        _in_scope(team_id, scope, since, until)
+        .filter(brand_id__in=brand_ids)
+        .values("brand_id", "day")
+        .annotate(mentioned=Sum("mentioned"))
+        .order_by()
+    )
+    return {(row["brand_id"], row["day"]): row["mentioned"] for row in rows}
