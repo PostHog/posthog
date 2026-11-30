@@ -17,6 +17,7 @@ from django.test import override_settings
 import orjson
 import pyarrow as pa
 import aioboto3
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 from aiobotocore.config import AioConfig
 from asgiref.sync import async_to_sync
@@ -582,7 +583,7 @@ class TestWebhookSourceManager:
         )
         assert sum(part.num_rows for _, part in slices) == len(sizes)
         for _, part in slices:
-            payload_bytes = sum(len(value) for value in part.column("payload_json").to_pylist())
+            payload_bytes = pc.sum(pc.binary_length(part.column("payload_json"))).as_py()
             assert payload_bytes <= limit or part.num_rows == 1
 
     async def test_get_items_yields_nothing_when_no_files(self):
