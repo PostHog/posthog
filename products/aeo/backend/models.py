@@ -244,6 +244,11 @@ class AEOCitationCheck(TeamScopedRootMixin, CreatedMetaFields, UUIDTModel):
         blank=True,
         help_text="When the keywords this check uses were written to `posthog_aeo_check_keyword`, against the whole list. Null until then.",
     )
+    mention_place = models.SmallIntegerField(
+        null=True,
+        blank=True,
+        help_text="1 plus the competitors the answer names before its first own brand, from the catalog its brand rows were last resolved against. Null when the answer names no own brand, and until the brand rows are resolved.",
+    )
 
     brand_sentiment = models.CharField(
         max_length=16,
@@ -263,6 +268,11 @@ class AEOCitationCheck(TeamScopedRootMixin, CreatedMetaFields, UUIDTModel):
     )
 
     cost_usd = models.FloatField(null=True, blank=True, help_text="Engine-reported cost, where the engine reports one.")
+    billed_searches = models.IntegerField(
+        null=True,
+        blank=True,
+        help_text="Web searches the provider billed for this check, where its response says (OpenAI). Null for other engines and for checks recorded before it existed.",
+    )
     gateway_trace_id = models.CharField(
         max_length=64,
         null=True,
