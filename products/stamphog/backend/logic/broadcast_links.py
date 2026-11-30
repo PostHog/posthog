@@ -59,7 +59,7 @@ _CLAIM_SECONDS = 60 * 60
 ALREADY_ASKED_WITH_LINK = "Already asked here: <{permalink}>"
 ALREADY_ASKED = "Someone already asked for reviews on this pull request."
 ALREADY_APPROVED = "Already approved by {login}."
-STAMPHOG_ALREADY_APPROVED = "Stamphog already approved this pull request."
+STAMPHOG_ALREADY_APPROVED = "This pull request is already auto-approved."
 
 
 @frozen

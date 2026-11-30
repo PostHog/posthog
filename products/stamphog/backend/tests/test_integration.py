@@ -4553,7 +4553,7 @@ def _refresh(request: BroadcastRequest, *, decided_head_sha: str = "") -> Broadc
             0,
             False,
             BroadcastRequestStatus.OPEN,
-            "*Stamphog flagged:*\\n• billing change",
+            "*Flagged by auto-approval:*\\n• billing change",
             id="refused",
         ),
         pytest.param(
@@ -4562,7 +4562,7 @@ def _refresh(request: BroadcastRequest, *, decided_head_sha: str = "") -> Broadc
             0,
             False,
             BroadcastRequestStatus.OPEN,
-            "*Stamphog flagged:*\\n• drops a column",
+            "*Flagged by auto-approval:*\\n• drops a column",
             id="escalate",
         ),
         pytest.param(
@@ -4571,7 +4571,7 @@ def _refresh(request: BroadcastRequest, *, decided_head_sha: str = "") -> Broadc
             0,
             False,
             BroadcastRequestStatus.OPEN,
-            "*Needs a person:* it is larger than Stamphog reviews on its own.",
+            "*Needs a person:* it is too large for auto-approval.",
             id="gated_size",
         ),
         pytest.param(
@@ -4589,7 +4589,7 @@ def _refresh(request: BroadcastRequest, *, decided_head_sha: str = "") -> Broadc
             1,
             False,
             BroadcastRequestStatus.OPEN,
-            "*Needs a person:* Stamphog couldn't finish its review.",
+            "*Needs a person:* auto-approval couldn't finish its review.",
             id="failed",
         ),
         pytest.param(
@@ -4610,7 +4610,7 @@ def _refresh(request: BroadcastRequest, *, decided_head_sha: str = "") -> Broadc
             0,
             True,
             BroadcastRequestStatus.OPEN,
-            "*Stamphog flagged:*\\n• billing change",
+            "*Flagged by auto-approval:*\\n• billing change",
             id="refused_without_a_link",
         ),
     ],
@@ -4800,6 +4800,7 @@ def test_a_card_follows_the_pull_request_after_it_is_posted(team, stamphog_chain
     recorder.register_pr(REPO, 172, _silent_review_pr(172, "sha172a"), _pr_files())
     request = _ask_people(team.id, 172, fakes.make_fake_sandbox_class(_refused_engine_output()))
     (card,) = _cards()
+    assert "Flagged by auto-approval" in _rendered(card["blocks"])
     BroadcastRequestParticipant.objects.for_team(team.id).create(
         team_id=team.id, broadcast_request=request, slack_user_id="U0LOOKER", display_name="Lou"
     )
@@ -4822,7 +4823,9 @@ def test_a_card_follows_the_pull_request_after_it_is_posted(team, stamphog_chain
         captured.kwargs["properties"]["stamphog_broadcast_request_new_status"],
     ) == ("open", "approved")
     approved_card = fakes.FakeSlackIntegration.updated_messages[-1]
-    assert "Approved by maintainer" in _rendered(approved_card["blocks"])
+    assert "✅ *Approved by maintainer:*" in _rendered(approved_card["blocks"])
+    # The work is done, so the reasons a person was needed would read as open work.
+    assert "Flagged by auto-approval" not in _rendered(approved_card["blocks"])
     assert not any(block["type"] == "actions" for block in approved_card["blocks"])
 
     # A push makes that approval stale. A delivery such as review_requested can refresh before the review path
@@ -4845,7 +4848,7 @@ def test_a_card_follows_the_pull_request_after_it_is_posted(team, stamphog_chain
     recorder.register_pr(REPO, 172, _silent_review_pr(172, "sha172b", state="closed", merged=True), _pr_files())
     request = _refresh(request)
     assert request.status == BroadcastRequestStatus.MERGED
-    assert "Merged." in _rendered(fakes.FakeSlackIntegration.updated_messages[-1]["blocks"])
+    assert "🟣 *Merged:*" in _rendered(fakes.FakeSlackIntegration.updated_messages[-1]["blocks"])
     assert len(_cards()) == 1
 
     # Slack answers an edit of a deleted card with message_not_found, which no retry can fix.
@@ -5239,7 +5242,7 @@ def test_a_pull_request_link_in_the_broadcast_channel_asks_people_without_a_revi
     assert (card["channel"], card["thread_ts"]) == (BROADCAST_CHANNEL, LINK_TS)
     blocks = _rendered(card["blocks"])
     assert f"Asked by <@{POSTER}>" in blocks
-    assert "Stamphog is reviewing" not in blocks
+    assert "Auto-approval is reviewing" not in blocks
     assert "@posthog stamp --allow-broadcast" in blocks
     (actions,) = [block for block in card["blocks"] if block["type"] == "actions"]
     assert actions["elements"][0]["url"] == f"https://github.com/{REPO}/pull/190"
@@ -5320,7 +5323,7 @@ def test_a_pull_request_link_that_nobody_may_ask_about_stays_silent(
             "Someone already asked for reviews on this pull request.",
             id="active_request_without_a_card",
         ),
-        pytest.param("stamphog_approved", "Stamphog already approved this pull request.", id="stamphog_approved"),
+        pytest.param("stamphog_approved", "This pull request is already auto-approved.", id="stamphog_approved"),
         # A maintainer dismissed the approval on GitHub, which the product DB does not see.
         pytest.param("stamphog_approval_dismissed", None, id="stamphog_approval_dismissed"),
         pytest.param("person_approved", "Already approved by maintainer.", id="person_approved"),

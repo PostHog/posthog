@@ -399,7 +399,7 @@ _DENY_CATEGORY_WORDS = {
     "infra_cicd": "infrastructure or CI",
     "migrations": "database migrations",
     "public_api": "a public API contract",
-    "stamphog_policy": "Stamphog's own policy",
+    "stamphog_policy": "the auto-approval policy",
 }
 
 
@@ -419,8 +419,8 @@ def _refusal(run: ReviewRun | None) -> CardRefusal | None:
     gates = [gate for gate in gate_result.get("gates") or [] if isinstance(gate, dict)]
     failed = {gate.get("gate") for gate in gates if not gate.get("passed", True)}
     if "size" in failed:
-        return CardRefusal(reason="it is larger than Stamphog reviews on its own")
-    return CardRefusal(reason="Stamphog's rules keep this pull request for a person")
+        return CardRefusal(reason="it is too large for auto-approval")
+    return CardRefusal(reason="the auto-approval rules keep this pull request for a person")
 
 
 def _findings(run: ReviewRun | None) -> tuple[str, ...]:
@@ -569,7 +569,7 @@ def _card(
     lookers: list[BroadcastRequestParticipant],
 ) -> BroadcastRequestCard:
     pull_request = request.pull_request
-    shows_reason = status in (BroadcastRequestStatus.OPEN, BroadcastRequestStatus.APPROVED)
+    shows_reason = status == BroadcastRequestStatus.OPEN
     people = _card_people(request, integration_id)
     return BroadcastRequestCard(
         request_id=str(request.id),

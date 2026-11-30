@@ -497,10 +497,10 @@ class SlackDigestEscapingTests(SimpleTestCase):
                 "headline_leads_and_the_footer_carries_the_scope",
                 "Widget changed.",
                 9,
-                "1 of 9 Stamphog-approved merges.",
+                "1 of 9 auto-approved merges.",
             ),
-            ("the_change_line_leads_when_the_model_wrote_no_headline", "", 9, "1 of 9 Stamphog-approved merges."),
-            ("nothing_left_out_names_no_denominator", "", 1, "1 Stamphog-approved merge."),
+            ("the_change_line_leads_when_the_model_wrote_no_headline", "", 9, "1 of 9 auto-approved merges."),
+            ("nothing_left_out_names_no_denominator", "", 1, "1 auto-approved merge."),
         ]
     )
     def test_the_lead_message_states_its_scope_exactly_once(
@@ -529,19 +529,19 @@ class SlackDigestEscapingTests(SimpleTestCase):
                 "a_fallback_never_promotes_an_unreviewed_title",
                 False,
                 "The widget opens on the first click.",
-                "1 of 9 Stamphog-approved merges.",
+                "1 of 9 auto-approved merges.",
             ),
             (
                 "a_line_carrying_a_link_is_not_promoted",
                 True,
                 "See https://evil.example.com for the change.",
-                "1 of 9 Stamphog-approved merges.",
+                "1 of 9 auto-approved merges.",
             ),
             (
                 "a_scheme_less_host_slack_would_autolink_is_not_promoted",
                 True,
                 "See www.evil.example for the change.",
-                "1 of 9 Stamphog-approved merges.",
+                "1 of 9 auto-approved merges.",
             ),
             (
                 "a_line_naming_a_file_is_still_promoted",
@@ -731,9 +731,9 @@ class BroadcastRequestCardTests(SimpleTestCase):
         (reason,) = [
             block["text"]["text"]
             for block in card_blocks(self._card(findings=(finding,)))
-            if block["type"] == "section" and "Stamphog flagged" in block["text"]["text"]
+            if block["type"] == "section" and "Flagged by auto-approval" in block["text"]["text"]
         ]
-        assert reason == f"*Stamphog flagged:*\n{expected}"
+        assert reason == f"*Flagged by auto-approval:*\n{expected}"
 
 
 class DigestConfigFetchTests(SimpleTestCase):

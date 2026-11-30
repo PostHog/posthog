@@ -54,7 +54,7 @@ ACTIONS_BLOCK_ID = "stamphog_broadcast_actions"
 _SOURCE = "stamphog"
 ALLOW_BROADCAST_HINT = (
     "Next time, comment `@posthog stamp --allow-broadcast` on the pull request, or set `allow_broadcast` "
-    "in the MCP review request. Stamphog reviews it first and posts in this channel only if it doesn't approve."
+    "in the MCP review request. Auto-approval reviews it first and posts here only if it doesn't approve."
 )
 # Enough findings to say why stamphog did not approve. The full review is on the pull request.
 _MAX_FINDINGS = 5
@@ -67,13 +67,16 @@ _MAX_PERMALINK_CHARS = 512
 # Slack renders a mention only for an id of this shape, so any other stored value is shown as text.
 _SLACK_USER_ID = re.compile(r"^[UW][A-Z0-9]{2,}$")
 
-_STATUS_LINES: dict[BroadcastRequestStatus, str] = {
-    # A new run can start at the same head, for example after new evidence, so this line names no commits.
-    BroadcastRequestStatus.PENDING: "Stamphog is reviewing again.",
-    BroadcastRequestStatus.STAMPHOG_APPROVED: "✅ Stamphog approved the new commits. No review needed.",
-    BroadcastRequestStatus.MERGED: "Merged.",
-    BroadcastRequestStatus.CLOSED: "Closed without merging.",
+# Every state leads the first line, so a person scrolling the channel reads it at the left edge.
+_STATE_LABELS: dict[BroadcastRequestStatus, str] = {
+    BroadcastRequestStatus.OPEN: "👀 *Review wanted:*",
+    BroadcastRequestStatus.PENDING: "👀 *Review wanted:*",
+    BroadcastRequestStatus.STAMPHOG_APPROVED: "✅ *New commits auto-approved:*",
+    BroadcastRequestStatus.MERGED: "🟣 *Merged:*",
+    BroadcastRequestStatus.CLOSED: "⚫ *Closed without merging:*",
 }
+# A new run can start at the same head, for example after new evidence, so this line names no commits.
+_REVIEWING_AGAIN = "Auto-approval is reviewing again."
 # People can still say they will look while stamphog reviews new commits.
 _STATUSES_WITH_BUTTONS = frozenset({BroadcastRequestStatus.OPEN, BroadcastRequestStatus.PENDING})
 
@@ -178,7 +181,7 @@ def _link(url: str, label: str) -> str:
 def _heading(card: BroadcastRequestCard) -> str:
     """The ask and the title, then one line with the link, the size, an author who did not ask, and who GitHub asked."""
     title = escape_slack_mrkdwn(clip_text(card.title, _MAX_TITLE_CHARS))
-    first_line = f"👀 *Review wanted:* {title}" if card.status in _STATUSES_WITH_BUTTONS else f"*{title}*"
+    first_line = f"{state} {title}" if (state := _state_label(card)) else f"*{title}*"
     meta = [_link(card.pr_url, f"{card.repository}#{card.pr_number}"), _size(card)]
     if not card.asked_by_author and (card.author_slack_user_id or card.author_login):
         meta.append(f"by {_mention_or_name(card.author_slack_user_id, card.author_login)}")
@@ -187,10 +190,10 @@ def _heading(card: BroadcastRequestCard) -> str:
     return clip_text(f"{first_line}\n{' · '.join(meta)}", MAX_SECTION_CHARS)
 
 
-def _status_line(card: BroadcastRequestCard) -> str:
+def _state_label(card: BroadcastRequestCard) -> str:
     if card.status == BroadcastRequestStatus.APPROVED:
-        return f"✅ Approved by {escape_slack_mrkdwn(card.approved_by_login)}"
-    return _STATUS_LINES.get(card.status, "")
+        return f"✅ *Approved by {escape_slack_mrkdwn(card.approved_by_login)}:*"
+    return _STATE_LABELS.get(card.status, "")
 
 
 def _size(card: BroadcastRequestCard) -> str:
@@ -228,7 +231,7 @@ def _refusal_line(refusal: CardRefusal) -> str:
 
 def _reason(card: BroadcastRequestCard) -> str:
     if card.stamphog_failed:
-        return "*Needs a person:* Stamphog couldn't finish its review."
+        return "*Needs a person:* auto-approval couldn't finish its review."
     # A gate refusal's note speaks to the author, so the gate result says it for the reviewer instead.
     if card.refusal is not None:
         return _refusal_line(card.refusal)
@@ -238,7 +241,7 @@ def _reason(card: BroadcastRequestCard) -> str:
         f"• {escape_slack_mrkdwn(_clip_at_sentence(finding, _MAX_FINDING_CHARS))}"
         for finding in card.findings[:_MAX_FINDINGS]
     ]
-    return clip_text("*Stamphog flagged:*\n" + "\n".join(lines), MAX_SECTION_CHARS)
+    return clip_text("*Flagged by auto-approval:*\n" + "\n".join(lines), MAX_SECTION_CHARS)
 
 
 def _asked_by(card: BroadcastRequestCard) -> str:
@@ -302,12 +305,12 @@ def _verbatim(block: dict[str, Any]) -> dict[str, Any]:
 
 def card_blocks(card: BroadcastRequestCard) -> list[dict[str, Any]]:
     blocks: list[dict[str, Any]] = [section_block(_heading(card))]
-    if status_line := _status_line(card):
-        blocks.append(section_block(status_line))
-    if reason := _reason(card):
-        blocks.append(section_block(reason))
+    if card.status == BroadcastRequestStatus.PENDING:
+        blocks.append(section_block(_REVIEWING_AGAIN))
     if card.note:
         blocks.append(section_block(clip_text(f"*Note*\n{escape_slack_mrkdwn(card.note)}", MAX_SECTION_CHARS)))
+    if reason := _reason(card):
+        blocks.append(section_block(reason))
     context = [line for line in (_asked_by(card), _looking(card)) if line]
     blocks.extend(context_block(line) for line in context)
     if card.status in _STATUSES_WITH_BUTTONS:
@@ -556,7 +559,7 @@ def ping_lookers(card: BroadcastRequestCard, channel_id: str, ts: str, *, review
         return
     text = f"{' '.join(mentions)} new commits were pushed."
     if reviewing:
-        text += " Stamphog is reviewing them."
+        text += " Auto-approval is reviewing them."
     try:
         post_message(_slack(card.team_id, card.integration_id), channel_id, [section_block(text)], text, thread_ts=ts)
     except Exception as e:
