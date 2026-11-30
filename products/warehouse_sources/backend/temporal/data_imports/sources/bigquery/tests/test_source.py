@@ -969,7 +969,7 @@ def test_bigquery_rejects_non_google_token_uri_before_building_credentials(token
             False,
         ),
         (
-            # The project itself — not just the dataset — doesn't exist or was deleted. Distinct
+            # The project itself does not exist or was deleted, not only the dataset. Distinct
             # from the dataset-not-found case above, which names an existing project.
             NotFound(
                 "GET https://bigquery.googleapis.com/bigquery/v2/projects/my-project/datasets/"

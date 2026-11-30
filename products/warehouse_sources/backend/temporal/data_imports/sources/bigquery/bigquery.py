@@ -185,7 +185,7 @@ BIGQUERY_DATASET_NOT_FOUND_ERROR = (
 BIGQUERY_PROJECT_NOT_FOUND_ERROR = (
     "BigQuery couldn't find the Google Cloud project this source references. It may have been "
     "deleted, or the Project ID in your service account key file (or the configured dataset "
-    "project) may be incorrect — verify the project exists in Google Cloud and correct the "
+    "project) may be incorrect. Verify the project exists in Google Cloud and correct the "
     "project details in your source configuration."
 )
 
@@ -1035,7 +1035,7 @@ def classify_bigquery_validation_error(e: Exception) -> str:
         return BIGQUERY_DATASET_NOT_FOUND_ERROR
     if "Make sure it references valid GCP project" in message:
         # `list_tables` (the connection check below) raises this `NotFound` when the project
-        # itself — not just the dataset — doesn't exist or was deleted, e.g. "... Project <id>
+        # itself does not exist or was deleted, not only the dataset, e.g. "... Project <id>
         # is not found. Make sure it references valid GCP project that hasn't been deleted.".
         # Distinct from the dataset-not-found case above, which names an existing project.
         return BIGQUERY_PROJECT_NOT_FOUND_ERROR
