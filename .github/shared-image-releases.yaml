@@ -2532,15 +2532,12 @@ filters:
         - products/alerts/backend/investigation_episode.py
         - products/alerts/backend/llm_detector_limits.py
         - products/alerts/backend/platform_insight_alert.py
-        - products/alerts/backend/platform_alert_reads.py
-        - products/alerts/backend/platform_cutover.py
-        - products/alerts/backend/platform_investigation_detail.py
-        - products/alerts/backend/platform_source_cycle.py
         - 'products/alerts/backend/models/**'
         - products/alerts_platform/backend/facade/api.py
         - products/alerts_platform/backend/facade/contracts.py
         - products/alerts_platform/backend/facade/delivery_slo.py
         - products/alerts_platform/backend/facade/enums.py
+        - products/alerts_platform/backend/facade/lifecycle.py
         - products/alerts_platform/backend/facade/scheduling.py
         - products/alerts_platform/backend/logic/platform_reads.py
         - 'products/alerts_platform/backend/models/**'
@@ -2548,7 +2545,9 @@ filters:
         - '!products/notifications/backend/tests/**'
         - '!products/notifications/backend/facade/testing.py'
         - products/access_control/backend/property_access_control.py
+        - products/access_control/backend/facade/api.py
         - products/access_control/backend/facade/user_access_control.py
+        - products/access_control/backend/facade/subject_access_control.py
         - products/access_control/backend/facade/property_access.py
         - products/access_control/backend/facade/contracts.py
         - products/access_control/backend/facade/enums.py
@@ -2641,14 +2640,18 @@ filters:
         - products/signals/backend/temporal/emitter.py
         - products/signals/backend/temporal/llm.py
         - products/signals/backend/temporal/types.py
+        - products/signals/backend/scout_harness/create_access.py
         - products/signals/backend/contracts.py
         - products/signals/backend/daily_limit.py
         - products/signals/backend/enums.py
         - products/signals/backend/free_trial.py
+        - products/signals/backend/implementation_authorization.py
         - products/signals/backend/llm_spend.py
         - products/signals/backend/models.py
         - products/signals/backend/pricing.py
         - products/signals/backend/quota.py
+        - products/signals/backend/report_access.py
+        - products/signals/backend/report_metric_access.py
         - products/signals/backend/spend.py
         - products/signals/backend/spend_billing.py
         - products/signals/backend/system_one_decision.py
@@ -2673,7 +2676,6 @@ filters:
         - ee/hogai/core/ai_event_truncation.py
         - ee/hogai/llm.py
         - ee/hogai/tool_errors.py
-        - ee/hogai/utils/exceptions.py
         - ee/hogai/utils/feature_flags.py
         - ee/hogai/utils/prompt.py
         - ee/hogai/utils/query.py
@@ -2753,6 +2755,8 @@ filters:
         - posthog/egress/typesafe/transport.py
         - 'posthog/hogql*/**'
         - 'posthog/clickhouse/**'
+        - '!posthog/clickhouse/**/test/**'
+        - '!posthog/clickhouse/cancel_test.py'
         - 'common/hogvm/**'
     dataModelingWorker:
         - *sharedWorkerBase
@@ -2910,6 +2914,8 @@ filters:
         - posthog/egress/typesafe/transport.py
         - 'posthog/hogql*/**'
         - 'posthog/clickhouse/**'
+        - '!posthog/clickhouse/**/test/**'
+        - '!posthog/clickhouse/cancel_test.py'
     ducklakeWorker:
         - *sharedWorkerBase
         - 'products/managed_warehouse/backend/**'
@@ -3071,6 +3077,7 @@ filters:
         - products/subscriptions/backend/models/subscription.py
         - ee/billing/billing_manager.py
         - ee/billing/access_token.py
+        - ee/billing/grants.py
         - ee/billing/quota_limiting.py
         - ee/models/license.py
         - ee/hogai/sandbox/__init__.py
@@ -3240,11 +3247,11 @@ images:
             analytics-platform:
                 repository: posthog-temporal-workers/analytics-platform
                 filter: analyticsPlatformWorker
-                bootstrapPolicyDigest: cf6dc8a9eeb29ed3b6753f4907bcb5ca55ee3623fc3947497ed44c4f4b2fa1e5
+                bootstrapPolicyDigest: d10fc3ef1bc2ce978d9ce477bd424d3d023aea359d9ef94d9e5299fe9c4af5ba
             data-modeling:
                 repository: posthog-temporal-workers/data-modeling
                 filter: dataModelingWorker
-                bootstrapPolicyDigest: f58ffd2a3f893af439b0e47c68c8d5a21bd0685d38b5bdd1a409433a5aa0b47f
+                bootstrapPolicyDigest: b46b5248123c8e13d889f2944ce1b05e0d08453623d287b13030e6b6cf843faa
             ducklake:
                 repository: posthog-temporal-workers/ducklake
                 filter: ducklakeWorker
@@ -3252,4 +3259,4 @@ images:
             tasks-agent:
                 repository: posthog-temporal-workers/tasks-agent
                 filter: tasksAgentWorker
-                bootstrapPolicyDigest: ebc5e20b0542178eaba8fe0396a34e1cafeb624c289a4fe70d695956cbf273e7
+                bootstrapPolicyDigest: 5fe75ce274a6f5210fcf3882df72ef14be01f8afb51acbddf53d99316fa634f0
