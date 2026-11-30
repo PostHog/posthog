@@ -84,10 +84,10 @@ impl Target {
     }
 }
 
-pub fn record_live_target(live: Target) {
+pub fn record_active_target(active: Target) {
     for target in Target::ALL {
-        gauge!("capture_kafka_output_live_target", "target" => target.as_str())
-            .set(if target == live { 1.0 } else { 0.0 });
+        gauge!("capture_kafka_output_active_target", "target" => target.as_str())
+            .set(if target == active { 1.0 } else { 0.0 });
     }
 }
 

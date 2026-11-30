@@ -548,7 +548,7 @@ async fn create_output(
         return Ok((Output::single(NoOpSink::new()), None));
     }
 
-    // With the S3 fallback, the live Kafka producers report to the advisory
+    // With the S3 fallback, the active Kafka producers report to the advisory
     // handle so an unhealthy cluster never gates the pod.
     let kafka_handle = if config.s3_fallback_enabled {
         Some(advisory_handle.expect("kafka advisory handle required for fallback"))

@@ -12,7 +12,7 @@ use metrics::gauge;
 use tracing::{error, info, warn};
 
 use crate::config::{CaptureMode, Config, FallbackOutputsConfig};
-use crate::outputs::{record_live_target, Output, Target};
+use crate::outputs::{record_active_target, Output, Target};
 use crate::producers::{ProducerConfig, ProducerName, ProducerRegistry};
 use crate::sinks::kafka::KafkaSink;
 use crate::sinks::producer::KafkaProducer;
@@ -238,7 +238,7 @@ pub async fn build_kafka_output(
         primary.map_producers(|name| producers.get(*name)),
         config.replay_envelope_compression,
     ));
-    record_live_target(Target::Primary);
+    record_active_target(Target::Primary);
     Ok((output, producers))
 }
 
