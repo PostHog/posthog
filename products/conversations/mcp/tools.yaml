@@ -251,6 +251,21 @@ tools:
                 - distinct_id
                 - created_at
                 - updated_at
+    conversations-tickets-tags-list:
+        operation: conversations_tickets_tags_list
+        enabled: true
+        scopes:
+            - ticket:read
+        annotations:
+            readOnly: true
+            destructive: false
+            idempotent: true
+        list: true
+        title: List support ticket tags
+        description: >
+            List the names of the tags on the project's support tickets, in alphabetical order. Pass search to keep
+            only names that contain that text. Before adding a tag with conversations-tickets-update, check here for an
+            existing name and reuse it, so one topic doesn't end up under several spellings.
     conversations-tickets-update:
         operation: conversations_tickets_partial_update
         enabled: true

@@ -50,6 +50,7 @@ from products.conversations.backend.api.ticket_filters import query_params_to_vi
 from products.conversations.backend.api.tickets import (
     MAX_TAGS_ADDED_PER_UPDATE,
     ComposeTicketSerializer,
+    TicketPagination,
     TicketReplyRequestSerializer,
     TicketUpdateRequestSerializer,
     TicketViewSet,
@@ -72,6 +73,7 @@ from products.conversations.backend.reply_dedupe import (
     reserve,
 )
 from products.conversations.backend.services.attachments import CONVERSATIONS_ATTACHMENT_MEDIA_PURPOSE
+from products.dashboards.backend.models.dashboard import Dashboard
 
 from ee.clickhouse.materialized_columns.columns import get_bloom_filter_lower_index_name
 
@@ -1288,6 +1290,112 @@ class TestBulkUpdateTicketTags(APIBaseTest):
             self.assertEqual(change["field"], "tag")
             self.assertEqual(change["action"], "created")
             self.assertEqual(change["after"], "urgent")
+
+
+class TestTicketTagsList(APIBaseTest):
+    def setUp(self):
+        super().setUp()
+        self.tickets = [
+            Ticket.objects.create_with_number(
+                team=self.team,
+                channel_source=Channel.WIDGET,
+                widget_session_id=f"sess-{i}",
+                distinct_id=f"user-{i}",
+                status=Status.NEW,
+            )
+            for i in range(2)
+        ]
+
+    def _list(self, **params: str) -> dict:
+        response = self.client.get(f"/api/projects/{self.team.id}/conversations/tickets/tags/", params)
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        return response.json()
+
+    def _tag(self, obj: Ticket | Dashboard, *names: str) -> None:
+        for name in names:
+            tag, _ = Tag.objects.get_or_create(name=name, team_id=obj.team_id)
+            obj.tagged_items.create(tag=tag)
+
+    def _names(self, **params: str) -> list[str]:
+        return [row["name"] for row in self._list(**params)["results"]]
+
+    def _new_ticket(self, team: Team) -> Ticket:
+        return Ticket.objects.create_with_number(
+            team=team,
+            channel_source=Channel.WIDGET,
+            widget_session_id=f"sess-team-{team.id}",
+            distinct_id="user-elsewhere",
+            status=Status.NEW,
+        )
+
+    def test_lists_each_tag_once_in_name_order(self):
+        self._tag(self.tickets[0], "urgent", "billing")
+        self._tag(self.tickets[1], "billing", "feature-request")
+
+        assert self._names() == ["billing", "feature-request", "urgent"]
+
+    @parameterized.expand(["dashboard", "other_team_ticket", "sibling_environment_ticket", "deleted_ticket"])
+    def test_leaves_out_tags_on_no_visible_ticket_of_this_team(self, case):
+        self._tag(self.tickets[0], "billing")
+        if case == "dashboard":
+            self._tag(Dashboard.objects.create(team=self.team, name="Weekly numbers"), "elsewhere")
+        elif case == "other_team_ticket":
+            other_team = self.create_team_with_organization(organization=Organization.objects.create(name="Other"))
+            self._tag(self._new_ticket(other_team), "elsewhere")
+        elif case == "sibling_environment_ticket":
+            environment = Team.objects.create(
+                organization=self.organization, project=self.project, parent_team=self.team
+            )
+            self._tag(self._new_ticket(environment), "elsewhere")
+        else:
+            self._tag(self.tickets[1], "elsewhere")
+            Ticket.all_objects.filter(id=self.tickets[1].id).update(deleted_at=timezone.now())
+
+        assert self._names() == ["billing"]
+
+    def test_leaves_out_tags_only_on_tickets_the_caller_cannot_open(self):
+        self.organization.available_product_features = [{"key": "access_control", "name": "Access control"}]
+        self.organization.save()
+        AccessControl.objects.create(
+            resource="ticket",
+            resource_id=str(self.tickets[1].id),
+            organization_member=self.user.organization_memberships.get(organization=self.organization),
+            team=self.team,
+            access_level="none",
+        )
+        self._tag(self.tickets[0], "billing", "shared")
+        self._tag(self.tickets[1], "restricted", "shared")
+
+        assert self._names() == ["billing", "shared"]
+
+    @parameterized.expand(
+        [
+            ("substring", "ill", ["billing"]),
+            ("case_insensitive", "URG", ["urgent"]),
+            ("no_match", "nothing", []),
+            ("empty_lists_all", "", ["billing", "urgent"]),
+        ]
+    )
+    def test_search(self, _name, search, expected):
+        self._tag(self.tickets[0], "billing", "urgent")
+
+        assert self._names(search=search) == expected
+
+    def test_pages_with_limit_and_offset(self):
+        self._tag(self.tickets[0], "alpha", "bravo", "charlie")
+
+        page = self._list(limit="2", offset="1")
+
+        assert page["count"] == 3
+        assert [row["name"] for row in page["results"]] == ["bravo", "charlie"]
+
+    def test_limit_is_capped(self):
+        self._tag(self.tickets[0], "alpha", "bravo", "charlie")
+
+        with patch.object(TicketPagination, "max_limit", 2):
+            names = self._names(limit="50")
+
+        assert names == ["alpha", "bravo"]
 
 
 class TestTicketAssignment(APIBaseTest):
@@ -2715,6 +2823,9 @@ class TestTicketPersonalAPIKeyScopes(APIBaseTest):
             ("list_wrong_scope", "list", "get", None, ["insight:read"], status.HTTP_403_FORBIDDEN),
             ("retrieve_wrong_scope", "retrieve", "get", True, ["insight:read"], status.HTTP_403_FORBIDDEN),
             ("unread_count_wrong_scope", "unread_count", "get", None, ["insight:read"], status.HTTP_403_FORBIDDEN),
+            ("tags_with_read", "tags", "get", None, ["ticket:read"], status.HTTP_200_OK),
+            ("tags_with_write", "tags", "get", None, ["ticket:write"], status.HTTP_200_OK),
+            ("tags_wrong_scope", "tags", "get", None, ["insight:read"], status.HTTP_403_FORBIDDEN),
         ]
     )
     def test_read_actions(self, _name, action, method, use_detail, scopes, expected_status):

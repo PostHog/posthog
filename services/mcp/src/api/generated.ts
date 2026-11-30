@@ -89917,6 +89917,20 @@ export namespace Schemas {
       results: TicketMessage[];
     }
 
+    export interface TicketTag {
+      /** Tag name, as it appears on tickets. */
+      name: string;
+    }
+
+    export interface PaginatedTicketTagList {
+      count: number;
+      /** @nullable */
+      next?: string | null;
+      /** @nullable */
+      previous?: string | null;
+      results: TicketTag[];
+    }
+
     /**
      * * `widget` - widget
      * * `email` - email
@@ -144566,6 +144580,22 @@ export namespace Schemas {
      * The initial index from which to return the results.
      */
     offset?: number;
+    };
+
+    export type ConversationsTicketsTagsListParams = {
+    /**
+     * Number of results to return per page.
+     * @maximum 1000
+     */
+    limit?: number;
+    /**
+     * The initial index from which to return the results.
+     */
+    offset?: number;
+    /**
+     * Only return tags whose name contains this text (case-insensitive).
+     */
+    search?: string;
     };
 
     export type ConversationsViewsListParams = {

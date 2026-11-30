@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, Literal, TypedDict, cast
 from django.conf import settings
 from django.core.files.uploadedfile import UploadedFile
 from django.db import transaction
-from django.db.models import Q, QuerySet, Sum
+from django.db.models import Exists, OuterRef, Q, QuerySet, Sum
 from django.http import Http404
 from django.utils import timezone
 
@@ -55,7 +55,7 @@ from posthog.dataclasses import frozen
 from posthog.event_usage import groups, report_user_action
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.impersonation import is_impersonated
-from posthog.models import OrganizationMembership
+from posthog.models import OrganizationMembership, Tag
 from posthog.models.activity_logging.activity_log import Change, Detail, Trigger, log_activity
 from posthog.models.comment import Comment
 from posthog.models.person.person import Person
@@ -733,6 +733,10 @@ class TicketUnreadCountResponseSerializer(serializers.Serializer):
     )
 
 
+class TicketTagSerializer(serializers.Serializer):
+    name = serializers.CharField(help_text="Tag name, as it appears on tickets.")
+
+
 TICKET_ID_PARAM = OpenApiParameter(
     name="id",
     type=OpenApiTypes.STR,
@@ -867,7 +871,7 @@ class _TicketUpdateDiff:
 )
 class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessControlViewSetMixin, viewsets.ModelViewSet):
     scope_object = "ticket"
-    scope_object_read_actions = ["list", "retrieve", "unread_count", "messages", "full_email"]
+    scope_object_read_actions = ["list", "retrieve", "unread_count", "tags", "messages", "full_email"]
     # "create" stays listed so a ticket:write token reaches the create() override below and
     # gets a clear 405 (pointing to the SDK), rather than a misleading "not supported" 403.
     scope_object_write_actions = [
@@ -1593,8 +1597,7 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
         if not self.team.conversations_enabled:
             return Response({"count": 0})
 
-        uac = self.user_access_control
-        is_restricted = bool(uac.blocked_resource_ids_by_scope.get("ticket")) or not uac.has_resource_access("ticket")
+        is_restricted = self._ticket_access_is_restricted()
 
         if not is_restricted:
             cached_count = get_cached_unread_count(team_id)
@@ -1604,7 +1607,7 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
         # Query database - only non-resolved tickets with unread messages
         queryset = Ticket.objects.filter(team_id=team_id).exclude(status="resolved").filter(unread_team_count__gt=0)
         if is_restricted:
-            queryset = uac.filter_queryset_by_access_level(queryset)
+            queryset = self.user_access_control.filter_queryset_by_access_level(queryset)
 
         count = queryset.aggregate(total=Sum("unread_team_count"))["total"] or 0
 
@@ -1612,6 +1615,49 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
             set_cached_unread_count(team_id, count)
 
         return Response({"count": count})
+
+    def _ticket_access_is_restricted(self) -> bool:
+        """Whether access rules hide some of the team's tickets from the caller, so a query must apply them."""
+        uac = self.user_access_control
+        return bool(uac.blocked_resource_ids_by_scope.get("ticket")) or not uac.has_resource_access("ticket")
+
+    @extend_schema(
+        summary="List ticket tags",
+        parameters=[
+            OpenApiParameter(
+                "search",
+                OpenApiTypes.STR,
+                location=OpenApiParameter.QUERY,
+                description="Only return tags whose name contains this text (case-insensitive).",
+            ),
+        ],
+        responses={200: TicketTagSerializer(many=True)},
+    )
+    @action(detail=False, methods=["get"])
+    def tags(self, request, *args, **kwargs):
+        """List the names of the tags on the team's tickets, in alphabetical order.
+
+        A tag counts when at least one ticket the caller can see carries it. Tags used only on
+        other resources, such as insights or dashboards, are left out.
+        """
+        tickets = Ticket.objects.filter(team_id=self.team_id)
+        if self._ticket_access_is_restricted():
+            tickets = self.user_access_control.filter_queryset_by_access_level(tickets)
+
+        # Tags belong to the project's root team, which every environment's tickets share,
+        # so the EXISTS keeps the tags this team's own tickets carry.
+        names = (
+            Tag.objects.filter(team_id=self.team_id)
+            .filter(Exists(tickets.filter(tagged_items__tag=OuterRef("pk"))))
+            .order_by("name")
+            .values_list("name", flat=True)
+        )
+        search = request.query_params.get("search")
+        if search:
+            names = names.filter(name__icontains=search)
+
+        page = self.paginate_queryset(names)
+        return self.get_paginated_response([{"name": name} for name in page])
 
     @extend_schema(
         parameters=[TICKET_ID_PARAM],

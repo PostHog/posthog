@@ -4353,6 +4353,21 @@
             "readOnlyHint": true
         }
     },
+    "conversations-tickets-tags-list": {
+        "description": "List the names of the tags on the project's support tickets, in alphabetical order. Pass search to keep only names that contain that text. Before adding a tag with conversations-tickets-update, check here for an existing name and reuse it, so one topic doesn't end up under several spellings.",
+        "category": "Conversations",
+        "feature": "conversations",
+        "summary": "List support ticket tags",
+        "title": "List support ticket tags",
+        "required_scopes": ["ticket:read"],
+        "api_operations": ["GET /api/projects/{project_id}/conversations/tickets/tags/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+        }
+    },
     "conversations-tickets-update": {
         "description": "Update a support ticket. Can change status (new, open, pending, on_hold, resolved), priority (low, medium, high, critical), assignee, SLA deadline, escalation reason, and tags. Assignee should be an object with type ('user' or 'role') and id, or null to unassign.",
         "category": "Conversations",

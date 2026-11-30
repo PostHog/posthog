@@ -1074,6 +1074,20 @@ export interface ComposeTicketResponseApi {
     ticket_number: number
 }
 
+export interface TicketTagApi {
+    /** Tag name, as it appears on tickets. */
+    name: string
+}
+
+export interface PaginatedTicketTagListApi {
+    count: number
+    /** @nullable */
+    next?: string | null
+    /** @nullable */
+    previous?: string | null
+    results: TicketTagApi[]
+}
+
 export interface TicketUnreadCountResponseApi {
     /**
      * Unread messages across the non-resolved tickets the caller can see.
@@ -1511,6 +1525,22 @@ export type ConversationsTicketsMessagesListParams = {
      * The initial index from which to return the results.
      */
     offset?: number
+}
+
+export type ConversationsTicketsTagsListParams = {
+    /**
+     * Number of results to return per page.
+     * @maximum 1000
+     */
+    limit?: number
+    /**
+     * The initial index from which to return the results.
+     */
+    offset?: number
+    /**
+     * Only return tags whose name contains this text (case-insensitive).
+     */
+    search?: string
 }
 
 export type ConversationsViewsListParams = {

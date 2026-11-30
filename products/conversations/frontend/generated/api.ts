@@ -24,12 +24,14 @@ import type {
     ConversationsTicketsAttachmentsCreateBody,
     ConversationsTicketsListParams,
     ConversationsTicketsMessagesListParams,
+    ConversationsTicketsTagsListParams,
     ConversationsViewsListParams,
     IntercomImportJobApi,
     IntercomImportStartApi,
     PaginatedTicketListApi,
     PaginatedTicketMacroListApi,
     PaginatedTicketMessageListApi,
+    PaginatedTicketTagListApi,
     PaginatedTicketViewListApi,
     PatchedTicketMacroApi,
     PatchedTicketNoteUpdateRequestApi,
@@ -760,6 +762,40 @@ export const conversationsTicketsComposeCreate = async (
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(composeTicketApi),
+    })
+}
+
+export const getConversationsTicketsTagsListUrl = (projectId: string, params?: ConversationsTicketsTagsListParams) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/conversations/tickets/tags/?${stringifiedParams}`
+        : `/api/projects/${projectId}/conversations/tickets/tags/`
+}
+
+/**
+ * List the names of the tags on the team's tickets, in alphabetical order.
+ *
+ * A tag counts when at least one ticket the caller can see carries it. Tags used only on
+ * other resources, such as insights or dashboards, are left out.
+ * @summary List ticket tags
+ */
+export const conversationsTicketsTagsList = async (
+    projectId: string,
+    params?: ConversationsTicketsTagsListParams,
+    options?: RequestInit
+): Promise<PaginatedTicketTagListApi> => {
+    return apiMutator<PaginatedTicketTagListApi>(getConversationsTicketsTagsListUrl(projectId, params), {
+        ...options,
+        method: 'GET',
     })
 }
 
