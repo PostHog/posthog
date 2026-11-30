@@ -4689,6 +4689,8 @@ describe('EmailService', () => {
             expect(headers['X-Note']).toEqual('=?UTF-8?Q?h=C3=A9llo?=')
             expect(headers['In-Reply-To']).toEqual('<parent@mail.example.com>')
             expect(headers['in-reply-to']).toBeUndefined()
+            const names = Object.keys(headers)
+            expect(names.indexOf('X-PostHog-Tracking-Code')).toBeLessThan(names.indexOf('X-Entity-Ref-ID'))
         })
 
         it('attaches the X-PostHog-Tracking-Code header carrying the full signed code', async () => {

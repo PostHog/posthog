@@ -607,6 +607,7 @@ const PRINTABLE_ASCII = /^[\x20-\x7E]*$/
 const RFC_2047_MAX_ENCODED_WORD_LENGTH = 75
 
 // A header the send path sets itself wins, so a caller's List-Unsubscribe can't replace the one marketing mail needs.
+// PostHog's headers go first: SES forwards only the first 10 KB of headers in its event notifications.
 function withCallerHeaders(own: MessageHeader[], headers: Record<string, string> | undefined): MessageHeader[] {
     if (!headers) {
         return own
@@ -620,7 +621,7 @@ function withCallerHeaders(own: MessageHeader[], headers: Record<string, string>
                 ? value
                 : mimeFuncs.encodeWords(value, 'Q', RFC_2047_MAX_ENCODED_WORD_LENGTH),
         }))
-    return [...callerHeaders, ...own]
+    return [...own, ...callerHeaders]
 }
 
 function cleanDisplayName(name: string | undefined): string {
