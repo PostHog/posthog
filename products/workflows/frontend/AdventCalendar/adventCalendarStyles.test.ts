@@ -1,7 +1,11 @@
 import fs from 'fs'
 import path from 'path'
 import postcss, { AtRule, Root } from 'postcss'
+import { createElement, createRef } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { fileURLToPath, pathToFileURL } from 'url'
+
+import { AdventFlowSnow } from './flow/AdventFlowSnow'
 
 const { compileString }: { compileString: (source: string, options: object) => { css: string } } = require('sass')
 
@@ -96,6 +100,27 @@ describe('advent calendar styles', () => {
             expect(problems).toEqual([])
         }
     )
+
+    test('the flow stage snow runs at most three animations however many flakes it draws', () => {
+        const snow = sheets.find((sheet) => sheet.name === path.join('flow', 'AdventFlowSnow.scss'))
+        const animated: string[] = []
+        snow?.root.walkDecls(/^animation(-name)?$/, (declaration) => {
+            if (declaration.value !== 'none') {
+                animated.push((declaration.parent as { selector: string }).selector)
+            }
+        })
+        const container = document.createElement('div')
+        container.innerHTML = renderToStaticMarkup(
+            createElement(AdventFlowSnow, { stage: createRef(), isOpening: false })
+        )
+
+        const running = container.querySelectorAll(animated.join(',')).length
+        expect([container.querySelectorAll('.AdventFlowSnow__flake').length > 3, running > 0, running <= 3]).toEqual([
+            true,
+            true,
+            true,
+        ])
+    })
 
     test('the flow stage column cannot scroll while a door opens', () => {
         const stage = sheets.find((sheet) => sheet.name === path.join('flow', 'AdventFlowStage.scss'))

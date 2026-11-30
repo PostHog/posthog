@@ -15,6 +15,7 @@ import { AdventFlowCard } from './AdventFlowCard'
 import { AdventFlowEdges } from './AdventFlowEdges'
 import { AdventFlowFit, adventFlowOrientation } from './adventFlowFit'
 import { AdventFlowEdge, AdventFlowLayout, adventFlowLayout, AdventFlowNode } from './adventFlowLayout'
+import { AdventFlowSnow } from './AdventFlowSnow'
 import { AdventFlowExitNote, AdventFlowStep, AdventFlowStepProps } from './AdventFlowStep'
 import { useAdventFlowHover } from './useAdventFlowHover'
 import { useAdventFlowViewport } from './useAdventFlowViewport'
@@ -119,6 +120,7 @@ export function AdventFlowStage({
             style={{ ...adventPaletteStyle(), ...gridOf(fit), ...OPENING_STYLE }}
             data-attr="advent-stage"
         >
+            <AdventFlowSnow stage={ref} isOpening={!!revealingDoor} />
             {zoom > 0 && (
                 <>
                     <div
