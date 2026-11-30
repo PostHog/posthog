@@ -124,7 +124,13 @@
         "creating-surveys": {
             "audience": "customer"
         },
+        "debugging-experiments": {
+            "audience": "customer"
+        },
         "debugging-failed-data-quality-checks": {
+            "audience": "customer"
+        },
+        "debugging-surveys": {
             "audience": "customer"
         },
         "designing-email-templates": {
@@ -264,6 +270,9 @@
             "feature_flag": "metrics"
         },
         "investigating-replay": {
+            "audience": "customer"
+        },
+        "investigating-web-vitals": {
             "audience": "customer"
         },
         "linking-errors-to-traces": {

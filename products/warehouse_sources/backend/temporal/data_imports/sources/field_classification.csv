@@ -951,7 +951,7 @@ Partnerize,application_key user_api_key publisher_id,,,,,partnerize
 Patreon,,,,,,patreon
 Pax8,,,,,,pax8
 PayFit,api_key,,,,,pay-fit
-PayPal,,,,,,pay-pal
+PayPal,environment client_id client_secret,,,,,pay-pal
 Paychex,,,,,,paychex
 Paylocity,,,,,,paylocity
 Paymob,,,,,,paymob
@@ -1363,7 +1363,7 @@ Vultr,api_key,,,,,vultr
 WHMCS,,,,,,whmcs
 WPSOffice,,,,,,wps-office
 Waiteraid,,,,,,waiteraid
-WalmartMarketplace,,,,,,walmart-marketplace
+WalmartMarketplace,client_id client_secret,,,,,walmart-marketplace
 Wasabi,api_key,,,,,wasabi
 Watchmode,api_key,,,,,watchmode
 Waydev,api_key,,,,,waydev

@@ -67,6 +67,7 @@ export function ShareWidget({
     unknownLabel = UNKNOWN,
     setupEmptyState,
     sensitive = false,
+    defaultView = 'over-time',
 }: {
     title: string
     description?: ReactNode
@@ -92,8 +93,10 @@ export function ShareWidget({
     setupEmptyState?: ReactNode
     /** Keeps the row labels, such as people's emails, out of session replay. */
     sensitive?: boolean
+    /** The view the card opens on. */
+    defaultView?: ShareView
 }): JSX.Element {
-    const [view, setView] = useState<ShareView>('over-time')
+    const [view, setView] = useState<ShareView>(defaultView)
     const [expanded, setExpanded] = useState(false)
 
     const { named, other, unknown } = useMemo(() => {
@@ -159,12 +162,14 @@ export function ShareWidget({
     )
     const overTimeSeries = useMemo<ShareOverTimeSeries[]>(
         () =>
-            folded.map((s) => ({
-                key: s.label,
-                label: s.label === UNKNOWN ? unknownLabel : s.label === OTHER ? s.label : labelOf(s.label),
-                color: colorOf(s.label),
-                data: s.data,
-            })),
+            [...folded]
+                .sort((a, b) => sum(b.data) - sum(a.data))
+                .map((s) => ({
+                    key: s.label,
+                    label: s.label === UNKNOWN ? unknownLabel : s.label === OTHER ? s.label : labelOf(s.label),
+                    color: colorOf(s.label),
+                    data: s.data,
+                })),
         [folded, colorOf, labelOf, unknownLabel]
     )
 
