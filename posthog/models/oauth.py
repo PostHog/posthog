@@ -968,6 +968,19 @@ def has_live_third_party_oauth_access(user: "User") -> bool:
     return User.objects.filter(pk=user.pk).filter(has_refresh_token | has_access_token).exists()
 
 
+CLAUDE_CHAT_CONNECTOR_CLIENT_IDS: tuple[str, ...] = (
+    "https://claude.ai/oauth/mcp-oauth-client-metadata",
+    "https://claude.ai/oauth/mcp-oauth-client-metadata/confidential_client",
+)
+
+
+def has_live_claude_chat_connector_oauth_access(user: "User") -> bool:
+    connector = {"application__client_id__in": CLAUDE_CHAT_CONNECTOR_CLIENT_IDS}
+    has_refresh_token = Exists(live_oauth_refresh_tokens(user).filter(**connector))
+    has_access_token = Exists(live_oauth_access_tokens(user).filter(**connector))
+    return User.objects.filter(pk=user.pk).filter(has_refresh_token | has_access_token).exists()
+
+
 def lock_oauth_connection(*, user_id: int, application_id: uuid.UUID) -> None:
     """Serialize token minting against session revocation for one (user, application) pair.
 
