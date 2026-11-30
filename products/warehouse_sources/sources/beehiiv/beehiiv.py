@@ -103,9 +103,18 @@ def beehiiv_source(
         "request_timeout": REQUEST_TIMEOUT_SECONDS,
     }
 
+    initial_paginator_state: Optional[dict[str, Any]] = None
+    if resumable_source_manager.can_resume():
+        resume_config = resumable_source_manager.load_state()
+        if resume_config is not None and resume_config.paginator_state:
+            initial_paginator_state = resume_config.paginator_state
+
+    def save_checkpoint(state: Optional[dict[str, Any]]) -> None:
+        if state:
+            resumable_source_manager.save_state(BeehiivResumeConfig(paginator_state=state))
+
     if endpoint_config.fanout is not None:
-        # No resume hook: per-parent resume state lists every completed parent path and is
-        # rewritten after each child page, so it grows with the number of parents.
+        resume_fanout = endpoint_config.resume_fanout
         items: Iterable[Any] = cast(
             Iterable[Any],
             build_dependent_resource(
@@ -120,6 +129,8 @@ def beehiiv_source(
                 parent_endpoint_extra=_list_endpoint_extra(endpoint_config.fanout.parent_name),
                 child_endpoint_extra=_list_endpoint_extra(endpoint),
                 child_params_extra=endpoint_config.params,
+                resume_hook=save_checkpoint if resume_fanout else None,
+                initial_paginator_state=initial_paginator_state if resume_fanout else None,
             ),
         )
         return _source_response(endpoint, items)
@@ -129,16 +140,6 @@ def beehiiv_source(
         "resource_defaults": {"write_disposition": "replace"},
         "resources": [get_resource(endpoint, publication_id)],
     }
-
-    initial_paginator_state: Optional[dict[str, Any]] = None
-    if resumable_source_manager.can_resume():
-        resume_config = resumable_source_manager.load_state()
-        if resume_config is not None and resume_config.paginator_state:
-            initial_paginator_state = resume_config.paginator_state
-
-    def save_checkpoint(state: Optional[dict[str, Any]]) -> None:
-        if state:
-            resumable_source_manager.save_state(BeehiivResumeConfig(paginator_state=state))
 
     resource = rest_api_resource(
         config,

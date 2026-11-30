@@ -31,6 +31,9 @@ class BeehiivEndpointConfig:
     incremental_fields: list[IncrementalField] = field(default_factory=list)
     default_incremental_field: str | None = None
     page_size: int = PAGE_SIZE
+    # Fan-out resume state lists every finished parent, so only fan-outs with few parents and
+    # large children opt in.
+    resume_fanout: bool = False
 
 
 def _fanout(parent_name: str, parent_id_column: str) -> DependentEndpointConfig:
@@ -220,6 +223,7 @@ _FANOUT_ENDPOINTS: dict[str, BeehiivEndpointConfig] = {
         partition_key="created_at",
         params={"direction": "asc"},
         fanout=_fanout("NewsletterLists", "newsletter_list_id"),
+        resume_fanout=True,
     ),
 }
 

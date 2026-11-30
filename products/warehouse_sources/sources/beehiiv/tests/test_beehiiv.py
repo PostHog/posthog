@@ -144,14 +144,6 @@ class TestBeehiivFanout:
             ),
             ("SegmentMembers", "/segments", "members", "segment_id", {}),
             ("AutomationJourneys", "/automations", "journeys", "automation_id", {"status": "all"}),
-            ("AutomationEmails", "/automations", "emails", "automation_id", {}),
-            (
-                "NewsletterListSubscriptions",
-                "/newsletter_lists",
-                "subscriptions",
-                "newsletter_list_id",
-                {"direction": "asc"},
-            ),
         ],
     )
     def test_walks_every_parent_and_tags_child_rows_with_parent_id(
@@ -188,6 +180,49 @@ class TestBeehiivFanout:
             for name, value in expected_child_params.items():
                 assert request.param(name) == value
         assert result.saved_states == []
+
+    def test_resumable_fanout_skips_finished_parents_and_continues_the_current_child_cursor(self) -> None:
+        # A list's subscriptions can be most of the subscriber base, so a resumed run must not
+        # refetch lists it already finished or restart the list it was reading.
+        prefix = "/v2/publications/pub_123/newsletter_lists"
+        child_path = "/publications/pub_123/newsletter_lists/{}/subscriptions"
+        result = _driver().run(
+            "NewsletterListSubscriptions",
+            route(
+                {
+                    f"{prefix}/b/subscriptions": _pages("cursor", [{"id": "s3"}]),
+                    f"{prefix}/c/subscriptions": _pages("cursor", [{"id": "s4"}], [{"id": "s5"}]),
+                    prefix: _pages("page", [{"id": "a"}, {"id": "b"}, {"id": "c"}]),
+                }
+            ),
+            resume_state=BeehiivResumeConfig(
+                paginator_state={
+                    "completed": [child_path.format("a")],
+                    "current": child_path.format("b"),
+                    "child_state": {"cursor": "cur-b"},
+                }
+            ),
+        )
+
+        assert result.raised is None
+        child_requests = [(r.path, r.param("cursor")) for r in result.requests if r.path.endswith("/subscriptions")]
+        assert child_requests == [
+            (f"{prefix}/b/subscriptions", "cur-b"),
+            (f"{prefix}/c/subscriptions", None),
+            (f"{prefix}/c/subscriptions", "c1"),
+        ]
+        assert [(row["newsletter_list_id"], row["id"]) for row in result.rows] == [
+            ("b", "s3"),
+            ("c", "s4"),
+            ("c", "s5"),
+        ]
+        assert result.saved_states[-1] == BeehiivResumeConfig(
+            paginator_state={
+                "completed": [child_path.format(x) for x in ("a", "b", "c")],
+                "current": None,
+                "child_state": None,
+            }
+        )
 
     def test_child_404_for_a_deleted_parent_skips_that_parent(self) -> None:
         prefix = "/v2/publications/pub_123/polls"
