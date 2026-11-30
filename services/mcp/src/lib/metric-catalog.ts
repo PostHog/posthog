@@ -1,11 +1,12 @@
-import METRIC_CHANGE_EXAMPLE_EMPTY from '@/templates/sections/metric-change-example-empty.md'
-import METRIC_CHANGE_EXAMPLE from '@/templates/sections/metric-change-example.md'
-import METRIC_EXAMPLE_CLI_CLAUDE from '@/templates/sections/metric-example-cli-claude.md'
-import METRIC_EXAMPLE_CLI_EMPTY from '@/templates/sections/metric-example-cli-empty.md'
-import METRIC_EXAMPLE_CLI from '@/templates/sections/metric-example-cli.md'
-import METRIC_ROUTING_EMPTY from '@/templates/sections/metric-routing-empty.md'
-import METRIC_ROUTING from '@/templates/sections/metric-routing.md'
 import type { MetricCatalogContent } from '@/tools/types'
+
+import METRIC_CHANGE_EXAMPLE_EMPTY from 'products/data_catalog/mcp/instructions/metric-change-example-empty.md'
+import METRIC_CHANGE_EXAMPLE from 'products/data_catalog/mcp/instructions/metric-change-example.md'
+import METRIC_EXAMPLE_CLI_CLAUDE from 'products/data_catalog/mcp/instructions/metric-example-cli-claude.md'
+import METRIC_EXAMPLE_CLI_EMPTY from 'products/data_catalog/mcp/instructions/metric-example-cli-empty.md'
+import METRIC_EXAMPLE_CLI from 'products/data_catalog/mcp/instructions/metric-example-cli.md'
+import METRIC_ROUTING_EMPTY from 'products/product_analytics/mcp/instructions/metric-routing-empty.md'
+import METRIC_ROUTING from 'products/product_analytics/mcp/instructions/metric-routing.md'
 
 export const METRIC_LIST_TOOL = 'metric-list'
 

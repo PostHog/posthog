@@ -121,7 +121,7 @@ Keep shared code minimal to avoid tight coupling.
 
 Beyond `backend/` + `frontend/` + `manifest.tsx` + `package.json`, most products also carry:
 
-- `mcp/` — MCP tool definitions (`tools.yaml`) and UI apps (the majority of products expose these)
+- `mcp/` — MCP tool definitions (`tools.yaml`), UI apps, and the product's sections of the MCP server instructions (`instructions/`) (the majority of products expose these)
 - `skills/` — published agent skills for the product (many products). A skill that needs a repository checkout goes in `.agents/skills/` (see `/writing-skills`)
 
 And anything else attributable to a single product — nest it here rather than in a top-level dir:
