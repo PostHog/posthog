@@ -42,6 +42,7 @@ from products.access_control.backend.facade.user_access_control import UserAcces
 
 from ee.billing.billing_manager import (
     BillingManager,
+    BillingServiceError,
     BillingServiceResponseError,
     PublishedBillingError,
     http_session,
@@ -117,14 +118,6 @@ class BillingQueryRejected(APIException):
     status_code = status.HTTP_400_BAD_REQUEST
     default_code = "billing_query_rejected"
     default_detail = "Billing could not answer this request. Adjust the filters and try again."
-
-
-class BillingServiceError(APIException):
-    """Billing failed or answered in a shape the proxy does not recognise."""
-
-    status_code = status.HTTP_502_BAD_GATEWAY
-    default_code = "billing_service_error"
-    default_detail = "Billing could not answer this request. Try again in a moment."
 
 
 class PaymentAuthorizationRejected(APIException):
@@ -1320,7 +1313,7 @@ class BillingViewset(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         scoped_team_ids = self._scoped_team_ids_for_usage_spend_request(request, organization, {})
         try:
             res = self.get_billing_manager().get_usage_team_options(organization)
-        except PublishedBillingError:
+        except (PublishedBillingError, BillingServiceError):
             raise
         except Exception as e:  # noqa: BLE001 - an unpublished failure here empties the filter
             logger.warning("billing_team_options_unavailable", organization_id=str(organization.id), error=str(e)[:200])

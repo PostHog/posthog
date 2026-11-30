@@ -22,6 +22,7 @@ import jwt
 import requests
 import structlog
 from requests import JSONDecodeError
+from rest_framework import status
 from rest_framework.exceptions import APIException, NotAuthenticated, NotFound, PermissionDenied, Throttled
 
 from posthog.cloud_utils import get_cached_instance_license
@@ -329,6 +330,14 @@ def public_billing_message(body: object) -> str | None:
     return None
 
 
+class BillingServiceError(APIException):
+    """Billing failed or answered in a shape the proxy does not recognise."""
+
+    status_code = status.HTTP_502_BAD_GATEWAY
+    default_code = "billing_service_error"
+    default_detail = "Billing could not answer this request. Try again in a moment."
+
+
 class PublishedBillingError(APIException):
     """A client error billing explicitly wrote for the PostHog caller."""
 
@@ -350,9 +359,9 @@ class PublishedBillingError(APIException):
             # Keep the codes that PostHog clients already use to choose their next action.
             if billing_code in BILLING_GUIDANCE_ERRORS or billing_code == BillingManagedByProviderError.default_code:
                 code = billing_code
-        elif status_code in (401, 403):
+        elif status_code == 403:
             self.default_type = "authentication_error"
-            code = "permission_denied" if status_code == 403 else "authentication_failed"
+            code = "permission_denied"
         elif status_code == 404:
             code = "not_found"
         elif status_code == 429:
@@ -366,11 +375,7 @@ def _raise_for_organization_error(res: requests.Response, *, map_not_found: bool
 
     Published guidance goes to the caller. Unmarked refusals use the local mapping below.
     """
-    from ee.api.billing import (  # noqa: PLC0415 - circular import
-        BILLING_GUIDANCE_ERRORS,
-        BillingQueryRejected,
-        BillingServiceError,
-    )
+    from ee.api.billing import BILLING_GUIDANCE_ERRORS, BillingQueryRejected  # noqa: PLC0415 - circular import
 
     if res.status_code >= 500:
         # A billing failure, including a response billing could not build. It is not the caller's
@@ -455,6 +460,9 @@ def handle_billing_service_error(
         raise BillingServiceRateLimited(wait=wait)
 
     if message:
+        if res.status_code == 401:
+            # PostHog minted the upstream credential. A 401 here would make clients refresh their own token.
+            raise BillingServiceError()
         # The spending-limit view verifies that a validation error names a submitted field.
         if not (
             defer_field_errors

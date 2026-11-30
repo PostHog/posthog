@@ -337,6 +337,23 @@ class TestUnlicensedBillingAPI(APIBaseTest):
 
 
 class TestBillingAPI(APILicensedTest):
+    @parameterized.expand([("/api/billing/get_invoices",), ("/api/billing/usage/team_options/",)])
+    @patch("ee.billing.billing_manager.http_session.get")
+    def test_published_billing_401_does_not_challenge_the_caller(self, path: str, mock_get: MagicMock) -> None:
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
+        mock_get.return_value = MagicMock(
+            status_code=401,
+            json=MagicMock(return_value={"extra": {"public_message": "Reconnect your billing account."}}),
+        )
+
+        response = self.client.get(path)
+
+        self.assertEqual(response.status_code, status.HTTP_502_BAD_GATEWAY)
+        self.assertEqual(response.json()["code"], "billing_service_error")
+        self.assertEqual(response.json()["detail"], "Billing could not answer this request. Try again in a moment.")
+        self.assertNotIn("WWW-Authenticate", response.headers)
+
     def test_billing_fails_for_old_license_type(self):
         self.license.key = "test_key"
         self.license.save()
@@ -3351,17 +3368,6 @@ class TestBillingGetInvoicesAccess(APILicensedTest):
         self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
         self.assertEqual(response.json()["detail"], message)
         self.assertNotIn("Internal diagnostic", response.content.decode())
-
-    def test_invoices_preserve_an_explicitly_published_401(self, mock_get):
-        self._set_level(OrganizationMembership.Level.ADMIN)
-        mock_get.return_value = MagicMock(
-            status_code=401,
-            json=MagicMock(return_value={"extra": {"public_message": "Reconnect your billing account."}}),
-        )
-        response = self.client.get("/api/billing/get_invoices")
-        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
-        self.assertEqual(response.json()["detail"], "Reconnect your billing account.")
-        self.assertIn("WWW-Authenticate", response.headers)
 
     def _get_invoices(self, mock_get: MagicMock, owner_only_billing: bool) -> Any:
         mock_get.return_value.status_code = 200
