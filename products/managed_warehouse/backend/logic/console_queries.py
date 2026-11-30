@@ -113,8 +113,17 @@ def _history_row(r: dict[str, Any], member_names: dict[int, str], team_names: di
 def cancel_query(organization_id: str, query_id: str, *, principal: str | None = None) -> None:
     """Cancel a running query. With ``principal``, hogtower refuses unless the query runs as that principal."""
     call_control_plane(
-        lambda: hogtower.cancel_query(organization_id, query_id, principal=principal), not_found=QueryNotFoundError
+        lambda: hogtower.cancel_query(organization_id, query_id, principal=principal),
+        not_found=QueryNotFoundError,
+        expect_json=False,
     )
+
+
+def get_table_data_bytes(organization_id: str) -> dict[tuple[str, str], int]:
+    """Stored data bytes per (schema, table). Skips the maintenance request that ``get_storage_overview`` makes."""
+    body = call_control_plane(lambda: hogtower.list_storage_tables(organization_id))
+    with malformed_body_guard():
+        return {(str(t["schema"]), str(t["table"])): int(t.get("data_bytes") or 0) for t in body.get("tables", [])}
 
 
 def get_storage_overview(organization_id: str) -> StorageOverview:

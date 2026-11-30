@@ -5,6 +5,8 @@ import time_machine
 from posthog.test.base import BaseTest
 from unittest.mock import MagicMock, patch
 
+from parameterized import parameterized
+
 from posthog.models import Organization, OrganizationMembership, User
 
 from products.managed_warehouse.backend import tasks
@@ -144,7 +146,21 @@ class TestBudgetAlerts(BaseTest):
         context = self.email_cls.call_args.kwargs["template_context"]
         assert context["usage_url"].endswith(f"/project/{self.team.id}/warehouse/usage")
 
-    def test_failed_send_keeps_the_claim_so_it_is_not_retried(self):
-        self.email_cls.return_value.send.side_effect = RuntimeError("smtp down")
-        assert self._run("55", JULY) == 1
+    def test_failed_send_releases_the_claim_so_the_next_check_retries_with_the_same_key(self):
+        self.email_cls.return_value.send.side_effect = [RuntimeError("smtp down"), None]
         assert self._run("55", JULY) == 0
+        self.row.refresh_from_db()
+        assert self.row.budget_alert_threshold is None
+        assert self._run("55", JULY) == 1
+        keys = [call.kwargs["campaign_key"] for call in self.email_cls.call_args_list]
+        assert len(keys) == 2 and keys[0] == keys[1]
+
+    @parameterized.expand([("jump_over_all", "105", "40", 100), ("jump_over_two", "85", "40", 80)])
+    def test_a_jump_sends_only_the_highest_threshold_and_claims_the_lower_ones(
+        self, _name, jump_to, then_lower, expected
+    ):
+        assert self._run(jump_to, JULY) == 1
+        assert self._subjects() == [f"Your warehouse spend reached {expected}% of your monthly budget"]
+        assert self._run("55", JULY) == 0
+        assert self._run(then_lower, JULY) == 0
+        assert len(self.email_cls.call_args_list) == 1

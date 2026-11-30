@@ -39,7 +39,7 @@ __all__ = [
     "get_max_scan_bytes_per_query",
     "get_storage_overview",
     "is_console_enabled",
-    "is_own_sql_editor_principal",
+    "own_sql_editor_principal_team_id",
     "list_query_history",
     "update_console_settings",
 ]
@@ -106,12 +106,13 @@ def get_max_scan_bytes_per_query(organization_id: str) -> int | None:
     return console_usage.get_max_scan_bytes_per_query(organization_id)
 
 
-def is_own_sql_editor_principal(principal: str, *, organization_id: str, user_id: int) -> bool:
-    """Whether ``principal`` is the SQL editor principal of ``user_id`` on a project of the organization."""
+def own_sql_editor_principal_team_id(principal: str, *, organization_id: str, user_id: int) -> int | None:
+    """The project of ``principal`` when it is the SQL editor principal of ``user_id`` on a project of the organization."""
     match = SQL_EDITOR_PRINCIPAL.fullmatch(principal)
     if match is None or int(match.group("user_id")) != user_id:
-        return False
-    return Team.objects.filter(pk=int(match.group("team_id")), organization_id=organization_id).exists()
+        return None
+    team_id = int(match.group("team_id"))
+    return team_id if Team.objects.filter(pk=team_id, organization_id=organization_id).exists() else None
 
 
 def list_logins(organization_id: str) -> list[WarehouseLogin]:
