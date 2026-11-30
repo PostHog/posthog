@@ -2,7 +2,7 @@ import asyncio
 import datetime as dt
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NoReturn
 
 from temporalio import activity, workflow
 from temporalio.common import RetryPolicy, SearchAttributeKey, WorkflowIDReusePolicy
@@ -49,7 +49,7 @@ with workflow.unsafe.imports_passed_through():
     from products.alerts_platform.backend.delivery.handoff import deliver_handoff
     from products.alerts_platform.backend.delivery.routing import deliver_routes
     from products.alerts_platform.backend.delivery.thread_store import PENDING_CLAIM_TTL, ThreadBusy
-    from products.alerts_platform.backend.delivery.transport import RefusedEverywhere
+    from products.alerts_platform.backend.delivery.transport import FailedAtDestinations, RefusedEverywhere
     from products.alerts_platform.backend.facade.contracts import (
         AlertBatchKey,
         AlertDeliveryRequest,
@@ -97,6 +97,7 @@ SOURCE_DISPATCH_HEADROOM = dt.timedelta(seconds=1)
 NOOP_EVALUATION_TIMEOUT = dt.timedelta(seconds=75)
 
 THREAD_BUSY = "AlertsPlatformThreadBusy"
+FAILED_AT_DESTINATIONS = "AlertsPlatformFailedAtDestinations"
 # One attempt can wait up to 3s for a lagging announcement (`read_announcement`) and then spend up to
 # 8s on a webhook's connect and read timeouts (`wire.py`). Below that sum, Temporal times the attempt
 # out while the send still runs, and the retry finds the thread claimed.
@@ -209,6 +210,23 @@ async def _log_refused_everywhere(request: AlertDeliveryRequest, error: RefusedE
     )
 
 
+async def _raise_failed_at_destinations(request: AlertDeliveryRequest, error: FailedAtDestinations) -> NoReturn:
+    """Retries the send, typed so the workflow ends without a failure once the retries run out.
+
+    Every failed send was the destination's fault, such as a webhook answering 503, so a retry can
+    pass. When none does, only the destination's owner can fix it, and a failed workflow would page
+    the platform for it. Non-reportable for the same reason.
+    """
+    await LOGGER.ainfo(
+        "alerts_platform_delivery_failed_at_destinations",
+        source=request.source.value,
+        configuration_id=request.configuration_id,
+        evaluation_key=request.evaluation_key,
+        error=str(error),
+    )
+    raise NonReportableApplicationError(str(error), type=FAILED_AT_DESTINATIONS) from error
+
+
 @activity.defn
 async def alerts_platform_deliver_preview_activity(request: AlertDeliveryRequest) -> None:
     """Sends what one evaluation decided, for an alert the platform owns.
@@ -235,6 +253,8 @@ async def alerts_platform_deliver_preview_activity(request: AlertDeliveryRequest
     except RefusedEverywhere as error:
         await _log_refused_everywhere(request, error)
         return
+    except FailedAtDestinations as error:
+        await _raise_failed_at_destinations(request, error)
     if not outcome.live:
         await LOGGER.ainfo(
             "alerts_platform_delivery_preview",
@@ -273,6 +293,8 @@ async def alerts_platform_deliver_routes_activity(request: AlertDeliveryRequest)
     except RefusedEverywhere as error:
         await _log_refused_everywhere(request, error)
         return
+    except FailedAtDestinations as error:
+        await _raise_failed_at_destinations(request, error)
     if sent:
         await LOGGER.ainfo(
             "alerts_platform_routed_delivered",
@@ -352,6 +374,10 @@ async def _send_waiting_out_busy_threads(
             )
             return
         except ActivityError as error:
+            # The direct cause only. A timeout that ends the retries wraps the attempt failure before
+            # it, and a timeout is the platform's to fix.
+            if isinstance(error.cause, ApplicationError) and error.cause.type == FAILED_AT_DESTINATIONS:
+                return
             cause = unwrap_temporal_cause(error)
             if cause is None or cause.type != THREAD_BUSY:
                 raise
@@ -371,6 +397,8 @@ async def alerts_platform_deliver_handoff_activity(request: AlertDeliveryRequest
         raise NonReportableApplicationError(str(error), type=THREAD_BUSY, non_retryable=True) from error
     except RefusedEverywhere as error:
         await _log_refused_everywhere(request, error)
+    except FailedAtDestinations as error:
+        await _raise_failed_at_destinations(request, error)
 
 
 # A workflow of its own rather than a branch in the delivery workflow's activities: a worker that

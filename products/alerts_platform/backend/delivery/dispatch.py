@@ -25,10 +25,12 @@ from products.alerts_platform.backend.delivery.transport import (
     DeliveryTransport,
     DestinationMisconfigured,
     DestinationRefused,
+    DestinationUnavailable,
     MessageHandle,
-    RefusedEverywhere,
     RootEditor,
     RootImageEditor,
+    at_destination,
+    delivery_failure,
 )
 from products.alerts_platform.backend.facade.contracts import (
     NO_LATE_IMAGE,
@@ -77,6 +79,7 @@ class SendTally:
         self._busy: list[str] = []
         self._failures: list[str] = []
         self._retryable = False
+        self._at_destinations_only = True
 
     @property
     def problems(self) -> int:
@@ -92,10 +95,12 @@ class SendTally:
         except DeliveryError as error:
             self._failures.append(str(error))
             self._retryable = self._retryable or not isinstance(error, DestinationMisconfigured)
+            self._at_destinations_only = self._at_destinations_only and at_destination(error)
         except Exception as error:
             # Named by class only, because an exception's text can carry a credential URL.
             self._failures.append(type(error).__name__)
             self._retryable = True
+            self._at_destinations_only = False
         else:
             if counted:
                 self.sent += 1
@@ -106,7 +111,7 @@ class SendTally:
         if self._busy:
             raise ThreadBusy("; ".join([*self._busy, *self._failures]))
         if self._failures:
-            failed = DeliveryError if self._retryable else RefusedEverywhere
+            failed = delivery_failure(retryable=self._retryable, at_destinations_only=self._at_destinations_only)
             raise failed(f"{len(self._failures)} {noun}(s) failed: " + "; ".join(self._failures))
 
 
@@ -236,6 +241,8 @@ def _send(
             outcome = "ambiguous"
         elif isinstance(error, DestinationMisconfigured):
             outcome = "misconfigured"
+        elif isinstance(error, DestinationUnavailable):
+            outcome = "unavailable"
         else:
             outcome = "failed"
         safe_record(increment_deliveries, message.source.value, transport.provider, DeliveryPath.NATIVE.value, outcome)

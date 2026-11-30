@@ -17,7 +17,13 @@ from urllib3.exceptions import ProtocolError
 
 from posthog.security.pinned_requests import SSRFBlockedError, pinned_session
 
-from products.alerts_platform.backend.delivery.transport import DeliveryAmbiguous, DeliveryError, DestinationRefused
+from products.alerts_platform.backend.delivery.transport import (
+    DeliveryAmbiguous,
+    DeliveryError,
+    DestinationMisconfigured,
+    DestinationRefused,
+    DestinationUnavailable,
+)
 
 # Request Timeout and Too Many Requests: the destination accepts this request at another time.
 _RETRYABLE_CLIENT_ERRORS: Final = frozenset({408, 429})
@@ -95,7 +101,7 @@ def post_json(
             refused = _is_owner_refusal(status, response, owner_refusals)
             response.close()
     except SSRFBlockedError:
-        raise DeliveryError(
+        raise DestinationMisconfigured(
             f"The {display_name} destination URL points to an address PostHog does not send to."
         ) from None
     except requests.RequestException as error:
@@ -111,6 +117,12 @@ def post_json(
         refusal = f"The {display_name} destination refused the message with status {status}."
         if refused:
             raise DestinationRefused(refusal)
+        # Redirects are not followed, so a destination that answers with one refuses every send
+        # until its owner points the alert at the final URL.
+        if 300 <= status < 400:
+            raise DestinationMisconfigured(refusal)
+        if status >= 500 or status in _RETRYABLE_CLIENT_ERRORS:
+            raise DestinationUnavailable(refusal)
         raise DeliveryError(refusal)
 
 
