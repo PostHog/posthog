@@ -7,7 +7,7 @@ import { QuillTableSkeleton } from 'lib/components/QuillTableSkeleton/QuillTable
 import { TaxonomicFilterGroupType } from 'lib/components/TaxonomicFilter/types'
 import { ExpandableConfig, LemonTableColumn, Sorting } from 'lib/lemon-ui/LemonTable'
 
-import { DataTableColumnMenu } from '~/queries/nodes/DataTable/dataTableColumnMenu'
+import { DataTableColumnMenu } from '~/queries/nodes/DataTable/buildDataTableColumnMenu'
 import { DataTableRow } from '~/queries/nodes/DataTable/dataTableLogic'
 import { AnyDataNode } from '~/queries/schema/schema-general'
 

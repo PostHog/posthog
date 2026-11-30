@@ -650,6 +650,7 @@ function useExpandColumn<TData>(expandable: boolean): ColumnDef<TData, unknown> 
                         size="icon-xs"
                         variant="default"
                         aria-label={row.getIsExpanded() ? 'Hide details' : 'Show details'}
+                        tooltip={row.getIsExpanded() ? 'Hide details' : 'Show details'}
                         aria-expanded={row.getIsExpanded()}
                         onClick={row.getToggleExpandedHandler()}
                     >

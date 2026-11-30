@@ -17,9 +17,6 @@ import { RecordingPlayerType } from 'lib/components/ViewRecordingButton/ViewReco
 import { IconLink } from 'lib/lemon-ui/icons'
 import { getCurrentTeamId } from 'lib/utils/getAppContext'
 import { newInternalTab } from 'lib/utils/newInternalTab'
-import { insightUrlForEvent } from 'scenes/insights/utils'
-import { QuillArchiveSurveyResponseItem } from 'scenes/surveys/components/QuillArchiveSurveyResponseItem'
-import { isSurveyResponseEvent } from 'scenes/surveys/utils'
 import { teamLogic } from 'scenes/teamLogic'
 
 import { EventType } from '~/types'
@@ -36,16 +33,18 @@ import {
 export function QuillEventRowActions({
     event,
     hideRecordingButton,
+    insightUrl,
+    surveyArchiveItem,
 }: {
     event: EventType
     hideRecordingButton?: boolean
+    insightUrl?: string
+    /** The survey response's archive row, for a survey response event. */
+    surveyArchiveItem?: React.ReactNode
 }): JSX.Element {
     const { currentTeam } = useValues(teamLogic)
-    const insightUrl = insightUrlForEvent(event)
     const issueUrl = errorTrackingIssueUrlForEvent(event)
     const traceUrl = llmTraceUrlForEvent(event)
-    const canArchiveSurveyResponse =
-        isSurveyResponseEvent(event.event, event.properties) && !!event.uuid && !!event.properties.$survey_id
     const hasLinks = !!issueUrl || !!traceUrl || !!insightUrl
 
     return (
@@ -80,12 +79,7 @@ export function QuillEventRowActions({
                                 Create action from event
                             </DropdownMenuItem>
                         ) : null}
-                        {canArchiveSurveyResponse ? (
-                            <QuillArchiveSurveyResponseItem
-                                surveyId={event.properties.$survey_id}
-                                responseUuid={event.uuid as string}
-                            />
-                        ) : null}
+                        {surveyArchiveItem}
                         {event.uuid && event.timestamp ? (
                             <DropdownMenuItem onClick={() => copyEventLink(event)} data-attr="events-table-event-link">
                                 <IconLink />

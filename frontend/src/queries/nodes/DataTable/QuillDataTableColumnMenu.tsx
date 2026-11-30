@@ -6,7 +6,7 @@ import { Button, Popover, PopoverContent, PopoverTrigger, Separator } from '@pos
 import { TaxonomicFilterGroupType } from 'lib/components/TaxonomicFilter/types'
 import { TaxonomicPopover } from 'lib/components/TaxonomicPopover/TaxonomicPopover'
 
-import { DataTableColumnMenu } from '~/queries/nodes/DataTable/dataTableColumnMenu'
+import { DataTableColumnMenu } from '~/queries/nodes/DataTable/buildDataTableColumnMenu'
 import { AnyDataNode } from '~/queries/schema/schema-general'
 
 /** The quill table's column header menu: the same entries as the Lemon menu, behind a "…" button beside the title. */

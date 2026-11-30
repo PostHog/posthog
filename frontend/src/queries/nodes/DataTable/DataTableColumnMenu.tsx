@@ -5,7 +5,7 @@ import { TaxonomicPopover } from 'lib/components/TaxonomicPopover/TaxonomicPopov
 import { LemonButton } from 'lib/lemon-ui/LemonButton'
 import { LemonDivider } from 'lib/lemon-ui/LemonDivider'
 
-import { DataTableColumnMenu as DataTableColumnMenuModel } from '~/queries/nodes/DataTable/dataTableColumnMenu'
+import { DataTableColumnMenu as DataTableColumnMenuModel } from '~/queries/nodes/DataTable/buildDataTableColumnMenu'
 import { AnyDataNode } from '~/queries/schema/schema-general'
 
 /** The Lemon table's column header menu. */

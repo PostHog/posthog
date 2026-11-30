@@ -14,7 +14,7 @@ import {
 } from '~/queries/schema/schema-general'
 import { InsightLogicProps, TrendResult } from '~/types'
 
-import { ColumnFeature } from './nodes/DataTable/dataTableColumnMenu'
+import { ColumnFeature } from './nodes/DataTable/buildDataTableColumnMenu'
 import { DataTableRow } from './nodes/DataTable/dataTableLogic'
 import { SampleRowsSource } from './nodes/DataTable/sampleRows'
 import { BIVisualizationNode } from './schema/schema-business-intelligence'

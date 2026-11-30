@@ -23,7 +23,7 @@ import { WebTileHeader } from 'scenes/web-analytics/WebTileHeader'
 
 import { isSharedView } from '~/exporter/exporterViewLogic'
 import { dataNodeLogic } from '~/queries/nodes/DataNode/dataNodeLogic'
-import { ColumnFeature } from '~/queries/nodes/DataTable/dataTableColumnMenu'
+import { ColumnFeature } from '~/queries/nodes/DataTable/buildDataTableColumnMenu'
 import { insightVizDataNodeKey } from '~/queries/nodes/InsightViz/insightVizKeys'
 import { Query } from '~/queries/Query/Query'
 import {

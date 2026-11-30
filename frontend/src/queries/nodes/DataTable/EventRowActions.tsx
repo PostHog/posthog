@@ -35,7 +35,21 @@ export function EventRowActions({
     const quillSurface = useQuillSurface()
 
     if (quillSurface) {
-        return <QuillEventRowActions event={event} hideRecordingButton={hideRecordingButton} />
+        // The insight link and the survey row come from feature code, which only this file may import.
+        return (
+            <QuillEventRowActions
+                event={event}
+                hideRecordingButton={hideRecordingButton}
+                insightUrl={insightUrlForEvent(event)}
+                surveyArchiveItem={
+                    isSurveyResponseEvent(event.event, event.properties) &&
+                    event.uuid &&
+                    event.properties.$survey_id ? (
+                        <ArchiveSurveyButton surveyId={event.properties.$survey_id} responseUuid={event.uuid} />
+                    ) : null
+                }
+            />
+        )
     }
 
     return (

@@ -82,7 +82,7 @@ Rules:
 - `rowProps` adds attributes to a row's `<tr>`, such as a `data-attr` or a CSS variable in `style`. Its `className` merges with the table's, and its `onClick` runs before `onRowClick`.
 - `footer` adds a full-width row after the last record, for a control such as "Load more". An empty table hides it.
 - `loading` shows a bar at the top of the table while new rows load and keeps the current rows in place. Pass it as a boolean from the first render, so the table never remounts when loading starts.
-- `fullWidth` needs exactly one column with `meta: { expand: true }` to decide which column stretches.
+- `fullWidth` spreads the spare width across the columns, as a classic table does. To give all of it to one column instead, mark that column `meta: { expand: true }`.
 - `meta: { headerActions }` puts controls after a column's label or sort button, such as a menu of column actions. It sits beside the sort button, never inside it.
 - Sorting is client-side and on by default — click header toggles asc → desc → off. Opt out per column with `enableSorting: false`. A column needs an `accessorKey` or `accessorFn` to sort.
 - A list sorted on the server passes `sorting` and `onSortingChange`. The table then keeps the rows in the order of `data`, only reports the clicks, and has no "off" state. Use `sortDescFirst` on a column to start at desc. `meta: { sortDataAttr }` sets the `data-attr` of the column's sort button.
