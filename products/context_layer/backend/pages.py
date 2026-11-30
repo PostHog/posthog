@@ -13,6 +13,8 @@ import posixpath
 from datetime import UTC, datetime
 from pathlib import Path
 
+from django.core.cache import cache
+
 from posthog.dataclasses import frozen
 from posthog.models.scoping import team_scope
 from posthog.models.team.team import Team
@@ -55,6 +57,7 @@ class WikiSearchHit:
     path: str
     title: str
     excerpt: str
+    status: str
 
 
 @frozen
@@ -170,8 +173,25 @@ _SEARCH_STOPWORDS = frozenset(
 
 def search_pages(organization_id: uuid.UUID | str, query: str, *, limit: int) -> list[WikiSearchHit]:
     """Content pages ranked by how many of the query's words they contain, title matches first."""
-    paths = [path for path in get_tree(organization_id).paths if is_run_content_path(path)]
-    return rank_pages({path: get_page(organization_id, path).content for path in paths}, query, limit=limit)
+    head_sha = store.get_config(organization_id).head_sha
+    paths = get_safe_cache(_tree_cache_key(organization_id, head_sha))
+    contents: dict[str, str] = {}
+    if paths is not None:
+        keys = {_page_cache_key(organization_id, head_sha, path): path for path in paths if is_run_content_path(path)}
+        try:
+            cached = cache.get_many(list(keys))
+        except Exception:
+            cached = {}
+        contents = {
+            keys[key]: value["content"]
+            for key, value in cached.items()
+            if isinstance(value, dict) and "content" in value
+        }
+    if paths is None or len(contents) < sum(1 for path in paths if is_run_content_path(path)):
+        # One checkout serves the whole search, even when the cache cannot keep what it warms.
+        warmed = _warm_cache(organization_id)
+        contents = {path: page.content for path, page in warmed.pages.items() if is_run_content_path(path)}
+    return rank_pages(contents, query, limit=limit)
 
 
 def rank_pages(pages: dict[str, str], query: str, *, limit: int) -> list[WikiSearchHit]:
@@ -194,7 +214,9 @@ def rank_pages(pages: dict[str, str], query: str, *, limit: int) -> list[WikiSea
         first = min(lowered_body.index(term) for term in matched)
         start = max(0, first - SEARCH_EXCERPT_CHARS // 4)
         excerpt = body[start : start + SEARCH_EXCERPT_CHARS].strip()
-        scored.append((score, WikiSearchHit(path=path, title=title, excerpt=excerpt)))
+        status = _frontmatter_value(content, "status")
+        hit = WikiSearchHit(path=path, title=title, excerpt=excerpt, status=status or "active")
+        scored.append((score, hit))
     scored.sort(key=lambda item: (-item[0], item[1].path))
     return [hit for _, hit in scored[:limit]]
 

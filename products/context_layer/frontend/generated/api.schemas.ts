@@ -304,6 +304,19 @@ export interface WikiPageProposalWriteApi {
     base_head: string
 }
 
+/**
+ * * `active` - Active
+ * * `superseded` - Superseded
+ * * `historical` - Historical
+ */
+export type WikiPageStatusEnumApi = (typeof WikiPageStatusEnumApi)[keyof typeof WikiPageStatusEnumApi]
+
+export const WikiPageStatusEnumApi = {
+    Active: 'active',
+    Superseded: 'superseded',
+    Historical: 'historical',
+} as const
+
 export interface WikiSearchHitApi {
     /** Repo-relative path of the page, for example `areas/analytics.md`. */
     path: string
@@ -311,6 +324,12 @@ export interface WikiSearchHitApi {
     title: string
     /** The passage around the first match, without frontmatter. */
     excerpt: string
+    /** The page's lifecycle status. A superseded or historical page no longer applies.
+     *
+     * * `active` - Active
+     * * `superseded` - Superseded
+     * * `historical` - Historical */
+    status: WikiPageStatusEnumApi
 }
 
 /**

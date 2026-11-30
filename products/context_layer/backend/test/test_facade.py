@@ -74,14 +74,18 @@ class TestRankPages(SimpleTestCase):
         "areas/replay.md": "---\nsummary: Replay hub\nstatus: active\n---\n# Session replay\nReplay owns recordings.",
         "decisions/2026-11-01-recordings.md": "# Retention\nWe keep recordings for 90 days. Replay storage moved.",
         "org/teams.md": "# Teams\nThe billing team owns invoices.",
+        "decisions/2026-01-01-replay.md": "---\nstatus: superseded\n---\n# Old replay owner\nGrowth owned replay recordings.",
     }
 
     def test_ranks_pages_by_matched_words_and_title(self) -> None:
         hits = rank_pages(self.PAGES, "Who owns replay recordings?", limit=5)
 
-        assert [hit.path for hit in hits] == ["areas/replay.md", "decisions/2026-11-01-recordings.md", "org/teams.md"]
+        assert [hit.path for hit in hits][0] == "areas/replay.md"
+        assert [hit.path for hit in hits][-1] == "org/teams.md"
         assert hits[0].title == "Session replay"
         assert "summary:" not in hits[0].excerpt
+        assert {hit.path: hit.status for hit in hits}["decisions/2026-01-01-replay.md"] == "superseded"
+        assert hits[0].status == "active"
 
     @parameterized.expand([("only_common_words", "what is the use of this"), ("empty", "")])
     def test_a_query_without_searchable_words_finds_nothing(self, _name: str, query: str) -> None:

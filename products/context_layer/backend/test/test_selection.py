@@ -27,6 +27,7 @@ from posthog.llm.system_one import (
     SystemOneResult,
     parse_system_one_response,
 )
+from posthog.llm.system_one_client import GATEWAY_MAX_QUESTIONS, GatewaySystemOneClient
 from posthog.models.organization import Organization
 from posthog.models.team.team import Team
 from posthog.models.user import User
@@ -372,7 +373,12 @@ class TestSelection(SimpleTestCase):
     @parameterized.expand([("enabled", True), ("outside_the_rollout", False)])
     def test_wiki_pages_are_searched_only_where_the_context_layer_is_enabled(self, _name: str, enabled: bool) -> None:
         self.rows["context_layer/agent/search/"] = [
-            {"path": "decisions/2026-11-01-activation.md", "title": "Activation", "excerpt": "Activation means a run."}
+            {
+                "path": "decisions/2026-11-01-activation.md",
+                "title": "Activation",
+                "excerpt": "Activation means a run.",
+                "status": "superseded",
+            }
         ]
         self.wiki_enabled.return_value = enabled
         with patch("products.context_layer.backend.selection.posthoganalytics.capture") as capture:
@@ -386,9 +392,88 @@ class TestSelection(SimpleTestCase):
         self.assertEqual("wiki" in rendered, enabled)
         if enabled:
             self.assertEqual(
-                rendered["wiki"]["reference"], "context-wiki-page-retrieve: path=decisions/2026-11-01-activation.md"
+                rendered["wiki"]["reference"],
+                "task-context-wiki-page-retrieve: path=decisions/2026-11-01-activation.md",
             )
+            self.assertEqual(json.loads(rendered["wiki"]["text"])["status"], "superseded")
         self.assertNotIn("2026-11-01-activation", json.dumps(capture.call_args.kwargs["properties"]["candidates"]))
+
+    def test_more_candidates_than_one_gateway_request_takes_are_reranked_in_batches(self) -> None:
+        gateway = GatewaySystemOneClient(
+            url="https://gateway.example.com", api_key="key", headers={}, model="m", timeout=5
+        )
+        questions_per_call: list[int] = []
+
+        def decide(*, state: dict[str, JsonValue], questions: dict[str, Question]) -> SystemOneResult:
+            gateway._validate_questions(questions)
+            questions_per_call.append(len(questions))
+            return self.decide(state=state, questions=questions)
+
+        self.model.decide.side_effect = decide
+        self.wiki_enabled.return_value = True
+        self.rows["llm_skills/search/"] = [{"name": f"skill-{i}", "description": "Activation"} for i in range(10)]
+        self.rows["business_knowledge/documents/search/"] = [
+            {
+                "chunk_id": f"chunk-{i}",
+                "document_title": "Activation",
+                "content": f"Activation {i}",
+                "is_generated": False,
+                "document_id": f"doc-{i}",
+                "ordinal": i,
+            }
+            for i in range(8)
+        ]
+        self.rows["context_layer/agent/search/"] = [
+            {
+                "path": f"areas/activation-{i}.md",
+                "title": "Activation",
+                "excerpt": f"Activation {i}",
+                "status": "active",
+            }
+            for i in range(5)
+        ]
+        self.rows["data_catalog/metrics/"] = [
+            {
+                "id": f"metric-{i}",
+                "name": f"activation-{i}",
+                "description": "Activation",
+                "definition": "count()",
+                "unit": "users",
+                "status": "approved",
+                "is_drifted": False,
+            }
+            for i in range(8)
+        ]
+        self.rows["data_catalog/certifications/"] = [
+            {
+                "id": f"cert-{i}",
+                "target_name": f"events-{i}",
+                "notes": "Activation",
+                "proposed_status": "trusted",
+                "status": "approved",
+            }
+            for i in range(3)
+        ]
+        self.rows["data_catalog/relationship_proposals/"] = [
+            {
+                "id": f"join-{i}",
+                "source_table_name": f"events-{i}",
+                "joining_table_name": "accounts",
+                "source_table_key": "id",
+                "joining_table_key": "id",
+                "reasoning": "Activation",
+                "status": "proposed",
+            }
+            for i in range(3)
+        ]
+
+        result = self.selector.prepare(time.monotonic() + 60)
+
+        self.assertEqual(result.reason, "selected")
+        self.assertTrue(result.context)
+        rerank_calls = questions_per_call[1:]
+        self.assertEqual(sum(rerank_calls), 37)
+        self.assertTrue(all(count <= GATEWAY_MAX_QUESTIONS for count in rerank_calls))
 
     @parameterized.expand([(403,), (404,), (429,), (503,), (302,)])
     def test_denied_or_failed_sources_preserve_other_results(self, status: int) -> None:

@@ -22,7 +22,7 @@ from posthog.dataclasses import frozen
 from posthog.event_usage import groups
 from posthog.helpers.trigram_search import MAX_SEARCH_LENGTH, normalize_search_term
 from posthog.llm.system_one import JsonValue, NoulAnswer, NoulQuestion
-from posthog.llm.system_one_client import build_system_one_client
+from posthog.llm.system_one_client import GATEWAY_MAX_QUESTIONS, build_system_one_client
 from posthog.models.scoping import team_scope
 from posthog.models.user import User
 
@@ -70,7 +70,7 @@ SOURCE_DESCRIPTIONS: dict[SourceKind, str] = {
     "wiki": (
         "A page of the organization's context wiki: its decisions, owners, product areas, and team or channel notes. "
         "Useful when the request depends on why something was decided, who owns it, or how a team works. "
-        "Current code and data outrank it."
+        "A page with status superseded or historical no longer applies. Current code and data outrank it."
     ),
 }
 GATE = NoulQuestion(
@@ -337,8 +337,8 @@ class ContextSelector:
         elif kind == "wiki":
             identifier = str(row["path"])
             title = str(row["title"])
-            payload = {"path": identifier, "excerpt": row["excerpt"]}
-            reference = f"context-wiki-page-retrieve: path={identifier}"
+            payload = {"path": identifier, "status": row["status"], "excerpt": row["excerpt"]}
+            reference = f"task-context-wiki-page-retrieve: path={identifier}"
         elif kind == "business_knowledge":
             identifier = str(row["chunk_id"])
             title = str(row["document_title"])
@@ -457,9 +457,14 @@ class ContextSelector:
         return answer.probability
 
     def rerank(self, candidates: list[Candidate], deadline: float) -> list[tuple[Candidate, float]]:
-        if not candidates:
-            return []
-        keyed = {f"candidate_{i}": candidate for i, candidate in enumerate(candidates)}
+        # The gateway takes a bounded number of questions per request, and each candidate is one question.
+        scored: list[tuple[Candidate, float]] = []
+        for start in range(0, len(candidates), GATEWAY_MAX_QUESTIONS):
+            scored.extend(self.rerank_batch(candidates[start : start + GATEWAY_MAX_QUESTIONS], start, deadline))
+        return scored
+
+    def rerank_batch(self, candidates: list[Candidate], offset: int, deadline: float) -> list[tuple[Candidate, float]]:
+        keyed = {f"candidate_{offset + i}": candidate for i, candidate in enumerate(candidates)}
         client = self.decision_client(deadline, "rerank")
         answers = client.decide(
             state={

@@ -1,5 +1,7 @@
 from typing import Any
 
+from django.db import models
+
 from rest_framework import serializers
 
 from products.context_layer.backend.facade.api import DREAM_BRANCH_RE, PAGE_MAX_BYTES
@@ -70,11 +72,21 @@ class WikiSearchQuerySerializer(serializers.Serializer):
     )
 
 
+class WikiPageStatus(models.TextChoices):
+    ACTIVE = "active", "Active"
+    SUPERSEDED = "superseded", "Superseded"
+    HISTORICAL = "historical", "Historical"
+
+
 class WikiSearchHitSerializer(serializers.Serializer):
     path = serializers.CharField(help_text="Repo-relative path of the page, for example `areas/analytics.md`.")
     title = serializers.CharField(help_text="The page's first heading, or its path when it has none.")
     excerpt = serializers.CharField(
         allow_blank=True, help_text="The passage around the first match, without frontmatter."
+    )
+    status = serializers.ChoiceField(
+        choices=WikiPageStatus.choices,
+        help_text="The page's lifecycle status. A superseded or historical page no longer applies.",
     )
 
 

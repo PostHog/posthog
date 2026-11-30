@@ -369,8 +369,8 @@ class TestContextLayerAPI(APIBaseTest):
 
         response = self.client.get(f"{self.agent_url}/search/", {"search": "analytics dashboards"})
         assert response.status_code == 200, response.content
-        assert [(hit["path"], hit["title"]) for hit in response.json()["results"]] == [
-            ("areas/analytics.md", "Analytics")
+        assert [(hit["path"], hit["title"], hit["status"]) for hit in response.json()["results"]] == [
+            ("areas/analytics.md", "Analytics", "active")
         ]
 
     def test_channel_page_write_captures_context_change(self, _flag) -> None:
