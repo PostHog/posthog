@@ -24,7 +24,13 @@ import {
     scorerOverviewStats,
     summarizerScanner,
 } from '../__mocks__/replayScannersStoryFixtures'
-import type { ObservationStatsApi, ReplayObservationApi, ReplayScannerApi } from '../generated/api.schemas'
+import type {
+    ObservationStatsApi,
+    ReplayObservationApi,
+    ReplayScannerApi,
+    ScannerModelOutputApi,
+    SummarizerOutputApi,
+} from '../generated/api.schemas'
 
 const meta: Meta = {
     ...replayScannersStoryConfig,
@@ -231,7 +237,7 @@ const observationDetailFor = (
             scanner_config: scannerResponse.scanner_config,
         },
         scanner_result: {
-            model_output: { scanner_type: scannerResponse.scanner_type, ...output },
+            model_output: { scanner_type: scannerResponse.scanner_type, ...output } as ScannerModelOutputApi,
             signals_count: 0,
         },
     })
@@ -429,14 +435,14 @@ export const ObservationDetailInlineScan: StoryObj = observationDetailStory(inli
 // A summary that carries chapters, so the result card gains Summary and Timeline tabs.
 const timelineObservationDetail = (() => {
     const withChapters = timelineSummary({ chapters: LONG, inactive: LONG_INACTIVE })
-    const output = withChapters.scanner_result!.model_output as Record<string, unknown>
+    const output = withChapters.scanner_result!.model_output as SummarizerOutputApi
     return observation({
         ...observationDetail,
         id: '00000000-0000-0000-0000-0000000000d9',
         scanner_result: {
             ...observationDetail.scanner_result!,
             model_output: {
-                ...(observationDetail.scanner_result!.model_output as Record<string, unknown>),
+                ...observationDetail.scanner_result!.model_output,
                 chapters: output.chapters,
                 inactive_periods: output.inactive_periods,
             },

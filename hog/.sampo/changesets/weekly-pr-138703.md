@@ -2,4 +2,4 @@
 npm/hog: patch
 ---
 
-feat(batch-exports): let an export opt in to the new events schema
+`hog api call batch-export-create` and `batch-export-update` can move an export to the new events schema.

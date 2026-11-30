@@ -14,6 +14,7 @@ import { clearBusinessKnowledgeContentAfterSourceCreate } from '@/lib/business-k
 import { readClientConversation } from '@/lib/client-conversation'
 import { isEmptyToolResult } from '@/lib/empty-tool-result'
 import {
+    ContextSwitchWithoutHandleError,
     ExecCommandError,
     handleToolError,
     MissingOrganizationContextError,
@@ -89,7 +90,13 @@ import {
     attachGuidanceNotice,
 } from './guidance/engine'
 import type { InstructionsBuilder } from './instructions'
-import { getEffectiveMCPClientContext, getEffectiveMCPClientIdentity, resolveSessionKey } from './mcp-context'
+import {
+    carriesContextHandle,
+    clientConversationKey,
+    getEffectiveMCPClientContext,
+    getEffectiveMCPClientIdentity,
+    resolveSessionKey,
+} from './mcp-context'
 import { toolCallDurationSeconds, toolCallsTotal, toolErrorsTotal, toolResponsesShortenedTotal } from './metrics'
 import type { ResolvedState } from './request-state-resolver'
 import type { SkillCatalogService } from './skill-catalog-service'
@@ -293,19 +300,19 @@ export class ToolExecutor {
             },
             requestMeta
         )
-        const carriedContextHandle =
-            hooks?.carriedContextHandle ??
-            Boolean(state.requestContext.mcpSessionId || state.requestContext.mcpConversationId)
+        const clientKey = clientConversation ? clientConversationKey(clientConversation) : undefined
+        const carriedContextHandle = hooks?.carriedContextHandle ?? carriesContextHandle(state.requestContext)
         const missingSavedSelection = carriedContextHandle && state.suppliedHandleHadNoSavedSelection === true
         const carriedContextSessionKey = carriedContextHandle
-            ? (state.requestContext.mcpConversationId ?? state.requestContext.mcpSessionId)
+            ? (state.requestContext.mcpConversationId ?? state.requestContext.mcpSessionId ?? clientKey)
             : undefined
         const { analyticsMeta, args, preparedCall } = this.extractAnalyticsMetadata(
             toolName,
             rawArgs,
             originalTool,
             requestMeta,
-            state.requestContext
+            state.requestContext,
+            clientKey
         )
         // RequestContext shares this object so analytics follows the SDK's conversation handle.
         if (preparedCall?.conversationId) {
@@ -334,16 +341,18 @@ export class ToolExecutor {
                 : toolName
         const isContextSwitch = targetToolName === 'switch-project' || targetToolName === 'switch-organization'
         if (isContextSwitch && !carriedContextHandle) {
+            const rejection = new ContextSwitchWithoutHandleError()
+            toolCallsTotal.inc({ tool: targetToolName, status: 'error' })
+            void trackToolCall(
+                targetToolName,
+                0,
+                true,
+                callState,
+                errorAnalyticsProperties(classifyToolError(rejection, targetToolName), rejection),
+                analyticsMeta
+            )
             return this.deliverConversationHandle(
-                {
-                    isError: true,
-                    content: [
-                        {
-                            type: 'text',
-                            text: 'Switch not applied. Retry with the returned `conversation_id` and include it on subsequent calls. If your client cannot retain it, pin the project or organization in the connection URL.',
-                        },
-                    ],
-                },
+                { isError: true, content: [{ type: 'text', text: rejection.message }] },
                 preparedCall
             )
         }
@@ -375,13 +384,20 @@ export class ToolExecutor {
         try {
             const projectId = await state.context.stateManager.getProjectId()
             const usesTransportSession = Boolean(state.requestContext.mcpSessionId)
-            const handle = usesTransportSession ? '`Mcp-Session-Id`' : '`conversation_id`'
+            const usesClientConversation = !usesTransportSession && Boolean(state.requestContext.clientConversation)
+            const handle = usesTransportSession
+                ? '`Mcp-Session-Id`'
+                : usesClientConversation
+                  ? 'conversation'
+                  : '`conversation_id`'
             const reason = missingSavedSelection
                 ? `No saved project selection was found for this ${handle}.`
                 : 'This request carried no usable `conversation_id` or MCP session.'
             const switchAgain = usesTransportSession
                 ? 'Call `switch-project` in this MCP session to select a different project. To use a conversation’s saved selection, send its `conversation_id` without the session header.'
-                : 'To select a different project again, call `switch-project` with this `conversation_id`.'
+                : usesClientConversation
+                  ? 'To select a different project again, call `switch-project` in this conversation.'
+                  : 'To select a different project again, call `switch-project` with this `conversation_id`.'
             const recovery = missingSavedSelection
                 ? switchAgain
                 : 'To use a project you switched to, pass the `conversation_id` from that conversation on subsequent calls.'
@@ -504,7 +520,8 @@ export class ToolExecutor {
         rawArgs: Record<string, unknown>,
         originalTool: ListToolsResult['tools'][number] | undefined,
         requestMeta: Record<string, unknown> | undefined,
-        requestContext: ResolvedState['requestContext']
+        requestContext: ResolvedState['requestContext'],
+        clientKey: string | undefined
     ): {
         analyticsMeta: ToolCallAnalyticsMeta
         args: Record<string, unknown>
@@ -517,7 +534,8 @@ export class ToolExecutor {
                 originalTool,
                 requestMeta,
                 // Wrapper-only analytics hints cannot restore selections, so they must not suppress minting.
-                sessionId: carriesContext ? resolveSessionKey(requestContext) : undefined,
+                // A client conversation id keys the selection, so a minted handle would only move the call to an empty one.
+                sessionId: carriesContext ? resolveSessionKey(requestContext) : clientKey,
             })
             return {
                 analyticsMeta: {
@@ -1360,7 +1378,8 @@ function resolveToolErrorClassification(error: unknown): ToolErrorClassification
     if (
         error instanceof MissingProjectContextError ||
         error instanceof MissingOrganizationContextError ||
-        error instanceof PinnedContextSwitchError
+        error instanceof PinnedContextSwitchError ||
+        error instanceof ContextSwitchWithoutHandleError
     ) {
         return { errorType: 'missing_context' }
     }
@@ -1468,7 +1487,8 @@ function resolveSafeErrorMessage(error: unknown): string | undefined {
     if (
         error instanceof MissingProjectContextError ||
         error instanceof MissingOrganizationContextError ||
-        error instanceof PinnedContextSwitchError
+        error instanceof PinnedContextSwitchError ||
+        error instanceof ContextSwitchWithoutHandleError
     ) {
         return error.message
     }

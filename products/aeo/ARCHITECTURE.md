@@ -22,16 +22,17 @@ The catalog is small, so the join is cheap, and a relabel needs no recompute.
 
 ## When each value is computed
 
-| Value                                                                           | Computed                                                                  | Stored in                                                | Recomputed when                                      |
-| ------------------------------------------------------------------------------- | ------------------------------------------------------------------------- | -------------------------------------------------------- | ---------------------------------------------------- |
-| Answer text, cited URLs, retrieved URLs, search queries                         | During the run, as each engine answers (`engines.py`, `runner.py`)        | `posthog_aeo_citation_check`                             | Never                                                |
-| `cited`, `target_urls`, `target_best_position`, `names_brand`, `prompt_branded` | With the check, against the own brands of that moment (`engines.py`)      | The check row                                            | The own brands change, and at the end of every run   |
-| One row per cited URL, one row per search the engine ran                        | With the check (`write_facts` in `facts.py`)                              | `posthog_aeo_check_citation`, `posthog_aeo_check_search` | Never                                                |
-| `own_domains_key`                                                               | With the check: a hash of the own domains the row was computed against    | The check row                                            | With the columns above                               |
-| Brand catalog rows for newly cited domains                                      | After each run (`sync_brands_from_run` in `catalog.py`)                   | `posthog_aeo_brand`                                      | Never: the sync only inserts                         |
-| Brand sentiment and its scored sentences                                        | On the AEO Temporal queue, after each run and from a backlog every 10 min | The check row                                            | The reconcile clears them when the own brands change |
-| One row per brand an answer names, cites or retrieved                           | With the check (`write_check_brands` in `check_brands.py`)                | `posthog_aeo_check_brand`                                | That brand's name, aliases or domain change          |
-| One row per keyword an answer's prompt, searches or text contains               | With the check (`write_check_keywords` in `check_keywords.py`)            | `posthog_aeo_check_keyword`                              | Never: a keyword's text cannot change                |
+| Value                                                                           | Computed                                                                  | Stored in                                                | Recomputed when                                                               |
+| ------------------------------------------------------------------------------- | ------------------------------------------------------------------------- | -------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| Answer text, cited URLs, retrieved URLs, search queries                         | During the run, as each engine answers (`engines.py`, `runner.py`)        | `posthog_aeo_citation_check`                             | Never                                                                         |
+| `cited`, `target_urls`, `target_best_position`, `names_brand`, `prompt_branded` | With the check, against the own brands of that moment (`engines.py`)      | The check row                                            | The own brands change, and at the end of every run                            |
+| One row per cited URL, one row per search the engine ran                        | With the check (`write_facts` in `facts.py`)                              | `posthog_aeo_check_citation`, `posthog_aeo_check_search` | Never                                                                         |
+| `own_domains_key`                                                               | With the check: a hash of the own domains the row was computed against    | The check row                                            | With the columns above                                                        |
+| Brand catalog rows for newly cited domains                                      | After each run (`sync_brands_from_run` in `catalog.py`)                   | `posthog_aeo_brand`                                      | Never: the sync only inserts                                                  |
+| Brand sentiment and its scored sentences                                        | On the AEO Temporal queue, after each run and from a backlog every 10 min | The check row                                            | The reconcile clears them when the own brands change                          |
+| One row per brand an answer names, cites or retrieved                           | With the check (`write_check_brands` in `check_brands.py`)                | `posthog_aeo_check_brand`                                | That brand's name, aliases or domain change                                   |
+| One row per keyword an answer's prompt, searches or text contains               | With the check (`write_check_keywords` in `check_keywords.py`)            | `posthog_aeo_check_keyword`                              | Never: a keyword's text cannot change                                         |
+| Counts per run, day, engine, topic, branded side and brand                      | When a run ends (`rollup_run` in `run_stats.py`)                          | `posthog_aeo_run_stat`                                   | A pass changes the run's checks or brand rows, or the team's timezone changes |
 
 A new keyword has no rows for the answers stored before it.
 `enrich_aeo_check_keywords_task` matches its history right after it is added, the refresh starts the same pass for a keyword whose `history_matched_at` is null, and `backfill_aeo_check_keywords` does it on demand.
@@ -61,6 +62,26 @@ A row is replaced, never added to, so a pass that runs twice writes the same row
 It runs about a minute after a person adds, relabels or ignores an own brand, and again at the end of every citation run.
 A check that carries the current key is correct for the current own brands, so a read never has to ask.
 
+### Run stats
+
+`posthog_aeo_run_stat` holds one row per run, day in the team's timezone, engine, topic, branded side and brand.
+The row without a brand counts the run's web-search checks: checks, failed, cited, mentioned, the own brand's ranking mentions, and the sum and count of the citation positions.
+A row with a brand counts the answered checks that name or cite that brand.
+A read sums these rows over the runs in its window, so it reads a few rows per run instead of every check and brand row.
+
+The stats of a run are always computed from its fact rows by `run_id`.
+`write_run_stats` deletes the run's rows and inserts fresh ones in one transaction, under a lock on the run's `posthog_aeo_run` row.
+Nothing increments a counter per check, so a retried write never counts a check twice, and shards of a run never contend on one row.
+
+- **The run's last step writes them.** `rollup_run` marks the run ended and writes its stats, after the runner writes the last check. It is a step of its own, so a parallel runner can call it once its last shard finishes. A call for a partial, retried or current run writes the same rows.
+- **`posthog_aeo_run` is the queue.** The runner enters a run as it starts. A run waits for its stats while `stats_requested_at` is later than `stats_written_at`, or when its stats were counted in another timezone than the team's.
+- **A pass that changes a run asks for its stats again**, with `request_run_stats` in the transaction that makes the change: the reconcile for the checks it rewrites, the brand passes for each page of checks they resolve, and a topic rename for the checks it relabels. The request commits or rolls back with the change, and a stats write that locks the run waits for it. A new writer of the checks or the brand rows needs the same call.
+- **The stats pass writes what waits.** `write_aeo_run_stats_task` writes the waiting runs oldest first, one transaction each, so a pass that its time limit stops resumes with the next run. The refresh starts it, like the brand and keyword passes.
+- **Past runs fill themselves.** When the oldest check's run is not in the queue, the first request or stats pass enters every run of the history in it. A request never enters a past run alone, so the oldest run in the queue means the whole history is in it.
+- **A long run shows its checks before it ends.** The pending-pass sweep asks again for the stats of every run that has not ended, every 10 minutes. Without a live run, such a run was stopped before its last step, and the sweep marks it ended.
+
+Sentiment is not counted here: the scorer writes it after the run, on its own queue.
+
 ## Reads and the indexes that serve them
 
 | Read                                                                   | Served by                                                                                                                                                                | Columns it may use                                                                                                                                             |
@@ -89,14 +110,14 @@ The overview, the rankings and the movers are the same for every person who open
 
 - **A result is stored under a data version.** Every writer calls `bump_data_version_on_commit` after it changes what a read returns, and a read looks only under the current version, so it never gets a result from before a write.
 - **A saved or deleted prompt, brand or engine setting bumps through signals** (`signals.py`). Checks have no receiver, because a delete receiver makes a team deletion load its whole check history. Every write to the checks is a bulk write, and the code that makes it bumps: the runner, the reconcile, the sentiment scorer and the fact backfill. So do the brand sync and the prompt import. A new bulk write needs its own bump.
-- **The refresh fills old checks first.** When a check has no `prompt_branded` or no fact rows, the refresh task starts the reconcile, which fills both and starts the refresh again. A deploy that adds a stored value therefore needs no manual backfill.
-- **The views the page opens on are always stored.** `refresh_stored_results` computes the default window after every reconcile, and a beat task computes it again every 10 minutes. A filtered view is computed on its first read and stored for the next.
+- **The refresh fills old checks first.** When a check has no `prompt_branded` or no fact rows, the refresh task starts the reconcile, which fills both and starts the refresh again. A beat task looks for that work every 10 minutes, and for a brand or keyword pass whose enqueue failed, and starts it. A deploy that adds a stored value therefore needs no manual backfill.
+- **The views the page opens on are stored when the data changes.** `refresh_stored_results` computes the default window when the reconcile, the brand pass or the keyword pass finishes. A run starts all three when it ends. Nothing computes a view on a timer, so a team whose data did not change costs no recompute. A filtered view, and a default view older than its lifetime, is computed on its first read and stored for the next.
 - **The version lives on the Redis primary**, and a failed bump never fails the write that made it.
-- **A stored result lives 30 minutes.** A writer that forgets to bump can leave an old result in use for that long at most, and for 10 minutes at most on the default views.
+- **A stored result lives 30 minutes.** A writer that forgets to bump can leave an old result in use for that long at most.
 - **A result is stored per date range, under the days the range resolves to.** A relative range such as `-30d` resolves to new days each day in the project's timezone, so a new day is a new result. A request with no range and one that sends the default range read the same result.
 - In a test, a bump waits for a commit that a `TestCase` never makes. Wrap the write in `captureOnCommitCallbacks(execute=True)` when the test reads again after it.
 
-The stored result does not replace fast queries: the refresh runs them every 10 minutes for each project, and a filtered view runs them on its first read.
+The stored result does not replace fast queries: the refresh runs them after each change, and a read runs them when no result is stored.
 
 ## Adding a metric
 
