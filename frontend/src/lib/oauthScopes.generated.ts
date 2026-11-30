@@ -244,6 +244,7 @@ export const OAUTH_SCOPES_SUPPORTED = [
     'web_analytics:write',
     'webhook:read',
     'webhook:write',
+    'wizard_run:read',
     'workload_trust_policy:read',
     'workload_trust_policy:write',
     'workload_trust_policy_request:read',
@@ -256,7 +257,7 @@ export type OAuthScope = (typeof OAUTH_SCOPES_SUPPORTED)[number]
 // clients can never request them (mirrors OAUTH_SCOPES_HIDDEN in posthog/scopes/exposure.py).
 // The MCP server shows a tool that requires one of these only to a staff user
 // whose personal API key carries it (plus `user:read` for the staff lookup);
-// `*` does not match. The web app's scope pickers never show these objects.
+// `*` does not match. The web app's scope pickers never show these scopes.
 export const OAUTH_SCOPES_HIDDEN = [
     'batch_import_support:read',
     'batch_import_support:write',
@@ -264,7 +265,6 @@ export const OAUTH_SCOPES_HIDDEN = [
     'messaging_preference:write',
     'query_performance:read',
     'query_performance:write',
-    'wizard_run:read',
     'wizard_run:write',
     'wizard_session:read',
     'wizard_session:write',

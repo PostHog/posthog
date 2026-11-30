@@ -55,8 +55,9 @@ export interface ReadFor<T> {
     value: T
 }
 
-/** `not_found` is an entity with nothing in the selection, which reading again cannot change. */
-export type DetailLoad<T> = TraceCellLoad<T> | { status: 'not_found' }
+/** `not_found` is an entity with nothing in the selection, which reading again cannot change, and `range_too_long` a
+ * range the server refuses to read, which only a shorter range changes. */
+export type DetailLoad<T> = TraceCellLoad<T> | { status: 'not_found' } | { status: 'range_too_long'; detail: string }
 
 /** The selection the list counted a row in, without the list's search, so the drawer and its traces agree with it. */
 export function drawerReadParams(
