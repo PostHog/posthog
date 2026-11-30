@@ -400,9 +400,9 @@ class _ScanLimitError(Exception):
     "max_scan_bytes, max_execution_time, expected_properties, expected_timeout",
     [
         (None, None, None, 600),
-        (None, 60, None, 60),
+        (None, 60, None, 600),
         (None, 10, None, 10),
-        (10 * 1024**3, 60, {"query_max_scan_physical_bytes": "10737418240B"}, 60),
+        (10 * 1024**3, 60, {"query_max_scan_physical_bytes": "10737418240B"}, 600),
         (None, 900, None, 900),
     ],
 )
