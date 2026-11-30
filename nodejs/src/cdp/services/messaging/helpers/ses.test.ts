@@ -1453,13 +1453,19 @@ describe('SesWebhookHandler', () => {
             ['a delivery to the cc recipient only', {}, delivery(['cc@example.com']), []],
             [
                 'a delivery to a To recipient whose local part is quoted',
-                { commonHeaders: { subject: 'Hi', to: ['"Jo" <"\\"jo\\""@example.com>'] } },
+                {
+                    destination: ['"Jo" <"\\"jo\\""@example.com>'],
+                    commonHeaders: { subject: 'Hi', to: ['"Jo" <"\\"jo\\""@example.com>'] },
+                },
                 delivery(['"\\"jo\\""@example.com']),
                 update('delivered', '2025-10-03T12:01:00Z'),
             ],
             [
                 'a delivery to a cc mailbox that differs from To only by quotes',
-                { commonHeaders: { subject: 'Hi', to: ['jo@example.com'] } },
+                {
+                    destination: ['jo@example.com', '"\\"jo\\""@example.com'],
+                    commonHeaders: { subject: 'Hi', to: ['jo@example.com'] },
+                },
                 delivery(['"\\"jo\\""@example.com']),
                 [],
             ],
@@ -1467,7 +1473,10 @@ describe('SesWebhookHandler', () => {
             ['a bounce entry that names two addresses', {}, bounce('Permanent', 'to@example.com, cc@example.com'), []],
             [
                 'a named bounce of a cc mailbox that differs from To only by quotes',
-                { commonHeaders: { subject: 'Hi', to: ['"\\"jo\\""@example.com'] } },
+                {
+                    destination: ['"\\"jo\\""@example.com', '"Jo" <jo@example.com>'],
+                    commonHeaders: { subject: 'Hi', to: ['"\\"jo\\""@example.com'] },
+                },
                 bounce('Permanent', '"Jo" <jo@example.com>'),
                 [],
             ],
