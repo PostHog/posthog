@@ -7,6 +7,9 @@ from products.warehouse_sources.sources.sdk import IncrementalField, Incremental
 # but accepts larger counts. Occurrence rows are small, so we fetch them in bigger pages.
 DEFAULT_PAGE_SIZE = 100
 OCCURRENCE_PAGE_SIZE = 1000
+# Investigations and mutes shrink and grow while a walk pages by offset, which skips or repeats
+# rows. One page of 10000 (about 13 MB of mutes) holds the whole list on almost every server.
+OPEN_STATE_PAGE_SIZE = 10_000
 
 # Hard cap on pages fetched per parent build during occurrence fan-out, to bound runaway
 # pagination. A structured warning is logged if the cap is reached.
@@ -105,8 +108,8 @@ class TeamCityEndpointConfig:
     # a {build_id} placeholder addresses the build in the path instead of the locator.
     fan_out_over_builds: bool = False
     should_sync_default: bool = True
-    # False for lists that shrink during a walk: a stored `start:N` offset then skips rows
-    # that are still open, so an interrupted run starts again from the first page.
+    # False for lists that change during a walk: a stored `start:N` offset can be stale by the
+    # time a later attempt uses it, so an interrupted run starts again from the first page.
     resumable: bool = True
 
 
@@ -256,8 +259,7 @@ TEAMCITY_ENDPOINTS: dict[str, TeamCityEndpointConfig] = {
         should_sync_default=False,
     ),
     # Investigations and mutes are open state: TeamCity removes one when it is resolved or
-    # unmuted, and no locator filters on a change time, so they are full refresh. A sync that
-    # reads an empty list writes no batch, so the last non-empty snapshot stays in place.
+    # unmuted, and no locator filters on a change time, so they are full refresh.
     "investigations": TeamCityEndpointConfig(
         name="investigations",
         path="/investigations",
@@ -269,6 +271,7 @@ TEAMCITY_ENDPOINTS: dict[str, TeamCityEndpointConfig] = {
             "target(anyProblem,tests(test(id,name)),problems(problem(id,type,identity))))"
         ),
         supports_incremental=False,
+        page_size=OPEN_STATE_PAGE_SIZE,
         resumable=False,
     ),
     "mutes": TeamCityEndpointConfig(
@@ -281,6 +284,7 @@ TEAMCITY_ENDPOINTS: dict[str, TeamCityEndpointConfig] = {
             "target(tests(test(id,name)),problems(problem(id,type,identity))))"
         ),
         supports_incremental=False,
+        page_size=OPEN_STATE_PAGE_SIZE,
         resumable=False,
     ),
     "agent_pools": TeamCityEndpointConfig(

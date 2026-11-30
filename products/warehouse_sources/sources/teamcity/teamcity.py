@@ -456,6 +456,7 @@ def teamcity_source(
         ),
         primary_keys=config.primary_keys,
         sort_mode=config.sort_mode,
+        supports_resume=config.resumable,
         partition_mode="datetime" if config.partition_key else None,
         partition_format="month" if config.partition_key else None,
         partition_keys=[config.partition_key] if config.partition_key else None,

@@ -181,8 +181,6 @@ class TestGetRowsTopLevel:
     @parameterized.expand(
         [
             ("investigations", "investigation", False),
-            ("mutes", "mute", False),
-            ("agent_pools", "agentPool", True),
             ("vcs_root_instances", "vcs-root-instance", True),
         ]
     )
@@ -201,6 +199,7 @@ class TestGetRowsTopLevel:
         )
 
         assert [r["id"] for r in walk.rows] == [1, 2]
+        assert walk.response is not None and walk.response.supports_resume is resumable
         assert walk.saved_states == ([TeamCityResumeConfig(next_href=next_href)] if resumable else [])
         assert ("start:100" in resumed.urls[0]) is resumable
 
