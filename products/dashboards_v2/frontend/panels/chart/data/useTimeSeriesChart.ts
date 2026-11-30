@@ -2,6 +2,8 @@ import { useCallback, useContext, useMemo, useRef } from 'react'
 
 import { type TimeSeriesLineChartConfig, useResolvedChartTheme } from '@posthog/quill-charts'
 
+import { dayjs } from 'lib/dayjs'
+
 import { FilterControlsContext } from '../../../filters/filtersContext'
 import type { TimeRange } from '../../../filters/time/timeRangeSchema'
 import type { DataFrame } from '../../../query/queryTypes'
@@ -31,29 +33,20 @@ export function useTimeSeriesChart(frames: DataFrame[]): TimeSeriesData & { base
 
 const DAY_MS = 24 * 60 * 60 * 1000
 
-// Months differ in length, so a bucket's end steps by its interval rather than copying the previous bucket's length.
-function bucketEnd(start: number, interval: string | null | undefined): number | undefined {
-    const date = new Date(start)
-    switch (interval) {
-        case 'minute':
-            return start + 60 * 1000
-        case 'hour':
-            return start + 60 * 60 * 1000
-        case 'day':
-            return start + DAY_MS
-        case 'week':
-            return start + 7 * DAY_MS
-        case 'month': {
-            // The same day next month, or that month's last day, so January 31 does not run over into March.
-            const day = date.getUTCDate()
-            date.setUTCDate(1)
-            date.setUTCMonth(date.getUTCMonth() + 1)
-            const lastDay = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0)).getUTCDate()
-            return date.setUTCDate(Math.min(day, lastDay))
-        }
-        default:
-            return undefined
+const BUCKET_UNITS = { minute: 'minute', hour: 'hour', day: 'day', week: 'week', month: 'month' } as const
+
+/** Steps on the calendar in `timezone`, so a day across a clock change or a month from the 31st ends on its boundary. */
+function bucketEnd(start: number, interval: string | null | undefined, timezone?: string): number | undefined {
+    const unit = BUCKET_UNITS[interval as keyof typeof BUCKET_UNITS]
+    if (!unit) {
+        return undefined
     }
+    if (!timezone) {
+        return dayjs.utc(start).add(1, unit).valueOf()
+    }
+    // dayjs keeps the start's UTC offset through `add`, so step the wall clock and read it back in `timezone`.
+    const wallClock = dayjs(start).tz(timezone).add(1, unit).format('YYYY-MM-DDTHH:mm:ss')
+    return dayjs.tz(wallClock, timezone).valueOf()
 }
 
 /**
@@ -64,7 +57,8 @@ export function zoomedTimeRange(
     labels: string[],
     startIndex: number,
     endIndex: number,
-    interval?: string | null
+    interval?: string | null,
+    timezone?: string
 ): TimeRange | undefined {
     const start = Date.parse(labels[startIndex])
     const lastStart = Date.parse(labels[endIndex])
@@ -75,9 +69,12 @@ export function zoomedTimeRange(
     const previous = Date.parse(labels[endIndex - 1] ?? '')
     const lastBucketMs = Number.isNaN(previous) ? DAY_MS : lastStart - previous
     // The next label is where the bucket ends in the project's timezone, which interval arithmetic in UTC can miss.
-    const end = Number.isNaN(next) ? (bucketEnd(lastStart, interval) ?? lastStart + lastBucketMs) : next
+    const isDate = !labels[startIndex].includes('T')
+    const end = Number.isNaN(next)
+        ? (bucketEnd(lastStart, interval, isDate ? undefined : timezone) ?? lastStart + lastBucketMs)
+        : next
     // Date labels stay dates, so the range reads in the project's timezone rather than as UTC midnight.
-    if (!labels[startIndex].includes('T')) {
+    if (isDate) {
         return { from: labels[startIndex], to: new Date(end - DAY_MS).toISOString().slice(0, 10) }
     }
     return { from: new Date(start).toISOString(), to: new Date(end).toISOString() }
@@ -91,12 +88,12 @@ export function useZoomToTimeRange(
     const onChange = timeRange?.onChange
     const onZoom = useCallback(
         ({ startIndex, endIndex }: { startIndex: number; endIndex: number }) => {
-            const range = zoomedTimeRange(labels, startIndex, endIndex, interval)
+            const range = zoomedTimeRange(labels, startIndex, endIndex, interval, timeRange?.timezone)
             if (range) {
                 onChange?.(range)
             }
         },
-        [labels, interval, onChange]
+        [labels, interval, onChange, timeRange?.timezone]
     )
     return onChange ? onZoom : undefined
 }
