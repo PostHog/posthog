@@ -392,6 +392,7 @@ describe('CyclotronJobInputsValidation', () => {
             it.each([
                 ['an object value', { nested: { name: '{% invalid %}' } }, 'nested.name'],
                 ['an array value', ['valid', '{% invalid %}'], '[1]'],
+                ['raw editor text', '{"nested": {"name": "{% invalid %}"}}', 'nested.name'],
             ])('should validate templating in a json %s', (_desc, value, path) => {
                 const inputs = { config: { templating: 'liquid' as const, value } }
                 const schema: CyclotronJobInputSchemaType[] = [{ key: 'config', type: 'json', label: 'Config' }]
