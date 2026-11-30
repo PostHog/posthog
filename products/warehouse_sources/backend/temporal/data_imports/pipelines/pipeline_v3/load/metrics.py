@@ -22,6 +22,11 @@ INCOMPLETE_RUN_COMPLETIONS_REFUSED_TOTAL = Counter(
     "Final batches that did not complete their job because an earlier batch of the run did not load",
 )
 
+SINK_RUN_BILLING_MISMATCH_TOTAL = Counter(
+    "warehouse_load_sink_run_billing_mismatch_total",
+    "Completed jobs whose sink runs record a different row total than the job bills today",
+)
+
 APPEND_ROLLBACK_TOTAL = Counter(
     "warehouse_load_append_rollback_total",
     "Append rollback attempts by outcome",

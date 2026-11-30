@@ -6,6 +6,8 @@ from collections.abc import Iterator
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from prometheus_client import REGISTRY
+
 from posthog.models import Organization, Team
 
 from products.warehouse_sources.backend.models.external_data_destination import (
@@ -201,6 +203,29 @@ class TestMarkJobCompleted:
 
         assert _mark_job_completed(run.signal("postgres")) is True
         assert run.job_status() == ExternalDataJob.Status.COMPLETED
+
+
+class TestSinkRunBillingComparison:
+    def _mismatches(self) -> float:
+        return REGISTRY.get_sample_value("warehouse_load_sink_run_billing_mismatch_total") or 0.0
+
+    def test_sink_runs_that_bill_what_the_job_bills_count_no_mismatch(self, effects: dict[str, MagicMock]) -> None:
+        run = _Run()
+        before = self._mismatches()
+
+        _mark_job_completed(run.signal(None))
+
+        assert self._mismatches() == before
+
+    def test_a_destination_without_a_sink_run_counts_a_mismatch(self, effects: dict[str, MagicMock]) -> None:
+        run = _Run()
+        # The job bills a destination that has no sink run, so the sink runs bill less.
+        run.set_job(destination_ids=[*run.job.destination_ids, str(uuid.uuid4())])
+        before = self._mismatches()
+
+        assert _mark_job_completed(run.signal(None)) is True
+
+        assert self._mismatches() == before + 1
 
 
 class TestPostCompletionWorkflows:

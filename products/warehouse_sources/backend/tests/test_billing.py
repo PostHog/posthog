@@ -3,6 +3,10 @@ from datetime import UTC, datetime, timedelta
 
 from posthog.test.base import BaseTest
 
+from django.db import transaction
+
+from parameterized import parameterized
+
 from posthog.models.team import Team
 
 from products.warehouse_sources.backend.billing import (
@@ -14,11 +18,14 @@ from products.warehouse_sources.backend.billing import (
     get_free_historical_rows_synced_by_team,
     get_rows_synced_by_team,
     get_rows_synced_for_team,
+    sink_run_rows_for_job,
 )
 from products.warehouse_sources.backend.models.external_data_destination import ExternalDataDestination
 from products.warehouse_sources.backend.models.external_data_destination_delivery import ExternalDataDestinationDelivery
 from products.warehouse_sources.backend.models.external_data_job import ExternalDataJob
+from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
 from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
+from products.warehouse_sources.backend.sink_runs import close_sink_runs, complete_sink_run, create_sink_runs
 from products.warehouse_sources.backend.types import ExternalDataJobStatus
 
 PERIOD_BEGIN = datetime(2026, 3, 10, 0, 0, 0, tzinfo=UTC)
@@ -153,3 +160,42 @@ class TestWarehouseRowsBilling(BaseTest):
         }
 
         assert totals == {self.team.pk: 750, other_team.pk: 800}
+
+    def _job_with_sink_runs(self, external_destinations: int, *, status: str) -> ExternalDataJob:
+        job = self._job(
+            source_created_at=PERIOD_END - timedelta(days=30), rows=100, status=ExternalDataJobStatus.RUNNING
+        )
+        schema = ExternalDataSchema.objects.create(team_id=self.team.pk, source=job.pipeline, name="orders")
+        destination_ids = [
+            str(
+                ExternalDataDestination.objects.for_team(self.team.pk)
+                .create(team_id=self.team.pk, type=ExternalDataDestination.Type.POSTGRES, name=f"postgres {index}")
+                .id
+            )
+            for index in range(external_destinations)
+        ]
+        ExternalDataJob.objects.filter(id=job.id).update(schema=schema, destination_ids=destination_ids)
+        create_sink_runs(
+            job_id=str(job.id), team_id=self.team.pk, schema_id=str(schema.id), destination_ids=destination_ids
+        )
+        with transaction.atomic():
+            complete_sink_run(job_id=str(job.id), team_id=self.team.pk, sink_id=None)
+        close_sink_runs(job_id=str(job.id), team_id=self.team.pk, job_status=status, rows_synced=100)
+        ExternalDataJob.objects.filter(id=job.id).update(status=status)
+        job.refresh_from_db()
+        return job
+
+    @parameterized.expand([("warehouse_only", 0), ("one_destination", 1), ("two", 2), ("three", 3)])
+    def test_sink_runs_bill_what_the_job_bills(self, _name: str, external_destinations: int) -> None:
+        job = self._job_with_sink_runs(external_destinations, status=ExternalDataJobStatus.COMPLETED)
+
+        billed = billed_usage_for_job(job)
+
+        assert billed is not None
+        assert sink_run_rows_for_job(job) == billed[1] == 100 * max(1, external_destinations)
+
+    def test_a_failed_job_with_a_completed_sink_run_bills_nothing(self) -> None:
+        job = self._job_with_sink_runs(2, status=ExternalDataJobStatus.FAILED)
+
+        assert billed_usage_for_job(job) is None
+        assert sink_run_rows_for_job(job) == 0

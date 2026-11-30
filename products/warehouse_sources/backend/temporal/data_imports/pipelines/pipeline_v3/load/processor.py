@@ -27,6 +27,7 @@ from posthog.utils import get_machine_id
 
 from products.data_warehouse.backend.facade.api import update_external_job_status
 from products.warehouse_sources.backend.ad_hoc_sync import resume_schedule_after_ad_hoc_run
+from products.warehouse_sources.backend.billing import sink_run_rows_for_job
 from products.warehouse_sources.backend.models.external_data_job import ExternalDataJob
 from products.warehouse_sources.backend.models.external_data_schema import (
     ExternalDataSchema,
@@ -129,6 +130,7 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
     INCOMPLETE_RUN_COMPLETIONS_REFUSED_TOTAL,
     LOADED_PREFIX_PROMOTION_TOTAL,
     PARQUET_READ_DURATION_SECONDS,
+    SINK_RUN_BILLING_MISMATCH_TOTAL,
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.replace_rows import (
     apply_replace_scope,
@@ -803,10 +805,10 @@ def _mark_job_completed(export_signal: ExportSignalMessage) -> bool:
     # if promotion raises, the completion rolls back and the batch retries, never stranding a
     # terminal job with a stale cursor that a later append sync would re-extract past.
     with transaction.atomic():
-        if (
-            complete_sink_run(job_id=export_signal.job_id, team_id=export_signal.team_id, sink_id=export_signal.sink_id)
-            == "waiting"
-        ):
+        sinks = complete_sink_run(
+            job_id=export_signal.job_id, team_id=export_signal.team_id, sink_id=export_signal.sink_id
+        )
+        if sinks == "waiting":
             logger.info(
                 "sink_completed_waiting_for_other_sinks",
                 external_data_job_id=export_signal.job_id,
@@ -864,7 +866,34 @@ def _mark_job_completed(export_signal: ExportSignalMessage) -> bool:
 
     if job_completed:
         _resume_schedule_after_ad_hoc_run(export_signal)
+        if sinks == "all_done":
+            _compare_sink_run_billing(export_signal)
     return job_completed
+
+
+def _compare_sink_run_billing(export_signal: ExportSignalMessage) -> None:
+    """Log and count a job whose sink runs would bill a different row total than the job bills today.
+
+    Billing still reads the job. This only shows whether it can move to the sink runs.
+    """
+    try:
+        job = ExternalDataJob.objects.get(id=export_signal.job_id, team_id=export_signal.team_id)
+        job_rows = (job.rows_synced or 0) * max(1, len(job.destination_ids or []))
+        sink_run_rows = sink_run_rows_for_job(job)
+    except Exception as e:
+        logger.warning("sink_run_billing_comparison_failed", external_data_job_id=export_signal.job_id, exc_info=True)
+        capture_exception(e)
+        return
+    if sink_run_rows != job_rows:
+        SINK_RUN_BILLING_MISMATCH_TOTAL.inc()
+        logger.warning(
+            "sink_run_billing_mismatch",
+            team_id=export_signal.team_id,
+            external_data_job_id=export_signal.job_id,
+            external_data_schema_id=export_signal.schema_id,
+            job_rows=job_rows,
+            sink_run_rows=sink_run_rows,
+        )
 
 
 def _delete_consumed_webhook_files(export_signal: ExportSignalMessage) -> None:

@@ -20,6 +20,7 @@ from django.db.models import F, Q, QuerySet, Sum
 
 from products.warehouse_sources.backend.models.external_data_destination_delivery import ExternalDataDestinationDelivery
 from products.warehouse_sources.backend.models.external_data_job import ExternalDataJob, billable_destination_multiplier
+from products.warehouse_sources.backend.models.external_data_sink import ExternalDataSinkRun
 from products.warehouse_sources.backend.types import ExternalDataJobStatus
 
 ROWS_SYNCED_USAGE_KEY = "warehouse_rows_synced"
@@ -52,6 +53,22 @@ def billed_usage_for_job(job: ExternalDataJob) -> tuple[str, int] | None:
     ):
         return None
     return _usage_key(job.finished_at, job.pipeline.created_at), job.rows_synced * max(1, len(job.destination_ids))
+
+
+def sink_run_rows_for_job(job: ExternalDataJob) -> int:
+    """The rows a job's completed sink runs recorded, which is what billing will read from them.
+
+    A job that did not complete bills nothing, whatever its sink runs say: one sink can complete
+    in a run that another sink then fails.
+    """
+    if job.status != ExternalDataJobStatus.COMPLETED:
+        return 0
+    total = (
+        ExternalDataSinkRun.objects.for_team(job.team_id, canonical=True)
+        .filter(job_id=job.id, status=ExternalDataSinkRun.Status.COMPLETED)
+        .aggregate(total=Sum("rows_synced"))["total"]
+    )
+    return total or 0
 
 
 def _usage_key(finished_at: datetime, source_created_at: datetime) -> str:
