@@ -4370,6 +4370,22 @@ class TestEmitObservationSignalActivity:
             }
         )
 
+    def test_a_stalled_emission_stops_at_the_deadline_and_skips_the_rest(self) -> None:
+        scanner = _make_scanner(emits_signals=True)
+        observation = _make_observation(scanner)
+
+        async def stall(**_: Any) -> None:
+            await asyncio.Event().wait()
+
+        inputs = self._inputs(observation, signals=[self._signal(), self._signal()])
+        with (
+            patch(_EMIT_SIGNAL_PATCH, side_effect=stall) as mock_emit,
+            patch(_LOAD_LLM_INPUTS_PATCH, return_value=None),
+        ):
+            assert emit_observation_signal_summaries(inputs, timeout_s=0.05) == []
+
+        assert mock_emit.call_count == 1
+
     def test_emits_without_session_metadata_when_redis_lapsed(self) -> None:
         # `_load_llm_inputs` returns None if the Redis state expired; emission still succeeds, session fields omitted.
         scanner = _make_scanner(emits_signals=True)
