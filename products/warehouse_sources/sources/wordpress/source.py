@@ -31,6 +31,16 @@ from products.warehouse_sources.sources.wordpress.wordpress import (
 )
 
 
+def _lacks_required_credentials(config: WordpressSourceConfig, endpoint: str) -> bool:
+    # Without credentials these tables always fail, so they start switched off.
+    endpoint_config = WORDPRESS_ENDPOINTS.get(endpoint)
+    return (
+        endpoint_config is not None
+        and endpoint_config.requires_credentials
+        and not _has_credentials(config.username, config.application_password)
+    )
+
+
 @SourceRegistry.register
 class WordpressSource(ResumableSource[WordpressSourceConfig, WordpressResumeConfig]):
     # NOTE: recall is low here. Most WordPress sites are not Composer projects,
@@ -163,6 +173,8 @@ To sync private content or authenticate, create an [Application Password](https:
                 supports_incremental=bool(INCREMENTAL_FIELDS.get(endpoint)),
                 supports_append=bool(INCREMENTAL_FIELDS.get(endpoint)),
                 incremental_fields=INCREMENTAL_FIELDS.get(endpoint, []),
+                # Auto-enabling new tables reads only this flag, not get_endpoint_permissions.
+                should_sync_default=not _lacks_required_credentials(config, endpoint),
             )
             for endpoint in ENDPOINTS
         ]
@@ -174,14 +186,8 @@ To sync private content or authenticate, create an [Application Password](https:
     def get_endpoint_permissions(
         self, config: WordpressSourceConfig, team_id: int, endpoints: list[str], api_version: str | None = None
     ) -> dict[str, str | None]:
-        # Without credentials these tables always fail, so they start switched off.
-        has_credentials = _has_credentials(config.username, config.application_password)
         return {
-            endpoint: CREDENTIALS_REQUIRED_ERROR
-            if not has_credentials
-            and endpoint in WORDPRESS_ENDPOINTS
-            and WORDPRESS_ENDPOINTS[endpoint].requires_credentials
-            else None
+            endpoint: CREDENTIALS_REQUIRED_ERROR if _lacks_required_credentials(config, endpoint) else None
             for endpoint in endpoints
         }
 

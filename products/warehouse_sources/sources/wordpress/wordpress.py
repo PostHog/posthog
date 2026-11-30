@@ -47,6 +47,7 @@ PARENT_PAGE_SIZE = 100
 # A revisions request answers 403 when the user can't edit that parent, and 404 when the parent was
 # deleted after its page was read. Neither should fail the whole table.
 SKIPPED_CHILD_STATUSES = frozenset({403, 404})
+EDIT_CONTEXT_PROBE_PARAMS = {"context": "edit", "per_page": 1, "_fields": "id"}
 
 # WordPress `after`/`modified_after` filter on the site-LOCAL post_date/post_modified columns, which
 # can be non-monotonic across a DST transition. We re-request a small overlap on each incremental run
@@ -191,8 +192,6 @@ def _build_initial_params(
         params[filter_param] = _format_incremental_value(_apply_lookback(db_incremental_field_last_value))
 
     params["orderby"] = active_field or config.stable_order_by
-    if config.edit_context:
-        params["context"] = "edit"
     params["order"] = "asc"
     return params
 
@@ -556,6 +555,9 @@ def get_rows(
             incremental_field,
         )
         return
+
+    if config.edit_context:
+        _fetch_page(f"{_base_url(site_url)}{config.path}?{urlencode(EDIT_CONTEXT_PROBE_PARAMS)}", headers, logger)
 
     batcher = Batcher(logger=logger, chunk_size=2000, chunk_size_bytes=100 * 1024 * 1024)
 

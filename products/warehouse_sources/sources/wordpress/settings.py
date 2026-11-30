@@ -37,8 +37,9 @@ class WordpressEndpointConfig:
     # For a child, `incremental_filter_params` bound the parent request, not the child request.
     parent_path: Optional[str] = None
     requires_credentials: bool = False
-    # Send `context=edit` on the list request (the parent request for a fan-out child). For a user
-    # without the edit capability WordPress then answers 403 instead of an empty list.
+    # Check the edit capability with `context=edit`: a user without it gets 403 instead of an empty
+    # list. A list endpoint sends one `_fields=id` probe and lists in view context, because edit
+    # context also returns each post's password. A fan-out child sends it on its `_fields=id` parent request.
     edit_context: bool = False
 
 
@@ -138,7 +139,8 @@ WORDPRESS_ENDPOINTS: dict[str, WordpressEndpointConfig] = {
         requires_credentials=True,
     ),
     # Synced patterns (the `wp_block` post type). WordPress only shows them to users who can edit
-    # posts, and answers anyone else with an empty list.
+    # posts, and answers anyone else with an empty list. The filters are the posts controller's own
+    # collection params, shared with /posts; not checked against a live site for /blocks.
     "blocks": WordpressEndpointConfig(
         name="blocks",
         path="/blocks",

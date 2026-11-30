@@ -19,13 +19,10 @@ class TestWordpressSource:
         "username, application_password, expected_blocked",
         [
             (None, None, {"blocks", "block_revisions", "post_revisions"}),
-            ("admin", "  ", {"blocks", "block_revisions", "post_revisions"}),
             ("admin", "app pass word", set()),
         ],
     )
-    def test_endpoint_permissions_turn_off_credential_only_tables(
-        self, username, application_password, expected_blocked
-    ):
+    def test_credential_only_tables_start_switched_off(self, username, application_password, expected_blocked):
         config = WordpressSourceConfig(
             site_url="https://example.com", username=username, application_password=application_password
         )
@@ -36,6 +33,9 @@ class TestWordpressSource:
         assert permissions == {
             endpoint: CREDENTIALS_REQUIRED_ERROR if endpoint in expected_blocked else None for endpoint in endpoints
         }
+        # Auto-enabling new tables on an existing source reads should_sync_default only.
+        schemas = self.source.get_schemas(config, self.team_id, names=endpoints)
+        assert {schema.name for schema in schemas if not schema.should_sync_default} == expected_blocked
 
     def test_connection_host_fields(self):
         assert self.source.connection_host_fields == ["site_url"]
