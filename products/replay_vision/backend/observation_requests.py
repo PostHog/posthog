@@ -6,7 +6,7 @@ Nothing here checks consent or access; the caller does, as with `scanning`.
 """
 
 import time
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from datetime import datetime, timedelta
 from typing import Any, Literal
 from uuid import NAMESPACE_URL, UUID, uuid5
@@ -32,6 +32,7 @@ from products.cdp.backend.internal_events import (
     produce_internal_event,
 )
 from products.cdp.backend.workflow_step_resume import RESULT_BYTE_CAP, cap_value, emit_workflow_step_resume
+from products.replay_vision.backend.core.constants import APPLY_SCANNER_EXECUTION_TIMEOUT
 from products.replay_vision.backend.distinct_ids import replay_vision_distinct_id
 from products.replay_vision.backend.error_kinds import FailureKind, IneligibleSessionKind
 from products.replay_vision.backend.models.replay_observation import TERMINAL_STATUSES, ReplayObservation
@@ -41,13 +42,13 @@ from products.replay_vision.backend.models.replay_observation_request import (
 )
 from products.replay_vision.backend.models.replay_scanner import SETTLE_INTERVAL, ReplayScanner, ScannerType
 from products.replay_vision.backend.queries.session_last_activity import fetch_session_last_activity
+from products.replay_vision.backend.scan_outcomes import OBSERVED_OUTCOMES, ScanOutcome, SessionScan
 from products.replay_vision.backend.scanner_access import (
     can_read_observation,
     can_read_targeted_experiment,
     recording_viewer_access,
 )
 from products.replay_vision.backend.scanning import run_inline_scan, scan_existing_scanner
-from products.replay_vision.backend.temporal.constants import APPLY_SCANNER_EXECUTION_TIMEOUT
 
 logger = structlog.get_logger(__name__)
 
@@ -80,9 +81,6 @@ _STAMP_HEADROOM_SECONDS = _DELIVERY_TIMEOUT_SECONDS + 5
 _SWEEP_CURSOR_KEY = "replay_vision:completion_sweep_cursor"
 _WRITER = "default"
 _SWEEP_CURSOR_TTL_SECONDS = 60 * 60
-
-# Start outcomes that put a workflow behind the session, so an observation row is expected for it.
-_OBSERVED_OUTCOMES = frozenset({"started", "already_running", "already_scanned"})
 
 
 class RequestSessionState(models.TextChoices):
@@ -135,7 +133,7 @@ class InlineScanSpec:
 class RequestSession:
     session_id: str
     # None until the session's scan has started.
-    scan_outcome: str | None
+    scan_outcome: ScanOutcome | None
     state: RequestSessionState
     observation: ReplayObservation | None
 
@@ -259,24 +257,37 @@ def _inline_config(inline: InlineScanSpec | None) -> dict[str, Any] | None:
 def _start_scans(
     request: ReplayObservationRequest, *, scanner: ReplayScanner | None, inline: InlineScanSpec | None
 ) -> None:
-    team, user = request.team, request.created_by
-    if scanner is not None:
-        _, results = scan_existing_scanner(scanner=scanner, session_ids=request.session_ids, user=user)
-    else:
-        assert inline is not None
-        scan = run_inline_scan(
-            team=team,
-            user=user,
-            session_ids=request.session_ids,
-            scanner_type=inline.scanner_type,
-            scanner_config=inline.scanner_config,
-            model=inline.model,
-        )
-        scanner, results = scan.scanner, scan.results
+    scanner, results = start_scans(
+        team=request.team, user=request.created_by, session_ids=request.session_ids, scanner=scanner, inline=inline
+    )
     request.scanner = scanner
-    request.start_outcomes = results
+    request.start_outcomes = [scan.as_stored() for scan in results]
     request.started_at = timezone.now()
     request.save(update_fields=["scanner", "start_outcomes", "started_at"])
+
+
+def start_scans(
+    *,
+    team: Team,
+    user: User | None,
+    session_ids: list[str],
+    scanner: ReplayScanner | None,
+    inline: InlineScanSpec | None,
+) -> tuple[ReplayScanner | None, list[SessionScan]]:
+    """Start the sessions' scans with a saved scanner or an inline question. Returns (scanner, outcomes)."""
+    if scanner is not None:
+        _, results = scan_existing_scanner(scanner=scanner, session_ids=session_ids, user=user)
+        return scanner, results
+    assert inline is not None
+    scan = run_inline_scan(
+        team=team,
+        user=user,
+        session_ids=session_ids,
+        scanner_type=inline.scanner_type,
+        scanner_config=inline.scanner_config,
+        model=inline.model,
+    )
+    return scan.scanner, scan.results
 
 
 def start_waiting_requests(*, now: datetime | None = None, budget_seconds: float = START_SWEEP_BUDGET_SECONDS) -> int:
@@ -348,7 +359,9 @@ def _creator_still_allowed(request: ReplayObservationRequest) -> bool:
 
 
 def _refuse_start(request: ReplayObservationRequest) -> None:
-    request.start_outcomes = [{"session_id": sid, "scan_outcome": "failed"} for sid in request.session_ids]
+    request.start_outcomes = [
+        SessionScan(session_id=sid, scan_outcome=ScanOutcome.FAILED).as_stored() for sid in request.session_ids
+    ]
     request.started_at = timezone.now()
     request.save(update_fields=["start_outcomes", "started_at"])
     logger.info("replay_vision.observation_request.creator_lost_access", request_id=str(request.id))
@@ -392,28 +405,37 @@ def _same_caller(
     return request
 
 
-def request_progress(request: ReplayObservationRequest, *, now: datetime | None = None) -> RequestProgress:
-    """Where each of the request's sessions stands, read from the observations it started."""
-    return request_progress_many([request], now=now)[request.id]
+def request_progress(
+    request: ReplayObservationRequest, *, now: datetime | None = None, session_ids: Collection[str] | None = None
+) -> RequestProgress:
+    """Where each of the request's sessions, or only those in `session_ids`, stands, read from the observations it started."""
+    return request_progress_many([request], now=now, session_ids=session_ids)[request.id]
 
 
 def request_progress_many(
-    requests: Sequence[ReplayObservationRequest], *, now: datetime | None = None
+    requests: Sequence[ReplayObservationRequest],
+    *,
+    now: datetime | None = None,
+    session_ids: Collection[str] | None = None,
 ) -> dict[Any, RequestProgress]:
     """`request_progress` for many requests, keyed by request id, with one observation query in total."""
     now = now or timezone.now()
     wanted = Q()
     for request in requests:
         if request.scanner_id is not None and request.start_outcomes:
-            wanted |= Q(team_id=request.team_id, scanner_id=request.scanner_id, session_id__in=request.session_ids)
+            sessions = [s for s in request.session_ids if session_ids is None or s in session_ids]
+            wanted |= Q(team_id=request.team_id, scanner_id=request.scanner_id, session_id__in=sessions)
     observations: dict[tuple[Any, str], ReplayObservation] = {}
     if wanted:
         observations = {(o.scanner_id, o.session_id): o for o in ReplayObservation.objects.filter(wanted)}
-    return {request.id: _progress(request, observations, now) for request in requests}
+    return {request.id: _progress(request, observations, now, session_ids) for request in requests}
 
 
 def _progress(
-    request: ReplayObservationRequest, observations: dict[tuple[Any, str], ReplayObservation], now: datetime
+    request: ReplayObservationRequest,
+    observations: dict[tuple[Any, str], ReplayObservation],
+    now: datetime,
+    session_ids: Collection[str] | None,
 ) -> RequestProgress:
     age = now - request.created_at
     if not request.start_outcomes:
@@ -424,6 +446,7 @@ def _progress(
             sessions=[
                 RequestSession(session_id=sid, scan_outcome=None, state=state, observation=None)
                 for sid in request.session_ids
+                if session_ids is None or sid in session_ids
             ]
         )
     # A scan that outlives its workflow's timeout is dead even if its row still says running, and the
@@ -431,16 +454,23 @@ def _progress(
     expired = now - (request.started_at or request.created_at) > APPLY_SCANNER_EXECUTION_TIMEOUT
     return RequestProgress(
         sessions=[
-            _session(outcome, observations.get((request.scanner_id, outcome["session_id"])), expired)
-            for outcome in request.start_outcomes
+            _session(
+                SessionScan.from_stored(stored), observations.get((request.scanner_id, stored["session_id"])), expired
+            )
+            for stored in request.start_outcomes
+            if session_ids is None or stored["session_id"] in session_ids
         ]
     )
 
 
-def _session(outcome: dict[str, str], observation: ReplayObservation | None, expired: bool) -> RequestSession:
-    scan_outcome = outcome["scan_outcome"]
-    if scan_outcome not in _OBSERVED_OUTCOMES:
-        state = RequestSessionState.FAILED if scan_outcome == "failed" else RequestSessionState.SKIPPED
+def stored_scans(request: ReplayObservationRequest) -> list[SessionScan]:
+    return [SessionScan.from_stored(stored) for stored in request.start_outcomes]
+
+
+def _session(scan: SessionScan, observation: ReplayObservation | None, expired: bool) -> RequestSession:
+    scan_outcome = scan.scan_outcome
+    if scan_outcome not in OBSERVED_OUTCOMES:
+        state = RequestSessionState.FAILED if scan_outcome is ScanOutcome.FAILED else RequestSessionState.SKIPPED
     elif observation is not None and observation.status in TERMINAL_STATUSES:
         state = RequestSessionState(observation.status)
     elif expired:
@@ -449,9 +479,7 @@ def _session(outcome: dict[str, str], observation: ReplayObservation | None, exp
         state = RequestSessionState.PENDING
     else:
         state = RequestSessionState.RUNNING
-    return RequestSession(
-        session_id=outcome["session_id"], scan_outcome=scan_outcome, state=state, observation=observation
-    )
+    return RequestSession(session_id=scan.session_id, scan_outcome=scan_outcome, state=state, observation=observation)
 
 
 def complete_settled_requests(
@@ -548,6 +576,7 @@ def _complete_page(page: list[ReplayObservationRequest], now: datetime, deadline
     """Complete the page's settled requests. Also returns the index of the first one left for the next tick."""
     progress = request_progress_many(page, now=now)
     sent: list[tuple[ReplayObservationRequest, ProduceResult]] = []
+    delivered: list[Any] = []
     access_cache: _AccessCache = {}
     stopped_at: int | None = None
     for index, request in enumerate(page):
@@ -555,12 +584,12 @@ def _complete_page(page: list[ReplayObservationRequest], now: datetime, deadline
         if time.monotonic() >= deadline:
             stopped_at = index
             break
-        if not progress[request.id].settled:
+        if not _ready_to_complete(request, progress[request.id], now, access_cache):
             continue
-        # The wake goes first, so a wake that fails leaves the request open without announcing it twice.
-        if request.source == ObservationRequestSource.WORKFLOW and request.idempotency_key:
-            if not _wake_workflow_step(request, progress[request.id], now, access_cache):
-                continue
+        # The assistant reads its scans back itself, so the team's destinations never asked to hear about them.
+        if request.source == ObservationRequestSource.ASSISTANT:
+            delivered.append(request.id)
+            continue
         try:
             sent.append(
                 (
@@ -572,10 +601,8 @@ def _complete_page(page: list[ReplayObservationRequest], now: datetime, deadline
             )
         except Exception:
             logger.exception("replay_vision.observation_request.completion_event_failed", request_id=str(request.id))
-    if not sent:
-        return 0, stopped_at
-    flush_internal_events_producer(_DELIVERY_TIMEOUT_SECONDS)
-    delivered: list[Any] = []
+    if sent:
+        flush_internal_events_producer(_DELIVERY_TIMEOUT_SECONDS)
     for request, result in sent:
         try:
             result.get(timeout=0)
@@ -590,6 +617,17 @@ def _complete_page(page: list[ReplayObservationRequest], now: datetime, deadline
         .update(completed_at=now)
     )
     return stamped, stopped_at
+
+
+def _ready_to_complete(
+    request: ReplayObservationRequest, progress: RequestProgress, now: datetime, access_cache: "_AccessCache"
+) -> bool:
+    if not progress.settled:
+        return False
+    # The wake goes first, so a wake that fails leaves the request open without announcing it twice.
+    if request.source == ObservationRequestSource.WORKFLOW and request.idempotency_key:
+        return _wake_workflow_step(request, progress, now, access_cache)
+    return True
 
 
 _STEP_ANSWER_BUDGET = RESULT_BYTE_CAP - 512
@@ -638,10 +676,10 @@ def step_result(
     return _step_answer(session.state.value, output, _unanswered_reason(session))
 
 
-_SKIPPED_REASONS: dict[str, str] = {
-    "skipped_quota": "Your organization's Replay Vision credits for this period are used up, so the session wasn't scanned.",
-    "skipped_scanner_limit": "This scanner reached its own credit limit for this period, so the session wasn't scanned.",
-    "skipped_limit": "Too many Replay Vision scans were already running, so the session wasn't scanned.",
+_SKIPPED_REASONS: dict[ScanOutcome | None, str] = {
+    ScanOutcome.SKIPPED_QUOTA: "Your organization's Replay Vision credits for this period are used up, so the session wasn't scanned.",
+    ScanOutcome.SKIPPED_SCANNER_LIMIT: "This scanner reached its own credit limit for this period, so the session wasn't scanned.",
+    ScanOutcome.SKIPPED_LIMIT: "Too many Replay Vision scans were already running, so the session wasn't scanned.",
 }
 
 # Worded as the scanner UI words them.
@@ -678,7 +716,7 @@ def _unanswered_reason(session: RequestSession) -> list[str]:
     if state == RequestSessionState.SUCCEEDED:
         return []
     if state == RequestSessionState.SKIPPED:
-        return [_SKIPPED_REASONS.get(session.scan_outcome or "", "The session wasn't scanned.")]
+        return [_SKIPPED_REASONS.get(session.scan_outcome, "The session wasn't scanned.")]
     if state == RequestSessionState.LOST:
         return ["The scan ran out of time before it finished."]
     # `error_reason` is `kind:message`.

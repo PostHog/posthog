@@ -10,6 +10,9 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
+from django.utils import timezone
+from django.utils.dateparse import parse_datetime
+
 from posthog.dataclasses import frozen
 from posthog.ph_client import feature_enabled_or_false
 
@@ -121,6 +124,9 @@ class ImportStepProgress:
     # How many warnings and items didn't fit in the run's stored progress.
     warnings_omitted: int = 0
     items_omitted: int = 0
+    total: int | None = None
+    seconds_left: int | None = None
+    skipped: bool = False
 
 
 @frozen
@@ -150,13 +156,22 @@ def list_import_providers(team_uuid: str, organization_id: str) -> list[ImportPr
                     counts_as_events=spec.counts_as_events,
                 )
                 for spec in provider.steps
+                if _flag_enabled(spec.feature_flag, team_uuid, organization_id)
             ),
             retains_credentials=provider.retains_credentials,
             api_key_label=provider.api_key_label,
             api_key_help=provider.api_key_help,
             api_key_url=provider.api_key_url,
-            not_imported=provider.not_imported,
-            next_steps=provider.next_steps,
+            not_imported=_not_imported(provider, team_uuid, organization_id),
+            next_steps=(
+                *provider.next_steps,
+                *(
+                    step
+                    for spec in provider.steps
+                    if _flag_enabled(spec.feature_flag, team_uuid, organization_id)
+                    for step in spec.next_steps
+                ),
+            ),
             settings=tuple(
                 ImportSettingOption(
                     key=spec.key,
@@ -169,15 +184,24 @@ def list_import_providers(team_uuid: str, organization_id: str) -> list[ImportPr
             ),
         )
         for provider in PROVIDERS.values()
-        if _provider_enabled(provider, team_uuid, organization_id)
+        if _flag_enabled(provider.feature_flag, team_uuid, organization_id)
     ]
 
 
-def _provider_enabled(provider: ImportProvider, team_uuid: str, organization_id: str) -> bool:
-    if provider.feature_flag is None:
+def _not_imported(provider: ImportProvider, team_uuid: str, organization_id: str) -> str:
+    hidden_notes = (
+        spec.hidden_note
+        for spec in provider.steps
+        if spec.hidden_note and not _flag_enabled(spec.feature_flag, team_uuid, organization_id)
+    )
+    return " ".join(filter(None, (provider.not_imported, *hidden_notes)))
+
+
+def _flag_enabled(feature_flag: str | None, team_uuid: str, organization_id: str) -> bool:
+    if feature_flag is None:
         return True
     return feature_enabled_or_false(
-        provider.feature_flag,
+        feature_flag,
         team_uuid,
         groups={"organization": organization_id},
         group_properties={"organization": {"id": organization_id}},
@@ -242,7 +266,8 @@ def _to_state(run: ProviderImportRun, with_items: bool = True) -> ProviderImport
         provider=run.provider,
         status=run.status,
         steps=tuple(
-            _step_progress(step, specs.get(step), run.progress.get(step, {}), with_items) for step in run.steps
+            _step_progress(step, specs.get(step), run.progress.get(step, {}), run.progress, with_items)
+            for step in run.steps
         ),
         created_at=run.created_at,
         started_at=run.started_at,
@@ -252,9 +277,14 @@ def _to_state(run: ProviderImportRun, with_items: bool = True) -> ProviderImport
 
 
 def _step_progress(
-    key: str, spec: ImportStepSpec | None, progress: dict[str, Any], with_items: bool = True
+    key: str,
+    spec: ImportStepSpec | None,
+    progress: dict[str, Any],
+    run_progress: Mapping[str, dict[str, Any]],
+    with_items: bool = True,
 ) -> ImportStepProgress:
     counts = progress.get("counts", {})
+    estimate = _estimate(spec, progress, run_progress)
     stored_items = progress.get("items", [])
     items = stored_items if with_items else []
     return ImportStepProgress(
@@ -278,4 +308,38 @@ def _step_progress(
         ),
         warnings_omitted=progress.get("warnings_omitted", 0),
         items_omitted=progress.get("items_omitted", 0) + len(stored_items) - len(items),
+        total=estimate.total,
+        seconds_left=estimate.seconds_left,
+        skipped=progress.get("skipped", False),
     )
+
+
+@frozen
+class _Estimate:
+    total: int | None = None
+    seconds_left: int | None = None
+
+
+def _estimate(
+    spec: ImportStepSpec | None, progress: Mapping[str, Any], run_progress: Mapping[str, dict[str, Any]]
+) -> _Estimate:
+    if spec is None or progress.get("status") != ImportStepStatus.RUNNING.value or progress.get("continued"):
+        return _Estimate()
+    totals = [
+        source["processed"]
+        for step in spec.total_from
+        if (source := run_progress.get(step, {})).get("status") == ImportStepStatus.COMPLETED.value
+        and not source.get("continued")
+    ]
+    processed = progress.get("processed", 0)
+    # Contacts added since the earlier step can take the count past it, and then the total says nothing.
+    if not totals or processed >= max(totals):
+        return _Estimate()
+    total = max(totals)
+    since = progress.get("reading_since") or {}
+    started_at = parse_datetime(since["at"]) if isinstance(since.get("at"), str) else None
+    read = processed - since.get("processed", processed)
+    elapsed = (timezone.now() - started_at).total_seconds() if started_at else 0
+    if read <= 0 or elapsed <= 0:
+        return _Estimate(total=total)
+    return _Estimate(total=total, seconds_left=round((total - processed) * elapsed / read))
