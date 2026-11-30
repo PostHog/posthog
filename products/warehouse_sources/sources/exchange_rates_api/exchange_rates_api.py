@@ -1,6 +1,6 @@
 import dataclasses
 from collections.abc import Iterator
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, Optional
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
@@ -27,6 +27,9 @@ MAX_RANGE_DAYS = 365
 # On the first sync of an incremental timeseries (no watermark) and when no start date is configured,
 # pull this far back — one full window.
 DEFAULT_LOOKBACK_DAYS = 365
+# `historical` costs one request per day, so with no start date configured the first sync stays small
+# to fit the free plan's 100 requests a month.
+HISTORICAL_DEFAULT_LOOKBACK_DAYS = 30
 
 
 class ExchangeRatesApiError(Exception):
@@ -41,7 +44,7 @@ class ExchangeRatesApiRetryableError(Exception):
 
 @dataclasses.dataclass
 class ExchangeRatesApiResumeConfig:
-    # ISO date (YYYY-MM-DD) of the next timeseries window's start. Lets a chunked multi-year backfill
+    # ISO date (YYYY-MM-DD) of the next timeseries window's start, or the next `historical` day. Lets a chunked multi-year backfill
     # resume mid-sync after a heartbeat timeout instead of restarting from the first window. Unused
     # for the single-response symbols/latest endpoints.
     next_start_date: str | None = None
@@ -125,6 +128,17 @@ def _iter_latest(data: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
+def _iter_historical(data: dict[str, Any], requested_date: date) -> list[dict[str, Any]]:
+    base = data["base"]
+    value_date = data.get("date") or requested_date.isoformat()
+    timestamp = data.get("timestamp")
+    rates = data.get("rates") or {}
+    return [
+        {"base": base, "currency": currency, "rate": rate, "date": value_date, "timestamp": timestamp}
+        for currency, rate in rates.items()
+    ]
+
+
 def _iter_timeseries(data: dict[str, Any]) -> list[dict[str, Any]]:
     # base is part of the composite primary key — fail fast rather than write None rows.
     base = data["base"]
@@ -178,6 +192,32 @@ def _resolve_timeseries_start(
         return configured
 
     return datetime.now().date() - timedelta(days=DEFAULT_LOOKBACK_DAYS)
+
+
+def _resolve_historical_start(
+    should_use_incremental_field: bool,
+    db_incremental_field_last_value: Any,
+    configured_start_date: str | None,
+    today: date,
+) -> date:
+    if should_use_incremental_field:
+        watermark = _to_date(db_incremental_field_last_value)
+        if watermark is not None:
+            # Only finished days are read and their rates do not change, so the watermark day is not
+            # read again. This keeps a sync that runs more than once a day at zero requests.
+            return watermark + timedelta(days=1)
+
+    configured = _to_date(configured_start_date)
+    if configured is not None:
+        return configured
+
+    return today - timedelta(days=HISTORICAL_DEFAULT_LOOKBACK_DAYS)
+
+
+def _date_range(start: date, end: date) -> list[date]:
+    if start > end:
+        return []
+    return [start + timedelta(days=offset) for offset in range((end - start).days + 1)]
 
 
 def get_rows(
@@ -245,6 +285,31 @@ def get_rows(
                 resumable_source_manager.save_state(
                     ExchangeRatesApiResumeConfig(next_start_date=windows[index + 1][0].isoformat())
                 )
+        return
+
+    if endpoint == "historical":
+        today = datetime.now(tz=UTC).date()
+        # Only read finished days (up to yesterday). Today's rates are in `latest`.
+        days = _date_range(
+            _resolve_historical_start(should_use_incremental_field, db_incremental_field_last_value, start_date, today),
+            today - timedelta(days=1),
+        )
+
+        resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
+        if resume is not None and resume.next_start_date:
+            days = [day for day in days if day.isoformat() >= resume.next_start_date]
+            logger.debug(f"Exchange Rates API: resuming historical from {resume.next_start_date}")
+
+        for index, value_date in enumerate(days):
+            rows = _iter_historical(fetch(value_date.isoformat(), {**common_params, "base": base}), value_date)
+            if index + 1 < len(days):
+                resumable_source_manager.save_state(
+                    ExchangeRatesApiResumeConfig(next_start_date=days[index + 1].isoformat())
+                )
+            if rows:
+                yield rows
+            else:
+                resumable_source_manager.safe_point()
         return
 
     raise ValueError(f"Unknown Exchange Rates API endpoint: {endpoint}")

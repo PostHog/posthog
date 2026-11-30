@@ -2,6 +2,7 @@ from datetime import date, timedelta
 from typing import Any
 
 import pytest
+import time_machine
 from unittest import mock
 
 import requests
@@ -22,7 +23,12 @@ from products.warehouse_sources.sources.exchange_rates_api.exchange_rates_api im
     validate_credentials,
 )
 from products.warehouse_sources.sources.exchange_rates_api.source import ExchangeRatesApiSource
-from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver, scripted_network
+from products.warehouse_sources.sources.sdk.testing import (
+    RecordedRequest,
+    ScriptedResponse,
+    SourceDriver,
+    scripted_network,
+)
 
 
 class _FakeResponse:
@@ -209,6 +215,79 @@ class TestGetRows:
         assert result.raised is None
         assert result.params("start_date") == [today.isoformat()]
         assert [batch[0]["date"] for batch in result.items] == [today.isoformat()]
+
+    @staticmethod
+    def _historical_answer(request: RecordedRequest) -> ScriptedResponse:
+        requested = request.path.rsplit("/", 1)[-1]
+        return ScriptedResponse(json={"success": True, "base": "EUR", "date": requested, "rates": {"USD": 1.1}})
+
+    @parameterized.expand(
+        [
+            ("incremental_skips_watermark_day", None, "2024-03-07", ["2024-03-08", "2024-03-09"]),
+            ("incremental_up_to_date_makes_no_request", None, "2024-03-09", []),
+            ("configured_start_date", "2024-03-07", None, ["2024-03-07", "2024-03-08", "2024-03-09"]),
+            ("incremental_without_watermark_uses_start_date", "2024-03-08", "", ["2024-03-08", "2024-03-09"]),
+        ]
+    )
+    @time_machine.travel("2024-03-10T00:30:00Z", tick=False)
+    def test_historical_requests_each_finished_day(
+        self, _name: str, start_date: str | None, watermark: str | None, expected_days: list[str]
+    ) -> None:
+        incremental: dict[str, Any] = (
+            {}
+            if watermark is None
+            else {"incremental_field": "date", "db_incremental_field_last_value": watermark or None}
+        )
+        result = self._driver(start_date).run("historical", self._historical_answer, **incremental)
+        assert result.raised is None
+        assert result.paths == [f"/v1/{day}" for day in expected_days]
+        assert result.params("base") == ["EUR"] * len(expected_days)
+        assert [row["date"] for row in result.rows] == expected_days
+        # Each day's cursor points at the next day.
+        assert result.committed_states == [
+            ExchangeRatesApiResumeConfig(next_start_date=day) for day in expected_days[1:]
+        ]
+
+    @time_machine.travel("2024-03-10T00:30:00Z", tick=False)
+    def test_historical_default_lookback_without_start_date(self) -> None:
+        result = self._driver().run("historical", self._historical_answer)
+        assert result.raised is None
+        assert len(result.requests) == exchange_rates_api.HISTORICAL_DEFAULT_LOOKBACK_DAYS
+        assert result.paths[0] == "/v1/2024-02-09"
+        assert result.paths[-1] == "/v1/2024-03-09"
+
+    @time_machine.travel("2024-03-10T00:30:00Z", tick=False)
+    def test_historical_resumes_from_saved_day(self) -> None:
+        result = self._driver("2024-03-01").run(
+            "historical",
+            self._historical_answer,
+            resume_state=ExchangeRatesApiResumeConfig(next_start_date="2024-03-08"),
+        )
+        assert result.raised is None
+        assert result.paths == ["/v1/2024-03-08", "/v1/2024-03-09"]
+
+    @parameterized.expand(
+        [
+            (
+                "response_date_and_timestamp",
+                {"base": "GBP", "date": "2024-03-08", "timestamp": 1709942399, "rates": {"USD": 1.27, "EUR": 1.17}},
+                [
+                    {"base": "GBP", "currency": "USD", "rate": 1.27, "date": "2024-03-08", "timestamp": 1709942399},
+                    {"base": "GBP", "currency": "EUR", "rate": 1.17, "date": "2024-03-08", "timestamp": 1709942399},
+                ],
+            ),
+            (
+                "missing_date_falls_back_to_requested_day",
+                {"base": "EUR", "rates": {"USD": 1.1}},
+                [{"base": "EUR", "currency": "USD", "rate": 1.1, "date": "2024-03-09", "timestamp": None}],
+            ),
+            ("no_rates", {"base": "EUR", "date": "2024-03-09", "rates": {}}, []),
+        ]
+    )
+    def test_iter_historical_shapes_rows(
+        self, _name: str, body: dict[str, Any], expected: list[dict[str, Any]]
+    ) -> None:
+        assert exchange_rates_api._iter_historical(body, date(2024, 3, 9)) == expected
 
     def test_unknown_endpoint_raises(self) -> None:
         with pytest.raises(ValueError):

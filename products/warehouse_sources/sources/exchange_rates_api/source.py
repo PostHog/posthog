@@ -50,7 +50,7 @@ class ExchangeRatesApiSource(ResumableSource[ExchangeRatesApiSourceConfig, Excha
 
 Create a key in your [exchangeratesapi.io dashboard](https://exchangeratesapi.io/dashboard).
 
-The free plan is restricted to the `EUR` base currency — a custom base currency requires a paid plan. The `timeseries` table is capped at a 365-day range per request (backfills are chunked automatically) and may not be available on every plan.""",
+The free plan is restricted to the `EUR` base currency — a custom base currency requires a paid plan. The `timeseries` table is capped at a 365-day range per request (backfills are chunked automatically) and may not be available on every plan. The `historical` table makes one request for each day, so a long backfill uses many requests from your monthly quota.""",
             iconPath="/static/services/exchange_rates_api.png",
             docsUrl="https://posthog.com/docs/cdp/sources/exchange-rates-api",
             keywords=["exchangeratesapi", "forex", "currency", "fx"],
@@ -77,7 +77,7 @@ The free plan is restricted to the `EUR` base currency — a custom base currenc
                     SourceFieldInputConfig(
                         name="start_date",
                         sync_setting=True,
-                        label="Start date (timeseries backfill)",
+                        label="Start date (timeseries and historical backfill)",
                         type=SourceFieldInputConfigType.TEXT,
                         required=False,
                         placeholder="YYYY-MM-DD",

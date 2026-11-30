@@ -65,6 +65,22 @@ EXCHANGE_RATES_API_ENDPOINTS: dict[str, ExchangeRatesApiEndpointConfig] = {
         should_sync_default=False,
         description="Daily historical rates per currency over a date range (max 365 days per request, chunked). Supports incremental sync on the value date.",
     ),
+    # /{YYYY-MM-DD} — end-of-day rates for one past date. Unlike timeseries it is on every plan, so it
+    # is the way to build a rate history on the free and basic plans. One request per day, walked from
+    # the start date to yesterday; each request is a server-side date filter, so it supports
+    # incremental sync on the value date.
+    "historical": ExchangeRatesApiEndpointConfig(
+        name="historical",
+        primary_keys=["base", "currency", "date"],
+        incremental_fields=[_DATE_INCREMENTAL_FIELD],
+        supports_incremental=True,
+        partition_keys=["date"],
+        partition_mode="datetime",
+        partition_format="month",
+        # Opt-in: every day costs one request, and the free plan allows only 100 requests a month.
+        should_sync_default=False,
+        description="End-of-day rates per currency for each past day, one request per day. Supports incremental sync on the value date.",
+    ),
 }
 
 ENDPOINTS = tuple(EXCHANGE_RATES_API_ENDPOINTS.keys())

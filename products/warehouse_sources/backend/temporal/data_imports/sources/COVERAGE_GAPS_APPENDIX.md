@@ -5504,8 +5504,8 @@ Today (3): `latest`, `symbols`, `timeseries`
 
 Diffed against: <https://exchangeratesapi.io/documentation/>
 
-- [ ] `GET /v1/fluctuation` — start/end rate plus absolute and percent change per currency over a window - a distinct dataset, not derivable without extra math (medium)
-- [ ] `GET /v1/{YYYY-MM-DD} (historical rates)` — point-in-time rates for a single date; cheaper than a timeseries pull for date-keyed joins (low)
+- [ ] `GET /v1/fluctuation` — start/end rate plus absolute and percent change per currency over a window - a distinct dataset, not derivable without extra math (medium) Skipped: Business-plan-only calculator over a caller-chosen window; every plan that has it also has `timeseries`, and its values are the timeseries rates at the window ends plus arithmetic.
+- [x] `GET /v1/{YYYY-MM-DD} (historical rates)` — point-in-time rates for a single date; cheaper than a timeseries pull for date-keyed joins (low)
 
 Note: Tiny API - the documented endpoints are symbols, latest, historical, convert, timeseries and fluctuation. `convert` is a calculator (amount in, amount out) rather than a queryable collection, so it is deliberately excluded. Coverage is close to proportionate.
 
