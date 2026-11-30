@@ -248,6 +248,7 @@ A refusal writes nothing to GitHub and creates no run, so it cannot leave or rem
 
 A request for a head whose covering run is a completed refusal or escalation reviews that head again only on new evidence (`logic/rerun_evidence.py`).
 A gate denial is stored as a GATED WAIT, so it is never re-run this way.
+A gate denial on migrations alone (`_is_migrations_only_gate_denial`) is the exception: the head is reviewed again up to `_MIGRATION_GATE_REVISITS_PER_HEAD` times, without new evidence, because a re-run of the `Migration risk` check can lift it. Every other gate denial covers the head.
 The evidence is the title, the body, and what people with a trusted association wrote in reviews, the discussion and unresolved threads, plus resolving or reopening a thread, a bot's finding included.
 Bots never count otherwise, stamphog's own verdicts and machine users included, so a verdict posted after the context read, or a new bot finding, cannot unlock a re-run.
 Unlike `decision_fingerprint`, the hash leaves out the engine and the policy, so a deploy never re-rolls a refusal.

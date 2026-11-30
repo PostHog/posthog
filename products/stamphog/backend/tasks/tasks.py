@@ -129,7 +129,7 @@ def _is_base_retarget(payload: dict[str, Any]) -> bool:
 # follows here (the trigger label is absent), so the copy tells the author how to request one.
 _LABEL_SKIP_DISMISS_MESSAGE = (
     "New commits were pushed, so the auto-approval from an earlier commit is dismissed. "
-    "Comment `@posthog stamp` to request a fresh review."
+    "To request a fresh review, ask through the PostHog MCP or comment `@posthog stamp`."
 )
 
 _AUTHOR_SKIP_DISMISS_MESSAGE = (
@@ -792,7 +792,8 @@ def _label_cooldown_message(trigger_label: str) -> str:
         f"**No review started.** A review of this pull request started less than "
         f"{STAMPHOG_LABEL_REREVIEW_COOLDOWN_SECONDS // 60} minutes ago, and a label can request at most one "
         f"review per {STAMPHOG_LABEL_REREVIEW_COOLDOWN_SECONDS // 60} minutes. "
-        f"The `{trigger_label}` label has been removed. To request another review, comment `@posthog stamp`."
+        f"The `{trigger_label}` label has been removed. To request another review, ask through the PostHog MCP "
+        "or comment `@posthog stamp`."
     )
 
 
@@ -1644,6 +1645,8 @@ EVIDENCE_RERUN_OUTPUT_KEY = "evidence_rerun_of"
 _EVIDENCE_RERUNS_PER_HEAD = 3
 BROADCAST_REVISIT_OUTPUT_KEY = "broadcast_revisit_of"
 _BROADCAST_REVISITS_PER_HEAD = 3
+MIGRATION_GATE_REVISIT_OUTPUT_KEY = "migration_gate_revisit_of"
+_MIGRATION_GATE_REVISITS_PER_HEAD = 3
 _DELIVERED_STATUSES = (ReviewRunStatus.COMPLETED, ReviewRunStatus.GATED)
 
 
@@ -1663,6 +1666,19 @@ def _reruns_used(runs_at_head: QuerySet[ReviewRun], key: str) -> int:
         .exclude(status__in=(ReviewRunStatus.SUPERSEDED, ReviewRunStatus.FAILED))
         .count()
     )
+
+
+def _is_migrations_only_gate_denial(run: ReviewRun) -> bool:
+    """Whether ``run`` is a gate denial on migrations alone. A re-run of the `Migration risk` check at
+    the same head can lift that denial, so a request may review the head again."""
+    if run.status != ReviewRunStatus.GATED or run.verdict != ReviewVerdict.WAIT:
+        return False
+    gate_result = run.gate_result or {}
+    if not gate_result.get("gate_blocked"):
+        return False
+    if gate_result.get("final_verdict") not in ("REFUSED", "ESCALATE"):
+        return False
+    return (gate_result.get("classification") or {}).get("deny_categories") == ["migrations"]
 
 
 def _may_rerun_on_evidence(runs_at_head: QuerySet[ReviewRun], covering: ReviewRun) -> bool:
@@ -1713,6 +1729,7 @@ def _queue_review_at_head(
     output: dict[str, Any],
     revisit_wait: bool = False,
     revisit_engine_wait: bool = False,
+    revisit_migration_gate: bool = False,
     evidence: str | None = None,
     delivery_id: str = "",
     allow_broadcast: BroadcastRequestAsk | None = None,
@@ -1730,6 +1747,8 @@ def _queue_review_at_head(
     repeated requests collapse into one run. ``revisit_engine_wait`` does the same for an engine WAIT
     only, so a gate denial, stored as a GATED WAIT, still covers the head. It revisits a head at most
     ``_BROADCAST_REVISITS_PER_HEAD`` times, and a re-run that failed or was superseded does not count.
+    ``revisit_migration_gate`` does the same for a gate denial on migrations alone, at most
+    ``_MIGRATION_GATE_REVISITS_PER_HEAD`` times, and every other gate denial still covers the head.
 
     ``evidence`` is the caller's evidence fingerprint of the PR as it is now. When the newest run at
     this head is a delivered refusal, the head is reviewed again only for evidence that no finished
@@ -1777,6 +1796,13 @@ def _queue_review_at_head(
                 and _reruns_used(runs_at_head, BROADCAST_REVISIT_OUTPUT_KEY) < _BROADCAST_REVISITS_PER_HEAD
             ):
                 output = {**output, BROADCAST_REVISIT_OUTPUT_KEY: str(existing.id)}
+                existing = None
+            elif (
+                revisit_migration_gate
+                and _is_migrations_only_gate_denial(existing)
+                and _reruns_used(runs_at_head, MIGRATION_GATE_REVISIT_OUTPUT_KEY) < _MIGRATION_GATE_REVISITS_PER_HEAD
+            ):
+                output = {**output, MIGRATION_GATE_REVISIT_OUTPUT_KEY: str(existing.id)}
                 existing = None
         # A retarget changes the diff without moving the head, and in label mode no webhook run
         # replaces the old verdict. A run that reviewed another base branch does not cover this one.
@@ -2066,7 +2092,8 @@ def _label_request_notice(repo_config: StamphogRepoConfig, run: ReviewRun, *, ev
     return (
         "**No new review started.** There are no new comments, reviews, resolved threads or description "
         f"edits since the last review of this commit. {removed} To request another review, answer the review's "
-        "findings, edit the description or resolve review threads, then comment `@posthog stamp`."
+        "findings, edit the description or resolve review threads, then ask through the PostHog MCP or comment "
+        "`@posthog stamp`."
     )
 
 
@@ -2236,6 +2263,8 @@ def request_manual_review(
         # out. The Broadcast request opens only on a verdict, so this ask reviews such a head again, at most
         # _BROADCAST_REVISITS_PER_HEAD times. A gate denial already opens the request.
         revisit_engine_wait=allow_broadcast is not None,
+        # The review on GitHub tells the author to ask again once the `Migration risk` check passes.
+        revisit_migration_gate=True,
         allow_broadcast=allow_broadcast,
     )
     if queued.run is None:
