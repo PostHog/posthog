@@ -109,9 +109,6 @@ EXTERNALLY_ABORTED_MARKERS = (
     "QueueEmpty: ",  # no root node to start from, so the graph was refused rather than the query
     "Preempted: ",
     "not aligned with the specified scalar type",
-    # A broken link between ClickHouse nodes. Outside a Remote step NETWORK_ERROR can name a source
-    # host that the model reads, so match the step and not the code.
-    "While executing Remote. (NETWORK_ERROR)",
     ABANDONED_ERROR,
     # the query ran and produced rows; only the publish was refused
     QUALITY_BLOCKED_ERROR_PREFIX,
@@ -140,6 +137,13 @@ TRINO_INFRA_ERROR_PATTERN = re.compile(
     r"|error 50[234]:"
     # the Trino client could not submit the statement, so no cluster received the query
     r"|failed to execute: HTTPSConnectionPool\("
+)
+
+# A broken link between two ClickHouse nodes. A shard rethrows its own NETWORK_ERROR, such as an
+# unreachable source host that the model reads, with the same Remote step appended. So match only the
+# node-to-node transport steps and not the code.
+INTERNODE_NETWORK_ERROR_PATTERN = re.compile(
+    r"(?:while receiving packet from [^\n]*|While executing ExternalTableSink: )While executing Remote\. \(NETWORK_ERROR\)"
 )
 
 STREAM_FAULT_ERROR_PREFIXES = (
@@ -178,7 +182,7 @@ SUSPENDED_ERROR_PREFIX = (
 
 
 def is_externally_aborted(error: str) -> bool:
-    if any(marker in error for marker in EXTERNALLY_ABORTED_MARKERS):
+    if any(marker in error for marker in EXTERNALLY_ABORTED_MARKERS) or INTERNODE_NETWORK_ERROR_PATTERN.search(error):
         return True
     error = error.removeprefix(SUSPENDED_ERROR_PREFIX)
     return (

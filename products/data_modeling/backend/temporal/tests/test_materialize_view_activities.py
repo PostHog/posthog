@@ -1066,7 +1066,8 @@ class TestNodeSuspension:
             "Response payload is not completed: <ContentLengthError: 400, message='Not enough data to satisfy "
             "content length header.'>. ConnectionResetError(104, 'Connection reset by peer')",
             "ClickHouseError: Code: 210. DB::Exception: Received from [host]. DB::Exception: I/O error: Broken pipe, "
-            "while writing to socket (10.0.0.1:9440 -> 10.0.0.2:51000): While executing Remote. (NETWORK_ERROR)",
+            "while writing to socket (10.0.0.1:9440 -> 10.0.0.2:51000): While executing ExternalTableSink: "
+            "While executing Remote. (NETWORK_ERROR)",
             "Code: 210. DB::Exception: SSL Exception: unexpected eof while reading, while receiving packet from "
             "ch-offline.example.com:9440: While executing Remote. (NETWORK_ERROR)",
             "OperationalError: [Errno -3] Temporary failure in name resolution",
@@ -1193,6 +1194,10 @@ class TestNodeSuspension:
             "Activity task timed out\nCaused by TimeoutError: activity StartToClose timeout\n"
             "Caused by TimeoutError: activity Heartbeat timeout",
             "ClickHouseError: Code: 210. DB::Exception: Timeout: connect timed out: s3.example.com:443. (NETWORK_ERROR)",
+            "ClickHouseError: Code: 210. DB::Exception: Received from [host]. DB::Exception: Timeout: connect timed "
+            "out: s3.example.com:443: While executing Remote. (NETWORK_ERROR)",
+            "ClickHouseError: Code: 210. DB::Exception: Received from [host]. DB::Exception: Connection reset by peer, "
+            "while reading from socket (10.0.0.3:443): While executing Remote. (NETWORK_ERROR)",
         ],
     )
     async def test_suspends_when_the_query_itself_fails(self, ateam, anode, asaved_query, adag, query_error):
