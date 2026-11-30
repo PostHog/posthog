@@ -453,6 +453,7 @@ describe('sessionRecordingPlayerLogic', () => {
         afterEach(() => {
             delete (document as any).fullscreenElement
             delete (document as any).fullscreenEnabled
+            delete (document as any).exitFullscreen
         })
 
         it.each([
@@ -499,12 +500,22 @@ describe('sessionRecordingPlayerLogic', () => {
         })
 
         it.each([
-            { given: 'has the Fullscreen API', fullscreenEnabled: true, popover: null, nativeRequests: 1 },
-            { given: 'has no Fullscreen API', fullscreenEnabled: false, popover: 'manual', nativeRequests: 0 },
+            { given: 'has the Fullscreen API', fullscreenEnabled: true, popover: null, native: true },
+            { given: 'has no Fullscreen API', fullscreenEnabled: false, popover: 'manual', native: false },
         ])('the full screen toggle works when the browser $given', async (testCase) => {
             const playerElement = document.createElement('div')
-            playerElement.requestFullscreen = jest.fn().mockResolvedValue(undefined)
-            playerElement.showPopover = jest.fn()
+            let fullscreenElement: Element | null = null
+            playerElement.requestFullscreen = async () => {
+                fullscreenElement = playerElement
+            }
+            document.exitFullscreen = async () => {
+                fullscreenElement = null
+            }
+            playerElement.showPopover = () => {}
+            Object.defineProperty(document, 'fullscreenElement', {
+                configurable: true,
+                get: () => fullscreenElement,
+            })
             Object.defineProperty(document, 'fullscreenEnabled', {
                 configurable: true,
                 get: () => testCase.fullscreenEnabled,
@@ -521,10 +532,11 @@ describe('sessionRecordingPlayerLogic', () => {
 
             await expectLogic(logic, () => logic.actions.setIsFullScreen(true)).toFinishAllListeners()
             expect(playerElement.getAttribute('popover')).toBe(testCase.popover)
-            expect(playerElement.requestFullscreen).toHaveBeenCalledTimes(testCase.nativeRequests)
+            expect(document.fullscreenElement).toBe(testCase.native ? playerElement : null)
 
             await expectLogic(logic, () => logic.actions.setIsFullScreen(false)).toFinishAllListeners()
             expect(playerElement.hasAttribute('popover')).toBe(false)
+            expect(document.fullscreenElement).toBeNull()
         })
     })
 
