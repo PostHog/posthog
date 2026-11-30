@@ -16,6 +16,7 @@ describe('hog completion', () => {
     test.each([
         ['the top level lists the commands that start with the word', ['e'], ['error-tracking', 'endpoints'], false],
         ['the top level lists shortcuts', ['wh'], ['whoami'], false],
+        ['hidden commands are left out', ['sa'], [], false],
         ['a group alias reaches its commands', ['et', 'up'], ['upload'], false],
         ['`help` completes command names', ['help', 'end'], ['endpoints'], false],
         ['a shortcut has the options of the command it runs', ['whoami', '--d'], ['--dotenv-file', '--debug'], false],

@@ -1,4 +1,4 @@
-import { Command as Commander, CommanderError, Option } from 'commander'
+import { Argument, Command as Commander, CommanderError, Option } from 'commander'
 import { win32 } from 'node:path'
 import { parseArgs, type ParseArgsOptionsConfig } from 'node:util'
 import { z } from 'zod'
@@ -10,6 +10,8 @@ import { resolveMode, type Mode, type OutputFormat } from '@/core/agent'
 import { inCIWithoutAPerson } from '@/core/approval'
 import {
     argumentSyntax,
+    findChild,
+    isListed,
     longFlag,
     optionFlags,
     parseOption,
@@ -230,7 +232,8 @@ function createProgram(runtime: Runtime, mode: Mode, state: RunState, telemetry:
     function addRunnable(command: Commander, node: Command, path: string): void {
         const argEntries = Object.entries(node.args ?? {})
         for (const [name, spec] of argEntries) {
-            command.argument(argumentSyntax(name, spec), spec.description)
+            const argument = new Argument(argumentSyntax(name, spec), spec.description)
+            command.addArgument(spec.choices ? argument.choices(spec.choices) : argument)
         }
         for (const [name, spec] of Object.entries(node.options ?? {})) {
             command.addOption(toOption(name, spec))
@@ -317,8 +320,7 @@ function createProgram(runtime: Runtime, mode: Mode, state: RunState, telemetry:
     }
 
     function addNode(parent: Commander, name: string, node: Command | Group, prefix = ''): void {
-        const hidden = node.kind === 'command' && node.hidden === true
-        const command = parent.command(name, { hidden }).description(node.description)
+        const command = parent.command(name, { hidden: !isListed(node) }).description(node.description)
         const path = prefix ? `${prefix} ${name}` : name
         switch (node.kind) {
             case 'group':
@@ -422,14 +424,12 @@ function resolveRoute(tokens: Token[]): ResolvedRoute {
         if (token.kind !== 'positional') {
             continue
         }
-        const entry = Object.entries(tree).find(
-            ([name, node]) => name === token.value || (node.kind === 'group' && node.aliases?.includes(token.value))
-        )
-        if (!entry) {
+        const node = findChild(tree, token.value)
+        if (!node) {
             break
         }
 
-        const [name, node] = entry
+        const name = Object.keys(tree).find((key) => tree[key] === node)!
         route.names.push(name)
         route.node = node
         if (node.kind !== 'group') {
@@ -629,7 +629,9 @@ function captureFailure(telemetry: Telemetry, command: string | undefined, error
 
 export async function run(argv: readonly string[], baseRuntime: Runtime): Promise<number> {
     if (argv[0] === COMPLETE_ARG) {
-        baseRuntime.writeStdout(formatCompletions(complete(COMMANDS, SHORTCUTS, argv.slice(1))))
+        // The word under the cursor stays as typed, so `whoami<Tab>` isn't expanded to `auth status`.
+        const words = [...expandShortcut(argv.slice(1, -1)), ...argv.slice(-1)]
+        baseRuntime.writeStdout(formatCompletions(complete(COMMANDS, SHORTCUTS, words)))
         return EXIT_SUCCESS
     }
     const notices = new Notices(baseRuntime)

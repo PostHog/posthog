@@ -1,6 +1,10 @@
 import { defineCommand } from '@/core/command'
 import { COMPLETION_SCRIPTS, SHELLS } from '@/core/completion'
-import { EXIT_USAGE, HogError } from '@/core/errors'
+import type { Output } from '@/core/output'
+
+function printScript({ result, out }: { result: { script: string }; out: Output }): void {
+    out.line(result.script.trimEnd())
+}
 
 export default defineCommand({
     description: 'Print the script that completes hog commands and options in your shell',
@@ -14,25 +18,9 @@ export default defineCommand({
         'hog completion fish > ~/.config/fish/completions/hog.fish',
     ],
 
-    run({ args }) {
-        const shell = SHELLS.find((name) => name === args.shell)
-        if (!shell) {
-            throw new HogError(
-                'unknown_shell',
-                `hog has no completion script for "${args.shell}".`,
-                `Pass one of ${SHELLS.join(', ')}.`,
-                EXIT_USAGE
-            )
-        }
-        return { shell, script: COMPLETION_SCRIPTS[shell] }
-    },
+    run: ({ args }) => ({ shell: args.shell, script: COMPLETION_SCRIPTS[args.shell] }),
 
+    human: printScript,
     // The shell reads the script from a pipe, so agents and pipes get the script too, not JSON.
-    human({ result, out }) {
-        out.line(result.script.trimEnd())
-    },
-
-    agent({ result, out }) {
-        out.line(result.script.trimEnd())
-    },
+    agent: printScript,
 })

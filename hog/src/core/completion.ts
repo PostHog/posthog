@@ -1,4 +1,4 @@
-import { longFlag, type Command, type CommandTree, type Group, type OptionSpec } from './command'
+import { findChild, isListed, longFlag, type Command, type CommandTree, type Group, type OptionSpec } from './command'
 import { GLOBAL_OPTIONS } from './globals'
 
 // The shell scripts call `hog __complete <words...>` on each Tab, so the suggestions always match the
@@ -9,12 +9,12 @@ export const COMPLETE_ARG = '__complete'
 export const SHELLS = ['bash', 'zsh', 'fish'] as const
 type Shell = (typeof SHELLS)[number]
 
-export interface Candidate {
+interface Candidate {
     value: string
     description: string
 }
 
-export interface Completions {
+interface Completions {
     candidates: Candidate[]
     // Nothing hog knows fits, but the word is an argument, which is often a path, so the shell lists files.
     files: boolean
@@ -36,19 +36,22 @@ function findOption(options: Readonly<Record<string, OptionSpec>>, token: string
     )?.[1]
 }
 
-function childOf(children: CommandTree, word: string): Node | undefined {
-    if (Object.hasOwn(children, word)) {
-        return children[word]
-    }
-    return Object.values(children).find((node) => node.kind === 'group' && node.aliases?.includes(word))
-}
-
 function startingWith(prefix: string, candidates: Candidate[]): Completions {
     return { candidates: candidates.filter(({ value }) => value.startsWith(prefix)), files: false }
 }
 
-// `words` are the words after `hog`, the last one being the word the cursor is on, often empty.
-// `shortcuts` maps a top-level name, like `whoami`, to the command it runs, like `auth status`.
+// A value with a fixed set of choices completes them. Any other value is often a path.
+function valueCompletions(current: string, choices: readonly string[] | undefined): Completions {
+    return choices
+        ? startingWith(
+              current,
+              choices.map((value) => ({ value, description: '' }))
+          )
+        : { candidates: [], files: true }
+}
+
+// `words` are the words after `hog`, with shortcuts already expanded, the last one being the word the
+// cursor is on, often empty. `shortcuts` are listed with the top-level commands.
 export function complete(
     tree: CommandTree,
     shortcuts: ReadonlyMap<string, { use: string; description: string }>,
@@ -57,29 +60,27 @@ export function complete(
     const current = words.at(-1) ?? ''
     let node: Node | undefined
     let positionals = 0
-    let valueFor: OptionSpec | undefined
+    // Set while the next word is the value of a string option, to the choices that value takes.
+    let pendingValue: { choices?: readonly string[] } | undefined
     const used = new Set<OptionSpec>()
 
     for (const word of words.slice(0, -1)) {
-        if (valueFor) {
-            valueFor = undefined
+        if (pendingValue) {
+            pendingValue = undefined
             continue
         }
         if (word.startsWith('-') && word !== '-') {
             const spec = word.includes('=') ? undefined : findOption(optionsOf(node), word)
             if (spec) {
                 used.add(spec)
-                valueFor = spec.type === 'string' ? spec : undefined
+                pendingValue = spec.type === 'string' ? { choices: spec.choices } : undefined
             }
             continue
         }
-        if (node === undefined && (word === 'help' || shortcuts.has(word))) {
-            for (const name of shortcuts.get(word)?.use.split(' ') ?? []) {
-                node = childOf(node?.kind === 'group' ? node.commands : tree, name)
-            }
+        if (node === undefined && word === 'help') {
             continue
         }
-        const child = node === undefined || node.kind === 'group' ? childOf(node?.commands ?? tree, word) : undefined
+        const child = node === undefined || node.kind === 'group' ? findChild(node?.commands ?? tree, word) : undefined
         if (child) {
             node = child
         } else if (node === undefined || (node.kind === 'group' && !node.guide)) {
@@ -89,14 +90,8 @@ export function complete(
         }
     }
 
-    if (valueFor) {
-        const choices = valueFor.type === 'string' ? valueFor.choices : undefined
-        return choices
-            ? startingWith(
-                  current,
-                  choices.map((value) => ({ value, description: '' }))
-              )
-            : { candidates: [], files: true }
+    if (pendingValue) {
+        return valueCompletions(current, pendingValue.choices)
     }
     if (current.startsWith('-')) {
         return startingWith(
@@ -107,10 +102,12 @@ export function complete(
         )
     }
     if (node === undefined || (node.kind === 'group' && positionals === 0)) {
-        const children = Object.entries(node?.commands ?? tree).map(([value, child]) => ({
-            value,
-            description: child.description,
-        }))
+        const children = Object.entries(node?.commands ?? tree)
+            .filter(([, child]) => isListed(child))
+            .map(([value, child]) => ({
+                value,
+                description: child.description,
+            }))
         const topLevel =
             node === undefined
                 ? [...shortcuts].map(([value, shortcut]) => ({ value, description: shortcut.description }))
@@ -123,12 +120,7 @@ export function complete(
     if (!arg || (positionals >= args.length && !arg.variadic)) {
         return NONE
     }
-    return arg.choices
-        ? startingWith(
-              current,
-              arg.choices.map((value) => ({ value, description: '' }))
-          )
-        : { candidates: [], files: true }
+    return valueCompletions(current, arg.choices)
 }
 
 // One candidate per line as `value<TAB>description`, then `:files` or `:none`. zsh and fish show the
