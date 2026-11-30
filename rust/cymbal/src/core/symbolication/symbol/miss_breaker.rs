@@ -403,9 +403,11 @@ mod test {
             );
             record_stale(&breaker, FLOOD_TEAM, probe_stale, probe_at);
 
+            // A breaker still half-open stops admitting at the probe size, so only a closed
+            // one admits a sixth cache miss.
+            let admits_past_the_probe = (0..6).all(|_| breaker.admits(FLOOD_TEAM, probe_at));
             assert_eq!(
-                !breaker.admits(FLOOD_TEAM, probe_at),
-                expect_open_after_probe,
+                !admits_past_the_probe, expect_open_after_probe,
                 "{probe_misses} probe misses, {probe_stale} stale"
             );
         }
