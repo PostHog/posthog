@@ -4,6 +4,8 @@ from datetime import UTC, datetime, timedelta
 from posthog.test.base import BaseTest, ClickhouseTestMixin
 from unittest.mock import patch
 
+from parameterized import parameterized
+
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.workload import Workload
 from posthog.models import Organization, Team
@@ -120,11 +122,21 @@ class TestAgentReadInputs(BaseTest):
                 team_ids=(self.team.id, other.id),
             )
 
-    def test_scout_names_hold_the_present_names_and_the_earlier_names(self) -> None:
-        for client_id, name in (
-            (SIGNALS_APP_CLIENT_ID_DEV, f"{SCOUT_CLIENT}\n"),
-            ("invented-client", "Invented agent"),
-        ):
+    @parameterized.expand(
+        [
+            ("plain", f"{SCOUT_CLIENT}\n", "Invented earlier scout app", "Invented earlier scout app"),
+            (
+                "above_latin_1",
+                f"{SCOUT_CLIENT} \U0001f680",
+                "\u2728 Invented earlier caf\u00e9 app",
+                "Invented earlier caf\u00e9 app",
+            ),
+        ]
+    )
+    def test_scout_names_hold_the_present_and_the_earlier_names_as_the_query_log_holds_them(
+        self, _name: str, present: str, earlier: str, logged_earlier: str
+    ) -> None:
+        for client_id, name in ((SIGNALS_APP_CLIENT_ID_DEV, present), ("invented-client", "Invented agent")):
             OAuthApplication.objects.create(
                 client_id=client_id,
                 name=name,
@@ -137,8 +149,8 @@ class TestAgentReadInputs(BaseTest):
 
         with patch(
             "products.data_catalog.backend.logic.agent_query_log.EARLIER_SCOUT_CLIENT_NAMES",
-            frozenset({"Invented earlier scout app"}),
+            frozenset({earlier}),
         ):
             names = scout_client_names()
 
-        assert names == {SCOUT_CLIENT, "Invented earlier scout app"}
+        assert names == {SCOUT_CLIENT, logged_earlier}

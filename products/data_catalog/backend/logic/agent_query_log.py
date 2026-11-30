@@ -4,6 +4,7 @@ The query log is regional, so this source works in every region and needs no tel
 session id, or one MCP conversation id when the client sends no session id, counts as one agent session.
 """
 
+import re
 from collections.abc import Iterable, Sequence
 from datetime import datetime
 
@@ -11,7 +12,7 @@ from posthog.clickhouse.client.execute import sync_execute
 from posthog.clickhouse.query_tagging import Feature, Product, tags_context
 from posthog.clickhouse.workload import Workload
 from posthog.dataclasses import frozen
-from posthog.event_usage import EventSource, sanitize_header_value
+from posthog.event_usage import MAX_HEADER_VALUE_LENGTH, EventSource, sanitize_header_value
 from posthog.models import Team, User
 from posthog.models.oauth import OAuthApplication
 from posthog.temporal.oauth import SIGNALS_OAUTH_APP_CLIENT_IDS
@@ -100,15 +101,29 @@ class AgentRun:
 EARLIER_SCOUT_CLIENT_NAMES: frozenset[str] = frozenset()
 
 
-def scout_client_names() -> frozenset[str]:
-    """The names that the MCP server sends for the Signals OAuth applications of this region.
+_NOT_LATIN_1 = re.compile(r"[\x00-\x1f\x7f]|[^\x00-\xff]")
 
-    The present names are read at run time and cleaned the same way as the header. The earlier names come from
-    ``EARLIER_SCOUT_CLIENT_NAMES``, because the database keeps only the present name.
+
+def _logged_client_name(name: str) -> str | None:
+    """The application name as the query log holds it, or None when the MCP server sends no name.
+
+    The MCP server cleans the name before it sends the header (`sanitizeHeaderValue` in services/mcp/src/lib/utils.ts):
+    it removes control characters and each character above U+00FF, trims, and cuts the value to the length limit.
+    The request middleware then cleans the header again with `sanitize_header_value`.
+    """
+    # After the removal, the only characters that JavaScript's trim removes are the space and U+00A0.
+    sent = _NOT_LATIN_1.sub("", name).strip(" \u00a0")[:MAX_HEADER_VALUE_LENGTH]
+    return sanitize_header_value(sent)
+
+
+def scout_client_names() -> frozenset[str]:
+    """The names that the MCP server sends for the Signals OAuth applications of this region, in their logged form.
+
+    The present names come from the database at run time. The database keeps only the present name, and the query
+    tags hold no client id, so the earlier names come from ``EARLIER_SCOUT_CLIENT_NAMES``.
     """
     names = OAuthApplication.objects.filter(client_id__in=SIGNALS_OAUTH_APP_CLIENT_IDS).values_list("name", flat=True)
-    present = frozenset(cleaned for name in names if (cleaned := sanitize_header_value(name)))
-    return present | EARLIER_SCOUT_CLIENT_NAMES
+    return frozenset(logged for name in (*names, *EARLIER_SCOUT_CLIENT_NAMES) if (logged := _logged_client_name(name)))
 
 
 def fetch_agent_runs(
