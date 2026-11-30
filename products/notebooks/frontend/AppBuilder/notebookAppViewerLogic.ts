@@ -16,21 +16,28 @@ import {
 import { performQuery } from '~/queries/query'
 import { HogQLQuery, HogQLQueryResponse, NodeKind, ProductKey } from '~/queries/schema/schema-general'
 
-import { notebooksAppQueriesCreate, notebooksAppReleaseRetrieve } from '../generated/api'
+import {
+    notebooksAppDraftQueriesCreate,
+    notebooksAppQueriesCreate,
+    notebooksAppReleaseRetrieve,
+} from '../generated/api'
 import type { NotebookAppReleaseApi, NotebookAppViewerQueryApi } from '../generated/api.schemas'
 import { type PublishedRunResult, restorePublishedResults } from './notebookAppPublishedResults'
 import { restoreAppInputs } from './notebookAppViewLink'
+import { parseWidgetQueryResponse } from './viewerWidgetFrames'
 
 export interface ViewerProps {
     shortId: string
     project: string
     sessionId: string
     initialInputs?: unknown
+    draft?: NotebookAppReleaseApi
 }
 export interface ViewerOutput {
     query: string
     result: HogQLQueryResponse
     generation: number
+    widgetSlots: NonNullable<NotebookAppViewerQueryApi['widget_slots']>
 }
 export interface ViewerResults {
     outputs: Record<string, ViewerOutput>
@@ -50,7 +57,7 @@ function exposedVariables(release: NotebookAppReleaseApi): NotebookVariable[] {
 }
 
 async function executeViewerQuery(
-    query: string,
+    plan: NotebookAppViewerQueryApi,
     project: string,
     controller: AbortController,
     force: boolean
@@ -64,8 +71,17 @@ async function executeViewerQuery(
     controller.signal.addEventListener('abort', cancel, { once: true })
     try {
         return await performQuery<HogQLQuery>(
-            { kind: NodeKind.HogQLQuery, query, tags: { productKey: ProductKey.NOTEBOOKS } },
-            { signal: controller.signal, queryTelemetry: 'metadata' },
+            {
+                kind: NodeKind.HogQLQuery,
+                query: plan.query,
+                ...(plan.widget_slots?.length ? { limit: 5000 } : {}),
+                tags: { productKey: ProductKey.NOTEBOOKS },
+            },
+            {
+                signal: controller.signal,
+                queryTelemetry: 'metadata',
+                parseJSON: plan.widget_slots?.length ? parseWidgetQueryResponse : undefined,
+            },
             force ? 'force_blocking' : 'blocking',
             queryId
         )
@@ -89,16 +105,22 @@ async function resolveViewerOutputs(
         if (!force && !previous && plan.matches_defaults) {
             continue
         }
-        if (!force && previous?.query === plan.query) {
-            outputs[plan.node_id] = previous
+        const needsWidgetRows = !!plan.widget_slots?.length && !previous?.widgetSlots.length
+        if (!force && !needsWidgetRows && previous?.query === plan.query) {
+            outputs[plan.node_id] = { ...previous, widgetSlots: plan.widget_slots ?? [] }
             continue
         }
         pending.push(
             queries.run({
                 abortController: controller,
                 fn: async () => {
-                    const result = await executeViewerQuery(plan.query, project, controller, force)
-                    outputs[plan.node_id] = { query: plan.query, result, generation: (previous?.generation ?? 0) + 1 }
+                    const result = await executeViewerQuery(plan, project, controller, force)
+                    outputs[plan.node_id] = {
+                        query: plan.query,
+                        result,
+                        generation: (previous?.generation ?? 0) + 1,
+                        widgetSlots: plan.widget_slots ?? [],
+                    }
                 },
             })
         )
@@ -220,6 +242,9 @@ export const notebookAppViewerLogic = kea<notebookAppViewerLogicType>([
             null as NotebookAppReleaseApi | null,
             {
                 loadRelease: async () => {
+                    if (props.draft) {
+                        return props.draft
+                    }
                     const controller = new AbortController()
                     cache.disposables.add(() => () => controller.abort(), 'release', { pauseOnPageHidden: false })
                     return await notebooksAppReleaseRetrieve(props.project, props.shortId, {
@@ -258,12 +283,15 @@ export const notebookAppViewerLogic = kea<notebookAppViewerLogicType>([
                     }
                     const options = { signal: controller.signal }
                     try {
-                        const plans = await notebooksAppQueriesCreate(
-                            props.project,
-                            props.shortId,
-                            { revision: release.revision, variables },
-                            options
-                        )
+                        const request = { revision: release.revision, variables }
+                        const plans = props.draft
+                            ? await notebooksAppDraftQueriesCreate(
+                                  props.project,
+                                  props.shortId,
+                                  { ...request, layout: release.layout },
+                                  options
+                              )
+                            : await notebooksAppQueriesCreate(props.project, props.shortId, request, options)
                         breakpoint()
                         const { outputs, queried } = await resolveViewerOutputs(
                             plans,
@@ -350,7 +378,10 @@ export const notebookAppViewerLogic = kea<notebookAppViewerLogicType>([
             if (values.dirty) {
                 actions.refresh()
             }
-            posthog.capture('notebook app viewed', { short_id: props.shortId, revision: release.revision })
+            posthog.capture(props.draft ? 'notebook app draft previewed' : 'notebook app viewed', {
+                short_id: props.shortId,
+                revision: release.revision,
+            })
         },
         changeInput: ({ name, value }) => actions.changeInputs({ [name]: value }),
         changeInputs: () => {
