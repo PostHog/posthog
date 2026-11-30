@@ -1,7 +1,20 @@
 """Read the SQL that agents ran over MCP from the team's own query log.
 
-The query log is regional, so this source works in every region and needs no telemetry project. One MCP
-session id, or one MCP conversation id when the client sends no session id, counts as one agent session.
+The query log is regional, so this source works in every region and needs no telemetry project.
+
+The read keeps each finished query with SQL text that a person ran through the MCP server. It selects on the
+`source` tag, because the request middleware tags `source` before authentication, so every request that the MCP
+server proxies carries plain `mcp`. The product tag cannot select these rows, because a product fallback tags
+most MCP SQL over `events` as product analytics.
+
+The read leaves out a query with no person, a query in an impersonated session, a scout run, a scout experiment
+run and a query text above the length limit. A scout run carries the name of the Signals OAuth application that
+minted its token. A scout experiment run suppresses its analytics, so the MCP telemetry never held it either. A
+metadata search stays in, because the measure folder drops it.
+
+One MCP session id counts as one agent session. A client that sends no session id groups its session by its
+conversation id, as in the request middleware. A client that sends neither gets one session for each query,
+because no other key in the query log groups the queries of one agent session.
 """
 
 import re
@@ -20,18 +33,6 @@ from posthog.temporal.oauth import SIGNALS_OAUTH_APP_CLIENT_IDS
 from .usage_adjusted import AgentQuery
 from .usage_proposed_metrics import query_log_team_ids
 
-# The request middleware tags `source` before DRF authentication, so every request that the MCP server
-# proxies carries plain `mcp`, scouts included. The product tag is not a match for this: a product fallback
-# runs first and tags most MCP SQL over `events` as product analytics.
-#
-# These rows stay out:
-# - A failed query, because it has no QueryFinish row.
-# - A query with no person, and a query in an impersonated session.
-# - A scout run. The MCP server sends the name of the OAuth application that minted the token, and every
-#   scout token comes from the Signals application, so its names mark scout traffic.
-# - A scout experiment run, which suppresses its analytics, so the MCP telemetry never held it either.
-# - A query text longer than the length limit below.
-# A metadata search stays in, because the measure folder drops it.
 AGENT_QUERY_FILTER = """
     team_id IN %(team_ids)s
     AND event_time >= %(window_start)s
@@ -46,9 +47,6 @@ AGENT_QUERY_FILTER = """
     AND NOT JSONExtractBool(log_comment, 'is_scout_experiment')
 """
 
-# The session id comes first, as in the request middleware. A newer MCP client sends no session id, so its
-# conversation id groups the session. A client that sends neither gets one session for each query, because
-# no other key in the query log groups the queries of one agent session.
 _AGENT_SQL = f"""
 SELECT
     multiIf(
@@ -70,15 +68,12 @@ LIMIT %(row_limit)s
 
 # One row is one SQL text in one session, so this cap bounds the rows of the read, not the runs.
 MAX_AGENT_ROWS = 200_000
-# A query text longer than this is almost always generated SQL, such as a long list of literals. It stays out of
-# the read, so the measures that it computes lose those agent runs. The limit counts bytes, as ClickHouse does.
+# A longer text is almost always generated SQL, such as a long list of literals, and its measures lose those runs.
 _MAX_SQL_BYTES = 64 * 1024
-# The row cap alone allows a result of many gigabytes, because each row holds a whole query text. ClickHouse
-# stops a larger result and the read fails, as it does at the row cap, so this bounds the worker's memory.
+# Each row holds a whole query text, so the row cap alone allows a result of many gigabytes.
 _MAX_RESULT_BYTES = 256 * 1024 * 1024
-# The team activity of the proposed metrics flow fails after 30 minutes without a heartbeat, and it sends no
-# heartbeat during this read. So the server stops the query first, and the socket timeout stops a read from a
-# server that stopped answering. Both stay well below that heartbeat timeout.
+# The team activity fails after 30 minutes with no heartbeat and sends none during this read. So the server stops
+# the query first, and the socket timeout ends a read from a server that stopped answering.
 _READ_SECONDS = 15 * 60
 _SOCKET_SECONDS = _READ_SECONDS + 60
 
@@ -95,11 +90,9 @@ class AgentRun:
     runs: int
 
 
-# A query log row keeps the application name of the moment it ran, and the query tags hold no client id. So after
-# a rename of a Signals application, the rows in the window still carry its earlier name. Add each earlier name
-# here when an application is renamed, and keep it until the scan window has passed the rename.
+# Add each earlier name of a Signals application when it is renamed, and keep it until the scan window has passed
+# the rename, because the rows in the window still carry the earlier name.
 EARLIER_SCOUT_CLIENT_NAMES: frozenset[str] = frozenset()
-
 
 _NOT_LATIN_1 = re.compile(r"[\x00-\x1f\x7f]|[^\x00-\xff]")
 
