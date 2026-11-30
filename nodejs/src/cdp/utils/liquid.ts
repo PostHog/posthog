@@ -315,6 +315,13 @@ export class LiquidRenderer {
         return (this._plainTextLiquid ??= createLiquid(undefined))
     }
 
+    static parse(template: string): void {
+        if (template.length > LIQUID_PARSE_LIMIT_CHARS) {
+            throw new Error(`liquid parse length limit exceeded (${LIQUID_PARSE_LIMIT_CHARS} characters)`)
+        }
+        this.liquid.parse(decodeLiquidTags(template))
+    }
+
     static renderWithHogFunctionGlobals(
         template: string,
         globals: HogFunctionInvocationGlobalsWithInputs,
@@ -350,4 +357,52 @@ export class LiquidRenderer {
             budget.useTime(performance.now() - start)
         }
     }
+}
+
+type LeafPath = { parent: LeafPath | null; key: string | number }
+
+const PLAIN_KEY = /^[A-Za-z_$][\w$]*$/
+
+// Keep in step with formatPath in frontend/src/lib/components/CyclotronJob/CyclotronJobInputsValidation.ts,
+// so the editor and the API name a broken leaf with the same path.
+const formatLeafPath = (node: LeafPath | null): string => {
+    const segments: string[] = []
+    for (let current = node; current; current = current.parent) {
+        const { parent, key } = current
+        if (typeof key === 'number') {
+            segments.push(`[${key}]`)
+        } else if (!PLAIN_KEY.test(key)) {
+            segments.push(`['${key.replace(/['\\]/g, '\\$&')}']`)
+        } else {
+            segments.push(parent ? `.${key}` : key)
+        }
+    }
+    return segments.reverse().join('')
+}
+
+export const findLiquidTemplateError = (value: unknown): string | undefined => {
+    const stack: { value: unknown; path: LeafPath | null }[] = [{ value, path: null }]
+    while (stack.length > 0) {
+        const { value, path } = stack.pop()!
+        if (typeof value === 'string') {
+            try {
+                LiquidRenderer.parse(value)
+            } catch (error) {
+                const message = error instanceof Error ? error.message : String(error)
+                return path
+                    ? `Liquid template error at "${formatLeafPath(path)}": ${message}`
+                    : `Liquid template error: ${message}`
+            }
+        } else if (Array.isArray(value)) {
+            for (let index = value.length - 1; index >= 0; index--) {
+                stack.push({ value: value[index], path: { parent: path, key: index } })
+            }
+        } else if (value !== null && typeof value === 'object') {
+            const entries = Object.entries(value)
+            for (let index = entries.length - 1; index >= 0; index--) {
+                stack.push({ value: entries[index][1], path: { parent: path, key: entries[index][0] } })
+            }
+        }
+    }
+    return undefined
 }

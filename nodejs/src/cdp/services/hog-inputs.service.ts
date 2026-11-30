@@ -641,7 +641,12 @@ export const formatLiquidInput = (
             const message = error instanceof Error ? error.message : String(error)
             const kind = liquidErrorKind(error)
             liquidRenderFailures.inc({ reason: liquidFailureReason(message, kind) })
-            throw new Error(message, { cause: new HogVMException(message, kind) })
+            const cause = new HogVMException(message, kind)
+            // Fails on every event, so a transformation reports it in its own logs instead of as an unexpected error.
+            if (kind === 'contract') {
+                throw new HogConfigurationError(message, { cause })
+            }
+            throw new Error(message, { cause })
         }
     }
 

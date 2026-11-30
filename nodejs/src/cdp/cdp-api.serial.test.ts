@@ -2609,6 +2609,64 @@ describe('CDP API', () => {
         })
     })
 
+    describe('liquid validation', () => {
+        // Raw audience literal: the wire contract with Django's CDP_LIQUID_VALIDATE purpose.
+        const mintLiquidToken = (
+            teamId: number,
+            { secret = 'local-dev-cdp-liquid-validate-jwt', audience = 'posthog:cdp:liquid_validate' } = {}
+        ) => jwt.sign({ team_id: teamId }, secret, { audience, expiresIn: '2m' })
+        const values = { body: { nested: { name: '{% invalid %}' } }, url: '{{ event.event }}' }
+
+        it('answers a Django-minted token with the error of each broken input', async () => {
+            const res = await supertest(app)
+                .post(`/api/projects/${team.id}/liquid/validate`)
+                .set({ Authorization: `Bearer ${mintLiquidToken(team.id)}` })
+                .send({ values })
+
+            expect(res.status).toEqual(200)
+            expect(res.body).toEqual({
+                errors: { body: expect.stringContaining('Liquid template error at "nested.name"') },
+            })
+        })
+
+        it.each([
+            ['no token', () => ({})],
+            [
+                'a token signed with the wrong key',
+                () => ({ Authorization: `Bearer ${mintLiquidToken(team.id, { secret: 'wrong-key' })}` }),
+            ],
+            [
+                "another route's token",
+                () => ({
+                    Authorization: `Bearer ${mintLiquidToken(team.id, { audience: 'posthog:workflows:cancel_invocations' })}`,
+                }),
+            ],
+            ["another team's token", () => ({ Authorization: `Bearer ${mintLiquidToken(team.id + 1)}` })],
+        ])('rejects a request with %s', async (_desc, headers) => {
+            const res = await supertest(app)
+                .post(`/api/projects/${team.id}/liquid/validate`)
+                .set(headers())
+                .send({ values })
+
+            expect(res.status).toEqual(401)
+        })
+
+        it('fails closed when the key is not provisioned', async () => {
+            const savedJwt = api['liquidValidateJwt']
+            api['liquidValidateJwt'] = new ScopedServiceJwt(PosthogJwtAudience.CDP_LIQUID_VALIDATE, '')
+            try {
+                const res = await supertest(app)
+                    .post(`/api/projects/${team.id}/liquid/validate`)
+                    .set({ Authorization: `Bearer ${mintLiquidToken(team.id)}` })
+                    .send({ values })
+
+                expect(res.status).toEqual(503)
+            } finally {
+                api['liquidValidateJwt'] = savedJwt
+            }
+        })
+    })
+
     describe('workflow step resume', () => {
         let mockResumeParkedSteps: jest.Mock
         const jobId = new UUIDT().toString().toLowerCase()

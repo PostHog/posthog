@@ -3,7 +3,7 @@ import * as path from 'path'
 
 import { parseJSON } from '../../common/utils/json-parse'
 import { HogFunctionInvocationGlobalsWithInputs } from '../types'
-import { LiquidRenderBudget, LiquidRenderer } from './liquid'
+import { LiquidRenderBudget, LiquidRenderer, findLiquidTemplateError } from './liquid'
 
 type PostmarkRenderCase = {
     name: string
@@ -131,6 +131,34 @@ describe('LiquidRenderer', () => {
                 { escapeHtml: !text }
             )
             expect(sameCharacters(result)).toEqual(sameCharacters(expected))
+        })
+    })
+
+    describe('findLiquidTemplateError', () => {
+        it.each([
+            ['a string', '{{ event.event', 'Liquid template error: output "{{ event.event" not closed'],
+            [
+                'a nested dictionary value',
+                { a: { b: '{% invalid %}' } },
+                'Liquid template error at "a.b": tag "invalid" not found',
+            ],
+            ['an array item', { list: ['ok', '{% if x %}'] }, 'Liquid template error at "list[1]":'],
+            ['a key that holds a dot', { 'a.b': { c: '{% if %}' } }, `Liquid template error at "['a.b'].c":`],
+            [
+                'a template over the parse length limit',
+                { body: `{{ x }}${'a'.repeat(5_000_001)}` },
+                'parse length limit exceeded',
+            ],
+        ])('names the broken leaf in %s', (_name, value, expected) => {
+            expect(findLiquidTemplateError(value)).toContain(expected)
+        })
+
+        it.each([
+            ['valid templates at any depth', { a: { b: ['{{ event.event }}', '{% if person %}x{% endif %}'] } }],
+            ['values that are not strings', { count: 3, flag: true, none: null, list: [1, null] }],
+            ['tags the email editor encoded', '{{ event.properties[&quot;$current_url&quot;] }}'],
+        ])('accepts %s', (_name, value) => {
+            expect(findLiquidTemplateError(value)).toBeUndefined()
         })
     })
 

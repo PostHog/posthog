@@ -224,6 +224,7 @@ describe('Hog Inputs', () => {
                     thrown = error
                 }
                 expect(thrown).toBeInstanceOf(Error)
+                expect(thrown instanceof HogConfigurationError).toBe(kind === 'contract')
                 expect(thrown.message).toBe(thrown.cause.message)
                 expect(thrown.cause).toMatchObject({ kind })
                 expect(await renderFailures(reason)).toBe(before + 1)
