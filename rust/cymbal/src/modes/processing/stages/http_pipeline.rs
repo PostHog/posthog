@@ -50,9 +50,13 @@ impl Stage for HttpEventPipeline {
         // Counted before any processing starts, so the count covers every event of a hot team.
         let shed_teams = match &self.app_context.team_db_slots {
             Some(slots) => {
-                let team_ids = || batch.inner_ref().iter().map(|event| event.team_id);
-                slots.record_hot_arrivals(team_ids());
-                slots.teams_to_shed(self.lane, team_ids().collect::<HashSet<_>>())
+                let hot =
+                    slots.record_hot_arrivals(batch.inner_ref().iter().map(|event| event.team_id));
+                if slots.sheds_hot_teams(self.lane) {
+                    hot
+                } else {
+                    HashSet::new()
+                }
             }
             None => HashSet::new(),
         };

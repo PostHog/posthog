@@ -88,7 +88,8 @@ impl TeamUsage {
 
 enum Begun {
     Taken(SlotGuard),
-    Full(Arc<TeamSlots>),
+    Refused,
+    Wait(Arc<TeamSlots>),
 }
 
 struct SlotGuard {
@@ -203,30 +204,23 @@ impl TeamDbSlots {
     }
 
     /// Shedding a hot team before any work starts keeps its resolution work off the main lane too.
-    pub fn teams_to_shed(
-        &self,
-        lane: Option<Lane>,
-        team_ids: impl IntoIterator<Item = TeamId>,
-    ) -> HashSet<TeamId> {
-        if !self.enforce || lane != Some(Lane::Main) {
-            return HashSet::new();
-        }
-        let now = Instant::now();
-        let state = self.lock(now);
-        team_ids
-            .into_iter()
-            .filter(|team_id| state.is_hot(*team_id, now))
-            .collect()
+    pub fn sheds_hot_teams(&self, lane: Option<Lane>) -> bool {
+        self.enforce && lane == Some(Lane::Main)
     }
 
-    pub fn record_hot_arrivals(&self, team_ids: impl IntoIterator<Item = TeamId>) {
-        for (team_id, events) in self.hot_arrivals_at(team_ids, Instant::now()) {
-            let team: Arc<str> = match team_id {
+    pub fn record_hot_arrivals(
+        &self,
+        team_ids: impl IntoIterator<Item = TeamId>,
+    ) -> HashSet<TeamId> {
+        let hot = self.hot_arrivals_at(team_ids, Instant::now());
+        for (_, label, events) in &hot {
+            let team: Arc<str> = match label {
                 Some(team_id) => Arc::from(team_id.to_string()),
                 None => Arc::from("other"),
             };
-            metrics::counter!(TEAM_DB_SLOTS_HOT_EVENTS, "team_id" => team).increment(events);
+            metrics::counter!(TEAM_DB_SLOTS_HOT_EVENTS, "team_id" => team).increment(*events);
         }
+        hot.into_iter().map(|(team_id, _, _)| team_id).collect()
     }
 
     async fn acquire(
@@ -237,11 +231,11 @@ impl TeamDbSlots {
         let capped = lane.filter(|_| self.enforce);
         match self.begin_at(team_id, capped, Instant::now()) {
             Begun::Taken(guard) => Ok(guard),
-            Begun::Full(_) if capped == Some(Lane::Main) => Err(UnhandledError::Shed {
+            Begun::Refused => Err(UnhandledError::Shed {
                 code: TEAM_BUSY,
-                message: "the team is at its database slot limit".to_string(),
+                message: "the team is at its database slot limit",
             }),
-            Begun::Full(slots) => {
+            Begun::Wait(slots) => {
                 let permit = slots.permits.clone().acquire_owned().await.map_err(|_| {
                     UnhandledError::Other("team db slot semaphore closed".to_string())
                 })?;
@@ -260,23 +254,21 @@ impl TeamDbSlots {
             .entry(team_id)
             .or_insert_with(|| TeamUsage::new(limit));
         let slots = usage.slots.clone();
-        let (begun, in_flight) = match capped {
-            Some(_) => match slots.permits.clone().try_acquire_owned() {
-                Ok(permit) => {
-                    let (guard, in_flight) = SlotGuard::take(slots, Some(permit));
-                    (Begun::Taken(guard), in_flight)
-                }
-                Err(_) => {
-                    let in_flight = slots.in_flight.load(Ordering::Relaxed);
-                    (Begun::Full(slots), in_flight)
-                }
-            },
-            None => {
-                let (guard, in_flight) = SlotGuard::take(slots, None);
+        let permit = capped.map(|_| slots.permits.clone().try_acquire_owned());
+        let (begun, in_flight) = match (capped, permit) {
+            (Some(Lane::Main), Some(Err(_))) => {
+                (Begun::Refused, slots.in_flight.load(Ordering::Relaxed))
+            }
+            (_, Some(Err(_))) => {
+                let in_flight = slots.in_flight.load(Ordering::Relaxed);
+                (Begun::Wait(slots), in_flight)
+            }
+            (_, permit) => {
+                let (guard, in_flight) = SlotGuard::take(slots, permit.and_then(Result::ok));
                 (Begun::Taken(guard), in_flight)
             }
         };
-        let over_limit = matches!(begun, Begun::Full(_)) || in_flight > limit;
+        let over_limit = !matches!(begun, Begun::Taken(_)) || in_flight > limit;
         let warn_now = over_limit && usage.quiet_until.is_none_or(|quiet| now >= quiet);
         if over_limit {
             usage.hot_until = usage.hot_until.max(Some(now + self.hot_window));
@@ -286,11 +278,11 @@ impl TeamDbSlots {
         }
         drop(state);
 
-        let outcome = match (&begun, capped) {
-            (Begun::Full(_), Some(Lane::Main)) => "refused",
-            (Begun::Full(_), _) => "waited",
-            (Begun::Taken(_), _) if over_limit => "over_limit",
-            (Begun::Taken(_), _) => "within",
+        let outcome = match &begun {
+            Begun::Refused => "refused",
+            Begun::Wait(_) => "waited",
+            Begun::Taken(_) if over_limit => "over_limit",
+            Begun::Taken(_) => "within",
         };
         if let Begun::Taken(_) = begun {
             metrics::histogram!(TEAM_DB_SLOTS_IN_FLIGHT).record(in_flight as f64);
@@ -313,7 +305,7 @@ impl TeamDbSlots {
         &self,
         team_ids: impl IntoIterator<Item = TeamId>,
         now: Instant,
-    ) -> Vec<(Option<TeamId>, u64)> {
+    ) -> Vec<(TeamId, Option<TeamId>, u64)> {
         let mut events_per_team: HashMap<TeamId, u64> = HashMap::new();
         for team_id in team_ids {
             *events_per_team.entry(team_id).or_default() += 1;
@@ -324,7 +316,10 @@ impl TeamDbSlots {
             .filter(|(team_id, _)| state.is_hot(*team_id, now))
             .collect();
         hot.into_iter()
-            .map(|(team_id, events)| (state.label(team_id, self.max_labelled_teams), events))
+            .map(|(team_id, events)| {
+                let label = state.label(team_id, self.max_labelled_teams);
+                (team_id, label, events)
+            })
             .collect()
     }
 
@@ -417,7 +412,9 @@ mod tests {
         fn acquire_at(&self, team_id: TeamId, now: Instant) -> SlotGuard {
             match self.begin_at(team_id, None, now) {
                 Begun::Taken(guard) => guard,
-                Begun::Full(_) => unreachable!("a call without a cap never finds the team full"),
+                Begun::Refused | Begun::Wait(_) => {
+                    unreachable!("a call without a cap never finds the team full")
+                }
             }
         }
     }
@@ -439,13 +436,11 @@ mod tests {
             ),
             "a main-lane call over the limit was not refused"
         );
-        assert_eq!(
-            slots.teams_to_shed(Some(Lane::Main), [1, 2]),
-            HashSet::from([1])
-        );
+        assert!(slots.is_hot(1));
+        assert!(slots.sheds_hot_teams(Some(Lane::Main)));
         assert!(
-            slots.teams_to_shed(Some(Lane::Overflow), [1]).is_empty(),
-            "the overflow lane shed a hot team's events"
+            !slots.sheds_hot_teams(Some(Lane::Overflow)),
+            "the overflow lane sheds a hot team's events"
         );
         drop(held);
         assert!(
@@ -485,7 +480,7 @@ mod tests {
                 "a call with lane {lane:?} was refused or waited"
             );
             assert!(slots.is_hot(1), "a call over the limit did not count");
-            assert!(slots.teams_to_shed(lane, [1]).is_empty());
+            assert!(!slots.sheds_hot_teams(lane));
         }
     }
 
@@ -537,7 +532,7 @@ mod tests {
             let _b = slots.acquire_at(1, now);
         }
 
-        assert_eq!(slots.hot_arrivals_at([1, 2, 1], now), vec![(Some(1), 2)]);
+        assert_eq!(slots.hot_arrivals_at([1, 2, 1], now), vec![(1, Some(1), 2)]);
     }
 
     #[test]
@@ -550,15 +545,15 @@ mod tests {
             let _b = slots.acquire_at(team_id, now);
         }
 
-        assert_eq!(slots.hot_arrivals_at([1], now), vec![(Some(1), 1)]);
+        assert_eq!(slots.hot_arrivals_at([1], now), vec![(1, Some(1), 1)]);
         assert_eq!(
             slots.hot_arrivals_at([2], now),
-            vec![(None, 1)],
+            vec![(2, None, 1)],
             "a team past the cap got its own series"
         );
         assert_eq!(
             slots.hot_arrivals_at([1], now),
-            vec![(Some(1), 1)],
+            vec![(1, Some(1), 1)],
             "a labelled team lost its series"
         );
     }

@@ -97,7 +97,11 @@ impl BatchBudget {
     where
         Fut: Future<Output = Result<Batch<Result<O, EventError>>, UnhandledError>>,
     {
-        let result = match self.shed_deadline() {
+        // A batch with no live event has nothing to shed, which is every batch of a hot team.
+        let shed_deadline = self
+            .shed_deadline()
+            .filter(|_| batch.inner_ref().iter().any(Result::is_ok));
+        let result = match shed_deadline {
             None => run(batch).await,
             Some(deadline) => {
                 let failures: Vec<Option<EventError>> = batch
@@ -105,13 +109,7 @@ impl BatchBudget {
                     .iter()
                     .map(|item| item.as_ref().err().cloned())
                     .collect();
-                let finished = if is_spent(Some(deadline), now()) {
-                    None
-                } else {
-                    tokio::time::timeout_at(deadline.into(), run(batch))
-                        .await
-                        .ok()
-                };
+                let finished = finish_before(deadline, run(batch)).await;
                 finished.unwrap_or_else(|| Ok(shed_unfinished(stage, failures)))
             }
         };
@@ -162,11 +160,19 @@ pub async fn acquire_before<T>(
     let Some(deadline) = deadline else {
         return Ok(acquire.await?);
     };
-    shed_if_spent(Some(deadline))?;
-    match tokio::time::timeout_at(deadline.into(), acquire).await {
-        Ok(result) => Ok(result?),
-        Err(_) => Err(deadline_exceeded()),
+    match finish_before(deadline, acquire).await {
+        Some(result) => Ok(result?),
+        None => Err(deadline_exceeded()),
     }
+}
+
+/// `timeout_at` polls the future once before it checks the timer, so a future that is ready at
+/// once would still run after the deadline. Checking first keeps a spent budget from starting work.
+async fn finish_before<F: Future>(deadline: Instant, work: F) -> Option<F::Output> {
+    if is_spent(Some(deadline), now()) {
+        return None;
+    }
+    tokio::time::timeout_at(deadline.into(), work).await.ok()
 }
 
 pub fn shed_if_spent(deadline: Option<Instant>) -> Result<(), UnhandledError> {
@@ -179,7 +185,7 @@ pub fn shed_if_spent(deadline: Option<Instant>) -> Result<(), UnhandledError> {
 fn deadline_exceeded() -> UnhandledError {
     UnhandledError::Shed {
         code: DEADLINE_EXCEEDED,
-        message: SHED_MESSAGE.to_string(),
+        message: SHED_MESSAGE,
     }
 }
 
@@ -209,7 +215,7 @@ mod tests {
     #[test]
     fn the_first_boundary_after_the_deadline_names_the_stage_once() {
         let start = Instant::now();
-        let mut budget = BatchBudget::start_at(Some(shadow()), None, start);
+        let mut budget = BatchBudget::start_at(Some(budget(SheddingMode::Shadow)), None, start);
 
         assert!(!budget.ran_out_at(start + BUDGET / 2));
         assert!(budget.ran_out_at(start + BUDGET));
@@ -232,7 +238,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn an_enforcing_main_lane_budget_sheds_the_events_a_cut_stage_held() {
         let earlier = EventError::EmptyExceptionList(Uuid::nil());
-        let mut budget = BatchBudget::start(Some(enforce()), Some(Lane::Main));
+        let mut budget = BatchBudget::start(Some(budget(SheddingMode::Enforce)), Some(Lane::Main));
 
         let batch = Batch::from(vec![Ok(1), Err(earlier.clone())]);
         let cut: Batch<Result<u8, _>> = budget
@@ -257,12 +263,12 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn only_an_enforcing_main_lane_budget_cuts_a_slow_stage() {
-        for (budget, lane) in [
-            (shadow(), Some(Lane::Main)),
-            (enforce(), Some(Lane::Overflow)),
-            (enforce(), None),
+        for (config, lane) in [
+            (budget(SheddingMode::Shadow), Some(Lane::Main)),
+            (budget(SheddingMode::Enforce), Some(Lane::Overflow)),
+            (budget(SheddingMode::Enforce), None),
         ] {
-            let mut budget = BatchBudget::start(Some(budget), lane);
+            let mut budget = BatchBudget::start(Some(config), lane);
 
             let finished: Batch<Result<u8, EventError>> = budget
                 .run_cuttable_stage("resolution", Batch::from(vec![Ok(1)]), |batch| async {
@@ -293,17 +299,10 @@ mod tests {
         assert!(unbounded.is_ok());
     }
 
-    fn shadow() -> MainLaneBudget {
+    fn budget(mode: SheddingMode) -> MainLaneBudget {
         MainLaneBudget {
             budget: BUDGET,
-            mode: SheddingMode::Shadow,
-        }
-    }
-
-    fn enforce() -> MainLaneBudget {
-        MainLaneBudget {
-            budget: BUDGET,
-            mode: SheddingMode::Enforce,
+            mode,
         }
     }
 }

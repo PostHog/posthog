@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::metric_consts::EVENT_PROCESSING_FAILURES;
+use crate::metric_consts::{EVENT_PROCESSING_FAILURES, SHED_EVENTS};
 
 #[derive(Debug, Error)]
 pub enum ResolveError {
@@ -59,9 +59,13 @@ pub enum UnhandledError {
     Poison(String),
     #[error("Resolution incomplete ({code}): {message}")]
     ResolutionIncomplete { code: &'static str, message: String },
-    /// A flood protection gave the event back before it wrote anything, so a retry is safe.
+    /// The team slot cap or the main-lane budget refused the event before it took its Linking
+    /// connection. It created no issue and produced nothing, so Node can retry it.
     #[error("Shed ({code}): {message}")]
-    Shed { code: &'static str, message: String },
+    Shed {
+        code: &'static str,
+        message: &'static str,
+    },
     #[error("Unhandled error: {0}")]
     Other(String),
 }
@@ -82,10 +86,7 @@ impl UnhandledError {
     /// because it decides the event's result instead of failing the batch.
     pub fn from_shared(err: Arc<UnhandledError>) -> Self {
         match *err {
-            Self::Shed { code, ref message } => Self::Shed {
-                code,
-                message: message.clone(),
-            },
+            Self::Shed { code, message } => Self::Shed { code, message },
             _ => Self::Other(err.to_string()),
         }
     }
@@ -349,11 +350,14 @@ pub fn contain_failure<T>(
 ) -> Result<Result<T, EventError>, UnhandledError> {
     match result {
         Ok(value) => Ok(Ok(value)),
+        Err(UnhandledError::Shed { code, message }) => {
+            metrics::counter!(SHED_EVENTS, "stage" => operator, "code" => code).increment(1);
+            Ok(Err(EventError::shed(code, message)))
+        }
         Err(err) if err.is_item_failure() => {
             metrics::counter!(EVENT_PROCESSING_FAILURES, "operator" => operator).increment(1);
             let (code, retriable) = match &err {
-                UnhandledError::ResolutionIncomplete { code, .. }
-                | UnhandledError::Shed { code, .. } => (*code, true),
+                UnhandledError::ResolutionIncomplete { code, .. } => (*code, true),
                 _ => (codes::INVALID_INPUT, false),
             };
             if retriable {

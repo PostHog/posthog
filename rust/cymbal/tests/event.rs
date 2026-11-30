@@ -877,7 +877,7 @@ async fn an_enforcing_budget_sheds_events_still_waiting_for_a_connection(
     let known = make_event(vec![make_exception("Error", "known")]);
     let results = item_results(
         get_router(ctx.clone())
-            .oneshot(lane_request(std::slice::from_ref(&known), "redirect"))
+            .oneshot(lane_request(std::slice::from_ref(&known), "consume"))
             .await
             .unwrap(),
     )
@@ -932,7 +932,6 @@ async fn an_event_holding_its_connection_at_the_deadline_still_links(db: PgPool)
         .execute(&mut *locker)
         .await
         .unwrap();
-    let started = tokio::time::Instant::now();
     let request = tokio::spawn(get_router(ctx).oneshot(lane_request(&[event], "redirect")));
     loop {
         let waiting: i64 = sqlx::query_scalar(
@@ -946,8 +945,10 @@ async fn an_event_holding_its_connection_at_the_deadline_still_links(db: PgPool)
         }
         tokio::task::yield_now().await;
     }
-    // The deadline passing while the event holds its connection is the behaviour under test.
-    tokio::time::sleep_until(started + BUDGET).await;
+    // The loop only exits once the insert waits, which is after the budget started, so a full
+    // budget from here is past the deadline. That the deadline passes while the event holds its
+    // connection is the behaviour under test.
+    tokio::time::sleep(BUDGET).await;
     locker.commit().await.unwrap();
 
     let results = item_results(request.await.unwrap().unwrap()).await;

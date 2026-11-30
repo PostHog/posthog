@@ -82,7 +82,7 @@ When the counters fail, the exception is kept and gets no property.
 
 ## Team database slots (processing mode)
 
-Team database slots measure how many Postgres connections one team holds on a pod. It runs in shadow mode only: it never delays or drops an exception.
+Team database slots measure how many Postgres connections one team holds on a pod. In shadow mode it never delays or drops an exception. In enforce mode it caps a team on the lane that sent the call.
 It is off by default.
 
 A slot is the connection that Linking holds to find or create an issue when the issue cache does not know the fingerprint.
@@ -92,38 +92,39 @@ The error tracking consumer sends each team to one Cymbal pod, so a pod's count 
 
 When a team goes over its limit, it is hot for a window.
 The exceptions that arrive for a hot team in that window are counted.
+In enforce mode, a main-lane call that finds its team at the limit is refused as `retry` / `team_busy`, and the main-lane exceptions of a hot team are shed before resolution. An overflow-lane call at the limit waits for a slot. Cymbal reads the lane from the `x-cymbal-overflow-mode` header (`redirect` is the main lane, `consume` is the overflow lane), and only for a caller that takes per-item results. A request with no lane is never capped.
 A warning log names the team, at most once a minute for each team.
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `CYMBAL_TEAM_DB_SLOTS_MODE` | `off` | Set to `shadow` to record slot use. Any other value stops startup. |
+| `CYMBAL_TEAM_DB_SLOTS_MODE` | `off` | `shadow` records slot use. `enforce` also caps teams as described above. Any other value stops startup. |
 | `CYMBAL_TEAM_DB_SLOTS` | `8` | The limit for each team on each pod. It must be at least 1. |
 | `CYMBAL_TEAM_DB_SLOTS_OVERRIDES` | empty | Comma-separated `team_id:limit` pairs that replace the limit for those teams. A malformed or duplicate entry stops startup. |
 | `CYMBAL_TEAM_HOT_WINDOW_SECS` | `10` | How long a team stays hot after it goes over its limit. |
 
 | Metric | Records |
 | --- | --- |
-| `cymbal_team_db_slots_calls_total` | slot calls, by `outcome`: `within` or `over_limit` |
+| `cymbal_team_db_slots_calls_total` | slot calls, by `outcome`: `within`, `over_limit`, `refused` or `waited` |
+| `cymbal_shed_events_total` | events given back as `retry`, by `stage` and `code` (`team_busy` or `deadline_exceeded`) |
 | `cymbal_team_db_slots_in_flight` | the team's count when a call takes a slot |
 | `cymbal_team_db_slots_hot_events_total` | exceptions that arrive for a hot team, by `team_id`. Only hot teams get a series, up to 50 teams per pod. Later hot teams share `team_id="other"`. |
 | `cymbal_team_db_slots_teams` | the teams that the pod tracks |
 
 ## Batch time budget (processing mode)
 
-The batch time budget measures how often a `/process` batch takes longer than its budget, and where. It runs in shadow mode only: it never cuts a batch short.
+The batch time budget measures how often a `/process` batch takes longer than its budget, and where. In shadow mode it never cuts a batch short. In enforce mode it cuts main-lane batches at the deadline.
 It is off by default.
 
 The budget starts when the batch enters the exception pipeline.
 Each stage runs over the whole batch before the next one starts, so a check after each stage finds the stage that was running when the budget ran out.
 Linking counts the events that get an issue after the budget ran out.
-A budget that cuts would return the ones among them that had not yet taken their database connection to Node for a retry.
+In enforce mode, Resolution and Grouping are cut at the deadline, and Linking races its pool checkout against it. An event that already holds its connection runs to the end. Each shed event returns `retry` / `deadline_exceeded` to Node.
 
-The budget applies to every `/process` call, because Cymbal does not yet know which lane sent a batch.
-During a flood, slow batches from the overflow lane count too.
+Shadow mode measures every `/process` call, so slow overflow-lane batches count too. Enforce mode applies to main-lane calls only, which Cymbal knows from the `x-cymbal-overflow-mode` header.
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `CYMBAL_MAIN_LANE_BUDGET_MODE` | `off` | Set to `shadow` to record the budget. Any other value stops startup. |
+| `CYMBAL_MAIN_LANE_BUDGET_MODE` | `off` | `shadow` records the budget. `enforce` also cuts main-lane batches at the deadline. Any other value stops startup. |
 | `CYMBAL_MAIN_LANE_BUDGET_MS` | `5000` | The budget for each batch, in milliseconds. It must be at least 1. |
 
 | Metric | Records |

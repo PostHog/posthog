@@ -1,4 +1,7 @@
-use std::sync::Arc;
+use std::{
+    sync::{Arc, Mutex},
+    time::Instant,
+};
 
 use chrono::{DateTime, Utc};
 use common_types::format::parse_datetime_assuming_utc;
@@ -14,7 +17,7 @@ use crate::{
         infer_issue_severity, send_fingerprint_issue_state, send_issue_created_notification,
         send_issue_reopened_notification, Issue, IssueFingerprintOverride,
     },
-    metric_consts::{ISSUE_CREATED, ISSUE_LINKER_OPERATOR, SHED_EVENTS},
+    metric_consts::{ISSUE_CREATED, ISSUE_LINKER_OPERATOR},
     modes::processing::rules::assignment::{try_assignment_rules, Assignment},
     modes::processing::rules::severity::try_severity_rules,
     modes::processing::{
@@ -31,6 +34,12 @@ use crate::{
 
 #[derive(Clone)]
 pub struct IssueLinker;
+
+enum OwnLoad {
+    NotRun,
+    Ran,
+    Resolved(Issue),
+}
 
 impl IssueLinker {
     pub async fn fetch_or_create_issue(
@@ -84,14 +93,7 @@ impl IssueLinker {
     ) -> Result<PipelineItem<Linked>, UnhandledError> {
         match item {
             Err(error) => Ok(Err(error)),
-            Ok(input) => {
-                let linked = self.link(input, ctx).await;
-                if let Err(UnhandledError::Shed { code, .. }) = &linked {
-                    metrics::counter!(SHED_EVENTS, "stage" => "linking", "code" => *code)
-                        .increment(1);
-                }
-                contain_failure(self.name(), linked)
-            }
+            Ok(input) => contain_failure(self.name(), self.link(input, ctx).await),
         }
     }
 
@@ -149,34 +151,41 @@ async fn resolve_via_id_cache(
     let fingerprint = input.fingerprint().value().to_string();
     let key = (input.team_id(), fingerprint.clone());
 
-    // `try_get_with` only returns the cached value (`Uuid`), so we stash the freshly
-    // resolved Issue in a slot when we run the loader ourselves. That lets us reuse it
-    // below and skip a redundant `Issue::load` on the cache-miss path.
-    let just_resolved: Arc<std::sync::Mutex<Option<Issue>>> = Default::default();
-    let slot = just_resolved.clone();
-    let app_ctx = ctx.app_context.clone();
-    let cloned_input = input.clone();
-    let limits = ctx.limits;
-
-    let issue_id: Uuid = ctx
-        .issue_cache
-        .try_get_with(key.clone(), async move {
-            let issue = IssueLinker::fetch_or_create_issue(&cloned_input, app_ctx, limits).await?;
-            let id = issue.id;
-            *slot.lock().expect("just_resolved mutex poisoned") = Some(issue);
-            Ok::<Uuid, UnhandledError>(id)
-        })
-        .await
-        .map_err(UnhandledError::from_shared)?;
-
-    // If we ran the loader, the just-resolved Issue is current — return it directly.
-    if let Some(issue) = just_resolved
-        .lock()
-        .expect("just_resolved mutex poisoned")
-        .take()
-    {
-        return Ok(issue);
-    }
+    let issue_id: Uuid = loop {
+        // `try_get_with` only returns the cached value (`Uuid`), so we stash the freshly
+        // resolved Issue in a slot when we run the loader ourselves. That lets us reuse it
+        // below and skip a redundant `Issue::load` on the cache-miss path.
+        let own_load = Arc::new(Mutex::new(OwnLoad::NotRun));
+        let slot = own_load.clone();
+        let app_ctx = ctx.app_context.clone();
+        let cloned_input = input.clone();
+        let limits = ctx.limits;
+        let loaded = ctx
+            .issue_cache
+            .try_get_with(key.clone(), async move {
+                *slot.lock().expect("own_load mutex poisoned") = OwnLoad::Ran;
+                let issue =
+                    IssueLinker::fetch_or_create_issue(&cloned_input, app_ctx, limits).await?;
+                let id = issue.id;
+                *slot.lock().expect("own_load mutex poisoned") = OwnLoad::Resolved(issue);
+                Ok::<Uuid, UnhandledError>(id)
+            })
+            .await;
+        let own = std::mem::replace(
+            &mut *own_load.lock().expect("own_load mutex poisoned"),
+            OwnLoad::NotRun,
+        );
+        match (loaded, own) {
+            // If we ran the loader, the just-resolved Issue is current — return it directly.
+            (Ok(_), OwnLoad::Resolved(issue)) => return Ok(issue),
+            (Ok(id), _) => break id,
+            // Another request's loader was shed under that request's limits. A new round elects a
+            // loader again, so an overflow call does not inherit a main-lane shed, which Node
+            // sends to the DLQ. The cache keeps no error, so every round waits on a real load.
+            (Err(err), OwnLoad::NotRun) if matches!(*err, UnhandledError::Shed { .. }) => continue,
+            (Err(err), _) => return Err(UnhandledError::from_shared(err)),
+        }
+    };
 
     // Cache hit (or we were deduped against a concurrent caller). Refresh by id.
     match load_and_maybe_reopen(
@@ -185,7 +194,7 @@ async fn resolve_via_id_cache(
         issue_id,
         &fingerprint,
         &input,
-        ctx.limits,
+        ctx.limits.deadline,
     )
     .await?
     {
@@ -208,9 +217,9 @@ async fn load_and_maybe_reopen(
     issue_id: Uuid,
     fingerprint: &str,
     event_properties: &ExceptionEvent<Fingerprinted>,
-    limits: ConnectionLimits,
+    deadline: Option<Instant>,
 ) -> Result<Option<Issue>, UnhandledError> {
-    let mut conn = acquire_before(limits.deadline, context.posthog_pool.acquire()).await?;
+    let mut conn = acquire_before(deadline, context.posthog_pool.acquire()).await?;
     let Some(mut issue) = Issue::load(&mut *conn, team_id, issue_id).await? else {
         return Ok(None);
     };
