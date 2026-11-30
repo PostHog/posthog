@@ -97,6 +97,18 @@ describe('advent calendar styles', () => {
         }
     )
 
+    test('the flow stage keeps its snow at the bottom of its own stacking order', () => {
+        const stage = sheets.find((sheet) => sheet.name === path.join('flow', 'AdventFlowStage.scss'))
+        const zIndex: string[] = []
+        stage?.root.walkRules('.AdventFlowStage > .AdventSnow', (rule) => {
+            rule.walkDecls('z-index', (declaration) => {
+                zIndex.push(declaration.value)
+            })
+        })
+
+        expect(zIndex).toEqual(['0'])
+    })
+
     test('the flow stage column cannot scroll while a door opens', () => {
         const stage = sheets.find((sheet) => sheet.name === path.join('flow', 'AdventFlowStage.scss'))
         const overflow: string[] = []

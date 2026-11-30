@@ -9,6 +9,7 @@ import { adventCalendarLogic } from '../adventCalendarLogic'
 import { ADVENT_LAST_DAY } from '../adventContent'
 import { AdventDoor, AdventPoint } from '../adventGraph'
 import { adventPaletteStyle } from '../adventPalette'
+import { AdventSnow } from '../AdventSnow'
 import { useAdventStageKeys } from '../useAdventStageKeys'
 import { useAdventStageSize } from '../useAdventStageSize'
 import { AdventFlowCard } from './AdventFlowCard'
@@ -119,6 +120,7 @@ export function AdventFlowStage({
             style={{ ...adventPaletteStyle(), ...gridOf(fit), ...OPENING_STYLE }}
             data-attr="advent-stage"
         >
+            <AdventSnow />
             {zoom > 0 && (
                 <>
                     <div
