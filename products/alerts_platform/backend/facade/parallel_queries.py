@@ -8,12 +8,13 @@ A batch's queries run on threads inside its activity, not as one activity each, 
 takes far less time than the Temporal scheduling an activity per check would add.
 
 Queries are named by their index in the caller's list. The caller's query function keeps what it
-needs from each response, so a batch holds only that until it ends, not every raw response.
+needs from each response, and `on_done` consumes it on the calling thread as each query ends, so a
+batch holds about one result per lane rather than every result until it ends.
 """
 
 import time
 from collections.abc import Callable
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from datetime import datetime
 from threading import BoundedSemaphore
 
@@ -52,6 +53,7 @@ def rotation_start(count: int, cutoff: datetime) -> int:
 def run_queries(
     count: int,
     query: Callable[[int, float], None],
+    on_done: Callable[[StartedQuery], None],
     *,
     pool: FairSharePool,
     team_id: int,
@@ -62,7 +64,7 @@ def run_queries(
     min_query_seconds: float,
 ) -> ParallelQueries:
     """Runs `query(index, timeout_seconds)` for each index from 0 to `count - 1` in order, up to
-    `concurrency` at once.
+    `concurrency` at once, and calls `on_done` on the calling thread as each one ends.
 
     `deadline` and `first_token_by` are `time.monotonic()` instants. No query starts with less than
     `min_query_seconds` left before `deadline`, and each one gets at most the time left, so the batch
@@ -71,10 +73,19 @@ def run_queries(
     batch waits for tokens until the deadline, because the pool frees one each time a query ends.
     """
     lanes = BoundedSemaphore(concurrency)
-    started: list[tuple[int, Future[None]]] = []
+    running: dict[Future[None], int] = {}
+    started: list[StartedQuery] = []
+
+    def finish(done: set[Future[None]]) -> None:
+        for future in sorted(done, key=running.__getitem__):
+            ended = StartedQuery(index=running.pop(future), error=future.exception())
+            started.append(ended)
+            on_done(ended)
+
     has_held_token = False
     with ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix="alert-queries") as executor:
         for index in range(count):
+            finish(wait(running, timeout=0).done)
             last_start = deadline - min_query_seconds
             if not lanes.acquire(timeout=max(0.0, last_start - time.monotonic())):
                 break
@@ -88,11 +99,12 @@ def run_queries(
                 lanes.release()
                 break
             has_held_token = True
-            started.append(
-                (index, executor.submit(_run_one, query, index, min(max_query_seconds, remaining), pool, token, lanes))
-            )
+            future = executor.submit(_run_one, query, index, min(max_query_seconds, remaining), pool, token, lanes)
+            running[future] = index
+        while running:
+            finish(wait(running, return_when=FIRST_COMPLETED).done)
     return ParallelQueries(
-        started=tuple(StartedQuery(index=index, error=future.exception()) for index, future in started),
+        started=tuple(sorted(started, key=lambda ended: ended.index)),
         unstarted=count - len(started),
     )
 
