@@ -1,6 +1,7 @@
 import json
 import asyncio
 import inspect
+import itertools
 import threading
 from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass
@@ -60,9 +61,9 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import ReplaceScopeRef
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.pipeline import (
-    RESUME_FLUSH_INTERVAL_SECONDS,
     PipelineV3,
     StagedSchemeWithoutResetError,
+    resume_flush_interval_seconds,
     should_coalesce_tables,
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.postgres_queue.producer import (
@@ -2271,31 +2272,19 @@ class TestResumeCursorCommit:
         # The next attempt reads after the committed cursor, so every row lands exactly once.
         assert expected_written + ids[ids.index(committed[-1]) + 1 :] == ids
 
-    @pytest.mark.parametrize(
-        "seconds_per_item,expected_written,expected_committed",
-        [
-            pytest.param(1.0, [], [], id="held_rows_inside_the_flush_interval"),
-            # A source that yields a few rows a second fills no chunk for hours. Past the interval the
-            # held rows are written, so the cursor commits and a hand-off continues from it.
-            pytest.param(RESUME_FLUSH_INTERVAL_SECONDS, ["a", "b"], ["a"], id="held_rows_past_the_flush_interval"),
-        ],
-    )
     @pytest.mark.asyncio
-    async def test_cursor_not_persisted_for_rows_the_batcher_still_holds(
-        self, seconds_per_item: float, expected_written: list[str], expected_committed: list[str]
-    ) -> None:
+    async def test_cursor_not_persisted_for_rows_the_batcher_still_holds(self) -> None:
         redis = MagicMock()
         manager = _manager()
-        now = [0.0]
 
         def items():
-            for row_id in ["a", "b", "c"]:
-                now[0] += seconds_per_item
-                yield [{"id": row_id}]
-                manager.save_state(_Cursor(row_id))
+            yield [{"id": "a"}]
+            manager.save_state(_Cursor("a"))
+            yield [{"id": "b"}]
+            manager.save_state(_Cursor("b"))
+            yield [{"id": "c"}]
 
         pipeline = _runnable_pipeline(manager, items)
-        pipeline._clock = lambda: now[0]
         shutdown = WorkerShuttingDownError("id", "type", "queue", 1, "workflow", "workflow_type")
         cast(MagicMock, pipeline._shutdown_monitor).raise_if_is_worker_shutdown.side_effect = _raise_on_second_call(
             shutdown
@@ -2303,8 +2292,69 @@ class TestResumeCursorCommit:
 
         await _run_expecting(pipeline, redis, WorkerShuttingDownError)
 
-        assert _staged_ids(pipeline) == expected_written
-        assert [json.loads(call.args[1])["id"] for call in redis.set.call_args_list] == expected_committed
+        cast(AsyncMock, pipeline._process_batch).assert_not_awaited()
+        redis.set.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "wrapped,interval_fraction,expected_batches,expected_committed",
+        [
+            pytest.param(False, 0.1, [[1, 2, 3]], [{"page": 2}], id="inside_the_flush_interval"),
+            # A source that yields a few rows a second fills no chunk for hours. Past the interval its
+            # held rows are written, so a cursor commits while the run still reads the source, not
+            # only when the source ends.
+            pytest.param(False, 1.0, [[1], [2], [3]], [{"page": 1}, {"page": 2}], id="past_the_flush_interval"),
+            # A wrapper applies the state only when it asks for the next page, so the cursor is behind
+            # the held rows. Writing them would make a resumed attempt load them twice.
+            pytest.param(True, 1.0, [[1, 2, 3]], [{"page": 2}], id="wrapped_cursor_behind_the_held_rows"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_a_slow_source_writes_its_held_rows_once_the_flush_interval_passes(
+        self,
+        wrapped: bool,
+        interval_fraction: float,
+        expected_batches: list[list[int]],
+        expected_committed: list[dict],
+    ) -> None:
+        redis = MagicMock()
+        inputs = cast(SourceInputs, SimpleNamespace(team_id=1, job_id="job-1", logger=MagicMock()))
+        manager = ResumableSourceManager[_PageCursor](inputs, _PageCursor)
+        pages = {"/items": [[{"id": row_id}] for row_id in (1, 2, 3)]}
+        resource = rest_api_resource(
+            paged_config(pages, ["items"], total_pages=2),
+            1,
+            "job-1",
+            None,
+            resume_hook=lambda next_page: manager.save_state(_PageCursor(next_page["page"])) if next_page else None,
+        )
+        items = (lambda: (page for page in resource)) if wrapped else (lambda: resource)
+        pipeline = _runnable_pipeline(cast(ResumableSourceManager[_Cursor], manager), items)
+        cast(MagicMock, pipeline._shutdown_monitor).is_worker_shutdown.return_value = False
+        # Each read of the clock moves it on by this much, so every check sees one step pass.
+        ticks = itertools.count(step=resume_flush_interval_seconds() * interval_fraction)
+        pipeline._clock = lambda: float(next(ticks))
+
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(ResumableSourceManager, "_get_redis", lambda self: nullcontext(redis)))
+            for name in (
+                "reset_rows_synced_if_needed",
+                "setup_row_tracking_with_billing_check",
+                "handle_reset_or_full_refresh",
+                "handle_corrupted_delta_log",
+            ):
+                stack.enter_context(patch(f"{_PIPELINE}.{name}", new_callable=AsyncMock))
+            for name in ("validate_incremental_sync", "record_source_item_stats"):
+                stack.enter_context(patch(f"{_PIPELINE}.{name}"))
+            stack.enter_context(patch(f"{_PIPELINE}.activity")).in_activity.return_value = False
+            pipeline._finalize = AsyncMock()  # type: ignore[method-assign]
+            await pipeline.run()
+
+        batches = [
+            call.kwargs["pa_table"]["id"].to_pylist()
+            for call in cast(AsyncMock, pipeline._process_batch).await_args_list
+        ]
+        committed = [json.loads(call.args[1]) for call in redis.set.call_args_list]
+        assert (batches, committed) == (expected_batches, expected_committed)
 
     @pytest.mark.asyncio
     async def test_rows_buffered_when_the_source_raises_are_staged_with_their_cursor(self) -> None:

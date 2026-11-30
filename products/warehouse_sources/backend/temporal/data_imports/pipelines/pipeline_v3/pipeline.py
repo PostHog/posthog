@@ -172,12 +172,17 @@ def should_coalesce_tables(
     return resume_manager is None and not is_webhook and not is_cdc
 
 
-# A resumable source commits its cursor only after a write, and a write waits for a full chunk. A
-# source that yields a few small rows a second (a fan-out with one request per parent) fills no
-# chunk for hours, so it has no durable progress: every worker shutdown or OOM restarts it from the
-# first row, and a run longer than the gap between shutdowns never ends. Past this interval the
-# pipeline writes the rows it holds and commits the cursor confirmed with them.
-RESUME_FLUSH_INTERVAL_SECONDS = 10 * 60
+def resume_flush_interval_seconds() -> float:
+    """How long a resumable run holds rows that a confirmed cursor covers before it writes them.
+
+    A resumable source commits its cursor only after a write, and a write waits for a full chunk. A
+    source that yields a few small rows a second (a fan-out with one request per parent) fills no
+    chunk for hours, so it has no durable progress: every worker shutdown or OOM restarts it from the
+    first row, and a run longer than the gap between shutdowns never ends. Half the ride-out keeps a
+    run that rides out a shutdown sure to write before the ride-out deadline, and keeps the extra,
+    smaller batches of a moderately paced source few.
+    """
+    return settings.DATA_WAREHOUSE_IMPORT_RIDE_OUT_MAX_SECONDS / 2
 
 
 class StagedSchemeWithoutResetError(Exception):
@@ -808,13 +813,18 @@ class PipelineV3(Generic[ResumableData]):
             self._release_held_batches()
         await asyncio.to_thread(self._resumable_source_manager.commit)
 
-    def _resume_flush_due(self, last_write_at: float) -> bool:
-        """Whether the run should write the rows it holds so that the confirmed cursor can commit."""
+    def _resume_flush_due(self, last_write_at: float, items: Any) -> bool:
+        """Whether the run should write the rows it holds so that the confirmed cursor can commit.
+
+        Only when that cursor covers every held row. A cursor behind them would make the next attempt
+        read the written rows again, and a full refresh appends them a second time.
+        """
         manager = self._resumable_source_manager
         return (
             manager is not None
             and manager.has_staged_state()
-            and self._clock() - last_write_at >= RESUME_FLUSH_INTERVAL_SECONDS
+            and framework_cursor_covers_buffered_rows(items)
+            and self._clock() - last_write_at >= resume_flush_interval_seconds()
         )
 
     def _confirm_resume_state(self) -> None:
@@ -1105,9 +1115,11 @@ class PipelineV3(Generic[ResumableData]):
                     if wrote_chunk:
                         await self._commit_resume_state()
                         last_write_at = self._clock()
-                    elif self._resume_flush_due(last_write_at):
-                        # The source is suspended at the yield of this item, so the cursor confirmed
-                        # above covers no row it holds back, as after a full chunk.
+                    elif self._resume_flush_due(last_write_at, items):
+                        await self._logger.ainfo(
+                            "Writing the held rows so that the resume cursor can commit",
+                            held_seconds=round(self._clock() - last_write_at, 1),
+                        )
                         await stage_remaining_rows()
                         last_write_at = self._clock()
 
