@@ -54,6 +54,15 @@ def resolve_field_type(expr: ast.Expr) -> ast.Type | None:
     return expr_type
 
 
+def get_print_timezone(context: HogQLContext) -> str:
+    """The timezone printed queries render datetime constants in and pass to timezone-aware functions such as now()."""
+    if context.modifiers.convertToProjectTimezone is False:
+        return "UTC"
+    if context.timezone is not None:
+        return context.timezone
+    return context.database.get_timezone() if context.database else "UTC"
+
+
 _WIDTH_SUFFIXED_CONVERSION = re.compile(r"to(U?Int|Float|Decimal)(?:8|16|32|64|128|256)(OrNull|OrZero|OrDefault)?")
 
 
@@ -1584,11 +1593,7 @@ class BasePrinter(Visitor[str]):
         return [self.context.add_value(name) for name in chain]
 
     def _get_timezone(self) -> str:
-        if self.context.modifiers.convertToProjectTimezone is False:
-            return "UTC"
-        if self.context.timezone is not None:
-            return self.context.timezone
-        return self.context.database.get_timezone() if self.context.database else "UTC"
+        return get_print_timezone(self.context)
 
     def _get_week_start_day(self) -> WeekStartDay:
         if self.context.week_start_day is not None:

@@ -86,6 +86,7 @@ from posthog.hogql.parser import parse_select, sanitize_client_parser_mode
 from posthog.hogql.placeholders import find_placeholders, replace_placeholders
 from posthog.hogql.printer import prepare_ast_for_printing, print_prepared_ast
 from posthog.hogql.printer.access_control import build_access_control_warning
+from posthog.hogql.printer.base import get_print_timezone
 from posthog.hogql.property_access_types import RestrictedProperty
 from posthog.hogql.resolver import Resolver, ResolverFactory, resolve_types
 from posthog.hogql.resolver_utils import extract_base_table_types, extract_lazy_table_types, extract_select_queries
@@ -1299,6 +1300,7 @@ class HogQLQueryExecutor:
             output_columns=tuple(self.print_columns),
             sharing_enabled=is_query_sharing_enabled(self.team),
             default_limit=default_limit,
+            timezone=get_print_timezone(prepared.context),
         )
 
     @tracer.start_as_current_span("HogQLQueryExecutor.generate_clickhouse_sql")

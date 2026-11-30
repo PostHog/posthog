@@ -1,3 +1,6 @@
+from datetime import UTC, date, datetime
+from zoneinfo import ZoneInfo
+
 from django.test import SimpleTestCase
 
 from parameterized import parameterized
@@ -63,6 +66,7 @@ class TestCountBatchPlanner(SimpleTestCase):
             ("count_random", "SELECT count(rand()) FROM events WHERE {bounds}"),
             ("count_shadow", "SELECT count(created_at) AS created_at FROM events WHERE {bounds}"),
             ("relative", "SELECT count() FROM events WHERE timestamp > now() - INTERVAL 7 DAY"),
+            ("today", "SELECT count() FROM events WHERE timestamp >= today()"),
             (
                 "subquery",
                 "SELECT count() FROM events WHERE {bounds} AND distinct_id IN (SELECT distinct_id FROM events)",
@@ -120,6 +124,42 @@ class TestCountBatchPlanner(SimpleTestCase):
             set(step.split(BatchQueryResult(columns=("a", "b"), types=("UInt64", "UInt64"), rows=((3, 5),)))),
             {"a", "b"},
         )
+
+    @parameterized.expand(
+        [
+            ("utc_datetime", datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 1, 8, tzinfo=UTC)),
+            (
+                "project_timezone_datetime",
+                datetime(2026, 1, 1, tzinfo=ZoneInfo("America/Los_Angeles")),
+                datetime(2026, 1, 7, 23, 59, 59, 999999, tzinfo=ZoneInfo("America/Los_Angeles")),
+            ),
+            ("date", date(2026, 1, 1), date(2026, 1, 8)),
+        ]
+    )
+    def test_datetime_constant_bounds_share_a_scan(self, _name: str, start: date, end: date) -> None:
+        bounds = ast.And(
+            exprs=[
+                ast.CompareOperation(
+                    op=ast.CompareOperationOp.GtEq, left=ast.Field(chain=["timestamp"]), right=ast.Constant(value=start)
+                ),
+                ast.CompareOperation(
+                    op=ast.CompareOperationOp.LtEq, left=ast.Field(chain=["timestamp"]), right=ast.Constant(value=end)
+                ),
+            ]
+        )
+        total = ast.SelectQuery(
+            select=[ast.Call(name="count", args=[])],
+            select_from=ast.JoinExpr(table=ast.Field(chain=["events"])),
+            where=bounds,
+        )
+        signups = clone_expr(total)
+        signups.where = ast.And(exprs=[*bounds.exprs, parse_expr("event = 'signup'")])
+
+        plan = CountBatchPlanner().plan({"total": total, "signups": signups})
+
+        self.assertEqual(len(plan.steps), 1)
+        assert isinstance(plan.steps[0].query, ast.SelectQuery)
+        self.assertEqual(plan.steps[0].query.where, bounds)
 
     def test_nullable_counts_keep_zero_groups_but_drop_absent_groups(self) -> None:
         plan = CountBatchPlanner().plan(

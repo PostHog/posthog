@@ -129,6 +129,7 @@ Its measurements demonstrate repeated work on generated data, not savings on app
 
 The combining rule accepts a single unaliased `events` source and either a total or `GROUP BY toDate(timestamp)` with the day selected.
 Grouping and day ordering must match. Timestamp bounds may be absent, one-sided, overlapping, or disjoint; literal bounds retain their exact operators and timezone arguments inside each aggregate.
+A bound can be a string literal, `toDateTime('<literal>'[, '<timezone>'])`, or a datetime or date constant, such as the bounds a `{filters}` date range compiles to.
 Each aggregate applies its own full filter. The shared scan reads the union of the original filters, with common conditions factored out for pruning.
 Without a restricting filter, the scan can read the entire project; this is allowed, not a promise of a speedup.
 Simple comparisons on event fields and properties are supported. Joins, other aggregates, arbitrary count expressions, relative time, CTEs, limits, settings, and unsupported expressions remain separate, with a reason in the plan.
@@ -171,6 +172,8 @@ Authenticated dashboard refreshes can opt into shared execution behind `hogql-qu
 The dashboard sends one streaming request with its effective filters and variable overrides. Up to four workers use the existing insight serializer and query runner, preserving per-insight permissions, cache keys, refresh modes, and rate limits. Cached tiles return without entering the planner. Eligible SQL queries wait up to 50 ms for a compatible partner; unsupported queries execute immediately. Matching is opportunistic within that window, not a global optimization across every tile.
 
 The adapter supports the planner's same-aggregation top-N pairs and scalar `count()` / `count(column)` pairs. It removes positive pagination limits only from supported scalar counts, which always return one row. Paginated daily counts remain separate. Other insight types continue through their normal query runners.
+
+Each dashboard refresh records one instant when it starts. While preparing a query for sharing, the adapter replaces `now()` with that instant and folds `now()` plus or minus a constant `SECOND`, `MINUTE`, `HOUR`, `DAY`, or `WEEK` interval into a datetime constant, so a bound such as `timestamp >= now() - INTERVAL 30 DAY` can share. Day and week intervals keep the wall-clock time in the query timezone, as ClickHouse does. A result that lands in a daylight saving gap or overlap is not folded. `today()`, `yesterday()`, `now('<timezone>')`, month, quarter, and year intervals, and non-constant intervals are not folded, so those queries run separately. Members of a shared group read the refresh instant as `now()`. A query that runs separately or falls back runs its original SQL, where `now()` is the time ClickHouse runs it.
 
 Each tile streams as soon as it completes. A failed or incomplete shared query falls back to the original queries independently, and one tile's query error does not fail its siblings. A broken stream retries only undelivered tiles through the existing refresh path. Disconnecting or starting another refresh cancels queued work and requests ClickHouse cancellation for that batch.
 
