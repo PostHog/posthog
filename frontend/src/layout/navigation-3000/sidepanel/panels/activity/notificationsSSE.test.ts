@@ -66,6 +66,16 @@ describe('connectToNotificationsSSE', () => {
         expect(onNotification).toHaveBeenCalledWith(notification)
     })
 
+    it('calls onOpen when the stream opens', async () => {
+        const onOpen = jest.fn()
+        mockStream.mockImplementation(async (_url, opts) => {
+            opts.onOpen?.(new Response())
+        })
+
+        await connectToNotificationsSSE(url, token, abortController.signal, jest.fn(), { onOpen })
+        expect(onOpen).toHaveBeenCalledTimes(1)
+    })
+
     it('ignores malformed messages', async () => {
         const onNotification = jest.fn()
 

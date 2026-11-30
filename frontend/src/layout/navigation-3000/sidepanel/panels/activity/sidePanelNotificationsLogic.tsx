@@ -4,6 +4,7 @@ import {
     afterMount,
     beforeUnmount,
     connect,
+    isBreakpoint,
     kea,
     listeners,
     path,
@@ -589,6 +590,7 @@ export const sidePanelNotificationsLogic = kea<sidePanelNotificationsLogicType>(
             {
                 loadMoreNotifications: () => true,
                 appendInAppNotifications: () => false,
+                setInAppNotifications: () => false,
             },
         ],
         // Archived notifications are a separate, lazily-loaded data source so the active list is
@@ -835,23 +837,37 @@ export const sidePanelNotificationsLogic = kea<sidePanelNotificationsLogicType>(
                 }
                 actions.initialLoadDone()
             },
-            loadMissedNotifications: async () => {
+            notificationReceived: ({ notification }) => {
+                cache.catchUpDeliveredIds?.add(notification.id)
+            },
+            loadMissedNotifications: async (_, breakpoint) => {
                 const loadedIds = new Set(values.inAppNotifications.map((n) => n.id))
+                const deliveredIds = new Set<string>()
+                cache.catchUpDeliveredIds = deliveredIds
                 try {
                     const resp = await notificationsList((values.currentProjectId ?? '').toString(), {
                         limit: NOTIFICATION_PAGE_SIZE,
                     })
-                    const results = resp.results as InAppNotification[]
+                    breakpoint()
+                    const current = new Map(values.inAppNotifications.map((n) => [n.id, n]))
+                    // The response predates any archive or read change made while it was in flight, so a row the list held keeps its local state
+                    const results = (resp.results as InAppNotification[])
+                        .filter((n) => current.has(n.id) || !(loadedIds.has(n.id) || deliveredIds.has(n.id)))
+                        .map((n) => current.get(n.id) ?? n)
                     // A page that shares no id with the list as it was before the request may end before it, so merging would leave a gap
-                    if (results.some((n) => loadedIds.has(n.id))) {
+                    if (resp.results.some((n) => loadedIds.has(n.id))) {
                         actions.mergeInAppNotifications(results)
                     } else {
-                        const deliveredMeanwhile = values.inAppNotifications.filter((n) => !loadedIds.has(n.id))
                         actions.setInAppNotifications(results, !!resp.next)
-                        actions.mergeInAppNotifications(deliveredMeanwhile)
+                        actions.mergeInAppNotifications([...current.values()].filter((n) => deliveredIds.has(n.id)))
                     }
-                } catch {
-                    // Swallow
+                } catch (error) {
+                    if (error instanceof Error && isBreakpoint(error)) {
+                        throw error
+                    }
+                }
+                if (cache.catchUpDeliveredIds === deliveredIds) {
+                    cache.catchUpDeliveredIds = null
                 }
                 actions.refreshInAppUnreadCount()
             },
@@ -922,7 +938,7 @@ export const sidePanelNotificationsLogic = kea<sidePanelNotificationsLogicType>(
                             return () => {}
                         }
 
-                        // The stream keeps no backlog, so a start after the first load fetches what arrived while no stream was open
+                        // The server sends the stream's headers with its first heartbeat or message, so open can come seconds after this, and the list should not wait for it
                         if (values.isInitialLoadComplete) {
                             actions.loadMissedNotifications()
                         }
@@ -949,18 +965,23 @@ export const sidePanelNotificationsLogic = kea<sidePanelNotificationsLogicType>(
                                             actions.resourceEdited(notification as unknown as ResourceEditedEvent)
                                             return
                                         }
-                                        if (
-                                            !values.isInitialLoadComplete ||
-                                            values.inAppNotifications.some((n) => n.id === notification.id)
-                                        ) {
+                                        if (!values.isInitialLoadComplete) {
                                             return
                                         }
-                                        actions.notificationReceived(notification)
+                                        if (!values.inAppNotifications.some((n) => n.id === notification.id)) {
+                                            actions.notificationReceived(notification)
+                                        }
                                         if (notification.priority === 'critical') {
                                             showCriticalNotificationToast(notification)
                                         }
                                     },
                                     {
+                                        // The stream keeps no backlog, so each open after the first load fetches again what arrived before the subscription
+                                        onOpen: () => {
+                                            if (values.isInitialLoadComplete) {
+                                                actions.loadMissedNotifications()
+                                            }
+                                        },
                                         // TEMPORARY: livestream SSE lifecycle tracking.
                                         onFirstMessage: () => {
                                             if (!cache.firstMessageLogged) {
@@ -1218,15 +1239,23 @@ export const sidePanelNotificationsLogic = kea<sidePanelNotificationsLogicType>(
                     actions.startSSE()
                 }
             },
+            setInAppNotifications: () => {
+                cache.mainListVersion = (cache.mainListVersion ?? 0) + 1
+            },
             loadMoreNotifications: async () => {
                 if (!values.hasMoreNotifications) {
                     return
                 }
+                const listVersion = cache.mainListVersion
                 try {
                     const resp = await notificationsList((values.currentProjectId ?? '').toString(), {
                         limit: NOTIFICATION_PAGE_SIZE,
                         offset: values.mainListOffset,
                     })
+                    // A page fetched for the list before it was replaced would land after the new first page and skip rows
+                    if (cache.mainListVersion !== listVersion) {
+                        return
+                    }
                     const results = resp.results as InAppNotification[]
                     actions.appendInAppNotifications(results, !!resp.next)
                     actions.loadMoreNotificationsSuccess(results.length)

@@ -1,5 +1,7 @@
 import { expectLogic } from 'kea-test-utils'
 
+import { lemonToast } from '@posthog/lemon-ui'
+
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 
@@ -290,6 +292,10 @@ describe('sidePanelNotificationsLogic.resume', () => {
     let logic: ReturnType<typeof sidePanelNotificationsLogic.build>
     let serverNotifications: InAppNotification[]
     let deliver: (notification: InAppNotification) => void
+    let open: () => void
+    let holdListRequests: boolean
+    let heldResponses: (() => void)[]
+    let heldResponseWaiters: ((release: () => void) => void)[]
 
     const setHidden = (hidden: boolean): void => {
         Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden })
@@ -298,32 +304,60 @@ describe('sidePanelNotificationsLogic.resume', () => {
     const makeNotifications = (prefix: string, count: number): InAppNotification[] =>
         Array.from({ length: count }, (_, i) => makeNotification({ id: `${prefix}-${i}` }))
     const loadedIds = (): string[] => logic.values.inAppNotifications.map((n: InAppNotification) => n.id)
+    const nextHeldRequest = (): Promise<() => void> =>
+        new Promise((resolve) => {
+            const release = heldResponses.shift()
+            if (release) {
+                resolve(release)
+            } else {
+                heldResponseWaiters.push(resolve)
+            }
+        })
 
     beforeEach(() => {
-        jest.mocked(connectToNotificationsSSE).mockImplementation((_url, _token, signal, onNotification) => {
+        jest.mocked(connectToNotificationsSSE).mockImplementation((_url, _token, signal, onNotification, hooks) => {
             deliver = onNotification
+            open = () => hooks?.onOpen?.()
             return new Promise((_, reject) =>
                 signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')))
             )
         })
+        holdListRequests = false
+        heldResponses = []
+        heldResponseWaiters = []
         useMocks({
             get: {
-                '/api/projects/:tid/notifications/': (req) => {
+                '/api/projects/:tid/notifications/': async (req) => {
                     const params = new URL(req.request.url).searchParams
                     const offset = Number(params.get('offset') ?? 0)
                     const limit = Number(params.get('limit'))
-                    return [
-                        200,
-                        {
-                            results: serverNotifications.slice(offset, offset + limit),
-                            next: offset + limit < serverNotifications.length ? 'next' : null,
-                        },
-                    ]
+                    const body = {
+                        results: serverNotifications.slice(offset, offset + limit),
+                        next: offset + limit < serverNotifications.length ? 'next' : null,
+                    }
+                    if (holdListRequests) {
+                        await new Promise<void>((release) => {
+                            const waiter = heldResponseWaiters.shift()
+                            if (waiter) {
+                                waiter(release)
+                            } else {
+                                heldResponses.push(release)
+                            }
+                        })
+                    }
+                    return [200, body]
                 },
                 '/api/projects/:tid/notifications/unread_count/': () => [
                     200,
                     { count: serverNotifications.filter((n) => !n.read).length },
                 ],
+            },
+            post: {
+                '/api/projects/:tid/notifications/:id/archive/': (req) => {
+                    serverNotifications = serverNotifications.filter((n) => n.id !== req.params.id)
+                    return [200, {}]
+                },
+                '/api/projects/:tid/notifications/:id/mark_read/': [200, {}],
             },
         })
         initKeaTests()
@@ -340,7 +374,7 @@ describe('sidePanelNotificationsLogic.resume', () => {
         ['visible', false],
         ['hidden', true],
     ])(
-        'adds a notification created while the tab was hidden under one the stream delivers meanwhile (mounted %s)',
+        'adds notifications created while the tab was hidden or before the stream opened under one the stream delivers meanwhile (mounted %s)',
         async (_, mountHidden) => {
             const loaded = makeNotifications('old', 31)
             serverNotifications = loaded
@@ -354,34 +388,108 @@ describe('sidePanelNotificationsLogic.resume', () => {
             const live = makeNotification({ id: 'live', created_at: '2026-05-07T14:00:00Z' })
             serverNotifications = [missed, ...loaded]
             setHidden(false)
+            await expectLogic(logic).toFinishAllListeners()
+            expect({ first: loadedIds()[0], unread: logic.values.inAppUnreadCount }).toEqual({
+                first: 'missed',
+                unread: 32,
+            })
+            const beforeOpen = makeNotification({ id: 'before-open', created_at: '2026-05-07T13:30:00Z' })
+            serverNotifications = [beforeOpen, ...serverNotifications]
+            open()
+            const raced = makeNotification({ id: 'raced', priority: 'critical', created_at: '2026-05-07T13:45:00Z' })
+            serverNotifications = [raced, ...serverNotifications]
             deliver(live)
             serverNotifications = [live, ...serverNotifications]
             await expectLogic(logic).toFinishAllListeners()
-            const expected = { ids: ['live', 'missed', ...loaded.map((n) => n.id)], unread: 33 }
+            const expected = {
+                ids: ['live', 'raced', 'before-open', 'missed', ...loaded.map((n) => n.id)],
+                unread: 35,
+            }
             expect({ ids: loadedIds(), unread: logic.values.inAppUnreadCount }).toEqual(expected)
             expect(logic.values.mainListOffset).toBe(31)
 
-            deliver(missed)
+            const toast = jest.spyOn(lemonToast, 'info')
+            deliver(raced)
             expect({ ids: loadedIds(), unread: logic.values.inAppUnreadCount }).toEqual(expected)
+            expect(toast).toHaveBeenCalledWith(
+                expect.anything(),
+                expect.objectContaining({ toastId: 'notification-raced' })
+            )
         }
     )
 
-    it('replaces the list when more than a page arrived while hidden, and keeps what the stream delivers meanwhile', async () => {
-        serverNotifications = makeNotifications('old', 1)
+    it('keeps a notification archived while the catch-up request is in flight out of the list', async () => {
+        const loaded = makeNotifications('old', 2)
+        serverNotifications = loaded
         logic.mount()
         await expectLogic(logic, () => logic.actions.loadInitialNotifications()).toFinishAllListeners()
 
         setHidden(true)
-        serverNotifications = [...makeNotifications('new', 31), ...serverNotifications]
+        serverNotifications = [makeNotification({ id: 'missed', created_at: '2026-05-07T13:00:00Z' }), ...loaded]
+        holdListRequests = true
         setHidden(false)
-        deliver(serverNotifications[0])
-        deliver(makeNotification({ id: 'live', created_at: '2026-05-07T14:00:00Z' }))
+        const releaseCatchUp = await nextHeldRequest()
+        logic.actions.archiveNotification('old-0')
+        releaseCatchUp()
         await expectLogic(logic).toFinishAllListeners()
 
-        expect(loadedIds()).toEqual(['live', ...serverNotifications.slice(0, 30).map((n) => n.id)])
-        expect(logic.values.mainListOffset).toBe(30)
-        expect(logic.values.hasMoreNotifications).toBe(true)
+        expect({ ids: loadedIds(), unread: logic.values.inAppUnreadCount }).toEqual({
+            ids: ['missed', 'old-1'],
+            unread: 2,
+        })
     })
+
+    it.each([
+        ['no load more is in flight', null],
+        ['a load more lands before it', 'appendInAppNotifications'],
+        ['a load more lands after it', 'setInAppNotifications'],
+    ])(
+        'replaces the list when more than a page arrived while hidden, and keeps only what the stream delivers meanwhile when %s',
+        async (_, firstLanding) => {
+            serverNotifications = makeNotifications('old', 61)
+            logic.mount()
+            await expectLogic(logic, () => logic.actions.loadInitialNotifications()).toFinishAllListeners()
+
+            holdListRequests = true
+            if (firstLanding) {
+                logic.actions.loadMoreNotifications()
+            }
+            const releaseLoadMore = firstLanding ? await nextHeldRequest() : null
+            setHidden(true)
+            const missed = Array.from({ length: 31 }, (_, i) =>
+                makeNotification({ id: `new-${i}`, created_at: '2026-05-07T13:00:00Z' })
+            )
+            serverNotifications = [...missed, ...serverNotifications]
+            setHidden(false)
+            deliver(missed[0])
+            deliver(makeNotification({ id: 'live', created_at: '2026-05-07T14:00:00Z' }))
+            const releaseCatchUp = await nextHeldRequest()
+            logic.actions.markAsRead(missed[0].id)
+            const [releaseFirst, releaseSecond] =
+                firstLanding === 'appendInAppNotifications'
+                    ? [releaseLoadMore, releaseCatchUp]
+                    : [releaseCatchUp, releaseLoadMore]
+            await expectLogic(logic, () => releaseFirst?.()).toDispatchActions([
+                firstLanding ?? 'setInAppNotifications',
+            ])
+            releaseSecond?.()
+            await expectLogic(logic).toFinishAllListeners()
+
+            expect({
+                ids: loadedIds(),
+                offset: logic.values.mainListOffset,
+                hasMore: logic.values.hasMoreNotifications,
+                isLoadingMore: logic.values.isLoadingMore,
+                readIds: logic.values.inAppNotifications.filter((n: InAppNotification) => n.read).map((n) => n.id),
+            }).toEqual({
+                ids: ['live', ...missed.slice(0, 30).map((n) => n.id)],
+                offset: 30,
+                hasMore: true,
+                isLoadingMore: false,
+                readIds: [missed[0].id],
+            })
+        }
+    )
 })
 
 describe('sidePanelNotificationsLogic.mainListOffset', () => {
