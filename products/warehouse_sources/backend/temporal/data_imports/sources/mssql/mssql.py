@@ -115,9 +115,10 @@ _AZURE_SQL_DNS_ZONES = (
     "sql.azuresynapse.azure.cn",
 )
 
-# DB-Lib error 20009's wording for a connect-time-unreachable server. FreeTDS reports the same
-# condition with either "Adaptive Server" (its original Sybase-derived branding) or "TDS server",
-# depending on the build, so both are matched.
+# DB-Lib error 20009's wording for a connect-time-unreachable server. FreeTDS 1.5 (bundled by
+# pymssql 2.4.x) renamed every DB-Lib message from "Adaptive Server" (its original Sybase-derived
+# branding) to "TDS server"; a worker still on an older pymssql/FreeTDS build can report either
+# wording, so both are matched.
 _SERVER_UNREACHABLE_ERRORS = (
     "Adaptive Server is unavailable or does not exist",
     "TDS server is unavailable or does not exist",

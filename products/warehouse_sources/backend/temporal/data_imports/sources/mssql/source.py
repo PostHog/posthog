@@ -103,8 +103,10 @@ MSSQLErrors = {
     # sources use and match the stable prefix, not the volatile "'<username>'." that follows it.
     "Login failed for user": "Invalid user or password",
     "Adaptive Server is unavailable or does not exist": _SERVER_UNREACHABLE_VALIDATION_ERROR,
-    # Same DB-Lib error 20009 as above, worded by a different FreeTDS build (see
-    # `_SERVER_UNREACHABLE_ERRORS` in mssql.py).
+    # Same DB-Lib error 20009 as above. FreeTDS 1.5 (bundled by pymssql 2.4.x) renamed every DB-Lib
+    # message from "Adaptive Server" to "TDS server"; a worker still on an older pymssql/FreeTDS
+    # build can report either wording, so both are matched (see `_SERVER_UNREACHABLE_ERRORS` in
+    # mssql.py).
     "TDS server is unavailable or does not exist": _SERVER_UNREACHABLE_VALIDATION_ERROR,
     # Azure SQL error 40615 — the server-level firewall rejected the connecting client IP. The full
     # message echoes the server name and client IP, so match the stable, distinctive phrase instead.
@@ -114,6 +116,9 @@ MSSQLErrors = {
     # matches (and leaves unmapped there since the cause varies). Map it here too so a credential
     # check that hits it names the likely causes instead of falling through to `capture_exception`.
     "Adaptive Server connection failed": _CONNECTION_DROPPED_ERROR,
+    # Same DB-Lib error 20002, renamed by FreeTDS 1.5 — see the "TDS server is unavailable" entry
+    # above.
+    "TDS server connection failed": _CONNECTION_DROPPED_ERROR,
     # pymssql raises this as an `InterfaceError`, not an `OperationalError`, when the login itself
     # succeeded but the driver's post-connect `SET` batch then fails outright (`db_sqlexec` returns
     # FAIL in `_mssql.pyx`) — the same mid-handshake drop class as "Adaptive Server connection
@@ -227,6 +232,9 @@ class MSSQLSource(
             # phrase, not the volatile server name / client IP the rest of the message echoes.
             "is not allowed to access the server": _FIREWALL_BLOCKED_ERROR,
             "Adaptive Server connection failed": None,
+            # Same DB-Lib error 20002, renamed by FreeTDS 1.5 (bundled by pymssql 2.4.x) — see
+            # `_SERVER_UNREACHABLE_ERRORS` in mssql.py.
+            "TDS server connection failed": None,
             # pymssql DB-Lib error 20009 — the server host can't be reached for the whole
             # connection attempt. On a managed instance this is a persistent connectivity issue
             # (security group doesn't allow PostHog's IPs, the instance is stopped, or the
@@ -235,7 +243,9 @@ class MSSQLSource(
                 "PostHog couldn't reach your SQL Server. Check that it's running and that PostHog's IP addresses "
                 "are allowed through your firewall, then re-enable the sync."
             ),
-            # Same DB-Lib error 20009 as above, worded by a different FreeTDS build (see
+            # Same DB-Lib error 20009 as above. FreeTDS 1.5 (bundled by pymssql 2.4.x) renamed every
+            # DB-Lib message from "Adaptive Server" to "TDS server"; a worker still on an older
+            # pymssql/FreeTDS build can report either wording, so both are matched (see
             # `_SERVER_UNREACHABLE_ERRORS` in mssql.py).
             "TDS server is unavailable or does not exist": (
                 "PostHog couldn't reach your SQL Server. Check that it's running and that PostHog's IP addresses "

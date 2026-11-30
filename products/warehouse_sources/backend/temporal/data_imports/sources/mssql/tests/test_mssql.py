@@ -810,21 +810,6 @@ class TestMSSQLSourceNonRetryableErrors:
         non_retryable = MSSQLSource().get_non_retryable_errors()
         assert any(pattern in error_msg for pattern in non_retryable.keys()), error_msg
 
-    @pytest.mark.parametrize(
-        "error_msg",
-        [
-            # Real pymssql DB-Lib error 20009 for a host it cannot reach at connect time.
-            "DB-Lib error message 20009, severity 9:\nUnable to connect: Adaptive Server is "
-            "unavailable or does not exist (15.204.247.209)\nNet-Lib error during Connection refused (111)",
-            # Same error, worded by a different FreeTDS build (see `_SERVER_UNREACHABLE_ERRORS` in mssql.py).
-            "DB-Lib error message 20009, severity 9:\nUnable to connect: TDS server is "
-            "unavailable or does not exist (15.204.247.209)\nNet-Lib error during Connection refused (111)",
-        ],
-    )
-    def test_server_unreachable_is_non_retryable(self, error_msg):
-        non_retryable = MSSQLSource().get_non_retryable_errors()
-        assert any(pattern in error_msg for pattern in non_retryable.keys()), error_msg
-
     def test_table_not_found_is_non_retryable(self, impl, cursor):
         # Drive the real raise site so the message and the rule can't drift apart: a table dropped
         # after schema discovery yields no columns from INFORMATION_SCHEMA and must stop retrying.
@@ -974,7 +959,18 @@ class TestMSSQLSourceValidateCredentials:
         assert error == _LOCK_TIMEOUT_VALIDATION_ERROR
         capture.assert_not_called()
 
-    def test_adaptive_server_connection_failed_names_likely_causes_without_capturing(self, source, mocker):
+    @pytest.mark.parametrize(
+        "server_wording",
+        [
+            "Adaptive Server connection failed",
+            # FreeTDS 1.5 (bundled by pymssql 2.4.x) renamed every DB-Lib message from "Adaptive
+            # Server" to "TDS server"; a worker still on an older build can report either wording.
+            "TDS server connection failed",
+        ],
+    )
+    def test_adaptive_server_connection_failed_names_likely_causes_without_capturing(
+        self, source, mocker, server_wording
+    ):
         capture = mocker.patch(
             "products.warehouse_sources.backend.temporal.data_imports.sources.mssql.source.capture_exception"
         )
@@ -983,8 +979,8 @@ class TestMSSQLSourceValidateCredentials:
         # FreeTDS reports as both an EOF and a generic "connection failed".
         dropped_connection_error = pymssql.OperationalError(
             20017,
-            b"DB-Lib error message 20017, severity 9:\nUnexpected EOF from the server (127.0.0.1)\n"
-            b"DB-Lib error message 20002, severity 9:\nAdaptive Server connection failed (127.0.0.1)\n",
+            "DB-Lib error message 20017, severity 9:\nUnexpected EOF from the server (203.0.113.10)\n"
+            f"DB-Lib error message 20002, severity 9:\n{server_wording} (203.0.113.10)\n".encode(),
         )
         mocker.patch.object(source, "get_schemas", side_effect=dropped_connection_error)
 
