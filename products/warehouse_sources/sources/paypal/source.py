@@ -77,7 +77,7 @@ class PayPalSource(ResumableSource[PayPalSourceConfig, PayPalResumeConfig]):
             + _ENVIRONMENT_MISMATCH.format("live"),
             "400 Client Error: Bad Request for url: https://api-m.sandbox.paypal.com/v1/oauth2/token": "PayPal could not issue a token for your app. "
             + _ENVIRONMENT_MISMATCH.format("sandbox"),
-            "PayPal error: RESULTSET_TOO_LARGE": "PayPal rejected a transaction query as too large. Contact PostHog support so we can narrow the sync window for this account.",
+            "PayPal error: RESULTSET_TOO_LARGE": "PayPal found more than 10,000 transactions in a single hour, which Transaction Search can't return, so the transactions table can't sync for this account.",
             "403 Client Error: Forbidden for url": "Your PayPal app can't read this table. In the PayPal developer dashboard, turn on the feature the table needs (Transaction search, Disputes, Invoicing or Subscriptions) for the app.",
         }
 

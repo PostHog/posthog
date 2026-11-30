@@ -35,8 +35,19 @@ _TOO_LARGE = {
 }
 
 
+_INVALID_REQUEST = {
+    "name": "INVALID_REQUEST",
+    "message": "Request is not well-formed, syntactically incorrect, or violates schema.",
+    "debug_id": "fake0debug0id",
+}
+
+
 def _driver() -> SourceDriver:
     return SourceDriver(PayPalSource(), PayPalSourceConfig(client_id="client", client_secret="secret"))
+
+
+def _paypal_time(value: datetime) -> str:
+    return value.strftime("%Y-%m-%dT%H:%M:%S-0000")
 
 
 def _transaction(transaction_id: str) -> dict[str, Any]:
@@ -67,7 +78,7 @@ def test_transactions_walk_windows_and_pages_and_stage_the_next_position_before_
         if not first_window_start:
             first_window_start.append(start)
         if start != first_window_start[0]:
-            return ScriptedResponse(status=400, json=_TOO_LARGE)
+            return ScriptedResponse(status=400, json=_INVALID_REQUEST)
         if request.param("page") == "1":
             return ScriptedResponse(json={"transaction_details": [_transaction("A")], "total_pages": 2, "page": 1})
         return ScriptedResponse(json={"transaction_details": [_transaction("B")], "total_pages": 2, "page": 2})
@@ -79,7 +90,7 @@ def test_transactions_walk_windows_and_pages_and_stage_the_next_position_before_
         db_incremental_field_last_value=watermark,
     )
 
-    assert "(PayPal error: RESULTSET_TOO_LARGE)" in str(result.raised)
+    assert "(PayPal error: INVALID_REQUEST)" in str(result.raised)
     data_requests = [r for r in result.requests if r.path == "/v1/reporting/transactions"]
     assert [r.param("page") for r in data_requests] == ["1", "2", "1"]
     assert data_requests[0].param("start_date") == watermark.strftime("%Y-%m-%dT%H:%M:%S-0000")
@@ -89,33 +100,71 @@ def test_transactions_walk_windows_and_pages_and_stage_the_next_position_before_
     assert "transaction_info" not in result.rows[0]
     second_window = (watermark + timedelta(days=7)).isoformat()
     assert result.saved_states == [
-        PayPalResumeConfig(window_start=watermark.isoformat(), page=2),
+        PayPalResumeConfig(window_start=watermark.isoformat(), page=2, window_end=second_window),
         PayPalResumeConfig(window_start=second_window, page=1),
     ]
     assert result.committed_states == result.saved_states
 
 
+def test_transactions_split_a_window_that_matches_too_many_rows() -> None:
+    watermark = (datetime.now(UTC) - timedelta(days=2)).replace(microsecond=0)
+    middle = watermark + timedelta(days=1)
+
+    def script(request: RecordedRequest) -> ScriptedResponse:
+        if request.path.endswith("/v1/oauth2/token"):
+            return TOKEN
+        start = request.param("start_date")
+        if start == _paypal_time(watermark) and request.param("end_date") != _paypal_time(middle):
+            return ScriptedResponse(status=400, json=_TOO_LARGE)
+        return ScriptedResponse(json={"transaction_details": [_transaction(start or "")], "total_pages": 1, "page": 1})
+
+    result = _driver().run(
+        "transactions",
+        script,
+        incremental_field="transaction_initiation_date",
+        db_incremental_field_last_value=watermark,
+    )
+
+    assert result.raised is None
+    data_requests = [r for r in result.requests if r.path == "/v1/reporting/transactions"]
+    assert [r.param("start_date") for r in data_requests] == [
+        _paypal_time(watermark),
+        _paypal_time(watermark),
+        _paypal_time(middle),
+    ]
+    assert data_requests[1].param("end_date") == _paypal_time(middle)
+    assert len(result.rows) == 2
+
+
 def test_transactions_resume_from_the_saved_window_and_page() -> None:
-    window_start = datetime.now(UTC) - timedelta(days=2)
+    window_start = (datetime.now(UTC) - timedelta(days=2)).replace(microsecond=0)
     result = _driver().run(
         "transactions",
         route(
             {
                 "/v1/oauth2/token": [TOKEN],
                 "/v1/reporting/transactions": [
-                    ScriptedResponse(json={"transaction_details": [_transaction("C")], "total_pages": 3, "page": 3})
+                    ScriptedResponse(json={"transaction_details": [_transaction("C")], "total_pages": 3, "page": 3}),
+                    ScriptedResponse(json={"transaction_details": [], "total_pages": 0, "page": 1}),
                 ],
             }
         ),
-        resume_state=PayPalResumeConfig(window_start=window_start.isoformat(), page=3),
+        resume_state=PayPalResumeConfig(
+            window_start=window_start.isoformat(), page=3, window_end=(window_start + timedelta(hours=1)).isoformat()
+        ),
         incremental_field="transaction_initiation_date",
         should_use_incremental_field=False,
     )
 
     assert result.raised is None
-    data_request = result.requests[-1]
-    assert data_request.param("start_date") == window_start.strftime("%Y-%m-%dT%H:%M:%S-0000")
-    assert data_request.param("page") == "3"
+    resumed, following = (r for r in result.requests if r.path == "/v1/reporting/transactions")
+    assert (resumed.param("start_date"), resumed.param("page")) == (_paypal_time(window_start), "3")
+    # The resumed page keeps the saved end, so it continues the same query.
+    assert resumed.param("end_date") == _paypal_time(window_start + timedelta(hours=1))
+    assert (following.param("start_date"), following.param("page")) == (
+        _paypal_time(window_start + timedelta(hours=1)),
+        "1",
+    )
 
 
 def test_an_expired_token_is_minted_again_once() -> None:

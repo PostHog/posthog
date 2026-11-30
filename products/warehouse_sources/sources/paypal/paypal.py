@@ -31,6 +31,8 @@ TOKEN_PATH = "/v1/oauth2/token"
 REQUEST_TIMEOUT_SECONDS = 120
 # Probes run inside an interactive request, so they never retry and give up fast.
 PROBE_TIMEOUT_SECONDS = 10
+TOO_LARGE = "PayPal error: RESULTSET_TOO_LARGE"
+MIN_TRANSACTION_WINDOW = timedelta(hours=1)
 
 
 @dataclasses.dataclass
@@ -40,6 +42,8 @@ class PayPalResumeConfig:
     page: int = 1
     # Disputes: the opaque token of the next page.
     next_page_token: str | None = None
+    # Transaction Search: the end of the window the saved page belongs to.
+    window_end: str | None = None
 
 
 def base_url(environment: str) -> str:
@@ -147,15 +151,17 @@ def _transaction_rows(
     window_start = resolve_incremental_start(
         should_use_incremental_field, last_value, default=history_floor, floor=history_floor, now=now
     )
-    page = 1
+    page, window_end = 1, None
     if resume is not None and resume.window_start is not None:
         window_start = max(datetime.fromisoformat(resume.window_start), history_floor)
         page = max(resume.page, 1)
+        # A resumed page must continue the same query, so it keeps the saved end.
+        window_end = datetime.fromisoformat(resume.window_end) if resume.window_end else None
 
     step = timedelta(days=TRANSACTION_WINDOW_DAYS)
     while window_start < now:
-        window_end = min(window_start + step, now)
-        while True:
+        window_end = window_end or min(window_start + step, now)
+        try:
             data = client.get(
                 config.path,
                 {
@@ -166,21 +172,31 @@ def _transaction_rows(
                     "page": page,
                 },
             )
-            items = [lift_nested(row, "transaction_info") for row in data.get(config.data_selector) or []]
-            more_pages = _has_more_pages(items, data.get("total_pages"), page, config.page_size)
-            if more_pages:
-                manager.save_state(PayPalResumeConfig(window_start=window_start.isoformat(), page=page + 1))
-            elif window_end < now:
-                manager.save_state(PayPalResumeConfig(window_start=window_end.isoformat(), page=1))
-            if items:
-                yield items
-            else:
-                manager.safe_point()
-            if not more_pages:
-                break
+        except requests.HTTPError as error:
+            # A window that matches more than 10,000 transactions is split until it fits.
+            if page == 1 and TOO_LARGE in str(error) and window_end - window_start > MIN_TRANSACTION_WINDOW:
+                step = (window_end - window_start) / 2
+                window_end = window_start + step
+                continue
+            raise
+        items = [lift_nested(row, "transaction_info") for row in data.get(config.data_selector) or []]
+        more_pages = _has_more_pages(items, data.get("total_pages"), page, config.page_size)
+        if more_pages:
+            manager.save_state(
+                PayPalResumeConfig(
+                    window_start=window_start.isoformat(), page=page + 1, window_end=window_end.isoformat()
+                )
+            )
+        elif window_end < now:
+            manager.save_state(PayPalResumeConfig(window_start=window_end.isoformat(), page=1))
+        if items:
+            yield items
+        else:
+            manager.safe_point()
+        if more_pages:
             page += 1
-        window_start = window_end
-        page = 1
+        else:
+            window_start, window_end, page = window_end, None, 1
 
 
 def _page_number_rows(
