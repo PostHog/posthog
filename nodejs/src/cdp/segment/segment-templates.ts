@@ -462,6 +462,7 @@ const HIDDEN_DESTINATIONS = [
     'segment-actions-acoustic-campaign',
 
     // broken destinations
+    'segment-actions-accoil-analytics',
     'segment-actions-apolloio',
     'segment-actions-toplyne-cloud',
     'segment-actions-heap-cloud',
