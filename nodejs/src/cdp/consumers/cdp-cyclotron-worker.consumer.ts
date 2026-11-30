@@ -58,6 +58,7 @@ export class CdpCyclotronWorker<
         this.emailService.checkJobOwnershipBeforeSend((invocation) =>
             checksOwnershipForTeam(invocation.teamId) ? jobQueue.stillOwns(invocation) : Promise.resolve(true)
         )
+        this.emailService.deliverThrough((attempt, call) => jobQueue.deliverEmailOnce(attempt, call))
         this.crashGuardSettings = deps.crashGuardSettings ?? null
     }
 

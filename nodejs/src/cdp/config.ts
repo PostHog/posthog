@@ -284,6 +284,9 @@ export type CdpConfig = ClickhouseConfig & {
     // on the sender's own domain, so a landing page visit can be joined to the email that led to it.
     CDP_EMAIL_WORKFLOW_RUN_LINK_TAG_TEAMS: string
     CDP_EMAIL_JOB_OWNERSHIP_CHECK_TEAMS: string
+    // Comma-separated team ids, or "*", whose sends record each attempt in cyclotron_email_deliveries and
+    // count the sends that recording would stop, while every send still goes out.
+    CDP_EMAIL_DELIVERY_SHADOW_TEAMS: string
     CDP_EMAIL_TEMPLATE_TAGS_TEAMS: string
     // Comma-separated team ids, or "*", whose sends without text get a text/plain part made from their html.
     CDP_EMAIL_TEXT_PART_TEAMS: string
@@ -585,6 +588,7 @@ export function getDefaultCdpConfig(): CdpConfig {
         CDP_EMAIL_UTM_LINK_SCANNER_TEAMS: '',
         CDP_EMAIL_WORKFLOW_RUN_LINK_TAG_TEAMS: '',
         CDP_EMAIL_JOB_OWNERSHIP_CHECK_TEAMS: '',
+        CDP_EMAIL_DELIVERY_SHADOW_TEAMS: '',
         CDP_EMAIL_TEMPLATE_TAGS_TEAMS: '',
         CDP_EMAIL_TEXT_PART_TEAMS: '',
         CDP_EMAIL_ATTACHMENTS_S3_BUCKET: isDevEnv() || isTestEnv() ? 'email-attachments' : '',

@@ -77,6 +77,7 @@ import {
     settledBeforeAbort,
 } from './in-flight-registry'
 import { MessageAssetsService } from './message-assets.service'
+import { DeliveryResult, MessageDeliveryAttempt, ProviderCall } from './message-delivery'
 import { MESSAGE_MAX_BYTES, estimateMessageBytes } from './message-estimate'
 import { messageIdOf } from './message-id'
 import {
@@ -87,6 +88,7 @@ import {
 import {
     MessageHeader,
     SesEmail,
+    SesSendOutcome,
     SesSendOutcomeKind,
     SesSendOutcomeOf,
     SesThrottleErrorName,
@@ -207,6 +209,15 @@ class EmailSendDeadlineError extends Error {
 }
 
 export type JobOwnershipCheck = (invocation: CyclotronJobInvocation) => Promise<boolean>
+
+export type EmailDeliveryGate = (attempt: MessageDeliveryAttempt, call: ProviderCall) => Promise<DeliveryResult>
+
+type SendOnce = (call: ProviderCall) => Promise<SesSendOutcome>
+
+const PLAIN_SEND_DEADLINE_MS = 60_000
+const DELIVERY_CLAIM_TIMEOUT_MS = 5_000
+
+const callDirectly: SendOnce = (call) => call()
 
 class MessageTooLargeError extends Error {
     constructor() {
@@ -675,6 +686,7 @@ export class EmailService {
     private recipientTokensService: RecipientTokensService
     private workflowRunLinkTagTeams: ValueMatcher<number>
     private stillOwnsJob: JobOwnershipCheck = () => Promise.resolve(true)
+    private deliverOnce: EmailDeliveryGate = async (_attempt, call) => ({ kind: 'attempted', outcome: await call() })
     private templateTagsTeams: ValueMatcher<number>
     private textPartTeams: ValueMatcher<number>
 
@@ -717,6 +729,41 @@ export class EmailService {
 
     public checkJobOwnershipBeforeSend(stillOwnsJob: JobOwnershipCheck): void {
         this.stillOwnsJob = stillOwnsJob
+    }
+
+    public deliverThrough(deliverOnce: EmailDeliveryGate): void {
+        this.deliverOnce = deliverOnce
+    }
+
+    private sendOnceFor(
+        invocation: CyclotronJobInvocationHogFunction,
+        isTest: boolean,
+        callDeadlineAt: number
+    ): SendOnce {
+        const lockId = invocation.queueLockId
+        if (isTest || !lockId) {
+            return callDirectly
+        }
+        const attempt: MessageDeliveryAttempt = {
+            messageId: messageIdOf(invocation),
+            teamId: invocation.teamId,
+            jobId: invocation.id,
+            lockId,
+            callDeadlineAt: new Date(callDeadlineAt),
+            claimTimeoutMs: Math.min(
+                DELIVERY_CLAIM_TIMEOUT_MS,
+                Math.max(1, Math.floor((callDeadlineAt - Date.now()) / 2))
+            ),
+        }
+        return async (call) => {
+            const delivery = await this.deliverOnce(attempt, call)
+            if (delivery.kind !== 'attempted') {
+                throw new Error(
+                    `Email delivery stopped this send (${delivery.kind}), which only shadow mode may record`
+                )
+            }
+            return delivery.outcome
+        }
     }
 
     private async jobOwnershipBeforeSend(
@@ -982,8 +1029,13 @@ export class EmailService {
                 return result
             }
 
+            const sendOnce = this.sendOnceFor(
+                invocation,
+                isTest,
+                deadline ? sendDeadlineAt : Date.now() + PLAIN_SEND_DEADLINE_MS
+            )
             if (provider === 'maildev') {
-                await this.sendEmailWithMaildev(result, sendParams, from, trackingEnabled, isTest, files)
+                await this.sendEmailWithMaildev(result, sendParams, from, trackingEnabled, isTest, files, sendOnce)
             } else {
                 messageId = await this.sendEmailWithSES(
                     result,
@@ -993,7 +1045,8 @@ export class EmailService {
                     isTest,
                     queueWait,
                     files,
-                    deadline
+                    deadline,
+                    sendOnce
                 )
             }
 
@@ -1642,7 +1695,8 @@ export class EmailService {
         from: { email: string; name: string },
         trackingEnabled: boolean,
         isTest = false,
-        files: LoadedAttachment[] = []
+        files: LoadedAttachment[] = [],
+        sendOnce: SendOnce = callDirectly
     ): Promise<void> {
         // This can timeout but there is no native timeout so we do our own one
         const text = this.textPart(params, result.invocation.teamId)
@@ -1686,11 +1740,13 @@ export class EmailService {
             }))
         }
 
-        const response = await mailDevTransport!.sendMail(mailOptions)
-
-        if (!response.accepted) {
-            throw new Error(`Failed to send email to maildev: ${JSON.stringify(response)}`)
-        }
+        await sendOnce(async () => {
+            const response = await mailDevTransport!.sendMail(mailOptions)
+            if (!response.accepted) {
+                throw new Error(`Failed to send email to maildev: ${JSON.stringify(response)}`)
+            }
+            return { kind: 'accepted', messageId: response.messageId }
+        })
 
         result.logs.push(logEntry('debug', `Email sent to your local maildev server: ${mailDevWebUrl}`))
     }
@@ -1703,7 +1759,8 @@ export class EmailService {
         isTest = false,
         queueWait?: EmailQueueWait,
         files: LoadedAttachment[] = [],
-        deadline?: AbortSignal
+        deadline?: AbortSignal,
+        sendOnce: SendOnce = callDirectly
     ): Promise<string> {
         if (!this.sesTransport) {
             throw new Error('SES is not configured - set SES_REGION and AWS credentials')
@@ -1860,8 +1917,9 @@ export class EmailService {
                 .observe(Math.max(0, Date.now() - queueWait.startedAt.toMillis()))
         }
 
-        const outcome = await this.sesTransport.send(
-            deadline ? { email: sendEmailParams, files, deadline } : { email: sendEmailParams }
+        const sesTransport = this.sesTransport
+        const outcome = await sendOnce(() =>
+            sesTransport.send(deadline ? { email: sendEmailParams, files, deadline } : { email: sendEmailParams })
         )
         return messageIdOrSendError(outcome, from.email)
     }

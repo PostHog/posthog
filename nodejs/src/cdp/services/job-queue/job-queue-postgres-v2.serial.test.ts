@@ -47,7 +47,12 @@ describe('CyclotronJobQueuePostgresV2 on Cyclotron Postgres', () => {
     }
 
     const CYCLOTRON_DB = { host: 'localhost', port: 5432, database: 'test_cyclotron_node' }
-    const CYCLOTRON_TABLES = ['cyclotron_jobs', 'cyclotron_email_team_seq', 'conversion_watchers']
+    const CYCLOTRON_TABLES = [
+        'cyclotron_jobs',
+        'cyclotron_email_team_seq',
+        'conversion_watchers',
+        'cyclotron_email_deliveries',
+    ]
 
     type Lock = { client: PoolClient; pid: number }
     type StallableProxy = { url: string; stall: () => void; close: () => Promise<void> }
@@ -119,6 +124,7 @@ describe('CyclotronJobQueuePostgresV2 on Cyclotron Postgres', () => {
             CDP_CYCLOTRON_BACKGROUND_DEPTH_CHECK: false,
             CDP_CYCLOTRON_BOUNDED_FAIR_DEQUEUE: false,
             CDP_CYCLOTRON_RELEASE_WRITE_RETRY: false,
+            CDP_EMAIL_DELIVERY_SHADOW_TEAMS: String(teamId),
             CDP_CYCLOTRON_INSERT_MAX_BATCH_SIZE: insertBatchSize,
             CDP_CYCLOTRON_INSERT_PARALLEL_BATCHES: false,
             CDP_CYCLOTRON_STRIP_PERSON_FROM_STATE_TEAMS: '',
@@ -563,6 +569,33 @@ describe('CyclotronJobQueuePostgresV2 on Cyclotron Postgres', () => {
             expect(rows[0].state.toString('utf-8').includes(accessToken)).toBe(!integrationRefsOn)
         }
     )
+
+    it('records the email send of a shadow team under the lock of the job it dequeued', async () => {
+        const queue = await startQueue()
+        const id = await enqueue(queue)
+        const [claimed] = await (await consume(queue, queueName)).claimed()
+        const messageId = uuidv7()
+        const accepted = { kind: 'accepted' as const, messageId: 'ses-message-1' }
+
+        const result = await queue.deliverEmailOnce(
+            {
+                messageId,
+                teamId,
+                jobId: claimed.id,
+                lockId: claimed.queueLockId!,
+                callDeadlineAt: new Date(Date.now() + 60_000),
+                claimTimeoutMs: 5_000,
+            },
+            () => Promise.resolve(accepted)
+        )
+
+        expect(result).toEqual({ kind: 'attempted', outcome: accepted })
+        const { rows } = await db.query(
+            'SELECT state, provider_message_id, job_id FROM cyclotron_email_deliveries WHERE message_id = $1',
+            [messageId]
+        )
+        expect(rows).toEqual([{ state: 'sent', provider_message_id: 'ses-message-1', job_id: id }])
+    })
 
     it('stops dequeuing, then returns once the batch in progress has written its results', async () => {
         const queue = await startQueue()

@@ -18,6 +18,7 @@ import { CdpConfig } from '../../config'
 import { CyclotronJobInvocation, CyclotronJobInvocationResult, CyclotronJobQueueKind } from '../../types'
 import { EncryptedFields } from '../../utils/encryption-utils'
 import { StateOpener, openSealedState } from '../cyclotron-v2/job-codec'
+import { DeliveryResult, MessageDeliveryAttempt, ProviderCall } from '../messaging/message-delivery'
 import { ConsumerOptions, JobQueue } from './job-queue.interface'
 import { cdpJobSizeCompressedKb, cdpJobSizeKb, createInvocationSanitizer, observeConsumedBatch } from './shared'
 
@@ -166,6 +167,10 @@ export class CyclotronJobQueueKafka implements JobQueue {
 
     public stillOwns(_invocation: CyclotronJobInvocation): Promise<boolean> {
         return Promise.resolve(true)
+    }
+
+    public async deliverEmailOnce(_attempt: MessageDeliveryAttempt, call: ProviderCall): Promise<DeliveryResult> {
+        return { kind: 'attempted', outcome: await call() }
     }
 
     public async deferInvocations(

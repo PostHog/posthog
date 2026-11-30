@@ -4,6 +4,7 @@ import { ProducerMessage } from '~/common/kafka/producer'
 import { HealthCheckResult } from '../../../types'
 import { CyclotronJobInvocation, CyclotronJobInvocationResult, CyclotronJobQueueKind } from '../../types'
 import { CyclotronV2IdempotencyKey, CyclotronV2IdempotentClaim } from '../cyclotron-v2/types'
+import { DeliveryResult, MessageDeliveryAttempt, ProviderCall } from '../messaging/message-delivery'
 import type { CrashGuard } from '../poison-batch/crash-guard'
 
 export type ConsumeBatchFn = (invocations: CyclotronJobInvocation[]) => Promise<{ backgroundTask: Promise<any> }>
@@ -34,6 +35,7 @@ export interface JobQueue {
     dequeueInvocations(invocations: CyclotronJobInvocation[]): Promise<void>
     heartbeatInvocations(invocations: CyclotronJobInvocation[]): Promise<void>
     stillOwns(invocation: CyclotronJobInvocation): Promise<boolean>
+    deliverEmailOnce(attempt: MessageDeliveryAttempt, call: ProviderCall): Promise<DeliveryResult>
     deferInvocations(deferrals: { invocation: CyclotronJobInvocation; scheduledAt: Date }[]): Promise<void>
 }
 

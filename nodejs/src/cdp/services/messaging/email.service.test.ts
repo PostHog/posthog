@@ -86,7 +86,9 @@ import { SesWebhookHandler } from './helpers/ses'
 import { EmailTrackingCodeSigner, MESSAGE_CREATED_HEADER_NAME } from './helpers/tracking-code'
 import { InFlightRegistry } from './in-flight-registry'
 import { MessageAssetsService } from './message-assets.service'
+import { MessageDeliveryAttempt } from './message-delivery'
 import { MESSAGE_MAX_BYTES, estimateMessageBytes } from './message-estimate'
+import { messageIdOf } from './message-id'
 import { RecipientTokensService } from './recipient-tokens.service'
 
 async function metricValue(name: string, labels: Record<string, string>, metricName = name): Promise<number> {
@@ -1734,6 +1736,21 @@ describe('EmailService', () => {
             invocation.queueParameters = createEmailParams({ from: { integrationId: 1 } })
             await mailDevAPI.clearEmails()
         })
+        it('hands the maildev send of a dequeued job to the delivery gate, which makes the call', async () => {
+            const outcomes: string[] = []
+            service.deliverThrough(async (_attempt, call) => {
+                const outcome = await call()
+                outcomes.push(outcome.kind)
+                return { kind: 'attempted', outcome }
+            })
+            invocation.queueLockId = 'lock-1'
+
+            const result = await service.executeSendEmail(invocation)
+
+            expect(result.error).toBeUndefined()
+            expect(outcomes).toEqual(['accepted'])
+            await waitForExpect(async () => expect(mailDevAPI.getEmails()).resolves.toHaveLength(1))
+        })
         it('should send html-only content with a text part made from the html', async () => {
             invocation.queueParameters = createEmailParams({ html: '<p>Your code is <b>482913</b></p>', text: '' })
             const result = await createService({ textPartTeams: String(team.id) }).executeSendEmail(invocation)
@@ -2215,6 +2232,44 @@ describe('EmailService', () => {
                 from: { integrationId: 1 },
             })
         })
+
+        it.each([
+            ['a dequeued job', 'lock-1'],
+            ['a send that holds no job lock', undefined],
+        ])(
+            'sends the SES email of %s, through the delivery gate only when it holds a job lock',
+            async (_name, lockId) => {
+                const gated: { attempt: MessageDeliveryAttempt; sentBefore: number; sentAfter: number }[] = []
+                service.deliverThrough(async (attempt, call) => {
+                    const sentBefore = ses.sent.length
+                    const outcome = await call()
+                    gated.push({ attempt, sentBefore, sentAfter: ses.sent.length })
+                    return { kind: 'attempted', outcome }
+                })
+                invocation.queueLockId = lockId
+
+                const result = await service.executeSendEmail(invocation)
+
+                expect(result.error).toBeUndefined()
+                expect(ses.sent).toHaveLength(1)
+                expect(gated).toEqual(
+                    lockId
+                        ? [
+                              {
+                                  attempt: expect.objectContaining({
+                                      messageId: messageIdOf(invocation),
+                                      teamId: team.id,
+                                      jobId: invocation.id,
+                                      lockId,
+                                  }),
+                                  sentBefore: 0,
+                                  sentAfter: 1,
+                              },
+                          ]
+                        : []
+                )
+            }
+        )
 
         it.each([
             [

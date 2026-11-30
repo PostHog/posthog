@@ -2,6 +2,7 @@ import { chunk } from 'lodash'
 import { Counter, Gauge, Histogram } from 'prom-client'
 
 import type { CommonConfig } from '~/common/config'
+import { buildIntegerMatcher } from '~/common/config/matchers'
 import { instrumentFn } from '~/common/tracing/tracing-utils'
 import { logger } from '~/common/utils/logger'
 import { PromiseScheduler } from '~/common/utils/promise-scheduler'
@@ -34,6 +35,7 @@ import {
 } from '../cyclotron-v2/job-codec'
 import { IDEMPOTENCY_CLAIM_LOCK_TIMEOUT_MS } from '../cyclotron-v2/manager'
 import { CyclotronV2IdempotencyKey, CyclotronV2IdempotentClaim, CyclotronV2WorkerConfig } from '../cyclotron-v2/types'
+import { DeliveryResult, MessageDelivery, MessageDeliveryAttempt, ProviderCall } from '../messaging/message-delivery'
 import { IdempotentInvocation, IdempotentJobQueue } from './job-queue.interface'
 import { cdpJobSizeCompressedKb, cdpJobSizeKb, createInvocationSanitizer, observeConsumedBatch } from './shared'
 
@@ -91,6 +93,7 @@ async function settleBefore(deadline: number, work: Promise<unknown>): Promise<b
 export class CyclotronJobQueuePostgresV2 implements IdempotentJobQueue {
     private manager?: CyclotronV2Manager
     private worker?: CyclotronV2Worker
+    private emailDelivery?: MessageDelivery
     private pendingJobs = new Map<string, CyclotronV2DequeuedJob>()
     private pickups = new WeakMap<CyclotronV2DequeuedJob, Pickup>()
     private consumerQueue?: string
@@ -117,6 +120,7 @@ export class CyclotronJobQueuePostgresV2 implements IdempotentJobQueue {
             | 'CDP_CYCLOTRON_STRIP_PERSON_FROM_STATE_TEAMS'
             | 'CDP_CYCLOTRON_BACKGROUND_DEPTH_CHECK'
             | 'CDP_CYCLOTRON_RELEASE_WRITE_RETRY'
+            | 'CDP_EMAIL_DELIVERY_SHADOW_TEAMS'
             | 'CDP_SEALED_STATE_KEYS'
         > &
             Pick<CommonConfig, 'ENCRYPTION_SALT_KEYS'>
@@ -175,6 +179,12 @@ export class CyclotronJobQueuePostgresV2 implements IdempotentJobQueue {
             includeEmptyBatches: true,
         })
 
+        const shadowsTeam = buildIntegerMatcher(this.config.CDP_EMAIL_DELIVERY_SHADOW_TEAMS, true)
+        this.emailDelivery = new MessageDelivery({
+            pool: this.worker.dbPool,
+            modeOf: (teamId) => (shadowsTeam(teamId) ? 'shadow' : 'off'),
+        })
+
         await this.worker.connect(async (jobs) => {
             const invocations: CyclotronJobInvocation[] = []
             const now = Date.now()
@@ -229,6 +239,7 @@ export class CyclotronJobQueuePostgresV2 implements IdempotentJobQueue {
             logger.warn('CyclotronV2 stop deadline passed before the pool closed')
         }
         this.worker = undefined
+        this.emailDelivery = undefined
     }
 
     private async drainWrites(): Promise<void> {
@@ -445,6 +456,12 @@ export class CyclotronJobQueuePostgresV2 implements IdempotentJobQueue {
                 }
             })
         )
+    }
+
+    public async deliverEmailOnce(attempt: MessageDeliveryAttempt, call: ProviderCall): Promise<DeliveryResult> {
+        return this.emailDelivery
+            ? await this.emailDelivery.deliverOnce(attempt, call)
+            : { kind: 'attempted', outcome: await call() }
     }
 
     public async stillOwns(invocation: CyclotronJobInvocation): Promise<boolean> {

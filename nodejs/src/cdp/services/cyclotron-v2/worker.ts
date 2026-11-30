@@ -349,6 +349,10 @@ export class CyclotronV2Worker {
         }
     }
 
+    get dbPool(): Pool {
+        return this.pool
+    }
+
     async connect(processBatch: (jobs: CyclotronV2DequeuedJob[]) => Promise<void>): Promise<void> {
         const client = await this.pool.connect()
         client.release()
