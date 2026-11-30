@@ -60,10 +60,6 @@ jobs:
             REDIS_URL: 'redis://localhost'
             # unsafe - for testing only
             SECRET_KEY: '6b01eee4f945ca25045b5aab440b953461faf08693a9abbf1166dc7c6b9772da'
-            # PostHogConfig.ready() calls setup_async_migrations() which reads
-            # posthog_asyncmigration / posthog_instancesetting. Skip it so the
-            # smoke can run against a schema-only Postgres dump.
-            SKIP_ASYNC_MIGRATIONS_SETUP: '1'
             # If the "Fetch master schema dump" step below succeeds, this file
             # exists and the smoke script primes Postgres from it instead of
             # running a full `manage.py migrate`. No artifact → file absent →
@@ -77,7 +73,7 @@ jobs:
 
             - name: Add multinode hostnames to /etc/hosts
               run: |
-                  echo "127.0.0.1 clickhouse-data clickhouse-ai-events clickhouse-aux clickhouse-ops clickhouse-sessions clickhouse-logs clickhouse-ingestion-events clickhouse-ingestion-small clickhouse-ingestion-medium kafka zookeeper" | sudo tee -a /etc/hosts
+                  echo "127.0.0.1 clickhouse-data clickhouse-ai-events clickhouse-aux clickhouse-ops clickhouse-sessions clickhouse-logs clickhouse-ingestion-events clickhouse-ingestion-small clickhouse-ingestion-medium clickhouse-events clickhouse-flags kafka zookeeper" | sudo tee -a /etc/hosts
 
             - name: Set up Python
               uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0

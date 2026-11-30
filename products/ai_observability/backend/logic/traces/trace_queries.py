@@ -9,8 +9,6 @@ from uuid import UUID
 
 import structlog
 
-from posthog.schema import HogQLQueryModifiers, MaterializationMode
-
 from posthog.hogql import ast
 from posthog.hogql.constants import MAX_SELECT_RETURNED_ROWS, HogQLGlobalSettings
 from posthog.hogql.context import HogQLContext
@@ -179,7 +177,10 @@ _SELECTED: dict[str, ast.Expr] = {
     "has_state": ast.Placeholder(expr=ast.Field(chain=["has_state"])),
     "git_branch": ast.Field(chain=["properties", "$ai_git_branch"]),
     "git_repo": ast.Field(chain=["properties", "$ai_git_repo"]),
-    "tools_called": ast.Field(chain=["properties", "$ai_tools_called"]),
+    # Decoded as `tool_names` decodes it, so a name holding a quote or a backslash reads as it was sent.
+    "tools_called": ast.Call(
+        name="JSONExtractString", args=[ast.Field(chain=["properties"]), ast.Constant(value="$ai_tools_called")]
+    ),
     "is_support": ast.Field(chain=["properties", "ai_support_impersonated"]),
 }
 
@@ -443,7 +444,7 @@ def _has_state(lengths: Iterable[ast.Expr]) -> ast.Expr:
 # subcolumns, which load no state content.
 AI_EVENTS_HAS_STATE = _has_state((ast.Field(chain=["input_state_length"]), ast.Field(chain=["output_state_length"])))
 # The events fallback reads the state from the properties JSON, where a missing key is an empty string.
-_EVENTS_HAS_STATE = _has_state(
+EVENTS_HAS_STATE = _has_state(
     tuple(ast.Call(name="length", args=[ast.Field(chain=[column])]) for column in ("input_state", "output_state"))
 )
 
@@ -463,7 +464,7 @@ def events_placeholders(
         "filter_conditions": events_filter(
             trace_filter=trace_filter, event_filter=event_in(event_names), window=window
         ),
-        "has_state": _EVENTS_HAS_STATE,
+        "has_state": EVENTS_HAS_STATE,
         "read_start": ast.Constant(value=window.start if window is not None else None),
     }
 
@@ -651,7 +652,6 @@ def read_ai_events_table(
             team=team,
             user=user,
             query_type=name,
-            modifiers=HogQLQueryModifiers(materializationMode=MaterializationMode.DISABLED),
             context=HogQLContext(
                 team_id=team.pk, team=team, user=user, database=Database.create_for_posthog_tables(team)
             ),

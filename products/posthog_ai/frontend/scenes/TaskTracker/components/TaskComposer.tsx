@@ -64,6 +64,8 @@ export interface TaskComposerProps {
     /** Focus the input on mount. A host page that is not mainly a composer turns it off and uses `focusRequest`. */
     autoFocus?: boolean
     prefillRequest?: ComposerPrefillRequest | null
+    /** Blocks sending and explains why, for example when the instance cannot run the agent. */
+    disabledReason?: string
 }
 
 export interface ComposerPrefillRequest {
@@ -76,6 +78,7 @@ export function TaskComposer({
     focusRequest = 0,
     autoFocus = true,
     prefillRequest,
+    disabledReason,
 }: TaskComposerProps): JSX.Element {
     const inline = variant === 'inline'
     const {
@@ -106,6 +109,7 @@ export function TaskComposer({
         // Permission modes belong to the harness, so they follow the model actually shown — the
         // server-resolved default's own runtime when nothing is picked, the pick's otherwise.
         composerAdapter,
+        seedChips,
     } = useValues(taskTrackerSceneLogic)
     const { catalogue } = useValues(modelCatalogueLogic)
     const offeredModels = useMemo(() => pickerModels(catalogue, displayModel), [catalogue, displayModel])
@@ -270,6 +274,7 @@ export function TaskComposer({
                             onChange={draft.onChange}
                             onSubmit={() => draft.submit(submitNewTask)}
                             loading={isSubmittingTask}
+                            disabledReason={disabledReason}
                             textAreaRef={textAreaRef}
                         >
                             {skin === 'quill' ? (
@@ -301,7 +306,7 @@ export function TaskComposer({
                                                     onToggleDefault={toggleDefaultRepository}
                                                 />
                                             )}
-                                            <QuillAttachedContextChips />
+                                            <QuillAttachedContextChips seedChips={seedChips} />
                                             <ComposerAttachmentChips attachmentsKey={attachmentsKey} />
                                         </>
                                     }
@@ -351,7 +356,7 @@ export function TaskComposer({
                             ) : (
                                 <Composer.Frame ref={frameRef}>
                                     <Composer.Header className="flex flex-wrap items-center gap-2 empty:hidden">
-                                        <AttachedContextChips />
+                                        <AttachedContextChips seedChips={seedChips} />
                                         <ComposerAttachmentChips attachmentsKey={attachmentsKey} />
                                     </Composer.Header>
                                     {field}
