@@ -3,6 +3,12 @@ import pytest
 from change_prover.core.lockfile_yaml import comparable
 from change_prover.core.policy import Refused
 
+BOOT = (
+    b"---\nlockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    configDependencies: {}\n"
+    b"    packageManagerDependencies:\n      pnpm:\n        specifier: 12.23.0\n        version: 12.23.0\n\n"
+    b"packages:\n\n  pnpm@12.23.0:\n    resolution: {integrity: sha512-p}\n\nsnapshots:\n\n  pnpm@12.23.0: {}\n---\n"
+)
+
 
 def lockfile(
     name: str,
@@ -34,6 +40,14 @@ def test_comparable_ignores_only_a_deprecation_under_a_package() -> None:
     assert comparable(plain) != comparable(lockfile("left-pad", "^1.3.1", "1.3.2"))
     elsewhere = plain.replace(b"        version: 1.3.1\n", b"        version: 1.3.1\n        deprecated: x\n")
     assert comparable(plain) != comparable(elsewhere)
+
+
+def test_comparable_reads_the_lockfile_behind_a_boot_document() -> None:
+    plain = lockfile("left-pad", "^1.3.1", "1.3.1")
+    boot, loaded = comparable(BOOT + plain)
+
+    assert loaded == comparable(plain)[1]
+    assert boot is not None and boot["importers"]["."]["packageManagerDependencies"]["pnpm"]["version"] == "12.23.0"
 
 
 @pytest.mark.parametrize(
@@ -70,7 +84,23 @@ def test_comparable_keeps_scalars_that_pnpm_reads_differently_apart(one: bytes, 
         (b"a: &x 1\nb: *x\n", "an alias or an explicit tag"),
         (b"hasBin: !!int true\n", "an alias or an explicit tag"),
         (b"a: !!map {}\n", "an alias or an explicit tag"),
-        (b"---\na: 1\n", "a document marker"),
+        (b"---\na: 1\n", "no lockfile after it"),
+        (BOOT + b"a: 1\n---\na: 2\n", "a document marker"),
+        (BOOT + b"---\na: 1\n", "a document marker"),
+        (BOOT.replace(b"---\n", b"---\r\n", 1) + b"a: 1\n", "a document marker"),
+        (BOOT.replace(b"snapshots:", b"time: {}\n\nsnapshots:") + b"a: 1\n", "not the shape pnpm writes"),
+        (BOOT.replace(b"'9.0'", b"'6.0'") + b"a: 1\n", "not the shape pnpm writes"),
+        (BOOT.replace(b"configDependencies", b"dependencies") + b"a: 1\n", "not the shape pnpm writes"),
+        (BOOT.replace(b"  .:", b"  sub:") + b"a: 1\n", "not the shape pnpm writes"),
+        (
+            BOOT.replace(b"version: 12.23.0", b"version: 12.23.0\n        resolved: x") + b"a: 1\n",
+            "not the shape pnpm writes",
+        ),
+        (
+            BOOT.replace(b"specifier: 12.23.0", b"specifier: &v 12.23.0").replace(b"version: 12.23.0", b"version: *v")
+            + b"a: 1\n",
+            "an alias",
+        ),
         ("a: 1\N{LINE SEPARATOR}b: 2\n".encode(), "a line separator"),
         ("a: 1\x85b: 2\n".encode(), "a line separator"),
         ("a: 1\n".encode("utf-16"), "not UTF-8"),

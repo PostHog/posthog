@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from change_prover.core import identity, issuer, policy, python_sdk
-from change_prover.core.lockfile_yaml import comparable, load_yaml
+from change_prover.core.lockfile_yaml import comparable, load_lockfile, load_yaml
 from change_prover.core.policy import LOCKFILE, MANIFEST, WORKSPACE_FILE, Refused, join
 from change_prover.core.replay import replay_commands
 
@@ -389,7 +389,9 @@ def prove_group(
         read(workflow_sha, join(directory, str(only_built))).decode() if only_built else None,
     )
 
-    base_lock, head_lock = load_yaml(read(merge_base, lockfile)), comparable(read(head, lockfile))
+    base_boot, base_lock = load_lockfile(read(merge_base, lockfile))
+    head_boot, head_lock = comparable(read(head, lockfile))
+    policy.check_boot(lockfile, base_boot, head_boot)
     head_files = {workspace_path: head_text, **{path: read(head, path) for path in manifests}}
     for path in manifests:
         policy.check_member(path, directory, base_lock)
@@ -410,7 +412,7 @@ def prove_group(
     updates = sorted({f"{change.name}@{change.new}" for change in bumped if not change.range_changed})
     commands = replay_commands(updates, bool(manifests or moved), bool(workspace.get("packages")))
     replayed = replay_lockfile(worktree, directory, head_files, commands, release_age_minutes, run)
-    policy.check_replayed(lockfile, comparable(replayed), head_lock)
+    policy.check_replayed(lockfile, comparable(replayed), (head_boot, head_lock))
     return set(settings)
 
 

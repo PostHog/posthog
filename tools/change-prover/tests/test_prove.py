@@ -96,6 +96,21 @@ def catalog_trees(head_catalog: str = "^1.3.1", head_version: str = "1.3.1") -> 
     return {WORKFLOW_SHA: {**base, ISSUER: ISSUER_TEXT, ".nvmrc": b"24\n"}, MERGE_BASE: base, HEAD: head}
 
 
+BOOT = (
+    b"---\nlockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    configDependencies: {}\n"
+    b"    packageManagerDependencies:\n      pnpm:\n        specifier: 12.23.0\n        version: 12.23.0\n\n"
+    b"packages:\n\n  pnpm@12.23.0:\n    resolution: {integrity: sha512-p}\n\nsnapshots:\n\n  pnpm@12.23.0: {}\n---\n"
+)
+
+
+def booted(update: dict, head_boot: bytes = BOOT) -> dict:
+    """``update`` with a boot document ahead of each lockfile, and ``head_boot`` at the head."""
+    return {
+        sha: {**tree, "pnpm-lock.yaml": (head_boot if sha == HEAD else BOOT) + tree["pnpm-lock.yaml"]}
+        for sha, tree in update.items()
+    }
+
+
 def every_tree(**files: bytes | None) -> dict:
     return {
         sha: {path: text for path, text in {**tree, **files}.items() if text is not None}
@@ -231,6 +246,12 @@ INSTALL = ["pnpm", "install", *REPLAY_FLAGS, "--no-frozen-lockfile"]
             ["pnpm-lock.yaml", "pnpm-workspace.yaml"],
             INSTALL,
         ),
+        (
+            booted(trees()),
+            BOOT + lockfile("left-pad", "^1.3.1", "1.3.1"),
+            ["package.json", "pnpm-lock.yaml"],
+            INSTALL,
+        ),
     ],
 )
 def test_an_eligible_update_is_attested_after_a_frozen_replay_of_renovates_command(
@@ -291,6 +312,8 @@ def stray(path: str, base: bytes, head: bytes) -> dict:
         ),
         (None, trees(head_range="^2.0.0", head_version="2.0.0"), None, "major change"),
         (None, trees(), lockfile("left-pad", "^1.3.1", "1.3.1", integrity="sha512-y"), "different pnpm-lock.yaml"),
+        (None, booted(trees()), lockfile("left-pad", "^1.3.1", "1.3.1"), "different pnpm-lock.yaml"),
+        (None, booted(trees(), BOOT.replace(b"12.23.0", b"12.24.0")), None, "changes the boot document"),
         (None, every_tree(**{"pnpm-workspace.yaml": None}), None, "pnpm-workspace.yaml is missing"),
         (
             None,
