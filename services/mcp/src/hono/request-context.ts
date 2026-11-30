@@ -19,6 +19,7 @@ import { RedisCache, type RedisLike } from './cache/RedisCache'
 import { getClientIpSigningKeys, getCustomApiBaseUrl, getPublicBaseUrl } from './constants'
 import {
     buildMCPRequestContext,
+    clientConversationKey,
     buildMCPSessionAnalyticsProperties,
     getEffectiveMCPClientContext,
     getEffectiveMCPClientIdentity,
@@ -208,8 +209,7 @@ export class RequestContext {
      */
     async getEffectiveSessionUuid(requestContext: MCPRequestContext): Promise<string | undefined> {
         if (requestContext.clientConversation) {
-            const { key, id } = requestContext.clientConversation
-            return this.getSessionUuid(`client-conversation:${key}:${id}`)
+            return this.getSessionUuid(clientConversationKey(requestContext.clientConversation))
         }
         return this.getSessionUuid(resolveSessionKey(requestContext))
     }

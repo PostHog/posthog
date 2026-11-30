@@ -90,6 +90,17 @@ export function resolveSessionKey(requestContext: MCPRequestContext): string | u
     return requestContext.mcpConversationId ?? requestContext.sessionId ?? requestContext.mcpSessionId
 }
 
+export function clientConversationKey({ key, id }: ClientConversation): string {
+    return `client-conversation:${key}:${id}`
+}
+
+/** Whether a request carries any id that can find its saved project selection. */
+export function carriesContextHandle(
+    context: Pick<RequestProperties, 'mcpSessionId' | 'mcpConversationId' | 'clientConversation'>
+): boolean {
+    return Boolean(context.mcpSessionId || context.mcpConversationId || context.clientConversation)
+}
+
 export function buildMCPSessionAnalyticsProperties(sessionContext: MCPSessionContext | null): Record<string, unknown> {
     if (!sessionContext) {
         return {}

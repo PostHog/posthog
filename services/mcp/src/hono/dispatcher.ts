@@ -48,6 +48,7 @@ import { getEnv, MCP_EXEC_SKILLS_FEATURE_FLAG } from './constants'
 import { GuidanceEngine } from './guidance/engine'
 import { InstructionsBuilder } from './instructions'
 import { InterviewRecruitment, InterviewRequestError } from './interview-recruitment'
+import { carriesContextHandle } from './mcp-context'
 import { initDurationSeconds, initStepDurationSeconds, initTotal } from './metrics'
 import { RequestStateResolver, type ResolvedState } from './request-state-resolver'
 import { ResourceCatalog } from './resource-catalog'
@@ -127,10 +128,6 @@ function metaClientConversation(request: JSONRPCRequest, props: RequestPropertie
         { userAgent: props.clientUserAgent, clientName: props.mcpClientName },
         request.params?._meta
     )
-}
-
-function carriesContextHandle(props: RequestProperties): boolean {
-    return Boolean(props.mcpSessionId || props.mcpConversationId || props.clientConversation)
 }
 
 type JsonRpcResultResponse = { jsonrpc: typeof JSONRPC_VERSION; id: number | string; result: unknown }

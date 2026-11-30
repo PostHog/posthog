@@ -88,7 +88,13 @@ import {
     attachGuidanceNotice,
 } from './guidance/engine'
 import type { InstructionsBuilder } from './instructions'
-import { getEffectiveMCPClientContext, getEffectiveMCPClientIdentity, resolveSessionKey } from './mcp-context'
+import {
+    carriesContextHandle,
+    clientConversationKey,
+    getEffectiveMCPClientContext,
+    getEffectiveMCPClientIdentity,
+    resolveSessionKey,
+} from './mcp-context'
 import { toolCallDurationSeconds, toolCallsTotal, toolErrorsTotal, toolResponsesShortenedTotal } from './metrics'
 import type { ResolvedState } from './request-state-resolver'
 import type { SkillCatalogService } from './skill-catalog-service'
@@ -292,15 +298,11 @@ export class ToolExecutor {
             },
             requestMeta
         )
-        const clientConversationKey = clientConversation
-            ? `client-conversation:${clientConversation.key}:${clientConversation.id}`
-            : undefined
-        const carriedContextHandle =
-            hooks?.carriedContextHandle ??
-            Boolean(state.requestContext.mcpSessionId || state.requestContext.mcpConversationId || clientConversation)
+        const clientKey = clientConversation ? clientConversationKey(clientConversation) : undefined
+        const carriedContextHandle = hooks?.carriedContextHandle ?? carriesContextHandle(state.requestContext)
         const missingSavedSelection = carriedContextHandle && state.suppliedHandleHadNoSavedSelection === true
         const carriedContextSessionKey = carriedContextHandle
-            ? (state.requestContext.mcpConversationId ?? state.requestContext.mcpSessionId ?? clientConversationKey)
+            ? (state.requestContext.mcpConversationId ?? state.requestContext.mcpSessionId ?? clientKey)
             : undefined
         const { analyticsMeta, args, preparedCall } = this.extractAnalyticsMetadata(
             toolName,
@@ -308,7 +310,7 @@ export class ToolExecutor {
             originalTool,
             requestMeta,
             state.requestContext,
-            clientConversationKey
+            clientKey
         )
         // RequestContext shares this object so analytics follows the SDK's conversation handle.
         if (preparedCall?.conversationId) {
@@ -517,7 +519,7 @@ export class ToolExecutor {
         originalTool: ListToolsResult['tools'][number] | undefined,
         requestMeta: Record<string, unknown> | undefined,
         requestContext: ResolvedState['requestContext'],
-        clientConversationKey: string | undefined
+        clientKey: string | undefined
     ): {
         analyticsMeta: ToolCallAnalyticsMeta
         args: Record<string, unknown>
@@ -531,7 +533,7 @@ export class ToolExecutor {
                 requestMeta,
                 // Wrapper-only analytics hints cannot restore selections, so they must not suppress minting.
                 // A client conversation id keys the selection, so a minted handle would only move the call to an empty one.
-                sessionId: carriesContext ? resolveSessionKey(requestContext) : clientConversationKey,
+                sessionId: carriesContext ? resolveSessionKey(requestContext) : clientKey,
             })
             return {
                 analyticsMeta: {
