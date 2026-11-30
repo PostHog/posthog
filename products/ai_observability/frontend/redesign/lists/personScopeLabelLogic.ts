@@ -4,7 +4,8 @@ import { subscriptions } from 'kea-subscriptions'
 import { objectsEqual } from 'lib/utils/objects'
 
 import type { PersonListItemApi } from '../../generated/api.schemas'
-import { PersonRange, personRange, readPerson } from '../shared/personReads'
+import { replaceableRead } from '../shared/drawerReads'
+import { PersonRange, isPersonId, personRange, readPerson } from '../shared/personReads'
 import { readOrFailure } from '../shared/readOrFailure'
 import { shellScopeLogic } from '../shell/shellScopeLogic'
 
@@ -69,8 +70,13 @@ export const personScopeLabelLogic = kea<personScopeLabelLogicType>([
     }),
     listeners(({ actions, values, props, cache }) => ({
         readPerson: async () => {
+            if (!isPersonId(props.personId)) {
+                actions.personRead(null)
+                return
+            }
             const readId = (cache.lastReadId = (cache.lastReadId ?? 0) + 1)
-            const result = await readOrFailure(readPerson(props.personId, values.range))
+            const signal = replaceableRead(cache, 'person')
+            const result = await readOrFailure(readPerson(props.personId, values.range, signal))
             if (cache.disposables.isDisposed || cache.lastReadId !== readId) {
                 return
             }

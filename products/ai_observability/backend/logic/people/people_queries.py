@@ -64,11 +64,19 @@ def _person_events(team: Team, selection: TraceSelection) -> ast.Expr:
 
 def _window_people(team: Team, selection: TraceSelection) -> ast.SelectQuery:
     query = parse_select(
-        "SELECT person_id FROM events WHERE {person_events}",
+        "SELECT DISTINCT person_id FROM events WHERE {person_events}",
         placeholders={"person_events": _person_events(team, unscoped_selection(selection, selection.window))},
     )
     assert isinstance(query, ast.SelectQuery)
     return query
+
+
+def _in_range(window: TraceWindow) -> ast.Expr:
+    # The event condition reads past the window by the capture buffer, so a read of the range itself bounds the time.
+    return parse_expr(
+        "timestamp >= {range_start} AND timestamp <= {range_end}",
+        placeholders={"range_start": ast.Constant(value=window.start), "range_end": ast.Constant(value=window.end)},
+    )
 
 
 def _in_lookback(window: TraceWindow) -> ast.Expr:
@@ -124,6 +132,7 @@ def _search_filter(team: Team, selection: TraceSelection, search: str | None) ->
                 ast.And(
                     exprs=[
                         _person_events(team, unscoped_selection(selection, selection.window)),
+                        _in_range(selection.window),
                         _contains(ast.Field(chain=["distinct_id"]), term),
                     ]
                 ),
@@ -156,7 +165,7 @@ def _people(team: Team, selection: TraceSelection, person_search: str | None) ->
             min(timestamp) AS first_seen_in_range,
             max(timestamp) AS last_seen
         FROM events
-        WHERE {person_events} AND timestamp >= {range_start} AND timestamp <= {range_end}
+        WHERE {person_events} AND {in_range}
         GROUP BY person_id
         HAVING {search}
         """,
@@ -168,8 +177,7 @@ def _people(team: Team, selection: TraceSelection, person_search: str | None) ->
             "trace_id": EVENTS_COLUMNS.trace_id,
             "cost": trace_cost(EVENTS_COLUMNS, grouped),
             "person_events": _person_events(team, selection),
-            "range_start": ast.Constant(value=selection.window.start),
-            "range_end": ast.Constant(value=selection.window.end),
+            "in_range": _in_range(selection.window),
             "search": _search_filter(team, selection, person_search),
         },
     )
