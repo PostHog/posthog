@@ -3,7 +3,7 @@ import { Skeleton } from '@posthog/quill'
 import { ContentAutopilotStatStrip } from './ContentAutopilotStatStrip'
 import { ContentAutopilotTileSkeleton } from './ContentAutopilotTileSkeleton'
 
-const KPI_CARDS = 4
+const KPI_CARDS = 5
 const GRID_CLASS_NAME = 'grid grid-cols-1 @3xl/prompts-overview:grid-cols-2 gap-4'
 
 /** The overview's layout while it loads, one placeholder per tile in the same order, so nothing moves when the
@@ -14,12 +14,8 @@ export const ContentAutopilotPromptsOverviewSkeleton = (): JSX.Element => (
         aria-busy
         data-attr="content-autopilot-prompts-overview-loading"
     >
-        <div className="flex flex-col gap-1">
-            <Skeleton className="h-5 w-56 max-w-full" />
-            <Skeleton className="h-4 w-96 max-w-full" />
-        </div>
         <ContentAutopilotStatStrip
-            className="grid-cols-2 @3xl/prompts-overview:grid-cols-4"
+            className="grid-cols-2 @3xl/prompts-overview:grid-cols-5"
             data-attr="content-autopilot-prompts-overview-kpis-loading"
         >
             {Array.from({ length: KPI_CARDS }, (_, index) => (

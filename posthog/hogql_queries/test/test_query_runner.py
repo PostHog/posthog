@@ -1030,6 +1030,7 @@ class TestQueryRunner(BaseTest):
 
         assert fresh_props["cache_hit"] is False
         assert hit_props["cache_hit"] is True
+        assert hit_props["execution_path"] == "cache_hit"
         assert fresh_props["warehouse_tables_referenced"] == []
         assert hit_props["warehouse_tables_referenced"] is None
         assert fresh_props["saved_queries_referenced"] == []
@@ -1043,6 +1044,7 @@ class TestQueryRunner(BaseTest):
         assert hit_props["modifiers"]["useNewEventsSchema"] is True
         assert fresh_props["modifiers"]["typeAwareCastSimplification"] is True
         assert "typeAwareCastSimplification" not in hit_props["modifiers"]
+        assert "computed_query_duration_ms" not in hit_props
 
     def test_fresh_event_carries_clickhouse_counters_with_the_scan_flag_off(self) -> None:
         TestQueryRunner = self.setup_test_query_runner_class()
@@ -3179,6 +3181,7 @@ class TestQuerySingleFlightRunner(BaseTest):
         assert response.last_refresh == datetime(2026, 1, 1, 0, 0, 1, tzinfo=UTC)  # the leader's, not the earlier entry
         assert report.call_args.args[0] == "query executed"
         assert report.call_args.args[1]["cache_hit"] is True
+        assert report.call_args.args[1]["execution_path"] == "single_flight_follower"
 
     def test_follower_serves_the_published_entry_whatever_cache_age_was_requested(self):
         runner_class = setup_test_query_runner_class()
