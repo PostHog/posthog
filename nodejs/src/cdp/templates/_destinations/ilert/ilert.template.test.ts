@@ -103,23 +103,18 @@ describe('ilert template', () => {
     })
 
     it.each([
-        ['RESOLVE', 'NONE_OPEN_FOR_KEY'],
-        ['ACCEPT', 'NONE_OPEN_FOR_KEY'],
-        ['ACCEPT', 'ALREADY_ACCEPTED'],
-    ])('does not fail a %s that ilert answers with %s', async (eventType, code) => {
-        const response = await tester.invoke(inputs({ event_type: eventType }))
-
-        const fetchResponse = await tester.invokeFetchResponse(response.invocation, {
-            status: 400,
-            body: { status: 400, message: 'No open alert', code },
-        })
-        expect(fetchResponse.finished).toBe(true)
-        expect(fetchResponse.error).toBeUndefined()
-    })
-
-    it.each([
-        ['an alert answered with 400', 'ALERT', 400, { status: 400, message: 'Invalid event', code: 'ERROR' }],
-        ['a resolve answered with a key error', 'RESOLVE', 400, { status: 400, message: 'Bad key', code: 'KEY_ERROR' }],
+        [
+            'an alert answered with 400',
+            'ALERT',
+            400,
+            { status: 400, message: 'Summary is required', code: 'BAD_REQUEST' },
+        ],
+        [
+            'a resolve answered with a key error',
+            'RESOLVE',
+            400,
+            { status: 400, message: 'invalid API key', code: 'API_KEY_REQUIRED' },
+        ],
         ['an alert answered with 500', 'ALERT', 500, { message: 'Internal error' }],
         ['an alert answered with a redirect', 'ALERT', 301, {}],
     ])('fails %s', async (_label, eventType, status, body) => {

@@ -58,19 +58,9 @@ let res := fetch('https://api.ilert.com/api/events', {
     'body': body
 })
 
-if (res.status >= 200 and res.status < 300) {
-    return
+if (res.status < 200 or res.status >= 300) {
+    throw Error(f'ilert rejected the event: {res.status}: {res.body}')
 }
-
-// ilert answers 400 when there is no open alert for the key, or when the alert is already accepted.
-// The alert is already in the state the event asks for, so this is not a delivery failure.
-let code := typeof(res.body) == 'object' ? res.body.code : null
-if (res.status == 400 and eventType != 'ALERT' and has(['NONE_OPEN_FOR_KEY', 'ALREADY_ACCEPTED', 'ALREADY_RESOLVED'], code)) {
-    print(f'ilert has nothing to {lower(eventType)} for alert key {inputs.alert_key}: {code}')
-    return
-}
-
-throw Error(f'ilert rejected the event: {res.status}: {res.body}')
 `,
     inputs_schema: [
         {
