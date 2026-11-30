@@ -196,6 +196,8 @@ from products.warehouse_sources.backend.facade.types import ExternalDataSourceAc
 # type-only references live in TYPE_CHECKING; posthog.schema (pydantic) is likewise runtime-imported
 # inside serialize()/serialize_fields().
 if TYPE_CHECKING:
+    from uuid import UUID
+
     from django.db.models import QuerySet
 
     from posthog.schema import (
@@ -998,7 +1000,7 @@ def _endpoint_saved_queries(saved_queries: Sequence[DataWarehouseSavedQuery]) ->
     ]
 
 
-def _backing_table_ids(saved_queries: Sequence[DataWarehouseSavedQuery]) -> set[Any]:
+def _backing_table_ids(saved_queries: Sequence[DataWarehouseSavedQuery]) -> set[UUID]:
     # Materialized views store their backing table under the saved-query-specific S3 path.
     # Exclude that private storage table so the view owns access control, even after a rename.
     return {
@@ -1011,7 +1013,7 @@ def _backing_table_ids(saved_queries: Sequence[DataWarehouseSavedQuery]) -> set[
 
 
 def _catalog_tables_query(
-    team_id: int, *, backing_table_ids: set[Any], connection_id: str | None
+    team_id: int, *, backing_table_ids: set[UUID], connection_id: str | None
 ) -> QuerySet[DataWarehouseTable]:
     """The warehouse tables of one direct connection, or with no connection, every table on no direct connection."""
     from products.warehouse_sources.backend.facade.models import DataWarehouseTable  # noqa: PLC0415
