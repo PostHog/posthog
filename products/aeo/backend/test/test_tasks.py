@@ -5,6 +5,7 @@ from contextlib import nullcontext
 import pytest
 from unittest.mock import Mock, patch
 
+from django.core.cache import cache
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 
@@ -209,6 +210,32 @@ def test_refresh_fills_checks_from_before_the_stored_values_and_then_stores_the_
         overview = get_prompt_set_overview(team.id, timezone_name=team.timezone)
     assert overview.current.checks == 1
     assert [q["sql"] for q in queries.captured_queries if "posthog_aeo_citation_check" in q["sql"]] == []
+
+
+def test_pending_pass_sweep_stores_no_view_when_nothing_changed(team: Team) -> None:
+    create_own_brand(team, "example.com")
+    _add_prompt(team, active=True)
+    create_citation_check(team, "example")
+    with (
+        patch.object(tasks.recompute_aeo_own_citations_task, "delay", tasks.recompute_aeo_own_citations_task),
+        patch.object(
+            tasks.refresh_aeo_stored_results_for_team_task, "delay", tasks.refresh_aeo_stored_results_for_team_task
+        ),
+    ):
+        tasks.refresh_aeo_stored_results_for_team_task(team.id)
+    cache.clear()
+
+    with (
+        patch.object(tasks, "feature_enabled_or_false", return_value=True),
+        patch.object(
+            tasks.start_pending_aeo_passes_for_team_task, "delay", tasks.start_pending_aeo_passes_for_team_task
+        ),
+    ):
+        tasks.start_pending_aeo_passes_task()
+
+    with CaptureQueriesContext(connection) as queries:
+        get_prompt_set_overview(team.id, timezone_name=team.timezone)
+    assert [q["sql"] for q in queries.captured_queries if "posthog_aeo_citation_check" in q["sql"]] != []
 
 
 def test_lease_renewal_survives_a_redis_blip_and_stops_the_run_once_the_lease_is_lost(monkeypatch) -> None:

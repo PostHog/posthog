@@ -996,8 +996,8 @@ def get_prompt_set_movers(
 
 
 def refresh_stored_results(team_id: int, *, timezone_name: str) -> None:
-    """Compute the views the page opens on and store them, so a person who opens it never waits for
-    the queries. Run it after every write that changes them, and on a timer."""
+    """Compute the views the page opens on and store them, so a person who opens it soon after a change
+    does not wait for the queries. Run it after every write that changes them."""
     # No date range: a request without one resolves to the same default window, so it reads these results.
     get_prompt_set_overview(team_id, timezone_name=timezone_name, refresh=True)
     get_prompt_set_rankings(team_id, timezone_name=timezone_name, refresh=True)
@@ -1252,7 +1252,7 @@ def _capture_brand_reviewed_on_commit(brand: AEOBrand, *, previous_kind: str, pr
 def _enrich_check_brands_on_commit(team_id: int) -> None:
     """A brand that is new or now goes by other names has its matches resolved again across the stored
     answers, in the background, once the change is visible to the task. Edits within the debounce window
-    share one task. When the enqueue fails, the refresh beat finds the stale brand and starts the pass."""
+    share one task. When the enqueue fails, the pending-pass sweep finds the stale brand and starts the pass."""
 
     def enqueue() -> None:
         try:
@@ -1315,7 +1315,7 @@ def create_keywords(team_id: int, texts: list[str]) -> KeywordCreateResult:
 
 def _match_new_keywords_on_commit(team_id: int) -> None:
     """New keywords are matched against the stored answers in the background, once they are visible to
-    the task. When the enqueue fails, the refresh beat finds the unmatched keywords and starts the pass."""
+    the task. When the enqueue fails, the pending-pass sweep finds the unmatched keywords and starts the pass."""
 
     def enqueue() -> None:
         try:

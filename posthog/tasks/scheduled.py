@@ -85,9 +85,9 @@ from posthog.utils import get_crontab, get_instance_region
 
 from products.account_audits.backend.facade.tasks import reconcile_account_audits
 from products.aeo.backend.facade.tasks import (
-    refresh_aeo_stored_results_task,
     run_aeo_citation_checks_task,
     score_aeo_sentiment_backlog_task,
+    start_pending_aeo_passes_task,
 )
 from products.ai_gateway.backend.facade.tasks import sweep_ineligible_dev_token_owners
 from products.ai_observability.backend.facade.tasks import expire_datasets, expire_offline_evaluation_payloads
@@ -1508,11 +1508,11 @@ def setup_periodic_tasks(sender: Celery, **kwargs: Any) -> None:
         name="AEO sentiment backlog",
         expires_seconds=9 * 60,
     )
-    # More often than a stored result lives, so the views the page opens on are always stored.
+    # Starts a pass whose enqueue failed, such as the one after a brand edit. It computes no stored result.
     add_periodic_task_with_expiry(
         sender,
         crontab(minute="*/10"),
-        refresh_aeo_stored_results_task.s(),
-        name="AEO stored results refresh",
+        start_pending_aeo_passes_task.s(),
+        name="AEO pending passes",
         expires_seconds=9 * 60,
     )

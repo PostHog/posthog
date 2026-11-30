@@ -137,17 +137,25 @@ def score_aeo_sentiment_backlog_task() -> None:
 
 @shared_task(ignore_result=True)
 @skip_team_scope_audit  # Team is the tenant, not tenant data; the per-team gate scopes what follows
-def refresh_aeo_stored_results_task() -> None:
-    """Beat entrypoint: fan out one refresh per enabled team. It keeps the default views stored, and
-    bounds how long a write that forgot to bump the version can leave an old result in use."""
+def start_pending_aeo_passes_task() -> None:
+    """Beat entrypoint: start the passes that wait for each enabled team, such as a brand pass whose enqueue
+    failed after an edit. It computes no stored result: each pass stores them when it finishes."""
     for team in _teams_with_active_prompts():
         if citation_tracking_enabled(team):
-            refresh_aeo_stored_results_for_team_task.delay(team.id)
+            start_pending_aeo_passes_for_team_task.delay(team.id)
+
+
+@shared_task(ignore_result=True, queue=CeleryQueue.LONG_RUNNING.value)
+@skip_team_scope_audit  # Team is the tenant; the reads go through AEOCitationCheck.objects.for_team
+def start_pending_aeo_passes_for_team_task(team_id: int) -> None:
+    _start_pending_pass(team_id)
 
 
 @shared_task(ignore_result=True, queue=CeleryQueue.LONG_RUNNING.value)
 @skip_team_scope_audit  # Team is the tenant; the reads go through AEOCitationCheck.objects.for_team
 def refresh_aeo_stored_results_for_team_task(team_id: int) -> None:
+    """Store the views the page opens on. The reconcile and the brand and keyword passes start it when they
+    finish, so the views are computed once for each change and never when nothing changed."""
     # The facade imports this module for its tasks, so the import cannot sit at the top.
     from products.aeo.backend.facade.api import refresh_stored_results  # noqa: PLC0415 -- breaks an import cycle
 
@@ -155,24 +163,30 @@ def refresh_aeo_stored_results_for_team_task(team_id: int) -> None:
         team = Team.objects.get(id=team_id)
     except Team.DoesNotExist:
         return
-    # Checks recorded before the stored flag or the fact rows existed would read as empty. The
-    # reconcile fills both and then starts this task again, so a deploy needs no manual backfill.
-    # The oldest check tells for the flag: the reconcile fills every check without one together.
-    oldest = AEOCitationCheck.objects.for_team(team.id).order_by("created_at", "id")
-    if list(oldest.values_list("prompt_branded", flat=True)[:1]) == [None] or has_checks_without_facts(team.id):
-        recompute_aeo_own_citations_task.delay(team.id)
-        return
-    # Checks without brand rows, or brands whose rows predate an edit, would read as not named. The pass
-    # fills them and then starts this task again.
-    if has_unresolved_checks(team.id) or has_stale_brands(team.id):
-        enrich_aeo_check_brands_task.delay(team.id)
-        return
-    # A keyword whose history is not matched yet, or a check without its keyword rows, would read as
-    # unused. The match fills them and then starts this task again.
-    if has_pending_keyword_rows(team.id):
-        enrich_aeo_check_keywords_task.delay(team.id)
+    if _start_pending_pass(team.id):
         return
     refresh_stored_results(team.id, timezone_name=team.timezone)
+
+
+def _start_pending_pass(team_id: int) -> bool:
+    """Start the first pass the team's stored values wait for, and say whether one was started. Each pass
+    starts the refresh again when it finishes."""
+    # Checks recorded before the stored flag or the fact rows existed would read as empty. The
+    # reconcile fills both, so a deploy needs no manual backfill.
+    # The oldest check tells for the flag: the reconcile fills every check without one together.
+    oldest = AEOCitationCheck.objects.for_team(team_id).order_by("created_at", "id")
+    if list(oldest.values_list("prompt_branded", flat=True)[:1]) == [None] or has_checks_without_facts(team_id):
+        recompute_aeo_own_citations_task.delay(team_id)
+        return True
+    # Checks without brand rows, or brands whose rows predate an edit, would read as not named.
+    if has_unresolved_checks(team_id) or has_stale_brands(team_id):
+        enrich_aeo_check_brands_task.delay(team_id)
+        return True
+    # A keyword whose history is not matched yet, or a check without its keyword rows, would read as unused.
+    if has_pending_keyword_rows(team_id):
+        enrich_aeo_check_keywords_task.delay(team_id)
+        return True
+    return False
 
 
 @shared_task(
