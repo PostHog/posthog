@@ -94,6 +94,7 @@ from products.signals.backend.scout_harness.message_routes import (
     MESSAGE_TARGET_SLACK_DM,
     ROUTE_KEY_RE,
     SLACK_CHANNEL_TARGET_RE,
+    ScoutMessageCap,
     resolve_scout_message_cap,
 )
 from products.signals.backend.scout_harness.model_selection import scout_model_config_enabled, scout_model_pin_catalog
@@ -370,6 +371,15 @@ class SignalScoutRunSummarySerializer(serializers.Serializer):
             "and/or appended a note), deduped. Distinct from `emitted_report_ids`: edit can target any "
             "inbox report, so these are generally not reports the run authored. Empty for runs that "
             "edited no report."
+        ),
+    )
+    # Defaulted because saved private trial runs predate the field and are served from their snapshot.
+    sent_message_count = serializers.IntegerField(
+        read_only=True,
+        default=0,
+        help_text=(
+            "Messages this run sent through its scout's message routes. Queued, dry-run and dropped "
+            "messages are not counted."
         ),
     )
     metadata = RunMetadataField(
@@ -4552,6 +4562,12 @@ class SignalScoutConfigSerializer(serializers.ModelSerializer):
             "default when it is null, capped at the project's ceiling."
         ),
     )
+    message_cap_default = serializers.SerializerMethodField(
+        help_text="The project default message limit, which applies while `max_messages_per_day` is null."
+    )
+    message_cap_ceiling = serializers.SerializerMethodField(
+        help_text="The highest `max_messages_per_day` this project allows."
+    )
     lifecycle_locked = serializers.BooleanField(read_only=True, help_text=_LIFECYCLE_LOCKED_HELP)
     allowed_mcp_tools = _allowed_mcp_tools_field(read_only=True)
     tool_preset = serializers.CharField(
@@ -4580,9 +4596,20 @@ class SignalScoutConfigSerializer(serializers.ModelSerializer):
         info = (self.context.get("skill_info") or {}).get(obj.skill_name)
         return info.role if info else "specialist"
 
+    def _message_cap(self, obj: SignalScoutConfig) -> ScoutMessageCap:
+        return resolve_scout_message_cap(obj.max_messages_per_day, _message_cap_layers(self.context, obj.team_id))
+
     @extend_schema_field(OpenApiTypes.INT)
     def get_message_cap(self, obj: SignalScoutConfig) -> int:
-        return resolve_scout_message_cap(obj.max_messages_per_day, _message_cap_layers(self.context, obj.team_id)).limit
+        return self._message_cap(obj).limit
+
+    @extend_schema_field(OpenApiTypes.INT)
+    def get_message_cap_default(self, obj: SignalScoutConfig) -> int:
+        return self._message_cap(obj).default
+
+    @extend_schema_field(OpenApiTypes.INT)
+    def get_message_cap_ceiling(self, obj: SignalScoutConfig) -> int:
+        return self._message_cap(obj).ceiling
 
     def _effective_precheck(self, obj: SignalScoutConfig) -> EffectivePrecheck:
         # Two fields read it, and the skill default reads the flag payload, so resolve it once per row.
@@ -4657,6 +4684,8 @@ class SignalScoutConfigSerializer(serializers.ModelSerializer):
             "max_report_actions_per_day",
             "max_messages_per_day",
             "message_cap",
+            "message_cap_default",
+            "message_cap_ceiling",
             "lifecycle_locked",
             "allowed_mcp_tools",
             "tool_preset",

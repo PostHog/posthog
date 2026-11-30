@@ -20,7 +20,7 @@ class TestAIGatewayConsole(BaseTest):
     def test_the_team_page_links_to_the_wallet_tool(self) -> None:
         content = self.client.get(f"/admin/console/teams/{self.team.pk}/").content.decode()
 
-        assert f"/admin/console/tools/ai-gateway-wallet/?team={self.team.pk}" in content
+        assert f"/admin/console/teams/{self.team.pk}/tools/ai-gateway-wallet/" in content
 
     @patch("products.ai_gateway.backend.facade.api.add_team_credit")
     def test_a_double_submitted_credit_form_reuses_its_idempotency_key(self, add_credit: MagicMock) -> None:
@@ -72,7 +72,7 @@ class TestAIGatewayConsole(BaseTest):
         ) as get_wallet:
             response = self.client.get(f"/admin/posthog/team/{self.team.pk}/ai-gateway-wallet/", follow=True)
 
-        assert response.redirect_chain == [(f"/admin/console/tools/ai-gateway-wallet/?team={self.team.pk}", 302)]
+        assert response.redirect_chain == [(f"/admin/console/teams/{self.team.pk}/tools/ai-gateway-wallet/", 302)]
         get_wallet.assert_called_once_with(self.team.pk)
         content = response.content.decode()
         for text in expected:

@@ -73,7 +73,6 @@ from products.replay_vision.backend.models.replay_observation import (
 from products.replay_vision.backend.models.replay_observation_usage import ReplayObservationUsage
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerType
 from products.replay_vision.backend.quota import QuotaSnapshot
-from products.replay_vision.backend.temporal import ACTIVITIES, ApplyScannerWorkflow
 from products.replay_vision.backend.temporal.activities.call_scanner_provider import (
     _extract_segments,
     _inject_known_freeform_tags,
@@ -129,6 +128,7 @@ from products.replay_vision.backend.temporal.gemini_cleanup_sweep.constants impo
     REDIS_KEY_PREFIX as _GEMINI_REDIS_KEY_PREFIX,
 )
 from products.replay_vision.backend.temporal.network_capture import SessionNetworkPayload
+from products.replay_vision.backend.temporal.registry import ACTIVITIES
 from products.replay_vision.backend.temporal.state import (
     StateActivitiesEnum,
     generate_state_key,
@@ -170,6 +170,7 @@ from products.replay_vision.backend.temporal.types import (
 )
 from products.replay_vision.backend.temporal.video_clock import VideoClock
 from products.replay_vision.backend.temporal.workflow import (
+    ApplyScannerWorkflow,
     _activity_timeout_kind,
     _extract_kind_for_type,
     _failure_type,
@@ -3001,7 +3002,6 @@ async def _run_workflow(
         # `wf.logger` requires a real workflow event loop, which this direct-call harness skips.
         patch("temporalio.workflow.logger"),
         patch("temporalio.workflow.now", return_value=dt.datetime(2026, 1, 1, tzinfo=dt.UTC)),
-        patch("temporalio.workflow.deprecate_patch"),
     ):
         await ApplyScannerWorkflow().run(inputs)
 
@@ -4368,6 +4368,22 @@ class TestEmitObservationSignalActivity:
                 "extra": extra,
             }
         )
+
+    def test_a_stalled_emission_stops_at_the_deadline_and_skips_the_rest(self) -> None:
+        scanner = _make_scanner(emits_signals=True)
+        observation = _make_observation(scanner)
+
+        async def stall(**_: Any) -> None:
+            await asyncio.Event().wait()
+
+        inputs = self._inputs(observation, signals=[self._signal(), self._signal()])
+        with (
+            patch(_EMIT_SIGNAL_PATCH, side_effect=stall) as mock_emit,
+            patch(_LOAD_LLM_INPUTS_PATCH, return_value=None),
+        ):
+            assert emit_observation_signal_summaries(inputs, timeout_s=0.05) == []
+
+        assert mock_emit.call_count == 1
 
     def test_emits_without_session_metadata_when_redis_lapsed(self) -> None:
         # `_load_llm_inputs` returns None if the Redis state expired; emission still succeeds, session fields omitted.

@@ -42,7 +42,7 @@ AXES_HTTP_RESPONSE_CODE = 403
 # Application definition
 
 # TODO: Automatically generate these like we do for the frontend
-# NOTE: `hogli product:bootstrap` adds a new product here; hoglint needs no per-product entry
+# NOTE: `hogli product:bootstrap` adds a new product here; Hoglint needs no per-product entry
 PRODUCTS_APPS = [
     "products.account_audits.backend.apps.AccountAuditsConfig",
     "products.ai_training.backend.apps.AiTrainingConfig",
@@ -1682,6 +1682,10 @@ WEB_ANALYTICS_NO_JOIN_TEAM_IDS: list[int] = [
 _NO_JOIN_DEFAULT_ROLLOUT_PERCENT = 100 if (CLOUD_DEPLOYMENT or "").upper() in ("US", "EU") and not TEST else 0
 WEB_ANALYTICS_NO_JOIN_ROLLOUT_PERCENT: int = get_from_env(
     "WEB_ANALYTICS_NO_JOIN_ROLLOUT_PERCENT", _NO_JOIN_DEFAULT_ROLLOUT_PERCENT, type_cast=int
+)
+
+WEB_ANALYTICS_PREDICTIVE_WARMING_ROLLOUT_PERCENT: int = get_from_env(
+    "WEB_ANALYTICS_PREDICTIVE_WARMING_ROLLOUT_PERCENT", 0, type_cast=int
 )
 
 

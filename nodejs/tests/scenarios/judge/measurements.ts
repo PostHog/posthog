@@ -919,6 +919,21 @@ const perWriterStep =
             }))
         )
 
+const deadTuplesPeak: MeasurementDefinition['measure'] = ({ vacuum = [], drive, steps }) =>
+    stepPhasesOf(drive, steps).map(({ scale, step }) => {
+        const taken = inside(vacuum, step)
+        const read = taken.flatMap((each) => ('error' in each ? [] : [each.deadTuples]))
+        const failed = taken.find((each) => 'error' in each)
+        if (read.length > 0) {
+            return { key: `${scale}x`, ...measuredOf(maxOf(read), failed !== undefined) }
+        }
+        const unmeasured =
+            failed !== undefined && 'error' in failed
+                ? `every vacuum read in the step failed: ${failed.error}`
+                : 'no vacuum read landed in the step'
+        return { key: `${scale}x`, value: null, censored: true, unmeasured }
+    })
+
 export type Baseline = {
     seconds: number
     scrapedSeconds: number
@@ -1276,6 +1291,12 @@ export const RECOVERY_MEASUREMENTS: MeasurementDefinition[] = [
         params: z.object({}).strict(),
         unit: 'backends',
         measure: perWriterStep(({ state, wait }) => (state === 'active' ? wait : undefined)),
+    },
+    {
+        name: 'step_dead_tuples_peak',
+        params: z.object({}).strict(),
+        unit: 'tuples',
+        measure: deadTuplesPeak,
     },
     {
         name: 'step_host_busy_percent',

@@ -101,24 +101,30 @@ function GroupTimeSpan({ runs }: { runs: SignalScoutRunSummary[] }): JSX.Element
 }
 
 /**
- * What a run produced: its findings if it emitted any, otherwise its report activity. A run can
- * file a report and then fail, so this is shown for a failed run too.
+ * What a run produced: its findings if it emitted any, otherwise its report activity, plus the
+ * messages it sent. A run can file a report and then fail, so this is shown for a failed run too.
  */
 function RunOutputTag({ run }: { run: SignalScoutRunSummary }): JSX.Element | null {
     const emitted = run.emitted_count ?? 0
-    if (emitted > 0) {
-        return (
-            <LemonTag type="highlight" size="small">
-                {pluralize(emitted, 'signal')} emitted
-            </LemonTag>
-        )
+    const outputLabel = emitted > 0 ? `${pluralize(emitted, 'signal')} emitted` : scoutRunReportLabel(run)
+    const sent = run.sent_message_count ?? 0
+    if (!outputLabel && sent === 0) {
+        return null
     }
-    const reportLabel = scoutRunReportLabel(run)
-    return reportLabel ? (
-        <LemonTag type="highlight" size="small">
-            {reportLabel}
-        </LemonTag>
-    ) : null
+    return (
+        <>
+            {outputLabel ? (
+                <LemonTag type="highlight" size="small">
+                    {outputLabel}
+                </LemonTag>
+            ) : null}
+            {sent > 0 ? (
+                <LemonTag type="highlight" size="small">
+                    {pluralize(sent, 'message')} sent
+                </LemonTag>
+            ) : null}
+        </>
+    )
 }
 
 /** Records that a folded group was opened, so we can see whether the folded rows get read. */

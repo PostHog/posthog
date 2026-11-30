@@ -6,7 +6,8 @@ import { LemonDropdown, LemonTag } from '@posthog/lemon-ui'
 import { ObjectTags } from 'lib/components/ObjectTags/ObjectTags'
 import { TagsInputSelect } from 'lib/components/TagsInputSelect'
 import { Spinner } from 'lib/lemon-ui/Spinner'
-import type { SharedMetric } from 'scenes/experiments/SharedMetrics/sharedMetricLogic'
+
+import type { SharedMetric } from 'products/experiments/frontend/scenes/sharedMetricLogic'
 
 export function InlineTagEditor({
     metric,

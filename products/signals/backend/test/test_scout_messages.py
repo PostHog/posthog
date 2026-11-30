@@ -37,6 +37,7 @@ from products.signals.backend.scout_harness.slack_delivery import (
     post_scout_message_to_slack,
 )
 from products.signals.backend.scout_harness.tools.messages import MESSAGE_REFUSALS_METADATA_KEY, list_messages
+from products.signals.backend.scout_harness.tools.runs import get_run, runs_by_id, runs_version
 from products.signals.backend.test.test_scout_harness_api import _authenticate_as_scout, _make_run
 from products.skills.backend.models.skills import LLMSkill
 
@@ -544,7 +545,12 @@ class TestScoutMessageRoutesConfigAPI(_MessagesFixture, APIBaseTest):
         )
 
         with (
-            patch(_FLAG_PAYLOAD, return_value={"default_team_config": {"max_scout_messages_per_day": 10}}),
+            patch(
+                _FLAG_PAYLOAD,
+                return_value={
+                    "default_team_config": {"max_scout_messages_per_day": 10, "default_scout_messages_per_day": 4}
+                },
+            ),
             patch("products.signals.backend.scout_harness.views.has_skill_editor_access", return_value=skill_editor),
         ):
             response = self.client.patch(
@@ -559,6 +565,7 @@ class TestScoutMessageRoutesConfigAPI(_MessagesFixture, APIBaseTest):
         if expected_status == status.HTTP_200_OK:
             assert expected_stored is not None
             assert response.json()["message_cap"] == min(expected_stored, 10)
+            assert (response.json()["message_cap_default"], response.json()["message_cap_ceiling"]) == (4, 10)
 
     def test_an_upsert_with_an_empty_list_clears_the_stored_routes(self) -> None:
         LLMSkill.objects.create(team=self.team, name="signals-scout-foo", description="d", body="watch")
@@ -688,6 +695,28 @@ class TestSendQueuedScoutMessages(_MessagesFixture, BaseTest):
         published = {call.kwargs["output_id"] for call in enqueue.call_args_list}
         assert str(unpublished.pk) in published
         assert len(published) == 2
+
+
+class TestRunSentMessageCount(_MessagesFixture, BaseTest):
+    def test_run_reads_count_only_sent_messages_and_a_late_send_changes_the_runs_version(self) -> None:
+        run = self._run()
+        quiet = self._run()
+        self._message(run, key="sent", status=SignalScoutMessage.Status.SENT)
+        self._message(run, key="dry", status=SignalScoutMessage.Status.DRY_RUN)
+        self._message(run, key="dropped", status=SignalScoutMessage.Status.DROPPED, drop_reason="over_cap")
+        late = self._message(run, key="late", status=SignalScoutMessage.Status.QUEUED)
+        version_before = runs_version(team_id=self.team.id, run_ids=[run.id, quiet.id])
+
+        counts_before = {
+            row.run_id: row.sent_message_count for row in runs_by_id(team_id=self.team.id, run_ids=[run.id, quiet.id])
+        }
+        late.status = SignalScoutMessage.Status.SENT
+        late.save(update_fields=["status"])
+        detail = get_run(team_id=self.team.id, run_id=str(run.id))
+
+        assert counts_before == {str(run.id): 1, str(quiet.id): 0}
+        assert detail is not None and detail.sent_message_count == 2
+        assert runs_version(team_id=self.team.id, run_ids=[run.id, quiet.id]) != version_before
 
 
 class TestReapedRunSendsQueuedMessages(_MessagesFixture, BaseTest):

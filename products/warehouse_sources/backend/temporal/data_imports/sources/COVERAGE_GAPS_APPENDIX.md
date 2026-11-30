@@ -434,7 +434,7 @@ Note: Diffed all collection GET paths in Airwallex's official OpenAPI spec, incl
 
 ## Aiven — gaps
 
-Today (16): `billing_group_credits`, `billing_group_projects`, `billing_groups`, `clouds`, `invoice_lines`, `invoices`, `organization_users`, `organizations`, `project_events`, `project_users`, `projects`, `service_integrations`, `service_plans`, `services`, `user_group_members`, `user_groups`
+Today (18): `billing_group_credits`, `billing_group_projects`, `billing_groups`, `clouds`, `invoice_lines`, `invoices`, `organization_users`, `organizations`, `project_alerts`, `project_events`, `project_users`, `projects`, `service_backups`, `service_integrations`, `service_plans`, `services`, `user_group_members`, `user_groups`
 
 Diffed against: <https://api.aiven.io/doc/openapi.json>
 
@@ -444,12 +444,12 @@ Diffed against: <https://api.aiven.io/doc/openapi.json>
 - [x] `GET /project/{project}/events` — project/service audit and state-change history (high)
 - [x] `GET /billing-group/{billing_group_id}/credits` — credit transactions that offset the invoices already synced (medium). Added as `billing_group_credits` (fan-out over billing groups).
 - [x] `GET /project/{project}/service-types and /project/{project}/service-types/{service_type}/plans` — lookup resolving the service_type/plan identifiers carried on services (medium). Added as `service_plans` from `GET /project/{project}/service_types`, which returns every service type with its plans in one call. No separate service types table: the plan rows carry `service_type`, and `/service-types` returns an object keyed by type, not a list.
-- [ ] `GET /project/{project}/service/{service_name}/tags and /project/{project}/tags` — tag dimensions used for cost and ownership attribution (medium)
-- [ ] `GET /project/{project}/service/{service_name}/backups` — backup history per service for retention/RPO analysis (medium)
+- [ ] `GET /project/{project}/service/{service_name}/tags and /project/{project}/tags` — tag dimensions used for cost and ownership attribution (medium). Skipped: both paths return the same `tags` map that the `projects` and `services` rows already carry.
+- [x] `GET /project/{project}/service/{service_name}/backups` — backup history per service for retention/RPO analysis (medium). Added as `service_backups` (fan-out over project services).
 - [x] `GET /project/{project}/service/{service_name}/integration` — service-to-service integration edges (metrics/log shipping topology) (medium). Added as `service_integrations` (fan-out over project services).
 - [ ] `GET /organization/{organization_id}/tickets` — support ticket volume per org/project (medium). Skipped: the current spec has no ticket paths, only a "Support ticket" tag description.
-- [ ] `GET /project/{project}/alerts and /project/{project}/service/{service_name}/alerts` — open service alerts as an operational health table (low)
-- [ ] `GET /organization/{organization_id}/emissions` — carbon emissions reporting per organization (low)
+- [x] `GET /project/{project}/alerts and /project/{project}/service/{service_name}/alerts` — open service alerts as an operational health table (low). Added as `project_alerts` from the project path; its rows carry `service_name`, so the per-service path adds nothing.
+- [ ] `GET /organization/{organization_id}/emissions` — carbon emissions reporting per organization (low). Skipped: it computes an aggregate for a caller-chosen time range, nested by group and bucket, not stored rows.
 
 Note: Static schema list (no dynamic discovery). Coverage of the org/billing objects is decent; the gaps are the join/membership tables and the per-service operational objects.
 
@@ -703,7 +703,7 @@ Note (2026-11-19): Read the Dashboard REST page as .md plus the Experiment Manag
 
 ## Anthropic — gaps
 
-Today (27): `analytics_artifact_activity`, `analytics_chat_project_usage`, `analytics_connector_usage`, `analytics_cost`, `analytics_plugin_usage`, `analytics_skill_usage`, `analytics_summaries`, `analytics_usage`, `analytics_user_activity`, `analytics_user_cost`, `analytics_user_usage`, `api_keys`, `claude_code_analytics`, `claude_code_model_breakdown`, `cost_report`, `invites`, `organization`, `rbac_group_members`, `rbac_groups`, `rbac_role_permissions`, `rbac_roles`, `spend_limits`, `spend_limits_effective`, `usage_report`, `users`, `workspace_members`, `workspaces`
+Today (31): `analytics_artifact_activity`, `analytics_chat_project_usage`, `analytics_connector_usage`, `analytics_cost`, `analytics_plugin_usage`, `analytics_skill_usage`, `analytics_summaries`, `analytics_usage`, `analytics_user_activity`, `analytics_user_cost`, `analytics_user_usage`, `api_keys`, `claude_code_analytics`, `claude_code_model_breakdown`, `cost_report`, `invites`, `organization`, `plugin_marketplaces`, `plugins`, `rate_limits`, `rbac_group_members`, `rbac_groups`, `rbac_role_permissions`, `rbac_roles`, `spend_limit_increase_requests`, `spend_limits`, `spend_limits_effective`, `usage_report`, `users`, `workspace_members`, `workspaces`
 
 Diffed against: <https://platform.claude.com/llms.txt>
 
@@ -728,11 +728,11 @@ Re-audited 2026-11-19 against: <https://platform.claude.com/llms.txt>
 - [x] `Spend limits (GET /v1/organizations/spend_limits)` — organization and workspace spend limit definitions behind the effective rows (medium) → `spend_limits` (full refresh, beta header `spend-limit-reads-2026-09-26`, off by default)
 - [x] `Cost by dimension (GET /v1/organizations/analytics/cost)` — USD cost over a date range broken out by dimension, beyond the legacy cost_report (medium) → `analytics_cost` (incremental per day, beta header `analytics-usage-cost-2026-08-24`, off by default)
 - [x] `Token usage by dimension (GET /v1/organizations/analytics/usage)` — token usage over a date range broken out by dimension (medium) → `analytics_usage` (incremental per day, beta header `analytics-usage-cost-2026-08-24`, off by default)
-- [ ] `Rate limits (GET /v1/organizations/rate_limits)` — Messages API rate-limit groups per model family, to compare with usage_report (medium)
+- [x] `Rate limits (GET /v1/organizations/rate_limits)` — Messages API rate-limit groups per model family, to compare with usage_report (medium) → `rate_limits` (full refresh, Admin API key, on by default)
 - [ ] `Workspace rate limits (GET /v1/organizations/workspaces/{workspace_id}/rate_limits)` — per-workspace overrides, fan-out over the synced workspaces (low)
-- [ ] `Spend limit increase requests (GET /v1/organizations/spend_limit_increase_requests)` — requests members raised to lift a limit, with a live spend summary when pending (low)
-- [ ] `Plugins (GET /v1/organizations/plugins)` — plugin inventory that analytics_plugin_usage rows refer to (low)
-- [ ] `Plugin marketplaces (GET /v1/organizations/plugin_marketplaces)` — marketplaces that the organization's plugins live in (low)
+- [x] `Spend limit increase requests (GET /v1/organizations/spend_limit_increase_requests)` — requests members raised to lift a limit, with a live spend summary when pending (low) → `spend_limit_increase_requests` (full refresh, Claude Enterprise `read:spend_limits`, off by default)
+- [x] `Plugins (GET /v1/organizations/plugins)` — plugin inventory that analytics_plugin_usage rows refer to (low) → `plugins` (full refresh, Claude Enterprise `read:plugins`, beta header `ce-plugins-2026-09-01`, off by default)
+- [x] `Plugin marketplaces (GET /v1/organizations/plugin_marketplaces)` — marketplaces that the organization's plugins live in (low) → `plugin_marketplaces` (full refresh, Claude Enterprise `read:plugins`, beta header `ce-plugins-2026-09-01`, off by default)
 
 Note (2026-11-19): Listed every page in llms.txt under beta/organization and analytics, read the list pages as .md, and diffed against the 23 tables. Paths are taken from each page's GET line. Spend limit, rate limit and plugin pages did not state their key scope in the fetched text, so an implementer must check whether the current Admin key reaches them. Federation, MCP tunnels, external keys, telemetry destinations, webhooks, Claude Tag and the Compliance API were excluded as config or a separate credential. Service accounts remain OAuth only, as noted before.
 
@@ -760,7 +760,7 @@ Note (2026-11-19): Read the full GraphQL reference page and listed the Organizat
 
 ## ApifyDataset — **thin**
 
-Today (9): `actor_builds`, `actor_runs`, `actor_tasks`, `actors`, `dataset_items`, `dataset_statistics`, `datasets`, `request_queues`, `usage_monthly`
+Today (12): `actor_builds`, `actor_runs`, `actor_tasks`, `actors`, `dataset_items`, `dataset_statistics`, `datasets`, `key_value_stores`, `request_queues`, `schedule_logs`, `schedules`, `usage_monthly`
 
 Diffed against: <https://docs.apify.com/api/openapi.json>
 
@@ -771,9 +771,9 @@ Diffed against: <https://docs.apify.com/api/openapi.json>
 - [x] `GET /v2/actor-tasks` — saved task definitions, the lookup between a schedule and the runs it produces (medium). Added as `actor_tasks` (full refresh: no server-side time filter).
 - [x] `GET /v2/datasets/{datasetId}/statistics` — per-field statistics for the dataset being synced (medium). Added as `dataset_statistics`, one row per field of the Actor's fields schema (empty when the Actor declares none).
 - [x] `GET /v2/actor-builds` — build history to correlate output changes with actor versions (low). Added as `actor_builds` (full refresh: no server-side time filter).
-- [ ] `GET /v2/schedules and /v2/schedules/{scheduleId}/log` — schedule definitions and their invocation log (low)
+- [x] `GET /v2/schedules and /v2/schedules/{scheduleId}/log` — schedule definitions and their invocation log (low). Added as `schedules` (full refresh: no server-side time filter) and `schedule_logs` (fan-out over every schedule, one row per log message, full refresh with no primary key because log entries carry no id).
 - [x] `GET /v2/request-queues and /v2/actor-runs/{runId}/request-queue/requests` — crawl request state per run for coverage and failure analysis (low). Added `GET /v2/request-queues` as `request_queues` (with `unnamed=true`, so the default queue of each run is listed with its total, handled and pending counts and its `actRunId`). `/v2/actor-runs/{runId}/request-queue/requests` skipped: it is a fan-out over every run with cursor paging and no time filter, so each sync would read every request of every run again, and the queue counts already give the per-run crawl state.
-- [ ] `GET /v2/key-value-stores/{storeId}/keys and /records` — non-dataset run outputs stored as key-value records (low)
+- [ ] `GET /v2/key-value-stores/{storeId}/keys and /records` — non-dataset run outputs stored as key-value records (low). Added the store catalog `GET /v2/key-value-stores` as `key_value_stores` (with `unnamed=true`, so the default store of each run is listed with its `actRunId` and stored size). Skipped: records are arbitrary values (JSON, HTML, screenshots) rather than rows, and the key listing is a cursor-paged fan-out over the default store of every run with no time filter.
 
 Note: Deliberately scoped: the connector takes a single user-supplied dataset_id and syncs GET /v2/datasets/{id}/items into one user-named table, so it can cover any dataset but only one per configured source. It is not dynamic discovery - get_schemas returns a static endpoint catalog. The account-level tables alongside it (runs, actors, datasets, monthly usage) are addressed by the API token alone and cover the operational and cost side of the platform.
 
@@ -860,7 +860,7 @@ Note: docs.appdynamics.com now serves an SPA shell and presents a broken TLS cha
 
 ## Appfigures — gaps
 
-Today (19): `ads_report`, `adspend_report`, `aso_keywords`, `aso_stats`, `categories`, `countries`, `estimates_report`, `events`, `featured`, `payments_report`, `products`, `ranks`, `ratings_report`, `revenue_report`, `reviews`, `sales_report`, `stores`, `subscriptions_report`, `usage_report`
+Today (23): `ads_report`, `adspend_report`, `aso_keywords`, `aso_stats`, `categories`, `complementary_apps`, `countries`, `demographics`, `estimates_report`, `events`, `external_accounts`, `featured`, `payments_report`, `products`, `ranks`, `ratings_report`, `revenue_report`, `reviews`, `sales_report`, `search_ads_keywords`, `stores`, `subscriptions_report`, `usage_report`
 
 Diffed against: <https://docs.appfigures.com/api/reference/v2>
 
@@ -881,11 +881,11 @@ Note: The v2 reference index lists the complete resource set; each candidate bel
 
 Re-audited 2026-11-19
 
-- [ ] `External accounts (GET /external_accounts)` — lists the connected store and ad accounts behind the synced reports, so report rows can be tied to a source account (medium)
-- [ ] `Search Ads keywords (GET /search-ads/products; GET /search-ads)` — paid Apple Search Ads keywords an app appears for, and which apps bid on a keyword, with estimated impression share (low)
+- [x] `External accounts (GET /external_accounts)` — lists the connected store and ad accounts behind the synced reports, so report rows can be tied to a source account (medium) — synced as `external_accounts`, full refresh. Built 2026-11-29.
+- [x] `Search Ads keywords (GET /search-ads/products; GET /search-ads)` — paid Apple Search Ads keywords an app appears for, and which apps bid on a keyword, with estimated impression share (low) — /search-ads/products synced as `search_ads_keywords`, the latest snapshot fanned out over the account's App Store products and the countries set on the source, full refresh, off by default. /search-ads skipped: it needs a keyword term as input, so it would be a second fan-out over every keyword the first route returns. Built 2026-11-29.
 - [ ] `Installed SDKs (GET /products/{product_id}/sdks)` — which mobile SDKs each app has installed, with first and last seen dates; fan-out over products (low)
-- [ ] `Demographics (GET /demographics)` — estimated age and gender counts per app from reviews; needs at least 50 reviews (low)
-- [ ] `Complementary apps (GET /complementary-apps)` — apps that share an audience with a product, with overlap scores; useful for competitor discovery (low)
+- [x] `Demographics (GET /demographics)` — estimated age and gender counts per app from reviews; needs at least 50 reviews (low) — synced as `demographics`, up to 50 products per request, full refresh, off by default (Public Data add-on, 5 partner credits per request). Built 2026-11-29.
+- [x] `Complementary apps (GET /complementary-apps)` — apps that share an audience with a product, with overlap scores; useful for competitor discovery (low) — synced as `complementary_apps`, one row per product, category and app, full refresh, off by default (Public Data add-on, 5 partner credits per request). Built 2026-11-29.
 
 Note (2026-11-19): Read the reference sidebar and each page for /search-ads, /demographics, /complementary-apps, /products/{id}/sdks, /users, /external_accounts, /usage and /. All report routes are already synced. Excluded /users (account admin plus writes), /usage (API credit meter) and the root route. The Search Ads, demographics, complementary-apps and SDK routes need the public:read scope and the Public Data add-on, like featured.
 
@@ -970,7 +970,7 @@ Note (2026-11-19): Parsed the Axon Campaign Management API page (all list endpoi
 
 ## AppsFlyer — gaps
 
-Today (24): `ad_revenue`, `ad_revenue_organic`, `ad_revenue_retargeting`, `blocked_in_app_events`, `blocked_installs`, `daily_report`, `geo_report`, `in_app_event_postbacks`, `in_app_events`, `in_app_events_organic`, `in_app_events_retargeting`, `install_postbacks`, `installs`, `installs_organic`, `installs_retargeting`, `master_report`, `partners_report`, `post_attribution_installs`, `reinstalls`, `reinstalls_organic`, `retargeting_in_app_event_postbacks`, `retargeting_install_postbacks`, `skan_performance_report`, `uninstall_events`
+Today (28): `ad_revenue`, `ad_revenue_organic`, `ad_revenue_retargeting`, `blocked_clicks`, `blocked_in_app_events`, `blocked_install_postbacks`, `blocked_installs`, `daily_report`, `geo_report`, `in_app_event_postbacks`, `in_app_events`, `in_app_events_organic`, `in_app_events_retargeting`, `install_postbacks`, `installs`, `installs_organic`, `installs_retargeting`, `master_report`, `partners_report`, `post_attribution_in_app_events`, `post_attribution_installs`, `reinstalls`, `reinstalls_organic`, `retargeting_in_app_event_postbacks`, `retargeting_install_postbacks`, `skan_performance_report`, `uninstall_events`, `uninstall_events_organic`
 
 Diffed against: <https://dev.appsflyer.com/hc/reference>
 
@@ -991,14 +991,16 @@ Note: PostHog exposes three aggregate Pull API v5 reports (daily, geo, partners)
 
 Re-audited 2026-11-19 against: <https://dev.appsflyer.com/hc/reference/overview>
 
-- [ ] `Blocked clicks (GET /api/raw-data/export/app/{app-id}/blocked_clicks_report/v5)` — Protect360 blocked click rows, the top of the fraud funnel before blocked installs (medium)
-- [ ] `Post-attribution in-app events (GET /api/raw-data/export/app/{app-id}/fraud-post-inapps/v5)` — in-app events flagged as fraud after attribution, pairs with post_attribution_installs (medium)
-- [ ] `Organic uninstalls (GET /api/raw-data/export/app/{app-id}/organic_uninstall_events_report/v5)` — uninstall events for organic users, needed for net retention beside uninstall_events (medium)
-- [ ] `Blocked install postbacks (GET /api/raw-data/export/app/{app-id}/blocked_install_postbacks/v5)` — postbacks sent for installs Protect360 blocked, for reconciling partner counts (low)
+- [x] `Blocked clicks (GET /api/raw-data/export/app/{app-id}/blocked_clicks_report/v5)` — Protect360 blocked click rows, the top of the fraud funnel before blocked installs (medium)
+- [x] `Post-attribution in-app events (GET /api/raw-data/export/app/{app-id}/fraud-post-inapps/v5)` — in-app events flagged as fraud after attribution, pairs with post_attribution_installs (medium)
+- [x] `Organic uninstalls (GET /api/raw-data/export/app/{app-id}/organic_uninstall_events_report/v5)` — uninstall events for organic users, needed for net retention beside uninstall_events (medium)
+- [x] `Blocked install postbacks (GET /api/raw-data/export/app/{app-id}/blocked_install_postbacks/v5)` — postbacks sent for installs Protect360 blocked, for reconciling partner counts (low)
 - [ ] `SKAN aggregated postbacks by arrival date (GET /api/skadnetworks-postbacks/v3/data/app/{app_id})` — SKAN postback counts by arrival date, a different grain from skan_performance_report (low)
 - [ ] `Audit logs (GET /api/audit/v1.0/logs)` — who changed account settings and when (low)
 
 Note (2026-11-19): Parsed the ~170 reference slugs from the Readme nav on the overview page and opened each candidate page to read its path. Everything in the existing appendix is built. The new gaps are the remaining raw-data v5 reports (same async CSV pull pattern as the existing ones) plus SKAN postback arrival and audit logs. Excluded S2S event posting, OneLink, audiences, app management, DSR, click signing, and credential config endpoints.
+
+Note (2026-11-29): Built the four raw-data v5 gaps as `blocked_clicks`, `post_attribution_in_app_events`, `uninstall_events_organic` and `blocked_install_postbacks`. Organic uninstalls sync incrementally on `event_time`. Blocked clicks, post-attribution in-app events and blocked install postbacks are full refresh only: a click row has no AppsFlyer ID to merge on, fraud detection arrives after the event time, and a postback can repeat.
 
 ## Appsignal — gaps
 
@@ -1076,7 +1078,7 @@ Note (2026-11-19): Listed all 14 insight types in the Insights API page and the 
 
 ## Argocd — gaps
 
-Today (13): `application_events`, `applications`, `applicationsets`, `chart_details`, `clusters`, `deployment_history`, `managed_resources`, `project_events`, `projects`, `repositories`, `repository_refs`, `resource_tree`, `revision_metadata`
+Today (15): `application_events`, `application_sync_windows`, `applications`, `applicationset_events`, `applicationsets`, `chart_details`, `clusters`, `deployment_history`, `managed_resources`, `project_events`, `projects`, `repositories`, `repository_refs`, `resource_tree`, `revision_metadata`
 
 Diffed against: <https://raw.githubusercontent.com/argoproj/argo-cd/master/assets/swagger.json>
 
@@ -1093,9 +1095,9 @@ Note: Diffed against the upstream swagger spec (82 paths). PostHog's deployment_
 
 Re-audited 2026-11-19 against: <https://raw.githubusercontent.com/argoproj/argo-cd/master/assets/swagger.json>
 
-- [ ] `ApplicationSet events (GET /api/v1/applicationsets/{name}/events)` — Kubernetes events for each ApplicationSet, showing generator errors and app creation; fan-out like project_events (medium)
-- [ ] `Repository apps (GET /api/v1/repositories/{repo}/apps)` — applications discovered in each repository path, with type; fan-out like repository_refs (low)
-- [ ] `Application sync windows (GET /api/v1/applications/{name}/syncwindows)` — whether sync is currently allowed per app and the windows that apply (low)
+- [x] `ApplicationSet events (GET /api/v1/applicationsets/{name}/events)` — Kubernetes events for each ApplicationSet, showing generator errors and app creation; fan-out like project_events (medium)
+- [ ] `Repository apps (GET /api/v1/repositories/{repo}/apps)` — deferred because Argo CD requires permission to create or update applications (low)
+- [x] `Application sync windows (GET /api/v1/applications/{name}/syncwindows)` — whether the windows allow a manual sync for each app, and which windows apply (low)
 
 Note (2026-11-19): Listed all GET routes in the current swagger (about 60) and diffed against the 13 tables. Existing appendix items are all built. Remaining routes are account, certificates, gpgkeys, repocreds, notifications, settings, session, logs and streams, which are config or ephemeral, so excluded. applicationsets/{name}/resource-tree and links routes were left out as low value.
 
@@ -1110,8 +1112,8 @@ Diffed against: <https://docs.asaas.com/reference/llms.txt>
 - [x] `Financial statement (GET /v3/financialTransactions)` — reconciles account credits, debits, and fees to calculate cash movements (high)
 - [x] `Invoices (GET /v3/invoices)` — connects fiscal invoice status and tax details to customers and payments (high)
 - [x] `Received splits (GET /v3/payments/splits/received)` — measures marketplace revenue received from payments created by other accounts (high)
-- [ ] `Anticipations (GET /v3/anticipations)` — measures receivable advances, financing costs, and their effects on cash flow (medium)
-- [ ] `Paid splits (GET /v3/payments/splits/paid)` — adds settlement dates and account relationships beyond the split details embedded in Payments (medium)
+- [x] `Anticipations (GET /v3/anticipations)` — measures receivable advances, financing costs, and their effects on cash flow (medium)
+- [x] `Paid splits (GET /v3/payments/splits/paid)` — adds settlement dates and account relationships beyond the split details embedded in Payments (medium)
 - [x] `Bill payments (GET /v3/bill)` — tracks outgoing bill payments and their status for cash flow analysis (medium)
 - [x] `Payment dunnings (GET /v3/paymentDunnings)` — tracks debt recovery requests and outcomes for overdue receivables (medium)
 - [x] `Dunning event history (GET /v3/paymentDunnings/{id}/history)` — shows debt recovery progress and time spent in each state (medium)
@@ -1249,7 +1251,7 @@ Note (2026-11-19): Parsed the live OpenAPI spec (api.attio.com/openapi/api, 55 p
 
 ## Auth0 — gaps
 
-Today (13): `actions`, `clients`, `connections`, `log_streams`, `logs`, `organization_member_roles`, `organization_members`, `organizations`, `resource_servers`, `roles`, `user_roles`, `user_sessions`, `users`
+Today (16): `actions`, `clients`, `connections`, `log_streams`, `logs`, `organization_invitations`, `organization_member_roles`, `organization_members`, `organizations`, `resource_servers`, `role_permissions`, `roles`, `user_permissions`, `user_roles`, `user_sessions`, `users`
 
 Diffed against: <https://raw.githubusercontent.com/auth0/node-auth0/master/reference.md>
 
@@ -1257,9 +1259,9 @@ Diffed against: <https://raw.githubusercontent.com/auth0/node-auth0/master/refer
 - [x] `User roles (GET /api/v2/users/{id}/roles)` — connects existing users to role IDs for access and user segment analysis (high)
 - [x] `Organization member roles (GET /api/v2/organizations/{id}/members/{user_id}/roles)` — shows which roles each user holds within each customer organization (high)
 - [x] `User sessions (GET /api/v2/users/{user_id}/sessions)` — measures active sessions and connects authentication activity to devices and application clients (high)
-- [ ] `User permissions (GET /api/v2/users/{id}/permissions)` — tracks direct permission assignments and their resource servers for access analysis (medium)
-- [ ] `Role permissions (GET /api/v2/roles/{id}/permissions)` — explains the permissions granted by each existing role (medium)
-- [ ] `Organization invitations (GET /api/v2/organizations/{id}/invitations)` — measures pending and expired invitations during customer organization onboarding (medium)
+- [x] `User permissions (GET /api/v2/users/{id}/permissions)` — tracks direct permission assignments and their resource servers for access analysis (medium)
+- [x] `Role permissions (GET /api/v2/roles/{id}/permissions)` — explains the permissions granted by each existing role (medium)
+- [x] `Organization invitations (GET /api/v2/organizations/{id}/invitations)` — measures pending and expired invitations during customer organization onboarding (medium)
 
 Note: Read the official Node SDK reference and checked GET paths in its generated management resource modules. The Swagger URL returned 404, so the SDK supplied the operation inventory. Missing relationships require requests for each user, organization, role, or organization member. Excluded credential collections, authentication plumbing, settings, and user logs already covered by the tenant logs table.
 
@@ -1371,7 +1373,7 @@ Note: The wiki.awin.com URLs in the source config are dead - they now 302 to the
 
 ## AWS Batch — gaps
 
-Today (9): `compute_environments`, `consumable_resources`, `job_children`, `job_definitions`, `job_queue_snapshots`, `job_queues`, `jobs`, `scheduling_policies`, `service_jobs`
+Today (12): `compute_environments`, `consumable_resource_jobs`, `consumable_resources`, `job_children`, `job_definitions`, `job_queue_snapshots`, `job_queues`, `jobs`, `quota_shares`, `scheduling_policies`, `service_environments`, `service_jobs`
 
 Diffed against: <https://raw.githubusercontent.com/boto/botocore/develop/botocore/data/batch/2016-08-10/service-2.json>
 
@@ -1385,19 +1387,19 @@ Note: Parsed read operations, request fields, and response shapes in the officia
 
 Re-audited 2026-11-19 against: <https://raw.githubusercontent.com/boto/botocore/develop/botocore/data/batch/2016-08-10/service-2.json>
 
-- [ ] `Quota shares (ListQuotaShares, POST /v1/listquotashares; DescribeQuotaShare, POST /v1/describequotashare)` — shows how queue capacity is split between teams and workloads, which job queues alone do not explain (medium)
-- [ ] `Service environments (DescribeServiceEnvironments, POST /v1/describeserviceenvironments)` — describes the environments that service jobs run in, so service_jobs can be tied to capacity limits (medium)
-- [ ] `Jobs by consumable resource (ListJobsByConsumableResource, POST /v1/listjobsbyconsumableresource)` — maps which jobs hold or wait on each consumable resource (low)
+- [x] `Quota shares (ListQuotaShares, POST /v1/listquotashares; DescribeQuotaShare, POST /v1/describequotashare)` — shows how queue capacity is split between teams and workloads, which job queues alone do not explain (medium) — the `quota_shares` table lists the quota shares of each job queue that has a scheduling policy; ListQuotaShares returns every DescribeQuotaShare field except tags, so DescribeQuotaShare is not called
+- [x] `Service environments (DescribeServiceEnvironments, POST /v1/describeserviceenvironments)` — describes the environments that service jobs run in, so service_jobs can be tied to capacity limits (medium) — the `service_environments` table
+- [x] `Jobs by consumable resource (ListJobsByConsumableResource, POST /v1/listjobsbyconsumableresource)` — maps which jobs hold or wait on each consumable resource (low) — the `consumable_resource_jobs` table has one row per consumable resource and job
 
 Note (2026-11-19): Parsed all List/Describe/Get operations in the botocore model and removed those already built or skipped in the existing section. Quota shares are listed per job queue, so they need a fan-out over queues (a job queue must use the fair-share or quota-share strategy). ListJobsByConsumableResource needs one call per consumable resource and overlaps jobs, so it is low value.
 
 ## AWS Budgets — gaps
 
-Today (3): `budget_performance_history`, `budgets`, `notifications`
+Today (4): `budget_action_histories`, `budget_performance_history`, `budgets`, `notifications`
 
 Diffed against: <https://raw.githubusercontent.com/boto/botocore/develop/botocore/data/budgets/2016-10-20/service-2.json>
 
-- [ ] `Budget action histories (DescribeBudgetActionHistories, POST /)` — tracks cost control actions, approvals, reversals, and failures after budget thresholds are crossed (medium)
+- [x] `Budget action histories (DescribeBudgetActionHistories, POST /)` — tracks cost control actions, approvals, reversals, and failures after budget thresholds are crossed (medium) → `budget_action_histories` (full refresh, fan-out over `DescribeBudgetActionsForAccount`)
 
 Note: Compared every Describe and List operation in the official botocore service model with the three existing tables. Reads use POST /, with the operation selected by X-Amz-Target. History needs action discovery through DescribeBudgetActionsForAccount, followed by requests for each budget and action ID. Excluded action configuration, notification subscribers, tags, and duplicate account notification listings.
 
@@ -1449,10 +1451,10 @@ Note: Compared the official botocore operation model with the static endpoint ma
 
 Re-audited 2026-11-19 against: <https://raw.githubusercontent.com/boto/botocore/develop/botocore/data/config/2014-11-12/service-2.json>
 
-- [ ] `Remediation configurations (DescribeRemediationConfigurations, POST /)` — shows which rules have automatic remediation, the SSM target and parameters, so remediation_execution_statuses can be read against the setup (medium)
-- [ ] `Config rule evaluation status (DescribeConfigRuleEvaluationStatus, POST /)` — gives last successful and failed evaluation times and error codes per rule, for rule health (medium)
-- [ ] `Compliance by resource (DescribeComplianceByResource, POST /)` — gives one compliance verdict per resource, with the count of non-compliant rules, without walking each rule (medium)
-- [ ] `Aggregate compliance by config rule (DescribeAggregateComplianceByConfigRules, POST /)` — gives per-rule compliance across accounts and regions for the aggregators we already read (medium)
+- [x] `Remediation configurations (DescribeRemediationConfigurations, POST /)` — shows which rules have automatic remediation, the SSM target and parameters, so remediation_execution_statuses can be read against the setup (medium)
+- [x] `Config rule evaluation status (DescribeConfigRuleEvaluationStatus, POST /)` — gives last successful and failed evaluation times and error codes per rule, for rule health (medium)
+- [x] `Compliance by resource (DescribeComplianceByResource, POST /)` — gives one compliance verdict per resource, with the count of non-compliant rules, without walking each rule (medium)
+- [x] `Aggregate compliance by config rule (DescribeAggregateComplianceByConfigRules, POST /)` — gives per-rule compliance across accounts and regions for the aggregators we already read (medium)
 - [ ] `Remediation exceptions (DescribeRemediationExceptions, POST /)` — lists resources excluded from remediation and why (low)
 - [ ] `Organization config rules (DescribeOrganizationConfigRules, POST /)` — lists rules deployed across an AWS Organization, with their deployment status (low)
 - [ ] `Discovered resource counts (GetDiscoveredResourceCounts, POST /)` — gives resource counts by type for inventory trend dashboards (low)
@@ -1461,14 +1463,14 @@ Note (2026-11-19): Parsed all List/Get/Describe/Select operations in the botocor
 
 ## AWS Cost and Usage Report — **thin**
 
-Today (1): `cost_and_usage`
+Today (3): `carbon_emissions`, `cost_and_usage`, `cost_optimization_recommendations`
 
 Diffed against: <https://docs.aws.amazon.com/cur/latest/userguide/dataexports-table-dictionary.html>
 
-- [ ] `Cost optimization recommendations export table (AWS Data Exports table, from Cost Optimization Hub, delivered to S3)` — rightsizing and savings recommendations with estimated savings per resource, next to the cost line items we sync (medium)
-- [ ] `Carbon emissions export table (AWS Data Exports table CARBON_EMISSIONS, delivered to S3 like CUR 2.0)` — estimated carbon emissions by account and region, next to the cost line items we sync (low)
+- [x] `COST_OPTIMIZATION_RECOMMENDATIONS` — recommendations from Cost Optimization Hub, with estimated savings per resource (medium)
+- [x] `CARBON_EMISSIONS` — estimated monthly carbon emissions by account, region, and service (low)
 
-Note: This source reads AWS Data Exports files from S3, so there is no endpoint list to diff. The Data Exports table dictionary documents a carbon emissions table that is delivered to S3 in the same layout. Cost and usage and FOCUS are already read through the single cost_and_usage table. The bcm-data-exports botocore model only has ListExports, GetTable and similar management calls, no data rows. An implementer would add a second table pointing at a separate export name. The table dictionary index also lists cost optimization recommendations (from Cost Optimization Hub), FOCUS 1.0 and 1.2, and a cost and usage dashboard table; I did not check their column layout.
+Note: This source reads AWS Data Exports files from S3. The `bcm-data-exports` API manages exports but does not return data rows. The `cost_and_usage` table reads CUR 2.0 or FOCUS. Each optional table reads a separate export. Carbon emissions retains all delivered months. Cost optimization recommendations retains the latest complete daily snapshot.
 
 ## AWS Cost Anomaly Detection — adequate
 
@@ -1484,7 +1486,7 @@ Re-audited 2026-11-19 against <https://raw.githubusercontent.com/boto/botocore/d
 
 ## AWS Cost Explorer — **thin**
 
-Today (12): `cost_and_usage_daily`, `cost_and_usage_monthly`, `cost_and_usage_with_resources_daily`, `cost_forecast_daily`, `dimension_values`, `reservation_coverage_daily`, `reservation_purchase_recommendations`, `reservation_utilization_daily`, `rightsizing_recommendations`, `savings_plans_coverage_daily`, `savings_plans_utilization_daily`, `savings_plans_utilization_details_daily`
+Today (13): `cost_and_usage_daily`, `cost_and_usage_monthly`, `cost_and_usage_with_resources_daily`, `cost_forecast_daily`, `dimension_values`, `reservation_coverage_daily`, `reservation_purchase_recommendations`, `reservation_utilization_daily`, `rightsizing_recommendations`, `savings_plans_coverage_daily`, `savings_plans_purchase_recommendations`, `savings_plans_utilization_daily`, `savings_plans_utilization_details_daily`
 
 Diffed against: <https://raw.githubusercontent.com/boto/botocore/develop/botocore/data/ce/2017-10-25/service-2.json>
 
@@ -1496,7 +1498,7 @@ Diffed against: <https://raw.githubusercontent.com/boto/botocore/develop/botocor
 - [x] `Cost forecast (GetCostForecast, POST /)` — supports budget planning with predicted spend and confidence intervals (medium)
 - [x] `Rightsizing recommendations (GetRightsizingRecommendation, POST /)` — identifies idle or oversized EC2 instances and estimates savings (medium)
 - [x] `Reservation purchase recommendations (GetReservationPurchaseRecommendation, POST /)` — quantifies potential savings and recommended Reserved Instance purchases by service (medium)
-- [ ] `Savings Plans purchase recommendations (GetSavingsPlansPurchaseRecommendation, POST /)` — quantifies recommended commitments and potential savings for future Savings Plans purchases (medium)
+- [x] `Savings Plans purchase recommendations (GetSavingsPlansPurchaseRecommendation, POST /)` — quantifies recommended commitments and potential savings for future Savings Plans purchases (medium) → `savings_plans_purchase_recommendations` (full refresh, one request series per Savings Plans type)
 
 Note: Compared the official botocore operation model with the static table map and extraction code. JSON RPC reads use POST / with X-Amz-Target; current tables group costs by service and account. Resource costs need opt-in and expose a short history; Savings Plans recommendations require prior generation. Tag administration was excluded; current utilization tables contain totals rather than individual plan performance.
 
@@ -1539,14 +1541,14 @@ Note: Compared the official botocore operation model with the static table map a
 Re-audited 2026-11-19 against: <https://raw.githubusercontent.com/boto/botocore/develop/botocore/data/glue/2017-03-31/service-2.json>
 
 - [x] `Triggers (GetTriggers, POST /)` — shows the schedules and event conditions that start jobs, crawlers and workflows, which explains why job_runs happen (high)
-- [ ] `Workflow definitions (BatchGetWorkflows, POST /; ListWorkflows, POST /)` — gives the graph of jobs, crawlers and triggers in each workflow that workflow_runs belongs to (medium)
+- [x] `Workflow definitions (BatchGetWorkflows, POST /; ListWorkflows, POST /)` — gives the graph of jobs, crawlers and triggers in each workflow that workflow_runs belongs to (medium). Built 2026-11-30 as `workflows`; job arguments and run properties are not synced.
 - [x] `Data quality rulesets (ListDataQualityRulesets, POST /)` — lists DQDL rulesets and their target tables, so data_quality_results can be read against the rules (high). Built 2026-11-21 as metadata only (target table, rule count). The DQDL text needs GetDataQualityRuleset.
-- [ ] `Data quality ruleset evaluation runs (ListDataQualityRulesetEvaluationRuns, POST /)` — tracks when rulesets ran, their status and data source (medium)
+- [x] `Data quality ruleset evaluation runs (ListDataQualityRulesetEvaluationRuns, POST /)` — tracks when rulesets ran, their status and data source (medium). Built 2026-11-30 as `data_quality_ruleset_evaluation_runs`, full refresh: the time filter needs a data source.
 - [x] `Connections (GetConnections, POST /)` — lists the connections that jobs and crawlers use to reach data sources; hide secrets with HidePassword (medium). Built 2026-11-21 with HidePassword. Only allowlisted ConnectionProperties keys are kept, URL credentials are removed, and the free-form property maps and OAuth2 token parameters are dropped.
 - [x] `Schema registry schemas (ListRegistries, POST /; ListSchemas, POST /; ListSchemaVersions, POST /)` — inventory of streaming schemas and their version history (medium). Built 2026-11-21 as `schema_registries`, `schemas` and `schema_versions`. ListSchemas without a RegistryId lists all registries, so only versions fan out (by schema ARN).
-- [ ] `Crawler metrics (GetCrawlerMetrics, POST /)` — gives tables created, updated and deleted and last runtime per crawler (low)
+- [x] `Crawler metrics (GetCrawlerMetrics, POST /)` — gives tables created, updated and deleted and last runtime per crawler (low). Built 2026-11-30 as `crawler_metrics`.
 - [ ] `User defined functions (GetUserDefinedFunctions, POST /)` — lists catalog functions per database (low)
-- [ ] `Classifiers (GetClassifiers, POST /)` — lists custom classifiers that crawlers use (low)
+- [x] `Classifiers (GetClassifiers, POST /)` — lists custom classifiers that crawlers use (low). Built 2026-11-30 as `classifiers`, one row per classifier with a `classifier_type` column.
 - [ ] `Zero-ETL integrations (DescribeIntegrations, POST /)` — lists integrations that replicate data into the catalog, with status and errors (low)
 
 Note (2026-11-19): Parsed all List/Get/Describe/BatchGet operations in the botocore model and removed items already built. All reads use POST /. Rulesets and evaluation runs are account wide lists. Schemas need a registry, and versions need a schema, so they are fan-outs. User defined functions need a database fan-out and an empty pattern. Excluded dev endpoints, ML transforms, blueprints, sessions plumbing, security configurations and resource policies as setup or deprecated.
@@ -1581,7 +1583,7 @@ Re-audited 2026-11-19 against <https://raw.githubusercontent.com/boto/botocore/d
 
 ## AWS Inspector — gaps
 
-Today (7): `cis_scan_result_details`, `cis_scans`, `clusters_for_image`, `coverage`, `coverage_statistics`, `findings`, `members`
+Today (8): `cis_scan_result_details`, `cis_scans`, `clusters_for_image`, `coverage`, `coverage_statistics`, `findings`, `members`, `usage_totals`
 
 Diffed against: <https://raw.githubusercontent.com/boto/botocore/develop/botocore/data/inspector2/2020-06-08/service-2.json>
 
@@ -1589,7 +1591,7 @@ Diffed against: <https://raw.githubusercontent.com/boto/botocore/develop/botocor
 - [x] `CIS scans (ListCisScans, POST /cis/scan/list)` — tracks benchmark scan history and failed check counts beyond vulnerability findings (high)
 - [x] `CIS scan result details (GetCisScanResultDetails, POST /cis/scan-result/details/get)` — provides individual benchmark check outcomes and remediation guidance for each scanned resource (high)
 - [x] `Clusters for image (GetClustersForImage, POST /cluster/get)` — links vulnerable container images to running clusters for workload exposure analysis (medium)
-- [ ] `Usage totals (ListUsageTotals, POST /usage/list)` — reports scanning usage and estimated cost by account over the last 30 days (medium)
+- [x] `Usage totals (ListUsageTotals, POST /usage/list)` — reports scanning usage and estimated cost by account over the last 30 days (medium)
 
 Note: Compared the official Inspector V2 botocore operation model with the static endpoint map and extraction code. CIS details require scan discovery, target traversal through ListCisScanResultsAggregatedByTargetResource, and calls for each target and account. Image associations require ECR resource IDs from synced findings; membership reads require administrator permissions. Scan configuration, filters, integration setup, and asynchronous exports were excluded.
 
@@ -1661,7 +1663,7 @@ Note: The official AWS SDK model supplies operation names, HTTP methods, require
 
 ## AWS Savings Plans — gaps
 
-Today (8): `coverage_daily`, `purchase_recommendation_details`, `purchase_recommendations`, `savings_plan_offerings`, `savings_plan_rates`, `savings_plans`, `utilization_daily`, `utilization_details_daily`
+Today (9): `coverage_daily`, `purchase_recommendation_details`, `purchase_recommendations`, `savings_plan_offering_rates`, `savings_plan_offerings`, `savings_plan_rates`, `savings_plans`, `utilization_daily`, `utilization_details_daily`
 
 Diffed against: <https://raw.githubusercontent.com/boto/botocore/develop/botocore/data/savingsplans/2019-06-28/service-2.json>
 
@@ -1669,7 +1671,7 @@ Diffed against: <https://raw.githubusercontent.com/boto/botocore/develop/botocor
 - [x] `Savings Plan rates (DescribeSavingsPlanRates, POST /DescribeSavingsPlanRates)` — compare contracted rates by service, usage type, operation, and billing unit (medium)
 - [x] `Savings Plans purchase recommendations (GetSavingsPlansPurchaseRecommendation, POST / on Cost Explorer)` — evaluate recommended commitments and expected savings against current utilization and coverage (medium)
 - [x] `Savings Plan purchase recommendation details (GetSavingsPlanPurchaseRecommendationDetails, POST / on Cost Explorer)` — analyze hourly cost, coverage, and utilization estimates behind each recommendation (medium)
-- [ ] `Savings Plans offering rates (DescribeSavingsPlansOfferingRates, POST /DescribeSavingsPlansOfferingRates)` — compare prospective contract prices with current plan rates before a purchase (medium)
+- [x] `Savings Plans offering rates (DescribeSavingsPlansOfferingRates, POST /DescribeSavingsPlansOfferingRates)` — compare prospective contract prices with current plan rates before a purchase (medium) → `savings_plan_offering_rates` (full refresh, fan-out over the offerings of synced plans, off by default)
 
 Note: The Savings Plans SDK model was compared with the static table map. The official ce/2017-10-25/service-2.json model also verifies both missing recommendation operations. Daily coverage and utilization already include the core savings metrics; plan rates require a request for each plan. Recommendations must already exist, while generation, purchase, cancellation, and tagging operations are excluded.
 
@@ -1722,7 +1724,7 @@ Re-audited 2026-11-19 against <https://raw.githubusercontent.com/boto/botocore/d
 
 ## AWS Systems Manager — **thin**
 
-Today (15): `association_execution_targets`, `association_executions`, `associations`, `compliance_items`, `documents`, `instance_patch_states`, `instance_patches`, `inventory`, `inventory_entries`, `managed_instances`, `ops_item_events`, `ops_items`, `patch_baselines`, `resource_compliance_summaries`, `sessions`
+Today (19): `association_execution_targets`, `association_executions`, `associations`, `automation_executions`, `automation_step_executions`, `command_invocations`, `commands`, `compliance_items`, `documents`, `instance_patch_states`, `instance_patches`, `inventory`, `inventory_entries`, `managed_instances`, `ops_item_events`, `ops_items`, `patch_baselines`, `resource_compliance_summaries`, `sessions`
 
 Diffed against: <https://raw.githubusercontent.com/boto/botocore/develop/botocore/data/ssm/2014-11-06/service-2.json>
 
@@ -1732,8 +1734,8 @@ Diffed against: <https://raw.githubusercontent.com/boto/botocore/develop/botocor
 - [x] `Instance patch states (DescribeInstancePatchStates, POST /)` — measure missing patches, failed patches, and patch scan times for each managed node (high)
 - [x] `Instance patches (DescribeInstancePatches, POST /)` — analyze installed and missing patches by classification, severity, installation date, and node (high)
 - [x] `Association executions and targets (DescribeAssociationExecutions and DescribeAssociationExecutionTargets, POST /)` — measure association execution success and identify failed target nodes over time (high)
-- [ ] `Commands and command invocations (ListCommands and ListCommandInvocations, POST /)` — analyze remote command duration, failures, and results for each target node (medium)
-- [ ] `Automation executions and steps (DescribeAutomationExecutions and DescribeAutomationStepExecutions, POST /)` — measure automation outcomes and locate slow or failed runbook steps (medium)
+- [x] `Commands and command invocations (ListCommands and ListCommandInvocations, POST /)` — analyze remote command duration, failures, and results for each target node (medium)
+- [x] `Automation executions and steps (DescribeAutomationExecutions and DescribeAutomationStepExecutions, POST /)` — measure automation outcomes and locate slow or failed runbook steps (medium)
 - [x] `OpsItems and events (DescribeOpsItems and ListOpsItemEvents, POST /)` — track operational issues, priority, resolution times, and changes throughout their lifecycle (medium)
 - [x] `Sessions (DescribeSessions, POST /)` — audit session activity, operators, target nodes, duration, and termination status (medium)
 
@@ -1803,7 +1805,7 @@ Note: Azure DevOps is one of the largest APIs in this batch (47 spec areas in th
 
 ## Babelforce — gaps
 
-Today (14): `agent_groups`, `agents`, `calls`, `conversation_events`, `conversations`, `event_definitions`, `numbers`, `outbound_campaign_statistics`, `outbound_campaigns`, `outbound_leads`, `outbound_lists`, `queues`, `recordings`, `sms`
+Today (19): `agent_groups`, `agents`, `calls`, `conferences`, `conversation_events`, `conversations`, `dialer_call_reports`, `event_definitions`, `inbound_call_reports`, `numbers`, `outbound_call_reports`, `outbound_campaign_statistics`, `outbound_campaigns`, `outbound_leads`, `outbound_lists`, `phonebook`, `queues`, `recordings`, `sms`
 
 Diffed against: <https://apps.babelforce.com/developer-hub/manager/>
 
@@ -1811,16 +1813,16 @@ Diffed against: <https://apps.babelforce.com/developer-hub/manager/>
 - [x] `GET /api/v2/events` — workspace-wide event stream; the core analytical fact table for a contact-center source (high)
 - [x] `GET /api/v2/outbound/campaigns and /{id}/statistics` — outbound dialer campaigns plus their performance stats - a whole product area with no coverage (high)
 - [x] `GET /api/v2/outbound/lists and /{id}/leads` — dialer lists and the leads dialed, joinable to calls (medium)
-- [ ] `GET /api/v2/calls/reporting/simple/{reportType}` — pre-aggregated call report dimensions the vendor exposes alongside the raw reporting feed (medium)
+- [x] `GET /api/v2/calls/reporting/simple/{reportType}` — pre-aggregated call report dimensions the vendor exposes alongside the raw reporting feed (medium)
 - [ ] `GET /api/v2/queues/{queueId}/selections` — queue-to-agent/group/tag routing membership - resolves which agents serve which queue (medium)
 - [ ] `GET /api/v2/users and /api/v2/users/roles` — user and role lookup distinct from agents, resolving actor IDs on events and audit rows (medium)
-- [ ] `GET /api/v2/phonebook` — contact directory resolving caller numbers on calls and sms (medium)
-- [ ] `GET /api/v2/conferences` — conference sessions, a call type not represented in the calls table (medium)
+- [x] `GET /api/v2/phonebook` — contact directory resolving caller numbers on calls and sms (medium)
+- [x] `GET /api/v2/conferences` — conference sessions, a call type not represented in the calls table (medium)
 - [ ] `GET /api/v2/outbound/metrics` — outbound dialer metrics for campaign performance reporting (medium)
 - [ ] `GET /api/v2/audit/request` — API audit trail of who changed what (low)
 - [ ] `GET /api/v2/logs` — platform logs for call-flow debugging (low)
 
-Note: The developer hub serves a Swagger UI whose visible initializer points at the petstore default; the real spec (babelforce API 0.7.0, ~110 paths) is embedded in https://apps.babelforce.com/developer-hub/manager/swagger-ui-init.js. Excluded config surfaces: applications, routings, triggers, business-hours, calendars, prompts, integrations, settings, babeldesk dashboards/widgets, sessions. `GET /api/v2/events` turned out to be the catalog of event types available for automations (id, type, name, code, label), not a stream of events that happened, so it landed as the `event_definitions` lookup table; the per-conversation timeline in `conversation_events` is the fact table the note was reaching for.
+Note: The developer hub serves a Swagger UI whose visible initializer points at the petstore default; the real spec (babelforce API 0.7.0, ~110 paths) is embedded in https://apps.babelforce.com/developer-hub/manager/swagger-ui-init.js. Excluded config surfaces: applications, routings, triggers, business-hours, calendars, prompts, integrations, settings, babeldesk dashboards/widgets, sessions. `GET /api/v2/events` turned out to be the catalog of event types available for automations (id, type, name, code, label), not a stream of events that happened, so it landed as the `event_definitions` lookup table; the per-conversation timeline in `conversation_events` is the fact table the note was reaching for. `/calls/reporting/simple/{reportType}` returns one row per call with timing metrics (not aggregates) for the `inbound`, `outbound` and `dialer` report types; it landed as one incremental table per report type, because a row cannot tell a dialer call from another outbound call. `GET /api/v2/outbound/metrics` is skipped: it is a live snapshot of the logged-in agent's campaign (ringing calls, waiting agents) with no id or timestamp, so it has no history to sync.
 
 ## Back Market (Back Market SAS) — **thin**
 
@@ -1840,7 +1842,7 @@ Note: The official portal links directly to the bundled OpenAPI file, which list
 
 ## BambooHR — **thin**
 
-Today (33): `applicant_statuses`, `application_details`, `applications`, `archived_custom_fields`, `ats_locations`, `clock_entries`, `custom_field_list_values`, `custom_fields`, `employee_compensation`, `employee_employment_status`, `employee_goal_comments`, `employee_goals`, `employee_job_info`, `employee_time_off_balances`, `employee_time_off_policies`, `employees`, `holidays`, `hour_entries`, `job_openings`, `locations`, `meta_fields`, `meta_lists`, `meta_users`, `time_off_policies`, `time_off_requests`, `time_off_types`, `time_tracking_configurations`, `time_tracking_employees`, `time_tracking_kiosks`, `time_tracking_time_clocks`, `timesheet_entries`, `timesheets`, `whos_out`
+Today (42): `applicant_statuses`, `application_details`, `applications`, `archived_custom_fields`, `ats_locations`, `benefit_coverages`, `benefit_deduction_types`, `clock_entries`, `company_benefits`, `custom_field_list_values`, `custom_fields`, `custom_reports`, `datasets`, `employee_benefits`, `employee_compensation`, `employee_employment_status`, `employee_goal_comments`, `employee_goals`, `employee_job_info`, `employee_time_off_balances`, `employee_time_off_policies`, `employee_trainings`, `employees`, `holidays`, `hour_entries`, `job_openings`, `locations`, `meta_fields`, `meta_lists`, `meta_users`, `time_off_policies`, `time_off_requests`, `time_off_types`, `time_tracking_configurations`, `time_tracking_employees`, `time_tracking_kiosks`, `time_tracking_time_clocks`, `timesheet_entries`, `timesheets`, `training_categories`, `training_types`, `whos_out`
 
 Diffed against: <https://documentation.bamboohr.com/sitemap.xml>
 
@@ -1852,10 +1854,10 @@ Diffed against: <https://documentation.bamboohr.com/sitemap.xml>
 - [x] `GET company locations / list locations` — lookup resolving the location ID on employees (high)
 - [x] `GET who's out` — resolved out-of-office calendar, commonly wanted alongside time_off_requests (medium)
 - [x] `GET goals + goal comments` — performance goals and progress updates per employee (medium)
-- [ ] `GET employee trainings + training types + training categories` — completion facts plus the lookup tables that name them (medium)
-- [ ] `GET company benefits, employee benefits, benefit coverages, deduction types` — benefits enrollment and its lookup tables - a major HRIS reporting area (medium)
-- [ ] `GET list datasets + get data from dataset (Workforce Analytics)` — the vendor's own analytics datasets, discoverable at sync time (medium)
-- [ ] `GET list reports + get report by id / get company report` — saved company reports, the shape most BambooHR admins already think in (medium)
+- [x] `GET employee trainings + training types + training categories` — completion facts plus the lookup tables that name them (medium). Built as `employee_trainings` (per-employee fan-out), `training_types` and `training_categories`.
+- [x] `GET company benefits, employee benefits, benefit coverages, deduction types` — benefits enrollment and its lookup tables - a major HRIS reporting area (medium). Built as `company_benefits`, `employee_benefits` (one request per company benefit plan, filtered in a JSON body), `benefit_coverages` and `benefit_deduction_types` (grouped sub-types get their own rows).
+- [x] `GET list datasets + get data from dataset (Workforce Analytics)` — the vendor's own analytics datasets, discoverable at sync time (medium). Built `datasets` from List Datasets (v1.2). Skipped Get Data from Dataset: it is a POST query where the caller picks the field list, so the row shape is set per request, not a fixed table.
+- [x] `GET list reports + get report by id / get company report` — saved company reports, the shape most BambooHR admins already think in (medium). Built `custom_reports` from List Reports. Skipped Get Report by ID: each saved report has its own customer-chosen columns and its rows have no id, so it is not a fixed table. Skipped Get Company Report: BambooHR marks it deprecated in favor of Get Report by ID.
 - [x] `GET /api/v1/time-tracking/timesheets` — pay-period timesheets with hour totals and approval state, from the newer time-tracking API (high)
 - [x] `GET /api/v1/time-tracking/hour-entries` — hour entries per timesheet, from the newer time-tracking API (high)
 - [x] `GET /api/v1/time-tracking/clock-entries` — clock-in/clock-out entries per timesheet, from the newer time-tracking API (high)
@@ -1918,7 +1920,7 @@ Re-audited 2026-11-19 against <https://getbeamer-api.pages.dev/>: no new gaps wo
 
 ## Beehiiv — gaps
 
-Today (19): `AutomationJourneys`, `Authors`, `Automations`, `ComplimentaryAccess`, `ConditionSets`, `CustomFields`, `NewsletterLists`, `PodcastEpisodes`, `Podcasts`, `PollResponses`, `Polls`, `PostTemplates`, `Posts`, `Publications`, `ReferralProgramMilestones`, `SegmentMembers`, `Segments`, `Subscriptions`, `Tiers`
+Today (23): `AutomationEmails`, `AutomationJourneys`, `Authors`, `Automations`, `ComplimentaryAccess`, `ConditionSets`, `CustomFields`, `NewsletterListSubscriptions`, `NewsletterLists`, `PaidRecommendationOffers`, `PaidRecommendationPartnerships`, `PodcastEpisodes`, `Podcasts`, `PollResponses`, `Polls`, `PostTemplates`, `Posts`, `Publications`, `ReferralProgramMilestones`, `SegmentMembers`, `Segments`, `Subscriptions`, `Tiers`
 
 Diffed against: <https://developers.beehiiv.com/api-reference>
 
@@ -1929,11 +1931,11 @@ Re-audited 2026-11-19 against: <https://developers.beehiiv.com/llms.txt>
 - [x] `Podcast episodes (GET /publications/{publication_id}/podcasts/{podcast_id}/episodes)` — analyze episodes per podcast we already sync (high)
 - [x] `Poll responses (GET /publications/{publication_id}/polls/{poll_id}/responses)` — analyze subscriber answers to the polls we sync (high)
 - [x] `Automation journeys (GET /publications/{publication_id}/automations/{automation_id}/journeys)` — measure subscriber progress and completion through the automations we sync (medium)
-- [ ] `Publication tags (GET /publication_tags)` — list the tag names used on subscriptions (medium)
+- [ ] `Publication tags (GET /publication_tags)` — list the tag names used on subscriptions (medium). Skipped: the reference describes a beehiiv-wide list of tag names a publication can be given (for example `business`), not subscription tags. It takes no publication ID, and each row is only a `name`, so it is not account data.
 - [x] `Segment members (GET /publications/{publication_id}/segments/{segment_id}/members)` — link subscribers to the segments we sync (medium)
-- [ ] `Automation emails (GET /publications/{publication_id}/automations/{automation_id}/emails)` — see the emails inside each automation (low)
-- [ ] `Newsletter list subscriptions (GET /publications/{publication_id}/newsletter_lists/{newsletter_list_id}/subscriptions)` — link subscribers to the newsletter lists we sync (low)
-- [ ] `Paid recommendations offers and partnerships (GET /publications/{publication_id}/paid_recommendations/offers; GET /publications/{publication_id}/paid_recommendations/partnerships)` — analyze paid recommendation growth deals (low)
+- [x] `Automation emails (GET /publications/{publication_id}/automations/{automation_id}/emails)` — see the emails inside each automation (low). Added as `AutomationEmails` (fan-out over `Automations`).
+- [x] `Newsletter list subscriptions (GET /publications/{publication_id}/newsletter_lists/{newsletter_list_id}/subscriptions)` — link subscribers to the newsletter lists we sync (low). Added as `NewsletterListSubscriptions` (fan-out over `NewsletterLists`).
+- [x] `Paid recommendations offers and partnerships (GET /publications/{publication_id}/paid_recommendations/offers; GET /publications/{publication_id}/paid_recommendations/partnerships)` — analyze paid recommendation growth deals (low). Added as `PaidRecommendationOffers` and `PaidRecommendationPartnerships`. beehiiv marks both endpoints as beta.
 - [ ] `Workspace publication fields (GET /workspaces/publication_fields)` — list custom fields defined at workspace level (low)
 - [ ] `Reusable blocks (GET /workspaces/reusable_blocks)` — list shared content blocks used in posts (low)
 
@@ -2102,7 +2104,7 @@ Note: The official API index and individual reference pages supplied explicit GE
 
 ## Bing Webmaster Tools — gaps
 
-Today (8): `crawl_issues`, `crawl_stats`, `link_counts`, `page_query_stats`, `page_stats`, `query_stats`, `rank_and_traffic_stats`, `sites`
+Today (9): `crawl_issues`, `crawl_stats`, `link_counts`, `page_query_stats`, `page_stats`, `query_stats`, `rank_and_traffic_stats`, `sites`, `url_links`
 
 Diffed against: <https://learn.microsoft.com/en-us/dotnet/api/microsoft.bing.webmaster.api.interfaces.iwebmasterapi>
 
@@ -2110,7 +2112,7 @@ Diffed against: <https://learn.microsoft.com/en-us/dotnet/api/microsoft.bing.web
 - ~~`GetQueryPageDetailStats (GET /webmaster/api.svc/json/GetQueryPageDetailStats)`~~ — skipped: it takes one query and one page per call, so a table needs one request per query-page pair on top of the `page_query_stats` fan-out
 - [x] `GetCrawlIssues (GET /webmaster/api.svc/json/GetCrawlIssues)` — identify URLs with crawl failures and compare those failures with traffic changes (medium). Added as `crawl_issues` (full refresh).
 - [x] `GetLinkCounts (GET /webmaster/api.svc/json/GetLinkCounts)` — measure inbound link counts for each site page (medium). Added as `link_counts` (full refresh).
-- [ ] `GetUrlLinks (GET /webmaster/api.svc/json/GetUrlLinks)` — analyze referring pages and anchor text for each linked page (medium)
+- [x] `GetUrlLinks (GET /webmaster/api.svc/json/GetUrlLinks)` — analyze referring pages and anchor text for each linked page (medium). Added as `url_links` (full refresh; fan-out over the 100 pages with the most inbound links in GetLinkCounts, up to 10 result pages each; off by default).
 
 Note: IWebmasterApi lists methods; individual method pages confirm GET paths through JSON request examples. Current stats cover site, page, and query totals but omit the intersection of queries and pages. Detailed rankings and backlinks need additional calls for each page or query. Crawl settings, URL submissions, quotas, and health operations are excluded.
 
@@ -3320,17 +3322,18 @@ Note: Fetched the official SDK endpoint table and read the corresponding resourc
 
 ## CiscoDuo — gaps
 
-Today (12): `activity_logs`, `administrator_logs`, `admins`, `authentication_logs`, `endpoints`, `group_users`, `groups`, `integrations`, `phones`, `policies`, `telephony_logs`, `users`
+Today (15): `activity_logs`, `administrator_logs`, `admins`, `authentication_logs`, `endpoints`, `group_users`, `groups`, `integrations`, `phones`, `policies`, `registered_devices`, `telephony_logs`, `tokens`, `users`, `webauthn_credentials`
 
 Diffed against: <https://duo.com/docs/adminapi>
 
 - [x] `/admin/v2/policies` — policy lookup resolving the policy keys referenced by authentication and activity logs (high)
 - [x] `/admin/v2/groups/{group_id}/users (and /admin/v1/users/{user_id}/groups)` — user-to-group membership join table - we sync users and groups but not the link between them (high)
-- [ ] `/admin/v1/trust_monitor/events` — Duo Trust Monitor security events, the vendor's flagged-risk feed (high)
+- [ ] `/admin/v1/trust_monitor/events` — Duo Trust Monitor security events, the vendor's flagged-risk feed (high) Skipped: removed from the Admin Panel, unavailable to accounts created after 2025-09-29, end of support 2027-01-31.
 - [x] `/admin/v1/endpoints` — managed endpoint/device inventory with OS, browser and plugin versions - resolves device IDs in auth logs (high)
-- [ ] `/admin/v1/tokens` — hardware token inventory, the second-factor dimension missing next to phones (medium)
-- [ ] `/admin/v1/webauthncredentials` — WebAuthn/security-key enrollment inventory for MFA method coverage reporting (medium)
-- [ ] `/admin/v1/registered_devices` — registered and blocked device records for device-trust analysis (medium)
+- [x] `/admin/v1/tokens` — hardware token inventory, the second-factor dimension missing next to phones (medium)
+- [x] `/admin/v1/webauthncredentials` — WebAuthn/security-key enrollment inventory for MFA method coverage reporting (medium)
+- [x] `/admin/v1/registered_devices` — registered device records for device-trust analysis (medium)
+- [ ] `/admin/v1/registered_devices/blocked` — devices blocked from Duo Desktop registration, the other half of device-trust analysis (medium)
 - [ ] `/admin/v1/bypass_codes` — bypass code issuance and usage counts - a standard security audit query (medium)
 - [ ] `/admin/v1/admin_roles` — role lookup resolving role assignments on the admins table we already sync (medium)
 - [ ] `/admin/v1/logs/offline_enrollment` — offline (MFA for Windows/Mac logon) enrollment event log, a log stream we do not carry (medium)
@@ -3414,10 +3417,10 @@ Today (8): `Contacts`, `Courses`, `Districts`, `Events`, `Schools`, `Sections`, 
 
 Diffed against: <https://raw.githubusercontent.com/Clever/swagger-api/master/v3.1.yml>
 
-- [ ] `Resources (GET /v3.1/resources)` — identify learning resources and compare their distribution across the district (medium)
-- [ ] `Resource users (GET /v3.1/resources/{id}/users)` — connect learning resources to students and teachers for access and allocation analysis (medium)
-- [ ] `Course resources (GET /v3.1/courses/{id}/resources)` — compare learning resource allocation across courses (medium)
-- [ ] `Section resources (GET /v3.1/sections/{id}/resources)` — connect classroom sections to assigned learning resources (medium)
+- [x] `Resources (GET /v3.1/resources)` — identify learning resources and compare their distribution across the district (medium)
+- [x] `Resource users (GET /v3.1/resources/{id}/users)` — connect learning resources to students and teachers for access and allocation analysis (medium)
+- [x] `Course resources (GET /v3.1/courses/{id}/resources)` — compare learning resource allocation across courses (medium)
+- [ ] `Section resources (GET /v3.1/sections/{id}/resources)` — connect classroom sections to assigned learning resources (medium) Skipped: Clever assigns resources only to courses, so this is Sections.course joined to course resources, at one request per section.
 
 Note: The official Swagger specification was parsed for all GET operations, including nested resource relationships. Section student and teacher IDs, school memberships, and contact relationships already occur in synced objects. The missing LMS resource relationships need requests for each parent. Availability depends on API version and district access.
 
@@ -3821,8 +3824,8 @@ Today (4): `batches`, `datasets`, `embed_jobs`, `models`
 Diffed against: <https://raw.githubusercontent.com/cohere-ai/cohere-developer-experience/main/cohere-openapi.yaml>
 
 - [x] `GET /v2/batches (ListBatches)` — batch inference jobs with status and token counts - the only remaining job/usage table not synced (medium)
-- [ ] `GET /v1/finetuning/finetuned-models/{id}/events (ListEvents)` — fine-tune job state-transition history; resolves how a synced finetuned_model reached its status (medium)
-- [ ] `GET /v1/finetuning/finetuned-models/{id}/training-step-metrics (ListTrainingStepMetrics)` — per-step training loss/accuracy for evaluating fine-tunes (medium)
+- [ ] `GET /v1/finetuning/finetuned-models/{id}/events (ListEvents)` — fine-tune job state-transition history; resolves how a synced finetuned_model reached its status (medium) Skipped: Cohere retired all fine-tuning on 2025-09-15 and the source already retired finetuned_models.
+- [ ] `GET /v1/finetuning/finetuned-models/{id}/training-step-metrics (ListTrainingStepMetrics)` — per-step training loss/accuracy for evaluating fine-tunes (medium) Skipped: Cohere retired all fine-tuning on 2025-09-15 and the source already retired finetuned_models.
 
 Note: Cohere's API is overwhelmingly POST inference (chat, embed, rerank, classify, summarize, tokenize) which is not warehouse material. Of the GET list endpoints in the spec, PostHog already syncs datasets, connectors, models, finetuned-models and embed-jobs; the three above are the genuine remainder. /v1/datasets/usage is a single-row quota reading and /v1/check-api-key is auth plumbing, both excluded.
 
@@ -4502,10 +4505,10 @@ Diffed against: <https://docs.datahub.com/docs/generated/metamodel/entities/char
 - [x] `assertion (and its assertionRunEvent results)` — data quality assertions and their pass/fail run history per dataset (high)
 - [x] `schemaField` — column-level entity — lookup resolving dataset fields for column-level lineage, tags and glossary term assignment (high)
 - [x] `dataset timeseries aspects: datasetProfile, datasetUsageStatistics, operation` — row counts, null/distinct column stats, query and user usage counts, and last-modified operations for the datasets we already sync (high)
-- [ ] `incident` — data incidents raised against datasets and jobs, with state transitions (medium)
-- [ ] `query` — SQL queries associated with datasets, the source of column-level lineage and usage (medium)
-- [ ] `mlModel, mlModelGroup, mlFeature, mlFeatureTable, mlPrimaryKey, mlModelDeployment` — ML metadata entities, entirely absent while their analytics counterparts are synced (medium)
-- [ ] `dataPlatformInstance` — lookup resolving the platform-instance URNs carried on datasets, charts and dashboards (medium)
+- [x] `incident` — data incidents raised against datasets and jobs, with state transitions (medium)
+- [x] `query` — SQL queries associated with datasets, the source of column-level lineage and usage (medium)
+- [x] `mlModel, mlModelGroup, mlFeature, mlFeatureTable, mlPrimaryKey, mlModelDeployment` — ML metadata entities, entirely absent while their analytics counterparts are synced (medium)
+- [x] `dataPlatformInstance` — lookup resolving the platform-instance URNs carried on datasets, charts and dashboards (medium)
 - [ ] `structuredProperty and businessAttribute` — lookup resolving custom structured property definitions applied across entities (medium)
 - [ ] `dataContract` — contract definitions and their assertion bindings per dataset (medium)
 - [ ] `application, service, api, semanticModel, metric` — newer catalog entity types not covered by the current set (low)
@@ -4539,18 +4542,18 @@ Re-audited 2026-11-19 against <https://raw.githubusercontent.com/dbt-labs/dbt-cl
 
 ## Debugbear — gaps
 
-Today (6): `Annotations`, `PageMetrics`, `Pages`, `Projects`, `RumMetrics`, `RumPageViews`
+Today (7): `Annotations`, `PageMetrics`, `Pages`, `Projects`, `QuickTests`, `RumMetrics`, `RumPageViews`
 
 Diffed against: <https://www.debugbear.com/docs/api>
 
 - [x] `GET /api/v1/project/{projectId}/rumMetrics` — real-user Core Web Vitals aggregates — DebugBear's headline product, with nothing synced today (high) — added as `rum_metrics`, one row per metric per day (`groupByTime=day`)
 - [x] `GET /api/v1/project/{projectId}/rumPageViews` — page-view-grain RUM data for slicing real-user performance by page, device and country (high) — added as `rum_page_views`
 - [x] `GET /api/v1/projects/{projectId}/pages` — lookup resolving the page IDs that every PageMetrics row is keyed on (URL, name, test settings) (high) — added as `pages`. That path is documented for POST only; the readable representation of a page is the `pages` array on each project in `GET /api/v1/projects`, which is where the table reads from.
-- [ ] `GET /api/v1/analysis/{analysisId}` — individual lab test results behind the aggregated page metrics, including test metadata and status (medium)
-- [ ] `GET /api/v1/analysis/{analysisId}/requests` — request-level waterfall breakdown — which resources drive the page weight and load time (medium)
+- [ ] `GET /api/v1/analysis/{analysisId}` — individual lab test results behind the aggregated page metrics, including test metadata and status (medium) — Skipped: no documented list endpoint returns analysis IDs; they come only from triggering a test, a webhook payload or a dashboard URL.
+- [ ] `GET /api/v1/analysis/{analysisId}/requests` — request-level waterfall breakdown — which resources drive the page weight and load time (medium) — Skipped: no documented list endpoint returns analysis IDs; they come only from triggering a test, a webhook payload or a dashboard URL.
 - [x] `GET /api/v1/project/{projectId}/annotations` — timeline annotations (deploy markers) needed to attribute metric changes to releases (medium) — added as `annotations`
-- [ ] `GET /api/v1/analysis/{analysisId}/lhr` — full Lighthouse report per test, including audit-level scores (low)
-- [ ] `GET /api/v1/project/{projectId}/quickTests` — one-off test results run outside monitored pages (low)
+- [ ] `GET /api/v1/analysis/{analysisId}/lhr` — full Lighthouse report per test, including audit-level scores (low) — Skipped: no documented list endpoint returns analysis IDs, and the response is one large Lighthouse JSON document per test, not table rows.
+- [x] `GET /api/v1/project/{projectId}/quickTests` — one-off test results run outside monitored pages (low) — added as `quick_tests` (full refresh, the 1000 most recent tests per project, the documented `limit` maximum)
 
 Note: Enumerated all five API areas from the docs index (/docs/api) and extracted paths from each sub-page: projects-api, lab-test-api, quick-tests-api, rum-api, timeline-annotation-api. Twelve documented paths in total; the source synced two when the sweep ran.
 
@@ -4692,7 +4695,7 @@ Note: The reference is llms.txt, which lists every V1 Resource API object as a L
 
 ## Descope — gaps
 
-Today (9): `AccessKeys`, `Analytics`, `Audit`, `Groups`, `Permissions`, `Roles`, `Tenants`, `UserHistory`, `Users`
+Today (13): `AccessKeys`, `Analytics`, `Audit`, `Groups`, `Permissions`, `Projects`, `Roles`, `SSOApplications`, `Tenants`, `ThirdPartyApplications`, `ThirdPartyConsents`, `UserHistory`, `Users`
 
 Diffed against: <https://docs.descope.com/examples/Descope_API.yaml>
 
@@ -4700,10 +4703,10 @@ Diffed against: <https://docs.descope.com/examples/Descope_API.yaml>
 - [x] `/v2/mgmt/user/history` — per-user authentication history — sign-in events, method and device, the core auth analytics fact (high)
 - [x] `/v1/mgmt/analytics/search` — Descope's own aggregated auth analytics (sign-ins, conversions) over a time range (high)
 - [x] `/v1/mgmt/group/all and /v1/mgmt/group/members (+ /v1/mgmt/group/member/all)` — tenant group membership — the user-to-group join table missing from users/tenants (medium)
-- [ ] `/v1/mgmt/projects/list` — project lookup so multi-project tenants can attribute users and audit rows (medium)
-- [ ] `/v1/mgmt/sso/idp/apps/load and /v1/mgmt/thirdparty/apps/load` — SSO and third-party application registry that resolves app IDs seen in audit events (medium)
-- [ ] `/v1/mgmt/thirdparty/consents/search` — user consent grants per third-party app — auditable authorization state (medium)
-- [ ] `/v1/mgmt/fga/relations (and /v1/mgmt/authz/re/*)` — fine-grained authorization relation tuples: who has access to what, beyond coarse roles (medium)
+- [x] `/v1/mgmt/projects/list` — project lookup so multi-project tenants can attribute users and audit rows (medium)
+- [x] `/v1/mgmt/sso/idp/apps/load and /v1/mgmt/thirdparty/apps/load` — SSO and third-party application registry that resolves app IDs seen in audit events (medium). Added as `SSOApplications` and `ThirdPartyApplications` (the paged `POST /v2/mgmt/thirdparty/apps/load`).
+- [x] `/v1/mgmt/thirdparty/consents/search` — user consent grants per third-party app — auditable authorization state (medium)
+- [ ] `/v1/mgmt/fga/relations (and /v1/mgmt/authz/re/*)` — fine-grained authorization relation tuples: who has access to what, beyond coarse roles (medium) Skipped: no operation lists all relation tuples; `POST /v1/mgmt/fga/relations` creates tuples, and the authz reads need a known target or resource.
 - [ ] `/v1/mgmt/agentic/identities/search` — agentic identity inventory for orgs using Descope's agentic hub (low)
 - [ ] `/v1/mgmt/user/passkeys/list and /v1/mgmt/user/trusteddevices/list` — per-user authenticator and trusted-device inventory for MFA adoption reporting (low)
 - [ ] `/v1/mgmt/descoper/list` — company-level admin users, useful for admin-action attribution in audit rows (low)
@@ -5096,7 +5099,7 @@ Note: Parsed the official method index and fetched the selected reference pages 
 
 ## Dynatrace — gaps
 
-Today (25): `applications`, `attacks`, `audit_logs`, `cloud_applications`, `custom_devices`, `databases`, `disks`, `entity_tags`, `entity_types`, `events`, `hosts`, `kubernetes_clusters`, `kubernetes_nodes`, `metric_data_points`, `metrics`, `problems`, `process_groups`, `queues`, `releases`, `security_problem_remediation_items`, `security_problems`, `services`, `slos`, `synthetic_executions`, `synthetic_monitors`
+Today (26): `applications`, `attacks`, `audit_logs`, `cloud_applications`, `custom_devices`, `databases`, `disks`, `entity_tags`, `entity_types`, `events`, `hosts`, `kubernetes_clusters`, `kubernetes_nodes`, `metric_data_points`, `metrics`, `problems`, `process_groups`, `queues`, `releases`, `security_problem_remediation_items`, `security_problems`, `services`, `slos`, `synthetic_executions`, `synthetic_locations`, `synthetic_monitors`
 
 Diffed against: <https://docs.dynatrace.com/docs/dynatrace-api/environment-api/metric-v2/get-data-points>
 
@@ -5105,13 +5108,13 @@ Diffed against: <https://docs.dynatrace.com/docs/dynatrace-api/environment-api/m
 - [x] `GET /api/v2/entities with entitySelector for types beyond HOST/SERVICE/APPLICATION/PROCESS_GROUP` — DATABASE, KUBERNETES_CLUSTER/NODE, CLOUD_APPLICATION, DISK, QUEUE and custom devices are all served by the same endpoint the source already calls, just with a different type selector (high)
 - [x] `GET /api/v1/synthetic/monitors` — synthetic monitor definitions - the availability side of the product is entirely absent (high)
 - [x] `GET /api/v2/synthetic/executions` — synthetic monitor execution results, the per-run success/duration facts you would actually chart (high)
-- [ ] `GET /api/v1/userSessionQueryLanguage/table` — RUM user sessions - session-level real-user data, currently only aggregate application entities are synced (medium)
+- [ ] `GET /api/v1/userSessionQueryLanguage/table` — RUM user sessions - session-level real-user data, currently only aggregate application entities are synced (medium). Skipped: caller-defined USQL query with no fixed schema, sampled and unstable pages, separate `DTAQLAccess` scope.
 - [x] `GET /api/v2/tags` — entity tag lookup; management-zone and tag dimensions are how Dynatrace users slice everything (medium)
 - [x] `GET /api/v2/releases` — release inventory joining deployed versions to entities, for change-vs-problem correlation (medium)
 - [x] `GET /api/v2/attacks` — application-security attack events, the transactional counterpart to the security_problems already synced (medium)
 - [x] `GET /api/v2/securityProblems/{id}/remediationItems` — per-vulnerability remediation items and their tracking state (medium)
-- [ ] `GET /api/v2/logs/search` — log records; high volume but the standard analytical join partner for problems and events (medium)
-- [ ] `GET /api/v2/synthetic/locations` — synthetic location lookup resolving the location IDs on executions (low)
+- [ ] `GET /api/v2/logs/search` — log records; high volume but the standard analytical join partner for problems and events (medium). Skipped: deprecated, capped at the first 1000 matches with no full listing, no record ID, Grail needs an OAuth token.
+- [x] `GET /api/v2/synthetic/locations` — synthetic location lookup resolving the location IDs on executions (low)
 
 `/api/v1/userSessionQueryLanguage/table` stays unticked: it runs a USQL query supplied by the caller and answers with `columnNames` plus positional `values` rows, so the table's schema is whatever the query asked for rather than anything the source can declare. Dynatrace also computes the result from a sample of the data when it needs to (`extrapolationLevel`), and paginates it by `pageOffset` over a live result set, so the rows are neither complete nor stable between pages. It needs a different token scope (`DTAQLAccess`) from every other endpoint here. A user who wants this should point the custom REST source at it with their own query.
 
@@ -5503,8 +5506,8 @@ Today (3): `latest`, `symbols`, `timeseries`
 
 Diffed against: <https://exchangeratesapi.io/documentation/>
 
-- [ ] `GET /v1/fluctuation` — start/end rate plus absolute and percent change per currency over a window - a distinct dataset, not derivable without extra math (medium)
-- [ ] `GET /v1/{YYYY-MM-DD} (historical rates)` — point-in-time rates for a single date; cheaper than a timeseries pull for date-keyed joins (low)
+- [ ] `GET /v1/fluctuation` — start/end rate plus absolute and percent change per currency over a window - a distinct dataset, not derivable without extra math (medium). Skipped: Business-plan-only calculator over a caller-chosen window; every plan that has it also has `timeseries`, and its values are the timeseries rates at the window ends plus arithmetic.
+- [x] `GET /v1/{YYYY-MM-DD} (historical rates)` — point-in-time rates for a single date; cheaper than a timeseries pull for date-keyed joins (low)
 
 Note: Tiny API - the documented endpoints are symbols, latest, historical, convert, timeseries and fluctuation. `convert` is a calculator (amount in, amount out) rather than a queryable collection, so it is deliberately excluded. Coverage is close to proportionate.
 
@@ -5598,7 +5601,7 @@ Re-audit 2026-11-19: could not verify. developers.faire.com returns a Cloudflare
 
 ## Fastly — **thin**
 
-Today (17): `acl_entries`, `ai_usage_metrics`, `billing_usage_metrics`, `current_user`, `dictionary_items`, `historical_stats`, `invoices`, `origin_inspector`, `platform_metrics`, `pops`, `service_acls`, `service_authorizations`, `service_backends`, `service_dictionaries`, `service_domains`, `service_versions`, `services`
+Today (21): `acl_entries`, `ai_usage_metrics`, `billing_usage_metrics`, `current_user`, `customer`, `dictionary_items`, `domain_inspector`, `events`, `historical_stats`, `invoices`, `origin_inspector`, `platform_metrics`, `pops`, `service_acls`, `service_authorizations`, `service_backends`, `service_dictionaries`, `service_domains`, `service_versions`, `services`, `users`
 
 Diffed against: <https://www.fastly.com/documentation/reference/api/>
 
@@ -5608,9 +5611,9 @@ Diffed against: <https://www.fastly.com/documentation/reference/api/>
 - [x] `acls/acl-entry` — lookup table - the IP entries inside the service_acls we already sync (high)
 - [x] `account/invoices` — billed amounts per period for cost reporting (high)
 - [x] `metrics-stats/origin-inspector` — origin-level latency, status and byte breakdowns (medium)
-- [ ] `metrics-stats/domain-inspector` — per-domain request and error breakdowns, the natural dimension for service_domains (medium)
-- [ ] `account/events` — account audit event log - who changed what and when (medium)
-- [ ] `account/customer (and its users list)` — lookup resolving customer ids on services and users; today only current_user is synced (medium)
+- [x] `metrics-stats/domain-inspector` — per-domain request and error breakdowns, the natural dimension for service_domains (medium)
+- [x] `account/events` — account audit event log - who changed what and when (medium)
+- [x] `account/customer (and its users list)` — lookup resolving customer ids on services and users; today only current_user is synced (medium)
 - [x] `account/service-authorization` — user-to-service permission membership table (medium)
 - [x] `utils/pops` — lookup resolving POP/datacenter codes that appear in stats and inspector breakdowns (medium)
 - [x] `ai-runtime-control/usage-metrics` — AI gateway request, session and token usage per virtual key, provider and model (medium)
@@ -6900,11 +6903,11 @@ Diffed against: <https://docs.growthbook.io/openapi.yaml>
 - [x] `Experiment results (GET /v1/experiments/results; GET /v1/experiments/{id}/results)` — analyze measured lift, uncertainty, sample sizes, and variation performance beyond experiment metadata and result summaries (high). Added as `experiment_results` from the list endpoint, which returns each experiment's latest snapshot; the per-experiment endpoint is only needed for older phases or dimension breakdowns
 - [x] `Teams (GET /v1/teams)` — resolve team IDs on synced members and compare experiment ownership across named teams (high)
 - [x] `Namespaces (GET /v1/namespaces)` — resolve namespace references in feature rules and explain mutually exclusive experiment allocation (high)
-- [ ] `Feature revisions (GET /v2/feature-revisions; GET /v1/revisions)` — track feature rule changes, approval state, and rollout history instead of keeping only current feature definitions (medium)
-- [ ] `Contextual Bandits (GET /v1/contextual-bandits; GET /v1/contextual-bandits/{id}/results)` — compare adaptive allocation and measured rewards across contexts and optimization strategies (medium)
+- [x] `Feature revisions (GET /v2/feature-revisions; GET /v1/revisions)` — track feature rule changes, approval state, and rollout history instead of keeping only current feature definitions (medium). Added as `feature_revisions` from the v2 route; the v1 route is deprecated
+- [x] `Contextual Bandits (GET /v1/contextual-bandits; GET /v1/contextual-bandits/{id}/results)` — compare adaptive allocation and measured rewards across contexts and optimization strategies (medium). Added as `contextual_bandits` and `contextual_bandit_results` (one row per bandit, fanned out from the list)
 - [x] `Holdouts (GET /v1/holdouts)` — identify persistent control groups and explain long-term exposure differences across experiments (medium)
-- [ ] `Saved-group revisions (GET /v1/saved-groups-revisions)` — track targeting group changes and explain changes in experiment eligibility over time (medium)
-- [ ] `Reports (GET /v1/reports)` — bring saved analysis definitions and reporting context into portfolio comparisons (medium)
+- [x] `Saved-group revisions (GET /v1/saved-groups-revisions)` — track targeting group changes and explain changes in experiment eligibility over time (medium). Added as `saved_group_revisions`
+- [x] `Reports (GET /v1/reports)` — bring saved analysis definitions and reporting context into portfolio comparisons (medium). Added as `reports`
 
 Note: Parsed all GET operations in the official OpenAPI specification, including nested experiment and revision resources. Compared them with the twelve static source tables; experiment records contain result summaries rather than full statistical results. Feature revision routes must match the selected feature API version, and contextual bandit results need parent fan-out. Excluded SDK connection plumbing, settings, hooks, and schema introspection.
 
@@ -10640,7 +10643,7 @@ Diffed against: <https://api-docs.omnisend.com/llms.txt>
 - [x] `POST /analytics/reports (Reports)` — Same metric family grouped by send date with campaign/automation dimensions, so campaigns can be ranked by performance rather than just listed (high)
 - [x] `GET /segments and GET /segments/{segmentID}/statistics` — Segment definitions plus member counts — the lookup that resolves the segment ids automations and campaigns target (high)
 - [x] `GET /automations (list automation workflows)` — Automated flows are the other half of Omnisend sending volume; only one-off campaigns are synced today (high)
-- [ ] `GET /brands/current` — Single-row account/brand context (currency, store connection) that makes revenue figures interpretable (low)
+- [x] `GET /brands/current` — Single-row account/brand context (currency, store connection) that makes revenue figures interpretable (low)
 
 Note: The connector targets v3 (https://api.omnisend.com/v3). The gaps above are on the current 2026-03-15 version (header-based versioning, base https://api.omnisend.com/api/), which added Segments, Automations, Analytics, Email Templates and Images — so closing them means reaching into a newer API version, not just adding v3 paths. Events are write-only (POST /events), so there is no queryable event stream. Email templates, universal layouts, images and batches were excluded as assets/plumbing.
 
@@ -11331,7 +11334,7 @@ Note: The source syncs 8 tables. Transactions, rewards, and the deal and lead sa
 
 ## PayFit — gaps
 
-Today (8): `absences`, `accounting_entries`, `collaborators`, `company`, `contracts`, `contracts_worked_time`, `payroll_status`, `payslips`
+Today (11): `absences`, `accounting_entries`, `collaborators`, `company`, `contracts`, `contracts_worked_time`, `health_insurance_contracts`, `meal_vouchers`, `payroll_status`, `payslips`, `provident_fund_contracts`
 
 Diffed against: <https://developers.payfit.io/llms.txt>
 
@@ -11339,26 +11342,26 @@ Diffed against: <https://developers.payfit.io/llms.txt>
 - [x] `/companies/{companyId}/accounting-v2` — payroll accounting entries broken down by analytical code and employee, the finance-facing dataset (high)
 - [x] `/companies/{companyId}` — company lookup resolving the company ID every other table is scoped by (medium)
 - [x] `/companies/{companyId}/payroll-status` — payroll state per pay period, needed to know which periods are final (medium)
-- [ ] `/companies/{companyId}/collaborators/meal-vouchers` — per-month meal voucher entitlements per collaborator (FR) (medium)
-- [ ] `/companies/{companyId}/health-insurance-contracts` — benefit contract lookup joined to employee contracts already synced (medium)
-- [ ] `/companies/{companyId}/provident-fund-contracts` — provident fund contract lookup, same join as health insurance (low)
-- [ ] `/companies/{companyId}/payment-files` — monthly payment file for reconciling payslips against disbursements (low)
+- [x] `/companies/{companyId}/collaborators/meal-vouchers` — per-month meal voucher entitlements per collaborator (FR) (medium)
+- [x] `/companies/{companyId}/health-insurance-contracts` — benefit contract lookup joined to employee contracts already synced (medium)
+- [x] `/companies/{companyId}/provident-fund-contracts` — provident fund contract lookup, same join as health insurance (low)
+- [ ] `/companies/{companyId}/payment-files` — monthly payment file for reconciling payslips against disbursements (low) Skipped: returns a binary file (application/octet-stream), not JSON rows.
 
 Note: Exact paths confirmed by fetching the per-operation .md pages, which embed the OpenAPI fragment (base https://partner-api.payfit.com). Several endpoints are country-scoped (FR/UK only), which limits some of these for non-FR customers.
 
 ## PayMongo — **thin**
 
-Today (8): `invoices`, `links`, `payments`, `payout_transactions`, `payouts`, `refunds`, `subscriptions`, `webhooks`
+Today (11): `customers`, `invoices`, `ledger_transactions`, `links`, `payments`, `payout_transactions`, `payouts`, `refunds`, `subscription_plans`, `subscriptions`, `webhooks`
 
 Diffed against: <https://docs.paymongo.com/llms.txt>
 
 - [x] `Payout Transactions (GET /v1/payouts/{id}/transactions)` — reconcile payouts against payments, refunds, disputes, and other settlement entries (high)
-- [ ] `Net Revenue (GET /v2/analytics/net_revenue; GET /v2/analytics/net_revenue_breakdown)` — measure revenue after fees, taxes, disputes, and adjustments (high)
+- [ ] `Net Revenue (GET /v2/analytics/net_revenue; GET /v2/analytics/net_revenue_breakdown)` — measure revenue after fees, taxes, disputes, and adjustments (high) Skipped: on 2026-11-30 the docs index (llms.txt) had no reference page for these routes or for accounts-api.paymongo.com; only a dashboard guide covers net revenue.
 - [x] `Subscriptions (GET /v1/subscriptions)` — measure recurring revenue, subscription growth, and churn (high)
 - [x] `Invoices (GET /v1/invoices)` — track unpaid, overdue, and paid invoices for receivables analysis (high)
-- [ ] `Customers (GET /v1/customers)` — analyze customer cohorts and connect customer records to subscription activity (medium)
-- [ ] `Subscription Plans (GET /v1/subscriptions/plans)` — compare subscription pricing, billing intervals, and plan performance (medium)
-- [ ] `Ledger Transactions (GET /v1/ledger_transactions)` — analyze accounting transactions and their debit and credit entries (medium)
+- [x] `Customers (GET /v1/customers)` — analyze customer cohorts and connect customer records to subscription activity (medium)
+- [x] `Subscription Plans (GET /v1/subscriptions/plans)` — compare subscription pricing, billing intervals, and plan performance (medium)
+- [x] `Ledger Transactions (GET /v1/ledger_transactions)` — analyze accounting transactions and their debit and credit entries (medium)
 - [ ] `Ledger Accounts (GET /v1/ledger_accounts)` — group ledger activity by account and compare account balances (medium)
 - [ ] `Fraud Scores (GET /v1/fraud/scores)` — compare fraud risk scores with payment outcomes and refunds (medium)
 - [ ] `Customer Payment Methods (GET /v1/customers/{id}/payment_methods)` — analyze saved payment methods and customer payment preferences (medium)
@@ -11439,11 +11442,11 @@ Diffed against: <https://pennylane.readme.io/llms.txt>
 - [x] `Customer invoice lines (GET /customer_invoices/{customer_invoice_id}/invoice_lines)` — line items per customer invoice for revenue by product and VAT rate; fan-out per invoice (high)
 - [x] `Supplier invoice lines (GET /supplier_invoices/{supplier_invoice_id}/invoice_lines)` — line items per supplier invoice for spend analysis; fan-out per invoice (high)
 - [x] `Customer invoice payments (GET /customer_invoices/{customer_invoice_id}/payments)` — payment records per customer invoice for collection timing; fan-out per invoice (high)
-- [ ] `Trial balance (GET /trial_balance)` — debit, credit and balance per ledger account for a period, a core accounting report (medium)
-- [ ] `Customer invoice installments (GET /customer_invoices/{customer_invoice_id}/installments)` — scheduled payment installments per invoice, for expected cash flow (medium)
+- [ ] `Trial balance (GET /trial_balance)` — debit, credit and balance per ledger account for a period, a core accounting report (medium) Skipped: a report that needs a required `period_start`/`period_end` and returns rows with no record id, not a list of records.
+- [x] `Customer invoice installments (GET /customer_invoices/{customer_invoice_id}/installments)` — scheduled payment installments per invoice, for expected cash flow (medium)
 - [x] `Customer contacts (GET /customers/{customer_id}/contacts)` — contact people per synced customer; fan-out per customer (medium)
-- [ ] `Bank establishments (GET /bank_establishments)` — lookup of the banks behind the bank accounts we sync (medium)
-- [ ] `Customer invoice comments (GET /customer_invoices/{customer_invoice_id}/comments)` — comments on customer invoices; fan-out per invoice (low)
+- [x] `Bank establishments (GET /bank_establishments)` — lookup of the banks behind the bank accounts we sync (medium)
+- [x] `Customer invoice comments (GET /customer_invoices/{customer_invoice_id}/comments)` — comments on customer invoices; fan-out per invoice (low)
 - [ ] `Customer invoice templates (GET /customer_invoice_templates)` — lookup for invoice template references (low)
 - [ ] `SEPA and GoCardless mandates (GET /sepa_mandates; GET /gocardless_mandates)` — direct debit mandates per customer for collection analysis (low)
 
@@ -12237,14 +12240,14 @@ Note: docs.qualys.com is a RoboHelp frameset that yields no endpoint list to cur
 
 ## Quo — gaps
 
-Today (8): `calls`, `contact_custom_fields`, `contact_notes`, `contacts`, `conversations`, `messages`, `phone_numbers`, `users`
+Today (12): `call_recordings`, `call_transcripts`, `call_voicemails`, `calls`, `contact_custom_fields`, `contact_notes`, `contacts`, `conversations`, `messages`, `phone_numbers`, `tasks`, `users`
 
 Diffed against: <https://www.quo.com/docs/mdx/api-reference/openapi.md>
 
-- [ ] `Tasks (GET /v1/tasks)` — track follow-up work, completion, due dates, and assigned users across conversations (medium)
-- [ ] `Call transcriptions (GET /v1/call-transcripts/{id})` — analyze customer requests and call content alongside existing call records (medium)
-- [ ] `Call recordings (GET /v1/call-recordings/{callId})` — measure recording availability, segment duration, and processing failures for calls (medium)
-- [ ] `Call voicemails (GET /v1/call-voicemails/{callId})` — analyze missed-call messages and voicemail processing outcomes (medium)
+- [x] `Tasks (GET /v1/tasks)` — track follow-up work, completion, due dates, and assigned users across conversations (medium)
+- [x] `Call transcriptions (GET /v1/call-transcripts/{id})` — analyze customer requests and call content alongside existing call records (medium)
+- [x] `Call recordings (GET /v1/call-recordings/{callId})` — measure recording availability, segment duration, and processing failures for calls (medium)
+- [x] `Call voicemails (GET /v1/call-voicemails/{callId})` — analyze missed-call messages and voicemail processing outcomes (medium)
 - [x] `Contact notes (GET /contacts/{contactId}/notes)` — the notes your team keeps on each contact, joinable to the contacts table (medium)
 
 Note: The official v1 OpenAPI specification was fetched with curl and its GET operations were compared with both source version maps. Call artifacts need requests for each call, and transcripts require a Business or Scale plan. The dated calls table already requests summaries, so summaries are excluded as a general gap. Webhooks and write operations are excluded.
@@ -13328,24 +13331,24 @@ Re-audited 2026-11-19 against: <https://www.servicenow.com/docs/api/khub/maps/q4
 
 - [x] `Journal entries: comments and work notes (GET /api/now/table/sys_journal_field)` — Comments and work notes on incidents, changes and requested items already synced; join on element_id and element to see the conversation and first-response times (high)
 - [x] `CI relationships (GET /api/now/table/cmdb_rel_ci)` — Parent and child links between configuration items already synced; needed for impact and dependency analysis across incidents and changes (high)
-- [ ] `Catalog items (GET /api/now/table/sc_cat_item)` — Lookup for the catalog item referenced on requested_items and catalog_tasks, so request volume can be grouped by item (medium)
-- [ ] `Approvals (GET /api/now/table/sysapproval_approver)` — Approver, state and decision time for change requests and requested items; shows approval delays (medium)
+- [x] `Catalog items (GET /api/now/table/sc_cat_item)` — Lookup for the catalog item referenced on requested_items and catalog_tasks, so request volume can be grouped by item (medium)
+- [x] `Approvals (GET /api/now/table/sysapproval_approver)` — Approver, state and decision time for change requests and requested items; shows approval delays (medium)
 - [x] `Locations (GET /api/now/table/cmn_location)` — Lookup for the location field on users, assets and configuration items (medium)
 - [x] `Companies (GET /api/now/table/core_company)` — Lookup for company references on users, assets and vendors (medium)
-- [ ] `User roles (GET /api/now/table/sys_user_has_role)` — Role grants per user; supports access audits next to the users table (low)
+- [x] `User roles (GET /api/now/table/sys_user_has_role)` — Role grants per user; supports access audits next to the users table (low)
 
 Note (2026-11-19): Used the ServiceNow docs content API (khub) and confirmed each table name in a Zurich or Australia docs page: sys_journal_field (retrieving journal entries), cmdb_rel_ci (CI relationships in the CMDB), sc_cat_item (Service Catalog and CSDM tables), sysapproval_approver (approvals reference), cmn_location, core_company and sys_user_has_role. All use the generic Table API, so each is a one-line settings entry like the existing tables. sys_journal_field can be large, so use the sys_created_on cursor. Field-level audit history (sys_audit) and cmn_department were not confirmed in docs and are left out.
 
 ## sevDesk (sevDesk GmbH) — gaps
 
-Today (12): `CheckAccount`, `CheckAccountTransaction`, `Contact`, `CreditNote`, `CreditNotePos`, `Invoice`, `InvoicePos`, `Order`, `OrderPos`, `Part`, `Voucher`, `VoucherPos`
+Today (17): `AccountingContact`, `CheckAccount`, `CheckAccountTransaction`, `CommunicationWay`, `Contact`, `ContactAddress`, `ContactCustomField`, `ContactCustomFieldSetting`, `CreditNote`, `CreditNotePos`, `Invoice`, `InvoicePos`, `Order`, `OrderPos`, `Part`, `Voucher`, `VoucherPos`
 
 Diffed against: <https://api.sevdesk.de/openapi.yaml>
 
-- [ ] `AccountingContact (GET /api/v1/AccountingContact)` — connect customer and supplier records to debtor and creditor account numbers for accounting reconciliation (medium)
-- [ ] `ContactAddress (GET /api/v1/ContactAddress)` — group customers and suppliers by billing location and geography (medium)
-- [ ] `CommunicationWay (GET /api/v1/CommunicationWay)` — join contacts to email addresses and phone numbers for customer analysis (medium)
-- [ ] `ContactCustomField and definitions (GET /api/v1/ContactCustomField; GET /api/v1/ContactCustomFieldSetting)` — group customer revenue by custom attributes, with field names available to interpret each value (medium)
+- [x] `AccountingContact (GET /api/v1/AccountingContact)` — connect customer and supplier records to debtor and creditor account numbers for accounting reconciliation (medium)
+- [x] `ContactAddress (GET /api/v1/ContactAddress)` — group customers and suppliers by billing location and geography (medium)
+- [x] `CommunicationWay (GET /api/v1/CommunicationWay)` — join contacts to email addresses and phone numbers for customer analysis (medium)
+- [x] `ContactCustomField and definitions (GET /api/v1/ContactCustomField; GET /api/v1/ContactCustomFieldSetting)` — group customer revenue by custom attributes, with field names available to interpret each value (medium)
 - [ ] `Tag (GET /api/v1/Tag)` — provide named business classifications for analysis of tagged records (medium)
 - [ ] `TagRelation (GET /api/v1/TagRelation)` — connect tags to records for customer and document segmentation (medium)
 - [ ] `Order discounts (GET /api/v1/Order/{orderId}/getDiscounts)` — analyze discount amounts and their effects on quoted order values (medium)
@@ -14269,18 +14272,18 @@ Note: The swagger.json is public at https://api.stackoverflowteams.com/v3/swagge
 
 ## Statsig — gaps
 
-Today (12): `audit_logs`, `autotunes`, `dynamic_configs`, `experiments`, `gates`, `holdouts`, `layers`, `metrics`, `param_stores`, `segments`, `teams`, `users`
+Today (15): `audit_logs`, `autotunes`, `dynamic_configs`, `experiments`, `gates`, `holdouts`, `layers`, `metrics`, `param_stores`, `release_pipelines`, `segments`, `tags`, `teams`, `unit_id_types`, `users`
 
 Diffed against: <https://api.statsig.com/openapi/20240601.json>
 
 - [x] `Holdouts (GET /console/v1/holdouts)` — holdout definitions and population percentages, to explain why users are excluded from experiments and gates we already sync (high)
 - [x] `Teams (GET /console/v1/users/teams)` — lookup for team ownership carried on gates, experiments, layers and segments (high)
-- [ ] `Tags (GET /console/v1/tags)` — lookup for the tags carried on gates, experiments and other entities (medium)
+- [x] `Tags (GET /console/v1/tags)` — lookup for the tags carried on gates, experiments and other entities (medium)
 - [x] `Param stores (GET /console/v1/param_stores)` — remote parameter stores that map parameters to gates and experiments (medium)
 - [x] `Autotunes (GET /console/v1/autotunes)` — bandit experiments, a sibling of the experiments table (medium)
-- [ ] `Events (GET /console/v1/events)` — catalog of logged event names, to join metric definitions to event sources (medium)
-- [ ] `Release pipelines (GET /console/v1/release_pipelines)` — staged rollout definitions attached to gates (low)
-- [ ] `Unit ID types (GET /console/v1/unit_id_types)` — lookup for the ID type used by gates, experiments and layers (low)
+- [ ] `Events (GET /console/v1/events)` — catalog of logged event names, to join metric definitions to event sources (medium) Skipped: returns a rolling sample of recent raw events, not an event-name catalog, and has no stable key.
+- [x] `Release pipelines (GET /console/v1/release_pipelines)` — staged rollout definitions attached to gates (low)
+- [x] `Unit ID types (GET /console/v1/unit_id_types)` — lookup for the ID type used by gates, experiments and layers (low)
 - [ ] `Roles (GET /console/v1/roles)` — role definitions, to resolve the roles carried on users (low)
 - [ ] `Topline alerts (GET /console/v1/alerts)` — metric alert definitions; events are under /alerts/{id}/events (low)
 
@@ -14727,10 +14730,10 @@ Diffed against: <https://teamcity.jetbrains.com/app/rest/swagger.json>
 - ~~`problems` — problem lookup table resolving the problem IDs carried by problem_occurrences we already sync (high)~~ — skipped: `/problems` has no list-all locator (only `id:` or currently failing/muted problems of a project), and `problem_occurrences` already carries each problem's id, type and identity
 - [x] `users` — user lookup resolving build triggeredBy, change authors and investigation assignees (high). Added as `users` (full refresh, off by default: it needs the global View user profile permission)
 - [x] `builds/{buildLocator}/statistics` — per-build metric values (duration, queue time, artifact size, coverage) — TeamCity's headline build metrics, not present on the build object (high). Added as `build_statistics` (fan-out over finished builds, incremental on the build finish date)
-- [ ] `investigations` — who owns each failing build/test and its state — failure-ownership analysis (medium)
-- [ ] `mutes` — muted tests/problems, required to compute a truthful failure rate from test_occurrences (medium)
-- [ ] `agentPools` — lookup grouping agents we already sync into pools for capacity analysis (medium)
-- [ ] `vcs-root-instances` — resolves the per-build-config VCS root instance and repository state that builds and changes reference (medium)
+- [x] `investigations` — who owns each failing build/test and its state — failure-ownership analysis (medium). Added as `investigations` (full refresh; FIXED and GIVEN_UP investigations stay listed, `state` tells them apart)
+- [x] `mutes` — muted tests/problems, required to compute a truthful failure rate from test_occurrences (medium). Added as `mutes` (full refresh: unmuted items leave the list)
+- [x] `agentPools` — lookup grouping agents we already sync into pools for capacity analysis (medium). Added as `agent_pools` (full refresh, unpaginated)
+- [x] `vcs-root-instances` — resolves the per-build-config VCS root instance and repository state that builds and changes reference (medium). Added as `vcs_root_instances` (full refresh; connection `properties` not synced)
 - [ ] `buildTypes/{btLocator}/branches` — branch dimension for per-branch build success/duration breakdowns (medium)
 - [ ] `userGroups` — group membership lookup for user-level roll-ups (low)
 - [ ] `audit` — server-side change history (config edits, permission changes) (low)
@@ -14902,10 +14905,10 @@ Diffed against: <https://api-docs.tenjin.com/assets/index-BBavDbPH.js>
 
 - [x] `Cohort retention and revenue reports (GET /v2/reports/spend?metrics=users_1d,sessions_1d,retention_1d,revenues_1d,roas_1d)` — measure retention and return on advertising spend, which the fixed spend metric set cannot produce (high)
 - [x] `Spend by campaign and country (GET /v2/reports/spend?group_by=campaign,country)` — compare acquisition costs and conversion rates across countries within each campaign (medium)
-- [ ] `Spend by creative (GET /v2/reports/spend?group_by=creative)` — compare creative performance and identify inefficient advertising spend (medium)
+- [x] `Spend by creative (GET /v2/reports/spend?group_by=creative)` — compare creative performance and identify inefficient advertising spend (medium)
 - [x] `Ad revenue by placement (GET /v2/reports/ad_revenue?group_by=ad_placement)` — compare monetization revenue and efficiency across advertising placements (medium)
-- [ ] `SKAN Apple reports (GET /v2/reports/skan_apple)` — analyze Apple-sourced SKAdNetwork postbacks alongside network-sourced reports (medium)
-- [ ] `Campaigns (GET /v2/campaigns)` — add campaign metadata and account relationships to daily campaign performance reports (medium)
+- [x] `SKAN Apple reports (GET /v2/reports/skan_apple)` — analyze Apple-sourced SKAdNetwork postbacks alongside network-sourced reports (medium)
+- [x] `Campaigns (GET /v2/campaigns)` — add campaign metadata and account relationships to daily campaign performance reports (medium)
 
 Note: The official documentation bundle embeds both version 2.0.1 OpenAPI specifications and the metric definitions. Existing report rows already include app, campaign, and channel names. Cohort, geographic, creative, and placement gaps require new report shapes on existing endpoints. Campaign metadata requires Campaign Management access; callback configuration is excluded.
 
@@ -16350,10 +16353,10 @@ Diffed against: <https://help.xmatters.com/xmapi/index.html>
 - [x] `services (GET /api/xm/1/services)` — lookup resolving the service referenced by incidents and signals (high)
 - [x] `event user deliveries (GET /api/xm/1/events/{id}/user-deliveries)` — per-recipient delivery and response outcomes for each event (medium)
 - [x] `signals (GET /api/xm/1/signals)` — the raw inbound alerts that events are created from (medium)
-- [ ] `shift members (GET /api/xm/1/groups/{id}/shifts/{id}/members)` — who is rostered on each shift, with rotation order (medium)
-- [ ] `on-call summary (GET /api/xm/1/on-call-summary)` — aggregated on-call load per person and group (medium)
-- [ ] `forms (GET /api/xm/1/forms)` — lookup resolving the form id carried on events and scenarios (medium)
-- [ ] `changes (GET /api/xm/1/changes)` — Change Intelligence records, used to correlate deploys with incidents (medium)
+- [x] `shift members (GET /api/xm/1/groups/{id}/shifts/{id}/members)` — who is rostered on each shift, with rotation order (medium)
+- [x] `on-call summary (GET /api/xm/1/on-call-summary)` — aggregated on-call load per person and group (medium)
+- [x] `forms (GET /api/xm/1/forms)` — lookup resolving the form id carried on events and scenarios (medium)
+- [x] `changes (GET /api/xm/1/changes)` — Change Intelligence records, used to correlate deploys with incidents (medium)
 
 Note: Also unsynced but lower value: /service-dependencies, /event-suppressions, /temporary-absences, /subscriptions/{id}/subscribers, /people/{id}/group-memberships, /groups/{id}/supervisors, /device-types, /device-names, /conference-bridges. The audits and events endpoints are timeframe-based historical queries that need an explicit permission on the API user, which is worth flagging when implementing.
 
@@ -16462,11 +16465,11 @@ Today (16): `audience_retention`, `channel_daily`, `concurrent_viewers`, `demogr
 Diffed against: <https://developers.google.com/youtube/analytics/channel_reports>
 
 - [x] `Videos (GET /youtube/v3/videos, part=snippet,contentDetails)` — resolve video IDs in top_videos to titles, publication dates, durations, and content categories (high)
-- [ ] `Estimated revenue reports (GET /v2/reports, metrics=estimatedRevenue,estimatedAdRevenue,estimatedRedPartnerRevenue)` — measure channel earnings and revenue trends that the existing viewing reports cannot produce (high)
+- [ ] `Estimated revenue reports (GET /v2/reports, metrics=estimatedRevenue,estimatedAdRevenue,estimatedRedPartnerRevenue)` — measure channel earnings and revenue trends that the existing viewing reports cannot produce (high). Skipped: needs the `yt-analytics-monetary.readonly` scope, which the source's Google OAuth client does not request.
 - [x] `Audience retention (GET /v2/reports, dimensions=elapsedVideoTimeRatio)` — identify where viewers leave or replay each video, beyond its average viewing duration (high)
 - [x] `Traffic source detail (GET /v2/reports, dimensions=insightTrafficSourceDetail)` — identify search terms, referring sites, and related videos behind broad traffic source totals (medium)
 - [x] `Playlist reports (GET /v2/reports, filters=playlist=={playlist_id})` — measure playlist starts, viewing time, and views per start to compare playlist performance (medium)
-- [ ] `Ad performance by ad type (GET /v2/reports, dimensions=adType)` — compare advertising impressions, gross revenue, and CPM across ad formats (medium)
+- [ ] `Ad performance by ad type (GET /v2/reports, dimensions=adType)` — compare advertising impressions, gross revenue, and CPM across ad formats (medium). Skipped: needs the `yt-analytics-monetary.readonly` scope, which the source's Google OAuth client does not request.
 - [x] `Concurrent viewers (GET /v2/reports, dimensions=livestreamPosition)` — analyze live audience peaks and viewing patterns during each broadcast (medium)
 - [x] `Membership cancellations (GET /v2/reports, dimensions=membershipsCancellationSurveyReason)` — explain channel membership churn using cancellation reasons and response counts (medium)
 

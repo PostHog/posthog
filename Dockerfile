@@ -172,8 +172,11 @@ ENV UV_PROJECT_ENVIRONMENT=/python-runtime
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
     "build-essential" \
+    "bzip2" \
+    "curl" \
     "git" \
     "libpq-dev" \
+    "libssl-dev" \
     "libxmlsec1=1.2.37-2" \
     "libxmlsec1-dev=1.2.37-2" \
     "libffi-dev" \
@@ -182,9 +185,28 @@ RUN apt-get update && \
     && \
     rm -rf /var/lib/apt/lists/*
 
+# pymssql is built from source below and links this FreeTDS statically, in place of the copy in its wheels.
+# Bumping FREETDS_VERSION also needs the uv cache id below changed, or uv reuses the pymssql wheel it built before.
+ARG FREETDS_VERSION=1.5.22
+ARG FREETDS_SHA256=b31cbc50f9e2ad4adf8dd3958807e4e7b8f4e588b080f8dbddbe465ceefb9231
+# Setting CFLAGS drops autoconf's default -O2, so the optimisation and hardening flags are spelled out.
+# The nm check fails the build if the stack protector did not make it into the archive.
+RUN curl -fsSL -o /tmp/freetds.tar.bz2 "https://github.com/FreeTDS/freetds/releases/download/v${FREETDS_VERSION}/freetds-${FREETDS_VERSION}.tar.bz2" && \
+    echo "${FREETDS_SHA256}  /tmp/freetds.tar.bz2" | sha256sum -c - && \
+    mkdir /tmp/freetds && \
+    tar -xjf /tmp/freetds.tar.bz2 -C /tmp/freetds --strip-components=1 && \
+    cd /tmp/freetds && \
+    CFLAGS="-fPIC -O2 -fstack-protector-strong" CPPFLAGS="-D_FORTIFY_SOURCE=2" ./configure --prefix=/opt/freetds \
+        --enable-msdblib --disable-server --disable-pool --disable-odbc --disable-apps \
+        --with-openssl=yes --with-gnutls=no --enable-static --disable-shared && \
+    make -j"$(nproc)" && \
+    make install && \
+    nm /opt/freetds/lib/libsybdb.a | grep -c __stack_chk_fail >/dev/null && \
+    rm -rf /tmp/freetds /tmp/freetds.tar.bz2
+
 # Install Python dependencies using cache mount for faster rebuilds
-# Cache ID includes libxmlsec1 version to bust cache when system library changes
-RUN --mount=type=cache,id=uv-libxmlsec1.2.37-2,target=/root/.cache/uv \
+# Cache ID includes the libxmlsec1 and FreeTDS versions to bust cache when a system library changes
+RUN --mount=type=cache,id=uv-libxmlsec1.2.37-2-freetds1.5.22,target=/root/.cache/uv \
     --mount=type=bind,source=uv.lock,target=uv.lock \
     --mount=type=bind,source=pyproject.toml,target=pyproject.toml \
     --mount=type=bind,source=tools/hogli,target=tools/hogli \
@@ -194,10 +216,15 @@ RUN --mount=type=cache,id=uv-libxmlsec1.2.37-2,target=/root/.cache/uv \
     # copies it into the venv so the image never depends on this bind mount's path surviving.
     --mount=type=bind,source=packages/owners-yaml,target=packages/owners-yaml \
     --mount=type=bind,source=packages/personhog-proto,target=packages/personhog-proto \
-    uv sync --locked --no-dev --no-editable --no-install-project --no-binary-package lxml --no-binary-package xmlsec
+    # The FreeTDS build above has no Kerberos support, so pymssql must not link krb5.
+    PYMSSQL_FREETDS=/opt/freetds LINK_KRB5=NO \
+    uv sync --locked --no-dev --no-editable --no-install-project --no-binary-package lxml --no-binary-package xmlsec --no-binary-package pymssql
 
 ENV PATH=/python-runtime/bin:$PATH \
     PYTHONPATH=/python-runtime
+
+# Fails the build if pymssql came from a PyPI wheel instead of linking the FreeTDS built above.
+RUN python -c "import pymssql, sys; v = pymssql.get_dbversion(); print(v); sys.exit(0 if 'v${FREETDS_VERSION}' in v else v)"
 
 # Pre-warm the tiktoken BPE encoding cache into the image so runtime token counting reads the
 # blobs from disk instead of fetching them from OpenAI's blob host on first use, which fails under
@@ -313,7 +340,8 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/*
 
 # Note: no MS SQL ODBC driver is installed — the data-warehouse MSSQL source uses pymssql, which
-# bundles FreeTDS in its wheel and does not use msodbcsql18/unixodbc (there is no pyodbc in the tree).
+# links FreeTDS statically in the posthog-build stage and does not use msodbcsql18/unixodbc (there is
+# no pyodbc in the tree). Its OpenSSL link is satisfied by libssl3 above.
 
 # Only the `node` binary is used at runtime (the plugin transpiler subprocess). Note: the dev-only
 # `create_channel_definitions_file` management command shells out to `npx prettier` to regenerate a

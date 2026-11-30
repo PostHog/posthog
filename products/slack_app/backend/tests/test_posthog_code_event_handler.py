@@ -9,6 +9,7 @@ from django.db import OperationalError
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.test.client import RequestFactory
 
+import posthoganalytics
 from parameterized import parameterized
 from rest_framework.test import APIClient
 from structlog.testing import capture_logs
@@ -160,6 +161,26 @@ class TestPostHogCodeEventHandler(SimpleTestCase):
             mock_route.assert_called_once()
         else:
             mock_route.assert_not_called()
+
+    @patch(
+        "products.slack_app.backend.api.route_posthog_code_event_to_relevant_region", side_effect=RuntimeError("boom")
+    )
+    @patch("products.slack_app.backend.api.SlackIntegration.slack_config")
+    def test_an_exception_while_routing_reaches_error_tracking_with_the_workspace(self, mock_config, _mock_route):
+        mock_config.return_value = {"SLACK_APP_SIGNING_SECRET": self.signing_secret}
+        tags_at_capture: list[dict] = []
+        self.client.raise_request_exception = False
+
+        with patch(
+            "posthoganalytics.capture_exception",
+            side_effect=lambda *_args, **_kwargs: tags_at_capture.append(posthoganalytics.get_tags()),
+        ):
+            response = self._post_event(
+                {"type": "event_callback", "team_id": "T12345", "event": {"type": "app_mention", "text": "hi"}}
+            )
+
+        assert response.status_code == 500
+        assert [tags.get("slack_team_id") for tags in tags_at_capture] == ["T12345"]
 
     @patch("products.slack_app.backend.api.route_posthog_code_event_to_relevant_region")
     @patch("products.slack_app.backend.api.SlackIntegration.slack_config")
@@ -1774,9 +1795,16 @@ class TestAssistantEvents(TestCase):
         slack = patch("products.slack_app.backend.api.SlackIntegration")
         return load, resolve, usp, slack
 
-    def test_assistant_thread_started_sets_prompts_for_member(self):
-        load, resolve, usp, slack = self._patch_resolution(user=self.user)
-        with load, resolve, usp, slack as slack_cls:
+    @parameterized.expand([("member", True), ("non_member", False)])
+    def test_assistant_thread_started_is_counted_for_everyone_and_greets_only_members(self, _name, is_member):
+        load, resolve, usp, slack = self._patch_resolution(user=self.user if is_member else None)
+        with (
+            load,
+            resolve,
+            usp,
+            slack as slack_cls,
+            patch("products.slack_app.backend.analytics.ph_background_capture") as capture,
+        ):
             slack_cls.return_value.missing_scopes.return_value = set()
             self._route(
                 {
@@ -1784,18 +1812,11 @@ class TestAssistantEvents(TestCase):
                     "assistant_thread": {"user_id": "U123", "channel_id": "D001", "thread_ts": "111.222"},
                 }
             )
-            slack_cls.return_value.client.assistant_threads_setSuggestedPrompts.assert_called_once()
 
-    def test_assistant_thread_started_noop_for_non_member(self):
-        load, resolve, usp, slack = self._patch_resolution(user=None)
-        with load, resolve, usp, slack as slack_cls:
-            self._route(
-                {
-                    "type": "assistant_thread_started",
-                    "assistant_thread": {"user_id": "U123", "channel_id": "D001", "thread_ts": "111.222"},
-                }
-            )
-            slack_cls.return_value.client.assistant_threads_setSuggestedPrompts.assert_not_called()
+        assert slack_cls.return_value.client.assistant_threads_setSuggestedPrompts.called is is_member
+        captured = capture.return_value.call_args.kwargs
+        assert captured["event"] == "slack app assistant thread started"
+        assert captured["properties"]["posthog_user_identified"] is is_member
 
     def test_context_changed_caches_viewed_channel(self):
         from products.slack_app.backend.api import _get_assistant_channel_context

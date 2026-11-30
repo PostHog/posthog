@@ -1276,6 +1276,9 @@ database "posthog" {
     column "scheduled_at" {
       type = "Nullable(DateTime64(6, 'UTC'))"
     }
+    column "provider_message_id" {
+      type = "String"
+    }
     column "_timestamp" {
       type = "DateTime"
     }
@@ -1333,6 +1336,9 @@ database "posthog" {
     column "scheduled_at" {
       type = "Nullable(DateTime64(6, 'UTC'))"
     }
+    column "provider_message_id" {
+      type = "String"
+    }
     column "_timestamp" {
       type = "DateTime"
     }
@@ -1341,6 +1347,11 @@ database "posthog" {
     }
     column "_partition" {
       type = "UInt64"
+    }
+    index "provider_message_id_idx" {
+      expr        = "provider_message_id"
+      type        = "bloom_filter(0.01)"
+      granularity = 4
     }
     engine "replicated_merge_tree" {
       zoo_path     = "/clickhouse/tables/noshard/posthog.email_status_events_data"
@@ -3180,6 +3191,9 @@ database "posthog" {
     }
     column "scheduled_at" {
       type = "Nullable(DateTime64(6, 'UTC'))"
+    }
+    column "provider_message_id" {
+      type = "String"
     }
     engine "kafka" {
       collection           = "warpstream_cyclotron"
@@ -10415,6 +10429,34 @@ SQL
       remote_database = "posthog"
       remote_table    = "sharded_raw_sessions_v3"
       sharding_key    = "cityHash64(session_id_v7)"
+    }
+  }
+
+  table "replay_metadata_purge_worklist" {
+    order_by     = ["run_id", "team_id", "session_id"]
+    partition_by = "run_id"
+    ttl          = "created_at + toIntervalDay(7)"
+    settings = {
+      index_granularity   = "8192"
+      ttl_only_drop_parts = "1"
+    }
+    column "run_id" {
+      type = "String"
+    }
+    column "team_id" {
+      type = "Int64"
+    }
+    column "session_id" {
+      type = "String"
+    }
+    column "created_at" {
+      type    = "DateTime64(6, 'UTC')"
+      default = "now64()"
+    }
+    engine "replicated_replacing_merge_tree" {
+      zoo_path       = "/clickhouse/tables/noshard/posthog.replay_metadata_purge_worklist"
+      replica_name   = "{replica}-{shard}"
+      version_column = "created_at"
     }
   }
 
@@ -20648,6 +20690,7 @@ SELECT
   function_id,
   sending_domain,
   scheduled_at,
+  provider_message_id,
   _timestamp,
   _offset,
   _partition
@@ -20686,6 +20729,9 @@ SQL
     }
     column "scheduled_at" {
       type = "Nullable(DateTime64(6, 'UTC'))"
+    }
+    column "provider_message_id" {
+      type = "String"
     }
     column "_timestamp" {
       type = "Nullable(DateTime)"

@@ -1,19 +1,25 @@
 import re
+import math
 import dataclasses
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, ClassVar, Protocol, cast
-from urllib.parse import urlencode
 
 from django import forms
+from django.core.paginator import Paginator
 from django.urls import reverse
 
 from posthog.admin.console.panels import Gate, Owner, Tone, check_danger, is_internal_path
 from posthog.admin.console.records import RECORD_TYPES, RecordLink
 from posthog.dataclasses import frozen
+from posthog.paging import (
+    Page as FacadePage,
+    PageRequest,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from django.db.models import Model
+    from django.db.models import Model, QuerySet
     from django.forms.boundfield import BoundField
     from django.http import HttpRequest, HttpResponse
 
@@ -137,14 +143,101 @@ class Output:
     text: str
 
 
+PAGE_PARAM = "page"
+ROWS_PER_PAGE = 50
+MAX_PAGE_NUMBER = 1_000_000
+
+
 @frozen
 class Paging:
+    """The pager under a list. Build it with `paginate`, or with `Paging.build` for a page a facade already cut."""
+
     kind: ClassVar[str] = "paging"
     number: int
     num_pages: int
     summary: str
     previous_url: str | None
     next_url: str | None
+
+    @classmethod
+    def build(
+        cls, request: "HttpRequest", *, number: int, num_pages: int, count: int, noun: str, plural: str | None = None
+    ) -> "Paging":
+        query = request.GET.copy()
+
+        def url(page_number: int) -> str:
+            query[PAGE_PARAM] = str(page_number)
+            return f"?{query.urlencode()}"
+
+        return cls(
+            number=number,
+            num_pages=num_pages,
+            summary=f"{count:,} {noun if count == 1 else (plural or f'{noun}s')}",
+            previous_url=url(number - 1) if number > 1 else None,
+            next_url=url(number + 1) if number < num_pages else None,
+        )
+
+
+@frozen
+class PagedRows[T]:
+    rows: list[T]
+    paging: Paging | None
+
+
+def paginate[T](
+    request: "HttpRequest",
+    rows: "QuerySet[Model, T] | Sequence[T]",
+    *,
+    noun: str,
+    plural: str | None = None,
+    per_page: int = ROWS_PER_PAGE,
+) -> PagedRows[T]:
+    """The rows of the page that `?page=` asks for. A page number past the end shows the last page."""
+    page = Paginator(rows, per_page).get_page(request.GET.get(PAGE_PARAM))
+    count = page.paginator.count
+    paging = (
+        Paging.build(
+            request, number=page.number, num_pages=page.paginator.num_pages, count=count, noun=noun, plural=plural
+        )
+        if count
+        else None
+    )
+    return PagedRows(rows=list(page.object_list), paging=paging)
+
+
+def requested_page(request: "HttpRequest") -> int:
+    try:
+        number = int(request.GET.get(PAGE_PARAM, "1"))
+    except ValueError:
+        return 1
+    # A page number past this would make an offset Postgres refuses, before the clamp to the last page can run.
+    return min(max(1, number), MAX_PAGE_NUMBER)
+
+
+def paginate_facade[T](
+    request: "HttpRequest",
+    fetch: "Callable[[PageRequest], FacadePage[T]]",
+    *,
+    noun: str,
+    plural: str | None = None,
+    per_page: int = ROWS_PER_PAGE,
+) -> PagedRows[T]:
+    """The rows of the page that `?page=` asks for, from a facade that pages with `posthog.paging`.
+
+    The facade reports the total only with a page, so a page number past the end costs a second fetch of the last page.
+    """
+    number = requested_page(request)
+    page = fetch(PageRequest(limit=per_page, offset=(number - 1) * per_page))
+    num_pages = max(1, math.ceil(page.count / per_page))
+    if number > num_pages:
+        number = num_pages
+        page = fetch(PageRequest(limit=per_page, offset=(number - 1) * per_page))
+    paging = (
+        Paging.build(request, number=number, num_pages=num_pages, count=page.count, noun=noun, plural=plural)
+        if page.count
+        else None
+    )
+    return PagedRows(rows=page.results, paging=paging)
 
 
 @frozen
@@ -468,8 +561,8 @@ class ConsoleTool:
     owner: ClassVar[Owner | None]
     group: ClassVar[str]
     description: ClassVar[str] = ""
-    # The RECORD_TYPES key of the one record a tool is about. The tool reads the record from the query parameter of the
-    # same name, for example ?team=7, and its breadcrumb runs through that record.
+    # The RECORD_TYPES key of the one record a tool is about. The tool page sits under that record's URL, for example
+    # /admin/console/teams/7/tools/<key>/, and its breadcrumb runs through that record.
     subject: ClassVar[str | None] = None
 
     @staticmethod
@@ -485,7 +578,10 @@ class ConsoleTool:
         if self.subject is None:
             return None
         subject = self.subject
-        pk = request.GET.get(subject, "")
+        route = request.resolver_match
+        if route is None or route.kwargs.get("record") != subject:
+            return None
+        pk = str(route.kwargs["pk"])
         return self.once_per_request(request, ("subject", subject, pk), lambda: RECORD_TYPES[subject].find(pk))
 
     def place(self, request: "HttpRequest") -> ToolPlace | None:
@@ -503,7 +599,14 @@ class ConsoleTool:
     def url_for(cls, obj: "Model") -> str:
         if cls.subject is None:
             raise ValueError(f"Tool {cls.key!r} has no subject, so it has no page for one record")
-        return f"{reverse('admin_console_tool', kwargs={'tool_key': cls.key})}?{urlencode({cls.subject: obj.pk})}"
+        return reverse(RECORD_TYPES[cls.subject].tool_url_name, kwargs={"pk": obj.pk, "tool_key": cls.key})
+
+    def path(self, request: "HttpRequest") -> str:
+        """The URL path of this tool page, without its query. Its live blocks, downloads and operations sit below it."""
+        obj = self.subject_of(request)
+        if obj is None:
+            return reverse("admin_console_tool", kwargs={"tool_key": self.key})
+        return self.url_for(obj)
 
     def page(self, request: "HttpRequest") -> Page:
         raise NotImplementedError

@@ -1,4 +1,5 @@
 import re
+import json
 from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import replace
@@ -65,6 +66,7 @@ from posthog.admin.console.results import (
     CACHE_ALIAS as RESULTS_CACHE_ALIAS,
     KEY_COOKIE,
     KEY_PREFIX as RESULTS_KEY_PREFIX,
+    OperationResult,
     ResultCodec,
 )
 from posthog.admin.console.tools import (
@@ -91,10 +93,12 @@ from posthog.admin.console.tools import (
     TableSelect,
     ToolOperation,
     ToolPlace,
+    paginate,
+    paginate_facade,
 )
 from posthog.admin.console.urls import moved_url_patterns
 from posthog.admin.console.user_panels import is_acting_as
-from posthog.admin.console.views import _offered_operations
+from posthog.admin.console.views import OperationTarget, _offered_operations
 from posthog.csp_middleware import CSPMiddleware
 from posthog.helpers.impersonation import Impersonation
 from posthog.middleware import IMPERSONATION_READ_ONLY_SESSION_KEY, IMPERSONATION_REASON_SESSION_KEY
@@ -112,8 +116,13 @@ from posthog.models.team.team import Team
 from posthog.models.tophog.queries import TopHogFilterOptions
 from posthog.models.user import User, UserType
 from posthog.models.utils import generate_random_token_personal, hash_key_value, mask_key_value
+from posthog.paging import (
+    Page as FacadePage,
+    PageRequest,
+)
 from posthog.session.models import Session
 from posthog.session_recordings.models.session_recording_event import SessionRecordingViewed
+from posthog.templatetags.admin_console import opens_django_admin
 from posthog.test.api_keys import create_project_secret_api_key
 
 from products.posthog_ai.backend.models.assistant import Conversation
@@ -124,7 +133,6 @@ from ee.hogai.django_checkpoint.compaction import CompactionResult
 _PATH_PARAMETER = re.compile(r"<(?:(\w+):)?(\w+)>")
 _SAMPLE_VALUES = {"int": "7", "uuid": "0d7b8a52-4f0e-4b8e-9a43-6f1c2e5d9b10", "str": "example", "path": "example"}
 CONSOLE_HOME = "/admin/console/"
-TOOLS_PREFIX = "/admin/console/tools/"
 # Old URLs that take over a Django admin view on purpose, because the console adds a reason and cleanup the raw
 # view skips. Each ModelAdmin also refuses its raw view by permission, so the view stays closed when the moved
 # routes are missing.
@@ -262,6 +270,17 @@ class _DecidingTool(_Tool):
         return Page(blocks=(replace(DECISION, operation_key=request.GET.get("runs", "judge")),))
 
 
+class _TeamTool(_Tool):
+    key = "team-report"
+    subject = "team"
+
+    def page(self, request: HttpRequest) -> Page:
+        return Page(blocks=())
+
+    def operations(self, request: HttpRequest) -> list[ToolOperation]:
+        return [ToolOperation(key="refresh", label="Refresh", handler=lambda request, form: None)]
+
+
 class _SecretTool(_Tool):
     key = "issue-password"
     runs = 0
@@ -349,7 +368,12 @@ class TestAdminConsoleContract(SimpleTestCase):
             (
                 "panel_key_that_would_shadow_related_lists",
                 lambda: ConsoleRegistry().register_panel(type("P", (_DuplicatePanel,), {"key": "related"})),
-                "URL segment of related lists",
+                "URL segment of the record page",
+            ),
+            (
+                "panel_key_that_would_shadow_record_tools",
+                lambda: ConsoleRegistry().register_panel(type("P", (_DuplicatePanel,), {"key": "tools"})),
+                "URL segment of the record page",
             ),
             (
                 "tool_group_outside_the_navigation",
@@ -754,8 +778,8 @@ class TestAdminConsoleMovedUrls(SimpleTestCase):
         assert response["Location"] == target + ("&" if "?" in target else "?") + "from=ticket"
         if target == CONSOLE_HOME:
             return
-        tool_key = target.removeprefix(TOOLS_PREFIX).split("/")[0]
-        assert target.startswith(TOOLS_PREFIX) and console.get_tool(tool_key) is not None, f"No tool for {target}"
+        tool_key = resolve(urlsplit(target).path).kwargs.get("tool_key", "")
+        assert console.get_tool(tool_key) is not None, f"No tool for {target}"
 
 
 class TestAdminConsoleOverriddenAdminViews(BaseTest):
@@ -771,6 +795,21 @@ class TestAdminConsoleOverriddenAdminViews(BaseTest):
 
         with self.assertRaises(PermissionDenied):
             match.func(request, *match.args, **match.kwargs)
+
+
+class TestAdminConsoleDjangoAdminLinks(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("raw_record", "/admin/posthog/team/7/change/", True),
+            ("django_admin_home", "/admin/", True),
+            ("console_page", "/admin/console/teams/7/", False),
+            ("app_page", "/project/7/insights", False),
+            ("other_site", "https://example.com/admin/", False),
+            ("no_link", None, False),
+        ]
+    )
+    def test_only_links_into_django_admin_get_the_mark(self, _name: str, href: str | None, expected: bool) -> None:
+        assert opens_django_admin(href) is expected
 
 
 class TestAdminConsoleLongFacts(SimpleTestCase):
@@ -789,6 +828,68 @@ class TestAdminConsoleLongFacts(SimpleTestCase):
 
         assert ("Show all" in html) == collapsed
         assert fact.value in html
+
+
+class TestAdminConsolePaging(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("first_page", "", [0, 1], 1, None, "?status=open&status=draft&page=2"),
+            ("past_the_end", "&page=99", [4], 3, "?status=open&status=draft&page=2", None),
+            ("not_a_number", "&page=x", [0, 1], 1, None, "?status=open&status=draft&page=2"),
+        ]
+    )
+    def test_a_page_keeps_its_filters_and_never_shows_rows_of_another_page(
+        self, _name: str, page_query: str, rows: list[int], number: int, previous_url: str | None, next_url: str | None
+    ) -> None:
+        request = RequestFactory().get(f"/admin/console/tools/report/?status=open&status=draft{page_query}")
+
+        paged = paginate(request, range(5), noun="team", per_page=2)
+
+        assert paged.rows == rows
+        assert paged.paging == Paging(
+            number=number, num_pages=3, summary="5 teams", previous_url=previous_url, next_url=next_url
+        )
+
+    @parameterized.expand(
+        [
+            ("first_page", "", [0, 1], 1),
+            ("past_the_end", "?page=99", [4], 3),
+            ("past_any_offset", "?page=99999999999999999999", [4], 3),
+        ]
+    )
+    def test_a_facade_page_past_the_end_shows_the_last_page(
+        self, _name: str, query: str, rows: list[int], number: int
+    ) -> None:
+        def fetch(page: PageRequest) -> FacadePage[int]:
+            assert page.offset < 2**63, "the offset would overflow a Postgres bigint"
+            return FacadePage(results=list(range(5))[page.offset : page.offset + page.limit], count=5)
+
+        paged = paginate_facade(RequestFactory().get(f"/{query}"), fetch, noun="team", per_page=2)
+
+        assert paged.rows == rows
+        assert paged.paging is not None and paged.paging.number == number
+
+    def test_an_empty_list_has_no_pager(self) -> None:
+        assert paginate(RequestFactory().get("/"), [], noun="team").paging is None
+
+
+class TestAdminConsoleResultCodec(SimpleTestCase):
+    def test_a_result_stored_by_a_newer_pod_opens_without_the_fields_this_pod_lacks(self) -> None:
+        target = OperationTarget(
+            kicker="This runs on",
+            title="Hedgebox",
+            badge="Team",
+            subtitle="",
+            back_url="/",
+            breadcrumbs=(),
+            is_record=True,
+        )
+        page = Page(blocks=(Notice(text="Rolled 2 keys."),))
+        result = OperationResult(actor_id=1, operation_label="Roll keys", target=target, page=page)
+        stored = json.loads(ResultCodec.dumps(result))
+        stored["page"]["blocks"][0]["added_in_a_later_release"] = "ignored"
+
+        assert ResultCodec.loads(json.dumps(stored).encode()) == result
 
 
 class TestAdminConsoleFormField(SimpleTestCase):
@@ -946,6 +1047,15 @@ class TestAdminConsoleViews(BaseTest):
             assert escape(panel.title) in content, f"{panel.key} is missing from the {record} page"
             assert len(panel.facts(obj)) <= MAX_FACTS_PER_PANEL, f"{panel.key} shows too many facts"
 
+    def test_a_record_page_marks_only_its_link_into_django_admin(self) -> None:
+        content = self.client.get(f"/admin/console/teams/{self.team.pk}/").content.decode()
+
+        raw_record = re.search(
+            rf'href="/admin/posthog/team/{self.team.pk}/change/"\s+target="_blank"[^>]*>(.*?)</a>', content, re.S
+        )
+        assert raw_record is not None and "Django admin" in raw_record.group(1)
+        assert not re.search(rf'href="/admin/console/organizations/{self.organization.pk}/"\s+target=', content)
+
     def test_record_pages_link_their_related_records(self) -> None:
         self.organization_membership.level = OrganizationMembership.Level.OWNER
         self.organization_membership.save()
@@ -1076,6 +1186,7 @@ class TestAdminConsoleViews(BaseTest):
             ("record_type_without_a_list", "/admin/console/teams/?q=hedgebox", "/admin/console/?q=hedgebox"),
             ("record_type_with_a_list", "/admin/console/deletion-requests/", "/admin/console/tools/deletion-requests/"),
             ("related_lists", "/admin/console/teams/{team}/related/", "/admin/console/teams/{team}/"),
+            ("record_tools", "/admin/console/teams/{team}/tools/", "/admin/console/teams/{team}/"),
             (
                 "panel_with_a_ticket",
                 "/admin/console/teams/{team}/{panel}/?ticket=t-1",
@@ -1094,6 +1205,66 @@ class TestAdminConsoleViews(BaseTest):
 
     def test_a_url_cut_after_an_unknown_panel_stays_missing(self) -> None:
         assert self.client.get(f"/admin/console/teams/{self.team.pk}/no-such-panel/").status_code == 404
+
+    @parameterized.expand(
+        [
+            (
+                "team_tool",
+                "get",
+                "/admin/console/tools/remote-config-cache/?team={team}",
+                "/admin/console/teams/{team}/tools/remote-config-cache/",
+            ),
+            (
+                "organization_tool",
+                "get",
+                "/admin/console/tools/organization-data/?organization={organization}",
+                "/admin/console/organizations/{organization}/tools/organization-data/",
+            ),
+            (
+                "live_block_keeps_the_rest_of_the_query",
+                "get",
+                "/admin/console/tools/recording-deletions/live/runs/?team={team}&started=w-1",
+                "/admin/console/teams/{team}/tools/recording-deletions/live/runs/?started=w-1",
+            ),
+            (
+                "download",
+                "get",
+                "/admin/console/tools/recording-deletions/download/certificate/?certificate=w-1&team={team}",
+                "/admin/console/teams/{team}/tools/recording-deletions/download/certificate/?certificate=w-1",
+            ),
+            (
+                "operation_form_posted_before_the_move",
+                "post",
+                "/admin/console/tools/ai-gateway-wallet/an-operation/?team={team}",
+                "/admin/console/teams/{team}/tools/ai-gateway-wallet/an-operation/",
+            ),
+        ]
+    )
+    def test_an_old_tool_url_with_its_record_in_the_query_moves_under_the_record(
+        self, _name: str, method: str, path: str, expected: str
+    ) -> None:
+        names = {"team": self.team.pk, "organization": self.organization.pk}
+
+        response = getattr(self.client, method)(path.format(**names))
+
+        # 307 keeps the method and the body, so a form opened before the move still posts.
+        assert response.status_code == 307
+        assert response["Location"] == expected.format(**names)
+
+    @parameterized.expand(
+        [
+            (
+                "tool_about_another_record_type",
+                "/admin/console/organizations/{organization}/tools/remote-config-cache/",
+            ),
+            ("tool_about_no_record", "/admin/console/teams/{team}/tools/events-retention/"),
+            ("record_that_does_not_exist", "/admin/console/teams/999999999/tools/remote-config-cache/"),
+        ]
+    )
+    def test_a_tool_url_under_a_record_it_is_not_about_stays_missing(self, _name: str, path: str) -> None:
+        names = {"team": self.team.pk, "organization": self.organization.pk}
+
+        assert self.client.get(path.format(**names)).status_code == 404
 
     @parameterized.expand(
         [
@@ -1219,9 +1390,21 @@ class TestAdminConsoleViews(BaseTest):
             *([step.href] if scope == "place" else []),
         ]
 
+    def test_a_tool_operation_under_a_record_names_that_record_in_the_audit_log(self) -> None:
+        other_team = Team.objects.create(organization=self.organization, name="Other")
+        url = f"/admin/console/teams/{self.team.pk}/tools/team-report/refresh/?team={other_team.pk}"
+
+        with patch.object(console, "get_tool", return_value=_TeamTool()), capture_logs() as logs:
+            response = self.client.post(url)
+
+        assert response.status_code == 302
+        started = next(log for log in logs if log["event"] == "admin_console_operation_started")
+        assert (started["record"], started["record_id"]) == ("team", str(self.team.pk))
+
     def test_a_tool_looks_its_record_up_once_per_request(self) -> None:
         tool = type("TeamReport", (_Tool,), {"subject": "team"})()
         request = RequestFactory().get(tool.url_for(self.team))
+        request.resolver_match = resolve(request.path)
 
         with CaptureQueriesContext(connection) as queries:
             first, second = tool.subject_of(request), tool.subject_of(request)
@@ -1366,7 +1549,7 @@ class TestAdminConsoleViews(BaseTest):
             preview_content = preview.content.decode()
             assert self.team.name in preview_content
             # The preview links to the counts instead of running them before the confirm.
-            assert f"/admin/console/tools/organization-data/?organization={self.organization.pk}" in preview_content
+            assert f"/admin/console/organizations/{self.organization.pk}/tools/organization-data/" in preview_content
             assert "Early access features" not in preview_content
         assert start.called == (
             in_group and not bulk_deletes_paused and not report_error and not pending_before_confirm
@@ -1385,7 +1568,7 @@ class TestAdminConsoleViews(BaseTest):
 
         response = self.client.get(f"/admin/posthog/organization/{self.organization.pk}/model-counts/", follow=True)
 
-        tool_url = f"/admin/console/tools/organization-data/?organization={self.organization.pk}"
+        tool_url = f"/admin/console/organizations/{self.organization.pk}/tools/organization-data/"
         assert response.redirect_chain == [(tool_url, 302)]
         content = response.content.decode()
         for text in ("Early access features", "Error tracking fingerprints", "Batch exports", "persons database"):
@@ -1694,7 +1877,7 @@ class TestAdminConsoleViews(BaseTest):
 
         response = self.client.get(f"/admin/posthog/team/{self.team.pk}/view-cache/", follow=True)
 
-        assert response.redirect_chain == [(f"/admin/console/tools/remote-config-cache/?team={self.team.pk}", 302)]
+        assert response.redirect_chain == [(f"/admin/console/teams/{self.team.pk}/tools/remote-config-cache/", 302)]
         content = response.content.decode()
         assert "The cached config view moved to PostHog Admin" in content
         assert "cache/team_tokens/config.json" in content
@@ -2332,7 +2515,7 @@ class TestAdminConsoleApiKeys(BaseTest):
                 PersonalAPIKey.objects.filter(pk=narrowed.pk).update(scoped_organizations=[str(other.pk)])
 
         tool = self.client.get(
-            f"/admin/console/tools/organization-personal-api-keys/?organization={self.organization.pk}"
+            f"/admin/console/organizations/{self.organization.pk}/tools/organization-personal-api-keys/"
         )
         preview = self.client.post(url, {"exposed_at": "https://example.com/leak", "reason": "Keys leaked"})
         assert preview.status_code == 200

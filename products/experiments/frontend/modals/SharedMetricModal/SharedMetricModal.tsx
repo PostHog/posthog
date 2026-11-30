@@ -5,13 +5,13 @@ import { LemonBanner, LemonButton, LemonInput, LemonLabel, LemonModal, Link } fr
 import { LemonTable } from 'lib/lemon-ui/LemonTable'
 import { pluralize } from 'lib/utils/strings'
 import { formatMetricTypeName } from 'scenes/experiments/MetricsView/shared/utils'
-import { SharedMetric } from 'scenes/experiments/SharedMetrics/sharedMetricLogic'
 import { urls } from 'scenes/urls'
 
 import { Experiment } from '~/types'
 
 import { InlineTagEditor } from 'products/experiments/frontend/components/InlineTagEditor'
 import { MetricContext } from 'products/experiments/frontend/modals/ExperimentMetricModal/experimentMetricModalLogic'
+import { SharedMetric } from 'products/experiments/frontend/scenes/sharedMetricLogic'
 import { sharedMetricsLogic } from 'products/experiments/frontend/scenes/sharedMetricsLogic'
 
 import { sharedMetricModalLogic } from './sharedMetricModalLogic'

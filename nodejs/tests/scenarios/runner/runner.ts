@@ -208,13 +208,7 @@ async function startProbes(
     })
     const vacuumProbe = createVacuumProbe(cyclotronUrl)
     const vacuumSettings = await vacuumProbe.settings().catch((error: unknown) => ({ error: messageOf(error) }))
-    const readVacuum = async (): Promise<VacuumRead> => {
-        const at = Date.now()
-        return vacuumProbe.sample().then(
-            (sample) => ({ at, ...sample }),
-            (error: unknown) => ({ at, error: messageOf(error) })
-        )
-    }
+    const readVacuum = (): Promise<VacuumRead> => vacuumProbe.read()
     const vacuum: Sampling<VacuumRead> = sampleEvery(VACUUM_PROBE_EVERY_MS, readVacuum)
     const activity: Sampling<ActivitySample> = sampleEvery(QUEUE_PROBE_EVERY_MS, () =>
         readActivity(() => probe.activity())

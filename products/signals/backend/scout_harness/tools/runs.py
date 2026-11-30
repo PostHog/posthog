@@ -25,13 +25,13 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from django.db import connection, models
-from django.db.models import Q
+from django.db.models import Count, Q
 from django.utils import timezone
 
 import structlog
 from croniter import CroniterError, croniter
 
-from products.signals.backend.models import SignalReport, SignalScoutConfig, SignalScoutRun
+from products.signals.backend.models import SignalReport, SignalScoutConfig, SignalScoutMessage, SignalScoutRun
 from products.signals.backend.scout_harness.limits import MAX_ENABLED_SCOUTS_PER_TEAM
 from products.tasks.backend.facade import api as tasks_facade
 
@@ -90,7 +90,7 @@ CRON_GAP_SAMPLES = 4
 
 # Part of every `runs_version`. Bump it when `_to_summary` changes its output, so a client that
 # holds a body in the old shape fetches the new one.
-RUNS_VERSION_SCHEMA = 2
+RUNS_VERSION_SCHEMA = 3
 
 # Runaway guard on the fan-out of the per-scout probe. Deliberately a limit on *scouts* rather than
 # on rows: capping rows after the per-scout ranking would drop the slowest scouts' history, which is
@@ -172,6 +172,8 @@ class RunSummary:
     # note), deduped. Distinct from `emitted_report_ids`: edit can target any inbox report, so these are
     # generally not reports the run authored. Lets "which reports did this run edit?" be a column lookup.
     edited_report_ids: list[str] = field(default_factory=list)
+    # Messages this run sent through its scout's routes. Queued, dry-run and dropped messages are not sends.
+    sent_message_count: int = 0
     task_id: str | None = None
     task_run_id: str | None = None
     task_url: str | None = None
@@ -217,6 +219,8 @@ class RunDetail:
     # note), deduped. Distinct from `emitted_report_ids`: edit can target any inbox report, so these are
     # generally not reports the run authored. Lets "which reports did this run edit?" be a column lookup.
     edited_report_ids: list[str] = field(default_factory=list)
+    # Messages this run sent through its scout's routes. Queued, dry-run and dropped messages are not sends.
+    sent_message_count: int = 0
     task_id: str | None = None
     task_run_id: str | None = None
     task_url: str | None = None
@@ -313,7 +317,7 @@ def search_recent_runs(
     if skill_version is not None:
         qs = qs.filter(skill_version=skill_version)
     qs = qs[:clamped_limit]
-    return _without_deleted_reports([_to_summary(row, team_id=team_id) for row in qs], team_id=team_id)
+    return _hydrate_summaries([_to_summary(row, team_id=team_id) for row in qs], team_id=team_id)
 
 
 def _schedule_gap_minutes(config: SignalScoutConfig) -> int:
@@ -495,7 +499,7 @@ def runs_by_id(*, team_id: int, run_ids: list[Any]) -> list[RunSummary]:
         .only(*RUN_SUMMARY_FIELDS)
         .order_by("-created_at")
     )
-    return _without_deleted_reports([_to_summary(row, team_id=team_id) for row in rows], team_id=team_id)
+    return _hydrate_summaries([_to_summary(row, team_id=team_id) for row in rows], team_id=team_id)
 
 
 def runs_version(*, team_id: int, run_ids: list[Any]) -> str:
@@ -506,7 +510,8 @@ def runs_version(*, team_id: int, run_ids: list[Any]) -> str:
     here takes only narrow columns. It covers every input of `_to_summary`: each write to the run
     row stamps `updated_at` (see `SignalScoutRun.save`), and the task run fields it reads move with
     the task run's status, completion stamp, or `updated_at`. A report deletion does not touch the
-    run row, so the deleted ids go into the version too.
+    run row, so the deleted ids go into the version too. Neither does a message send, which can
+    land after the run finished, so the sent counts go in as well.
     """
     versions: list[tuple[str, ...]] = []
     touched: set[str] = set()
@@ -524,7 +529,8 @@ def runs_version(*, team_id: int, run_ids: list[Any]) -> str:
         versions.append(tuple(str(part) for part in (run_id, updated_at, status, task_updated_at, completed_at)))
         touched.update(_touched_report_ids(emitted, edited))
     deleted = sorted(_deleted_report_ids(touched, team_id=team_id))
-    seed = json.dumps([RUNS_VERSION_SCHEMA, sorted(versions), deleted])
+    sent = sorted(_sent_message_counts(run_ids, team_id=team_id).items())
+    seed = json.dumps([RUNS_VERSION_SCHEMA, sorted(versions), deleted, sent])
     return hashlib.sha256(seed.encode()).hexdigest()
 
 
@@ -736,8 +742,33 @@ def _to_summary(row: SignalScoutRun, *, team_id: int) -> RunSummary:
 
 
 def _to_detail(row: SignalScoutRun, *, team_id: int) -> RunDetail:
-    summary = _without_deleted_reports([_to_summary(row, team_id=team_id)], team_id=team_id)[0]
+    summary = _hydrate_summaries([_to_summary(row, team_id=team_id)], team_id=team_id)[0]
     return RunDetail(**asdict(summary))
+
+
+def _hydrate_summaries(rows: list[RunSummary], *, team_id: int) -> list[RunSummary]:
+    """Fill in what `_to_summary` cannot read off the run row: deleted reports and sent messages."""
+    rows = _without_deleted_reports(rows, team_id=team_id)
+    sent = _sent_message_counts([row.run_id for row in rows], team_id=team_id)
+    if not sent:
+        return rows
+    return [replace(row, sent_message_count=sent.get(row.run_id, 0)) for row in rows]
+
+
+def _sent_message_counts(run_ids: Iterable[Any], *, team_id: int) -> dict[str, int]:
+    """How many messages each of these runs sent, keyed by run id. Runs that sent none are left out."""
+    ids = list(run_ids)
+    if not ids:
+        return {}
+    return {
+        str(run_id): count
+        for run_id, count in SignalScoutMessage.all_teams.filter(
+            team_id=team_id, run_id__in=ids, status=SignalScoutMessage.Status.SENT
+        )
+        .values("run_id")
+        .annotate(count=Count("id"))
+        .values_list("run_id", "count")
+    }
 
 
 def _without_deleted_reports(rows: list[RunSummary], *, team_id: int) -> list[RunSummary]:

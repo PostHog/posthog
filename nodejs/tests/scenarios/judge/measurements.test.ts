@@ -3,6 +3,7 @@ import { AddressInfo } from 'net'
 import { Registry, collectDefaultMetrics } from 'prom-client'
 
 import type { RoleTermination } from '../environment/supervisor'
+import type { VacuumRead } from '../probe/vacuum-probe'
 import type { WriterSample } from '../probe/writer-probe'
 import type { TruthRecord } from '../provider-edge'
 import type { ValveTimelineEntry } from '../valves/valves'
@@ -135,6 +136,25 @@ const probedQueue = (lag: (second: number) => Read, step = 5): QueueSample[] =>
               ? [{ at: atS(second), error: 'Postgres at db failed: timeout' }]
               : [{ at: atS(second), running: 1, inserted: (second + 5) / 2, ...read }]
     })
+
+const vacuumAt = (second: number, deadTuples: number): VacuumRead => ({
+    at: atS(second),
+    liveTuples: 0,
+    deadTuples,
+    autovacuums: 0,
+    vacuums: 0,
+    lastAutovacuumAt: null,
+    vacuumingSince: null,
+    untrackedWorkers: 0,
+    heapBytes: 0,
+    toastBytes: 0,
+    indexBytes: {},
+    oldestXminAge: null,
+    idleInTransactionSeconds: null,
+    indexReads: {},
+})
+
+const DEAD_TUPLES_PEAK = [{ name: 'step_dead_tuples_peak', params: {} }]
 
 const between = (fromS: number, toS: number) => (second: number) => second >= fromS && second <= toS
 
@@ -1536,6 +1556,70 @@ describe('measurements', () => {
             { name: 'step_writer_active_waits', key: '1x', unit: 'backends', value: 0, incomplete: true },
             { name: 'step_writer_active_waits', ...unread },
             { name: 'step_writer_active_waits', ...unlanded },
+        ])
+    })
+
+    it("reads each step's dead tuples at their highest read, from the step's start up to its end, and a halted step up to the halt", () => {
+        const recorded = evidence({
+            vacuum: [
+                vacuumAt(0, 300),
+                vacuumAt(30, 400),
+                vacuumAt(30, 450),
+                vacuumAt(59.999, 200),
+                vacuumAt(60, 900),
+                vacuumAt(119, 100),
+                vacuumAt(120, 700),
+                vacuumAt(150, 5000),
+            ],
+            drive: { startedAt: atS(0), endedAt: atS(150) },
+            steps: [
+                { scale: 1, fromMs: 0, toMs: 60_000 },
+                { scale: 10, fromMs: 60_000, toMs: 120_000 },
+                { scale: 100, fromMs: 120_000, toMs: 180_000 },
+            ],
+        })
+
+        expect(measure(DEAD_TUPLES_PEAK, recorded)).toEqual([
+            { name: 'step_dead_tuples_peak', key: '1x', unit: 'tuples', value: 450 },
+            { name: 'step_dead_tuples_peak', key: '10x', unit: 'tuples', value: 900 },
+            { name: 'step_dead_tuples_peak', key: '100x', unit: 'tuples', value: 700 },
+        ])
+    })
+
+    it("calls a step's dead tuples incomplete when some reads in it failed, and unmeasured when every one failed or none landed", () => {
+        const recorded = evidence({
+            vacuum: [
+                vacuumAt(10, 300),
+                { at: atS(20), error: 'timeout' },
+                { at: atS(70), error: 'timeout' },
+                { at: atS(80), error: 'connection refused' },
+            ],
+            drive: { startedAt: atS(0), endedAt: atS(180) },
+            steps: [
+                { scale: 1, fromMs: 0, toMs: 60_000 },
+                { scale: 10, fromMs: 60_000, toMs: 120_000 },
+                { scale: 100, fromMs: 120_000, toMs: 180_000 },
+            ],
+        })
+
+        expect(measure(DEAD_TUPLES_PEAK, recorded)).toEqual([
+            { name: 'step_dead_tuples_peak', key: '1x', unit: 'tuples', value: 300, incomplete: true },
+            {
+                name: 'step_dead_tuples_peak',
+                key: '10x',
+                unit: 'tuples',
+                value: null,
+                censored: true,
+                unmeasured: 'every vacuum read in the step failed: timeout',
+            },
+            {
+                name: 'step_dead_tuples_peak',
+                key: '100x',
+                unit: 'tuples',
+                value: null,
+                censored: true,
+                unmeasured: 'no vacuum read landed in the step',
+            },
         ])
     })
 

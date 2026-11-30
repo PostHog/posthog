@@ -3300,7 +3300,7 @@
         }
     },
     "cdp-functions-invocations-create": {
-        "description": "Test-invoke a function with a mock event payload. Sends the function configuration and test data to the plugin server for execution and returns logs and status. Use 'mock_async_functions: true' (default) to simulate external calls like fetch() without making real HTTP requests. To test config that is staged for review, pass 'use_draft: true' instead of a 'configuration' — staged secret inputs are used, so the test exercises exactly what publishing would ship.",
+        "description": "Test-invoke a function with a mock event payload. Sends the function configuration and test data to the plugin server for execution and returns logs and status. Use 'mock_async_functions: true' (default) to simulate external calls like fetch() without making real HTTP requests. Omit 'configuration' to test the saved function as it runs now. To test config that is staged for review, pass 'use_draft: true' instead so the test uses the staged secret inputs and exercises exactly what publishing would ship.",
         "category": "Functions",
         "feature": "hog_functions",
         "summary": "Test-invoke function",
@@ -15469,7 +15469,7 @@
         "feature_flag": "scout-trials"
     },
     "self-driving-status-get": {
-        "description": "Check Self-driving setup in the current project. A non-null completed_at means setup finished; it does not prove monitoring is currently running or a report is ready. After sharing an activation link, poll this tool every 10 seconds for up to five minutes for the same project. Stop when completed_at is set, on an error, or when the time limit expires. If setup is still pending, ask the customer to let you know when it finishes. Continue their current task while waiting. After completion, check existing reports before repeating research, then resume the task or follow their next request.",
+        "description": "Check Self-driving setup for the current project. If the customer asks for status, check once. While they are actively setting up, poll every 10 seconds for up to 5 minutes and continue their original task. Stop when completed_at is set, the project changes, a call fails, or time expires. If setup is still pending at the deadline, ask the customer to let you know when it finishes.\ncompleted_at confirms setup only. For error triage, search inbox-reports-list using specific issue or error terms and limit=3. Read relevant reports and work logs, check freshness and linked PR status, then investigate the remaining gaps. If there is no relevant match, continue the original investigation.\nWhen completed_at is null, the user turns Self-driving on at /inbox/activate in this project. When github_optional_available is true, they can also start without GitHub at /inbox/activate/without-github.",
         "category": "Signals",
         "feature": "signals",
         "summary": "Get Self-driving setup status",
@@ -19146,6 +19146,36 @@
         "title": "Get PostHog setup run status",
         "required_scopes": ["task:read"],
         "api_operations": ["GET /api/projects/{project_id}/wizard/installs/{run_id}/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+        }
+    },
+    "wizard-run-get": {
+        "description": "Get the workspace, program, status, and timestamps for a local or cloud run in the current project.",
+        "category": "Wizard",
+        "feature": "wizard",
+        "summary": "Get a Wizard run",
+        "title": "Get a Wizard run",
+        "required_scopes": ["wizard_run:read"],
+        "api_operations": ["GET /api/projects/{project_id}/wizard/runs/{run_id}/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+        }
+    },
+    "wizard-run-list": {
+        "description": "List local and cloud runs of the setup agent in the current project, newest first.",
+        "category": "Wizard",
+        "feature": "wizard",
+        "summary": "List Wizard runs",
+        "title": "List Wizard runs",
+        "required_scopes": ["wizard_run:read"],
+        "api_operations": ["GET /api/projects/{project_id}/wizard/runs/"],
         "annotations": {
             "destructiveHint": false,
             "idempotentHint": true,

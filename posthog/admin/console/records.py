@@ -20,6 +20,8 @@ from posthog.models.user import User
 # Support tools link to staff pages with `?ticket=<ticket url>`, and Log in as user prefills its reason from it.
 SUPPORT_TICKET_PARAM = "ticket"
 RELATED_SEGMENT = "related"
+# A tool about one record sits under that record, at <record>/<pk>/tools/<tool>/.
+TOOLS_SEGMENT = "tools"
 
 
 @frozen
@@ -114,6 +116,10 @@ class RecordType:
     def related_url_name(self) -> str:
         return f"admin_console_{self.key}_related"
 
+    @property
+    def tool_url_name(self) -> str:
+        return f"admin_console_{self.key}_tool"
+
     def url(self, obj: Model) -> str:
         return reverse(self.url_name, kwargs={"pk": obj.pk})
 
@@ -195,7 +201,7 @@ class TeamRecord(RecordType):
     def links(self, obj: Model) -> list[RecordLink]:
         return [
             RecordLink(
-                label="Raw record in Django admin",
+                label="Raw record",
                 href=reverse("admin:posthog_team_change", args=[obj.pk]),
                 title="The raw Team row, with every field",
             ),
@@ -242,7 +248,7 @@ class OrganizationRecord(RecordType):
     def links(self, obj: Model) -> list[RecordLink]:
         return [
             RecordLink(
-                label="Raw record in Django admin",
+                label="Raw record",
                 href=reverse("admin:posthog_organization_change", args=[obj.pk]),
                 title="The raw Organization row, with every field",
             ),
@@ -292,7 +298,7 @@ class ProjectRecord(RecordType):
     def links(self, obj: Model) -> list[RecordLink]:
         return [
             RecordLink(
-                label="Raw record in Django admin",
+                label="Raw record",
                 href=reverse("admin:posthog_project_change", args=[obj.pk]),
                 title="The raw Project row, with every field",
             ),
@@ -343,7 +349,7 @@ class UserRecord(RecordType):
         assert isinstance(obj, User)
         return [
             RecordLink(
-                label="Raw record in Django admin",
+                label="Raw record",
                 href=reverse("admin:posthog_user_change", args=[obj.pk]),
                 title="The raw User row, with every field",
             )
@@ -405,7 +411,7 @@ class DeletionRequestRecord(RecordType):
         assert isinstance(obj, DataDeletionRequest)
         links = [
             RecordLink(
-                label="Raw record in Django admin",
+                label="Raw record",
                 href=reverse("admin:posthog_datadeletionrequest_change", args=[obj.pk]),
                 title="The raw request, with every field",
             ),
@@ -445,7 +451,7 @@ class OAuthApplicationRecord(RecordType):
     def links(self, obj: Model) -> list[RecordLink]:
         return [
             RecordLink(
-                label="Raw record in Django admin",
+                label="Raw record",
                 href=reverse("admin:posthog_oauthapplication_change", args=[obj.pk]),
                 title="The raw OAuthApplication row: redirect URIs, scopes and the other OAuth settings",
             ),
