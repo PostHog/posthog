@@ -1,12 +1,14 @@
 // hog-worker does the file work of `hog error-tracking` with the Rust code posthog-cli runs, so
 // both write the same bytes. hog starts one worker per command and talks to it in JSON lines over
-// stdin and stdout. The worker sends {"type":"hello","protocol":1,"version":"0.1.0"}, then answers
+// stdin and stdout. The worker sends {"type":"hello","protocol":2,"version":"0.1.0"}, then answers
 // each request in order with {"ok":true,"result":R} or {"ok":false,"error":{"code","message"}},
 // and keeps running after a failure. R for each `op`:
-//   detect             {"sourcemap":[index],"composed":[],"mapping":[],"elf":[],"macho":[]}
+//   detect             {"sourcemap":[index],"composed":[],"mapOnly":[],"mapping":[],"elf":[],
+//                      "macho":[]}, mapOnly for a `.map` that uploads with no bundle
 //   read_pairs         {"pairs":[{"id":0,"sourcePath":"...",...} | {"skipped":"reason"}
 //                      | {"outside":"map path"} | null]}, outside for a map that resolves outside
 //                      the selected `roots`, which the worker never opens
+//   read_map_only      `read_pairs` for map-only pairs, null for a file that is no longer one
 //   inject             {"outcomes":[{"action","chunkId","warnings","pair"}]}
 //   drop, save         {}
 //   fingerprint        {"targets":[id]}, which record what each pair's files hold for `clean_up`
@@ -66,7 +68,7 @@ use pair::{Action, SourcePair, Unreadable};
 use store::Store;
 use trace::Trace;
 
-const PROTOCOL: u32 = 1;
+const PROTOCOL: u32 = 2;
 
 // A release build carries hog's version, which release/build-worker.ts passes in this variable,
 // so the two binaries of a release name the same version. Any other build is a dev build.
@@ -94,6 +96,9 @@ enum Request {
         paths: Vec<String>,
         public_path_prefix: Option<String>,
         roots: Vec<String>,
+    },
+    ReadMapOnly {
+        paths: Vec<String>,
     },
     Drop {
         ids: Vec<usize>,
@@ -201,7 +206,7 @@ struct Candidate {
 
 struct Detected {
     sourcemap: bool,
-    composed: bool,
+    map: pair::MapKind,
     mapping: bool,
     native: Option<native::Format>,
 }
@@ -217,9 +222,11 @@ enum ReleaseMode {
 #[serde(untagged)]
 enum Answer {
     // Indices into the request's `files`.
+    #[serde(rename_all = "camelCase")]
     Detected {
         sourcemap: Vec<usize>,
         composed: Vec<usize>,
+        map_only: Vec<usize>,
         mapping: Vec<usize>,
         elf: Vec<usize>,
         macho: Vec<usize>,
@@ -453,6 +460,7 @@ impl Worker {
                 public_path_prefix,
                 roots,
             } => self.read_pairs(&paths, public_path_prefix.as_deref(), &roots),
+            Request::ReadMapOnly { paths } => Ok(self.read_map_only(&paths)),
             Request::Drop { ids } => {
                 self.pairs.take_all(&ids)?;
                 Ok(Answer::Done {})
@@ -512,7 +520,11 @@ impl Worker {
                 let path = Path::new(&file.path);
                 Ok(Detected {
                     sourcemap: file.bundle && pair::has_sourcemap(path, public_path_prefix),
-                    composed: file.map && pair::is_composed_map(path),
+                    map: if file.map {
+                        pair::probe_map(path)
+                    } else {
+                        pair::MapKind::default()
+                    },
                     mapping: file.mapping && proguard::is_valid_mapping(&node::read(path)?),
                     native: file.native.then(|| native::magic_format(path)).flatten(),
                 })
@@ -534,7 +546,8 @@ impl Worker {
         };
         Ok(Answer::Detected {
             sourcemap: indices(|file| file.sourcemap),
-            composed: indices(|file| file.composed),
+            composed: indices(|file| file.map.composed),
+            map_only: indices(|file| file.map.map_only),
             mapping: indices(|file| file.mapping),
             elf: indices(|file| file.native == Some(native::Format::Elf)),
             macho: indices(|file| file.native == Some(native::Format::Macho)),
@@ -555,6 +568,20 @@ impl Worker {
             .collect();
         self.trace.mark("read pairs");
 
+        Ok(self.hold_pairs(read))
+    }
+
+    fn read_map_only(&mut self, paths: &[String]) -> Answer {
+        let read: Vec<Result<SourcePair, Unreadable>> = paths
+            .par_iter()
+            .map(|path| pair::read_map_only(Path::new(path)))
+            .collect();
+        self.trace.mark("read map-only pairs");
+
+        self.hold_pairs(read)
+    }
+
+    fn hold_pairs(&mut self, read: Vec<Result<SourcePair, Unreadable>>) -> Answer {
         let pairs = read
             .into_iter()
             .map(|result| match result {
@@ -570,7 +597,7 @@ impl Worker {
                 },
             })
             .collect();
-        Ok(Answer::Pairs { pairs })
+        Answer::Pairs { pairs }
     }
 
     fn inject(

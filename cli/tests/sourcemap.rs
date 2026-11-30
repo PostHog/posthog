@@ -206,7 +206,7 @@ fn test_exclude() {
         &None,
     )
     .expect("Failed to read pairs");
-    assert_eq!(pairs.len(), 5);
+    assert_eq!(pairs.len(), 8);
     assert!(pairs
         .iter()
         .map(|pair| &pair.source.inner.path)
@@ -362,6 +362,69 @@ fn test_pair_remove_strips_release_variant_snippet() {
     let expected_val: SourceMapContent =
         serde_json::from_str(include_str!(case!("inject/chunk.js.map"))).unwrap();
     assert_eq!(expected_val, current_pair.sourcemap.inner.content);
+}
+
+fn map_tokens(map: &SourceMapContent) -> Vec<sourcemap::RawToken> {
+    let bytes = serde_json::to_vec(map).expect("Failed to serialize sourcemap");
+    sourcemap::SourceMap::from_slice(&bytes)
+        .expect("Failed to parse sourcemap")
+        .tokens()
+        .map(|token| token.get_raw_token())
+        .collect()
+}
+
+#[test]
+fn test_inject_keeps_the_hashbang_and_bun_pragma_on_top() {
+    let chunk_id = "00000000-0000-4000-8000-000000000000";
+    for (case, header_lines) in [("bun_cjs", 1), ("bun_hashbang", 2)] {
+        for release_id in [None, Some("11111111-2222-4333-8444-555555555555")] {
+            let mut pairs = read_pairs(vec![get_case_path(case)], vec![], vec![], &None)
+                .expect("Failed to read pairs");
+            let pair = pairs.first_mut().expect("Failed to get first pair");
+            let original_source = pair.source.inner.content.clone();
+            let original_tokens = map_tokens(&pair.sourcemap.inner.content);
+
+            pair.add_chunk_id(chunk_id.to_string(), release_id)
+                .expect("Failed to set chunk ID");
+
+            let original_lines: Vec<&str> = original_source.split('\n').collect();
+            let injected_lines: Vec<&str> = pair.source.inner.content.split('\n').collect();
+            let chunk_comment = format!("//# chunkId={chunk_id}");
+            assert_eq!(
+                injected_lines[..header_lines],
+                original_lines[..header_lines],
+                "{case}"
+            );
+            assert!(
+                injected_lines[header_lines].starts_with("!function(){try{"),
+                "{case}: {}",
+                injected_lines[header_lines]
+            );
+            let expected_rest: Vec<&str> = original_lines[header_lines..]
+                .iter()
+                .copied()
+                .chain([chunk_comment.as_str()])
+                .collect();
+            assert_eq!(injected_lines[header_lines + 1..], expected_rest, "{case}");
+            let shifted: Vec<sourcemap::RawToken> = original_tokens
+                .iter()
+                .map(|token| sourcemap::RawToken {
+                    dst_line: token.dst_line + 1,
+                    ..*token
+                })
+                .collect();
+            assert_eq!(map_tokens(&pair.sourcemap.inner.content), shifted, "{case}");
+
+            pair.remove_chunk_id(chunk_id.to_string())
+                .expect("Failed to remove chunk ID");
+            assert_eq!(pair.source.inner.content, original_source, "{case}");
+            assert_eq!(
+                map_tokens(&pair.sourcemap.inner.content),
+                original_tokens,
+                "{case}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -595,6 +658,7 @@ fn make_named_pair(name: &str, source_content: &str, map_json: serde_json::Value
                 serde_json::from_value(map_json).expect("Failed to build SourceMapContent"),
             ),
         },
+        map_only: false,
     }
 }
 

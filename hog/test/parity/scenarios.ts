@@ -3,6 +3,7 @@ import { join } from 'node:path'
 
 import { LANGUAGES } from '@/commands/schema/shared'
 
+import { BUN_BUILD, BUN_EXECUTABLE } from './bun-fixtures'
 import type { Scenario, StoredObject } from './fake-server'
 import { GIT_REPO, mappingOfSize, readTree, SMALL_MAPPING, write } from './fixtures'
 import { EXPO_BUILD, HERMES_BUILD, HERMES_BUNDLES } from './hermes-fixtures'
@@ -128,6 +129,7 @@ const js = (
 
 const jsRelease = ['--release-name', 'web', '--release-version', '2.1.0']
 const symbolSet = ['--release-mode', 'symbol-set']
+const bunBuild = (): Files => ({ ...BUN_BUILD, 'compiled/app': BUN_EXECUTABLE })
 
 SCENARIOS.push(
     js('inject-bundles', 'inject', bundles),
@@ -182,7 +184,10 @@ SCENARIOS.push(
     js('upload-symbol-set-hash-mismatch', 'upload', filesFrom('js-inject-symbol-set'), {
         args: [...jsRelease, ...symbolSet, '--skip-on-conflict'],
         server: 'hash-mismatch',
-    })
+    }),
+    js('inject-bun', 'inject', bunBuild),
+    js('upload-bun', 'upload', bunBuild),
+    js('process-bun-delete-after', 'process', bunBuild, { args: [...jsRelease, '--delete-after'] })
 )
 
 // posthog-cli's `hermes inject|clone|upload` and the hog commands that replace them.

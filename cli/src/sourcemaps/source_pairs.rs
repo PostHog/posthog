@@ -4,12 +4,16 @@ use crate::{
         args::ReleaseMode,
         content::{get_injected_release_id, MinifiedSourceFile, SourceMapContent, SourceMapFile},
     },
-    utils::files::content_hash,
+    utils::files::{content_hash, SourceFile},
 };
 use anyhow::{anyhow, Context, Result};
 use posthog_symbol_data::{write_symbol_data, SourceAndMap};
 use serde_json::Value;
-use std::borrow::Cow;
+use std::{
+    borrow::Cow,
+    collections::HashSet,
+    path::{Path, PathBuf},
+};
 use tracing::{debug, info, warn};
 use walkdir::DirEntry;
 
@@ -18,9 +22,40 @@ use walkdir::DirEntry;
 pub struct SourcePair {
     pub source: MinifiedSourceFile,
     pub sourcemap: SourceMapFile,
+    pub map_only: bool,
 }
 
+const BUNDLE_EXTENSIONS: [&str; 6] = ["js", "mjs", "cjs", "bundle", "jsbundle", "css"];
+const HERMES_FUNCTION_OFFSETS: &str = "x_hermes_function_offsets";
+
 impl SourcePair {
+    /// A pair for a sourcemap that no bundle references, such as the map that `bun build --compile`
+    /// writes next to the executable. Its source is a stub: Bun maps the executable's frames to the
+    /// original files when it runs, so PostHog only reads the map's `sources` and `sourcesContent`.
+    pub fn map_only(sourcemap: SourceMapFile) -> Option<SourcePair> {
+        let debug_id = sourcemap.get_debug_id()?;
+        if uuid::Uuid::parse_str(&debug_id).is_err()
+            || sourcemap
+                .inner
+                .content
+                .fields
+                .contains_key(HERMES_FUNCTION_OFFSETS)
+        {
+            return None;
+        }
+        let source = MinifiedSourceFile {
+            inner: SourceFile::new(
+                sourcemap.inner.path.clone(),
+                format!("//# debugId={debug_id}"),
+            ),
+        };
+        Some(SourcePair {
+            source,
+            sourcemap,
+            map_only: true,
+        })
+    }
+
     pub fn has_chunk_id(&self) -> bool {
         // Minified chunks are the source of truth for their ID's, not sourcemaps,
         // because sometimes sourcemaps are shared across multiple chunks.
@@ -144,11 +179,56 @@ pub fn read_pairs(
                 .map_err(|e| warn!("skip: {e:?}"))
                 .ok()?;
             debug!("adding pair for {}", entry_path.display());
-            Some(SourcePair { source, sourcemap })
+            Some(SourcePair {
+                source,
+                sourcemap,
+                map_only: false,
+            })
         })
         .collect::<Vec<SourcePair>>();
     info!("found {} pairs", pairs.len());
     pairs
+}
+
+pub fn read_map_only_pairs(
+    selection: impl Iterator<Item = DirEntry>,
+    pairs: &[SourcePair],
+) -> Vec<SourcePair> {
+    let referenced: HashSet<PathBuf> = pairs
+        .iter()
+        .filter_map(|pair| pair.sourcemap.inner.path.canonicalize().ok())
+        .collect();
+    let mut seen_paths = HashSet::new();
+    let map_only = selection
+        .filter_map(|entry| {
+            let path = entry.path().canonicalize().ok()?;
+            if referenced.contains(&path)
+                || describes_a_bundle(&path)
+                || !seen_paths.insert(path.clone())
+            {
+                return None;
+            }
+            let sourcemap = SourceMapFile::load(&path)
+                .context("failed to read sourcemap")
+                .map_err(|e| debug!("skip: {e:?}"))
+                .ok()?;
+            SourcePair::map_only(sourcemap)
+        })
+        .collect::<Vec<SourcePair>>();
+    info!(
+        "found {} sourcemaps that no bundle references",
+        map_only.len()
+    );
+    map_only
+}
+
+fn describes_a_bundle(map_path: &Path) -> bool {
+    let described = map_path.with_extension("");
+    described
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| BUNDLE_EXTENSIONS.contains(&extension))
+        && described.is_file()
 }
 
 // The control characters keep the token from matching anything a bundler writes.

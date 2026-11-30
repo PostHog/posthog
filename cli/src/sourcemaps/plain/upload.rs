@@ -39,8 +39,8 @@ use crate::{
         },
         content::{MinifiedSourceFile, SourceMapFile},
         inject::get_release_for_maps,
-        plain::inject::{is_javascript_file, is_stylesheet_file},
-        source_pairs::{read_pairs, SourcePair},
+        plain::inject::{is_javascript_file, is_sourcemap_file, is_stylesheet_file},
+        source_pairs::{read_map_only_pairs, read_pairs, SourcePair},
     },
     utils::files::{content_hash, FileSelection, SourceFile},
 };
@@ -126,7 +126,13 @@ pub fn upload_pairs(
         );
     }
 
+    let map_only_selection = FileSelection::try_from(file_selection.clone())?;
+    let map_only_pairs = read_map_only_pairs(
+        map_only_selection.into_iter().filter(is_sourcemap_file),
+        &pairs,
+    );
     pairs = select_uploadable_pairs(pairs);
+    pairs.extend(map_only_pairs);
 
     // Fingerprinting re-serializes and hashes every pair, which is not free for large
     // maps - skip it when nothing gets cleaned up.
@@ -341,15 +347,18 @@ fn prepare_uploads(
     let mut uploads = pairs
         .into_par_iter()
         .map(|pair| {
+            // A map-only pair has only a stub for a source, so a bundle with the same chunk id
+            // wins over it.
+            let map_only = pair.map_only;
             let source_carries_native_debug_id =
                 !pair.has_chunk_id() && pair.source.get_debug_id().is_some();
             pair.into_upload(release_mode)
-                .map(|upload| (source_carries_native_debug_id, upload))
+                .map(|upload| ((map_only, !source_carries_native_debug_id), upload))
         })
         .collect::<Result<Vec<_>>>()
         .context("While preparing files for upload")?;
 
-    uploads.sort_by_key(|(source_carries_native_debug_id, _)| !source_carries_native_debug_id);
+    uploads.sort_by_key(|(order, _)| *order);
     Ok(dedup_uploads_by_chunk_id(
         uploads.into_iter().map(|(_, upload)| upload).collect(),
     ))
@@ -378,18 +387,24 @@ fn path_is_within_roots(path: &Path, roots: &[PathBuf]) -> bool {
 /// read for upload. Maps are hashed over their canonical JSON serialization, so the
 /// comparison is stable across whitespace and key order.
 struct CleanupTarget {
-    source_path: PathBuf,
+    source: Option<SourceFingerprint>,
     sourcemap_path: PathBuf,
-    source_hash: String,
     sourcemap_hash: String,
+}
+
+struct SourceFingerprint {
+    path: PathBuf,
+    hash: String,
 }
 
 fn cleanup_target(pair: &SourcePair) -> Result<CleanupTarget> {
     let canonical_map = serde_json::to_string(&pair.sourcemap.inner.content)?;
     Ok(CleanupTarget {
-        source_path: pair.source.inner.path.clone(),
+        source: (!pair.map_only).then(|| SourceFingerprint {
+            path: pair.source.inner.path.clone(),
+            hash: content_hash([pair.source.inner.content.as_bytes()]),
+        }),
         sourcemap_path: pair.sourcemap.inner.path.clone(),
-        source_hash: content_hash([pair.source.inner.content.as_bytes()]),
         sourcemap_hash: content_hash([canonical_map.as_bytes()]),
     })
 }
@@ -412,7 +427,10 @@ fn cleanup_pairs(targets: Vec<CleanupTarget>) -> Result<()> {
     let map_key = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let mut maps: HashMap<PathBuf, MapCleanup> = HashMap::new();
     for target in &targets {
-        let verified = strip_verified_source(target)?;
+        let verified = match &target.source {
+            Some(source) => strip_verified_source(source)?,
+            None => true,
+        };
         let entry = maps
             .entry(map_key(&target.sourcemap_path))
             .or_insert_with(|| MapCleanup {
@@ -450,27 +468,27 @@ struct MapCleanup {
 /// through that handle before writing: a bundler replacing the file in between (write
 /// new, then rename over the path) leaves the handle pointing at the old inode, so the
 /// replacement is never overwritten with stale bytes.
-fn strip_verified_source(target: &CleanupTarget) -> Result<bool> {
-    let bytes = match std::fs::read(&target.source_path) {
+fn strip_verified_source(source_file: &SourceFingerprint) -> Result<bool> {
+    let bytes = match std::fs::read(&source_file.path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             warn!(
                 "Skipping cleanup for {}: the file no longer exists",
-                target.source_path.display()
+                source_file.path.display()
             );
             return Ok(false);
         }
         Err(e) => {
             return Err(e).context(format!(
                 "Failed to read source file: {}",
-                target.source_path.display()
+                source_file.path.display()
             ))
         }
     };
-    if content_hash([&bytes]) != target.source_hash {
+    if content_hash([&bytes]) != source_file.hash {
         warn!(
             "Skipping cleanup for {}: the file changed since it was uploaded",
-            target.source_path.display()
+            source_file.path.display()
         );
         return Ok(false);
     }
@@ -478,11 +496,11 @@ fn strip_verified_source(target: &CleanupTarget) -> Result<bool> {
     let content = String::from_utf8(bytes).with_context(|| {
         format!(
             "Source file is not valid UTF-8: {}",
-            target.source_path.display()
+            source_file.path.display()
         )
     })?;
     let mut source = MinifiedSourceFile {
-        inner: SourceFile::new(target.source_path.clone(), content),
+        inner: SourceFile::new(source_file.path.clone(), content),
     };
     if !source.remove_sourcemap_reference() {
         return Ok(true);
@@ -491,34 +509,30 @@ fn strip_verified_source(target: &CleanupTarget) -> Result<bool> {
     let mut file = match OpenOptions::new()
         .read(true)
         .write(true)
-        .open(&target.source_path)
+        .open(&source_file.path)
     {
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             warn!(
                 "Skipping cleanup for {}: the file no longer exists",
-                target.source_path.display()
+                source_file.path.display()
             );
             return Ok(false);
         }
         Err(e) => {
             return Err(e).context(format!(
                 "Failed to open source file for writing: {}",
-                target.source_path.display()
+                source_file.path.display()
             ))
         }
     };
     let mut current = Vec::new();
-    file.read_to_end(&mut current).with_context(|| {
-        format!(
-            "Failed to read source file: {}",
-            target.source_path.display()
-        )
-    })?;
-    if content_hash([&current]) != target.source_hash {
+    file.read_to_end(&mut current)
+        .with_context(|| format!("Failed to read source file: {}", source_file.path.display()))?;
+    if content_hash([&current]) != source_file.hash {
         warn!(
             "Skipping cleanup for {}: the file changed since it was uploaded",
-            target.source_path.display()
+            source_file.path.display()
         );
         return Ok(false);
     }
@@ -527,12 +541,8 @@ fn strip_verified_source(target: &CleanupTarget) -> Result<bool> {
         file.seek(SeekFrom::Start(0))?;
         file.write_all(source.inner.content.as_bytes())
     };
-    write().with_context(|| {
-        format!(
-            "Failed to save source file: {}",
-            target.source_path.display()
-        )
-    })?;
+    write()
+        .with_context(|| format!("Failed to save source file: {}", source_file.path.display()))?;
     Ok(true)
 }
 
@@ -618,9 +628,21 @@ mod tests {
 
     const MAP_JSON: &str = r#"{"version":3,"sources":["a.ts"],"names":[],"mappings":""}"#;
 
+    const BUN_BUNDLE: &str = include_str!("../../../tests/_cases/bun_external/index.js");
+    const BUN_BUNDLE_MAP: &str = include_str!("../../../tests/_cases/bun_external/index.js.map");
+    const BUN_BUNDLE_DEBUG_ID: &str = "2DA13D33191C610164756E2164756E21";
+    const BUN_COMPILED_MAP: &str = include_str!("../../../tests/_cases/bun_compile/app.map");
+    const BUN_COMPILED_DEBUG_ID: &str = "0DEC47A8FA89B47E64756E2164756E21";
+    const EXECUTABLE: &[u8] = &[0xcf, 0xfa, 0xed, 0xfe, 0x0c, 0x00, 0x00, 0x01];
+
     fn read_dir_pairs(dir: &Path) -> Vec<SourcePair> {
         let selection = FileSelection::from_roots(vec![dir.to_path_buf()]);
         read_pairs(selection.into_iter().filter(is_javascript_file), &None)
+    }
+
+    fn read_dir_map_only_pairs(dir: &Path, pairs: &[SourcePair]) -> Vec<SourcePair> {
+        let selection = FileSelection::from_roots(vec![dir.to_path_buf()]);
+        read_map_only_pairs(selection.into_iter().filter(is_sourcemap_file), pairs)
     }
 
     fn write_pair(dir: &Path, name: &str) -> (PathBuf, PathBuf) {
@@ -639,14 +661,25 @@ mod tests {
     fn cleanup_strips_references_and_deletes_maps() {
         let dir = tempfile::tempdir().unwrap();
         let (source_path, map_path) = write_pair(dir.path(), "chunk");
+        let executable_path = dir.path().join("app");
+        let compiled_map_path = dir.path().join("app.map");
+        std::fs::write(&executable_path, EXECUTABLE).unwrap();
+        std::fs::write(&compiled_map_path, BUN_COMPILED_MAP).unwrap();
         let pairs = read_dir_pairs(dir.path());
-        let target = cleanup_target(&pairs[0]).unwrap();
+        let map_only = read_dir_map_only_pairs(dir.path(), &pairs);
+        let targets = pairs
+            .iter()
+            .chain(&map_only)
+            .map(|pair| cleanup_target(pair).unwrap())
+            .collect::<Vec<_>>();
 
-        cleanup_pairs(vec![target]).unwrap();
+        cleanup_pairs(targets).unwrap();
 
         let stripped = std::fs::read_to_string(&source_path).unwrap();
         assert!(!stripped.contains("sourceMappingURL"), "{stripped}");
         assert!(!map_path.exists());
+        assert!(!compiled_map_path.exists());
+        assert_eq!(std::fs::read(&executable_path).unwrap(), EXECUTABLE);
     }
 
     #[test]
@@ -870,44 +903,93 @@ mod tests {
 
     #[test]
     fn event_mode_uploads_native_debug_ids_without_rewriting_files() {
+        let uuid = "11111111-2222-4333-8444-555555555555";
+        let uuid_source =
+            format!("console.log('hi');\n//# debugId={uuid}\n//# sourceMappingURL=app.js.map\n");
+        let uuid_sourcemap = format!(
+            r#"{{"version":3,"sources":["app.ts"],"sourcesContent":["console.log('hi')\n"],"mappings":"AAAA,QAAQ,IAAI,IAAI","names":[],"debugId":"{uuid}"}}"#
+        );
+        for (name, debug_id, source, sourcemap) in [
+            ("app", uuid, uuid_source.as_str(), uuid_sourcemap.as_str()),
+            ("index", BUN_BUNDLE_DEBUG_ID, BUN_BUNDLE, BUN_BUNDLE_MAP),
+        ] {
+            let dir = tempfile::tempdir().expect("Failed to create temp dir");
+            let source_path = dir.path().join(format!("{name}.js"));
+            let map_path = dir.path().join(format!("{name}.js.map"));
+            std::fs::write(&source_path, source).expect("Failed to write entry");
+            std::fs::write(&map_path, sourcemap).expect("Failed to write sourcemap");
+            let (runtime_path, runtime_map_path) = write_pair(dir.path(), "runtime");
+            let runtime = std::fs::read_to_string(&runtime_path).unwrap();
+            let runtime_map = std::fs::read_to_string(&runtime_map_path).unwrap();
+
+            let pairs = select_uploadable_pairs(read_dir_pairs(dir.path()));
+            assert_eq!(pairs.len(), 1, "{name}");
+            let uploads = prepare_uploads(pairs, ReleaseMode::Event)
+                .expect("Failed to prepare native debug ID upload");
+
+            assert_eq!(uploads.len(), 1, "{name}");
+            assert_eq!(uploads[0].chunk_id, debug_id);
+            let stored: SourceAndMap =
+                read_symbol_data(&uploads[0].data).expect("Failed to read upload payload");
+            assert_eq!(stored.minified_source, source);
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&stored.sourcemap)
+                    .expect("Failed to parse uploaded sourcemap")["debugId"],
+                debug_id
+            );
+            assert_eq!(std::fs::read_to_string(source_path).unwrap(), source);
+            assert_eq!(std::fs::read_to_string(map_path).unwrap(), sourcemap);
+            assert_eq!(std::fs::read_to_string(runtime_path).unwrap(), runtime);
+            assert_eq!(
+                std::fs::read_to_string(runtime_map_path).unwrap(),
+                runtime_map
+            );
+        }
+    }
+
+    #[test]
+    fn map_only_pairs_upload_the_maps_that_no_bundle_references() {
         let dir = tempfile::tempdir().expect("Failed to create temp dir");
-        let debug_id = "11111111-2222-4333-8444-555555555555";
-        let source = format!(
-            "console.log('hi');\n//# debugId={debug_id}\n//# sourceMappingURL=app.js.map\n"
-        );
-        let sourcemap = format!(
-            r#"{{"version":3,"sources":["app.ts"],"sourcesContent":["console.log('hi')\n"],"mappings":"AAAA,QAAQ,IAAI,IAAI","names":[],"debugId":"{debug_id}"}}"#
-        );
-        let source_path = dir.path().join("app.js");
-        let map_path = dir.path().join("app.js.map");
-        std::fs::write(&source_path, &source).expect("Failed to write entry");
-        std::fs::write(&map_path, &sourcemap).expect("Failed to write sourcemap");
-        let (runtime_path, runtime_map_path) = write_pair(dir.path(), "runtime");
-        let runtime = std::fs::read_to_string(&runtime_path).unwrap();
-        let runtime_map = std::fs::read_to_string(&runtime_map_path).unwrap();
+        let compiled = dir.path().join("compiled");
+        let dist = dir.path().join("dist");
+        std::fs::create_dir_all(dist.join("backup")).expect("Failed to create dist");
+        std::fs::create_dir(&compiled).expect("Failed to create compiled");
+        std::fs::write(compiled.join("app"), EXECUTABLE).expect("Failed to write executable");
+        std::fs::write(compiled.join("app.map"), BUN_COMPILED_MAP).expect("Failed to write map");
+        std::fs::write(dist.join("index.js"), BUN_BUNDLE).expect("Failed to write bundle");
+        std::fs::write(dist.join("index.js.map"), BUN_BUNDLE_MAP).expect("Failed to write map");
+        std::fs::write(dist.join("backup/index.js.map"), BUN_BUNDLE_MAP)
+            .expect("Failed to write map copy");
+        std::fs::write(dist.join("legacy.map"), MAP_JSON).expect("Failed to write legacy map");
 
-        let pairs = select_uploadable_pairs(read_dir_pairs(dir.path()));
-        assert_eq!(pairs.len(), 1);
-        let uploads = prepare_uploads(pairs, ReleaseMode::Event)
-            .expect("Failed to prepare native debug ID upload");
+        let pairs = read_dir_pairs(dir.path());
+        let map_only = read_dir_map_only_pairs(dir.path(), &pairs);
+        let uploads = prepare_uploads(
+            pairs.into_iter().chain(map_only).collect(),
+            ReleaseMode::Event,
+        )
+        .expect("Failed to prepare uploads");
 
-        assert_eq!(uploads.len(), 1);
-        assert_eq!(uploads[0].chunk_id, debug_id);
-        let stored: SourceAndMap =
-            read_symbol_data(&uploads[0].data).expect("Failed to read upload payload");
-        assert_eq!(stored.minified_source, source);
+        let stored: HashMap<String, SourceAndMap> = uploads
+            .iter()
+            .map(|upload| {
+                let payload: SourceAndMap =
+                    read_symbol_data(&upload.data).expect("Failed to read payload");
+                (upload.chunk_id.clone(), payload)
+            })
+            .collect();
+        assert_eq!(uploads.len(), 2);
+        let compiled_upload = &stored[BUN_COMPILED_DEBUG_ID];
         assert_eq!(
-            serde_json::from_str::<serde_json::Value>(&stored.sourcemap)
-                .expect("Failed to parse uploaded sourcemap")["debugId"],
-            debug_id
+            compiled_upload.minified_source,
+            format!("//# debugId={BUN_COMPILED_DEBUG_ID}")
         );
-        assert_eq!(std::fs::read_to_string(source_path).unwrap(), source);
-        assert_eq!(std::fs::read_to_string(map_path).unwrap(), sourcemap);
-        assert_eq!(std::fs::read_to_string(runtime_path).unwrap(), runtime);
         assert_eq!(
-            std::fs::read_to_string(runtime_map_path).unwrap(),
-            runtime_map
+            serde_json::from_str::<serde_json::Value>(&compiled_upload.sourcemap)
+                .expect("Failed to parse uploaded sourcemap")["sources"],
+            json!(["src/lib/helper.ts", "src/index.ts"])
         );
+        assert_eq!(stored[BUN_BUNDLE_DEBUG_ID].minified_source, BUN_BUNDLE);
     }
 
     #[test]

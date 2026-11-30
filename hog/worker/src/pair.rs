@@ -29,6 +29,10 @@ pub const SOURCEMAP_REFERENCE_PREFIXES: [&str; 2] =
     ["//# sourceMappingURL=", "//@ sourceMappingURL="];
 pub const CHUNK_ID_COMMENT: &str = "//# chunkId=";
 pub const DEBUG_ID_COMMENT: &str = "//# debugId=";
+const HASHBANG: &str = "#!";
+const BUN_PRAGMA: &str = "// @bun";
+const MAP_EXTENSION: &str = "map";
+const BUNDLE_EXTENSIONS: [&str; 6] = ["js", "mjs", "cjs", "bundle", "jsbundle", "css"];
 
 fn build_code_snippet(chunk_id: &str, release_id: Option<&str>) -> Result<String> {
     let Some(release_id) = release_id else {
@@ -72,6 +76,36 @@ fn find_release_snippet(source: &str, chunk_id: &str) -> Option<ReleaseSnippetSp
         release_id_start,
         release_id_end,
     })
+}
+
+// Mirrors `header_end` in cli/src/sourcemaps/content.rs, which says why these lines stay on top.
+fn header_end(source: &str) -> Option<usize> {
+    let line_end = |start: usize| {
+        source[start..]
+            .find('\n')
+            .map_or(source.len(), |offset| start + offset)
+    };
+    let mut end = None;
+    let mut next_line = 0;
+    if source.starts_with(HASHBANG) {
+        let hashbang_end = line_end(0);
+        end = Some(hashbang_end);
+        next_line = hashbang_end + 1;
+    }
+    if source
+        .get(next_line..)
+        .is_some_and(|rest| rest.starts_with(BUN_PRAGMA))
+    {
+        end = Some(line_end(next_line));
+    }
+    end
+}
+
+fn snippet_removal_start(source: &str, snippet_start: usize) -> usize {
+    match header_end(source) {
+        Some(end) if end + 1 == snippet_start => end,
+        _ => snippet_start,
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -146,6 +180,7 @@ pub struct SourcePair {
     pub map_path: PathBuf,
     pub source: String,
     pub map: SourceMapContent,
+    pub map_only: bool,
 }
 
 pub enum Unreadable {
@@ -241,7 +276,53 @@ pub fn read_pair(
         map_path,
         source,
         map,
+        map_only: false,
     })
+}
+
+// Mirrors `SourcePair::map_only` in cli/src/sourcemaps/source_pairs.rs.
+pub fn read_map_only(path: &Path) -> Result<SourcePair, Unreadable> {
+    let map_path = dunce::canonicalize(path).map_err(|error| {
+        Unreadable::Skipped(format!(
+            "failed to read sourcemap: {}",
+            node::message(&error, "lstat", path)
+        ))
+    })?;
+    let map: SourceMapContent = node::read(&map_path)
+        .and_then(|bytes| serde_json::from_slice(&bytes).map_err(|error| error.to_string()))
+        .map_err(|message| Unreadable::Skipped(format!("failed to read sourcemap: {message}")))?;
+
+    let composed = map.fields.contains_key(HERMES_FUNCTION_OFFSETS);
+    let debug_id = match &map.debug_id {
+        Some(debug_id) if is_map_only(&map_path, Some(debug_id.as_str()), composed) => {
+            debug_id.clone()
+        }
+        _ => return Err(Unreadable::NoSourcemap),
+    };
+    Ok(SourcePair {
+        source_path: map_path.clone(),
+        map_path,
+        source: format!("{DEBUG_ID_COMMENT}{debug_id}"),
+        map,
+        map_only: true,
+    })
+}
+
+fn is_map_only(path: &Path, debug_id: Option<&str>, composed: bool) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension == MAP_EXTENSION)
+        && debug_id.is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+        && !composed
+        && !describes_a_bundle(path)
+}
+
+fn describes_a_bundle(map_path: &Path) -> bool {
+    let described = map_path.with_extension("");
+    described
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| BUNDLE_EXTENSIONS.contains(&extension))
+        && described.is_file()
 }
 
 // By path component, as `isInside` in hog/src/core/paths.ts, so a folder named `..maps` is inside.
@@ -272,35 +353,52 @@ pub fn has_sourcemap(path: &Path, public_path_prefix: Option<&str>) -> bool {
 // Hermes compiler composed apart from Metro's packager map.
 const HERMES_FUNCTION_OFFSETS: &str = "x_hermes_function_offsets";
 
-pub fn is_composed_map(path: &Path) -> bool {
-    fs::read(path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<ComposedProbe>(&bytes).ok())
-        .is_some_and(|probe| probe.0)
+#[derive(Default)]
+pub struct MapKind {
+    pub composed: bool,
+    pub map_only: bool,
 }
 
-// Discovery asks this of every `.map` in a build, so values are skipped, not built. It fails where
-// reading a `SourceMapContent` fails, so it agrees with that on what counts as a map.
-struct ComposedProbe(bool);
-
-impl<'de> Deserialize<'de> for ComposedProbe {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_map(ComposedProbeVisitor)
+pub fn probe_map(path: &Path) -> MapKind {
+    let Some(probe) = fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<MapProbe>(&bytes).ok())
+    else {
+        return MapKind::default();
+    };
+    MapKind {
+        composed: probe.composed,
+        map_only: is_map_only(path, probe.debug_id.as_deref(), probe.composed),
     }
 }
 
-struct ComposedProbeVisitor;
+// Discovery asks this of every `.map` in a build, so values are skipped, not built, except the
+// debug id. It fails where reading a `SourceMapContent` fails, so it agrees with that on what
+// counts as a map.
+struct MapProbe {
+    composed: bool,
+    debug_id: Option<String>,
+}
 
-impl<'de> Visitor<'de> for ComposedProbeVisitor {
-    type Value = ComposedProbe;
+impl<'de> Deserialize<'de> for MapProbe {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_map(MapProbeVisitor)
+    }
+}
+
+struct MapProbeVisitor;
+
+impl<'de> Visitor<'de> for MapProbeVisitor {
+    type Value = MapProbe;
 
     fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
         formatter.write_str("a sourcemap object")
     }
 
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<ComposedProbe, A::Error> {
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<MapProbe, A::Error> {
         let mut typed_seen = [false; 3];
         let mut composed = false;
+        let mut debug_id = None;
         while let Some(key) = map.next_key::<String>()? {
             let typed = match key.as_str() {
                 "release_id" => Some(0),
@@ -314,7 +412,10 @@ impl<'de> Visitor<'de> for ComposedProbeVisitor {
                     if std::mem::replace(&mut typed_seen[index], true) {
                         return Err(de::Error::custom(format!("duplicate field `{key}`")));
                     }
-                    map.next_value::<Option<String>>()?;
+                    let value = map.next_value::<Option<String>>()?;
+                    if key == "debugId" {
+                        debug_id = value;
+                    }
                 }
                 None => {
                     composed |= key == HERMES_FUNCTION_OFFSETS;
@@ -322,7 +423,7 @@ impl<'de> Visitor<'de> for ComposedProbeVisitor {
                 }
             }
         }
-        Ok(ComposedProbe(composed))
+        Ok(MapProbe { composed, debug_id })
     }
 }
 
@@ -365,9 +466,15 @@ impl SourcePair {
             return Err(anyhow!("Chunk ID already set"));
         }
         let mut magic = MagicString::new(&self.source);
-        magic
-            .prepend(&build_code_snippet(chunk_id, release_id)?)
-            .map_err(|err| anyhow!("Failed to prepend code snippet: {err}"))?;
+        let code_snippet = build_code_snippet(chunk_id, release_id)?;
+        match header_end(&self.source) {
+            Some(end) => magic
+                .prepend_right(end as u32, &format!("\n{code_snippet}"))
+                .map_err(|err| anyhow!("Failed to insert code snippet: {err}"))?,
+            None => magic
+                .prepend(&code_snippet)
+                .map_err(|err| anyhow!("Failed to prepend code snippet: {err}"))?,
+        };
         magic
             .append(&CHUNKID_COMMENT_PREFIX.replace(CHUNKID_PLACEHOLDER, chunk_id))
             .map_err(|err| anyhow!("Failed to append chunk comment: {err}"))?;
@@ -392,13 +499,17 @@ impl SourcePair {
                 .map_err(|err| anyhow!("Failed to remove chunk comment: {err}"))?;
         }
         let code_snippet = substitute_chunk_id(CODE_SNIPPET_TEMPLATE, chunk_id)?;
-        if let Some(start) = self.source.find(&code_snippet) {
+        let snippet_span = self
+            .source
+            .find(&code_snippet)
+            .map(|start| (start, start + code_snippet.len()))
+            .or_else(|| {
+                find_release_snippet(&self.source, chunk_id).map(|span| (span.start, span.end))
+            });
+        if let Some((start, end)) = snippet_span {
+            let start = snippet_removal_start(&self.source, start);
             magic
-                .remove(start as i64, (start + code_snippet.len()) as i64)
-                .map_err(|err| anyhow!("Failed to remove code snippet {err}"))?;
-        } else if let Some(span) = find_release_snippet(&self.source, chunk_id) {
-            magic
-                .remove(span.start as i64, span.end as i64)
+                .remove(start as i64, end as i64)
                 .map_err(|err| anyhow!("Failed to remove code snippet {err}"))?;
         }
         let adjustment = magic_adjustment(&mut magic)?;

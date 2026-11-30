@@ -1,0 +1,125 @@
+{
+  "exitCode": 0,
+  "requests": [
+    {
+      "method": "GET",
+      "path": "/api/projects/1/error_tracking/releases/hash/a59184886017fd23032c5d7e8e23b3780be229599cc0d9416b3c0ef0fbdb0baa65af2fd905b59c37464ef7c4658c6fc0c0e57a24fca88541388041682ab9d97d",
+      "headers": {
+        "authorization": "Bearer phx_<key>",
+        "content-type": "application/json"
+      },
+      "status": 404
+    },
+    {
+      "method": "POST",
+      "path": "/api/projects/1/error_tracking/releases",
+      "headers": {
+        "authorization": "Bearer phx_<key>",
+        "content-type": "application/json"
+      },
+      "body": "{\"hash_id\":\"a59184886017fd23032c5d7e8e23b3780be229599cc0d9416b3c0ef0fbdb0baa65af2fd905b59c37464ef7c4658c6fc0c0e57a24fca88541388041682ab9d97d\",\"version\":\"2.1.0\",\"project\":\"web\"}",
+      "status": 201
+    },
+    {
+      "method": "POST",
+      "path": "/api/projects/1/error_tracking/symbol_sets/bulk_check_upload",
+      "headers": {
+        "authorization": "Bearer phx_<key>",
+        "content-type": "application/json"
+      },
+      "body": "{\"symbol_sets\":[{\"chunk_id\":\"0DEC47A8FA89B47E64756E2164756E21\",\"release_id\":null,\"content_hash\":\"2ef6ebd15f24ae111f4c0fd46962fbadd2d09cf06f3c543c3a3e087ce545f4c4c91486cec83b368530122636696805bf90a674fe5a5bd6af8672a4283358a38d\",\"content_length\":466},{\"chunk_id\":\"2DA13D33191C610164756E2164756E21\",\"release_id\":null,\"content_hash\":\"16d8efdf8c2f37c9a757f424bf9a72e4b3cdf848f932065ab40c533971d67a6590fa9283bc88a13bc8b9991672886303c63d8689c1e573177005761043f3718b\",\"content_length\":786},{\"chunk_id\":\"34D919D3879E4FED64756E2164756E21\",\"release_id\":null,\"content_hash\":\"973284876e5239fc0acd9e04ef9cd53fb79a631a203adc75934b58c4e61cb31d00f4acec37762986b67367caee23a7bf861926328a2bd3457fcd92541a9fc4f8\",\"content_length\":829},{\"chunk_id\":\"887157DBF7A9F52264756E2164756E21\",\"release_id\":null,\"content_hash\":\"02a55992d8d05611d7f906543ce810b7dc7e9671b13293bfa206c802a38272f9986397f82ce0b3240a0a3fcd09c949133ae740899095d18cbe4c530e0bba3053\",\"content_length\":787},{\"chunk_id\":\"CBB774DDA0FD0E0064756E2164756E21\",\"release_id\":null,\"content_hash\":\"95414e6253dc398c7118cddec8b595af2eea8336ccffc99ea0509976026b56960ee9fbf449f7378b233d030daf10277a4a201fc783fe3bbd4a1e5cfd25475300\",\"content_length\":850}],\"force\":true,\"skip_on_conflict\":false}",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/projects/1/error_tracking/symbol_sets/bulk_start_upload",
+      "headers": {
+        "authorization": "Bearer phx_<key>",
+        "content-type": "application/json"
+      },
+      "body": "{\"symbol_sets\":[{\"chunk_id\":\"0DEC47A8FA89B47E64756E2164756E21\",\"release_id\":null,\"content_hash\":\"2ef6ebd15f24ae111f4c0fd46962fbadd2d09cf06f3c543c3a3e087ce545f4c4c91486cec83b368530122636696805bf90a674fe5a5bd6af8672a4283358a38d\",\"content_length\":466},{\"chunk_id\":\"2DA13D33191C610164756E2164756E21\",\"release_id\":null,\"content_hash\":\"16d8efdf8c2f37c9a757f424bf9a72e4b3cdf848f932065ab40c533971d67a6590fa9283bc88a13bc8b9991672886303c63d8689c1e573177005761043f3718b\",\"content_length\":786},{\"chunk_id\":\"34D919D3879E4FED64756E2164756E21\",\"release_id\":null,\"content_hash\":\"973284876e5239fc0acd9e04ef9cd53fb79a631a203adc75934b58c4e61cb31d00f4acec37762986b67367caee23a7bf861926328a2bd3457fcd92541a9fc4f8\",\"content_length\":829},{\"chunk_id\":\"887157DBF7A9F52264756E2164756E21\",\"release_id\":null,\"content_hash\":\"02a55992d8d05611d7f906543ce810b7dc7e9671b13293bfa206c802a38272f9986397f82ce0b3240a0a3fcd09c949133ae740899095d18cbe4c530e0bba3053\",\"content_length\":787},{\"chunk_id\":\"CBB774DDA0FD0E0064756E2164756E21\",\"release_id\":null,\"content_hash\":\"95414e6253dc398c7118cddec8b595af2eea8336ccffc99ea0509976026b56960ee9fbf449f7378b233d030daf10277a4a201fc783fe3bbd4a1e5cfd25475300\",\"content_length\":850}],\"upload_attempt_id\":\"<attempt-1>\",\"upload_run_id\":\"<run>\",\"force\":true,\"skip_on_conflict\":false}",
+      "status": 201
+    },
+    {
+      "method": "PUT",
+      "path": "/s3/put/symbolsets/5f6ae123-697b-522e-b663-d5514cb8971d?length=466",
+      "headers": {
+        "authorization": "<none>"
+      },
+      "upload": {
+        "sha512": "b121fb2750155e56723e1f29a52da84bfb653da82393705da8f025a3d8e0effe9b48db137f18e0073348f44ed877422534fc6fd72647e57a543c78dd4b3bc266",
+        "length": 466
+      },
+      "status": 200
+    },
+    {
+      "method": "PUT",
+      "path": "/s3/put/symbolsets/98089a68-866a-5943-a90c-b595150cf78a?length=787",
+      "headers": {
+        "authorization": "<none>"
+      },
+      "upload": {
+        "sha512": "270616e812f2f4a558da228eb8962bb26785e61328f5e8d946a791238a234dc30fb310da0a386c2fcde88593775ca4660df636f1264f19c5ad0673b5109fdba8",
+        "length": 787
+      },
+      "status": 200
+    },
+    {
+      "method": "PUT",
+      "path": "/s3/put/symbolsets/be5167e2-2de8-5788-9684-fe3042d3a47e?length=786",
+      "headers": {
+        "authorization": "<none>"
+      },
+      "upload": {
+        "sha512": "fb05aa18f20bae0d82d207a15ed74376acd6c88f6f9ddf462b7ec6d6c0917d655f2011b3f08f183ad36ff11102b119af6b6e07954b102ac00099b5dba04ed0c3",
+        "length": 786
+      },
+      "status": 200
+    },
+    {
+      "method": "PUT",
+      "path": "/s3/put/symbolsets/d609d428-8cdf-595d-b36f-9eb8dbe9919f?length=829",
+      "headers": {
+        "authorization": "<none>"
+      },
+      "upload": {
+        "sha512": "3fdae1a4064961ba8d85aff83018507a1667a086dbf54bfca73f0a409482232e86efe7fbb1f1a5e8c54831ef86a5c3ab9a8f4c71fa590f1056f282465c5fc2e0",
+        "length": 829
+      },
+      "status": 200
+    },
+    {
+      "method": "PUT",
+      "path": "/s3/put/symbolsets/fac3c0a5-3089-5a5d-9040-4920311ff4f2?length=850",
+      "headers": {
+        "authorization": "<none>"
+      },
+      "upload": {
+        "sha512": "98f6f78a0365034df6e7e237f2156e3352cc36c13ce78f89bb4bbf73f19c1a7cf0f7a5009ad564cc95cc92ab26036741278a835cda374dde02acc0e92b9b174d",
+        "length": 850
+      },
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/projects/1/error_tracking/symbol_sets/bulk_finish_upload",
+      "headers": {
+        "authorization": "Bearer phx_<key>",
+        "content-type": "application/json"
+      },
+      "body": "{\"content_hashes\":{\"5f6ae123-697b-522e-b663-d5514cb8971d\":\"2ef6ebd15f24ae111f4c0fd46962fbadd2d09cf06f3c543c3a3e087ce545f4c4c91486cec83b368530122636696805bf90a674fe5a5bd6af8672a4283358a38d\",\"98089a68-866a-5943-a90c-b595150cf78a\":\"02a55992d8d05611d7f906543ce810b7dc7e9671b13293bfa206c802a38272f9986397f82ce0b3240a0a3fcd09c949133ae740899095d18cbe4c530e0bba3053\",\"be5167e2-2de8-5788-9684-fe3042d3a47e\":\"16d8efdf8c2f37c9a757f424bf9a72e4b3cdf848f932065ab40c533971d67a6590fa9283bc88a13bc8b9991672886303c63d8689c1e573177005761043f3718b\",\"d609d428-8cdf-595d-b36f-9eb8dbe9919f\":\"973284876e5239fc0acd9e04ef9cd53fb79a631a203adc75934b58c4e61cb31d00f4acec37762986b67367caee23a7bf861926328a2bd3457fcd92541a9fc4f8\",\"fac3c0a5-3089-5a5d-9040-4920311ff4f2\":\"95414e6253dc398c7118cddec8b595af2eea8336ccffc99ea0509976026b56960ee9fbf449f7378b233d030daf10277a4a201fc783fe3bbd4a1e5cfd25475300\"},\"upload_attempt_id\":\"<attempt-1>\",\"upload_run_id\":\"<run>\"}",
+      "status": 201
+    }
+  ],
+  "files": {
+    "cjs/index.js": "utf8:// @bun @bun-cjs\n!function(){try{var e=\"undefined\"!=typeof window?window:\"undefined\"!=typeof global?global:\"undefined\"!=typeof globalThis?globalThis:\"undefined\"!=typeof self?self:{};e._posthogReleaseId=e._posthogReleaseId||\"e7ccdce0-e172-5444-b00e-bec22162f00f\";var n=(new e.Error).stack;n&&(e._posthogChunkIds=e._posthogChunkIds||{},e._posthogChunkIds[n]=\"34D919D3879E4FED64756E2164756E21\")}catch(e){}}();\n(function(exports, require, module, __filename, __dirname) {function t(r){if(r.length===0)throw Error(\"The cart is empty\");return r.length}try{t([])}catch(r){console.log(r.stack)}})\n\n//# debugId=34D919D3879E4FED64756E2164756E21\n\n//# chunkId=34D919D3879E4FED64756E2164756E21",
+    "cjs/index.js.map": null,
+    "compiled/app.map": null,
+    "esm/index.js": "utf8:// @bun\n!function(){try{var e=\"undefined\"!=typeof window?window:\"undefined\"!=typeof global?global:\"undefined\"!=typeof globalThis?globalThis:\"undefined\"!=typeof self?self:{};e._posthogReleaseId=e._posthogReleaseId||\"e7ccdce0-e172-5444-b00e-bec22162f00f\";var n=(new e.Error).stack;n&&(e._posthogChunkIds=e._posthogChunkIds||{},e._posthogChunkIds[n]=\"887157DBF7A9F52264756E2164756E21\")}catch(e){}}();\nfunction t(r){if(r.length===0)throw Error(\"The cart is empty\");return r.length}try{t([])}catch(r){console.log(r.stack)}\n\n//# debugId=887157DBF7A9F52264756E2164756E21\n\n//# chunkId=887157DBF7A9F52264756E2164756E21",
+    "esm/index.js.map": null,
+    "external/index.js": "utf8:// @bun\n!function(){try{var e=\"undefined\"!=typeof window?window:\"undefined\"!=typeof global?global:\"undefined\"!=typeof globalThis?globalThis:\"undefined\"!=typeof self?self:{};e._posthogReleaseId=e._posthogReleaseId||\"e7ccdce0-e172-5444-b00e-bec22162f00f\";var n=(new e.Error).stack;n&&(e._posthogChunkIds=e._posthogChunkIds||{},e._posthogChunkIds[n]=\"2DA13D33191C610164756E2164756E21\")}catch(e){}}();\n// src/lib/helper.ts\nfunction checkout(cart) {\n  if (cart.length === 0) {\n    throw new Error(\"The cart is empty\");\n  }\n  return cart.length;\n}\n\n// src/index.ts\ntry {\n  checkout([]);\n} catch (error) {\n  console.log(error.stack);\n}\n\n//# debugId=2DA13D33191C610164756E2164756E21\n\n//# chunkId=2DA13D33191C610164756E2164756E21",
+    "external/index.js.map": null,
+    "hashbang/cli.js": "utf8:#!/usr/bin/env bun\n// @bun @bun-cjs\n!function(){try{var e=\"undefined\"!=typeof window?window:\"undefined\"!=typeof global?global:\"undefined\"!=typeof globalThis?globalThis:\"undefined\"!=typeof self?self:{};e._posthogReleaseId=e._posthogReleaseId||\"e7ccdce0-e172-5444-b00e-bec22162f00f\";var n=(new e.Error).stack;n&&(e._posthogChunkIds=e._posthogChunkIds||{},e._posthogChunkIds[n]=\"CBB774DDA0FD0E0064756E2164756E21\")}catch(e){}}();\n(function(exports, require, module, __filename, __dirname) {function t(r){if(r.length===0)throw Error(\"The cart is empty\");return r.length}try{t([])}catch(r){console.log(r.stack)}})\n\n//# debugId=CBB774DDA0FD0E0064756E2164756E21\n\n//# chunkId=CBB774DDA0FD0E0064756E2164756E21",
+    "hashbang/cli.js.map": null
+  }
+}

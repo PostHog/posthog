@@ -33,3 +33,7 @@ pub fn is_javascript_file(entry: &DirEntry) -> bool {
 pub fn is_stylesheet_file(entry: &DirEntry) -> bool {
     entry.file_type().is_file() && entry.path().extension().is_some_and(|ext| ext == "css")
 }
+
+pub fn is_sourcemap_file(entry: &DirEntry) -> bool {
+    entry.file_type().is_file() && entry.path().extension().is_some_and(|ext| ext == "map")
+}

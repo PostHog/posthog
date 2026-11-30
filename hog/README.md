@@ -385,6 +385,7 @@ posthog-cli rewrites `posthog.json` with only `languages` when it pulls, so it d
 - a `.js`, `.mjs` or `.cjs` file is a JavaScript bundle when its sourcemap exists, through its `sourceMappingURL` comment or a `.map` file next to it
 - a `.bundle` or `.jsbundle` file is a React Native bundle when its sourcemap exists
 - a `.map` file is a Hermes map when it has `x_hermes_function_offsets`, which only the Hermes compiler writes
+- any other `.map` file with a `debugId` uploads on its own, under that ID, when no bundle in the selected paths references it and the file next to it with its name minus `.map` is not a bundle or stylesheet. `bun build --compile` writes such a map next to the executable, and hog skips the executable
 - a `.txt` file is a ProGuard or R8 mapping when its content parses as one
 - a `.dSYM` folder is an Apple debug symbol bundle, and hog uploads each architecture in it separately
 - any other file is an ELF or Mach-O binary when its first bytes say so. hog uploads it when it has debug info and a build ID or UUID, and lists why it skipped the others
@@ -393,6 +394,7 @@ Without paths, the commands read `errorTracking.sources` from `posthog.json`, wh
 `upload` and `process` take `-` to read the paths from stdin, one per line, so a build tool can pass every file it wrote.
 `--kind` skips detection.
 hog skips a bundle whose sourcemap is outside the selected paths and never opens that map, so it never reads, rewrites, uploads or deletes a file elsewhere.
+`inject` adds its snippet at the start of each bundle, below a hashbang and Bun's `// @bun` pragma, because both stop working when they aren't at the top of the file.
 
 JavaScript releases work in two modes, as in posthog-cli:
 

@@ -189,7 +189,8 @@ fn event_mode_hash(mut pair: SourcePair, injected_chunk_id: Option<&str>) -> Res
 }
 
 // A bundle with a native debug id and no chunk id carries the id its map is known by, so it goes
-// first and wins over a later pair with the same id. A skipped pair claims no id.
+// first and wins over a later pair with the same id. A map-only pair has only a stub for a source,
+// so it goes last. A skipped pair claims no id.
 pub fn claim(ids: &[usize], pairs: Vec<SourcePair>) -> Claimed {
     let mut skipped = Vec::new();
     let mut ready = Vec::new();
@@ -201,7 +202,10 @@ pub fn claim(ids: &[usize], pairs: Vec<SourcePair>) -> Claimed {
     }
 
     ready.sort_by_key(|(_, _, pair)| {
-        !(pair.chunk_id().is_none() && pair.source_debug_id().is_some())
+        (
+            pair.map_only,
+            !(pair.chunk_id().is_none() && pair.source_debug_id().is_some()),
+        )
     });
     let mut claimed = HashSet::new();
     let mut duplicates = Vec::new();

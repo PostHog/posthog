@@ -1,0 +1,11 @@
+{
+  "version": 3,
+  "sources": ["../../src/lib/helper.ts", "../../src/index.ts"],
+  "sourcesContent": [
+    "export function checkout(cart: string[]): number {\n    if (cart.length === 0) {\n        throw new Error('The cart is empty')\n    }\n    return cart.length\n}\n",
+    "import { checkout } from './lib/helper'\n\ntry {\n    checkout([])\n} catch (error) {\n    console.log((error as Error).stack)\n}\n"
+  ],
+  "mappings": ";4DAAO,SAAS,CAAQ,CAAC,EAAwB,CAC7C,GAAI,EAAK,SAAW,EAChB,MAAU,MAAM,mBAAmB,EAEvC,OAAO,EAAK,OCFhB,GAAI,CACA,EAAS,CAAC,CAAC,EACb,MAAO,EAAO,CACZ,QAAQ,IAAK,EAAgB,KAAK",
+  "debugId": "34D919D3879E4FED64756E2164756E21",
+  "names": []
+}

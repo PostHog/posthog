@@ -18,7 +18,7 @@ import type { ReleaseMode } from './session'
 
 // Must equal PROTOCOL in hog/worker/src/main.rs. hog and the worker are two files, so an upgrade
 // that replaced only one of them is caught here instead of in a request the other can't read.
-export const WORKER_PROTOCOL = 1
+export const WORKER_PROTOCOL = 2
 
 // A first run of a signed binary can wait on the system's notarization check.
 const WORKER_CHECK_TIMEOUT_MS = 30_000
@@ -66,6 +66,7 @@ export type PairState = z.output<typeof PairState>
 const Detected = z.object({
     sourcemap: z.array(z.number()),
     composed: z.array(z.number()),
+    mapOnly: z.array(z.number()),
     mapping: z.array(z.number()),
     elf: z.array(z.number()),
     macho: z.array(z.number()),
@@ -165,6 +166,7 @@ interface DetectCandidate {
 export interface Detected {
     sourcemap: Set<string>
     composed: Set<string>
+    mapOnly: Set<string>
     mapping: Set<string>
     elf: Set<string>
     macho: Set<string>
@@ -287,12 +289,13 @@ export class Worker {
         const found = await this.call(
             { op: 'detect', files: asked, publicPathPrefix: publicPathPrefix ?? null },
             Detected,
-            { sourcemap: [], composed: [], mapping: [], elf: [], macho: [] }
+            { sourcemap: [], composed: [], mapOnly: [], mapping: [], elf: [], macho: [] }
         )
         const paths = (indices: number[]): Set<string> => new Set(indices.map((index) => asked[index]!.path))
         return {
             sourcemap: paths(found.sourcemap),
             composed: paths(found.composed),
+            mapOnly: paths(found.mapOnly),
             mapping: paths(found.mapping),
             elf: paths(found.elf),
             macho: paths(found.macho),
@@ -305,6 +308,10 @@ export class Worker {
                 pairs: [],
             })
         ).pairs
+    }
+
+    async readMapOnly(paths: string[]): Promise<PairAnswer[]> {
+        return (await this.call({ op: 'read_map_only', paths }, Pairs, { pairs: [] })).pairs
     }
 
     async drop(ids: number[]): Promise<void> {

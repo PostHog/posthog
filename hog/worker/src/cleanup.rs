@@ -26,6 +26,7 @@ const UNREADABLE_MAP_HASH: &str = "";
 enum Kind {
     Js,
     Css,
+    MapOnly,
 }
 
 // Maps are hashed in canonical form, so the comparison holds across whitespace and key order.
@@ -43,7 +44,11 @@ pub fn js_target(pair: &SourcePair) -> Result<Target, String> {
         map_path: pair.map_path.clone(),
         source_hash: content_hash([pair.source.as_bytes()]),
         map_hash: map_hash(&pair.map)?,
-        kind: Kind::Js,
+        kind: if pair.map_only {
+            Kind::MapOnly
+        } else {
+            Kind::Js
+        },
     })
 }
 
@@ -361,6 +366,11 @@ fn verified(
 // a file while hog cleans up (write new, rename over the path), so the write goes through a handle
 // that is verified again, and a replacement is never overwritten with old bytes.
 fn strip_verified_source(target: &Target, warnings: &mut Vec<String>) -> Result<bool, String> {
+    let reference_range: fn(&str) -> Option<Range<usize>> = match target.kind {
+        Kind::Js => js_reference_range,
+        Kind::Css => css_removal_range,
+        Kind::MapOnly => return Ok(true),
+    };
     let path = &target.source_path;
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
@@ -374,11 +384,7 @@ fn strip_verified_source(target: &Target, warnings: &mut Vec<String>) -> Result<
         return Ok(false);
     };
 
-    let range = match target.kind {
-        Kind::Js => js_reference_range(&content),
-        Kind::Css => css_removal_range(&content),
-    };
-    let Some(range) = range else {
+    let Some(range) = reference_range(&content) else {
         return Ok(true);
     };
 

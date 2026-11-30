@@ -8,6 +8,7 @@ import { HogError } from '@/core/errors'
 import { commandWorker, type Detected } from './worker'
 
 const JS_EXTENSIONS = ['.js', '.mjs', '.cjs'] as const
+export const MAP_EXTENSION = '.map'
 
 // React Native with Hermes: Metro writes `.bundle` or `.jsbundle` files that get chunk IDs like
 // JavaScript bundles. The Hermes compiler then composes a second map for the bytecode, and that
@@ -68,6 +69,11 @@ const DETECTORS: readonly Detector[] = [
         matches: (path, answers) => hasBundleName(path, JS_EXTENSIONS) && answers.sourcemap.has(path),
     },
     {
+        kind: 'js',
+        extensions: [MAP_EXTENSION],
+        matches: (path, answers) => answers.mapOnly.has(path),
+    },
+    {
         kind: 'hermes',
         extensions: HERMES_BUNDLE_EXTENSIONS,
         matches: (path, answers) => hasBundleName(path, HERMES_BUNDLE_EXTENSIONS) && answers.sourcemap.has(path),
@@ -92,6 +98,9 @@ const DETECTORS: readonly Detector[] = [
 ]
 
 export const isDsymBundle = (path: string): boolean => path.endsWith('.dSYM')
+
+export const isMapOnly = (artifact: Artifact): boolean =>
+    artifact.kind === 'js' && artifact.path.endsWith(MAP_EXTENSION)
 
 function detect(
     path: string,
@@ -184,7 +193,6 @@ export function listFiles(roots: readonly Root[], cwd: string): string[] {
     return roots.flatMap((root) => rootFiles(root, cwd).files)
 }
 
-const MAP_EXTENSION = '.map'
 const MAPPING_EXTENSION = '.txt'
 
 export async function discover(
@@ -206,7 +214,7 @@ export async function discover(
                 bundle:
                     (wants('js') && hasBundleName(path, JS_EXTENSIONS)) ||
                     (wants('hermes') && hasBundleName(path, HERMES_BUNDLE_EXTENSIONS)),
-                map: wants('hermes') && (isFile || path.endsWith(MAP_EXTENSION)),
+                map: (wants('hermes') || wants('js')) && (isFile || path.endsWith(MAP_EXTENSION)),
                 mapping: wants('proguard') && (isFile || path.endsWith(MAPPING_EXTENSION)),
                 native: wants('elf') || wants('dsym'),
             }))

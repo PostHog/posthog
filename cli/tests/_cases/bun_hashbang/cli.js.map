@@ -1,0 +1,11 @@
+{
+  "version": 3,
+  "sources": ["../../src/lib/helper.ts", "../../src/cli.ts"],
+  "sourcesContent": [
+    "export function checkout(cart: string[]): number {\n    if (cart.length === 0) {\n        throw new Error('The cart is empty')\n    }\n    return cart.length\n}\n",
+    "#!/usr/bin/env bun\nimport { checkout } from \"./lib/helper\"\n\ntry {\n    checkout([])\n} catch (error) {\n    console.log((error as Error).stack)\n}\n"
+  ],
+  "mappings": ";;4DAAO,SAAS,CAAQ,CAAC,EAAwB,CAC7C,GAAI,EAAK,SAAW,EAChB,MAAU,MAAM,mBAAmB,EAEvC,OAAO,EAAK,OCDhB,GAAI,CACA,EAAS,CAAC,CAAC,EACb,MAAO,EAAO,CACZ,QAAQ,IAAK,EAAgB,KAAK",
+  "debugId": "CBB774DDA0FD0E0064756E2164756E21",
+  "names": []
+}

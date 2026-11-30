@@ -20,6 +20,7 @@ import { deriveBaseName } from '@/error-tracking/symbols'
 import { Worker } from '@/error-tracking/worker'
 import { runHog, TEST_CREDENTIALS } from '@/testing'
 
+import { BUN_BUILD, BUN_COMPILED_DEBUG_ID, BUN_EXECUTABLE } from '../../../test/parity/bun-fixtures'
 import { GIT_REPO, SMALL_MAPPING } from '../../../test/parity/fixtures'
 import { HERMES_BUILD } from '../../../test/parity/hermes-fixtures'
 import { writeSymbolData, writeZip } from '../../../test/parity/symbol-set-writer'
@@ -383,6 +384,46 @@ describe('hog error-tracking upload', () => {
         for (const path of ['maps/outside.css.map', 'dist/settings.json', 'dist/ignored.css.map']) {
             expect(existsSync(join(folder, path))).toBe(true)
         }
+    })
+
+    test('upload sends the map next to a Bun executable under its debug ID, and --delete-after deletes only the map', async () => {
+        const folder = project({ 'compiled/app.map': BUN_BUILD['compiled/app.map']! })
+        writeFileSync(join(folder, 'compiled/app'), BUN_EXECUTABLE)
+
+        const result = await runHog(['et', 'upload', 'compiled', '--delete-after'], {
+            env: { ...TEST_CREDENTIALS, CLAUDECODE: '1' },
+            cwd: folder,
+            useDisk: true,
+            respond: (url) =>
+                url.endsWith('/bulk_check_upload')
+                    ? { status: 200, body: { chunk_ids_to_upload: [] } }
+                    : { status: 404, body: { detail: 'Not found.' } },
+        })
+
+        expect(result.exitCode).toBe(EXIT_SUCCESS)
+        expect(result.json()).toMatchObject({
+            symbolSets: [{ path: 'compiled/app.map', kind: 'js', chunkId: BUN_COMPILED_DEBUG_ID }],
+            skipped: [{ path: 'compiled/app', reason: expect.stringContaining('compiled/app.map') }],
+            deletedMaps: ['compiled/app.map'],
+        })
+        expect(readFileSync(join(folder, 'compiled/app'))).toEqual(Buffer.from(BUN_EXECUTABLE))
+    })
+
+    test.each([
+        ['its `// @bun @bun-cjs` pragma', 'cjs/index.js', 1],
+        ['a hashbang and the pragma under it', 'hashbang/cli.js', 2],
+    ])('inject keeps %s at the top of a Bun bundle', async (_name, bundle, headerLines) => {
+        const original = BUN_BUILD[bundle]!
+        const folder = project({ [bundle]: original, [`${bundle}.map`]: BUN_BUILD[`${bundle}.map`]! })
+
+        const result = await runHog(['et', 'inject', '.'], { env: { CLAUDECODE: '1' }, cwd: folder, useDisk: true })
+
+        expect(result.exitCode).toBe(EXIT_SUCCESS)
+        const originalLines = original.split('\n')
+        const injectedLines = readFileSync(join(folder, bundle), 'utf8').split('\n')
+        expect(injectedLines.slice(0, headerLines)).toEqual(originalLines.slice(0, headerLines))
+        expect(injectedLines[headerLines]).toStartWith('!function(){try{')
+        expect(injectedLines.slice(headerLines + 1, -1)).toEqual(originalLines.slice(headerLines))
     })
 
     test.skipIf(process.getuid?.() === 0)('inject changes no bundle when a map cannot be written', async () => {

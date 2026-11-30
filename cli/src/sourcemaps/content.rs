@@ -76,6 +76,41 @@ pub fn get_injected_release_id(source: &str, chunk_id: &str) -> Option<String> {
     serde_json::from_str(&source[span.release_id_start..span.release_id_end]).ok()
 }
 
+const HASHBANG: &str = "#!";
+const BUN_PRAGMA: &str = "// @bun";
+
+/// A hashbang is valid only on the first line. Bun treats a file as its own build output only
+/// when a `// @bun` pragma is the first line, or the second line after a hashbang. Without the
+/// pragma, Bun ignores the file's sourcemap, and a `// @bun @bun-cjs` file runs no code.
+fn header_end(source: &str) -> Option<usize> {
+    let line_end = |start: usize| {
+        source[start..]
+            .find('\n')
+            .map_or(source.len(), |offset| start + offset)
+    };
+    let mut end = None;
+    let mut next_line = 0;
+    if source.starts_with(HASHBANG) {
+        let hashbang_end = line_end(0);
+        end = Some(hashbang_end);
+        next_line = hashbang_end + 1;
+    }
+    if source
+        .get(next_line..)
+        .is_some_and(|rest| rest.starts_with(BUN_PRAGMA))
+    {
+        end = Some(line_end(next_line));
+    }
+    end
+}
+
+fn snippet_removal_start(source: &str, snippet_start: usize) -> usize {
+    match header_end(source) {
+        Some(end) if end + 1 == snippet_start => end,
+        _ => snippet_start,
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SourceMapContent {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -267,9 +302,16 @@ impl MinifiedSourceFile {
             let source_content = &self.inner.content;
             let mut magic_source = MagicString::new(source_content);
             let code_snippet = build_code_snippet(chunk_id, release_id)?;
-            magic_source
-                .prepend(&code_snippet)
-                .map_err(|err| anyhow!("Failed to prepend code snippet: {err}"))?;
+            match header_end(source_content) {
+                // When the header is the whole source, `append_left` would put the snippet before
+                // the header. `prepend_right` puts it after the header in every case.
+                Some(end) => magic_source
+                    .prepend_right(end as u32, &format!("\n{code_snippet}"))
+                    .map_err(|err| anyhow!("Failed to insert code snippet: {err}"))?,
+                None => magic_source
+                    .prepend(&code_snippet)
+                    .map_err(|err| anyhow!("Failed to prepend code snippet: {err}"))?,
+            };
             let chunk_comment = CHUNKID_COMMENT_PREFIX.replace(CHUNKID_PLACEHOLDER, chunk_id);
             magic_source
                 .append(&chunk_comment)
@@ -419,14 +461,17 @@ impl MinifiedSourceFile {
             }
 
             let code_snippet = substitute_chunk_id(CODE_SNIPPET_TEMPLATE, &chunk_id)?;
-            if let Some(code_snippet_start) = source_content.find(&code_snippet) {
-                let code_snippet_end = code_snippet_start as i64 + code_snippet.len() as i64;
+            let snippet_span = source_content
+                .find(&code_snippet)
+                .map(|start| (start, start + code_snippet.len()))
+                .or_else(|| {
+                    find_release_snippet(source_content, &chunk_id)
+                        .map(|span| (span.start, span.end))
+                });
+            if let Some((start, end)) = snippet_span {
+                let start = snippet_removal_start(source_content, start);
                 magic_source
-                    .remove(code_snippet_start as i64, code_snippet_end)
-                    .map_err(|err| anyhow!("Failed to remove code snippet {err}"))?;
-            } else if let Some(span) = find_release_snippet(source_content, &chunk_id) {
-                magic_source
-                    .remove(span.start as i64, span.end as i64)
+                    .remove(start as i64, end as i64)
                     .map_err(|err| anyhow!("Failed to remove code snippet {err}"))?;
             }
 

@@ -7,10 +7,27 @@ import type { Context } from '@/core/context'
 import { EXIT_USAGE, HogError } from '@/core/errors'
 import { absolutePath, canonical, isInside } from '@/core/paths'
 
-import { discover, isHermesBundlePath, isIgnored, listFiles, type Artifact, type Root } from './discover'
+import {
+    discover,
+    isHermesBundlePath,
+    isIgnored,
+    isMapOnly,
+    listFiles,
+    MAP_EXTENSION,
+    type Artifact,
+    type Root,
+} from './discover'
 import { GitError, gitInfo, type GitInfo } from './git'
 import { packageNative } from './native'
-import { injectPairs, isBundle, preparePairs, readPairs, type InjectedPairs, type OwnedPair } from './pairs'
+import {
+    injectPairs,
+    isBundle,
+    preparePairs,
+    readMapOnly,
+    readPairs,
+    type InjectedPairs,
+    type OwnedPair,
+} from './pairs'
 import { resolveRelease, type Release } from './release'
 import {
     DRY_RUN_RELEASE_WARNING,
@@ -212,7 +229,10 @@ async function uploadFrom(
     // Metro bundles upload through their composed maps, so upload never reads their own pairs.
     const jsOnly = { ...selection, artifacts: selection.artifacts.filter((artifact) => artifact.kind === 'js') }
     const held = injected ? injected.pairs : await readPairs(ctx, jsOnly, options, skipped)
-    const pairs = held.filter(({ artifact }) => artifact.kind === 'js')
+    const pairs = [
+        ...held.filter(({ artifact }) => artifact.kind === 'js'),
+        ...(await readMapOnly(ctx, selection, held, skipped)),
+    ]
     await worker.drop(pairIds(held.filter(({ artifact }) => artifact.kind !== 'js')))
     let targets: number[] = []
     // posthog-cli stops before any cleanup when no bundle has an id to upload under.
@@ -338,9 +358,20 @@ async function uploadFrom(
         }
     }
 
-    const nativeArtifacts = selection.artifacts.filter(
-        (artifact) => artifact.kind === 'elf' || artifact.kind === 'dsym'
-    )
+    const mapOnly = new Map(selection.artifacts.filter(isMapOnly).map((artifact) => [artifact.path, artifact]))
+    const nativeArtifacts: Artifact[] = []
+    for (const artifact of selection.artifacts.filter(({ kind }) => kind === 'elf' || kind === 'dsym')) {
+        const map = mapOnly.get(`${artifact.path}${MAP_EXTENSION}`)
+        if (map) {
+            skipped.push({
+                path: artifact.display,
+                reason: `it is a compiled Bun executable, so hog uploads its sourcemap ${map.display} instead.`,
+                intended: true,
+            })
+        } else {
+            nativeArtifacts.push(artifact)
+        }
+    }
     if (nativeArtifacts.length > 0) {
         const before = skipped.length
         const native = await packageNative(
