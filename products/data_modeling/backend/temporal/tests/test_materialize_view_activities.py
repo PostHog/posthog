@@ -1070,6 +1070,9 @@ class TestNodeSuspension:
             "While executing Remote. (NETWORK_ERROR)",
             "Code: 210. DB::Exception: SSL Exception: unexpected eof while reading, while receiving packet from "
             "ch-offline.example.com:9440: While executing Remote. (NETWORK_ERROR)",
+            "This model has been suspended after 5 consecutive failed materializations. Error: Code: 210. "
+            "DB::Exception: SSL Exception: unexpected eof while reading, while receiving packet from "
+            "ch-offline.example.com:9440: While executing Remote. (NETWORK_ERROR)",
             "OperationalError: [Errno -3] Temporary failure in name resolution",
             "OperationalError: [Errno -2] Name or service not known",
             "OperationalError: server login has been failing, cached error: connect failed (server_login_retry)",
@@ -1131,6 +1134,8 @@ class TestNodeSuspension:
                     "ProxyConnectionError",
                     "InvalidMessageFormat: Arrow stream contains bytes that are not an IPC message: ",
                     "InvalidMessageFormat: Encapsulated IPC message format must begin with continuation bytes, received: ",
+                    "x while receiving packet from a While executing Remote. (NETWORK_ERROR)",
+                    "x While executing ExternalTableSink: While executing Remote. (NETWORK_ERROR)",
                     "ClientPayloadError: Response payload is not completed: ",
                     "OperationalError: [Errno -2] Name or service not known",
                     "ValueError: CLICKHOUSE_HOGQL_RDSPROXY env vars missing",

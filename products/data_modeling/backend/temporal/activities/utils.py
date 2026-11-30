@@ -143,8 +143,10 @@ TRINO_INFRA_ERROR_PATTERN = re.compile(
 
 # A broken link between two ClickHouse nodes. A shard rethrows its own NETWORK_ERROR, such as an
 # unreachable source host that the model reads, with the same Remote step appended. So match only the
-# node-to-node transport steps and not the code.
+# node-to-node transport steps and not the code. Anchored at the start of a code 210 error, because
+# query text that ClickHouse echoes into other errors can spell the same steps.
 INTERNODE_NETWORK_ERROR_PATTERN = re.compile(
+    r"(?:ClickHouseError: )?Code: 210\. DB::Exception: [^\n]*?"
     r"(?:while receiving packet from [^\n]*|While executing ExternalTableSink: )While executing Remote\. \(NETWORK_ERROR\)"
 )
 
@@ -184,11 +186,12 @@ SUSPENDED_ERROR_PREFIX = (
 
 
 def is_externally_aborted(error: str) -> bool:
-    if any(marker in error for marker in EXTERNALLY_ABORTED_MARKERS) or INTERNODE_NETWORK_ERROR_PATTERN.search(error):
+    if any(marker in error for marker in EXTERNALLY_ABORTED_MARKERS):
         return True
     error = error.removeprefix(SUSPENDED_ERROR_PREFIX)
     return (
         error.startswith(STREAM_FAULT_ERROR_PREFIXES + WORKER_FAULT_ERROR_PREFIXES)
+        or INTERNODE_NETWORK_ERROR_PATTERN.match(error) is not None
         or TRINO_INFRA_ERROR_PATTERN.match(error) is not None
         or S3_THROTTLED_ERROR_PATTERN.match(error) is not None
     )
