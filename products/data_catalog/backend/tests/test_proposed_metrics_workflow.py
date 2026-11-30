@@ -1,6 +1,7 @@
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import datetime, timedelta
+from typing import Any
 
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -9,15 +10,22 @@ from django.test import override_settings
 
 import pytest_asyncio
 from temporalio import activity
+from temporalio.api.enums.v1 import IndexedValueType
+from temporalio.api.operatorservice.v1 import AddSearchAttributesRequest
 from temporalio.client import Client, ScheduleDescription, ScheduleState, ScheduleUpdate, ScheduleUpdateInput
+from temporalio.common import SearchAttributeKey, SearchAttributePair, TypedSearchAttributes
 from temporalio.exceptions import ApplicationError
 from temporalio.service import RPCError, RPCStatusCode
 from temporalio.testing import ActivityEnvironment, WorkflowEnvironment
 from temporalio.worker import UnsandboxedWorkflowRunner, Worker
 
 from products.data_catalog.backend.logic.metric_suggestions import SuggestionRun
+from products.data_catalog.backend.logic.proposed_metrics_capture import RUN_FINISHED_EVENT
 from products.data_catalog.backend.logic.proposed_metrics_gate import ComputeListUnavailable
-from products.data_catalog.backend.temporal.proposed_metrics.activities import list_proposed_metrics_teams
+from products.data_catalog.backend.temporal.proposed_metrics.activities import (
+    list_proposed_metrics_teams,
+    report_proposed_metrics_run,
+)
 from products.data_catalog.backend.temporal.proposed_metrics.types import (
     DeleteExpiredInput,
     ProposedMetricsInput,
@@ -33,6 +41,29 @@ from products.data_catalog.backend.temporal.schedule import (
 )
 
 QUEUE = "test-data-catalog-proposed-metrics"
+_CAPTURE = "products.data_catalog.backend.logic.proposed_metrics_capture"
+_SCHEDULED = TypedSearchAttributes(
+    [SearchAttributePair(SearchAttributeKey.for_keyword("TemporalScheduledById"), "data-catalog-proposed-metrics")]
+)
+
+
+class _Capture:
+    def __init__(self, error: Exception | None = None) -> None:
+        self.error = error
+        self.events: list[dict[str, Any]] = []
+
+    def __call__(self, *, event_region: str | None) -> Callable[..., None]:
+        def capture(*, distinct_id: str, event: str, properties: dict[str, Any]) -> None:
+            self.events.append({"event": event, "region": event_region, **properties})
+            if self.error is not None:
+                raise self.error
+
+        return capture
+
+    def reported(self) -> list[dict[str, Any]]:
+        for event in self.events:
+            assert event.pop("duration_seconds") >= 0
+        return self.events
 
 
 @pytest_asyncio.fixture
@@ -41,8 +72,20 @@ async def environment() -> AsyncIterator[WorkflowEnvironment]:
         yield env
 
 
+@pytest_asyncio.fixture
+async def scheduled_environment(environment: WorkflowEnvironment) -> WorkflowEnvironment:
+    # A Temporal server defines the attribute that its schedules set, but the test server does not.
+    await environment.client.operator_service.add_search_attributes(
+        AddSearchAttributesRequest(
+            namespace=environment.client.namespace,
+            search_attributes={"TemporalScheduledById": IndexedValueType.INDEXED_VALUE_TYPE_KEYWORD},
+        )
+    )
+    return environment
+
+
 @pytest.mark.parametrize(
-    "team_ids,ran,expected",
+    "team_ids,ran,expected,reported",
     [
         (
             None,
@@ -55,6 +98,15 @@ async def environment() -> AsyncIterator[WorkflowEnvironment]:
                 "failed": 1,
                 "draft_failures": 3,
                 "expired": 5,
+            },
+            {
+                "started_by": "schedule",
+                "teams_requested": 3,
+                "teams_eligible": 3,
+                "teams_suggested": 1,
+                "teams_skipped": 1,
+                "teams_failed": 1,
+                "draft_failures": 3,
             },
         ),
         # Team 7 is not on the compute list, so a start that names it does not run it. Team 2 is named twice and runs
@@ -71,16 +123,30 @@ async def environment() -> AsyncIterator[WorkflowEnvironment]:
                 "draft_failures": 3,
                 "expired": 0,
             },
+            {
+                "started_by": "manual",
+                "teams_requested": 2,
+                "teams_eligible": 1,
+                "teams_suggested": 1,
+                "teams_skipped": 0,
+                "teams_failed": 0,
+                "draft_failures": 3,
+            },
         ),
     ],
 )
 @pytest.mark.asyncio
 async def test_a_failed_team_does_not_stop_the_proposed_metrics_run_and_only_eligible_teams_run(
-    environment: WorkflowEnvironment, team_ids: list[int] | None, ran: list[int], expected: dict[str, int]
+    scheduled_environment: WorkflowEnvironment,
+    team_ids: list[int] | None,
+    ran: list[int],
+    expected: dict[str, int],
+    reported: dict[str, Any],
 ) -> None:
     windows: set[tuple[datetime, datetime]] = set()
     teams_run: list[int] = []
     cutoffs: list[datetime] = []
+    capture = _Capture()
 
     @activity.defn(name="data-catalog-proposed-metrics-delete-expired")
     async def delete_expired(input: DeleteExpiredInput) -> int:
@@ -101,20 +167,23 @@ async def test_a_failed_team_does_not_stop_the_proposed_metrics_run_and_only_eli
             return SuggestionRun(skipped=True)
         return SuggestionRun(skipped=False, drafted=4, proposals=2, draft_failures=3)
 
-    async with Worker(
-        environment.client,
-        task_queue=QUEUE,
-        workflows=[DataCatalogProposedMetricsWorkflow],
-        activities=[delete_expired, list_teams, suggest],
-        workflow_runner=UnsandboxedWorkflowRunner(),
-    ):
-        result = await environment.client.execute_workflow(
-            DataCatalogProposedMetricsWorkflow.run,
-            ProposedMetricsInput(team_ids=team_ids),
-            id=f"test-{uuid.uuid4()}",
+    with patch(f"{_CAPTURE}.ph_background_capture", capture), override_settings(CLOUD_DEPLOYMENT="EU"):
+        async with Worker(
+            scheduled_environment.client,
             task_queue=QUEUE,
-            execution_timeout=timedelta(days=1),
-        )
+            workflows=[DataCatalogProposedMetricsWorkflow],
+            activities=[delete_expired, list_teams, suggest, report_proposed_metrics_run],
+            workflow_runner=UnsandboxedWorkflowRunner(),
+        ):
+            result = await scheduled_environment.client.execute_workflow(
+                DataCatalogProposedMetricsWorkflow.run,
+                ProposedMetricsInput(team_ids=team_ids),
+                id=f"test-{uuid.uuid4()}",
+                task_queue=QUEUE,
+                execution_timeout=timedelta(days=1),
+                # The schedule starts its runs without team ids.
+                search_attributes=_SCHEDULED if team_ids is None else TypedSearchAttributes.empty,
+            )
 
     assert (result, sorted(teams_run)) == (expected, ran)
     # Every team of one run reads the same window.
@@ -123,6 +192,65 @@ async def test_a_failed_team_does_not_stop_the_proposed_metrics_run_and_only_eli
     assert [timedelta(days=30) <= end - cutoff < timedelta(days=30, minutes=1) for cutoff in cutoffs] == (
         [True] if team_ids is None else []
     )
+    assert capture.reported() == [
+        {"event": RUN_FINISHED_EVENT, "region": "EU", "$process_person_profile": False, **reported}
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_proposed_metrics_run_with_no_eligible_team_reports_even_when_the_capture_fails(
+    scheduled_environment: WorkflowEnvironment,
+) -> None:
+    capture = _Capture(error=RuntimeError("The capture queue is full."))
+
+    @activity.defn(name="data-catalog-proposed-metrics-delete-expired")
+    async def delete_expired(input: DeleteExpiredInput) -> int:
+        return 0
+
+    @activity.defn(name="data-catalog-proposed-metrics-list-teams")
+    async def list_teams() -> list[int]:
+        return []
+
+    with patch(f"{_CAPTURE}.ph_background_capture", capture), override_settings(CLOUD_DEPLOYMENT="US"):
+        async with Worker(
+            scheduled_environment.client,
+            task_queue=QUEUE,
+            workflows=[DataCatalogProposedMetricsWorkflow],
+            activities=[delete_expired, list_teams, report_proposed_metrics_run],
+            workflow_runner=UnsandboxedWorkflowRunner(),
+        ):
+            result = await scheduled_environment.client.execute_workflow(
+                DataCatalogProposedMetricsWorkflow.run,
+                ProposedMetricsInput(),
+                id=f"test-{uuid.uuid4()}",
+                task_queue=QUEUE,
+                execution_timeout=timedelta(days=1),
+                search_attributes=_SCHEDULED,
+            )
+
+    assert result == {
+        "teams": 0,
+        "not_eligible": 0,
+        "suggested": 0,
+        "skipped": 0,
+        "failed": 0,
+        "draft_failures": 0,
+        "expired": 0,
+    }
+    assert capture.reported() == [
+        {
+            "event": RUN_FINISHED_EVENT,
+            "region": "US",
+            "$process_person_profile": False,
+            "started_by": "schedule",
+            "teams_requested": 0,
+            "teams_eligible": 0,
+            "teams_suggested": 0,
+            "teams_skipped": 0,
+            "teams_failed": 0,
+            "draft_failures": 0,
+        }
+    ]
 
 
 @pytest.mark.asyncio
@@ -154,22 +282,23 @@ async def test_a_proposed_metrics_run_holds_at_most_the_bound_of_teams_at_once(
     async def suggest(input: SuggestTeamInput) -> SuggestionRun:
         return SuggestionRun(skipped=False)
 
-    async with Worker(
-        environment.client,
-        task_queue=QUEUE,
-        workflows=[DataCatalogProposedMetricsWorkflow],
-        activities=[delete_expired, list_teams, suggest],
-        workflow_runner=UnsandboxedWorkflowRunner(),
-    ):
-        handle = await environment.client.start_workflow(
-            DataCatalogProposedMetricsWorkflow.run,
-            ProposedMetricsInput(),
-            id=f"test-{uuid.uuid4()}",
+    with patch(f"{_CAPTURE}.ph_background_capture", _Capture()):
+        async with Worker(
+            environment.client,
             task_queue=QUEUE,
-            execution_timeout=timedelta(days=1),
-        )
-        result = await handle.result()
-        history = await handle.fetch_history()
+            workflows=[DataCatalogProposedMetricsWorkflow],
+            activities=[delete_expired, list_teams, suggest, report_proposed_metrics_run],
+            workflow_runner=UnsandboxedWorkflowRunner(),
+        ):
+            handle = await environment.client.start_workflow(
+                DataCatalogProposedMetricsWorkflow.run,
+                ProposedMetricsInput(),
+                id=f"test-{uuid.uuid4()}",
+                task_queue=QUEUE,
+                execution_timeout=timedelta(days=1),
+            )
+            result = await handle.result()
+            history = await handle.fetch_history()
 
     # The history shows which team steps the run held open at once.
     open_steps: set[int] = set()

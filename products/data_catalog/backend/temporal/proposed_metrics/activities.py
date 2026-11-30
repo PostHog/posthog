@@ -5,6 +5,7 @@ from temporalio.exceptions import ApplicationError
 from posthog.sync import database_sync_to_async
 
 from ...logic.metric_suggestions import RunHolder, SuggestionRun, delete_expired_suggestions, suggest_metrics_for_team
+from ...logic.proposed_metrics_capture import ProposedMetricsRunTotals, capture_run_finished
 from ...logic.proposed_metrics_gate import ComputeListUnavailable, teams_due_for_proposed_metrics
 from ...logic.usage_snapshots import UsageWindow
 from .types import DeleteExpiredInput, SuggestTeamInput
@@ -39,3 +40,8 @@ async def suggest_for_team(input: SuggestTeamInput) -> SuggestionRun:
         # Each retry of this activity keeps these ids and gets a higher attempt number.
         holder=RunHolder(step=f"{info.workflow_id}/{info.workflow_run_id}/{info.activity_id}", attempt=info.attempt),
     )
+
+
+@activity.defn(name="data-catalog-proposed-metrics-report-run")
+async def report_proposed_metrics_run(totals: ProposedMetricsRunTotals) -> None:
+    capture_run_finished(totals)
