@@ -150,18 +150,25 @@ def _page_params(cursor: str | None, base: dict[str, Any]) -> dict[str, Any]:
     return params
 
 
+@frozen
+class CursorPage:
+    rows: list[dict[str, Any]]
+    next_cursor: str | None
+    # The number of rows that match the query, when Walmart reports it.
+    total: Any
+
+
 def _cursor_pages(
     client: WalmartClient, config: WalmartEndpointConfig, base: dict[str, Any], cursor: str | None
-) -> Iterator[tuple[list[dict[str, Any]], str | None, Any]]:
-    """Yield (rows, next cursor, total count) per page until a page has no new cursor."""
+) -> Iterator[CursorPage]:
+    """Yield each page until a page has no new cursor."""
     while True:
         body = client.get(config.path, _page_params(cursor, base))
         rows = _dig(body, config.rows_path) or []
         next_cursor = (_dig(body, config.cursor_path) or None) if rows else None
-        total = _dig(body, (*config.cursor_path[:-1], "totalCount"))
         if next_cursor == cursor:
             next_cursor = None
-        yield rows, next_cursor, total
+        yield CursorPage(rows=rows, next_cursor=next_cursor, total=_dig(body, (*config.cursor_path[:-1], "totalCount")))
         if not next_cursor:
             return
         cursor = next_cursor
@@ -214,12 +221,13 @@ def _order_rows(
                 if cursor is None and node_type != SHIP_NODE_TYPES[0] and status in (400, 403):
                     break
                 raise
-            total = first_page[2]
+            total = first_page.total
             if cursor is None and isinstance(total, int) and total > MAX_ORDERS_PER_QUERY:
                 if window_end - window_start > timedelta(seconds=MIN_ORDER_WINDOW_SECONDS):
                     step = (window_end - window_start) / 2
                     continue
-            for rows, next_cursor, _ in itertools.chain([first_page], pages):
+            for page in itertools.chain([first_page], pages):
+                rows, next_cursor = page.rows, page.next_cursor
                 if next_cursor:
                     next_state = WalmartResumeConfig(
                         ship_node_type=node_type,
@@ -254,11 +262,11 @@ def _return_rows(
         base[config.modified_start_param] = format_datetime(start, "iso_z")
 
     cursor = resume.next_cursor if resume is not None else None
-    for rows, next_cursor, _ in _cursor_pages(client, config, base, cursor):
-        if next_cursor:
-            manager.save_state(WalmartResumeConfig(next_cursor=next_cursor))
-        if rows:
-            yield rows
+    for page in _cursor_pages(client, config, base, cursor):
+        if page.next_cursor:
+            manager.save_state(WalmartResumeConfig(next_cursor=page.next_cursor))
+        if page.rows:
+            yield page.rows
 
 
 def _report_date(value: str) -> date:
