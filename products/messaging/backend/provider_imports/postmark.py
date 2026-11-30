@@ -355,6 +355,7 @@ def _save_streams(
             for stream in custom_broadcasts
         ],
         context.created_by_id,
+        context.category_matches,
     )
     prefix = f"{server.name}: " if server_count > 1 else ""
     items = [ImportItem(label=f"{server.name} (server)", status="listed", notes=_server_notes(server))]
@@ -368,6 +369,7 @@ def _save_streams(
     ]
     return SavedPage(
         imported=result.created,
+        category_matches=result.matches,
         counts={
             "servers": 1,
             "streams": len(streams),

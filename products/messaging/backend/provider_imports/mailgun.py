@@ -676,7 +676,7 @@ def _save_unsubscribes(
             tags_by_email.setdefault(email, set()).update(tags)
 
     categories = {tag: _tag_category(tag) for tags in tags_by_email.values() for tag in tags}
-    result = import_categories(context.team_id, categories.values(), context.created_by_id)
+    result = import_categories(context.team_id, categories.values(), context.created_by_id, context.category_matches)
     opt_outs: dict[str, list[str]] = {email: [ALL_MESSAGE_PREFERENCE_CATEGORY_ID] for email in everything}
     for email, tags in tags_by_email.items():
         if email not in everything:
@@ -688,6 +688,7 @@ def _save_unsubscribes(
     changed = import_opt_outs(context.team_id, opt_outs, context.created_by_id)
     return SavedPage(
         imported=changed,
+        category_matches=result.matches,
         counts={
             "opted_out": changed,
             "already_opted_out": sum(1 for categories in opt_outs.values() if categories) - changed,
@@ -951,14 +952,15 @@ def _save_contacts(
 ) -> SavedPage:
     # Someone can leave a list after the mailing list step read it, so their opt-out is stored with their person.
     categories = {target.position: _list_category(target.details, target.name) for target, left in left_by_list if left}
-    ids_by_key = import_categories(context.team_id, categories.values(), context.created_by_id).ids_by_key
+    result = import_categories(context.team_id, categories.values(), context.created_by_id, context.category_matches)
     opt_outs: dict[str, set[str]] = {}
     for target, left in left_by_list:
-        category_id = ids_by_key.get(categories[target.position].key) if left else None
+        category_id = result.ids_by_key.get(categories[target.position].key) if left else None
         if category_id:
             for email in left:
                 opt_outs.setdefault(email, set()).add(category_id)
-    return save_contact_lists(context, everyone, lists, other_spellings, opt_outs)
+    saved = save_contact_lists(context, everyone, lists, other_spellings, opt_outs)
+    return replace(saved, category_matches={**saved.category_matches, **result.matches})
 
 
 def _missing_list(target: _Target) -> SavedPage:
@@ -982,7 +984,7 @@ def _list_category(mailing_list: Mapping[str, Any], address: str) -> ImportedCat
 
 def _save_list_members(context: ImportContext, target: _Target, items: list[dict[str, Any]], first: bool) -> SavedPage:
     category = _list_category(target.details, target.name)
-    result = import_categories(context.team_id, [category], context.created_by_id)
+    result = import_categories(context.team_id, [category], context.created_by_id, context.category_matches)
     left = {
         email: [result.ids_by_key[category.key]] if category.key in result.ids_by_key else []
         for item in items
@@ -1020,7 +1022,7 @@ def _save_list_members(context: ImportContext, target: _Target, items: list[dict
                 ),
             ),
         )
-    return SavedPage(imported=changed, counts=counts, items=items_out)
+    return SavedPage(imported=changed, counts=counts, items=items_out, category_matches=result.matches)
 
 
 def _template_owner_targets(clients: Mapping[MailgunRegion, MailgunClient], all_versions: bool) -> list[_Target]:

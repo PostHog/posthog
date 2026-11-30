@@ -698,7 +698,7 @@ def _fetch_audiences(
 def _save_left_members(context: ImportContext, target: _Target, items: list[dict[str, Any]], first: bool) -> SavedPage:
     audience = target.details["audience"]
     category = _audience_category(audience)
-    result = import_categories(context.team_id, [category], context.created_by_id)
+    result = import_categories(context.team_id, [category], context.created_by_id, context.category_matches)
     category_id = result.ids_by_key.get(category.key)
     left: dict[str, list[str]] = {}
     invalid = 0
@@ -736,7 +736,7 @@ def _save_left_members(context: ImportContext, target: _Target, items: list[dict
                 ),
             ),
         )
-    return SavedPage(imported=changed, counts=counts, items=items_out)
+    return SavedPage(imported=changed, counts=counts, items=items_out, category_matches=result.matches)
 
 
 @frozen
@@ -818,7 +818,9 @@ def _fetch_groups(
 def _save_group_members(context: ImportContext, target: _Target, items: list[dict[str, Any]], first: bool) -> SavedPage:
     groups: tuple[_Group, ...] = target.details["groups"]
     left = target.details["status"] in LEFT_STATUSES
-    result = import_categories(context.team_id, [group.category for group in groups], context.created_by_id)
+    result = import_categories(
+        context.team_id, [group.category for group in groups], context.created_by_id, context.category_matches
+    )
     opt_outs: dict[str, list[str]] = {}
     invalid = 0
     for item in items:
@@ -860,7 +862,7 @@ def _save_group_members(context: ImportContext, target: _Target, items: list[dic
                 ),
             ),
         )
-    return SavedPage(imported=changed, counts=counts, items=items_out)
+    return SavedPage(imported=changed, counts=counts, items=items_out, category_matches=result.matches)
 
 
 def _carry_to_every_spelling(context: ImportContext, addresses: Iterable[str]) -> None:

@@ -177,6 +177,7 @@ def run_step(team_id: int, run_id: UUID, step: str, attempt: int) -> list[People
         completed_steps=tuple(
             key for key in run.steps if run.progress.get(key, {}).get("status") == ImportStepStatus.COMPLETED.value
         ),
+        category_matches=saved_category_matches(team_id, run.provider),
     )
     try:
         _check_required_steps(provider, run, step)
@@ -205,6 +206,18 @@ def run_step(team_id: int, run_id: UUID, step: str, attempt: int) -> list[People
         except (StaleImportAttempt, ImportRunClosed):
             pass
         raise
+
+
+def saved_category_matches(team_id: int, provider: str) -> dict[str, str]:
+    """The category each imported key was matched to by this team's imports from `provider`. The newest match wins."""
+    matches: dict[str, str] = {}
+    runs = _runs(team_id).filter(provider=provider).order_by("-created_at").values_list("progress", flat=True)
+    for progress in runs.iterator(chunk_size=100):
+        for step_progress in (progress or {}).values():
+            if isinstance(step_progress, dict) and isinstance(step_progress.get("category_matches"), dict):
+                for key, category_id in step_progress["category_matches"].items():
+                    matches.setdefault(key, category_id)
+    return matches
 
 
 def _check_creator_access(team_id: int, created_by_id: int | None) -> None:
@@ -495,6 +508,8 @@ def _save_page(team_id: int, run_id: UUID, step: str, attempt: int, page: Import
             _add_items(progress, saved.items)
             if saved.skipped:
                 progress["skipped"] = True
+            if saved.category_matches:
+                progress["category_matches"] = {**progress.get("category_matches", {}), **saved.category_matches}
             if saved.people_imports:
                 progress["people_imports"] = progress.get("people_imports", []) + [
                     _stored_plan(replace(plan, created_by_id=run.created_by_id)) for plan in saved.people_imports

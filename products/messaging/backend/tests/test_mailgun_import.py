@@ -241,20 +241,26 @@ class TestMailgunImport(_MailgunTestCase):
         assert MessageCategory.objects.filter(team_id=self.team.id, name="empty").exists()
         assert "empty_lists" not in run.progress["mailing_lists"]["counts"]
 
-    def test_lists_and_tags_reuse_a_category_with_the_same_name_on_every_run(self) -> None:
+    def test_lists_and_tags_keep_the_category_they_matched_by_name_after_it_is_renamed(self) -> None:
         own = MessageCategory.objects.create(team_id=self.team.id, key="own_developers", name="developers ")
         MessageCategory.objects.create(team_id=self.team.id, key="own_digest", name="Digest")
 
         first = self._run(["unsubscribes", "mailing_lists"])
-        MessageRecipientPreference.objects.filter(team_id=self.team.id).update(preferences={})
+        MessageCategory.objects.filter(id=own.id).update(name="Engineering")
+        self.mailgun.data["us"]["members"]["devs@mg.example.com"].append(
+            {"address": "new-leaver@example.com", "name": "", "vars": {}, "subscribed": False}
+        )
         categories = set(MessageCategory.objects.filter(team_id=self.team.id).values_list("name", flat=True))
         second = self._run(["unsubscribes", "mailing_lists"])
 
-        assert self._preferences()["Left@example.com"] == {str(own.id): "OPTED_OUT"}
-        assert categories == {"developers ", "Digest", "Acme ñews", "Newsletter", "Promo 🎁"}
+        preferences = self._preferences()
+        for leaver in ("Left@example.com", "left-too@example.com", "new-leaver@example.com"):
+            assert preferences[leaver] == {str(own.id): "OPTED_OUT"}
+        assert categories == {"Engineering", "Digest", "Acme ñews", "Newsletter", "Promo 🎁"}
         assert MessageCategory.objects.filter(team_id=self.team.id).count() == len(categories)
         for run in (first, second):
             assert run.progress["mailing_lists"]["counts"]["matched"] == 1
+        assert list(second.progress["mailing_lists"]["category_matches"].values()) == [str(own.id)]
         assert first.progress["unsubscribes"]["counts"]["tag_categories"] == 2
 
     def test_a_key_a_code_email_sends_under_is_left_to_it(self) -> None:

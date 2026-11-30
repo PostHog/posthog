@@ -351,9 +351,10 @@ def _save_topics(context: ImportContext, topics: list[dict[str, Any]]) -> SavedP
     private = [topic for topic in topics if topic.get("visibility") == "private"]
     public = [topic for topic in topics if topic.get("visibility") != "private"]
     categories = [category for category in map(_to_category, public) if category]
-    result = import_categories(context.team_id, categories, context.created_by_id)
+    result = import_categories(context.team_id, categories, context.created_by_id, context.category_matches)
     return SavedPage(
         imported=result.created,
+        category_matches=result.matches,
         counts={
             "created": result.created,
             "matched": result.matched,
@@ -661,13 +662,16 @@ def _save_topic_opt_outs(
         for category in map(_to_category, topics)
         if category
     }
-    ids_by_key = import_categories(context.team_id, categories.values(), context.created_by_id).ids_by_key
+    result = import_categories(context.team_id, categories.values(), context.created_by_id, context.category_matches)
+    ids_by_key = result.ids_by_key
     opt_outs = {
         email: [ids_by_key[key] for topic in topics if (key := _topic_key(str(topic.get("id")))) in ids_by_key]
         for email, topics in topics_by_email.items()
     }
     changed = import_opt_outs(context.team_id, opt_outs, context.created_by_id)
-    return SavedPage(imported=changed, counts={"opted_out": changed, "contacts": contacts})
+    return SavedPage(
+        imported=changed, counts={"opted_out": changed, "contacts": contacts}, category_matches=result.matches
+    )
 
 
 def _fetch_templates(

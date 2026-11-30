@@ -110,6 +110,8 @@ class ImportContext:
     run_id: str = ""
     settings: Mapping[str, str] = field(default_factory=dict)
     completed_steps: tuple[str, ...] = ()
+    # Category id by imported category key, from this team's earlier imports from the same tool, newest first.
+    category_matches: Mapping[str, str] = field(default_factory=dict, repr=False)
 
 
 ImportItemStatus = Literal["created", "skipped", "failed", "listed"]
@@ -154,6 +156,8 @@ class SavedPage:
     # Fails the step after the page's own writes commit, and leaves the step's progress as it was.
     error: str | None = None
     skipped: bool = False
+    # Imported category key -> the existing category it was matched to. Saved on the step for later imports.
+    category_matches: Mapping[str, str] = field(default_factory=dict)
 
 
 @frozen

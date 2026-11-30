@@ -6,6 +6,7 @@ list, opted that person back in, or deleted that category on purpose.
 
 from collections import Counter
 from collections.abc import Iterable, Mapping
+from dataclasses import field
 from datetime import datetime
 
 from django.db import connection, transaction
@@ -61,6 +62,8 @@ class CategoryImportResult:
     # Mapped to a live category of another key with the same name, instead of being created.
     matched: int
     already_present: int
+    # The matched ones by key, for the run to save, so a later import still finds them after a rename.
+    matches: Mapping[str, str] = field(default_factory=dict)
 
 
 def import_suppressions(
@@ -255,17 +258,39 @@ def _live_marketing_categories_by_name(team_id: int) -> dict[str, str]:
     return ids
 
 
-def existing_category_ids(team_id: int, categories: Iterable[ImportedCategory]) -> dict[str, str]:
-    """The id each category maps to without creating anything: its own live category, else a live marketing category
-    with its name. A category someone deleted in PostHog maps to nothing."""
+def _saved_matches(team_id: int, keys: Iterable[str], saved: Mapping[str, str]) -> dict[str, str]:
+    """The live marketing category an earlier import matched each key to, whatever it is called now."""
+    wanted = {key: saved[key] for key in keys if key in saved}
+    if not wanted:
+        return {}
+    live = {
+        str(category_id)
+        for category_id in MessageCategory.objects.filter(
+            team_id=team_id,
+            id__in=list(set(wanted.values())),
+            deleted=False,
+            category_type=MessageCategoryType.MARKETING,
+        ).values_list("id", flat=True)
+    }
+    return {key: category_id for key, category_id in wanted.items() if category_id in live}
+
+
+def existing_category_ids(
+    team_id: int, categories: Iterable[ImportedCategory], saved_matches: Mapping[str, str] | None = None
+) -> dict[str, str]:
+    """The id each category maps to without creating anything: the category an earlier import matched it to, else its
+    own live category, else a live marketing category with its name. A category someone deleted in PostHog maps to
+    nothing."""
     by_key = {category.key: category for category in categories}
+    from_saved = _saved_matches(team_id, by_key, saved_matches or {})
+    by_key = {key: category for key, category in by_key.items() if key not in from_saved}
     rows = MessageCategory.objects.filter(team_id=team_id, key__in=list(by_key)).values_list("key", "id", "deleted")
     ids: dict[str, str] = {}
     for key, category_id, deleted in rows:
         by_key.pop(key)
         if not deleted:
             ids[key] = str(category_id)
-    return ids | _matched_by_name(team_id, by_key)
+    return ids | _matched_by_name(team_id, by_key) | from_saved
 
 
 def _matched_by_name(team_id: int, missing: Mapping[str, ImportedCategory]) -> dict[str, str]:
@@ -280,15 +305,22 @@ def _matched_by_name(team_id: int, missing: Mapping[str, ImportedCategory]) -> d
 
 
 def import_categories(
-    team_id: int, categories: Iterable[ImportedCategory], created_by_id: int | None
+    team_id: int,
+    categories: Iterable[ImportedCategory],
+    created_by_id: int | None,
+    saved_matches: Mapping[str, str] | None = None,
 ) -> CategoryImportResult:
     """Create the marketing categories that don't exist yet. An existing one keeps any edit made to it.
 
     A category whose name matches a live marketing category is mapped to that one instead of being created, so
-    importing from several tools doesn't show recipients the same choice twice. Only the name links the two, so after that
-    category is renamed or deleted the next run creates the imported category again.
+    importing from several tools doesn't show recipients the same choice twice. `saved_matches` holds the matches
+    earlier imports from the same tool saved, so a matched category renamed later is still found. One deleted later
+    isn't: the run falls back to the name, then creates the imported category.
     """
     by_key = {category.key: category for category in categories}
+    all_keys = set(by_key)
+    from_saved = _saved_matches(team_id, by_key, saved_matches or {})
+    by_key = {key: category for key, category in by_key.items() if key not in from_saved}
     existing = set(MessageCategory.objects.filter(team_id=team_id, key__in=list(by_key)).values_list("key", flat=True))
     missing = {key: category for key, category in by_key.items() if key not in existing}
     matched = _matched_by_name(team_id, missing)
@@ -338,12 +370,14 @@ def import_categories(
     ids = {key: str(category_id) for key, category_id in live.values_list("key", "id")}
     # A proposed row loses to a row another writer inserted first, so an alias takes whatever id its key has now.
     matched |= {alias: ids[proposer] for alias, proposer in aliases.items() if proposer in ids}
+    matched |= from_saved
     created = sum(1 for row in new_rows if ids.get(row.key) == str(row.id))
     return CategoryImportResult(
-        ids_by_key={**matched, **ids},
+        ids_by_key={**ids, **matched},
         created=created,
         matched=len(matched),
-        already_present=len(by_key) - created - len(matched),
+        already_present=len(all_keys) - created - len(matched),
+        matches=matched,
     )
 
 

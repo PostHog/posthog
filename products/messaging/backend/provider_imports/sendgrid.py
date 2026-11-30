@@ -27,7 +27,7 @@ from django.utils import timezone
 from posthog.dataclasses import frozen
 from posthog.integrations import IntegrationManager, IntegrationRecord
 
-from products.messaging.backend.models.message_category import MessageCategory
+from products.messaging.backend.models.message_category import MessageCategory, MessageCategoryType
 from products.messaging.backend.models.message_preferences import ALL_MESSAGE_PREFERENCE_CATEGORY_ID
 from products.messaging.backend.models.message_suppression import SuppressionSource
 from products.messaging.backend.models.message_template import MessageTemplate
@@ -542,9 +542,10 @@ def _read_groups(client: SendGridClient) -> list[dict[str, Any]]:
 
 def _save_groups(context: ImportContext, groups: list[dict[str, Any]]) -> SavedPage:
     categories = [category for category in map(_to_category, groups) if category]
-    result = import_categories(context.team_id, categories, context.created_by_id)
+    result = import_categories(context.team_id, categories, context.created_by_id, context.category_matches)
     return SavedPage(
         imported=result.created,
+        category_matches=result.matches,
         counts={"created": result.created, "matched": result.matched, "already_present": result.already_present},
         warnings=tuple(
             f"{group.get('name') or group.get('id')}: this is your default group in SendGrid, which applies to sends "
@@ -719,8 +720,10 @@ def _fetch_group_unsubscribes(
 
 def _save_group_unsubscribes(context: ImportContext, category: ImportedCategory | None, emails: list[str]) -> SavedPage:
     # A step's selection doesn't have to include the groups step, so the category may not exist yet.
-    ids_by_key = import_categories(context.team_id, [category] if category else [], context.created_by_id).ids_by_key
-    category_id = ids_by_key.get(category.key) if category else None
+    result = import_categories(
+        context.team_id, [category] if category else [], context.created_by_id, context.category_matches
+    )
+    category_id = result.ids_by_key.get(category.key) if category else None
     valid = {address for address in map(exact_email, emails) if address}
     # A category someone deleted in PostHog has no id here, and stays deleted.
     changed = import_opt_outs(
@@ -728,7 +731,11 @@ def _save_group_unsubscribes(context: ImportContext, category: ImportedCategory 
     )
     if category_id:
         _carry_to_every_spelling(context, valid)
-    return SavedPage(imported=changed, counts={"opted_out": changed, "invalid": len(emails) - len(valid)})
+    return SavedPage(
+        imported=changed,
+        counts={"opted_out": changed, "invalid": len(emails) - len(valid)},
+        category_matches=result.matches,
+    )
 
 
 def _carry_to_every_spelling(context: ImportContext, addresses: Iterable[str]) -> None:
@@ -990,7 +997,7 @@ def _save_single_sends(
     keys = {str(single_send["id"]): f"sendgrid-singlesend-{single_send['id']}"[:400] for single_send, _ in details}
     taken = _taken_keys(context.team_id, list(keys.values()))
     posthog_senders = _senders(context.team_id)
-    resolved = existing_category_ids(context.team_id, groups.values())
+    resolved = existing_category_ids(context.team_id, groups.values(), context.category_matches)
     category_by_group = {group_id: resolved.get(category.key) for group_id, category in groups.items()}
     counts: Counter[str] = Counter()
     items: list[ImportItem] = []
@@ -1013,7 +1020,9 @@ def _save_single_sends(
         version = {**config, **{k: v for k, v in (design or {}).items() if v not in (None, "")}}
         converted = convert_version(version, contact_fields=True)
         sender, sender_notes = _single_send_sender(config, senders, posthog_senders)
-        category_id, group_notes = _single_send_category(context.team_id, config, category_by_group)
+        category_id, group_notes = _single_send_category(
+            context.team_id, config, category_by_group, context.category_matches
+        )
         notes = (
             *_single_send_notes(single_send),
             *converted.notes,
@@ -1084,7 +1093,10 @@ def _single_send_reply_to(config: dict[str, Any], senders: Mapping[int, dict[str
 
 
 def _single_send_category(
-    team_id: int, config: dict[str, Any], category_by_group: Mapping[Any, str | None]
+    team_id: int,
+    config: dict[str, Any],
+    category_by_group: Mapping[Any, str | None],
+    saved_matches: Mapping[str, str],
 ) -> tuple[str | None, tuple[str, ...]]:
     group_id = config.get("suppression_group_id")
     custom_url = config.get("custom_unsubscribe_url")
@@ -1098,7 +1110,11 @@ def _single_send_category(
     if group_id in category_by_group:
         category_id = category_by_group[group_id]
     else:
-        row = MessageCategory.objects.filter(team_id=team_id, key=_group_key(group_id), deleted=False).first()
+        live = MessageCategory.objects.filter(team_id=team_id, deleted=False)
+        saved_id = saved_matches.get(_group_key(group_id))
+        row = (
+            live.filter(id=saved_id, category_type=MessageCategoryType.MARKETING).first() if saved_id else None
+        ) or live.filter(key=_group_key(group_id)).first()
         category_id = str(row.id) if row else None
     if category_id is None:
         return None, (*notes, "Import unsubscribe groups, then choose this email's category on the template.")
