@@ -9,7 +9,6 @@ import contextlib
 import subprocess
 import dataclasses
 from collections.abc import Mapping
-from datetime import UTC
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -84,6 +83,11 @@ NEW_PAGE_PATH = "contents/docs/session-replay/retention-presets.mdx"
 NAV_PATH = "src/navs/index.js"
 BASE_SHA = "b" * 40
 BASE_TREE_SHA = "e" * 40
+FOREIGN_TREE_SHA = "f" * 40
+BRANCH_EXISTS_REFUSAL = '{"message":"Reference already exists","status":"422"}'
+UNSIGNED_COMMIT_REFUSAL = (
+    '{"message":"Repository rule violations found\\n\\nCommits must have verified signatures.\\n\\n","status":"422"}'
+)
 NEW_PAGE_NAV_LINE = "  { name: 'Retention presets', url: '/docs/session-replay/retention-presets' },"
 NAV_BASE = (
     "export default [\n"
@@ -316,18 +320,20 @@ class DocsGitHub:
         if "/git/ref/heads/" in path:
             tip = self.branch_tip
             return MagicMock(status_code=404) if tip is None else _replied({"object": {"sha": tip}})
-        if f"/git/commits/{BASE_SHA}" in path:
-            return _replied({"sha": BASE_SHA, "tree": {"sha": BASE_TREE_SHA}})
+        if "/git/commits/" in path:
+            return _replied(self.read_commit(path.rsplit("/", 1)[1]))
         if path.endswith("/git/trees"):
             self.trees.append(kwargs["json_body"])
             return _created({"sha": _content_sha(kwargs["json_body"])})
         if path.endswith("/git/commits"):
             self.commits.append(kwargs["json_body"])
-            self.commit_shas.append(_content_sha(kwargs["json_body"]))
+            self.commit_shas.append(_content_sha({**kwargs["json_body"], "created": len(self.commits)}))
             return _created({"sha": self.commit_shas[-1]})
         if path.endswith("/git/refs"):
             if self.branch_tip is not None:
-                return MagicMock(status_code=422)
+                return MagicMock(status_code=422, text=BRANCH_EXISTS_REFUSAL)
+            if self.created_commit(kwargs["json_body"]["sha"]).keys() & {"author", "committer"}:
+                return MagicMock(status_code=422, text=UNSIGNED_COMMIT_REFUSAL)
             self.created_branches.append(kwargs["json_body"])
             self.branch_tip = kwargs["json_body"]["sha"]
             return MagicMock(status_code=201)
@@ -350,6 +356,21 @@ class DocsGitHub:
         if head is not None:
             return _replied([listed for listed in self.listed if f"PostHog:{listed['head']['ref']}" == head])
         return _replied(self.listed)
+
+    def created_commit(self, sha: str) -> dict:
+        return dict(zip(self.commit_shas, self.commits))[sha]
+
+    def read_commit(self, sha: str) -> dict:
+        if sha == BASE_SHA:
+            return {"sha": BASE_SHA, "tree": {"sha": BASE_TREE_SHA}, "parents": []}
+        if sha not in self.commit_shas:
+            return {"sha": sha, "tree": {"sha": FOREIGN_TREE_SHA}, "parents": [{"sha": BASE_SHA}]}
+        created = self.created_commit(sha)
+        return {
+            "sha": sha,
+            "tree": {"sha": created["tree"]},
+            "parents": [{"sha": parent} for parent in created["parents"]],
+        }
 
     def requested_logins_payload(self) -> list[dict]:
         return [{"login": login} for login in self.requested_reviewers]
@@ -987,24 +1008,12 @@ def test_a_finished_writer_run_commits_only_a_gated_change_and_opens_one_linked_
                 TaskRun.objects.get(task_id=started.task_id).save(update_fields=["output"])
 
     assert issued_branch.startswith("knowledge-writer/")
-    commit_sha = docs_github.commit_shas[0]
-    assert docs_github.commit_shas == [commit_sha, commit_sha]
-    assert docs_github.created_branches == [{"ref": f"refs/heads/{issued_branch}", "sha": commit_sha}]
+    first_commit_sha, _retried_commit_sha = docs_github.commit_shas
+    assert docs_github.created_branches == [{"ref": f"refs/heads/{issued_branch}", "sha": first_commit_sha}]
     tree = docs_github.trees[0]
     assert tree["base_tree"] == BASE_TREE_SHA
     assert [entry["path"] for entry in tree["tree"]] == sorted(published_files)
-    commit = docs_github.commits[0]
-    run_created_at = TaskRun.objects.get(task_id=started.task_id).created_at
-    assert commit["parents"] == [BASE_SHA]
-    assert (
-        commit["author"]
-        == commit["committer"]
-        == {
-            "name": WRITER_APP_LOGIN,
-            "email": f"{WRITER_APP_LOGIN}@users.noreply.github.com",
-            "date": run_created_at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        }
-    )
+    assert docs_github.commits[0]["parents"] == [BASE_SHA]
     create_pull_request.assert_called_once()
     assert create_pull_request.call_args.args == ("posthog.com",)
     assert create_pull_request.call_args.kwargs["head_branch"] == issued_branch

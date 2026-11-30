@@ -56,16 +56,7 @@ from .records import (
     stored_source_change,
 )
 from .routing import SOURCE_REPOSITORY
-from .server_commit import (
-    DIRECTORY_MODE,
-    BaseEntry,
-    BaseTree,
-    CommitIdentity,
-    DocsCommitFailed,
-    base_tree,
-    build_commit,
-    publish_ref,
-)
+from .server_commit import DIRECTORY_MODE, BaseEntry, BaseTree, DocsCommitFailed, base_tree, build_commit, publish_ref
 from .writer_change import (
     WriterChange,
     WriterChangeRefused,
@@ -212,13 +203,6 @@ def source_github(team_id: int, source: SourceChange, docs_repository: str) -> G
 def github_app_login() -> str | None:
     slug = get_instance_setting("GITHUB_APP_SLUG")
     return f"{slug}[bot]".lower() if slug else None
-
-
-def writer_commit_identity() -> CommitIdentity | None:
-    slug = get_instance_setting("GITHUB_APP_SLUG")
-    if not slug:
-        return None
-    return CommitIdentity(name=f"{slug}[bot]", email=f"{slug}[bot]@users.noreply.github.com")
 
 
 def writer_pull_request(listed: dict, docs_repository: str, app_login: str | None) -> WriterPullRequest | None:
@@ -468,23 +452,14 @@ def publish_change(
             task_id, team_id, AUTHOR_NOT_OPTED_IN if is_author_opted_in is False else AUTHOR_FLAG_UNREADABLE
         )
         return None
-    if run.created_at is None:
-        refuse_draft(draft, "run_not_dated")
-        return None
-    author = writer_commit_identity()
-    if author is None:
-        record_pull_request_failure(task_id, team_id, "no_github_app_slug")
-        return None
-    commit_sha = build_commit(
+    commit = build_commit(
         github,
         writer.docs_repository,
         change,
         base_sha,
-        author=author,
-        committed_at=run.created_at,
         message=f"docs: update for {request.source_url}"[:255],
     )
-    if not publish_ref(github, writer.docs_repository, head_branch, commit_sha):
+    if not publish_ref(github, writer.docs_repository, head_branch, commit):
         refuse_draft(draft, "branch_moved")
         return None
     pull_request = open_pull_request(github, writer.docs_repository, request, head_branch, flags)

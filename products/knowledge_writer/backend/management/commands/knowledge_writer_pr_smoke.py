@@ -813,8 +813,16 @@ def check_pull_request(
         "the pull request is a draft": pull_request.get("draft") is True,
         "the body has the link-back block": LINK_BACK_START in body,
         "the pull request changes files": pull_request.get("changed_files", 0) > 0,
+        "the head commit is verified": is_commit_verified(github, repository, pull_request["head"]["sha"]),
     }
     return [description for description, passed in checks.items() if not passed]
+
+
+def is_commit_verified(github: GitHubIntegration, repository: str, commit_sha: str) -> bool:
+    commit = github.api_request(
+        "GET", f"/repos/{repository}/commits/{commit_sha}", endpoint="/repos/{owner}/{repo}/commits/{ref}"
+    ).json()
+    return ((commit.get("commit") or {}).get("verification") or {}).get("verified") is True
 
 
 def clean_up(github: GitHubIntegration, writer: WriterSettings, repository: str, branches: list[str]) -> list[str]:
