@@ -178,6 +178,8 @@ export const ConversationsTicketsPartialUpdateParams = () => zod.object({
         ),
 })
 
+export const conversationsTicketsPartialUpdateBodyTagsItemMax = 255
+
 export const ConversationsTicketsPartialUpdateBody = () => zod
     .object({
         status: zod
@@ -223,10 +225,10 @@ export const ConversationsTicketsPartialUpdateBody = () => zod
             .nullish()
             .describe('Time to reopen the ticket. Pass null to reopen it now.'),
         tags: zod
-            .array(zod.string())
+            .array(zod.string().max(conversationsTicketsPartialUpdateBodyTagsItemMax))
             .optional()
             .describe(
-                "Tag names to apply to the ticket. By default the list replaces the ticket's current tags; see tags_mode. A request can add up to 100 new tags."
+                "Tag names to apply to the ticket, each up to 255 characters. By default the list replaces the ticket's current tags; see tags_mode. A request can add up to 100 new tags."
             ),
         tags_mode: zod
             .enum(['add', 'remove', 'set'])

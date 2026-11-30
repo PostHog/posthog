@@ -102178,7 +102178,10 @@ export namespace Schemas {
          * @nullable
          */
       snoozed_until?: string | null;
-      /** Tag names to apply to the ticket. By default the list replaces the ticket's current tags; see tags_mode. A request can add up to 100 new tags. */
+      /**
+         * Tag names to apply to the ticket, each up to 255 characters. By default the list replaces the ticket's current tags; see tags_mode. A request can add up to 100 new tags.
+         * @items.maxLength 255
+         */
       tags?: string[];
       /** How tags apply: 'set' replaces the ticket's current tags, 'add' keeps them and adds these, 'remove' deletes only these. Defaults to 'set'.
        *
@@ -129990,7 +129993,10 @@ export namespace Schemas {
          * @nullable
          */
       snoozed_until?: string | null;
-      /** Tag names to apply to the ticket. By default the list replaces the ticket's current tags; see tags_mode. A request can add up to 100 new tags. */
+      /**
+         * Tag names to apply to the ticket, each up to 255 characters. By default the list replaces the ticket's current tags; see tags_mode. A request can add up to 100 new tags.
+         * @items.maxLength 255
+         */
       tags?: string[];
       /** How tags apply: 'set' replaces the ticket's current tags, 'add' keeps them and adds these, 'remove' deletes only these. Defaults to 'set'.
        *

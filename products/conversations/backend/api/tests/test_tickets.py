@@ -35,6 +35,7 @@ from posthog.schema import HogQLQueryModifiers, MaterializationMode
 from posthog.hogql import ast
 from posthog.hogql.query import execute_hogql_query
 
+from posthog.api.tagged_item import TAG_NAME_MAX_LENGTH
 from posthog.models import ActivityLog, Comment, Organization, Tag, TaggedItem, Team, User
 from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.models.personal_api_key import PersonalAPIKey
@@ -495,6 +496,27 @@ class TestTicketAPI(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(sorted(response.json()["tags"]), expected_tags)
         self.assertEqual(sorted(self.ticket.tagged_items.values_list("tag__name", flat=True)), expected_tags)
+
+    @parameterized.expand(
+        [
+            ("set_too_long", "set", TAG_NAME_MAX_LENGTH + 1, status.HTTP_400_BAD_REQUEST),
+            ("add_too_long", "add", TAG_NAME_MAX_LENGTH + 1, status.HTTP_400_BAD_REQUEST),
+            ("remove_too_long", "remove", TAG_NAME_MAX_LENGTH + 1, status.HTTP_400_BAD_REQUEST),
+            ("add_at_limit", "add", TAG_NAME_MAX_LENGTH, status.HTTP_200_OK),
+        ]
+    )
+    def test_update_tags_name_length(self, mock_on_commit, _name, tags_mode, length, expected_status):
+        name = "a" * length
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/conversations/tickets/{self.ticket.id}/",
+            {"tags": [name], "tags_mode": tags_mode},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, expected_status)
+        expected_tags = [name] if expected_status == status.HTTP_200_OK else []
+        self.assertEqual(list(self.ticket.tagged_items.values_list("tag__name", flat=True)), expected_tags)
 
     @parameterized.expand(
         [

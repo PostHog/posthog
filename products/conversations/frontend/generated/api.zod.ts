@@ -119,6 +119,8 @@ export const ConversationsPylonImportsCreateBody = /* @__PURE__ */ zod.object({
 /**
  * Handle ticket updates including assignee changes.
  */
+export const conversationsTicketsUpdateBodyTagsItemMax = 255
+
 export const conversationsTicketsUpdateBodyTagsModeDefault = `set`
 
 export const ConversationsTicketsUpdateBody = /* @__PURE__ */ zod
@@ -169,10 +171,10 @@ export const ConversationsTicketsUpdateBody = /* @__PURE__ */ zod
             .nullish()
             .describe('Time to reopen the ticket. Pass null to reopen it now.'),
         tags: zod
-            .array(zod.string())
+            .array(zod.string().max(conversationsTicketsUpdateBodyTagsItemMax))
             .optional()
             .describe(
-                "Tag names to apply to the ticket. By default the list replaces the ticket's current tags; see tags_mode. A request can add up to 100 new tags."
+                "Tag names to apply to the ticket, each up to 255 characters. By default the list replaces the ticket's current tags; see tags_mode. A request can add up to 100 new tags."
             ),
         tags_mode: zod
             .enum(['add', 'remove', 'set'])
@@ -183,6 +185,8 @@ export const ConversationsTicketsUpdateBody = /* @__PURE__ */ zod
             ),
     })
     .describe('Fields accepted when updating a ticket.')
+
+export const conversationsTicketsPartialUpdateBodyTagsItemMax = 255
 
 export const conversationsTicketsPartialUpdateBodyTagsModeDefault = `set`
 
@@ -234,10 +238,10 @@ export const ConversationsTicketsPartialUpdateBody = /* @__PURE__ */ zod
             .nullish()
             .describe('Time to reopen the ticket. Pass null to reopen it now.'),
         tags: zod
-            .array(zod.string())
+            .array(zod.string().max(conversationsTicketsPartialUpdateBodyTagsItemMax))
             .optional()
             .describe(
-                "Tag names to apply to the ticket. By default the list replaces the ticket's current tags; see tags_mode. A request can add up to 100 new tags."
+                "Tag names to apply to the ticket, each up to 255 characters. By default the list replaces the ticket's current tags; see tags_mode. A request can add up to 100 new tags."
             ),
         tags_mode: zod
             .enum(['add', 'remove', 'set'])

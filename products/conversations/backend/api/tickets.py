@@ -41,6 +41,7 @@ from posthog.api.pagination import BoundedLimitOffsetPagination
 from posthog.api.person import get_person_name
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.tagged_item import (
+    TAG_NAME_MAX_LENGTH,
     BulkUpdateTagsAction,
     BulkUpdateTagsUUIDRequestSerializer,
     BulkUpdateTagsUUIDResponseSerializer,
@@ -662,10 +663,11 @@ class TicketUpdateRequestSerializer(TaggedItemSerializerMixin, serializers.Model
         help_text="User or role to assign. Pass null to remove the current assignee.",
     )
     tags = serializers.ListField(
-        child=serializers.CharField(),
+        child=serializers.CharField(max_length=TAG_NAME_MAX_LENGTH),
         required=False,
         help_text=(
-            "Tag names to apply to the ticket. By default the list replaces the ticket's current tags; "
+            f"Tag names to apply to the ticket, each up to {TAG_NAME_MAX_LENGTH} characters. "
+            "By default the list replaces the ticket's current tags; "
             f"see tags_mode. A request can add up to {MAX_TAGS_ADDED_PER_UPDATE} new tags."
         ),
     )
