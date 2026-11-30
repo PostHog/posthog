@@ -2,6 +2,7 @@ package core
 
 import (
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -98,6 +99,23 @@ func GetInstallSteps() []InstallStep {
 					return InstallResult{Err: err}
 				}
 				return InstallResult{Detail: "created .env"}
+			},
+		},
+		{
+			Name: "Copy instance settings to .env",
+			Skip: func(cfg InstallConfig) (bool, string) {
+				return !cfg.IsUpgrade, "new install"
+			},
+			Run: func(cfg InstallConfig) InstallResult {
+				copied, skipped, err := CopyInstanceSettingsToEnv()
+				if err != nil {
+					return InstallResult{Err: fmt.Errorf("%w. Start the old stack so the database is reachable, or set these in .env yourself: %s", err, strings.Join(movedInstanceSettings, " "))}
+				}
+				detail := fmt.Sprintf("copied %d", len(copied))
+				if len(skipped) > 0 {
+					detail += fmt.Sprintf(", set these in .env yourself: %s", strings.Join(skipped, " "))
+				}
+				return InstallResult{Detail: detail}
 			},
 		},
 		{
