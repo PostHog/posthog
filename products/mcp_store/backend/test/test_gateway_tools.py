@@ -157,17 +157,31 @@ class TestMCPGatewayToolPoliciesAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            (f"{entry_point}_{caller}_{legacy_state}", entry_point, caller == "owner", legacy_state, expected)
+            (
+                f"{entry_point}_{caller}_{legacy_state}_{own_row or 'no_own_row'}",
+                entry_point,
+                caller == "owner",
+                legacy_state,
+                own_row,
+                expected,
+            )
             for entry_point in ("policy_context", "facade", "facade_unlinked")
-            for caller, legacy_state, expected in (
-                ("owner", "approved", "approved"),
-                ("teammate", "approved", "needs_approval"),
-                ("teammate", "do_not_use", "do_not_use"),
+            for caller, legacy_state, own_row, expected in (
+                ("owner", "approved", None, "approved"),
+                ("teammate", "approved", None, "needs_approval"),
+                ("teammate", "do_not_use", None, "do_not_use"),
+                ("teammate", "do_not_use", "approved", "do_not_use"),
             )
         ]
     )
     def test_shared_installation_teammates_keep_owner_restrictions_but_not_approvals(
-        self, _name: str, entry_point: str, caller_is_owner: bool, legacy_state: str, expected: str
+        self,
+        _name: str,
+        entry_point: str,
+        caller_is_owner: bool,
+        legacy_state: str,
+        own_row: str | None,
+        expected: str,
     ) -> None:
         server, installation = self._server_with_tool("shared", legacy_state=legacy_state)
         installation.scope = "shared"
@@ -175,6 +189,15 @@ class TestMCPGatewayToolPoliciesAPI(APIBaseTest):
         caller = (
             self.user if caller_is_owner else User.objects.create_and_join(self.organization, "mate@example.com", None)
         )
+        if own_row is not None:
+            MCPToolPolicy.objects.for_team(self.team.id).create(
+                team=self.team,
+                gateway_server=server,
+                tool_name="search_items",
+                scope_type="member",
+                scope_user=caller,
+                state=own_row,
+            )
 
         if entry_point == "policy_context":
             state = (

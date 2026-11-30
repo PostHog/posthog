@@ -345,6 +345,12 @@ class PolicyContext:
         self._legacy_rows = {
             tool_name: state for tool_name, state in caller_legacy.items() if state != SYNC_DEFAULT_APPROVAL_STATE
         }
+        # A teammate's own scope row can loosen the owner's approvals, never a tool the owner turned off.
+        self._owner_disabled = (
+            set()
+            if caller_owns_installation
+            else {tool_name for tool_name, state in raw_legacy.items() if state == "do_not_use"}
+        )
 
     @classmethod
     def for_agent_servers(
@@ -456,6 +462,9 @@ class PolicyContext:
                 rule_name=rule.name,
                 rule_description=rule.description,
             )
+
+        if tool_name in self._owner_disabled:
+            return ResolvedPolicy(state="do_not_use", decided_by="legacy", team_state=team_state)
 
         preference: tuple[str, str] | None = None
         if tool_name in self._scope_rows:

@@ -650,7 +650,7 @@ def _lint_incoming_commits(workdir: Path, base: str, tip: str) -> None:
     _run_git(["checkout", "--quiet", "--force", tip], cwd=workdir)
 
 
-def _assert_dream_paths(workdir: Path, base: str, tip: str) -> None:
+def _changed_paths(workdir: Path, base: str, tip: str) -> set[tuple[str, str]]:
     changed: set[tuple[str, str]] = set()
     for sha in _run_git(["rev-list", "--reverse", f"{base}..{tip}"], cwd=workdir).split():
         for line in _run_git(
@@ -658,6 +658,22 @@ def _assert_dream_paths(workdir: Path, base: str, tip: str) -> None:
         ).splitlines():
             status, _, path = line.partition("\t")
             changed.add((status, path))
+    return changed
+
+
+def _assert_instruction_files_untouched(workdir: Path, base: str, tip: str) -> None:
+    # Every agent run in the organization starts from AGENTS.md, so only the server writes it.
+    touched = sorted(
+        path
+        for _, path in _changed_paths(workdir, base, tip)
+        if any(part.lower() in {"agents.md", "claude.md"} for part in Path(path).parts)
+    )
+    if touched:
+        raise LintFailedError([f"{path} is maintained by the server and cannot be edited" for path in touched])
+
+
+def _assert_dream_paths(workdir: Path, base: str, tip: str) -> None:
+    changed = _changed_paths(workdir, base, tip)
     forbidden = sorted(path for status, path in changed if not _dream_may_edit(path, status=status))
     if forbidden:
         raise BundleConflictError(
@@ -729,6 +745,7 @@ def land_commit_bundle(
             _run_git(["commit", "--amend", "--quiet", "-m", subject, "-m", summary], cwd=workdir)
             rebased = _run_git(["rev-parse", "HEAD"], cwd=workdir)
         _lint_incoming_commits(workdir, DEFAULT_BRANCH, rebased)
+        _assert_instruction_files_untouched(workdir, DEFAULT_BRANCH, rebased)
         _run_git(["checkout", "--quiet", DEFAULT_BRANCH], cwd=workdir)
         _run_git(["merge", "--ff-only", "--quiet", rebased], cwd=workdir)
         return _run_git(["rev-parse", "HEAD"], cwd=workdir)
