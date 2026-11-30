@@ -8,7 +8,7 @@ from posthog.hogql import ast
 from posthog.hogql.query import HogQLQueryExecutor, hogql_execution_override
 from posthog.hogql.timings import HogQLTimings
 
-from posthog.hogql_client.contract import ExecuteRequest
+from posthog.hogql_client.contract import ExecuteRequest, response_from_json, response_to_json
 from posthog.models import Team, User
 from posthog.synthetic_user import SyntheticUser
 
@@ -42,10 +42,14 @@ def execute_through_request(
     if user is not None and not isinstance(user, User):
         raise ValueError(f"A {type(user).__name__} principal has no wire form")
     request = ExecuteRequest.from_call(query, **arguments)
-    response = execute_request(
-        ExecuteRequest.model_validate_json(request.to_json()),
-        team_id=team.pk,
-        user_id=user.pk if user is not None else None,
+    response = response_from_json(
+        response_to_json(
+            execute_request(
+                ExecuteRequest.model_validate_json(request.to_json()),
+                team_id=team.pk,
+                user_id=user.pk if user is not None else None,
+            )
+        )
     )
     if timings is not None:
         timings.include(response.timings or [])

@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING, Annotated, Any
 import orjson
 from pydantic import BaseModel, BeforeValidator, ConfigDict, InstanceOf, JsonValue
 
-from posthog.schema import HogQLFilters, HogQLQueryModifiers, HogQLVariable
+from posthog.schema import HogQLFilters, HogQLQueryModifiers, HogQLQueryResponse, HogQLVariable
 
 from posthog.hogql import ast
 from posthog.hogql.constants import HogQLGlobalSettings, LimitContext
@@ -14,6 +14,7 @@ from posthog.hogql.property_access_types import RestrictedProperty
 
 from posthog.clickhouse.client.connection import ClickHouseUser
 from posthog.clickhouse.workload import Workload
+from posthog.hogql_client import result_columns
 
 if TYPE_CHECKING:
     from posthog.models import User
@@ -133,6 +134,26 @@ class ExecuteRequest(BaseModel):
 
     def executor_arguments(self) -> dict[str, Any]:
         return {name: value for name, value in _passed_fields(self).items() if name not in ("query", "context")}
+
+
+def response_to_json(response: HogQLQueryResponse) -> str:
+    return orjson.dumps(
+        {
+            "response": orjson.Fragment(response.model_dump_json(exclude={"results"}, exclude_unset=True)),
+            "column_values": result_columns.to_wire(response.results, response.types or []),
+        },
+        default=_to_wire,
+    ).decode()
+
+
+def response_from_json(data: str) -> HogQLQueryResponse:
+    read = orjson.loads(data)
+    response = read["response"]
+    if response.get("types") is not None:
+        response["types"] = [tuple(column) for column in response["types"]]
+    return HogQLQueryResponse(
+        **response, results=result_columns.from_wire(read["column_values"], response.get("types") or [])
+    )
 
 
 def _to_wire(value: Any) -> Any:
