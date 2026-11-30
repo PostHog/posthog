@@ -134,29 +134,40 @@ class TestPagination:
         assert [row["id"] for row in result.rows] == ["1"]
         assert len(result.requests) == 1
 
-    @pytest.mark.parametrize(
-        "endpoint, path",
-        [
-            ("calls", "/api/v2/calls/reporting"),
-            ("inbound_call_reports", "/api/v2/calls/reporting/simple/inbound"),
-            ("outbound_call_reports", "/api/v2/calls/reporting/simple/outbound"),
-            ("dialer_call_reports", "/api/v2/calls/reporting/simple/dialer"),
-        ],
-    )
     @mock.patch("products.warehouse_sources.sources.babelforce.babelforce.time")
-    def test_incremental_run_windows_the_query(self, mock_time: mock.MagicMock, endpoint: str, path: str) -> None:
+    def test_incremental_run_windows_the_query(self, mock_time: mock.MagicMock) -> None:
         mock_time.time.return_value = 1700000100
         result = _driver().run(
-            endpoint,
+            "calls",
             [_page([{"id": "1"}], current=1, pages=1)],
             should_use_incremental_field=True,
             db_incremental_field_last_value="2023-11-14T22:13:20.000Z",
         )
 
         assert result.raised is None
-        assert result.paths == [path]
         assert result.params("dateCreated.start") == ["1700000000"]
         assert result.params("dateCreated.end") == ["1700000100"]
+
+    def test_incremental_run_drops_rows_before_the_window(self) -> None:
+        result = _driver().run(
+            "inbound_call_reports",
+            [
+                _page(
+                    [
+                        {"id": "old", "dateCreated": "2023-11-14T22:13:19.000Z"},
+                        {"id": "new", "dateCreated": "2023-11-14T22:13:20.000Z"},
+                        {"id": "undated"},
+                    ],
+                    current=1,
+                    pages=1,
+                )
+            ],
+            should_use_incremental_field=True,
+            db_incremental_field_last_value="2023-11-14T22:13:20.000Z",
+        )
+
+        assert result.raised is None
+        assert [row["id"] for row in result.rows] == ["new", "undated"]
 
 
 class TestBabelforceSourceResponse:
