@@ -36,7 +36,7 @@ Both are generated from `backend/logic/schema.py`, like the `@posthog help` repl
 
 ## How a command runs
 
-1. A channel reads the incoming message inside the webhook request, with no database and no API call.
+1. A channel reads the incoming message inside the webhook request, so it does as little work as it can there.
    It drops everything that is not a command and queues a task for the rest.
 2. The task builds a `CommandRequest` (subject reference, verb, argument, who asked) and a channel object that follows `CommandChannel` in `logic/dispatcher.py`.
 3. `CommandDispatcher` runs the steps every channel shares, in the order its module docstring lists:
@@ -89,7 +89,7 @@ People with write access to a repository comment a command on a pull request:
 The subject is always the pull request the comment sits on.
 
 1. `backend/webhook_consumers.py` registers the `commands` consumer for `issue_comment` on the customer-facing GitHub App endpoint. The facade's `accept_issue_comment` receives it.
-2. `channels/github/intake.py` reads the payload and queues `run_comment_command`. `channels/github/parsing.py` finds the command: a line that starts with `@posthog`, in a top-level paragraph as the CommonMark reference parser reads the comment.
+2. `channels/github/intake.py` reads the payload with no database and no API call, and queues `run_comment_command`. `channels/github/parsing.py` finds the command: a line that starts with `@posthog`, in a top-level paragraph as the CommonMark reference parser reads the comment.
 3. `channels/github/comments.py` is the channel. Its `admit()` applies the silent checks listed in its module docstring.
 
 Replies are public comments, so a handler checks the channel before it accepts text meant for fewer people.
@@ -108,14 +108,14 @@ A Slack message that mentions the PostHog app names the subject by its URL, befo
 ```
 
 - Only a message that opens with the app's mention and reads exactly as a command runs one. Free text, such as "can you review this deeply", and a mistyped option go to the Slack app's agent. With the command first, every word before the URL must be an option, so a valued option takes the `--name=value` form there.
-- The Slack app asks `may_hold_command` first, a check with no queries, so most mentions never reach this product. It hands the rest to `accept_slack_mention` inside its webhook, as plain text. `channels/slack/` reads it and queues `run_slack_command`.
+- The Slack app asks `may_hold_command` first, a check with no queries, so most mentions never reach this product. It hands the rest to `accept_slack_mention` inside its webhook, as plain text. `channels/slack/` reads it and queues `run_slack_command`. Unlike a comment, a mention resolves its subject in the webhook, such as the GitHub installation for a pull request URL, because a mention that is not a command must go back to the agent.
 - The `slack-commands` flag decides the rollout per organization, once, inside the Slack webhook. Outside it, the message goes to the agent.
 - Every command that ran gets an answer in the thread, refusals included, because the message no longer reaches the agent.
 - When the work a command started ends, its result follows in the same thread: the review's findings count, Stamphog's outcome, or the end of the QA run.
 
 ### Adding a channel
 
-1. Add a directory under `backend/channels/` that reads the incoming message into a `CommandRequest` without database or API calls, and a facade function in `backend/facade/api.py` for the code that receives the message.
+1. Add a directory under `backend/channels/` that reads the incoming message into a `CommandRequest`, and a facade function in `backend/facade/api.py` for the code that receives the message. That code runs inside the webhook request, so keep database and API calls out of it unless the channel must decide there whether the message is a command.
 2. Write a class that follows `CommandChannel`. Decide in `admit()` who may ask, how a request is deduplicated and rate limited with `logic/admission.py`, and which refusals get an answer. Decide in `linked_users()` which PostHog accounts the requester is.
 3. Add a task in `backend/tasks/tasks.py` that builds the channel and runs `CommandDispatcher(channel).dispatch()`.
 4. Add the name to `ChannelName` and `CHANNEL_NAMES` in `logic/commands.py`. Every command accepts a new channel by default, so check each declaration's `channels` and the handlers in `logic/handlers.py` that branch on `context.request.channel`.
