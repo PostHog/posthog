@@ -61,6 +61,9 @@
             "audience": "customer",
             "feature_flag": "today-rail-nav"
         },
+        "building-loops": {
+            "audience": "customer"
+        },
         "building-notebook-apps": {
             "audience": "customer",
             "feature_flag": "notebook-app-builder"
@@ -360,6 +363,9 @@
             "audience": "customer",
             "feature_flag": "aeo-citation-tracking"
         },
+        "setting-up-an-email-domain": {
+            "audience": "customer"
+        },
         "setting-up-data-catalog": {
             "audience": "customer"
         },
@@ -383,6 +389,9 @@
             "audience": "scout"
         },
         "signals-scout-billing": {
+            "audience": "scout"
+        },
+        "signals-scout-business-metrics": {
             "audience": "scout"
         },
         "signals-scout-conversations": {
@@ -431,6 +440,9 @@
             "audience": "scout"
         },
         "signals-scout-mcp-tool-calls": {
+            "audience": "scout"
+        },
+        "signals-scout-missing-analytics": {
             "audience": "scout"
         },
         "signals-scout-observability-gaps": {
@@ -519,6 +531,12 @@
             "audience": "customer"
         },
         "working-with-skills": {
+            "audience": "customer"
+        },
+        "working-with-task-comments": {
+            "audience": "customer"
+        },
+        "writing-simplified-technical-english": {
             "audience": "customer"
         },
         "writing-streamlit-apps": {

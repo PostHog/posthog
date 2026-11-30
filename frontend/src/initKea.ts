@@ -25,6 +25,12 @@ Actions for which we don't want to show error alerts,
 mostly to avoid user confusion.
 */
 const ERROR_FILTER_ALLOW_LIST = [
+    'loadTagDefinitions',
+    'loadTagDestinations',
+    'loadTagMergePreview',
+    'renameManagedTag',
+    'mergeManagedTag',
+    'deleteManagedTag',
     'loadRecommendations',
     'startAnalysis',
     'loadFacetValues', // Logs and tracing facets show an inline error icon on the failed facet.
@@ -86,7 +92,7 @@ const ERROR_FILTER_ALLOW_LIST = [
     'addToPlaylist', // The replay collection popover toasts its own add failure
     'removeFromPlaylist', // The replay collection popover toasts its own remove failure
     'onPinnedChange', // The collection scene toasts its own pin/unpin failure
-    'draftScannerFromGoal', // replayScannerLogic's failure listener toasts and routes back to the goal questions
+    'draftScannerFromGoal', // scannerWizardLogic's failure listener toasts and routes back to the goal questions
     'loadRunDiff', // The Wizard run drawer renders its own diff error banner with a retry
     'loadRunArtifacts', // The Wizard run drawer renders its own artifact error banner with a retry
     'loadRuns', // The Wizard runs table shows a persistent stale-data banner; a poll failure must not toast every 10s
@@ -111,6 +117,8 @@ Like ERROR_FILTER_ALLOW_LIST, but for an action name that other logics also use.
 whose path is given here handles its own failures, so the same action elsewhere still toasts.
 */
 const ERROR_FILTER_ALLOW_LIST_BY_LOGIC_PATH: Record<string, string> = {
+    loadRelease: 'products.notebooks.appBuilder.notebookAppViewerLogic',
+    refresh: 'products.notebooks.appBuilder.notebookAppViewerLogic',
     loadRetention: 'products.ai_observability.frontend.datasets.datasetRetentionLogic',
     extendRetention: 'products.ai_observability.frontend.datasets.datasetRetentionLogic',
     loadFeatureFlag: 'scenes.feature-flags.featureFlagLogic', // A retry banner, or a retry toast once the flag is on screen
@@ -124,20 +132,17 @@ const ERROR_FILTER_ALLOW_LIST_BY_LOGIC_PATH: Record<string, string> = {
     loadTraceSpans: 'products.tracing.frontend.components.TraceDialog.traceDialogLogic', // The dialog shows its own retry
     loadTransactionalEmailOptions: 'products.workflows.frontend.Transactional.webhooks.deliveryWebhooksLogic',
     loadImpact: 'products.workflows.frontend.Transactional.impact.emailImpactLogic', // The funnel card shows its own retry
+    loadBroadcast: 'products.workflows.frontend.Broadcasts.broadcastWizardLogic', // The logic toasts its own load failure
     // The import window shows the refusal, and the run list keeps polling with its own retry
     startImport: 'products.workflows.providerImportLogic',
     loadImportRuns: 'products.workflows.providerImportLogic',
     fetchMatchingCounts: 'products.tracing.frontend.tracingDataLogic', // The matching-count label is hidden when the count fails
     loadPreview: 'products.metrics.frontend.components.metricVariableEditorLogic', // The variable editor shows the error under the preview
-    loadSiteProfiles: 'products.webAnalytics.contentAutopilot.contentAutopilotLogic',
     loadSiteSnapshot: 'products.surveys.draftReview.surveySiteSnapshotLogic', // The preview falls back to its generic frame
-    loadProposals: 'products.webAnalytics.contentAutopilot.contentAutopilotLogic',
-    loadOpportunities: 'products.webAnalytics.contentAutopilot.contentAutopilotLogic',
-    refreshOpportunities: 'products.webAnalytics.contentAutopilot.contentAutopilotLogic',
     // The prompts view shows its own error
     loadAeoPrompts: 'products.webAnalytics.contentAutopilot.contentAutopilotPromptsLogic',
     // The AI visibility filter bar shows a retry in place of the topic filter
-    loadPromptTopics: 'products.webAnalytics.contentAutopilot.contentAutopilotFilterBarLogic',
+    loadPromptTopics: 'products.webAnalytics.contentAutopilot.aiVisibilityTopicsLogic',
     // The prompt detail modal shows an error state for each section it loads
     loadAeoPrompt: 'products.webAnalytics.contentAutopilot.contentAutopilotPromptDetailLogic',
     loadAeoPromptStats: 'products.webAnalytics.contentAutopilot.contentAutopilotPromptDetailLogic',
@@ -161,10 +166,20 @@ const ERROR_FILTER_ALLOW_LIST_BY_LOGIC_PATH: Record<string, string> = {
     loadDistributedTraceId: 'products.ai_observability.frontend.redesign.trace.traceDistributedTraceLogic', // The trace header shows no link when the read fails
     loadTracePullRequest: 'products.ai_observability.frontend.redesign.trace.traceGitPullRequestLogic', // The trace view's git chip stays plain when the read fails
     loadTracesPage: 'products.ai_observability.frontend.redesign.traces.tracesListLogic', // The traces list shows the error, or toasts its own when rows stay on screen
+    loadMetrics: 'products.ai_observability.frontend.redesign.home.homeLogic', // Home shows the error, or the range banner
+    loadDashboardId: 'products.ai_observability.frontend.redesign.home.homeLogic', // Home hides the dashboard link
+    loadSessionsPage: 'products.ai_observability.frontend.redesign.sessions.sessionsListLogic', // The sessions list shows the error, or toasts its own when rows stay on screen
+    loadErrorsPage: 'products.ai_observability.frontend.redesign.errors.errorsListLogic', // The errors list shows the error or the range banner, or toasts its own when rows stay on screen
+    loadErrorNewCount: 'products.ai_observability.frontend.redesign.errors.errorNewCountLogic', // The New chip shows a failure mark
+    loadErrorDetail: 'products.ai_observability.frontend.redesign.errors.errorDrawerLogic', // The error drawer shows the failure with a retry
+    loadErrorRecentTraces: 'products.ai_observability.frontend.redesign.errors.errorDrawerLogic', // The error drawer shows the failure with a retry
+    loadConversationPage: 'products.ai_observability.frontend.redesign.sessions.sessionConversationLogic', // The conversation shows the error in place, with a retry
     loadTraceStepItem: 'scenes.ai-observability.saveToDatasetButtonLogic', // The add to dataset dropdown shows the error with a retry
     // Setup mode polls these every few seconds and shows its own retry text, so a toast per poll would stack up
     loadRecentCalls: 'products.mcp_analytics.frontend.setupMode.mcpSetupModeLogic',
     loadServerTools: 'products.mcp_analytics.frontend.setupMode.mcpSetupModeLogic',
+    // The submission page shows its own retry, and the floating request card stays hidden when the read fails
+    loadSubmission: 'products.agent_transcripts.frontend.agentTranscriptSubmissionLogic',
     // The logic toasts every failure itself, including network errors that have no HTTP status
     setIssueSummariesEnabled:
         'products.error_tracking.scenes.ErrorTrackingConfigurationScene.ai_features.aiFeaturesSettingsLogic',
@@ -213,6 +228,10 @@ const NOT_FOUND_SELF_HANDLED = new Set([
 const NOT_FOUND_SELF_HANDLED_BY_LOGIC_PATH: Record<string, string> = {
     // The workflow scene and the notebook node views that show the workflow render NotFound
     loadWorkflow: 'products.workflows.frontend.Workflows.workflowLogic',
+    loadBroadcast: 'products.workflows.frontend.Broadcasts.broadcastWizardLogic',
+    loadMetric: 'products.data_catalog.frontend.dataCatalogMetricSceneLogic',
+    // The error drawer says the error has no occurrences in the selected range
+    loadErrorDetail: 'products.ai_observability.frontend.redesign.errors.errorDrawerLogic',
 }
 
 function isNotFoundSelfHandled(error: any, actionKey: string, logicPath: string): boolean {
@@ -256,6 +275,7 @@ const VALIDATION_ERROR_SELF_HANDLED_BY_LOGIC_PATH: Record<string, string> = {
     // The evaluation preview shows why the server rejected the sampling, Hog code or judge setting
     loadSamples: 'products.ai_observability.frontend.evaluations.evaluationPreviewLogic',
     testRows: 'products.ai_observability.frontend.evaluations.evaluationPreviewLogic',
+    runValidate: 'products.autoresearch.autoresearchNewLogic', // Shows why the server refused the model definition
 }
 
 /*
@@ -283,9 +303,26 @@ const CONFLICT_SELF_HANDLED_BY_LOGIC_PATH: Record<string, string> = {
     updateCurrentProject: 'scenes.projectLogic',
 }
 
+/*
+Loads whose owning logic renders a 403 of any code as an access-denied state and stops asking again.
+A 403 can arrive without the `permission_denied` code, for example with an empty body, so
+`shouldReportApiFailure` would still report it.
+*/
+const PIPELINE_OVERVIEW_LOGIC_PATH =
+    'products.warehouse_sources.frontend.scenes.PipelineOverviewScene.pipelineOverviewSceneLogic'
+const FORBIDDEN_SELF_HANDLED_BY_LOGIC_PATH: Record<string, string> = {
+    loadJobStats: PIPELINE_OVERVIEW_LOGIC_PATH,
+    loadRowsStats: PIPELINE_OVERVIEW_LOGIC_PATH,
+    loadHealthIssues: PIPELINE_OVERVIEW_LOGIC_PATH,
+    loadRecentRuns: PIPELINE_OVERVIEW_LOGIC_PATH,
+}
+
 function isExpectedFailureOwnedByLogic(error: any, actionKey: string, logicPath: string): boolean {
     if (GITHUB_SETUP_ERROR_CODES.has(error?.code)) {
         return isOwnedByLogic(GITHUB_SETUP_ERROR_SELF_HANDLED_BY_LOGIC_PATH, actionKey, logicPath)
+    }
+    if (error?.status === 403 && isOwnedByLogic(FORBIDDEN_SELF_HANDLED_BY_LOGIC_PATH, actionKey, logicPath)) {
+        return true
     }
     return error?.status === 409 && isOwnedByLogic(CONFLICT_SELF_HANDLED_BY_LOGIC_PATH, actionKey, logicPath)
 }

@@ -10,17 +10,17 @@ from hogli_commands.product.paths import is_backend_product_dir
 
 class TestIsolationBaseline:
     @pytest.mark.parametrize(
-        "unsealed,baseline,expected",
+        "not_passing,baseline,expected",
         [
             pytest.param({"alerts"}, {"alerts"}, 0, id="in_sync"),
-            pytest.param({"alerts", "canvas"}, {"alerts"}, 1, id="unsealed_missing_from_baseline"),
-            pytest.param({"alerts"}, {"alerts", "wizard"}, 1, id="baseline_entry_now_sealed"),
+            pytest.param({"alerts", "canvas"}, {"alerts"}, 1, id="not_passing_missing_from_baseline"),
+            pytest.param({"alerts"}, {"alerts", "wizard"}, 1, id="baseline_entry_now_passes"),
             pytest.param({"canvas"}, {"wizard"}, 2, id="drift_in_both_directions"),
             pytest.param(set(), set(), 0, id="empty_both"),
         ],
     )
-    def test_strict_equality(self, unsealed: set[str], baseline: set[str], expected: int) -> None:
-        assert len(baseline_issues(unsealed, baseline)) == expected
+    def test_strict_equality(self, not_passing: set[str], baseline: set[str], expected: int) -> None:
+        assert len(baseline_issues(not_passing, baseline)) == expected
 
     @pytest.mark.parametrize(
         "with_python,expected",
