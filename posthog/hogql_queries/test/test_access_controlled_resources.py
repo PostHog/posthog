@@ -385,6 +385,14 @@ class TestQueriedAccessControlledResources(BaseTest):
                 "select * from models.revenue",
                 {"warehouse_view", "warehouse_table", "external_data_source"},
             ),
+            (
+                # CTE names carry no scope, so a CTE in one subquery must not hide a real read of the view elsewhere.
+                "cte_named_after_a_view_read_elsewhere",
+                {"notebook_view": "select * from system.notebooks"},
+                "select * from (with notebook_view as (select 1 as a) select a from notebook_view) "
+                "union all select 1 as a from notebook_view",
+                {"warehouse_view", "warehouse_table", "external_data_source", "notebook"},
+            ),
         ]
     )
     def test_view_definitions_are_walked(self, _name, views, sql, expected):
