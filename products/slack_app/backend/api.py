@@ -52,8 +52,9 @@ from products.security.backend.facade.api import access_refused as security_acce
 from products.security.backend.facade.contracts import SubjectInput as SecuritySubject
 from products.security.backend.facade.enums import Surface as SecuritySurface
 from products.slack_app.backend import inbox_channel
-from products.slack_app.backend.analytics import capture_slack_event, slack_session_id
+from products.slack_app.backend.analytics import capture_slack_event, is_internal_install, slack_session_id
 from products.slack_app.backend.discussion_replies import try_ingest_discussion_reply
+from products.slack_app.backend.error_context import tag_slack_error_context
 from products.slack_app.backend.feature_flags import (
     ASSISTANT_REQUIRED_SCOPES,
     is_slack_app_assistant_enabled,
@@ -2378,6 +2379,13 @@ def _route_assistant_event(
     ):
         return ROUTE_HANDLED_LOCALLY
     if not (fields.slack_user_id and fields.dm_channel_id and fields.thread_ts):
+        logger.info(
+            "slack_app_assistant_event_ignored",
+            reason="missing_fields",
+            event_type=event_type,
+            slack_team_id=slack_team_id,
+            event_id=event_id,
+        )
         return ROUTE_HANDLED_LOCALLY
 
     result = load_integrations(
@@ -2418,6 +2426,15 @@ def _route_assistant_event(
         slack_user_id=fields.slack_user_id,
         event_id=event_id,
     )
+    if event_type == "assistant_thread_started":
+        # Captured before the membership check, so the event counts every time Slack opens the agent container,
+        # including for a person who is not linked to a PostHog user yet.
+        capture_slack_event(
+            probe,
+            "slack app assistant thread started",
+            slack_user_id=fields.slack_user_id,
+            posthog_user=resolution.user,
+        )
     if resolution.user is None:
         # The Slack user isn't a resolvable org member — tell them why (DMs only).
         if event_type == "message":
@@ -2426,9 +2443,6 @@ def _route_assistant_event(
     posthog_user = resolution.user
 
     if event_type == "assistant_thread_started":
-        capture_slack_event(
-            probe, "slack app assistant thread started", slack_user_id=fields.slack_user_id, posthog_user=posthog_user
-        )
         return _handle_assistant_thread_started(SlackIntegration(probe), fields.dm_channel_id, fields.thread_ts)
     if event_type == "assistant_thread_context_changed":
         _store_assistant_channel_context(probe.id, fields.dm_channel_id, fields.thread_ts, fields.viewed_channel_id)
@@ -5209,6 +5223,7 @@ def _report_slack_mention_received(
             # "im" marks an assistant DM; channel mentions carry "channel"/"group" or no type at all.
             "slack_channel_type": event.get("channel_type"),
             "posthog_user_identified": identified_distinct_id is not None,
+            "is_internal": is_internal_install(integration),
             **_slack_attachment_props(event),
         }
         if posthog_user is not None and identified_distinct_id is not None:
@@ -5280,6 +5295,7 @@ def _report_slack_mention_dropped(
         if integration is not None:
             properties["integration_id"] = integration.id
             properties["team_id"] = integration.team_id
+            properties["is_internal"] = is_internal_install(integration)
 
         posthoganalytics.capture(
             distinct_id=(posthog_user.distinct_id if posthog_user else None)
@@ -5351,6 +5367,7 @@ def _start_mention_workflow(
     for the same reason, and makes the workflow ask its classifier first.
     Reply suggestions skip these side effects because their clicks have their own analytics event.
     """
+    tag_slack_error_context(slack_team_id, integration)
     is_fork = bool(fork_source_channel and fork_source_thread_ts)
     if not untagged_followup and not untagged_question and not is_fork and not is_reply_suggestion:
         _report_slack_mention_received(
@@ -5475,6 +5492,7 @@ def posthog_code_event_handler(request: HttpRequest) -> HttpResponse:
         event = data.get("event", {})
         slack_team_id = data.get("team_id", "")
         event_id = data.get("event_id")
+        tag_slack_error_context(slack_team_id)
 
         if event.get("type") in HANDLED_EVENT_TYPES:
             # ``is_ext_shared_channel`` lives on the event envelope (Slack adds it for
@@ -6756,6 +6774,7 @@ def posthog_code_interactivity_handler(request: HttpRequest) -> HttpResponse:
     )
     requesting_user = payload.get("user", {}).get("id", "")
     slack_team_id = payload.get("team", {}).get("id")
+    tag_slack_error_context(slack_team_id)
 
     local = False
     ctx_integration_id = context.get("integration_id") if context else None
