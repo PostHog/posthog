@@ -174,6 +174,12 @@ describe('featureFlagRulesV2EditorLogic', () => {
                 condition(PropertyOperator.StartsWith, 4),
                 condition(PropertyOperator.Exact, false),
                 condition(PropertyOperator.GreaterThan, 7),
+                condition(PropertyOperator.GreaterThanOrEqual, 7.5),
+                condition(PropertyOperator.LessThan, -1),
+                condition(PropertyOperator.LessThanOrEqual, 0),
+                condition(PropertyOperator.SemverEq, 3),
+                condition(PropertyOperator.SemverGt, 1.5),
+                condition(PropertyOperator.IsDateAfter, 20240101),
                 condition(PropertyOperator.IsSet, PropertyOperator.IsSet),
             ]
             const draft = rulesV2DraftFromFlag(V2_FLAG)
@@ -190,6 +196,12 @@ describe('featureFlagRulesV2EditorLogic', () => {
                 '4',
                 false,
                 7,
+                7.5,
+                -1,
+                0,
+                '3',
+                '1.5',
+                '20240101',
                 'is_set',
             ])
         })

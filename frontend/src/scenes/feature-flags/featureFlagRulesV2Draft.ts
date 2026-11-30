@@ -44,21 +44,15 @@ export function isIncompleteRulesV2Condition(property: AnyPropertyFilter): boole
     )
 }
 
-// The flags service compares these values as the text of the value or list item, so a number would match by how it is
-// spelled (`7` matches "7", `7.0` does not). A config version 2 document stores that text as a string.
-const TEXT_OPERATORS = new Set<string>([
-    PropertyOperator.Exact,
-    PropertyOperator.IsNot,
-    PropertyOperator.IContains,
-    PropertyOperator.NotIContains,
-    PropertyOperator.IContainsMulti,
-    PropertyOperator.NotIContainsMulti,
-    PropertyOperator.StartsWith,
-    PropertyOperator.NotStartsWith,
-    PropertyOperator.EndsWith,
-    PropertyOperator.NotEndsWith,
-    PropertyOperator.Regex,
-    PropertyOperator.NotRegex,
+// Only these operators compare numbers. Every other operator reads its value as text: the flags service compares
+// `exact`, `is_not` and the string operators as the text of the value or list item, so a number would match by how it is
+// spelled (`7` matches "7", `7.0` does not), and the semver and date operators read a string. A config version 2
+// document stores that text as a string.
+const NUMBER_OPERATORS = new Set<string>([
+    PropertyOperator.GreaterThan,
+    PropertyOperator.GreaterThanOrEqual,
+    PropertyOperator.LessThan,
+    PropertyOperator.LessThanOrEqual,
 ])
 const MULTI_OPERATORS = new Set<string>([PropertyOperator.IContainsMulti, PropertyOperator.NotIContainsMulti])
 
@@ -66,7 +60,7 @@ const MULTI_OPERATORS = new Set<string>([PropertyOperator.IContainsMulti, Proper
 export function withTextConditionValues(property: AnyPropertyFilter): AnyPropertyFilter {
     const operator = ('operator' in property && property.operator) || PropertyOperator.Exact
     const value = property.value as PropertyFilterValue | undefined
-    if (!TEXT_OPERATORS.has(operator) || value === null || value === undefined) {
+    if (NUMBER_OPERATORS.has(operator) || value === null || value === undefined) {
         return property
     }
     const stringsOnly = MULTI_OPERATORS.has(operator)
