@@ -94,13 +94,21 @@ class AgentRun:
     runs: int
 
 
-def scout_client_names() -> frozenset[str]:
-    """The names that the MCP server sends for the Signals OAuth application of this region.
+# A query log row keeps the application name of the moment it ran, and the query tags hold no client id. So after
+# a rename of a Signals application, the rows in the window still carry its earlier name. Add each earlier name
+# here when an application is renamed, and keep it until the scan window has passed the rename.
+EARLIER_SCOUT_CLIENT_NAMES: frozenset[str] = frozenset()
 
-    A name is read at run time and cleaned the same way as the header, so a renamed application stays out.
+
+def scout_client_names() -> frozenset[str]:
+    """The names that the MCP server sends for the Signals OAuth applications of this region.
+
+    The present names are read at run time and cleaned the same way as the header. The earlier names come from
+    ``EARLIER_SCOUT_CLIENT_NAMES``, because the database keeps only the present name.
     """
     names = OAuthApplication.objects.filter(client_id__in=SIGNALS_OAUTH_APP_CLIENT_IDS).values_list("name", flat=True)
-    return frozenset(cleaned for name in names if (cleaned := sanitize_header_value(name)))
+    present = frozenset(cleaned for name in names if (cleaned := sanitize_header_value(name)))
+    return present | EARLIER_SCOUT_CLIENT_NAMES
 
 
 def fetch_agent_runs(
