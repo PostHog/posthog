@@ -759,6 +759,11 @@ class TestBillingManager(BaseTest):
     def test_update_org_details_writes_no_change_without_a_new_key_limit_or_unit(
         self, _name: str, customer: dict[str, Any]
     ):
+        license = super(LicenseManager, cast(LicenseManager, License.objects)).create(
+            key="key123::key123",
+            plan="enterprise",
+            valid_until=datetime.datetime(2038, 1, 19, 3, 14, 7),
+        )
         organization = self.organization
         stored_features = [
             {"key": "logs_retention_30d", "name": "30-day logs retention"},
@@ -767,12 +772,6 @@ class TestBillingManager(BaseTest):
         organization.available_product_features = stored_features
         organization.save()
         checkpoint = _create_logs_checkpoint(organization)
-
-        license = super(LicenseManager, cast(LicenseManager, License.objects)).create(
-            key="key123::key123",
-            plan="enterprise",
-            valid_until=datetime.datetime(2038, 1, 19, 3, 14, 7),
-        )
 
         with patch("posthog.entitlements.flags.feature_enabled_or_false", return_value=False):
             BillingManager(license).update_org_details(organization, cast(BillingStatus, {"customer": customer}))
@@ -856,17 +855,16 @@ class TestBillingManager(BaseTest):
 
     def test_update_org_details_ignores_empty_feature_list(self):
         """A partial or error-path billing response must not downgrade the org or reset retention."""
-        organization = self.organization
-        organization.available_product_features = [{"key": "logs_retention_30d", "name": "30-day logs retention"}]
-        organization.save()
-        self.team.logs_settings = {"retention_days": 30}
-        self.team.save()
-
         license = super(LicenseManager, cast(LicenseManager, License.objects)).create(
             key="key123::key123",
             plan="enterprise",
             valid_until=datetime.datetime(2038, 1, 19, 3, 14, 7),
         )
+        organization = self.organization
+        organization.available_product_features = [{"key": "logs_retention_30d", "name": "30-day logs retention"}]
+        organization.save()
+        self.team.logs_settings = {"retention_days": 30}
+        self.team.save()
 
         billing_status: dict[str, Any] = {"customer": {"available_product_features": []}}
 
@@ -980,6 +978,49 @@ class TestBillingManager(BaseTest):
         assert organization.available_product_features == [{"key": "surveys", "name": "Surveys"}]
         assert organization.is_active is False
         assert organization.members_can_create_projects is False
+
+    @parameterized.expand(
+        [
+            ("customer_id", {"customer_id": "cus_new"}, 1000, {"customer_id": "cus_new"}),
+            ("usage", {}, 2000, {}),
+            (
+                "available_product_features",
+                {"available_product_features": [{"key": "surveys", "name": "Surveys"}]},
+                1000,
+                {"available_product_features": [{"key": "surveys", "name": "Surveys"}]},
+            ),
+            ("never_drop_data", {"never_drop_data": True}, 1000, {"never_drop_data": True}),
+            ("has_active_subscription", {"has_active_subscription": True}, 1000, {"has_active_subscription": True}),
+            (
+                "customer_trust_scores",
+                {
+                    "customer_trust_scores": {"product_analytics": 7},
+                    "products": [{"type": "product_analytics", "usage_key": "events"}],
+                },
+                1000,
+                {"customer_trust_scores": {"events": 7}},
+            ),
+        ]
+    )
+    def test_update_org_details_saves_its_changes_and_keeps_a_change_made_since_the_load(
+        self, _name: str, customer_changes: dict[str, Any], events_usage: int, expected_columns: dict[str, Any]
+    ):
+        manager = BillingManager(license=None)
+        manager.update_org_details(self.organization, self._billing_status(None, events_usage=1000))
+        organization = Organization.objects.get(pk=self.organization.pk)
+        Organization.objects.filter(pk=organization.pk).update(enforce_2fa=True)
+        billing_status = cast(dict[str, Any], self._billing_status("2026-08-03T00:00:00Z", events_usage=events_usage))
+        billing_status["customer"].update(customer_changes)
+
+        with time_machine.travel("2026-08-03T04:00:00Z", tick=False):
+            manager.update_org_details(organization, cast(BillingStatus, billing_status))
+
+        stored = Organization.objects.values().get(pk=organization.pk)
+        assert stored["enforce_2fa"] is True
+        assert {column: stored[column] for column in expected_columns} == expected_columns
+        assert stored["usage"]["events"]["usage"] == events_usage
+        assert stored["usage"]["billing_status_computed_at"] == "2026-08-03T00:00:00+00:00"
+        assert stored["updated_at"] == datetime.datetime(2026, 8, 3, 4, tzinfo=datetime.UTC)
 
     @parameterized.expand(
         [

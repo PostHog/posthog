@@ -586,8 +586,7 @@ class BillingManager:
         if billing_status.get("license"):
             self.update_license_details(billing_status)
 
-        # update_org_details saves every field. Reload first, so it does not write back an older value
-        # over a change that another request made during the billing call.
+        # The change checks and the save hooks read this instance, so reload it after the billing call.
         organization.refresh_from_db()
         self.update_org_details(organization, billing_status, timeout=timeout)
 
@@ -824,7 +823,7 @@ class BillingManager:
             )
             return organization
 
-        org_modified = False
+        changed_fields: set[str] = set()
 
         data = billing_status["customer"]
         available_product_features = data.get("available_product_features", None)
@@ -837,7 +836,7 @@ class BillingManager:
 
         if data.get("customer_id") and organization.customer_id != data["customer_id"]:
             organization.customer_id = data["customer_id"]
-            org_modified = True
+            changed_fields.add("customer_id")
 
         # Billing's word on whether a partner pays decides the billing lock once customer_id is set.
         if "paid_by_partner" in data:
@@ -886,7 +885,7 @@ class BillingManager:
                     cast(dict, organization.usage).pop(key, None)
 
             if usage_changed:
-                org_modified = True
+                changed_fields.add("usage")
 
             should_update_org_billing_quotas = usage_changed or had_quota_limiting_markers
 
@@ -909,12 +908,12 @@ class BillingManager:
             previous_standard_retention = has_standard_retention(organization)
             organization.available_product_features = data["available_product_features"]
             events_retention_changed = organization_events_retention_months(organization) != previous_retention_months
-            org_modified = True
+            changed_fields.add("available_product_features")
 
         never_drop_data = cast(bool | None, data.get("never_drop_data"))
         if never_drop_data != organization.never_drop_data:
             organization.never_drop_data = never_drop_data
-            org_modified = True
+            changed_fields.add("never_drop_data")
 
         # A missing key (partial or error-path response) must not reset a known value to unknown.
         if "has_active_subscription" in data:
@@ -925,7 +924,7 @@ class BillingManager:
                 has_active_subscription = True
             if has_active_subscription != organization.has_active_subscription:
                 organization.has_active_subscription = has_active_subscription
-                org_modified = True
+                changed_fields.add("has_active_subscription")
 
         customer_trust_scores = data.get("customer_trust_scores", {})
 
@@ -951,19 +950,20 @@ class BillingManager:
             }
             if updated_customer_trust_scores != current_customer_trust_scores:
                 organization.customer_trust_scores = updated_customer_trust_scores
-                org_modified = True
+                changed_fields.add("customer_trust_scores")
 
         # The stamp goes out only with a save that a change already needs. A save for the stamp
         # alone writes this in-memory copy back over counters and quota markers that the quota
         # run wrote in the meantime.
-        if org_modified and computed_at is not None and organization.usage is not None:
+        if changed_fields and computed_at is not None and organization.usage is not None:
             organization.usage["billing_status_computed_at"] = computed_at.isoformat()
             organization.usage["billing_latest_usage_report_date"] = billing_status.get("latest_usage_report_date")
+            changed_fields.add("usage")
 
         recorded: RecordedEntitlementChange | None = None
-        if org_modified:
+        if changed_fields:
             with transaction.atomic(using="default"):
-                organization.save(using="default")
+                organization.save(using="default", update_fields=[*changed_fields, "updated_at"])
                 if previous_entitlements is not None and available_product_features:
                     recorded = record_entitlement_change(
                         str(organization.id),
