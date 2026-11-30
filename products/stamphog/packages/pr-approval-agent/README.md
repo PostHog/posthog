@@ -96,15 +96,22 @@ Size ceiling (hard gate)
     derived from
   - Docs (.md/.txt/.rst anywhere; artifact-extension files under docs/),
     snapshots (.snap/.ambr, __snapshots__/), images,
-    `.lock`-extension files (e.g. `yarn.lock`), tests (test dirs and
-    .test/.spec/_test files), and generated/ artifacts
+    lockfiles (`.lock`-extension files and known lockfile names such as
+    `pnpm-lock.yaml`, `package-lock.json` and `go.sum`), tests (test dirs and
+    .test/.spec/_test files), Storybook stories (`.stories.tsx` etc.; they still
+    don't classify as tests), Django migrations (`migrations/NNNN_*.py`; the
+    deny-list and attestations handle migration risk), generated/ artifacts
     (regenerated-artifact extensions only: .ts/.tsx/.js/.jsx/.json/.md/.snap/.pyi/.txt),
-    and Drizzle Kit schema snapshots (`migrations/meta/NNNN_snapshot.json`; the migrator reads only
-    the SQL and `_journal.json`, which still count)
-    don't count toward the ceiling, because they inflate diffs without adding review
-    surface. Note: `pnpm-lock.yaml` and `package-lock.json` are not `.lock`-extension
-    files and do count toward the ceiling. All files still count toward tier
+    `.gen.`/`.generated.` files, files the base commit's `.gitattributes` mark
+    `linguist-generated` (read at the merge base, so a PR cannot mark its own files;
+    if git cannot read them, nothing is exempt), and Drizzle Kit schema snapshots
+    (`migrations/meta/NNNN_snapshot.json`; the migrator reads only the SQL and
+    `_journal.json`, which still count) don't count toward the ceiling, because they
+    inflate diffs without adding review surface. All files still count toward tier
     classification and still appear in the diff the LLM reads.
+  - Hosted reviews read no `.gitattributes`, so there a `linguist-generated` file
+    counts toward the ceiling: the server's pre-check and attestation have no
+    checkout, and the sandbox must reach the same size verdict as they do.
   │
   ▼
 Tier classification

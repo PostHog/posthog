@@ -964,14 +964,15 @@ class Pipeline:
         return "; ".join(parts)
 
     def _check_size(self) -> tuple[bool, str]:
-        lines, files = substantive_size(self.pr.files)
+        generated = self.pr.generated_paths
+        lines, files = substantive_size(self.pr.files, generated)
         binary_count = sum(1 for f in self.pr.files if f.get("binary"))
         exempt_files = len(self.pr.files) - files
         suffix_parts = []
         if binary_count:
             suffix_parts.append(f"{binary_count} binary")
         if exempt_files:
-            suffix_parts.append(f"{self.pr.lines_total}L/{len(self.pr.files)}F incl. docs/generated/snapshots")
+            suffix_parts.append(f"{self.pr.lines_total}L/{len(self.pr.files)}F incl. size-exempt files")
         suffix = (", " + "; ".join(suffix_parts)) if suffix_parts else ""
         # Mixed PRs get mixed leniency: each file counts against the budget of
         # the scope governing it for a given ceiling (a folder override or the
@@ -982,7 +983,7 @@ class Pipeline:
         # without bound as more folders grant.
         budgets = self._size_budgets()
         for scope in budgets.line_scopes:
-            scope_lines, _ = substantive_size(self._files_in(scope))
+            scope_lines, _ = substantive_size(self._files_in(scope), generated)
             if scope_lines > scope.ceiling:
                 return (
                     False,
@@ -990,7 +991,7 @@ class Pipeline:
                     f"ceiling is {scope.ceiling}L; {lines}L, {files}F total{suffix})",
                 )
         for scope in budgets.file_scopes:
-            _, scope_files = substantive_size(self._files_in(scope))
+            _, scope_files = substantive_size(self._files_in(scope), generated)
             if scope_files > scope.ceiling:
                 return (
                     False,

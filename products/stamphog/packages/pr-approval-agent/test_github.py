@@ -18,6 +18,7 @@ from github import (
     ensure_commits,
     git_touched_paths,
     is_bot_author,
+    linguist_generated_paths,
     parse_provenance_trailers,
     write_pr_diff,
 )
@@ -225,6 +226,35 @@ def test_shallow_checkout_diffs_from_the_given_merge_base(tmp_path: Path) -> Non
     full_diff = write_pr_diff(base_tip, head, origin)
     shallow_diff = write_pr_diff(base_tip, head, shallow, merge_base)
     assert shallow_diff.read_text() == full_diff.read_text()
+
+
+def test_generated_paths_come_from_the_merge_base_gitattributes(tmp_path: Path) -> None:
+    origin = tmp_path / "origin"
+    _git(tmp_path, "init", "--quiet", "-b", "main", str(origin))
+    _git(origin, "config", "user.name", "t")
+    _git(origin, "config", "user.email", "t@example.com")
+    (origin / ".gitattributes").write_text("gen.ts linguist-generated\n")
+    (origin / "gen.ts").write_text("old\n")
+    _git(origin, "add", ".")
+    _git(origin, "commit", "--quiet", "-m", "root")
+    merge_base = _git(origin, "rev-parse", "HEAD")
+    _git(origin, "checkout", "--quiet", "-b", "feature")
+    (origin / ".gitattributes").write_text("gen.ts linguist-generated\nown.ts linguist-generated=true\n")
+    (origin / "gen.ts").write_text("new\n")
+    (origin / "own.ts").write_text("hand-written\n")
+    _git(origin, "add", "--all")
+    _git(origin, "commit", "--quiet", "-m", "feature marks its own file generated")
+    head = _git(origin, "rev-parse", "HEAD")
+    _git(origin, "checkout", "--quiet", "main")
+    (origin / ".gitattributes").write_text("gen.ts linguist-generated\nlate.ts linguist-generated\n")
+    _git(origin, "add", ".")
+    _git(origin, "commit", "--quiet", "-m", "base drift")
+    base_tip = _git(origin, "rev-parse", "HEAD")
+    paths = ["gen.ts", "own.ts", "late.ts"]
+
+    assert linguist_generated_paths(paths, base_tip, head, origin) == {"gen.ts"}
+    assert linguist_generated_paths(paths, base_tip, head, origin, merge_base) == {"gen.ts"}
+    assert linguist_generated_paths(paths, base_tip, "0" * 40, origin) == frozenset()
 
 
 @pytest.mark.parametrize(

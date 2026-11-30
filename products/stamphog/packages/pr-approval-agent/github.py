@@ -7,6 +7,7 @@ Also handles team membership checks for the ownership gate.
 
 import os
 import re
+import sys
 import json
 import tempfile
 import subprocess
@@ -54,6 +55,10 @@ class PRData:
     # reviewer, review_kind, findings_count, published, head_sha, base_ref, base_sha and skipped_paths. Trusted
     # metadata, never PR text. Empty for the Action, which has no such source.
     review_evidence: list[dict] = field(default_factory=list)
+    # Changed paths the base commit's .gitattributes mark linguist-generated. They do not count
+    # toward the size ceiling. Always empty in a hosted run (review_local.py): the server's pre-check
+    # and attestation have no checkout to read them from, and the sandbox must budget size as they do.
+    generated_paths: frozenset[str] = frozenset()
 
     def pending_review_evidence(self) -> list[dict]:
         """The external reviews still running on the current head."""
@@ -600,6 +605,62 @@ def git_touched_paths(base_sha: str, head_sha: str, repo_root: Path, merge_base_
     return [path for path in result.stdout.split("\0") if path]
 
 
+def _attribute_source(base_sha: str, head_sha: str, repo_root: Path, merge_base_sha: str) -> str:
+    """The commit whose .gitattributes decide what is generated: the base side of the PR diff."""
+    if merge_base_sha:
+        return merge_base_sha
+    result = subprocess.run(
+        ["git", "merge-base", base_sha, head_sha], capture_output=True, text=True, timeout=30, cwd=repo_root
+    )
+    if result.returncode != 0:
+        return ""
+    return result.stdout.strip()
+
+
+def _warn_no_generated_paths(reason: str) -> frozenset[str]:
+    print(f"warning: {reason}; no file counts as generated", file=sys.stderr)  # noqa: T201
+    return frozenset()
+
+
+def linguist_generated_paths(
+    paths: list[str], base_sha: str, head_sha: str, repo_root: Path, merge_base_sha: str = ""
+) -> frozenset[str]:
+    """The paths that `.gitattributes` mark `linguist-generated` at the base side of the PR diff.
+
+    The attributes come from the base commit, so a PR cannot mark its own files as generated.
+    Fails closed: when git cannot answer, no path counts as generated.
+    """
+    if not paths:
+        return frozenset()
+    source = _attribute_source(base_sha, head_sha, repo_root, merge_base_sha)
+    if not source:
+        return _warn_no_generated_paths("no merge base to read .gitattributes at")
+    try:
+        result = subprocess.run(
+            ["git", "check-attr", "--source", source, "-z", "--stdin", "linguist-generated"],
+            input="\0".join(paths),
+            capture_output=True,
+            text=True,
+            timeout=30,
+            cwd=repo_root,
+            # The engine's git has no credential, so a lazy fetch of a missing .gitattributes blob
+            # fails on a private repository. Without lazy fetches it fails at once and never hangs.
+            env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return _warn_no_generated_paths(f"git check-attr failed ({exc})")
+    if result.returncode != 0:
+        return _warn_no_generated_paths(f"git check-attr failed ({result.stderr.strip()})")
+    # -z output is a flat run of (path, attribute, value) fields.
+    fields = result.stdout.split("\0")
+    generated = set()
+    for index in range(0, len(fields) - 2, 3):
+        path, value = fields[index], fields[index + 2]
+        if value in ("set", "true"):
+            generated.add(path)
+    return frozenset(generated)
+
+
 def new_diff_file(directory: Path) -> Path:
     """Create a fresh, empty diff file under an unpredictable name inside ``directory``.
 
@@ -786,6 +847,7 @@ def fetch_pr(pr_number: int, repo: str, repo_root: Path | None = None) -> PRData
     ensure_commits(pr_number, head_sha, base_ref, base_sha, git_root)
     files = _git_diff_files(base_sha, head_sha, git_root)
     touched_paths = git_touched_paths(base_sha, head_sha, git_root)
+    generated_paths = linguist_generated_paths([f["filename"] for f in files], base_sha, head_sha, git_root)
 
     review_comments, pr_reactions = _fetch_threads_and_reactions(repo, pr_number, pr["user"]["login"])
 
@@ -812,6 +874,7 @@ def fetch_pr(pr_number: int, repo: str, repo_root: Path | None = None) -> PRData
         body=pr.get("body") or "",
         discussion=discussion,
         default_branch=default_branch,
+        generated_paths=generated_paths,
     )
 
 
