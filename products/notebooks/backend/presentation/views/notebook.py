@@ -2703,7 +2703,7 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
 
     @extend_schema(request=NotebookCollabSaveSerializer)
     @action(methods=["POST"], url_path="collab/save", detail=True, required_scopes=["notebook:write"])
-    def collab_save(self, request: Request, **kwargs):
+    def collab_save(self, request: Request, **kwargs) -> Response:
         serializer = NotebookCollabSaveSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
@@ -2806,7 +2806,7 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
 
     @extend_schema(request=NotebookMarkdownSaveSerializer)
     @action(methods=["POST"], url_path="collab/markdown_save", detail=True, required_scopes=["notebook:write"])
-    def collab_markdown_save(self, request: Request, **kwargs):
+    def collab_markdown_save(self, request: Request, **kwargs) -> Response:
         """Versioned save for markdown notebooks: persists the full document and streams a diff to other clients."""
         serializer = NotebookMarkdownSaveSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
