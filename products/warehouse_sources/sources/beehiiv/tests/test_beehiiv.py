@@ -144,6 +144,14 @@ class TestBeehiivFanout:
             ),
             ("SegmentMembers", "/segments", "members", "segment_id", {}),
             ("AutomationJourneys", "/automations", "journeys", "automation_id", {"status": "all"}),
+            ("AutomationEmails", "/automations", "emails", "automation_id", {}),
+            (
+                "NewsletterListSubscriptions",
+                "/newsletter_lists",
+                "subscriptions",
+                "newsletter_list_id",
+                {"direction": "asc"},
+            ),
         ],
     )
     def test_walks_every_parent_and_tags_child_rows_with_parent_id(

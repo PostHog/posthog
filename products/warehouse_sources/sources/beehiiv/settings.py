@@ -91,6 +91,21 @@ _TOP_LEVEL_ENDPOINTS: dict[str, BeehiivEndpointConfig] = {
         # beehiiv documents no ordering and only an optional `status` filter (draft/live/archived)
         # with no "all" value, so request the default set unfiltered rather than narrowing it.
     ),
+    "PaidRecommendationOffers": BeehiivEndpointConfig(
+        name="PaidRecommendationOffers",
+        # No status filter, so offers in every status are listed. beehiiv documents no ordering here.
+        path=f"/publications/{PUBLICATION_PATH_PLACEHOLDER}/paid_recommendations/offers",
+        pagination="cursor",
+        partition_key="created_at",
+    ),
+    "PaidRecommendationPartnerships": BeehiivEndpointConfig(
+        name="PaidRecommendationPartnerships",
+        path=f"/publications/{PUBLICATION_PATH_PLACEHOLDER}/paid_recommendations/partnerships",
+        pagination="cursor",
+        partition_key="created_at",
+        sort_mode="asc",
+        params={"order_by": "created", "direction": "asc"},
+    ),
     "Polls": BeehiivEndpointConfig(
         name="Polls",
         path=f"/publications/{PUBLICATION_PATH_PLACEHOLDER}/polls",
@@ -188,6 +203,23 @@ _FANOUT_ENDPOINTS: dict[str, BeehiivEndpointConfig] = {
         primary_keys=["automation_id", "id"],
         params={"status": "all"},
         fanout=_fanout("Automations", "automation_id"),
+    ),
+    "AutomationEmails": BeehiivEndpointConfig(
+        name="AutomationEmails",
+        path=f"/publications/{PUBLICATION_PATH_PLACEHOLDER}/automations/{{automation_id}}/emails",
+        pagination="cursor",
+        primary_keys=["automation_id", "id"],
+        partition_key="created_at",
+        fanout=_fanout("Automations", "automation_id"),
+    ),
+    "NewsletterListSubscriptions": BeehiivEndpointConfig(
+        name="NewsletterListSubscriptions",
+        path=f"/publications/{PUBLICATION_PATH_PLACEHOLDER}/newsletter_lists/{{newsletter_list_id}}/subscriptions",
+        pagination="cursor",
+        primary_keys=["newsletter_list_id", "id"],
+        partition_key="created_at",
+        params={"direction": "asc"},
+        fanout=_fanout("NewsletterLists", "newsletter_list_id"),
     ),
 }
 

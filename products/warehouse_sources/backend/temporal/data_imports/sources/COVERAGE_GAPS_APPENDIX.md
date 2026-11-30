@@ -1920,7 +1920,7 @@ Re-audited 2026-11-19 against <https://getbeamer-api.pages.dev/>: no new gaps wo
 
 ## Beehiiv — gaps
 
-Today (19): `AutomationJourneys`, `Authors`, `Automations`, `ComplimentaryAccess`, `ConditionSets`, `CustomFields`, `NewsletterLists`, `PodcastEpisodes`, `Podcasts`, `PollResponses`, `Polls`, `PostTemplates`, `Posts`, `Publications`, `ReferralProgramMilestones`, `SegmentMembers`, `Segments`, `Subscriptions`, `Tiers`
+Today (23): `AutomationEmails`, `AutomationJourneys`, `Authors`, `Automations`, `ComplimentaryAccess`, `ConditionSets`, `CustomFields`, `NewsletterListSubscriptions`, `NewsletterLists`, `PaidRecommendationOffers`, `PaidRecommendationPartnerships`, `PodcastEpisodes`, `Podcasts`, `PollResponses`, `Polls`, `PostTemplates`, `Posts`, `Publications`, `ReferralProgramMilestones`, `SegmentMembers`, `Segments`, `Subscriptions`, `Tiers`
 
 Diffed against: <https://developers.beehiiv.com/api-reference>
 
@@ -1931,11 +1931,11 @@ Re-audited 2026-11-19 against: <https://developers.beehiiv.com/llms.txt>
 - [x] `Podcast episodes (GET /publications/{publication_id}/podcasts/{podcast_id}/episodes)` — analyze episodes per podcast we already sync (high)
 - [x] `Poll responses (GET /publications/{publication_id}/polls/{poll_id}/responses)` — analyze subscriber answers to the polls we sync (high)
 - [x] `Automation journeys (GET /publications/{publication_id}/automations/{automation_id}/journeys)` — measure subscriber progress and completion through the automations we sync (medium)
-- [ ] `Publication tags (GET /publication_tags)` — list the tag names used on subscriptions (medium)
+- [ ] `Publication tags (GET /publication_tags)` — list the tag names used on subscriptions (medium). Skipped: the reference describes a beehiiv-wide list of tag names a publication can be given (for example `business`), not subscription tags. It takes no publication ID, and each row is only a `name`, so it is not account data.
 - [x] `Segment members (GET /publications/{publication_id}/segments/{segment_id}/members)` — link subscribers to the segments we sync (medium)
-- [ ] `Automation emails (GET /publications/{publication_id}/automations/{automation_id}/emails)` — see the emails inside each automation (low)
-- [ ] `Newsletter list subscriptions (GET /publications/{publication_id}/newsletter_lists/{newsletter_list_id}/subscriptions)` — link subscribers to the newsletter lists we sync (low)
-- [ ] `Paid recommendations offers and partnerships (GET /publications/{publication_id}/paid_recommendations/offers; GET /publications/{publication_id}/paid_recommendations/partnerships)` — analyze paid recommendation growth deals (low)
+- [x] `Automation emails (GET /publications/{publication_id}/automations/{automation_id}/emails)` — see the emails inside each automation (low). Added as `AutomationEmails` (fan-out over `Automations`).
+- [x] `Newsletter list subscriptions (GET /publications/{publication_id}/newsletter_lists/{newsletter_list_id}/subscriptions)` — link subscribers to the newsletter lists we sync (low). Added as `NewsletterListSubscriptions` (fan-out over `NewsletterLists`).
+- [x] `Paid recommendations offers and partnerships (GET /publications/{publication_id}/paid_recommendations/offers; GET /publications/{publication_id}/paid_recommendations/partnerships)` — analyze paid recommendation growth deals (low). Added as `PaidRecommendationOffers` and `PaidRecommendationPartnerships`. beehiiv marks both endpoints as beta.
 - [ ] `Workspace publication fields (GET /workspaces/publication_fields)` — list custom fields defined at workspace level (low)
 - [ ] `Reusable blocks (GET /workspaces/reusable_blocks)` — list shared content blocks used in posts (low)
 
