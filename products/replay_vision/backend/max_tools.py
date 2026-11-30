@@ -24,6 +24,7 @@ from posthog.session_recordings.queries.session_replay_events import SessionRepl
 from posthog.sync import database_sync_to_async
 
 from products.access_control.backend.facade.user_access_control import AccessControlLevel, UserAccessControl
+from products.replay_vision.backend.api.scanners.lifecycle import scanner_lifecycle_properties
 from products.replay_vision.backend.api.scanners.scanner_serializer import ReplayScannerSerializer
 from products.replay_vision.backend.billing import CREDITS_PER_DOLLAR, observation_credits_for_model
 from products.replay_vision.backend.consent import is_ai_data_processing_approved
@@ -1988,7 +1989,15 @@ class DeleteReplayVisionScannerTool(ReplayVisionGatesMixin, MaxTool):
         if scanner is None:
             return f"Scanner {scanner_id} not found.", {"error": "not_found"}
         name, deleted_id = scanner.name, str(scanner.id)
+        properties = scanner_lifecycle_properties(scanner)
         scanner.delete()
+        report_user_action(
+            self._user,
+            "replay_vision_scanner_deleted",
+            properties,
+            team=self._team,
+            analytics_props={"source": EventSource.POSTHOG_AI},
+        )
         return "Deleted the scanner and its observations.", {"scanner_id": deleted_id, "name": name}
 
 

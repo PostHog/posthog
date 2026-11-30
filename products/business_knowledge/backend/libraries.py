@@ -245,6 +245,38 @@ def replace_library_sources(team_id: int, library_id: UUID, source_ids: list[UUI
 
 
 @with_team_scope()
+def add_library_sources(team_id: int, library_id: UUID, source_ids: list[UUID]) -> KnowledgeLibrary:
+    """Add sources to a library and keep every link it already has, so concurrent additions never undo each other."""
+    team_id = resolve_effective_team_id(team_id)
+    library = get_library(team_id, library_id)
+    requested = list(dict.fromkeys(source_ids))
+    found = set(KnowledgeSource.objects.filter(team_id=team_id, id__in=requested).values_list("id", flat=True))
+    if set(requested) != found:
+        raise LibraryRejected({"source_ids": "One or more sources were not found."})
+    with transaction.atomic():
+        _lock_libraries(team_id)
+        _require_library_locked(team_id, library.id)
+        before = _source_ids_for_library(team_id, library.id)
+        existing = set(before)
+        missing = [source_id for source_id in requested if str(source_id) not in existing]
+        if not missing:
+            return library
+        KnowledgeLibrarySource.objects.bulk_create(
+            [KnowledgeLibrarySource(team_id=team_id, library=library, source_id=source_id) for source_id in missing]
+        )
+        _log_membership(
+            team_id=team_id,
+            item_id=library.id,
+            scope="KnowledgeLibrary",
+            name=f"Library '{library.name}' updated",
+            field="sources",
+            before=before,
+            after=sorted([*before, *(str(source_id) for source_id in missing)]),
+        )
+    return get_library(team_id, library.id)
+
+
+@with_team_scope()
 def replace_library_repos(
     team_id: int,
     library_id: UUID,
