@@ -21,6 +21,7 @@ type CacheConfig struct {
 	Lookup               identity.Lookup
 	MaxEntries           int
 	MaxConcurrentLookups int
+	RefreshBeforeExpiry  time.Duration
 }
 
 type clockReading struct {
@@ -42,25 +43,27 @@ type pendingLookup struct {
 }
 
 type Cache struct {
-	lookup     identity.Lookup
-	maxEntries int
-	maxPending int
-	started    time.Time
-	clock      func() clockReading
-	mu         sync.Mutex
-	entries    map[identity.LookupRequest]*list.Element
-	lru        list.List
-	pending    map[identity.LookupRequest]*pendingLookup
+	lookup              identity.Lookup
+	maxEntries          int
+	maxPending          int
+	refreshBeforeExpiry time.Duration
+	started             time.Time
+	clock               func() clockReading
+	mu                  sync.Mutex
+	entries             map[identity.LookupRequest]*list.Element
+	lru                 list.List
+	pending             map[identity.LookupRequest]*pendingLookup
 }
 
 func NewCache(config CacheConfig) (*Cache, error) {
-	if config.Lookup == nil || config.MaxEntries <= 0 || config.MaxConcurrentLookups <= 0 {
+	if config.Lookup == nil || config.MaxEntries <= 0 || config.MaxConcurrentLookups <= 0 || config.RefreshBeforeExpiry < 0 {
 		return nil, errors.New("invalid registry cache configuration")
 	}
 	started := time.Now()
 	return &Cache{
 		lookup: config.Lookup, maxEntries: config.MaxEntries, maxPending: config.MaxConcurrentLookups,
-		started: started,
+		refreshBeforeExpiry: config.RefreshBeforeExpiry,
+		started:             started,
 		clock: func() clockReading {
 			now := time.Now()
 			return clockReading{wall: now, elapsed: now.Sub(started)}
@@ -143,6 +146,9 @@ func (c *Cache) refresh(ctx context.Context, key identity.LookupRequest, previou
 		remaining := registration.LeaseExpiresAt.Sub(started.wall) - clockMargin
 		entry.deadline = started.elapsed + min(remaining, leaseDuration-clockMargin)
 		entry.refreshAt = started.elapsed + refreshDelay()
+		if c.refreshBeforeExpiry > 0 {
+			entry.refreshAt = min(entry.refreshAt, entry.deadline-c.refreshBeforeExpiry)
+		}
 		if registration.Revoked || remaining <= 0 || !entry.valid(finished) {
 			err = identity.ErrUnauthorized
 		} else if registration.TeamID != key.TeamID || registration.RunID != key.RunID || registration.ExecutionID != key.ExecutionID ||
