@@ -1,4 +1,5 @@
 import re
+from datetime import timedelta
 from typing import TYPE_CHECKING, Optional, cast
 
 from django.db import close_old_connections, connection
@@ -87,6 +88,14 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.stripe.str
     webhook_events as stripe_webhook_events,
 )
 from products.warehouse_sources.backend.types import ExternalDataSourceType
+
+STRIPE_OAUTH_RECONNECT_ERROR = (
+    "Your Stripe OAuth connection has expired or been revoked. Please reconnect your Stripe account."
+)
+
+STRIPE_OAUTH_REFRESH_FAILED_ERROR = (
+    "Couldn't refresh your Stripe OAuth connection. This is usually temporary. Try again in a few minutes."
+)
 
 STRIPE_BASE_URL = "https://dashboard.stripe.com"
 STRIPE_ACCOUNT_URL = f"{STRIPE_BASE_URL}/settings/account"
@@ -475,7 +484,7 @@ If automatic creation failed with a permissions error, the fix depends on how yo
             "Missing integration ID": "Integration ID is not configured. Please reconnect your Stripe account.",
             "Integration not found": "The linked Stripe integration no longer exists. Please reconnect your Stripe account.",
             "Stripe access token not found": "Stripe OAuth access token is missing. Please reconnect your Stripe account.",
-            "Your Stripe OAuth connection has expired or been revoked. Please reconnect your Stripe account.": "Your Stripe OAuth connection has expired or been revoked. Please reconnect your Stripe account.",
+            STRIPE_OAUTH_RECONNECT_ERROR: STRIPE_OAUTH_RECONNECT_ERROR,
             # A table that only newer API versions serve, synced under an older pinned version.
             # The message names the versions that serve it.
             "is not available on Stripe API version": None,
@@ -511,7 +520,12 @@ If automatic creation failed with a permissions error, the fix depends on how yo
         # than the full message: "notified of the problem" covers Stripe's backend-communication
         # errors, and "An unknown error occurred" covers the generic 5xx it can't attribute to a more
         # specific cause (some of which arrive without the "notified" boilerplate).
-        return {"Request rate limit exceeded", "notified of the problem", "An unknown error occurred"}
+        return {
+            "Request rate limit exceeded",
+            "notified of the problem",
+            "An unknown error occurred",
+            STRIPE_OAUTH_REFRESH_FAILED_ERROR,
+        }
 
     def _get_api_key(self, config: StripeSourceConfig, team_id: int) -> str:
         if config.auth_method.selection == "api_key":
@@ -524,9 +538,19 @@ If automatic creation failed with a permissions error, the fix depends on how yo
 
         integration = self.get_oauth_integration(config.auth_method.stripe_integration_id, team_id)
 
+        # A terminal integration has a dead refresh token. Do not refresh it.
+        if integration.config.get("refresh_terminal"):
+            raise ValueError(STRIPE_OAUTH_RECONNECT_ERROR)
+
         oauth_integration = OauthIntegration(integration)
         if oauth_integration.access_token_expired():
             integration = oauth_integration.refresh_access_token()
+            # A failed refresh does not raise. It can make the integration terminal.
+            if integration.config.get("refresh_terminal"):
+                raise ValueError(STRIPE_OAUTH_RECONNECT_ERROR)
+            # Stripe's 401 for a dead token is non-retryable. Raise a retryable error before it.
+            if OauthIntegration(integration).access_token_expired(time_threshold=timedelta(minutes=1)):
+                raise ValueError(STRIPE_OAUTH_REFRESH_FAILED_ERROR)
 
         if not integration.access_token:
             raise ValueError("Stripe access token not found")
@@ -607,10 +631,7 @@ If automatic creation failed with a permissions error, the fix depends on how yo
                 return False, "Invalid Stripe credentials"
         except StripeAuthenticationError:
             if config.auth_method.selection == "oauth":
-                return (
-                    False,
-                    "Your Stripe OAuth connection has expired or been revoked. Please reconnect your Stripe account.",
-                )
+                return False, STRIPE_OAUTH_RECONNECT_ERROR
             # Stripe's 401 body echoes the rejected key verbatim, so interpolating `e.stripe_message`
             # leaks whatever the user pasted (often a password) into the toast and the
             # `warehouse credentials invalid` analytics event. The guidance below stands on its own.
@@ -654,10 +675,11 @@ If automatic creation failed with a permissions error, the fix depends on how yo
                 "your Stripe dashboard or contact Stripe support, then reconnect.",
             )
         except ValueError as e:
-            # `_get_api_key` raises ValueError for deterministic config problems (missing API key,
-            # missing integration ID, missing access token). The user-facing wording already lives
-            # in `get_non_retryable_errors`; reuse it so this path doesn't leak the internal
-            # "Missing Stripe integration ID" string. Fall back to the raw message if unmapped.
+            # `_get_api_key` raises ValueError for config problems (missing API key, missing
+            # integration ID, missing access token) and for a failed OAuth refresh. The user-facing
+            # wording for the config problems lives in `get_non_retryable_errors`; reuse it so this
+            # path doesn't leak the internal "Missing Stripe integration ID" string. The refresh
+            # message is already user-facing, so it falls through as the raw message.
             raw = str(e)
             for pattern, friendly in self.get_non_retryable_errors().items():
                 if friendly and pattern in raw:
@@ -673,7 +695,8 @@ If automatic creation failed with a permissions error, the fix depends on how yo
         try:
             api_key = self._get_api_key(config, team_id)
         except ValueError as e:
-            # Known credential-config issues from _get_api_key — message is curated and safe to surface.
+            # Credential-config issues and a failed OAuth refresh from _get_api_key. Each message is
+            # curated and safe to surface.
             return dict.fromkeys(endpoints, str(e))
         except Exception as e:
             # Unknown failure (OAuth refresh, integration lookup, etc.). Capture for triage but
@@ -739,7 +762,12 @@ If automatic creation failed with a permissions error, the fix depends on how yo
     ) -> WebhookDeletionResult:
         try:
             api_key = self._get_api_key(config, team_id)
-        except ValueError:
+        except ValueError as e:
+            if str(e) == STRIPE_OAUTH_REFRESH_FAILED_ERROR:
+                return WebhookDeletionResult(
+                    success=False,
+                    error="Couldn't remove the Stripe webhook because the Stripe connection couldn't be refreshed. Remove the webhook endpoint in your Stripe dashboard.",
+                )
             # Removing the endpoint is best-effort cleanup when a source is deleted, by which point
             # its OAuth integration may already be gone, leaving no key to reach Stripe. Report the
             # skip instead of raising: raising aborts the caller before it disables the hog function,
@@ -777,10 +805,9 @@ If automatic creation failed with a permissions error, the fix depends on how yo
         inputs: SourceInputs,
     ) -> SourceResponse:
         webhook_source_manager = self.get_webhook_source_manager(inputs)
-        api_key = self._get_api_key(config, inputs.team_id)
 
         return stripe_source(
-            api_key=api_key,
+            api_key=lambda: self._get_api_key(config, inputs.team_id),
             account_id=config.stripe_account_id,
             endpoint=inputs.schema_name,
             should_use_incremental_field=inputs.should_use_incremental_field,

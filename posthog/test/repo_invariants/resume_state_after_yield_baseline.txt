@@ -45,7 +45,6 @@ awin/awin.py::get_rows
 aws_budgets/aws_budgets.py::_budget_rows
 aws_budgets/aws_budgets.py::_fanout_rows
 aws_cost_anomaly_detection/aws_cost_anomaly_detection.py::get_rows
-aws_cost_explorer/aws_cost_explorer.py::get_rows
 aws_guardduty/aws_guardduty.py::get_rows
 aws_organizations/aws_organizations.py::_checkpointed_rows
 aws_ses/aws_ses.py::_walk_pages

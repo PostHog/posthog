@@ -40,7 +40,6 @@ from posthog.tasks.tasks import (
     calculate_decide_usage,
     capture_task_run_state_metrics,
     capture_task_status_shadow_metrics,
-    check_async_migration_health,
     clean_stale_partials,
     clear_clickhouse_deleted_person,
     clear_expired_sessions,
@@ -124,6 +123,7 @@ from products.feature_flags.backend.tasks import (
     maintain_flag_definitions_v2_cache_entries,
     refresh_expiring_flag_definitions_cache_entries,
     refresh_expiring_flags_cache_entries,
+    repair_missing_flag_definitions_v2_cache_entries,
     report_django_local_evaluation_usage_task,
     sync_cross_region_flags_task,
 )
@@ -581,6 +581,16 @@ def setup_periodic_tasks(sender: Celery, **kwargs: Any) -> None:
         expires_seconds=60 * 60,
     )
 
+    # Flag definitions v2 miss repair - every 5 minutes, off the hourly upkeep's minute 5.
+    # A missing v2 entry is invisible to the self-heal queue below, which only hears about legacy misses.
+    add_periodic_task_with_expiry(
+        sender,
+        crontab(minute="2-59/5"),
+        repair_missing_flag_definitions_v2_cache_entries.s(),
+        name="repair missing flag definitions v2 cache entries",
+        expires_seconds=5 * 60,
+    )
+
     # Flag definitions self-heal - every minute. Drains the queue the Rust
     # /flags/definitions endpoint fills on cache miss and rebuilds those caches,
     # so a missing entry heals in ~1 min instead of waiting for the hourly verifier.
@@ -716,8 +726,6 @@ def setup_periodic_tasks(sender: Celery, **kwargs: Any) -> None:
         report_upcoming_events_deletions.s(),
         name="report upcoming events deletions",
     )
-
-    sender.add_periodic_task(crontab(minute="*/15"), check_async_migration_health.s())
 
     sender.add_periodic_task(
         get_crontab(settings.CALCULATE_COHORTS_DAY_SCHEDULE),

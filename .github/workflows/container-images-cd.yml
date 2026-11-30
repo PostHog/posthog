@@ -245,6 +245,7 @@ jobs:
                   context: . # match the CI build's context so master reuses the shared Depot layer cache
                   buildx-fallback: false # the fallback is so slow it's better to just fail
                   push: true
+                  sbom: generator=docker/buildkit-syft-scanner:1.12.1@sha256:873a7458c3c8ac8e32c7b796c10e1600b07b963d2aa000a72a2d97aaaa2d6315
                   tags: ${{ steps.docker-meta.outputs.tags }}
                   labels: ${{ steps.docker-meta.outputs.labels }}
                   annotations: ${{ steps.docker-meta.outputs.annotations }}
@@ -942,7 +943,7 @@ jobs:
                       {
                         "values": {
                           "image": {
-                            "sha": "${{ steps.image.outputs.digest }}"
+                            "sha": "${{ github.sha }}@${{ steps.image.outputs.digest }}"
                           }
                         },
                         "release": "temporal-worker-session-replay",
@@ -963,7 +964,7 @@ jobs:
                       {
                         "values": {
                           "image": {
-                            "sha": "${{ steps.image.outputs.digest }}"
+                            "sha": "${{ github.sha }}@${{ steps.image.outputs.digest }}"
                           }
                         },
                         "release": "temporal-worker-replay-vision",
@@ -984,7 +985,7 @@ jobs:
                       {
                         "values": {
                           "image": {
-                            "sha": "${{ steps.image.outputs.digest }}"
+                            "sha": "${{ github.sha }}@${{ steps.image.outputs.digest }}"
                           }
                         },
                         "release": "temporal-worker-experiments-recalculation",
@@ -1005,7 +1006,7 @@ jobs:
                       {
                         "values": {
                           "image": {
-                            "sha": "${{ steps.image.outputs.digest }}"
+                            "sha": "${{ github.sha }}@${{ steps.image.outputs.digest }}"
                           }
                         },
                         "release": "temporal-worker-weekly-digest",
