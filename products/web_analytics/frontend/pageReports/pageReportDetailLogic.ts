@@ -112,6 +112,7 @@ export interface pageReportDetailLogicValues {
     siteFailed: boolean // pageReportSiteLogic
     siteTotals: WebPageDirectorySiteTotals | null // pageReportSiteLogic
     siteTotalsLoading: boolean // pageReportSiteLogic
+    matchNoHostOnly: boolean // pageReportsLogic
     pageReportTab: PageReportTab // pageReportsLogic
     currentTeam: TeamPublicType | TeamType | null // teamLogic
     compareFilter: CompareFilter // webAnalyticsLogic
@@ -142,6 +143,7 @@ export interface pageReportDetailLogicValues {
     healthCards: PageHealthSummary[]
     healthFailed: boolean
     healthInput: string
+    matchesAnyHost: boolean
     pageCrawls: WebPageDirectoryRow | null
     pageCrawlsLoading: boolean
     pageMetrics: WebPageDirectoryRow | null
@@ -304,11 +306,13 @@ export interface pageReportDetailLogicMeta {
             crawlsLoading: boolean
         ) => PageHealthSummary[]
         pathExpr: (isPathCleaningEnabled: boolean, currentTeam: TeamPublicType | TeamType | null) => string
+        matchesAnyHost: (matchNoHostOnly: boolean, arg: any) => boolean
         aiCrawlersQuery: (
             window: PagePerformanceWindow,
             pathExpr: string,
             filterTestAccounts: boolean,
             webAnalyticsFilters: WebAnalyticsPropertyFilters,
+            matchesAnyHost: boolean,
             arg: any
         ) => DataTableNode
         tileFilters: (
@@ -317,6 +321,7 @@ export interface pageReportDetailLogicMeta {
             webAnalyticsFilters: WebAnalyticsPropertyFilters,
             selectedHost: string | null,
             isPathCleaningEnabled: boolean,
+            matchNoHostOnly: boolean,
             arg: any
         ) => SearchAndAiTileFilters
         aiReferralTrendQuery: (tileFilters: SearchAndAiTileFilters) => InsightVizNode
@@ -333,7 +338,8 @@ export interface pageReportDetailLogicMeta {
             window: PagePerformanceWindow,
             pathExpr: string,
             filterTestAccounts: boolean,
-            webAnalyticsFilters: WebAnalyticsPropertyFilters
+            webAnalyticsFilters: WebAnalyticsPropertyFilters,
+            matchesAnyHost: boolean
         ) => string | null
     }
 }
@@ -375,7 +381,7 @@ export const pageReportDetailLogic: LogicWrapper<pageReportDetailLogicType> = ke
             databaseTableListLogic,
             ['dataWarehouseTables', 'database', 'databaseLoadError'],
             pageReportsLogic,
-            ['pageReportTab'],
+            ['pageReportTab', 'matchNoHostOnly'],
             pageReportSiteLogic,
             ['siteTotals', 'siteTotalsLoading', 'siteCrawls', 'siteCrawlsLoading', 'siteFailed'],
         ],
@@ -469,6 +475,7 @@ export const pageReportDetailLogic: LogicWrapper<pageReportDetailLogicType> = ke
                                     window: values.window,
                                     page: props.pageKey,
                                     pathExpr: values.pathExpr,
+                                    matchAnyHost: values.matchesAnyHost,
                                     filterTestAccounts: values.filterTestAccounts,
                                     properties: values.webAnalyticsFilters,
                                 },
@@ -655,19 +662,31 @@ export const pageReportDetailLogic: LogicWrapper<pageReportDetailLogicType> = ke
             (isPathCleaningEnabled: boolean, currentTeam: TeamPublicType | TeamType | null): string =>
                 buildPagePerformancePathExpr(RAW_PATH, isPathCleaningEnabled, currentTeam?.path_cleaning_filters),
         ],
+        matchesAnyHost: [
+            (s) => [s.matchNoHostOnly, (_, props) => props.pageKey],
+            (matchNoHostOnly: boolean, pageKey: string): boolean => pageKey.startsWith('/') && !matchNoHostOnly,
+        ],
         aiCrawlersQuery: [
-            (s) => [s.window, s.pathExpr, s.filterTestAccounts, s.webAnalyticsFilters, (_, props) => props.pageKey],
+            (s) => [
+                s.window,
+                s.pathExpr,
+                s.filterTestAccounts,
+                s.webAnalyticsFilters,
+                s.matchesAnyHost,
+                (_, props) => props.pageKey,
+            ],
             (
                 window: PagePerformanceWindow,
                 pathExpr: string,
                 filterTestAccounts: boolean,
                 webAnalyticsFilters: WebAnalyticsPropertyFilters,
+                matchesAnyHost: boolean,
                 pageKey: string
             ): DataTableNode => ({
                 kind: NodeKind.DataTableNode,
                 source: {
                     kind: NodeKind.HogQLQuery,
-                    query: buildBreakdownQuery('agent_crawls', pageKey, window, pathExpr) ?? '',
+                    query: buildBreakdownQuery('agent_crawls', pageKey, window, pathExpr, false, matchesAnyHost) ?? '',
                     filters: { filterTestAccounts, properties: webAnalyticsFilters },
                     tags: WEB_ANALYTICS_DEFAULT_QUERY_TAGS,
                 },
@@ -682,6 +701,7 @@ export const pageReportDetailLogic: LogicWrapper<pageReportDetailLogicType> = ke
                 s.webAnalyticsFilters,
                 s.selectedHost,
                 s.isPathCleaningEnabled,
+                s.matchNoHostOnly,
                 (_, props) => props.pageUrl,
             ],
             (
@@ -690,13 +710,14 @@ export const pageReportDetailLogic: LogicWrapper<pageReportDetailLogicType> = ke
                 webAnalyticsFilters: WebAnalyticsPropertyFilters,
                 selectedHost: string | null,
                 isPathCleaningEnabled: boolean,
+                matchNoHostOnly: boolean,
                 pageUrl: string
             ): SearchAndAiTileFilters => ({
                 dateFilter,
                 filterTestAccounts,
                 properties: [
                     ...webAnalyticsFilters,
-                    ...createPageReportsFilters(pageUrl, true, selectedHost, isPathCleaningEnabled, true),
+                    ...createPageReportsFilters(pageUrl, true, selectedHost, isPathCleaningEnabled, matchNoHostOnly),
                 ],
             }),
         ],
@@ -732,16 +753,24 @@ export const pageReportDetailLogic: LogicWrapper<pageReportDetailLogicType> = ke
                 JSON.stringify([baseQuery, compareFilter]),
         ],
         aiAssistantsInput: [
-            (s) => [s.pageReportTab, s.window, s.pathExpr, s.filterTestAccounts, s.webAnalyticsFilters],
+            (s) => [
+                s.pageReportTab,
+                s.window,
+                s.pathExpr,
+                s.filterTestAccounts,
+                s.webAnalyticsFilters,
+                s.matchesAnyHost,
+            ],
             (
                 pageReportTab: PageReportTab,
                 window: PagePerformanceWindow,
                 pathExpr: string,
                 filterTestAccounts: boolean,
-                webAnalyticsFilters: WebAnalyticsPropertyFilters
+                webAnalyticsFilters: WebAnalyticsPropertyFilters,
+                matchesAnyHost: boolean
             ): string | null =>
                 pageReportTab === PageReportTab.AI
-                    ? JSON.stringify([window, pathExpr, filterTestAccounts, webAnalyticsFilters])
+                    ? JSON.stringify([window, pathExpr, filterTestAccounts, webAnalyticsFilters, matchesAnyHost])
                     : null,
         ],
     }),
