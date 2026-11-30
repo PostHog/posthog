@@ -138,6 +138,9 @@ export class Context {
         this.catalog = resolved
         // The library's own events, such as `$mcp_tool_call`, go out with hog's usage event, after the
         // command ends and only when telemetry is on.
+        // NOTE: `$mcp_tool_call` doesn't really fit, because hog calls the PostHog API directly and runs
+        // no MCP session. It stays for consistency: posthog-cli sends it for the same calls, and per-tool
+        // MCP analytics count those, so hog keeps that data flowing as people move from posthog-cli.
         const library = await this.runtime.loadApiTools({
             ...(resolved.catalog ? { catalog: resolved.catalog } : {}),
             capture: (event, properties) => this.telemetry.capture(event, properties),
