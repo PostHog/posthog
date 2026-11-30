@@ -2382,19 +2382,21 @@ filters:
         - *sharedWorkerBase
         - products/experiments/backend/temporal/registry.py
         - products/experiments/backend/temporal/models.py
-        - products/experiments/backend/temporal/recalculation/activities.py
-        - products/experiments/backend/temporal/recalculation/logic.py
-        - products/experiments/backend/temporal/recalculation/routing.py
-        - products/experiments/backend/temporal/recalculation/workflow.py
+        - 'products/experiments/backend/temporal/recalculation/**'
+        - '!products/experiments/backend/temporal/recalculation/dispatch.py'
+        - '!products/experiments/backend/temporal/recalculation/test_*.py'
         - 'products/experiments/backend/hogql_queries/**'
         - '!products/experiments/backend/hogql_queries/test/**'
         - products/experiments/backend/metric_calculation/config.py
         - products/experiments/backend/metric_calculation/results.py
         - 'products/experiments/backend/models/**'
         - products/experiments/backend/facade/enums.py
+        - products/experiments/backend/facade/warehouse_native_access.py
         - products/experiments/backend/metric_resolution.py
         - products/experiments/backend/metric_utils.py
         - products/experiments/backend/organization_flags.py
+        - products/experiments/backend/recalculation/kill_switch.py
+        - products/experiments/backend/recalculation/payloads.py
         - products/experiments/backend/warehouse_native_query_builder.py
         - products/experiments/backend/warehouse_native_sources.py
         - products/experiments/backend/warehouse_timestamp_validation.py
@@ -2424,9 +2426,13 @@ filters:
         - products/warehouse_sources/backend/logic/source_credentials.py
         - products/warehouse_sources/backend/logic/source_credentials_rollout.py
         - products/warehouse_sources/backend/logic/credential_auth_types.py
+        - products/warehouse_sources/backend/facade/credential_auth_types.py
+        - products/warehouse_sources/backend/facade/credential_kinds.py
         - products/warehouse_sources/backend/facade/contracts.py
         - posthog/helpers/encrypted_fields.py
         - posthog/event_usage.py
+        - posthog/enums.py
+        - posthog/errors.py
         - posthog/schema.py
         - posthog/sync.py
         - 'posthog/integrations/**'
