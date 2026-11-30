@@ -103,7 +103,7 @@ In Seller Center, open **API Integration**, then **API Key Management**. In the 
 
 Walmart serves 180 days of order history.""",
             docsUrl="https://posthog.com/docs/cdp/sources/walmart-marketplace",
-            iconPath="/static/services/walmart_marketplace.png",
+            iconPath="/static/warehouse-sources/walmart_marketplace/icon.png",
             keywords=["walmart", "seller center"],
             releaseStatus=ReleaseStatus.BETA,
             fields=cast(
