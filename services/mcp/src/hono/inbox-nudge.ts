@@ -11,8 +11,8 @@ export interface InboxNudgeInput {
 }
 
 export function isInboxNudgeShown({ flag, tools, surface }: InboxNudgeInput): boolean {
-    // `true` is the flag without variants, and `line-with-count` is the arm of an experiment. Any other variant, such as the control, shows nothing.
-    if (flag !== true && flag !== 'line-with-count') {
+    // `true` is the flag without variants, and `test` is the arm of an experiment that shows the line. `control`, like any other variant, shows nothing.
+    if (flag !== true && flag !== 'test') {
         return false
     }
     return tools.some((tool) => tool.name === INBOX_LIST_TOOL) && isCustomerFacingSurface(surface())

@@ -204,9 +204,9 @@ describe('InstructionsFormatter prompt snapshots', () => {
             expected: { inboxFirstEnabled: false, inboxNudgeEnabled: true },
         },
         {
-            name: 'the nudge flag in its experiment variant',
+            name: 'the nudge flag in its test variant',
             first: false,
-            nudge: 'line-with-count',
+            nudge: 'test',
             tools: ['inbox-reports-list', 'inbox-reports-retrieve'],
             expected: { inboxFirstEnabled: false, inboxNudgeEnabled: true },
         },
@@ -315,7 +315,7 @@ describe('InstructionsFormatter prompt snapshots', () => {
             toolFeatureFlags: {
                 [MCP_EXEC_SKILLS_FEATURE_FLAG]: true,
                 [MCP_INBOX_FIRST_FLAG]: true,
-                [MCP_SELF_DRIVING_NUDGE_FLAG]: 'line-with-count',
+                [MCP_SELF_DRIVING_NUDGE_FLAG]: 'test',
             },
             // More reports than the line shows, which is its longest form.
             inboxWaitingCount: 100,
