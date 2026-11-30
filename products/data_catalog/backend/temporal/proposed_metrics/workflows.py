@@ -8,7 +8,13 @@ from posthog.temporal.common.base import PostHogWorkflow
 
 with workflow.unsafe.imports_passed_through():
     from ...logic.metric_suggestions import SUGGESTION_LIFETIME, TEAM_RUN_TIMEOUT, SuggestionRun
-    from .activities import delete_expired_proposed_metrics, list_proposed_metrics_teams, suggest_for_team
+    from ...logic.proposed_metrics_capture import ProposedMetricsRunTotals, RunStart
+    from .activities import (
+        delete_expired_proposed_metrics,
+        list_proposed_metrics_teams,
+        report_proposed_metrics_run,
+        suggest_for_team,
+    )
     from .types import DeleteExpiredInput, ProposedMetricsInput, SuggestTeamInput
 
 PROPOSED_METRICS_WORKFLOW_NAME = "data-catalog-proposed-metrics"
@@ -28,6 +34,16 @@ _TEAM_HEARTBEAT = timedelta(minutes=30)
 # The bound limits the model calls and the ClickHouse reads that one run makes at the same time. With the run timeout,
 # it also sets how many teams one run can take when every team uses its whole timeout and its retry.
 _TEAM_CONCURRENCY = 4
+_REPORT_TIMEOUT = timedelta(minutes=1)
+_REPORT_RETRY_POLICY = common.RetryPolicy(maximum_attempts=3)
+# Temporal sets this search attribute on each run that a schedule starts, also when an operator triggers the
+# schedule by hand.
+_SCHEDULED_BY_ATTRIBUTE = "TemporalScheduledById"
+
+
+def _started_by() -> RunStart:
+    scheduled = any(pair.key.name == _SCHEDULED_BY_ATTRIBUTE for pair in workflow.info().typed_search_attributes)
+    return "schedule" if scheduled else "manual"
 
 
 @workflow.defn(name=PROPOSED_METRICS_WORKFLOW_NAME)
@@ -37,6 +53,7 @@ class DataCatalogProposedMetricsWorkflow(PostHogWorkflow):
 
     Each run reads the compute list once and runs only the eligible teams, also when the input names the teams.
     The weekly run first deletes the expired suggestion rows of every team.
+    A finished run sends one event with its totals, also when it took no team.
     """
 
     inputs_cls = ProposedMetricsInput
@@ -44,6 +61,7 @@ class DataCatalogProposedMetricsWorkflow(PostHogWorkflow):
 
     @workflow.run
     async def run(self, input: ProposedMetricsInput | None = None) -> dict[str, int]:
+        started_at = workflow.now()
         input = input or ProposedMetricsInput()
         expired = 0
         # A manual run is for one project, so only the weekly run cleans up. The cleanup comes before the compute list,
@@ -92,6 +110,21 @@ class DataCatalogProposedMetricsWorkflow(PostHogWorkflow):
                 skipped += 1
             else:
                 suggested += 1
+        await workflow.execute_activity(
+            report_proposed_metrics_run,
+            ProposedMetricsRunTotals(
+                started_by=_started_by(),
+                teams_requested=len(requested),
+                teams_eligible=len(team_ids),
+                teams_suggested=suggested,
+                teams_skipped=skipped,
+                teams_failed=failed,
+                draft_failures=draft_failures,
+                duration_seconds=(workflow.now() - started_at).total_seconds(),
+            ),
+            start_to_close_timeout=_REPORT_TIMEOUT,
+            retry_policy=_REPORT_RETRY_POLICY,
+        )
         return {
             "teams": len(requested),
             "not_eligible": len(requested) - len(team_ids),
