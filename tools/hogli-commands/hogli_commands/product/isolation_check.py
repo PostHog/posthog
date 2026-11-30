@@ -39,6 +39,10 @@ WATCHED_COMMAND = "hoglint watched --level isolated"
 # The backend rule keeps out `.py` files elsewhere in a product, such as products/mobile/scripts/.
 PRODUCT_FILE = re.compile(r"^products/([^/._][^/]*)/")
 BACKEND_FILE = re.compile(r"^products/([^/._][^/]*)/backend/.+\.py$")
+# Git lists a symlinked directory as one entry, so the files behind `backend -> elsewhere` never
+# show up as `.py` paths. Any symlink at or under `backend/` counts, except the CLAUDE.md links.
+BACKEND_LINK = re.compile(r"^products/([^/._][^/]*)/backend(/.*)?$")
+SYMLINK_MODE = "120000"
 
 
 class UnreadableCommit(Exception):
@@ -59,7 +63,7 @@ class ProductsAt:
         return self.backends - self.passing
 
     @staticmethod
-    def from_paths(paths: list[str], passing: frozenset[str]) -> ProductsAt:
+    def from_paths(paths: list[str], passing: frozenset[str], symlinks: frozenset[str] = frozenset()) -> ProductsAt:
         products: set[str] = set()
         backends: set[str] = set()
         for path in paths:
@@ -69,7 +73,26 @@ class ProductsAt:
             backend = BACKEND_FILE.match(path)
             if backend:
                 backends.add(backend.group(1))
+            link = BACKEND_LINK.match(path)
+            if link and path in symlinks and not path.endswith(".md"):
+                backends.add(link.group(1))
         return ProductsAt(frozenset(products), frozenset(backends), passing)
+
+
+def parse_git_entries(output: str) -> tuple[list[str], frozenset[str]]:
+    """Paths and symlinks from `git ls-files -s -z` or `git ls-tree -r -z`. Both print `<mode> ...<TAB><path>`
+    per NUL-terminated entry. `-z` keeps paths raw: Git's default output quotes and escapes non-ASCII names,
+    which would no longer match the product patterns."""
+    paths: list[str] = []
+    symlinks: set[str] = set()
+    for entry in output.split("\0"):
+        if not entry:
+            continue
+        meta, _, path = entry.partition("\t")
+        paths.append(path)
+        if meta.split(" ", 1)[0] == SYMLINK_MODE:
+            symlinks.add(path)
+    return paths, frozenset(symlinks)
 
 
 @dataclass(frozen=True)
@@ -120,17 +143,17 @@ def resolve_base(repo_root: Path, base: str | None) -> str | None:
 
 
 def read_commit(repo_root: Path, commit: str) -> ProductsAt:
-    paths = _git(repo_root, "ls-tree", "-r", "--name-only", commit, "--", "products").splitlines()
+    paths, symlinks = parse_git_entries(_git(repo_root, "ls-tree", "-r", "-z", commit, "--", "products"))
     ledger = _git(repo_root, "show", f"{commit}:{LEDGER_FILE}")
-    return ProductsAt.from_paths(paths, IsolatedPasses.parse(ledger).products)
+    return ProductsAt.from_paths(paths, IsolatedPasses.parse(ledger).products, symlinks)
 
 
 def read_head(repo_root: Path) -> ProductsAt:
-    paths = _git(repo_root, "ls-files", "--", "products").splitlines()
+    paths, symlinks = parse_git_entries(_git(repo_root, "ls-files", "-s", "-z", "--", "products"))
     passes = IsolatedPasses.read(repo_root)
     if not passes.exists:
         raise UnreadableCommit(f"the working tree has no {LEDGER_FILE}")
-    return ProductsAt.from_paths(paths, passes.products)
+    return ProductsAt.from_paths(paths, passes.products, symlinks)
 
 
 def check_isolation(base: str | None, repo_root: Path = REPO_ROOT) -> IsolationCheck:

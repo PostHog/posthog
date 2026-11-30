@@ -79,6 +79,44 @@ class TestIsolationCheck:
         assert flagged(result.issues) == ["b"]
 
     @pytest.mark.parametrize(
+        "head_files,head_links,expected",
+        [
+            # Git quotes non-ASCII paths in its default output; the check must read them raw.
+            pytest.param(["products/café/backend/models.py"], {}, ["café"], id="non_ascii_product_name"),
+            # A symlinked backend directory is one tracked entry, with no .py path under it.
+            pytest.param(["products/b/impl/models.py"], {"products/b/backend": "impl"}, ["b"], id="symlinked_backend"),
+            pytest.param(
+                ["products/b/frontend/B.tsx", "products/b/backend/AGENTS.md"],
+                {"products/b/backend/CLAUDE.md": "AGENTS.md"},
+                [],
+                id="claude_md_link_is_no_backend",
+            ),
+        ],
+    )
+    def test_reads_raw_paths_and_symlinked_backends(
+        self,
+        head_files: list[str],
+        head_links: dict[str, str],
+        expected: list[str],
+        tmp_path: Path,
+        git: Callable[..., str],
+    ) -> None:
+        git(tmp_path, "init", "-q")
+        commit_tree(git, tmp_path, [A_BACKEND], passing=["a"])
+        base = git(tmp_path, "rev-parse", "HEAD")
+        for path in head_files:
+            (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / path).write_text("")
+        for link, target in head_links.items():
+            (tmp_path / link).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / link).symlink_to(target)
+        git(tmp_path, "add", ".")
+
+        result = check_isolation(base, repo_root=tmp_path)
+
+        assert flagged(result.issues) == expected
+
+    @pytest.mark.parametrize(
         "base",
         [
             pytest.param("does-not-exist", id="unresolvable_base"),
