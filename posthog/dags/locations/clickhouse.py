@@ -17,6 +17,7 @@ from posthog.dags import (
     person_pg_cleanup_drain,
     postgres_to_clickhouse_etl,
     property_definitions,
+    replay_metadata_purge,
     warehouse_object_reads_daily,
 )
 from posthog.dags.common import deletion_run_log
@@ -49,6 +50,8 @@ defs = dagster.Definitions(
         person_pg_cleanup_drain.person_pg_cleanup_drain_job,
         postgres_to_clickhouse_etl.postgres_to_clickhouse_etl_job,
         property_definitions.property_definitions_ingestion_job,
+        replay_metadata_purge.replay_metadata_purge_job,
+        replay_metadata_purge.apply_replay_deleted_mask_job,
         data_deletion_requests.data_deletion_request_event_removal,
         data_deletion_requests.data_deletion_request_property_removal,
         data_deletion_requests.verify_queued_deletion_requests_job,
@@ -62,6 +65,8 @@ defs = dagster.Definitions(
         person_pg_cleanup_drain.person_pg_cleanup_drain_schedule,
         postgres_to_clickhouse_etl.postgres_to_clickhouse_hourly_schedule,
         property_definitions.property_definitions_hourly_schedule,
+        replay_metadata_purge.replay_metadata_purge_schedule,
+        replay_metadata_purge.apply_replay_deleted_mask_schedule,
         part_breaker.break_oversized_parts_schedule,
         data_deletion_requests.auto_approve_deletion_requests_schedule,
         warehouse_object_reads_daily.warehouse_object_reads_daily_schedule,
