@@ -680,13 +680,14 @@ describe('fetch', () => {
             }
         )
 
-        test('skips the lookup for a new tunnel once stalled lookups fill the backlog', async () => {
+        test('fails a named tunnel but admits an IP literal once stalled lookups fill the enforced backlog', async () => {
             const closing = http.createServer((_req, res) => {
                 res.setHeader('connection', 'close')
                 res.end('ok')
             })
             await new Promise<void>((resolve) => closing.listen(0, '127.0.0.1', resolve))
-            const url = `http://localhost:${(closing.address() as AddressInfo).port}/`
+            const port = (closing.address() as AddressInfo).port
+            const url = `http://localhost:${port}/`
             try {
                 await withIsolatedProxy(
                     createTunnelingProxy(),
@@ -694,13 +695,18 @@ describe('fetch', () => {
                         require('./connection-rate-limiter').limitNewConnectionsWith(connectionLimitRedis, 5_000)
                         const lookup = jest.mocked(require('dns/promises').lookup)
                         lookup.mockReturnValue(new Promise(() => {}))
-                        await Promise.all(range(64).map(() => fresh.fetch(url)))
-                        const response = await fresh.fetch(url)
+                        await Promise.all(range(64).map(() => fresh.fetch(url).catch(() => undefined)))
+                        const named = await fresh.fetch(url).catch((error) => error.code)
+                        const literal = await fresh.fetch(`http://127.0.0.1:${port}/`)
 
-                        expect(response.status).toBe(200)
+                        expect([named, literal.status]).toEqual(['UND_ERR_CONNECT_TIMEOUT', 200])
                         expect(lookup).toHaveBeenCalledTimes(64)
                     },
-                    { EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_PER_SECOND: '1' }
+                    {
+                        EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_PER_SECOND: '1',
+                        EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_BURST: '5',
+                        EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_ENFORCED: 'true',
+                    }
                 )
             } finally {
                 closing.closeAllConnections()

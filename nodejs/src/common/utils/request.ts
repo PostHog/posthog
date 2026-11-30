@@ -602,14 +602,20 @@ function admittingTunnel(connect: buildConnector.connector): buildConnector.conn
                 callback(new undiciErrors.ConnectTimeoutError(), null)
             }
         }
-        if (stalledTunnelLookups >= MAX_STALLED_TUNNEL_LOOKUPS) {
+        const literal = options.hostname.replace(/^\[(.*)\]$/, '$1')
+        const family = net.isIP(literal)
+        if (family === 0 && stalledTunnelLookups >= MAX_STALLED_TUNNEL_LOOKUPS) {
             proceed(false)
             return
         }
         let settled = false
         let expired = false
         let timer: NodeJS.Timeout | undefined
+        // undici reads a connect timeout of 0 as no timeout.
         const deadline = new Promise<boolean>((resolve) => {
+            if (requestConfig.EXTERNAL_REQUEST_CONNECT_TIMEOUT_MS <= 0) {
+                return
+            }
             timer = setTimeout(() => {
                 expired = true
                 if (!settled) {
@@ -618,7 +624,9 @@ function admittingTunnel(connect: buildConnector.connector): buildConnector.conn
                 resolve(false)
             }, requestConfig.EXTERNAL_REQUEST_CONNECT_TIMEOUT_MS)
         })
-        const admitted = staticLookupAsync(options.hostname)
+        const lookup =
+            family === 0 ? staticLookupAsync(options.hostname) : Promise.resolve([{ address: literal, family }])
+        const admitted = lookup
             .finally(() => {
                 settled = true
                 if (expired) {
