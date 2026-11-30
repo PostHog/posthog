@@ -97,13 +97,20 @@ STRIPE_OAUTH_REFRESH_FAILED_ERROR = (
     "Couldn't refresh your Stripe OAuth connection. This is usually temporary. Try again in a few minutes."
 )
 
-# Stripe's 403 for an OAuth (Stripe App) token names this scope when the app's permissions don't
-# cover the endpoint. The app's permissions come from its published manifest, so the user can't
-# grant the scope by reconnecting.
+# Stripe's 403 for an OAuth (Stripe App) token names this scope when the app's granted permissions
+# don't cover the endpoint. The user can't grant it on the token: only an accepted app permission
+# update or a restricted API key gives access.
 STRIPE_OAUTH_MISSING_SCOPE_PATTERN = "Having the 'read_only' permission"
+STRIPE_OAUTH_MISSING_SCOPE_NEXT_STEP = (
+    "If your Stripe dashboard shows a pending permission update for the PostHog app, approve it. "
+    "Otherwise, connect with a restricted API key that has read access to this table."
+)
 STRIPE_OAUTH_MISSING_SCOPE_ERROR = (
-    "The PostHog Stripe app doesn't have access to this table, and reconnecting won't add it. "
-    "To sync this table, connect with a restricted API key that has read access to it, or turn off syncing for it."
+    f"The PostHog Stripe app doesn't have access to this table. {STRIPE_OAUTH_MISSING_SCOPE_NEXT_STEP}"
+)
+STRIPE_OAUTH_MISSING_SCOPE_SYNC_ERROR = (
+    "The PostHog Stripe app doesn't have access to this table, so syncing for it was turned off. "
+    f"{STRIPE_OAUTH_MISSING_SCOPE_NEXT_STEP} Then turn syncing back on."
 )
 
 STRIPE_BASE_URL = "https://dashboard.stripe.com"
@@ -450,7 +457,7 @@ If automatic creation failed with a permissions error, the fix depends on how yo
             # include PostHog's egress IPs. This is a customer-side key configuration that retrying
             # can never satisfy, so stop retrying. Match the stable phrase, not the appended IP.
             "does not allow requests from your IP address": "Your Stripe API key restricts requests by IP address and is blocking PostHog. Remove the IP restriction on your restricted key in Stripe (or allowlist PostHog's IP addresses), then try again.",
-            STRIPE_OAUTH_MISSING_SCOPE_PATTERN: STRIPE_OAUTH_MISSING_SCOPE_ERROR,
+            STRIPE_OAUTH_MISSING_SCOPE_PATTERN: STRIPE_OAUTH_MISSING_SCOPE_SYNC_ERROR,
             # Restricted key is missing a read scope for the endpoint being synced (e.g. "Prices Read"
             # / 'plan_read'). The customer must add the scope in Stripe — retrying won't help. Surface
             # Stripe's raw message (None) since it names the exact scope to enable.
@@ -654,9 +661,8 @@ If automatic creation failed with a permissions error, the fix depends on how yo
                 # The scopes Stripe names here belong to the app, not to anything the user controls.
                 return (
                     False,
-                    f"The PostHog Stripe app doesn't have access to {', '.join(e.missing_permissions.keys())}, "
-                    "and reconnecting won't add it. To sync these tables, connect with a restricted API key "
-                    "that has read access to them, or turn them off.",
+                    f"The PostHog Stripe app doesn't have access to {', '.join(e.missing_permissions.keys())}. "
+                    f"{STRIPE_OAUTH_MISSING_SCOPE_NEXT_STEP}",
                 )
             # Stripe's verbose error (request id, status, headers) bloats the toast, so keep only the
             # resource names and the scope names Stripe says would allow the request.

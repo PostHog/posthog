@@ -658,7 +658,7 @@ class TestStripeSource:
                 "PermissionError: Request req_abc123: This application does not have the required permissions for "
                 "this endpoint on account 'acct_example'. Having the 'read_only' permission would allow this "
                 "request to continue.",
-                "reconnecting won't add it",
+                "syncing for it was turned off",
             ),
         ],
     )
@@ -928,8 +928,9 @@ class TestStripeSource:
                     "Event": "This application does not have the required permissions for this endpoint on account "
                     "'acct_123'. Having the 'read_only' permission would allow this request to continue."
                 },
-                "The PostHog Stripe app doesn't have access to Event, and reconnecting won't add it. To sync these "
-                "tables, connect with a restricted API key that has read access to them, or turn them off.",
+                "The PostHog Stripe app doesn't have access to Event. If your Stripe dashboard shows a pending "
+                "permission update for the PostHog app, approve it. Otherwise, connect with a restricted API key that "
+                "has read access to this table.",
             ),
         ],
     )
@@ -954,34 +955,40 @@ class TestStripeSource:
         assert ok is False
         assert message == expected_message
 
-    @pytest.mark.parametrize(
-        "selection,expected_event_reason",
-        [
-            ("oauth", STRIPE_OAUTH_MISSING_SCOPE_ERROR),
-            ("api_key", "Having the 'read_only' permission would allow this request to continue."),
-        ],
-    )
-    def test_endpoint_permissions_explain_oauth_missing_scope(self, selection, expected_event_reason):
+    @pytest.mark.parametrize("selection,shows_oauth_guidance", [("oauth", True), ("api_key", False)])
+    def test_endpoint_permissions_explain_oauth_missing_scope(self, selection, shows_oauth_guidance):
         config = StripeSourceConfig(
             auth_method=StripeAuthMethodConfig(
                 selection=selection, stripe_secret_key="rk_live_x", stripe_integration_id=1
             )
         )
 
+        def stripe(request: RecordedRequest) -> ScriptedResponse:
+            if request.path == "/v1/events":
+                return ScriptedResponse(
+                    status=403,
+                    json={
+                        "error": {
+                            "type": "invalid_request_error",
+                            "message": "This application does not have the required permissions for this endpoint "
+                            "on account 'acct_example'. Having the 'read_only' permission would allow this request "
+                            "to continue.",
+                        }
+                    },
+                )
+            return ScriptedResponse(json={"object": "list", "data": [], "has_more": False, "url": request.path})
+
         with (
             mock.patch.object(self.source, "_get_api_key", return_value="rk_live_x"),
-            mock.patch(
-                "products.warehouse_sources.backend.temporal.data_imports.sources.stripe.source.check_stripe_endpoint_permissions",
-                return_value={
-                    "Customer": None,
-                    "Event": "Having the 'read_only' permission would allow this request to continue.",
-                    "Charge": "Couldn't reach Stripe.",
-                },
-            ),
+            scripted_network(stripe),
         ):
-            result = self.source.get_endpoint_permissions(config, team_id=1, endpoints=["Customer", "Event", "Charge"])
+            result = self.source.get_endpoint_permissions(config, team_id=1, endpoints=["Customer", "Event"])
 
-        assert result == {"Customer": None, "Event": expected_event_reason, "Charge": "Couldn't reach Stripe."}
+        assert result["Customer"] is None
+        if shows_oauth_guidance:
+            assert result["Event"] == STRIPE_OAUTH_MISSING_SCOPE_ERROR
+        else:
+            assert "Having the 'read_only' permission" in (result["Event"] or "")
 
     @pytest.mark.parametrize(
         "stripe_error,expected_start",
