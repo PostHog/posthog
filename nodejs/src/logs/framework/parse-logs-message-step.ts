@@ -63,12 +63,13 @@ export function createParseLogsMessageStep<T extends LogsPipelineInput>(
 
             if (!team) {
                 // capture-logs has no Postgres access, so an unknown token is a client-input drop found only here.
-                logger.warn('team_not_found')
+                const reason = sentSecretKey ? 'secret_key_not_found' : 'team_not_found'
+                logger.warn(reason)
                 if (!sentSecretKey) {
                     context.unknownTokens?.record(token)
                 }
-                countDropped('team_not_found')
-                return drop('team_not_found')
+                countDropped(reason)
+                return drop(reason)
             }
             const publicToken = sentSecretKey ? team.api_token : token
 

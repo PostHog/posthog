@@ -16,7 +16,12 @@ import { Hub, Team } from '~/types'
 import { getDefaultTracesIngestionConsumerConfig } from '../config'
 import { INTERNAL_LOGS_HEADER, signInternalLogs } from '../internal-logs'
 import { LogRecord, encodeLogRecords } from '../log-record-avro'
-import { DEFAULT_LOGS_RETENTION_DAYS, LogsIngestionConsumer, logMessageDlqCounter } from '../logs-ingestion-consumer'
+import {
+    DEFAULT_LOGS_RETENTION_DAYS,
+    LogsIngestionConsumer,
+    logMessageDlqCounter,
+    logMessageDroppedCounter,
+} from '../logs-ingestion-consumer'
 import { LOGS_DLQ_OUTPUT, LOGS_OUTPUT, LogsDlqOutput, LogsOutput } from '../outputs/outputs'
 import { DEFAULT_TRACES_RETENTION_DAYS } from '../retention/tracing-config-cache'
 import { compileRuleSet } from '../sampling/compile-rules'
@@ -293,6 +298,7 @@ describe('LogsIngestionFrameworkConsumer', () => {
                 await startWithKeyLookup()
             }
             const record = jest.spyOn((consumer as any).unknownTokens, 'record')
+            const dropped = jest.spyOn(logMessageDroppedCounter, 'inc')
 
             await processAndWait(await createKafkaMessages(1, { token: digest, 'auth-type': 'from_sender' }))
 
@@ -308,6 +314,9 @@ describe('LogsIngestionFrameworkConsumer', () => {
                     : []
             )
             expect(record).not.toHaveBeenCalled()
+            if (!accepted) {
+                expect(dropped).toHaveBeenCalledWith({ reason: 'secret_key_not_found', team_id: 'unknown' })
+            }
         })
 
         it('sets no auth-type header for a public token', async () => {

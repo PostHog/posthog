@@ -516,6 +516,12 @@ describe('LogsIngestionConsumer', () => {
                     : []
             )
             expect(record).not.toHaveBeenCalled()
+            if (!hasTeam) {
+                expect(logMessageDroppedCounterSpy).toHaveBeenCalledWith({
+                    reason: 'secret_key_not_found',
+                    team_id: 'unknown',
+                })
+            }
         })
 
         it('sets no auth-type header for a public token', async () => {

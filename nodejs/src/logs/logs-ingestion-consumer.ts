@@ -1558,12 +1558,13 @@ export class LogsIngestionConsumer {
                         // service fault. capture-logs accepts any well-formed token shape and defers team
                         // resolution to here because it has no Postgres access, so this fires on every
                         // dropped message for a bad token. Already tracked via the metrics below.
-                        logger.warn('team_not_found')
+                        const reason = sentSecretKey ? 'secret_key_not_found' : 'team_not_found'
+                        logger.warn(reason)
                         if (!sentSecretKey) {
                             this.unknownTokens.record(token)
                         }
-                        logMessageDroppedCounter.inc({ reason: 'team_not_found', team_id: 'unknown' })
-                        recordLogMessageDropped('team_not_found', 'unknown')
+                        logMessageDroppedCounter.inc({ reason, team_id: 'unknown' })
+                        recordLogMessageDropped(reason, 'unknown')
                         return
                     }
                     const publicToken = sentSecretKey ? team.api_token : token
