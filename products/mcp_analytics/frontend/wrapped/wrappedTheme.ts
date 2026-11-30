@@ -38,18 +38,16 @@ export interface WrappedCardTheme {
     hoggie: Hoggie
 }
 
-// Each card is one solid brand color, the same in light and dark mode. Only these shades keep white text readable
-// (4.5:1 or better, darker coral 4.46:1), so the light brand colors (green, teal, lime, lemon, yellow) never fill
-// a card.
+// Each card is one bright brand color, the same in light and dark mode. White text holds 3:1 or better on all of
+// them, enough for the large type the cards use. Green, teal, lime, lemon and yellow fall below that, so they
+// never fill a card.
 const GROUNDS = {
+    blue: colors.blue.core,
     cobalt: colors.cobalt.core,
-    deepCobalt: colors.cobalt.darker,
     violet: colors.violet.core,
-    deepViolet: colors.violet.darker,
     purple: colors.purple.core,
-    deepPurple: colors.purple.darker,
-    blue: colors.blue.darker,
-    coral: colors.coral.darker,
+    tangerine: colors.tangerine.core,
+    coral: colors.coral.core,
 } as const
 
 const hoggies = {
@@ -95,10 +93,10 @@ export function hoggieReachesEdge(hoggie: Hoggie): boolean {
 // A card whose data has a mood (time of day, error rate, response time, personality) takes its color from the
 // data, so the same card reads differently for different servers.
 
-/** The sky at the busiest hour: a red sunrise, a blue day, a purple evening or a deep blue night. */
+/** The sky at the busiest hour: an orange sunrise, a blue day, a purple evening or a deep blue night. */
 export const RUSH_HOUR_THEMES: Record<DayPart, WrappedCardTheme> = {
     morning: {
-        background: GROUNDS.coral,
+        background: GROUNDS.tangerine,
         hoggie: hoggies.coffeeCup,
     },
     day: {
@@ -110,13 +108,13 @@ export const RUSH_HOUR_THEMES: Record<DayPart, WrappedCardTheme> = {
         hoggie: hoggies.campfire,
     },
     night: {
-        background: GROUNDS.deepCobalt,
+        background: GROUNDS.cobalt,
         // The agents worked the night shift while you slept. Not the owl, which the Night Owl personality shows.
         hoggie: hoggies.sleepy,
     },
 }
 
-/** Violet for a healthy year, deep purple for a bumpy one, red for a rough one. */
+/** Violet for a healthy year, orange for a bumpy one, red for a rough one. */
 export const RELIABILITY_THEMES: Record<ReliabilityTier, WrappedCardTheme> = {
     healthy: {
         background: GROUNDS.violet,
@@ -125,7 +123,7 @@ export const RELIABILITY_THEMES: Record<ReliabilityTier, WrappedCardTheme> = {
         hoggie: hoggies.doctor,
     },
     bumpy: {
-        background: GROUNDS.deepPurple,
+        background: GROUNDS.tangerine,
         hoggie: hoggies.construction,
     },
     rough: {
@@ -134,7 +132,7 @@ export const RELIABILITY_THEMES: Record<ReliabilityTier, WrappedCardTheme> = {
     },
 }
 
-/** Bright blue for quick answers, a calmer blue for steady ones, deep violet for slow ones. */
+/** Cobalt for quick answers, a lighter blue for steady ones, purple for slow ones. */
 export const SPEED_THEMES: Record<SpeedTier, WrappedCardTheme> = {
     fast: {
         background: GROUNDS.cobalt,
@@ -145,7 +143,7 @@ export const SPEED_THEMES: Record<SpeedTier, WrappedCardTheme> = {
         hoggie: hoggies.coolCar,
     },
     slow: {
-        background: GROUNDS.deepViolet,
+        background: GROUNDS.purple,
         hoggie: hoggies.hourglass,
     },
 }
@@ -165,12 +163,12 @@ export const ARCHETYPE_HOGGIES: Record<ArchetypeEnumApi, Hoggie> = {
 const ARCHETYPE_COLORS: Record<ArchetypeEnumApi, string> = {
     one_hit_wonder: GROUNDS.purple,
     swiss_army_knife: GROUNDS.cobalt,
-    night_owl: GROUNDS.deepCobalt,
+    night_owl: GROUNDS.violet,
     weekend_warrior: GROUNDS.blue,
-    speed_demon: GROUNDS.coral,
-    rocket: GROUNDS.deepViolet,
-    superhero: GROUNDS.deepPurple,
-    all_rounder: GROUNDS.violet,
+    speed_demon: GROUNDS.tangerine,
+    rocket: GROUNDS.violet,
+    superhero: GROUNDS.coral,
+    all_rounder: GROUNDS.purple,
 }
 
 export function archetypeTheme(archetype: ArchetypeEnumApi): WrappedCardTheme {
@@ -180,10 +178,10 @@ export function archetypeTheme(archetype: ArchetypeEnumApi): WrappedCardTheme {
     }
 }
 
-/** The poster, in the intro card's violet so the story ends the way it opens, with the personality's hedgehog. */
+/** The poster, in the intro card's blue so the story ends the way it opens, with the personality's hedgehog. */
 export function shareTheme(archetype: ArchetypeEnumApi): WrappedCardTheme {
     return {
-        background: GROUNDS.violet,
+        background: GROUNDS.blue,
         hoggie: ARCHETYPE_HOGGIES[archetype],
     }
 }
@@ -191,11 +189,11 @@ export function shareTheme(archetype: ArchetypeEnumApi): WrappedCardTheme {
 /** The theme for each card when it has no data of its own to pick one, and for the cards with one subject. */
 export const CARD_THEMES: Record<WrappedCardKey, WrappedCardTheme> = {
     intro: {
-        background: GROUNDS.violet,
+        background: GROUNDS.blue,
         hoggie: hoggies.party,
     },
     tool_calls: {
-        background: GROUNDS.blue,
+        background: GROUNDS.violet,
         hoggie: hoggies.phoneCall,
     },
     // The most-called tool is the year's top track, so the DJ plays it.
@@ -208,11 +206,11 @@ export const CARD_THEMES: Record<WrappedCardKey, WrappedCardTheme> = {
         hoggie: hoggies.ipad,
     },
     labs: {
-        background: GROUNDS.coral,
+        background: GROUNDS.tangerine,
         hoggie: hoggies.scientist,
     },
     models: {
-        background: GROUNDS.deepViolet,
+        background: GROUNDS.violet,
         hoggie: hoggies.robot,
     },
     rush_hour: RUSH_HOUR_THEMES.evening,

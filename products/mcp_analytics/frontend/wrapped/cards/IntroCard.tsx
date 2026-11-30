@@ -16,10 +16,10 @@ export function IntroCard({
     const plural = card.server_count > 1
     const Hoggie = CARD_THEMES.intro.hoggie
     return (
-        <WrappedCard cardKey="intro" kicker="MCP Wrapped" hideHoggie>
+        <WrappedCard cardKey="intro" kicker={`MCP Wrapped · ${year}`} hideHoggie>
             <div className="MCPWrapped__rise">
                 <div className="text-2xl font-semibold leading-tight">
-                    {projectName}'s MCP {plural ? 'servers' : 'server'} in
+                    {projectName} MCP {plural ? 'servers' : 'server'} in
                 </div>
                 <h2 className="m-0 text-8xl font-semibold leading-none tracking-tight tabular-nums">{year}</h2>
             </div>
@@ -30,7 +30,7 @@ export function IntroCard({
             </p>
             {/* The hedgehog takes the rest of the card, so the cover never has an empty half. */}
             <div className="MCPWrapped__pop relative flex min-h-0 flex-1 items-end justify-center">
-                <Hoggie className="MCPWrapped__hero-hoggie relative h-full max-h-72 w-auto" loading="eager" />
+                <Hoggie className="MCPWrapped__hero-hoggie relative h-full max-h-96 w-auto" loading="eager" />
             </div>
         </WrappedCard>
     )

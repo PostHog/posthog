@@ -76,7 +76,7 @@ export const ShareCard = forwardRef<HTMLDivElement, { cards: MCPWrappedCardsApi;
         return (
             <WrappedCard ref={ref} cardKey="share" kicker="MCP Wrapped · by PostHog" theme={theme} hideHoggie>
                 <h2 className="MCPWrapped__rise m-0 text-2xl font-semibold leading-tight [overflow-wrap:anywhere]">
-                    {projectName}'s MCP {cards.intro.server_count > 1 ? 'servers' : 'server'} in{' '}
+                    {projectName} MCP {cards.intro.server_count > 1 ? 'servers' : 'server'} in{' '}
                     {year}
                 </h2>
                 {/* The hedgehog takes the space the title and stats leave, so a long project or tool name shrinks
