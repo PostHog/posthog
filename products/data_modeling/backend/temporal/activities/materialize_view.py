@@ -242,7 +242,8 @@ def _adaptive_retry_base_delay(error: Exception) -> dt.timedelta | None:
 KILL_SWITCH_MAX_THREADS: dict[KillSwitchLevel, int] = {KillSwitchLevel.LIGHT: 16, KillSwitchLevel.FULL: 8}
 
 # Above this many files, the per-run compaction is worth its full-table rewrite. Below it, skipping
-# keeps an incremental run's cost proportional to the rows it changed rather than the table's size.
+# keeps an incremental run's cost proportional to the rows it changed, and spares a full refresh a
+# second pass over files that are already about one batch each.
 COMPACT_FILE_THRESHOLD = 200
 FULL_REFRESH_WRITER_PROPERTIES = deltalake.WriterProperties(compression="ZSTD", compression_level=4)
 
