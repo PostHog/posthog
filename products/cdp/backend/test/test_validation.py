@@ -12,6 +12,7 @@ import requests
 from parameterized import parameterized
 from prometheus_client import REGISTRY
 from rest_framework.exceptions import ValidationError
+from structlog.testing import capture_logs
 
 from posthog.hogql import ast
 
@@ -1885,13 +1886,14 @@ class TestLiquidValidationOnSave(SimpleTestCase):
         before = REGISTRY.get_sample_value("cdp_liquid_validation_skipped_total", {"reason": reason}) or 0.0
         with fake_liquid_validate_api() as api, fake_monotonic_clock() as clock:
             api.fail_next(failure)
-            with self.assertLogs("products.cdp.backend.validation", level="WARNING") as logs:
+            with capture_logs() as logs:
                 saved = self._save()
             assert saved["body"]["value"] == self.inputs["body"]["value"]
             assert [
-                (record.getMessage(), getattr(record, "reason", None), getattr(record, "team_id", None))
-                for record in logs.records
-            ] == [("liquid_validation_skipped", reason, 7)]
+                (entry.get("event"), entry.get("log_level"), entry.get("reason"), entry.get("team_id"))
+                for entry in logs
+                if entry.get("event") == "liquid_validation_skipped"
+            ] == [("liquid_validation_skipped", "warning", reason, 7)]
             after = REGISTRY.get_sample_value("cdp_liquid_validation_skipped_total", {"reason": reason}) or 0.0
             assert after == before + 1.0
 
@@ -1915,14 +1917,16 @@ class TestLiquidValidationOnSave(SimpleTestCase):
             )
             assert first_errors == {}
             clock.advance(6)
-            with self.assertLogs("products.cdp.backend.validation", level="WARNING") as logs:
+            with capture_logs() as logs:
                 after_budget_errors = liquid_template_errors(
                     self.schema,
                     {"body": {"value": {"event": {"name": BROKEN_LIQUID}}, "templating": "liquid"}},
                     shared_context,
                 )
             assert after_budget_errors == {}
-            assert [getattr(r, "reason", None) for r in logs.records] == ["budget_exceeded"]
+            assert [entry.get("reason") for entry in logs if entry.get("event") == "liquid_validation_skipped"] == [
+                "budget_exceeded"
+            ]
             assert len(api.received) == 1
         after = REGISTRY.get_sample_value("cdp_liquid_validation_skipped_total", {"reason": "budget_exceeded"}) or 0.0
         assert after == before + 1.0

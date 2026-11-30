@@ -20,6 +20,7 @@ from django.utils import timezone
 import requests
 from parameterized import parameterized
 from rest_framework import status
+from structlog.testing import capture_logs
 
 from posthog.api.tagged_item import set_tags_on_object
 from posthog.constants import AvailableFeature
@@ -422,13 +423,14 @@ class TestHogFlowAPI(APIBaseTest):
         flow = self._flow_with_stored_broken_liquid(HogFlow.State.DRAFT)
         with fake_liquid_validate_api() as api:
             api.fail_next(requests.Timeout("read timed out"))
-            with self.assertLogs("products.cdp.backend.validation", level="WARNING") as logs:
+            with capture_logs() as logs:
                 activated = self.client.patch(f"/api/projects/{self.team.id}/hog_flows/{flow.id}", {"status": "active"})
 
         assert activated.status_code == 200, activated.json()
         assert [
-            (getattr(r, "reason", None), getattr(r, "workflow_id", None), getattr(r, "action_id", None))
-            for r in logs.records
+            (entry.get("reason"), entry.get("workflow_id"), entry.get("action_id"))
+            for entry in logs
+            if entry.get("event") == "liquid_validation_skipped"
         ] == [("request_failed", str(flow.id), flow.actions[1]["id"])]
 
     @patch("products.workflows.backend.presentation.views.hog_flow.publish_resource_edited")

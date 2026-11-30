@@ -9,6 +9,7 @@ from typing import Any, Optional
 from django.db import models
 
 import requests
+import structlog
 from drf_spectacular.utils import extend_schema_field
 from prometheus_client import Counter
 from rest_framework import serializers
@@ -1243,6 +1244,9 @@ def _liquid_value_for_validation(schema: dict, value: Any) -> Any:
     return value
 
 
+_liquid_logger = structlog.get_logger(__name__)
+
+
 def _record_liquid_validation_skip(
     reason: str, context: dict, *, team_id: int | None = None, level: str = "warning", **details: Any
 ) -> None:
@@ -1254,7 +1258,7 @@ def _record_liquid_validation_skip(
         extra["workflow_id"] = workflow_id
     if action_id := context.get("action_id"):
         extra["action_id"] = action_id
-    getattr(logger, level)("liquid_validation_skipped", extra=extra)
+    getattr(_liquid_logger, level)("liquid_validation_skipped", **extra)
 
 
 def _pause_liquid_validation(reason: str, context: dict, *, team_id: int | None = None, **details: Any) -> None:
