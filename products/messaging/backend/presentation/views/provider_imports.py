@@ -150,6 +150,14 @@ class ImportStepProgressSerializer(serializers.Serializer):
     items_omitted = serializers.IntegerField(
         help_text="How many more objects there were than `items` holds. In the list of runs, this counts every object."
     )
+    total = serializers.IntegerField(
+        allow_null=True,
+        help_text="While the step runs, about how many records it reads in all, when an earlier step of the run read the same records. Null otherwise.",
+    )
+    seconds_left = serializers.IntegerField(
+        allow_null=True,
+        help_text="While the step runs, an estimate of the seconds it needs to read the rest of `total`, from its pace so far. Null until the step has a pace and a total.",
+    )
     skipped = serializers.BooleanField(
         help_text="True when the step completed without reading anything, because the key can't read it. `warnings` says why."
     )
@@ -250,8 +258,8 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         self._require_project_access("editor")
 
         data = request.validated_data
-        if "automations" in data["steps"]:
-            # Automations become workflow drafts, so they need the property access that editing a workflow needs.
+        if {"automations", "transactional"} & set(data["steps"]):
+            # Both create workflows, so they need the property access that editing a workflow needs.
             permission = CDPPropertyAccessPermission()
             if not permission.has_permission(request, self):
                 raise PermissionDenied(permission.message)

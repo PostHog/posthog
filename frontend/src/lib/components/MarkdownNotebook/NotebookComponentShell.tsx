@@ -46,6 +46,7 @@ import { useNotebookComponentRunStatus } from './componentRunStatus'
 import {
     NotebookComponentToolbarExtras,
     NotebookComponentToolbarExtrasContext,
+    NotebookTitleBadgeContext,
     withoutNotebookMenuIcons,
 } from './componentToolbarExtras'
 import { getNotebookObjectProp, getNotebookStringProp, isDiscussionCommentNode } from './documentModel'
@@ -148,6 +149,7 @@ export function NotebookComponentShell({
     const canToggleComponentPanels = mode === 'edit'
     const hasOpenComponentPanel = componentPanels.filters || componentPanels.results
     const [toolbarExtras, setToolbarExtras] = useState<NotebookComponentToolbarExtras | null>(null)
+    const [titleBadge, setTitleBadge] = useState<ReactNode>(null)
     const [runHandler, setRunHandler] = useState<NotebookComponentRunHandler | null>(null)
     const titleDisplay = getComponentTitleDisplay(node, definition)
     const toolbarTitle = getComponentToolbarTitle(node, definition, titleDisplay.label)
@@ -916,57 +918,62 @@ export function NotebookComponentShell({
                         </div>
                     ) : null}
                 </div>
-                {mode === 'edit' ? (
-                    isTitleEditable && isEditingTitle ? (
-                        <input
-                            className="MarkdownNotebook__component-toolbar-title MarkdownNotebook__component-toolbar-title--input"
-                            value={titleInputValue}
-                            placeholder={titlePlaceholder}
-                            aria-label="Component title"
-                            spellCheck={false}
-                            autoFocus
-                            onChange={(event) => setTitleDraft(event.target.value)}
-                            onBlur={() => {
-                                commitTitle()
-                                setIsEditingTitle(false)
-                            }}
-                            onKeyDown={handleTitleKeyDown}
-                        />
-                    ) : isTitleEditable ? (
-                        <button
-                            type="button"
-                            className="MarkdownNotebook__component-toolbar-title MarkdownNotebook__component-toolbar-title--button"
-                            title={resolvedTitle ?? titlePlaceholder}
-                            onClick={() => setIsEditingTitle(true)}
-                        >
-                            {resolvedTitle ?? (
-                                <span className="MarkdownNotebook__component-toolbar-title-placeholder">
-                                    {titlePlaceholder}
-                                </span>
-                            )}
-                        </button>
-                    ) : (
-                        <div className="MarkdownNotebook__component-toolbar-title-group">
-                            <button
-                                type="button"
-                                className="MarkdownNotebook__component-toolbar-title MarkdownNotebook__component-toolbar-title--button"
-                                title={resolvedTitle ?? titlePlaceholder}
-                                aria-expanded={hasOpenComponentPanel}
-                                onClick={toggleAllComponentPanels}
-                            >
-                                {resolvedTitle ?? titlePlaceholder}
-                            </button>
-                            {titleStatusTag}
-                        </div>
-                    )
-                ) : resolvedTitle ? (
-                    <div className="MarkdownNotebook__component-toolbar-title-group">
-                        <div className="MarkdownNotebook__component-toolbar-title" title={resolvedTitle}>
-                            {resolvedTitle}
-                        </div>
+                {(mode === 'edit' || resolvedTitle || titleBadge) && (
+                    <div
+                        className={clsx(
+                            'MarkdownNotebook__component-toolbar-title-group',
+                            titleBadge && 'MarkdownNotebook__component-toolbar-title-group--badged'
+                        )}
+                    >
+                        {mode === 'edit' ? (
+                            isTitleEditable && isEditingTitle ? (
+                                <input
+                                    className="MarkdownNotebook__component-toolbar-title MarkdownNotebook__component-toolbar-title--input"
+                                    value={titleInputValue}
+                                    placeholder={titlePlaceholder}
+                                    aria-label="Component title"
+                                    spellCheck={false}
+                                    autoFocus
+                                    onChange={(event) => setTitleDraft(event.target.value)}
+                                    onBlur={() => {
+                                        commitTitle()
+                                        setIsEditingTitle(false)
+                                    }}
+                                    onKeyDown={handleTitleKeyDown}
+                                />
+                            ) : isTitleEditable ? (
+                                <button
+                                    type="button"
+                                    className="MarkdownNotebook__component-toolbar-title MarkdownNotebook__component-toolbar-title--button"
+                                    title={resolvedTitle ?? titlePlaceholder}
+                                    onClick={() => setIsEditingTitle(true)}
+                                >
+                                    {resolvedTitle ?? (
+                                        <span className="MarkdownNotebook__component-toolbar-title-placeholder">
+                                            {titlePlaceholder}
+                                        </span>
+                                    )}
+                                </button>
+                            ) : (
+                                <button
+                                    type="button"
+                                    className="MarkdownNotebook__component-toolbar-title MarkdownNotebook__component-toolbar-title--button"
+                                    title={resolvedTitle ?? titlePlaceholder}
+                                    aria-expanded={hasOpenComponentPanel}
+                                    onClick={toggleAllComponentPanels}
+                                >
+                                    {resolvedTitle ?? titlePlaceholder}
+                                </button>
+                            )
+                        ) : resolvedTitle ? (
+                            <div className="MarkdownNotebook__component-toolbar-title" title={resolvedTitle}>
+                                {resolvedTitle}
+                            </div>
+                        ) : null}
+                        {titleBadge}
                         {titleStatusTag}
                     </div>
-                ) : null}
+                )}
                 {hasToolbarMenu || mode === 'edit' || showCollapseToggle ? (
                     <div className="MarkdownNotebook__component-actions">
                         {showCollapseToggle ? (
@@ -1026,15 +1033,17 @@ export function NotebookComponentShell({
                     {showViewPanel ? (
                         <div className="MarkdownNotebook__component-panel MarkdownNotebook__component-panel--results">
                             {ViewComponent ? (
-                                <NotebookComponentPanelErrorBoundary node={node} panel="results">
-                                    <ViewComponent
-                                        node={node}
-                                        mode="view"
-                                        notebookMode={mode}
-                                        updateProps={updateProps}
-                                        deleteNode={deleteNode}
-                                    />
-                                </NotebookComponentPanelErrorBoundary>
+                                <NotebookTitleBadgeContext.Provider value={setTitleBadge}>
+                                    <NotebookComponentPanelErrorBoundary node={node} panel="results">
+                                        <ViewComponent
+                                            node={node}
+                                            mode="view"
+                                            notebookMode={mode}
+                                            updateProps={updateProps}
+                                            deleteNode={deleteNode}
+                                        />
+                                    </NotebookComponentPanelErrorBoundary>
+                                </NotebookTitleBadgeContext.Provider>
                             ) : (
                                 <UnknownComponentView node={node} />
                             )}
