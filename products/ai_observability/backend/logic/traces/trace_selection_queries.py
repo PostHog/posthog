@@ -221,9 +221,7 @@ def counted_events(team: Team, selection: TraceSelection) -> ast.Expr:
 
 
 def _membership_events(team: Team, selection: TraceSelection, window: TraceWindow) -> ast.Expr:
-    return _event_condition(
-        team, replace(selection, window=window, filter_test_accounts=False, include_support_traces=True, search=None)
-    )
+    return counted_events(team, replace(selection, window=window))
 
 
 def _in_traces_holding(events: ast.Expr, holding: ast.Expr) -> ast.Expr:
@@ -272,8 +270,8 @@ def period_membership(
     `in_previous`, under the traces list's rules for each window. With `holding`, only the traces with an event
     `holding` matches, matched by a hash of the trace id, so a caller joins the rows back by the trace id itself.
 
-    It reads only the trace id, event and timestamp, so the test account filters and the support rule are left to
-    the rows a read counts, and every event of a trace sets its span. Leaves out the trace search."""
+    The test account filters and the support rule drop events before anything else, as in the traces list, so only
+    the events the list keeps set a trace's span and match its filters. Leaves out the trace search."""
     window = selection.window
     span = window if previous is None else TraceWindow(start=previous.start, end=window.end)
     events = [_membership_events(team, selection, span)]
