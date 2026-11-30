@@ -3,7 +3,7 @@ import crypto from 'node:crypto'
 import { env } from '@/lib/env'
 
 const HASH_SALT = crypto.createHash('sha256').update('posthog_mcp_salt').digest()
-const MAX_REMEMBERED_HASHES = 10_000
+const MAX_REMEMBERED_HASHES = 100_000
 const rememberedHashes = new Map<string, string>()
 
 // PBKDF2 blocks the event loop, so each pod remembers it per token. Redis keys user state by the output.
