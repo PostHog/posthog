@@ -1,4 +1,7 @@
+import json
 import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -33,6 +36,7 @@ from products.data_catalog.backend.logic.usage_uncovered import (
     _FoldedWindow,
     apply_drafts,
     confirm_merges,
+    draft_and_merge,
     draft_proposal,
     fetch_human_shape_pages,
     find_uncovered_into_snapshot,
@@ -60,6 +64,36 @@ def _index() -> CatalogIndex:
         CatalogMeasure(metric_id=SIGNUPS_ID, status=MetricStatus.APPROVED, created_at=AT, fingerprint=fingerprint)
         for fingerprint in extract_measures(SIGNUPS)
     )
+
+
+def _reply(body: dict[str, Any]) -> SimpleNamespace:
+    return SimpleNamespace(content=[SimpleNamespace(type="text", text=json.dumps(body))])
+
+
+class _Gateway:
+    def __init__(self, calls_with_consent: int) -> None:
+        self.calls: list[str] = []
+        self.calls_with_consent = calls_with_consent
+        self.messages = SimpleNamespace(create=self._create, stream=self._stream)
+
+    async def consent_holds(self) -> bool:
+        return len(self.calls) < self.calls_with_consent
+
+    async def _create(self, **_: Any) -> SimpleNamespace:
+        self.calls.append("draft")
+        return _reply(
+            {"keep": True, "name": "revenue", "description": "d", "definition": "SELECT 1", "merge_key": "revenue"}
+        )
+
+    @asynccontextmanager
+    async def _stream(self, **_: Any) -> AsyncIterator[SimpleNamespace]:
+        self.calls.append("merge check")
+        reply = _reply({"same": [["1", "2", "3"]]})
+
+        async def final_message() -> SimpleNamespace:
+            return reply
+
+        yield SimpleNamespace(get_final_message=final_message)
 
 
 class TestMeasureFolder(SimpleTestCase):
@@ -370,6 +404,44 @@ class TestDraftConsent(SimpleTestCase):
         assert build_client.called == may_draft
         assert [written.draft_name for written in write.call_args.kwargs["uncovered"]] == [expected_draft]
         assert [(row.key, row.name) for row in write.call_args.kwargs["suggested_metrics"]] == [("a", expected_draft)]
+
+    @parameterized.expand(
+        [
+            ("consent_stays", 99, ["draft", "draft", "draft", "merge check"], False),
+            ("consent_goes_during_the_drafts", 1, ["draft"], True),
+            ("consent_goes_before_the_merge_check", 3, ["draft", "draft", "draft"], True),
+        ]
+    )
+    def test_no_model_call_starts_after_consent_goes_away(
+        self, _name: str, calls_with_consent: int, expected_calls: list[str], expected_stopped: bool
+    ) -> None:
+        gateway = _Gateway(calls_with_consent)
+        candidates = [
+            UncoveredGroup(
+                fingerprint_digest=digest,
+                measure=f"sum(amount) {digest}",
+                outcome=ShapeOutcome.UNCOVERED,
+                matched_metric_id=None,
+                distinct_people=2,
+                built=2,
+                sample_sql=REVENUE,
+                draft_name=None,
+                draft_description=None,
+            )
+            for digest in ("a", "b", "c")
+        ]
+
+        drafted = asyncio.run(
+            draft_and_merge(
+                gateway,  # type: ignore[arg-type]
+                candidates=candidates,
+                stored={},
+                heartbeat=lambda: None,
+                may_continue=gateway.consent_holds,
+            )
+        )
+
+        assert (gateway.calls, drafted.stopped) == (expected_calls, expected_stopped)
 
     def test_a_failed_draft_keeps_its_group_and_only_shown_or_drafted_rows_keep_their_whole_query(self) -> None:
         long_sql = "SELECT count() FROM events WHERE " + "x = 1 AND " * 300 + "1"
