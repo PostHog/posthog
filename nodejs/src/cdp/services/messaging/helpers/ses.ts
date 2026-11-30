@@ -9,7 +9,7 @@ import { type EmailStatus, type EmailStatusReason } from '../email-status.servic
 import { removeWorkflowRunTag } from './link-tags'
 import { SesBounce, SesEventRecord, sanitizeSesField } from './ses-events'
 import { SnsEnvelope, SnsEnvelopeVerifier } from './sns-envelope'
-import { parseAddressList, unquoteMailbox } from './suppressed-recipients'
+import { unquoteMailbox } from './suppressed-recipients'
 import {
     EmailTrackingCodeSigner,
     MESSAGE_CREATED_HEADER_NAME,
@@ -138,27 +138,30 @@ const mailboxAddresses = (entries: string[]): Set<string> =>
 const toHeaderAddresses = (rec: SesEventRecord): Set<string> => mailboxAddresses(rec.mail.commonHeaders?.to ?? [])
 
 const reachesToRecipient = (to: Set<string>, addresses: string[]): boolean =>
-    [...mailboxAddresses(addresses)].some((address) => to.has(address))
+    addresses.some((address) => to.has(normalizeAddress(address)))
 
-const MAX_REPORTED_RECIPIENT_LENGTH = 512
+const MAX_PARSED_RECIPIENT_LENGTH = 512
 
-// Parsing a bare entry would unquote its local part twice, and parsing is super-linear, so only short named ones are.
-const reportedAddress = (entry: string): string | null => {
-    if (entry.length > MAX_REPORTED_RECIPIENT_LENGTH) {
+const singleMailbox = (entry: string): string | null => {
+    if (entry.length > MAX_PARSED_RECIPIENT_LENGTH) {
         return null
     }
-    if (!entry.trimEnd().endsWith('>')) {
+    const trimmed = entry.trimEnd()
+    if (!trimmed.endsWith('>')) {
         return unquoteMailbox(entry) || null
     }
-    const parsed = parseAddressList(entry)
-    return parsed.length === 1 ? parsed[0].email : null
+    const parsed = addressparser(entry, { flatten: true })
+    if (parsed.length !== 1 || !trimmed.endsWith(`<${parsed[0].address}>`)) {
+        return null
+    }
+    return unquoteMailbox(parsed[0].address) || null
 }
 
+const singleMailboxes = (entries: string[]): Set<string> =>
+    new Set(entries.flatMap((entry) => singleMailbox(entry)?.toLowerCase() ?? []))
+
 const reportsToRecipient = (to: Set<string>, entries: string[]): boolean =>
-    entries.some((entry) => {
-        const address = reportedAddress(entry)
-        return address !== null && to.has(address.toLowerCase())
-    })
+    entries.some((entry) => to.has(singleMailbox(entry)?.toLowerCase() ?? ''))
 
 const sesDeliveriesNotToRecipientCounter = new Counter({
     name: 'email_tracking_deliveries_not_to_recipient_total',
@@ -186,9 +189,9 @@ const sesRecipientsNotSentToCounter = new Counter({
 // SES reports a bounce or complaint recipient from the receiving server's report, which can name any address.
 // Only an address this send went to may change suppression state.
 export const sentToRecipients = <T extends { emailAddress: string }>(rec: SesEventRecord, recipients: T[]): T[] => {
-    const sentTo = mailboxAddresses(rec.mail.destination)
+    const sentTo = singleMailboxes(rec.mail.destination)
     const kept = recipients.flatMap((r) => {
-        const address = reportedAddress(r.emailAddress)
+        const address = singleMailbox(r.emailAddress)
         return address !== null && sentTo.has(address.toLowerCase()) ? [{ ...r, emailAddress: address }] : []
     })
     if (kept.length < recipients.length) {
@@ -840,7 +843,7 @@ export class SesWebhookHandler extends SnsEnvelopeVerifier {
             // older send can't erase a fresh bounce.
             if (suppressionAllowed && rec.eventType === 'Delivery') {
                 const emails = (rec.delivery.recipients ?? rec.mail.destination ?? []).flatMap(
-                    (entry) => reportedAddress(entry) ?? []
+                    (entry) => singleMailbox(entry) ?? []
                 )
                 if (emails.length > 0) {
                     deliveredRecipients.push({
