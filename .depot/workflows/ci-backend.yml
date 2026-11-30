@@ -241,7 +241,7 @@ jobs:
             # gate reads this output, so the label cannot reach them while the paths
             # filter says false. Nothing under .github/ is in the backend filter, so
             # a sharding or timing script change was untestable on its own PR.
-            backend: ${{ contains(github.event.pull_request.labels.*.name, 'run-ci-backend') && 'true' || ((steps.filter.outputs.backend || 'true') == 'true' || steps.filter.outputs.product_skills_read_at_runtime == 'true' || steps.filter.outputs.product_prompts_read_at_runtime == 'true') && 'true' || 'false' }}
+            backend: ${{ contains(github.event.pull_request.labels.*.name, 'run-ci-backend') && 'true' || ((steps.filter.outputs.backend || 'true') == 'true' || steps.filter.outputs.product_skills_read_at_runtime == 'true' || steps.filter.outputs.product_prompts_read_at_runtime == 'true' || steps.filter.outputs.core_markdown_read_at_runtime == 'true') && 'true' || 'false' }}
             timing_scripts: ${{ fromJSON(toJSON(steps.filter.outputs)).timing_scripts }}
             backend_files: ${{ steps.filter.outputs.backend_files }}
             migrations: ${{ steps.filter.outputs.migrations || 'true' }}
@@ -258,7 +258,7 @@ jobs:
             # The label has to reach discovery as well: `backend` alone only starts the
             # discover job, which then sees no legacy change and no affected product and
             # emits an empty matrix. A forced legacy change makes it test everything.
-            legacy: ${{ contains(github.event.pull_request.labels.*.name, 'run-ci-backend') && 'true' || (steps.filter.outputs.legacy || 'true') }}
+            legacy: ${{ contains(github.event.pull_request.labels.*.name, 'run-ci-backend') && 'true' || ((steps.filter.outputs.legacy || 'true') == 'true' || steps.filter.outputs.core_markdown_read_at_runtime == 'true') && 'true' || 'false' }}
             schema: ${{ steps.filter.outputs.schema || 'true' }}
             product_yamls: ${{ steps.filter.outputs.product_yamls || 'false' }}
             repo_invariants: ${{ steps.filter.outputs.repo_invariants || 'false' }}
@@ -306,6 +306,7 @@ jobs:
                       backend
                       product_skills_read_at_runtime
                       product_prompts_read_at_runtime
+                      core_markdown_read_at_runtime
                       legacy
                       schema
                       timing_scripts
@@ -475,6 +476,12 @@ jobs:
                         - 'products/**/prompts/**/*.md'
                         - '!products/*/frontend/**'
                         - '!products/desktop/**'
+                      # Core Markdown that Django reads at runtime, which the backend and legacy
+                      # filters' Markdown excludes veto. It sets `legacy` as well as `backend`,
+                      # because only a legacy edit runs Django for a file outside products/.
+                      # CORE_MARKDOWN_READ_AT_RUNTIME in turbo-discover.js lists the same files.
+                      core_markdown_read_at_runtime:
+                        - posthog/templates/llms_txt.md
                       legacy:
                         # Non-product backend code — when only products/ change,
                         # turbo-discover uses Turbo query affectedness to detect changed

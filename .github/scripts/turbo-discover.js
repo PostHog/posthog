@@ -403,6 +403,11 @@ function isProductPromptMarkdown(file) {
     return PRODUCT_PROMPT_MARKDOWN.test(file)
 }
 
+// Core Markdown that Django reads at runtime. posthog/views.py renders the llms.txt template.
+// Keep in step with the core_markdown_read_at_runtime filter in ci-backend.yml, which sets
+// LEGACY_CHANGED for these files.
+const CORE_MARKDOWN_READ_AT_RUNTIME = ['posthog/templates/llms_txt.md']
+
 const UNDECLARED_PRODUCT_INPUT = /^products\/([^/]+)\/(backend|skills)\/(.+)$/
 
 function isUndeclaredProductInput(file) {
@@ -1688,16 +1693,18 @@ function fallbackSelection(fallbackMode, reason, selection) {
 // Dagster code only through its own import, which the selector follows. That makes an empty Django
 // selection correct for such a diff. A deleted file has no imports left to follow, so it does not
 // qualify. Products and Markdown are not legacy edits, so they may sit beside the Dagster files.
+// The core Markdown that Django reads at runtime is the exception.
 function isDagsterOnlyLegacyEdit(changedFiles, fileExists) {
     if (!Array.isArray(changedFiles)) {
         return false
     }
     const isDagsterPython = (file) => file.startsWith('posthog/dags/') && file.endsWith('.py')
+    const isDocumentation = (file) => /\.mdx?$/.test(file) && !CORE_MARKDOWN_READ_AT_RUNTIME.includes(file)
     const dagsterFiles = changedFiles.filter(isDagsterPython)
     return (
         dagsterFiles.length > 0 &&
         dagsterFiles.every((file) => fileExists(file)) &&
-        changedFiles.every((file) => isDagsterPython(file) || file.startsWith('products/') || /\.mdx?$/.test(file))
+        changedFiles.every((file) => isDagsterPython(file) || file.startsWith('products/') || isDocumentation(file))
     )
 }
 

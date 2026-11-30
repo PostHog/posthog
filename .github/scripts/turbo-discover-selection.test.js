@@ -95,6 +95,17 @@ test('each distrusted input has its own reason, so telemetry can tell them apart
             },
             'empty_selection',
         ],
+        // Django renders this template, and the selector has no rule for it, so it selects no test.
+        [
+            {
+                dagsterOnlyLegacyEdit: isDagsterOnlyLegacyEdit(['posthog/dags/backfill.py', 'posthog/templates/llms_txt.md'], () => true),
+                selection: selectionFixture({
+                    snob: { status: 'ok' },
+                    combined: { count: 0, products: [], segments: segments() },
+                }),
+            },
+            'empty_selection',
+        ],
         [{ selection: selectionFixture({ durations: { total_seconds: 0, selected_seconds: 0, skipped_seconds: 0 } }) }, 'no_durations'],
         [{ selection: selectionFixture({ durations: undefined }) }, 'no_durations'],
     ]
@@ -214,6 +225,7 @@ test('only Dagster Python that still exists counts as a Dagster-only legacy edit
         [['posthog/dags/backfill.py'], true],
         [['posthog/dags/backfill.py', 'posthog/dags/README.md', 'products/foo/backend/bar.py'], true],
         [['posthog/dags/backfill.py', 'posthog/models/team.py'], false],
+        [['posthog/dags/backfill.py', 'posthog/templates/llms_txt.md'], false],
         [['posthog/dags/schedule.yaml'], false],
         [['posthog/dags/deleted_job.py'], false],
         [undefined, false],
