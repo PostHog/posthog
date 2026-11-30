@@ -109,8 +109,6 @@ rules:
           - '/usage_ingestion/test_*.py'
       owners: team-billing
     - match:
-          - '/async_migrations/examples/test_*.py'
-          - '/async_migrations/test/test_*.py'
           - '/local_bootstrap/test_*.py'
           - '/management/migration_profiling/test/test_*.py'
           - '/ownership/test/test_*.py'
