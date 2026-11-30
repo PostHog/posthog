@@ -19,7 +19,7 @@ import json
 import time
 import random
 import threading
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Iterable, Iterator
 from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -33,6 +33,21 @@ from posthog.dataclasses import frozen
 BATCH_TABLE = "sourcebatch"
 STATUS_TABLE = "sourcebatchstatus"
 LEASE_TABLE = "sourcegrouplease"
+
+# An owner takes a lease that is free, expired, or already its own. `acquired_at` restarts on a change of owner.
+LEASE_CLAIM_CONFLICT_SQL = f"""
+    ON CONFLICT (team_id, schema_id) DO UPDATE
+        SET owner_token = excluded.owner_token,
+            expires_at = excluded.expires_at,
+            acquired_at = CASE
+                WHEN {LEASE_TABLE}.owner_token = excluded.owner_token THEN {LEASE_TABLE}.acquired_at
+                ELSE now()
+            END,
+            updated_at = now()
+        WHERE {LEASE_TABLE}.expires_at < now()
+           OR {LEASE_TABLE}.owner_token = excluded.owner_token
+    RETURNING team_id, schema_id
+"""
 
 # Lock order for `sourcegrouplease`: a statement that locks more than one lease row
 # must take those locks in ascending (team_id, schema_id).
@@ -1831,17 +1846,7 @@ class BatchQueue:
                         INSERT INTO {LEASE_TABLE} (team_id, schema_id, owner_token, expires_at, acquired_at, updated_at)
                         SELECT team_id, schema_id, %(owner)s, now() + make_interval(secs => %(ttl)s), now(), now()
                         FROM candidate_groups
-                        ON CONFLICT (team_id, schema_id) DO UPDATE
-                            SET owner_token = excluded.owner_token,
-                                expires_at = excluded.expires_at,
-                                acquired_at = CASE
-                                    WHEN {LEASE_TABLE}.owner_token = excluded.owner_token THEN {LEASE_TABLE}.acquired_at
-                                    ELSE now()
-                                END,
-                                updated_at = now()
-                            WHERE {LEASE_TABLE}.expires_at < now()
-                               OR {LEASE_TABLE}.owner_token = excluded.owner_token
-                        RETURNING team_id, schema_id
+                        {LEASE_CLAIM_CONFLICT_SQL}
                     ),
                     window_info AS (
                         SELECT
@@ -2900,7 +2905,23 @@ class BatchQueue:
         statement holds stays in place and expires after its TTL, so the delete
         never waits into the connection's statement timeout.
         """
-        pairs = sorted({(b.team_id, b.schema_id) for b in batches})
+        await BatchQueue.unlock_groups(
+            conn,
+            groups={(b.team_id, b.schema_id) for b in batches},
+            owner_token=owner_token,
+            skip_locked=skip_locked,
+        )
+
+    @staticmethod
+    async def unlock_groups(
+        conn: psycopg.AsyncConnection[Any],
+        *,
+        groups: Iterable[tuple[int, str]],
+        owner_token: str,
+        skip_locked: bool = False,
+    ) -> None:
+        """Release the leases of ``groups`` held by ``owner_token``. See :meth:`unlock_for_batches`."""
+        pairs = sorted(set(groups))
         if not pairs:
             return
         team_ids = [team_id for team_id, _ in pairs]
