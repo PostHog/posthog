@@ -25,6 +25,7 @@ from products.workflows.backend.facade.enums import (
     WorkflowImportStatus,
 )
 from products.workflows.backend.facade.workflow_imports import import_for_workflow
+from products.workflows.backend.presentation.cloud_only import WorkflowsCloudOnly
 from products.workflows.backend.presentation.views.workflow_import_drafts import import_campaigns
 
 MAX_CAMPAIGNS_PER_IMPORT = 50
@@ -238,6 +239,7 @@ class WorkflowImportRecordSerializer(serializers.Serializer):
 
 
 class WorkflowImportViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
+    permission_classes = [WorkflowsCloudOnly]
     scope_object = "hog_flow"
     serializer_class = WorkflowImportRequestSerializer
     scope_object_read_actions = ["for_workflow"]

@@ -33,6 +33,7 @@ from products.messaging.backend.facade.provider_imports import (
     list_provider_import_runs,
     start_provider_import,
 )
+from products.messaging.backend.presentation.cloud_only import WorkflowsCloudOnly
 
 
 class ImportStepOptionSerializer(serializers.Serializer):
@@ -195,6 +196,7 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     A run executes outside the request, so a long provider list does not time out. Poll a run to show its progress.
     """
 
+    permission_classes = [WorkflowsCloudOnly]
     scope_object = "hog_flow"
     serializer_class = _FallbackSerializer
 

@@ -33,6 +33,7 @@ from products.messaging.backend.facade.transactional_email import (
     UploadQuotaExceeded,
     prepare_attachment_uploads,
 )
+from products.messaging.backend.presentation.cloud_only import WorkflowsCloudOnly
 from products.messaging.backend.presentation.views.code_send_fields import (
     MAX_ATTACHMENTS,
     MESSAGE_LIMIT,
@@ -269,7 +270,7 @@ class AttachmentUploadTeamSustainedThrottle(ProjectSecretApiKeyTeamRateThrottle)
 
 class MessagingAttachmentsViewSet(RequestBodyCapMixin, TeamAndOrgViewSetMixin, viewsets.ViewSet):
     scope_object = "hog_flow"
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, WorkflowsCloudOnly]
     authentication_classes = [ProjectSecretAPIKeyAuthentication]
     psak_allowed_actions = ["uploads"]
     records_have_object_access_rules = False

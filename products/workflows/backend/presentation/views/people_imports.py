@@ -13,6 +13,7 @@ from products.workflows.backend.facade.people_import import (
     PeopleImportInvalid,
     start_people_import,
 )
+from products.workflows.backend.presentation.cloud_only import WorkflowsCloudOnly
 
 
 class PeopleImportCreateSerializer(serializers.Serializer):
@@ -42,6 +43,7 @@ class PeopleImportSerializer(serializers.Serializer):
 
 
 class WorkflowPeopleImportViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
+    permission_classes = [WorkflowsCloudOnly]
     # The import creates a cohort and sets person properties, so it needs both write scopes.
     scope_object = "cohort"
     required_scopes = ["cohort:write", "person:write"]

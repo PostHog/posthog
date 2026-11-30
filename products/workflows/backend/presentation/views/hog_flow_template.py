@@ -31,6 +31,7 @@ from products.workflows.backend.facade.templates import (
     update_template,
 )
 from products.workflows.backend.facade.workflows import SUPPORTED_ACTION_TYPES, WORKFLOW_SAFE_INTERNAL_EVENTS
+from products.workflows.backend.presentation.cloud_only import WorkflowsCloudOnly
 from products.workflows.backend.presentation.views.hog_flow_fields import (
     HogFlowActionTypeField,
     HogFlowConditionFiltersSerializer,
@@ -275,7 +276,7 @@ _TEMPLATE_ID_PARAMETER = OpenApiParameter(
 class HogFlowTemplateViewSet(TeamAndOrgViewSetMixin, LogEntryMixin, viewsets.GenericViewSet):
     scope_object = "INTERNAL"
     serializer_class = HogFlowTemplateSerializer
-    permission_classes = [PreventGlobalTemplateDatabaseOperations]
+    permission_classes = [PreventGlobalTemplateDatabaseOperations, WorkflowsCloudOnly]
     log_source = "hog_flow_template"
     app_source = "hog_flow_template"
     http_method_names = ["get", "post", "put", "patch", "delete", "head", "options"]
@@ -429,7 +430,7 @@ class PublicHogFlowTemplateViewSet(
     Global templates are now loaded from code files instead of the database.
     """
 
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [permissions.AllowAny, WorkflowsCloudOnly]
     serializer_class = HogFlowTemplateSerializer
 
     def list(self, request, *args, **kwargs):

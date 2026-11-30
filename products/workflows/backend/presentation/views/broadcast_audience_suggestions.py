@@ -19,6 +19,7 @@ from products.workflows.backend.facade.audience_suggestions import (
     needs_new_generation,
     start_audience_suggestions,
 )
+from products.workflows.backend.presentation.cloud_only import WorkflowsCloudOnly
 from products.workflows.backend.presentation.views.workflow_data_suggestions import (
     DataSuggestionGenerateRequestSerializer,
     DataSuggestionsStatus,
@@ -74,6 +75,7 @@ class AudienceSuggestionsResponseSerializer(serializers.Serializer):
 class BroadcastAudienceSuggestionsViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     """Broadcast audiences written by AI from the project's own events. Both calls are free for the customer."""
 
+    permission_classes = [WorkflowsCloudOnly]
     scope_object = "hog_flow"
     requires_resource_level_access = True
     scope_object_read_actions = ["current"]

@@ -25,6 +25,7 @@ from products.messaging.backend.facade.suppression import (
     list_active_suppressions,
     remove_suppressions,
 )
+from products.messaging.backend.presentation.cloud_only import WorkflowsCloudOnly
 
 MAX_BULK_SUPPRESSION_ENTRIES = 1000
 
@@ -184,6 +185,7 @@ class MessageSuppressionViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     user. This viewset lets users see and edit the list for full visibility.
     """
 
+    permission_classes = [WorkflowsCloudOnly]
     scope_object = "hog_flow"
     # Custom actions must declare their write status so TeamAndOrgViewSetMixin's AccessControlPermission
     # checks hog_flow:write on the mutating endpoints. `suppressions` and the removals also need person:read in their

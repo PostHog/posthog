@@ -38,6 +38,7 @@ from products.workflows.backend.facade.data_suggestions import (
     start_data_suggestions,
     start_event_workflows,
 )
+from products.workflows.backend.presentation.cloud_only import WorkflowsCloudOnly
 from products.workflows.backend.presentation.views.data_suggestion_drafts import save_draft, validated_draft
 
 logger = structlog.get_logger(__name__)
@@ -209,6 +210,7 @@ class EventWorkflowsBuildResponseSerializer(serializers.Serializer):
 class WorkflowDataSuggestionsViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     """Workflow ideas written by AI from the project's own events. Both calls are free for the customer."""
 
+    permission_classes = [WorkflowsCloudOnly]
     scope_object = "hog_flow"
     # These actions read the whole project and create drafts, so access to a single workflow is not enough.
     requires_resource_level_access = True

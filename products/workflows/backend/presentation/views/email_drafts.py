@@ -20,6 +20,7 @@ from products.workflows.backend.facade.email_drafts import (
     EmailDraftSourceNotFound,
     write_email_draft,
 )
+from products.workflows.backend.presentation.cloud_only import WorkflowsCloudOnly
 
 # The draft is written from the source entity, so reading it needs the same access as opening it.
 _SOURCE_RESOURCE: dict[EmailDraftSource, APIScopeObject] = {
@@ -60,6 +61,7 @@ class EmailDraftSerializer(serializers.Serializer):
 
 
 class WorkflowEmailDraftViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
+    permission_classes = [WorkflowsCloudOnly]
     scope_object = "hog_flow"
     serializer_class = EmailDraftRequestSerializer
 

@@ -30,6 +30,7 @@ from products.workflows.backend.facade.push_token_import import (
     latest_push_token_import,
     start_push_token_import,
 )
+from products.workflows.backend.presentation.cloud_only import WorkflowsCloudOnly
 
 
 @extend_schema_field(OpenApiTypes.BINARY)
@@ -102,7 +103,7 @@ class PushTokenImportViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     scope_object = "integration"
     scope_object_read_actions = ["retrieve", "latest"]
     scope_object_write_actions = ["create", "cancel", "import_unknown_persons"]
-    permission_classes = [TeamMemberAdminManagementPermission]
+    permission_classes = [TeamMemberAdminManagementPermission, WorkflowsCloudOnly]
     parser_classes = [MultiPartParser, FormParser]
     serializer_class = PushTokenImportSerializer
 

@@ -21,6 +21,7 @@ export const manifest: ProductManifest = {
             name: 'Workflows',
             iconType: 'workflows',
             projectBased: true,
+            cloudOnly: true,
             description: 'Automate user communication and internal processes',
             docsHref: 'https://posthog.com/docs/workflows',
         },
@@ -29,18 +30,21 @@ export const manifest: ProductManifest = {
             name: 'Workflows',
             iconType: 'workflows',
             projectBased: true,
+            cloudOnly: true,
         },
         WorkflowsLibraryTemplate: {
             import: () => import('./frontend/TemplateLibrary/MessageTemplate'),
             name: 'Workflows',
             iconType: 'workflows',
             projectBased: true,
+            cloudOnly: true,
         },
         Broadcasts: {
             import: () => import('./frontend/Broadcasts/BroadcastsScene'),
             name: 'Broadcasts',
             iconType: 'broadcasts',
             projectBased: true,
+            cloudOnly: true,
             description: 'Send a one-time or scheduled email to a group of people',
         },
         Broadcast: {
@@ -48,6 +52,7 @@ export const manifest: ProductManifest = {
             name: 'Broadcasts',
             iconType: 'broadcasts',
             projectBased: true,
+            cloudOnly: true,
             description: 'Send a one-time or scheduled email to a group of people',
         },
         Transactional: {
@@ -55,6 +60,7 @@ export const manifest: ProductManifest = {
             name: 'Transactional',
             iconType: 'transactional',
             projectBased: true,
+            cloudOnly: true,
             description: 'Send emails from your code with one API call',
         },
         TransactionalEmailLogEntry: {
@@ -62,18 +68,21 @@ export const manifest: ProductManifest = {
             name: 'Transactional',
             iconType: 'transactional',
             projectBased: true,
+            cloudOnly: true,
         },
         TransactionalCodeEmail: {
             import: () => import('./frontend/Transactional/code/CodeEmailScene'),
             name: 'Transactional',
             iconType: 'transactional',
             projectBased: true,
+            cloudOnly: true,
         },
         WorkflowsEmailDomain: {
             import: () => import('./frontend/Channels/EmailDomain/EmailDomainScene'),
             name: 'Workflows',
             iconType: 'workflows',
             projectBased: true,
+            cloudOnly: true,
         },
     },
     routes: {

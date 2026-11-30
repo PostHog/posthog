@@ -13,6 +13,7 @@ from posthog.models.organization import OrganizationMembership
 
 from products.workflows.backend.facade.enums import EMAIL_TRACKING_CONSENT_MODE_CHOICES
 from products.workflows.backend.facade.team_extension import TeamWorkflowsConfig
+from products.workflows.backend.presentation.cloud_only import WorkflowsCloudOnly
 
 
 class WorkflowSendingRulesSerializer(serializers.Serializer):
@@ -68,6 +69,7 @@ class WorkflowSendingRulesSerializer(serializers.Serializer):
 class WorkflowSendingRulesViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     """The project-wide rules every workflow and broadcast follows when it sends a message."""
 
+    permission_classes = [WorkflowsCloudOnly]
     scope_object = "project"
     scope_object_read_actions = ["current"]
     scope_object_write_actions = ["update_current"]

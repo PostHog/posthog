@@ -110,6 +110,7 @@ from products.messaging.backend.facade.transactional_email import (
     sync_transactional_workflow,
     transactional_email_stage,
 )
+from products.messaging.backend.presentation.cloud_only import WorkflowsCloudOnly
 from products.messaging.backend.presentation.views.code_send_fields import (
     CODE_SEND_EXTRA_FIELDS,
     MESSAGE_LIMIT,
@@ -1468,7 +1469,7 @@ class MessageTemplatesViewSet(
     viewsets.ModelViewSet,
 ):
     scope_object = "hog_flow"
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, WorkflowsCloudOnly]
     # `design` is a custom write action; list it so programmatic callers (MCP/personal API key) get hog_flow:write
     # checked instead of being rejected as an action with no declared scope.
     scope_object_write_actions = [
@@ -1821,7 +1822,7 @@ class MessageTemplatesViewSet(
 
 class MessagingSendViewSet(TransactionalEmailSendMixin, TeamAndOrgViewSetMixin, viewsets.ViewSet):
     scope_object = "hog_flow"
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, WorkflowsCloudOnly]
     authentication_classes = [ProjectSecretAPIKeyAuthentication]
     psak_allowed_actions = ["email"]
     transactional_email_send_actions: tuple[str, ...] = ("email",)

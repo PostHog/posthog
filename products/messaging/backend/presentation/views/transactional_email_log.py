@@ -34,6 +34,7 @@ from products.messaging.backend.facade.transactional_email_log import (
     transactional_email_stats,
     transactional_email_stats_over_time,
 )
+from products.messaging.backend.presentation.cloud_only import WorkflowsCloudOnly
 from products.messaging.backend.presentation.query_concurrency import query_concurrency_slots
 from products.messaging.backend.presentation.views.message_templates import (
     require_email_impact,
@@ -330,6 +331,7 @@ class _PageSchema(AutoSchema):
 
 
 class TransactionalEmailLogViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
+    permission_classes = [WorkflowsCloudOnly]
     schema = _PageSchema()
     scope_object = "hog_flow"
     scope_object_read_actions = ["list", "retrieve", "activity", "stats", "stats_over_time", "results", "impact"]

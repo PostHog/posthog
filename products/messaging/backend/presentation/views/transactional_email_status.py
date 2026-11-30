@@ -26,6 +26,7 @@ from products.messaging.backend.facade.transactional_email import (
     is_idempotency_key,
     keyed_message_id,
 )
+from products.messaging.backend.presentation.cloud_only import WorkflowsCloudOnly
 from products.messaging.backend.presentation.views.message_templates import (
     TRANSACTIONAL_EMAIL_STATUS_SCOPE,
     require_email_status_read,
@@ -110,7 +111,7 @@ class TransactionalEmailReadTeamSustainedThrottle(ProjectSecretApiKeyTeamRateThr
 class MessagingEmailsViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     scope_object = "hog_flow"
     required_scopes = [TRANSACTIONAL_EMAIL_STATUS_SCOPE]
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, WorkflowsCloudOnly]
     authentication_classes = [ProjectSecretAPIKeyAuthentication]
     psak_allowed_actions = ["retrieve", "lookup"]
 

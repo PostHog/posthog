@@ -14,6 +14,7 @@ from products.workflows.backend.facade.sandbox_email import (
     sandbox_sender_status,
     set_up_sandbox_sender,
 )
+from products.workflows.backend.presentation.cloud_only import WorkflowsCloudOnly
 
 
 class WorkflowEmailSandboxStatusSerializer(serializers.Serializer):
@@ -43,6 +44,7 @@ class WorkflowEmailSandboxProvisionSerializer(serializers.Serializer):
 class WorkflowEmailSandboxViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     """The PostHog test sender, which sends workflow email to organization members before a domain is verified."""
 
+    permission_classes = [WorkflowsCloudOnly]
     scope_object = "hog_flow"
     requires_resource_level_access = True
     scope_object_write_actions = ["status", "provision"]

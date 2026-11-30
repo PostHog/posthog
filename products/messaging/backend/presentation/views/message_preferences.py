@@ -26,6 +26,7 @@ from products.messaging.backend.facade.preferences import (
     list_opt_outs,
     remove_opt_out,
 )
+from products.messaging.backend.presentation.cloud_only import WorkflowsCloudOnly
 
 MAX_BULK_OPT_OUT_ENTRIES = 1000
 UNSAFE_FILENAME_CHARACTERS = re.compile(r"[^A-Za-z0-9_-]+")
@@ -168,6 +169,7 @@ class MessagePreferencesViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     two-way preference center needs both `add_opt_out` and `remove_opt_out`.
     """
 
+    permission_classes = [WorkflowsCloudOnly]
     scope_object = "hog_flow"
     # Every action here is a custom @action, so none of them match the default read/write action
     # names — an action listed in neither gets no scope mapping and APIScopePermission rejects

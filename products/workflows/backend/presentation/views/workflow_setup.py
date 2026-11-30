@@ -13,6 +13,7 @@ from posthog.utils import absolute_uri
 from products.workflows.backend.facade.contracts import SetupStep
 from products.workflows.backend.facade.enums import SetupStepKey
 from products.workflows.backend.facade.setup_status import email_sending_paused, get_setup_steps
+from products.workflows.backend.presentation.cloud_only import WorkflowsCloudOnly
 
 # The steps an email can't send without. The rest make sending safer or faster but never block it.
 _REQUIRED_TO_SEND = (SetupStepKey.CHANNEL, SetupStepKey.DOMAIN)
@@ -93,6 +94,7 @@ class WorkflowSetupStatusSerializer(serializers.Serializer):
 class WorkflowSetupViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     """Whether a project is set up to send messages from workflows."""
 
+    permission_classes = [WorkflowsCloudOnly]
     scope_object = "hog_flow"
     # The status reads the whole project, so access to a single workflow is not enough.
     requires_resource_level_access = True

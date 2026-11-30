@@ -24,6 +24,7 @@ from products.messaging.backend.facade.workflow_email_log import (
     get_workflow_email_activity,
     list_workflow_emails,
 )
+from products.messaging.backend.presentation.cloud_only import WorkflowsCloudOnly
 from products.messaging.backend.presentation.query_concurrency import query_concurrency_slots
 from products.messaging.backend.presentation.views.transactional_email_log import (
     TransactionalEmailActivitySerializer,
@@ -110,6 +111,7 @@ def _send_data(send: WorkflowEmailSend) -> dict[str, Any]:
 
 
 class WorkflowEmailLogViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
+    permission_classes = [WorkflowsCloudOnly]
     schema = _PageSchema()
     scope_object = "hog_flow"
     scope_object_read_actions = ["list", "retrieve", "activity"]

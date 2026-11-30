@@ -37,6 +37,7 @@ from products.messaging.backend.facade.supabase_auth_emails import (
     save_settings,
     template_workflow_ids,
 )
+from products.messaging.backend.presentation.cloud_only import WorkflowsCloudOnly
 from products.workflows.backend.facade.api import WorkflowAccessDenied, WorkflowNotFound
 from products.workflows.backend.facade.workflows import get_workflow
 
@@ -138,6 +139,7 @@ class SupabaseAuthEmailSettingsUpdateSerializer(serializers.Serializer):
 class SupabaseAuthEmailsViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     """Send a Supabase project's auth emails through transactional email templates."""
 
+    permission_classes = [WorkflowsCloudOnly]
     scope_object = "hog_flow"
     scope_object_read_actions = ["get_settings"]
     scope_object_write_actions = ["update_settings", "disconnect", "starter_templates"]

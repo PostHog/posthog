@@ -32,6 +32,7 @@ from products.messaging.backend.facade.contracts import (
     CodeManagedEmail,
     CodeManagedEmailNotFound,
 )
+from products.messaging.backend.presentation.cloud_only import WorkflowsCloudOnly
 from products.messaging.backend.presentation.views.message_templates import require_email_status_read
 from products.workflows.backend.facade.api import (
     WorkflowAccessDenied,
@@ -142,6 +143,7 @@ class CodeEmailSourceSearchUnavailableError(exceptions.APIException):
 
 
 class TransactionalCodeEmailViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
+    permission_classes = [WorkflowsCloudOnly]
     scope_object = "hog_flow"
     scope_object_read_actions = ["list", "retrieve"]
     scope_object_write_actions = ["partial_update"]

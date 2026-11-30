@@ -1,13 +1,7 @@
-from django.conf import settings
-
-from rest_framework.permissions import BasePermission
-from rest_framework.request import Request
-from rest_framework.views import APIView
-
-from posthog.cloud_utils import is_hobby
+from posthog.permissions import CloudOnlyPermission
 
 
-class ReplayVisionCloudOnly(BasePermission):
+class ReplayVisionCloudOnly(CloudOnlyPermission):
     """Refuse every replay vision request on a self-hosted install.
 
     A scan needs the AI gateway and the recording rasterizer worker, and self-hosted installs run
@@ -16,6 +10,3 @@ class ReplayVisionCloudOnly(BasePermission):
     """
 
     message = "Replay vision is only available on PostHog Cloud."
-
-    def has_permission(self, request: Request, view: APIView) -> bool:
-        return not (is_hobby() and not settings.TEST)

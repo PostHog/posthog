@@ -38,6 +38,7 @@ from products.messaging.backend.facade.customerio import (
     save_track_config,
     save_webhook_config,
 )
+from products.messaging.backend.presentation.cloud_only import WorkflowsCloudOnly
 
 
 class MessageCategorySerializer(serializers.Serializer):
@@ -142,6 +143,7 @@ class MessageCategoryViewSet(
     ForbidDestroyModel,
     viewsets.ModelViewSet,
 ):
+    permission_classes = [WorkflowsCloudOnly]
     scope_object = "hog_flow"
     # Categories are team-wide and belong to no single workflow. Without this, a member with access
     # to one workflow could read and rewrite every category, because the permission falls back to

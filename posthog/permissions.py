@@ -3,6 +3,7 @@ import uuid
 from collections.abc import Iterable
 from typing import Any, Optional, cast
 
+from django.conf import settings
 from django.core.cache import cache
 from django.core.exceptions import ImproperlyConfigured
 from django.db.models import Model
@@ -28,7 +29,7 @@ from posthog.auth import (
     WorkloadAccessTokenAuthentication,
     is_mcp_request,
 )
-from posthog.cloud_utils import is_cloud
+from posthog.cloud_utils import is_cloud, is_hobby
 from posthog.constants import AvailableFeature
 from posthog.exceptions import Conflict, EnterpriseFeatureException, InsufficientScope, PaidFeatureException
 from posthog.helpers.two_factor_session import enforce_two_factor
@@ -178,6 +179,13 @@ class SingleTenancyOrAdmin(BasePermission):
 
     def has_permission(self, request, view):
         return not is_cloud() or request.user.is_staff
+
+
+class CloudOnlyPermission(BasePermission):
+    message = "This product is only available on PostHog Cloud."
+
+    def has_permission(self, request: Request, view: APIView) -> bool:
+        return settings.TEST or not is_hobby()
 
 
 class OrganizationMemberPermissions(BasePermission):

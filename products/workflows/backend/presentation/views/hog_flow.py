@@ -391,6 +391,7 @@ from products.workflows.backend.facade.writes import (
     trigger_has_audience,
     update_workflow,
 )
+from products.workflows.backend.presentation.cloud_only import WorkflowsCloudOnly
 from products.workflows.backend.presentation.views.graph_operations import apply_graph_operations
 from products.workflows.backend.presentation.views.graph_validation import validate_graph
 from products.workflows.backend.presentation.views.hog_flow_batch_job import (
@@ -5882,6 +5883,7 @@ class HogFlowViewSet(
     AppMetricsMixin,
     viewsets.ModelViewSet,
 ):
+    permission_classes = [WorkflowsCloudOnly]
     scope_object = "hog_flow"
     scope_object_read_actions = [
         "list",
