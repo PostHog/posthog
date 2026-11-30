@@ -124,11 +124,7 @@ class WorklistDictionary(Dictionary):
 def _snapshot_deleted_sessions(
     client: Client, worklist: WorklistTable, config: ReplayMetadataPurgeConfig, log_settings: dict[str, str]
 ) -> int:
-    query_settings = {
-        "max_execution_time": config.max_execution_time,
-        "max_memory_usage": config.max_memory_usage,
-        **log_settings,
-    }
+    caps = {"max_execution_time": config.max_execution_time, "max_memory_usage": config.max_memory_usage}
     team_filter = f" AND team_id IN ({', '.join(str(int(t)) for t in config.team_ids)})" if config.team_ids else ""
     # A marker's min_first_timestamp is its deletion time, so the bound on it prunes the newer partitions
     # without dropping a session that HAVING would keep.
@@ -144,9 +140,9 @@ def _snapshot_deleted_sessions(
         LIMIT %(max_sessions)s
         """,
         {"run_id": worklist.run_id, "grace_period_days": config.grace_period_days, "max_sessions": config.max_sessions},
-        settings=query_settings,
+        settings={**caps, **log_settings},
     )
-    return worklist.distinct_key_count(client, settings=query_settings)
+    return worklist.distinct_key_count(client, settings=caps)
 
 
 def _count_dictionary(client: Client, dictionary: WorklistDictionary) -> int:
@@ -258,7 +254,10 @@ def _delete_and_verify(
         reuse_since=_mutation_reuse_floor(cluster),
     ).run_on_shards(cluster)
 
-    query_settings = {"max_execution_time": run.config.max_execution_time, **settings_with_log_comment(context)}
+    query_settings: dict[str, str | int] = {
+        "max_execution_time": run.config.max_execution_time,
+        **settings_with_log_comment(context),
+    }
     surviving = cluster.any_host_by_role(
         partial(_count_readable_rows, dictionary=dictionary, predicate=rows, query_settings=query_settings),
         NodeRole.DATA,
