@@ -30,6 +30,7 @@ import { TeamPublicType, TeamType, UserType } from '~/types'
 
 import type { ProductPushCampaignApi } from 'products/growth/frontend/generated/api.schemas'
 import { signalsReportsList, signalsReportsRetrieve } from 'products/signals/frontend/generated/api'
+import type { SignalReportListApi } from 'products/signals/frontend/generated/api.schemas'
 import {
     NO_TODAY_REPORT_RANKING,
     TodayReportList,
@@ -57,6 +58,8 @@ import {
     type TodayForYouRows,
     type TodayProductPush,
 } from './todayForYouRows'
+import type { TodayForYouSource, TodayPulseBrief } from './todayForYouSources'
+import { todayForYouSourcesLogic } from './todayForYouSourcesLogic'
 import { greetingFor } from './todayGreeting'
 import { todayHighlightsLogic } from './todayHighlightsLogic'
 import { JumpBackObject, jumpBackObjectsForHome, objectKey } from './todayRecentObjects'
@@ -191,6 +194,9 @@ export interface todayLogicValues {
     scoutNamesBySkill: Record<string, string> // scoutNamesLogic
     currentProjectId: number | string // teamLogic
     currentTeam: TeamPublicType | TeamType | null // teamLogic
+    monitoringReports: SignalReportListApi[] | null // todayForYouSourcesLogic
+    pulseBriefs: TodayPulseBrief[] | null // todayForYouSourcesLogic
+    shownSources: TodayForYouSource[] // todayForYouSourcesLogic
     doneHighlightKeys: string[] // todayHighlightsLogic
     forYouHighlights: HighlightItemApi[] // todayHighlightsLogic
     highlights: HighlightsApi | null // todayHighlightsLogic
@@ -456,7 +462,11 @@ export interface todayLogicMeta {
             forYouHighlights: HighlightItemApi[],
             doneHighlightKeys: string[],
             reportStateOverrides: Record<string, TodayReportState>,
-            forYouProductPush: TodayProductPush | null
+            forYouProductPush: TodayProductPush | null,
+            shownSources: TodayForYouSource[],
+            monitoringReports: SignalReportListApi[] | null,
+            pulseBriefs: TodayPulseBrief[] | null,
+            useSampleData: boolean
         ) => TodayForYouRows
         reportsBroken: (reportsFailed: boolean, topReports: TodayReports | null) => boolean
         forYouReady: (
@@ -472,7 +482,8 @@ export interface todayLogicMeta {
         forYouCanShowMore: (
             forYouRows: TodayForYouRows,
             listExpanded: Record<TodayList, boolean>,
-            canLoadMoreReports: boolean
+            canLoadMoreReports: boolean,
+            shownSources: TodayForYouSource[]
         ) => boolean
         forYouCanShowLess: (forYouRows: TodayForYouRows, listExpanded: Record<TodayList, boolean>) => boolean
         isNewProject: (currentTeam: TeamPublicType | TeamType | null, useSampleData: boolean) => boolean
@@ -517,6 +528,8 @@ export const todayLogic = kea<todayLogicType>([
             ['isCloudOrDev'],
             scoutNamesLogic,
             ['scoutNamesBySkill'],
+            todayForYouSourcesLogic,
+            ['shownSources', 'monitoringReports', 'pulseBriefs'],
         ],
         actions: [
             router,
@@ -841,6 +854,10 @@ export const todayLogic = kea<todayLogicType>([
                 s.doneHighlightKeys,
                 s.reportStateOverrides,
                 s.forYouProductPush,
+                s.shownSources,
+                s.monitoringReports,
+                s.pulseBriefs,
+                s.useSampleData,
             ],
             (
                 reports: SignalReport[],
@@ -848,7 +865,11 @@ export const todayLogic = kea<todayLogicType>([
                 highlights: HighlightItemApi[],
                 doneHighlightKeys: string[],
                 reportStateOverrides: Record<string, TodayReportState>,
-                productPush: TodayProductPush | null
+                productPush: TodayProductPush | null,
+                shownSources: TodayForYouSource[],
+                monitoringReports: SignalReportListApi[] | null,
+                pulseBriefs: TodayPulseBrief[] | null,
+                useSampleData: boolean
             ): TodayForYouRows =>
                 forYouRows({
                     reports,
@@ -856,6 +877,10 @@ export const todayLogic = kea<todayLogicType>([
                     highlights,
                     doneHighlightKeys,
                     reportStateOverrides,
+                    // The sample shows sample reports only, so it leaves out the project's real fixes and briefs.
+                    monitoringReports: useSampleData ? [] : (monitoringReports ?? []),
+                    pulseBriefs: useSampleData ? [] : (pulseBriefs ?? []),
+                    shownSources,
                     productPush,
                 }),
         ],
@@ -897,12 +922,15 @@ export const todayLogic = kea<todayLogicType>([
                 listExpanded.for_you ? rows : rows.slice(0, limit),
         ],
         forYouCanShowMore: [
-            (s) => [s.forYouRows, s.listExpanded, s.canLoadMoreReports],
+            (s) => [s.forYouRows, s.listExpanded, s.canLoadMoreReports, s.shownSources],
             (
                 { rows, limit }: TodayForYouRows,
                 listExpanded: Record<TodayList, boolean>,
-                canLoadMoreReports: boolean
-            ): boolean => (!listExpanded.for_you && rows.length > limit) || canLoadMoreReports,
+                canLoadMoreReports: boolean,
+                shownSources: TodayForYouSource[]
+            ): boolean =>
+                (!listExpanded.for_you && rows.length > limit) ||
+                (canLoadMoreReports && shownSources.includes('reports')),
         ],
         forYouCanShowLess: [
             (s) => [s.forYouRows, s.listExpanded],
@@ -1085,7 +1113,7 @@ export const todayLogic = kea<todayLogicType>([
             },
             showMoreForYou: () => {
                 actions.setListExpanded('for_you', true)
-                if (values.canLoadMoreReports) {
+                if (values.canLoadMoreReports && values.shownSources.includes('reports')) {
                     actions.loadMoreReports()
                 }
             },

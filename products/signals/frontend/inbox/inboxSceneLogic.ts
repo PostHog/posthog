@@ -20,7 +20,6 @@ import { urls } from 'scenes/urls'
 import { userLogic } from 'scenes/userLogic'
 
 import { TodayAutomateRecent } from '~/layout/today/todayAutomateRecents'
-import { isTodayHomePaneEnabled } from '~/layout/today/todayPaneFlags'
 import { TODAY_RECENT_KEY } from '~/layout/today/todayRecents'
 import { TodayRailPane, todayShellLogic } from '~/layout/today/todayShellLogic'
 import { Breadcrumb } from '~/types'
@@ -580,13 +579,11 @@ export interface inboxSceneLogicValues {
     selectedScoutConfig: SignalScoutConfig | null
     selectedScoutFindingId: string | null
     selectedScoutSkillName: string | null
-    settingsInInbox: boolean
     signalRuns: SignalRun[]
     signalRunsLoading: boolean
     signalRunsResponse: SignalRun[] | null
     signalRunsResponseLoading: boolean
     titleName: string
-    todayHomePane: boolean
     todayRecent: TodayAutomateRecent | null
 }
 
@@ -699,16 +696,13 @@ export interface inboxSceneLogicMeta {
             selectedScoutSkillName: string | null,
             scoutConfigs: SignalScoutConfig[] | null
         ) => SignalScoutConfig | null
-        todayHomePane: (featureFlags: FeatureFlagsSet, activePane: TodayRailPane) => boolean
-        settingsInInbox: (todayHomePane: boolean, activeTab: InboxTabKey, selectedReportId: string | null) => boolean
-        titleName: (scoutsInAutomate: boolean, settingsInInbox: boolean) => string
+        titleName: (scoutsInAutomate: boolean) => string
         breadcrumbs: (
             selectedReport: SignalReport | null,
             selectedReportId: string | null,
             scoutsInAutomate: boolean,
             selectedScoutConfig: SignalScoutConfig | null,
-            featureFlags: FeatureFlagsSet,
-            settingsInInbox: boolean
+            featureFlags: FeatureFlagsSet
         ) => Breadcrumb[]
         todayRecent: (selectedScoutConfig: SignalScoutConfig | null) => TodayAutomateRecent | null
         isStaff: (user: UserType | null) => boolean
@@ -1017,48 +1011,23 @@ export const inboxSceneLogic = kea<inboxSceneLogicType>([
             ): SignalScoutConfig | null =>
                 scoutConfigs?.find((candidate) => candidate.skill_name === selectedScoutSkillName) ?? null,
         ],
-        // Only while the inbox is open from the Home pane, which links each inbox page itself. Opened from the
-        // Products pane, the tabs stay so the rest of Self-driving stays reachable.
-        todayHomePane: [
-            (s) => [s.featureFlags, s.activePane],
-            (featureFlags: FeatureFlagsSet, activePane: TodayRailPane): boolean =>
-                isTodayHomePaneEnabled(featureFlags) && activePane === 'home',
-        ],
-        /** The Home pane has no Settings row or tab, so settings reads as a page inside the inbox. */
-        settingsInInbox: [
-            (s) => [s.todayHomePane, s.activeTab, s.selectedReportId],
-            (todayHomePane: boolean, activeTab: InboxTabKey, selectedReportId: string | null): boolean =>
-                todayHomePane && activeTab === 'settings' && !selectedReportId,
-        ],
         /** The list view's scene title. The trail takes its parent from the breadcrumbs below. */
         titleName: [
-            (s) => [s.scoutsInAutomate, s.settingsInInbox],
-            (scoutsInAutomate: boolean, settingsInInbox: boolean): string =>
-                scoutsInAutomate ? 'Scouts' : settingsInInbox ? 'Settings' : INBOX_SCENE_NAME,
+            (s) => [s.scoutsInAutomate],
+            (scoutsInAutomate: boolean): string => (scoutsInAutomate ? 'Scouts' : INBOX_SCENE_NAME),
         ],
         breadcrumbs: [
-            (s) => [
-                s.selectedReport,
-                s.selectedReportId,
-                s.scoutsInAutomate,
-                s.selectedScoutConfig,
-                s.featureFlags,
-                s.settingsInInbox,
-            ],
+            (s) => [s.selectedReport, s.selectedReportId, s.scoutsInAutomate, s.selectedScoutConfig, s.featureFlags],
             (
                 selectedReport: SignalReport | null,
                 selectedReportId: string | null,
                 scoutsInAutomate: boolean,
                 selectedScoutConfig: SignalScoutConfig | null,
-                featureFlags: FeatureFlagsSet,
-                settingsInInbox: boolean
+                featureFlags: FeatureFlagsSet
             ): Breadcrumb[] => {
                 const root: Breadcrumb = scoutsInAutomate
                     ? { key: 'scouts', name: 'Scouts', iconType: 'inbox', path: urls.inbox('scouts') }
                     : { key: 'inbox', name: INBOX_SCENE_NAME, iconType: 'inbox', path: urls.inbox('reports') }
-                if (settingsInInbox) {
-                    return [root, { key: 'settings', name: 'Settings', path: urls.inbox('settings') }]
-                }
                 // Under the new navigation the phone header shows the last breadcrumb, so a scout's page names the scout.
                 if (featureFlags[FEATURE_FLAGS.TODAY_RAIL_NAV] && selectedScoutConfig) {
                     return [root, { key: selectedScoutConfig.skill_name, name: scoutDisplayName(selectedScoutConfig) }]

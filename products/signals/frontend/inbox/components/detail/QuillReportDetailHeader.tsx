@@ -28,7 +28,7 @@ export function QuillReportDetailHeader({
         <SceneTitleSection
             name={name}
             nameAction={
-                // A report has no file system row, so it pins by its link and shows under Pinned in the Home pane.
+                // A report has no file system row, so it pins by its link.
                 <SidebarPinButton
                     target={{
                         type: TODAY_REPORT_RECORD_TYPE,

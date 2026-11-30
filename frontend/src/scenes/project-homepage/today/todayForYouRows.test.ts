@@ -1,8 +1,13 @@
 import type { ProductPushCampaignApi } from 'products/growth/frontend/generated/api.schemas'
+import type { ProductBriefListApi } from 'products/pulse/frontend/generated/api.schemas'
+import type { SignalReportListApi } from 'products/signals/frontend/generated/api.schemas'
 import { makeReport } from 'products/signals/frontend/inbox/__mocks__/inboxMocks'
 import type { HighlightItemApi } from 'products/today/frontend/generated/api.schemas'
 
 import { type ProductPushSlot, forYouReportIds, forYouRows, productPushSlot } from './todayForYouRows'
+import { type TodayForYouSource, TODAY_FOR_YOU_SOURCES } from './todayForYouSources'
+
+const ALL_SOURCES = TODAY_FOR_YOU_SOURCES.map((spec) => spec.source)
 
 function highlight(key: string, label: HighlightItemApi['label']): HighlightItemApi {
     return {
@@ -34,6 +39,7 @@ describe('forYouRows', () => {
             highlights: [highlight('risk-1', 'risk'), highlight('opportunity-1', 'opportunity')],
             doneHighlightKeys: ['risk-1'],
             reportStateOverrides: { b: 'resolved' },
+            shownSources: ALL_SOURCES,
         })
 
         expect(limit).toBe(visible)
@@ -82,12 +88,36 @@ describe('forYouRows', () => {
             highlights: [highlight('risk-1', 'risk')],
             doneHighlightKeys: [],
             reportStateOverrides: {},
+            shownSources: ALL_SOURCES,
             productPush: { campaign: CAMPAIGN, slot },
         })
 
         expect(result.rows.map((row) => (row.kind === 'product_push' ? 'push' : row.key))).toEqual(keys)
         expect(result.limit).toBe(limit)
     })
+
+    it.each([
+        { shown: ALL_SOURCES, keys: ['a', 'monitoring:watched', 'pulse_brief:brief-1', 'risk-1', 'more'] },
+        { shown: ['monitoring', 'pulse'], keys: ['monitoring:a', 'monitoring:watched', 'pulse_brief:brief-1'] },
+        { shown: ['reports', 'highlights'], keys: ['a', 'risk-1', 'more'] },
+        { shown: [], keys: [] },
+    ] as { shown: TodayForYouSource[]; keys: string[] }[])(
+        'shows only the rows of $shown, and a monitored report once',
+        ({ shown, keys }) => {
+            const { rows } = forYouRows({
+                reports: [makeReport({ id: 'a' })],
+                loadedMoreReports: [makeReport({ id: 'more' })],
+                highlights: [highlight('risk-1', 'risk')],
+                doneHighlightKeys: [],
+                reportStateOverrides: {},
+                monitoringReports: [{ id: 'a' }, { id: 'watched' }] as SignalReportListApi[],
+                pulseBriefs: [{ brief: { id: 'brief-1' } as ProductBriefListApi, configName: null }],
+                shownSources: shown,
+            })
+
+            expect(rows.map((row) => row.key)).toEqual(keys)
+        }
+    )
 
     it('never adds the product push to an empty list', () => {
         const { rows } = forYouRows({
@@ -96,6 +126,7 @@ describe('forYouRows', () => {
             highlights: [],
             doneHighlightKeys: [],
             reportStateOverrides: {},
+            shownSources: ALL_SOURCES,
             productPush: { campaign: CAMPAIGN, slot: 'visible' },
         })
 
