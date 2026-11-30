@@ -17,7 +17,6 @@ from posthog.hogql.trino_parameters import convert_pyformat_placeholders
 
 from posthog.dataclasses import frozen
 
-from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.managed_warehouse.backend.facade.contracts import (
     ControlPlaneNotConfiguredError,
     ControlPlaneRejectedError,
@@ -37,6 +36,8 @@ from products.warehouse_sources.backend.facade.source_management import trino_er
 
 if TYPE_CHECKING:
     from posthog.models import Team, User
+
+    from products.access_control.backend.facade.user_access_control import UserAccessControl
 
 LOGGER = structlog.get_logger(__name__)
 _STORAGE_UNAVAILABLE = (
@@ -136,6 +137,7 @@ def estimate_managed_trino_query(
     *,
     query: str,
     send_raw_query: bool,
+    user_access_control: UserAccessControl | None,
     variables: Mapping[str, Any] | None = None,
     filters: Mapping[str, Any] | None = None,
     include_sizes: bool = True,
@@ -157,7 +159,7 @@ def estimate_managed_trino_query(
         hogql_query,
         team=team,
         user=user,
-        user_access_control=UserAccessControl(user=user, team=team),
+        user_access_control=user_access_control,
         limit_context=LimitContext.QUERY,
     )
     sql = ensure_read_only_raw_trino_statement(prepared.sql)
