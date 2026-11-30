@@ -635,6 +635,14 @@ export namespace Schemas {
       error?: string;
     }
 
+    export interface AEOLastRun {
+      /**
+         * When the project's latest run finished checking prompts and counting the results. Null before any run has finished.
+         * @nullable
+         */
+      ended_at: string | null;
+    }
+
     export interface AEOPageMover {
       /** The cited URL on one of the project's own domains, as the engine returned it. */
       url: string;

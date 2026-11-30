@@ -56,6 +56,7 @@ from products.aeo.backend import (
     movers,
     prompt_limit,
     rankings,
+    run_stats,
     run_stop,
     search_details,
     shadow,
@@ -102,6 +103,7 @@ from products.aeo.backend.facade.contracts import (
     KeywordReport,
     KeywordSuggestionJob,
     KeywordSuggestionRequest,
+    LastRun,
     Prompt,
     PromptAuthor,
     PromptCheck,
@@ -1158,6 +1160,11 @@ def sync_brands_from_run(team_id: int, run_id: str) -> BrandSyncResult:
 def list_engine_settings(team_id: int) -> list[EngineSetting]:
     """Every engine the product knows, in display order, with whether and how often the project runs it."""
     return engine_settings.list_engine_settings(team_id)
+
+
+def get_last_run(team_id: int) -> LastRun:
+    """When the project's latest finished run ended, so a page can say how fresh its data is."""
+    return LastRun(ended_at=run_stats.latest_run_ended_at(team_id))
 
 
 def update_engine_setting(team_id: int, engine: str, change: EngineSettingUpdate) -> EngineSetting:

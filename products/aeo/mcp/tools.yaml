@@ -105,6 +105,15 @@ tools:
             no-search engines (`claude-no-search`, `openai-no-search`) answer from training data alone, so read their
             mention rate; they never cite.
         feature_flag: web-analytics-content-autopilot
+    aeo-engines-last-run:
+        operation: aeo_engines_last_run
+        enabled: false
+        disabled_reason: A freshness label for the AI visibility pages; agents read check times from the reports
+        title: Get when the AI citation engines last ran
+        description: >
+            Get when the project's latest run finished (`ended_at`), so you can say how fresh the AI citation counts
+            are. Read `aeo-engines-list` for how often each engine runs.
+        feature_flag: web-analytics-content-autopilot
     aeo-engines-update:
         operation: aeo_engines_partial_update
         enabled: true

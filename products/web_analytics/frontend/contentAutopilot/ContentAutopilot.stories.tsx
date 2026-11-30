@@ -121,6 +121,7 @@ const workspaceHandlers = ({
                 },
             ],
             '/api/projects/:team_id/aeo_engines/': () => [200, EXAMPLE_ENGINE_SETTINGS],
+            '/api/projects/:team_id/aeo_engines/last_run/': () => [200, { ended_at: '2026-09-29T21:00:00Z' }],
             '/api/projects/:team_id/aeo_setup/context/': () => [200, EXAMPLE_SETUP_CONTEXT],
             '/api/projects/:team_id/aeo_prompts/:id/': () => [200, EXAMPLE_PROMPTS[0]],
             '/api/projects/:team_id/aeo_prompts/:id/stats/': () => [200, EXAMPLE_PROMPT_STATS],
