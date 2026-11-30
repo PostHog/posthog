@@ -338,14 +338,28 @@ class PlatformAlertConfigurationListQuerySerializer(serializers.Serializer):
         required=False,
         help_text="Only the alert copied from, or created with, this source configuration, such as a logs alert's id.",
     )
-    source_kind = serializers.ChoiceField(
+    source_kind = serializers.MultipleChoiceField(
         required=False,
         choices=PlatformAlertConfigurationSourceKind.choices,
-        help_text="Only alerts of this source kind, such as metrics. A kind the caller cannot read returns no alerts.",
+        help_text="Only alerts of these source kinds, such as metrics. Repeat the parameter for more than one kind. "
+        "A kind the caller cannot read returns no alerts.",
     )
     created_by = serializers.UUIDField(
         required=False,
         help_text="Only alerts created by the user with this UUID.",
+    )
+
+
+class PlatformAlertSourceKindFacetValueSerializer(serializers.Serializer):
+    value = serializers.ChoiceField(
+        choices=PlatformAlertConfigurationSourceKind.choices, help_text="The source kind, as `source_kind` takes it."
+    )
+    count = serializers.IntegerField(help_text="How many alerts are of this source kind.")
+
+
+class PlatformAlertFacetsSerializer(serializers.Serializer):
+    source_kinds = PlatformAlertSourceKindFacetValueSerializer(
+        many=True, help_text="Each source kind with at least one alert."
     )
 
 
@@ -1301,8 +1315,8 @@ class PlatformAlertConfigurationViewSet(TeamAndOrgViewSetMixin, viewsets.Generic
         limit = paginator.get_limit(request)
         assert limit is not None
         source_kinds = self._readable_source_kinds()
-        if (source_kind := query.validated_data.get("source_kind")) is not None:
-            source_kinds = [kind for kind in source_kinds if kind == source_kind]
+        if wanted_kinds := query.validated_data.get("source_kind"):
+            source_kinds = [kind for kind in source_kinds if kind in wanted_kinds]
         page = platform_api.list_configurations(
             team_id=self._canonical_team_id(),
             source_kinds=source_kinds,
@@ -1317,6 +1331,19 @@ class PlatformAlertConfigurationViewSet(TeamAndOrgViewSetMixin, viewsets.Generic
         return self.get_paginated_response(
             PlatformAlertConfigurationSerializer(configurations, many=True, context={"extras": extras}).data
         )
+
+    @extend_schema(
+        summary="Count alerts for each filter value",
+        description="How many alerts are of each source kind, as `source_kind` filters on it. "
+        "The counts cover every alert the caller can read, and no filter narrows them.",
+        responses={200: PlatformAlertFacetsSerializer},
+    )
+    @action(detail=False, methods=["get"], url_path="facets", pagination_class=None)
+    def facets(self, request: Request, **kwargs) -> Response:
+        facets = platform_api.configuration_facets(
+            team_id=self._canonical_team_id(), source_kinds=self._readable_source_kinds()
+        )
+        return Response(PlatformAlertFacetsSerializer(facets).data)
 
     @extend_schema(
         summary="Get an alert",

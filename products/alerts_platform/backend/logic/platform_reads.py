@@ -11,7 +11,20 @@ from functools import reduce
 from typing import Any, cast
 from uuid import UUID
 
-from django.db.models import Case, Exists, FloatField, Max, OuterRef, Prefetch, Q, QuerySet, Subquery, Value, When
+from django.db.models import (
+    Case,
+    Count,
+    Exists,
+    FloatField,
+    Max,
+    OuterRef,
+    Prefetch,
+    Q,
+    QuerySet,
+    Subquery,
+    Value,
+    When,
+)
 from django.db.models.functions import Coalesce
 
 from posthog.helpers.full_text_search import build_rank
@@ -29,6 +42,8 @@ from products.alerts_platform.backend.facade.contracts import (
     PlatformAlertConfigurationPage,
     PlatformAlertConfigurationView,
     PlatformAlertEvents,
+    PlatformAlertFacets,
+    PlatformAlertFacetValue,
     PlatformAlertHistory,
     PlatformAlertListHistory,
     PlatformAlertRuntime,
@@ -123,6 +138,20 @@ def _readable(team_id: int, source_kinds: Sequence[str]) -> QuerySet[PlatformAle
         .filter(source_kind__in=list(source_kinds))
         .prefetch_related(Prefetch("alerts", queryset=instances))
         .order_by("-created_at", "-id")
+    )
+
+
+def configuration_facets(*, team_id: int, source_kinds: Sequence[str]) -> PlatformAlertFacets:
+    """The count of readable configurations for each value the list filters on."""
+    kinds = dict(
+        PlatformAlertConfiguration.objects.for_team(team_id, canonical=True)
+        .filter(source_kind__in=list(source_kinds))
+        .order_by()
+        .values_list("source_kind")
+        .annotate(count=Count("pk"))
+    )
+    return PlatformAlertFacets(
+        source_kinds=tuple(PlatformAlertFacetValue(value=kind, count=kinds[kind]) for kind in sorted(kinds))
     )
 
 

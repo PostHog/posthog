@@ -722,3 +722,36 @@ class TestPlatformAlertAPI(APIBaseTest):
         ), response.json()
         logged = ActivityLog.objects.filter(scope="PlatformAlertConfiguration", activity="reset", user=self.user)
         assert logged.count() == (1 if expected == status.HTTP_200_OK else 0)
+
+    def _seed_source_kinds(self) -> None:
+        self._set_flag(True)
+        self._create_configuration(self.team, "Logs one")
+        self._create_configuration(self.team, "Logs two")
+        self._create_configuration(self.team, "Metrics", source_kind=PlatformAlertConfiguration.SourceKind.METRICS)
+        self._create_configuration(self.team, "Traces", source_kind=PlatformAlertConfiguration.SourceKind.TRACES)
+
+    def test_list_filters_on_many_source_kinds(self) -> None:
+        self._seed_source_kinds()
+
+        response = self.client.get(
+            f"/api/projects/{self.team.id}/platform_alerts/?source_kind=metrics&source_kind=traces"
+        )
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert sorted(row["name"] for row in response.json()["results"]) == ["Metrics", "Traces"]
+        assert response.json()["count"] == 2
+
+    def test_facets_count_each_source_kind_over_every_readable_alert(self) -> None:
+        self._seed_source_kinds()
+        self._create_configuration(self.organization.teams.create(name="Other"), "Elsewhere")
+
+        response = self.client.get(f"/api/projects/{self.team.id}/platform_alerts/facets/?source_kind=metrics")
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert response.json() == {
+            "source_kinds": [
+                {"value": "logs", "count": 2},
+                {"value": "metrics", "count": 1},
+                {"value": "traces", "count": 1},
+            ]
+        }

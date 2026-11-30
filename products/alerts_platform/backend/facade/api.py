@@ -37,6 +37,7 @@ from products.alerts_platform.backend.facade.contracts import (
     PlatformAlertConfigurationPage,
     PlatformAlertConfigurationView,
     PlatformAlertEvents,
+    PlatformAlertFacets,
     PlatformAlertHistory,
     PlatformAlertListHistory,
     PlatformAlertOutcome,
@@ -228,6 +229,11 @@ def list_configurations(
         created_by_uuid=created_by_uuid,
         held_only=held_only,
     )
+
+
+def configuration_facets(*, team_id: int, source_kinds: Sequence[str]) -> PlatformAlertFacets:
+    """How many of the configurations a caller may read match each value the list filters on."""
+    return platform_reads.configuration_facets(team_id=team_id, source_kinds=source_kinds)
 
 
 def owned_copies_by_legacy_id(

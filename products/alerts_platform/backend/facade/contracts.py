@@ -1592,6 +1592,20 @@ LegacyDriftSource = Callable[[int | None, UUID | None, int], Sequence[LegacyCopy
 
 
 @frozen
+class PlatformAlertFacetValue:
+    value: str
+    count: int
+
+
+@frozen
+class PlatformAlertFacets:
+    """How many alerts match each value the list filters on, counted over every alert the caller
+    can read and not narrowed by any filter."""
+
+    source_kinds: tuple[PlatformAlertFacetValue, ...]
+
+
+@frozen
 class PlatformAlertConfigurationPage:
     """One page of configurations, with the total the reader needs to paginate."""
 
