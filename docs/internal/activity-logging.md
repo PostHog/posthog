@@ -331,8 +331,6 @@ Unlike `client`, they are evidence of which credential made a change.
 To match a row to a session, compare `credential_id` with `session_public_id(session_key)` from `posthog/session/activity.py`.
 The login sessions API (`/api/users/@me/login_sessions/`) returns the same id and revokes a session by it.
 
-An OIDC `User / logged_in` entry includes the identity provider configuration ID and issuer URL in its detail context when the provider belongs to the organization that receives the entry.
-
 ## Product models on a separate database
 
 `ActivityLog` lives on the main database.
