@@ -70,6 +70,10 @@ SERVICENOW_ENDPOINTS: dict[str, ServiceNowEndpointConfig] = {
     ),
     "companies": ServiceNowEndpointConfig(name="companies", table="core_company"),
     "locations": ServiceNowEndpointConfig(name="locations", table="cmn_location"),
+    "catalog_items": ServiceNowEndpointConfig(name="catalog_items", table="sc_cat_item"),
+    "approvals": ServiceNowEndpointConfig(name="approvals", table="sysapproval_approver"),
+    # A revoked role deletes its row, and an incremental sync cannot see deletes, so this table is full refresh only.
+    "user_roles": ServiceNowEndpointConfig(name="user_roles", table="sys_user_has_role", incremental_fields=[]),
 }
 
 ENDPOINTS = tuple(SERVICENOW_ENDPOINTS.keys())
