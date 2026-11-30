@@ -52,6 +52,8 @@ class TestSubscriptionScheduling:
                 "daily_weekdays",
                 "daily",
                 ["monday", "tuesday", "wednesday", "thursday", "friday"],
+                "UTC",
+                datetime(2024, 1, 1, 9, 0, tzinfo=ZoneInfo("UTC")),
                 datetime(2024, 1, 5, 9, 0, tzinfo=ZoneInfo("UTC")),
                 datetime(2024, 1, 8, 9, 0, tzinfo=ZoneInfo("UTC")),
             ),
@@ -59,8 +61,28 @@ class TestSubscriptionScheduling:
                 "weekly_multiple_days",
                 "weekly",
                 ["wednesday", "friday"],
+                "UTC",
+                datetime(2024, 1, 1, 9, 0, tzinfo=ZoneInfo("UTC")),
                 datetime(2024, 1, 1, 9, 0, tzinfo=ZoneInfo("UTC")),
                 datetime(2024, 1, 3, 9, 0, tzinfo=ZoneInfo("UTC")),
+            ),
+            (
+                "weekday_matches_project_date_not_utc_date",
+                "weekly",
+                ["friday"],
+                "America/Chicago",
+                datetime(2024, 1, 5, 18, 0, tzinfo=ZoneInfo("America/Chicago")),
+                datetime(2024, 1, 6, 1, 0, tzinfo=ZoneInfo("UTC")),
+                datetime(2024, 1, 12, 18, 0, tzinfo=ZoneInfo("America/Chicago")),
+            ),
+            (
+                "local_hour_holds_across_dst",
+                "weekly",
+                ["monday"],
+                "America/New_York",
+                datetime(2024, 1, 1, 9, 0, tzinfo=ZoneInfo("America/New_York")),
+                datetime(2024, 3, 12, 0, 0, tzinfo=ZoneInfo("UTC")),
+                datetime(2024, 3, 18, 9, 0, tzinfo=ZoneInfo("America/New_York")),
             ),
         ]
     )
@@ -70,13 +92,16 @@ class TestSubscriptionScheduling:
         _name: str,
         frequency: str,
         byweekday: list[str],
+        project_timezone: str,
+        start_date: datetime,
         from_dt: datetime,
         expected_next_delivery: datetime,
     ) -> None:
         next_delivery_date = Subscription._compute_next_delivery_date(
+            timezone_info=ZoneInfo(project_timezone),
             frequency=frequency,
             interval=1,
-            start_date=datetime(2024, 1, 1, 9, 0, tzinfo=ZoneInfo("UTC")),
+            start_date=start_date,
             from_dt=from_dt,
             byweekday=byweekday,
         )
@@ -86,6 +111,7 @@ class TestSubscriptionScheduling:
     @time_machine.travel("2024-01-01 08:00:00", tick=False)
     def test_daily_interval_without_a_possible_weekday_returns_none(self) -> None:
         next_delivery_date = Subscription._compute_next_delivery_date(
+            timezone_info=ZoneInfo("UTC"),
             frequency="daily",
             interval=7,
             start_date=datetime(2024, 1, 1, 9, 0, tzinfo=ZoneInfo("UTC")),

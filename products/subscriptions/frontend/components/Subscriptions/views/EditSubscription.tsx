@@ -9,6 +9,7 @@ import api from 'lib/api'
 import { IntegrationChoice } from 'lib/components/CyclotronJob/integrations/IntegrationChoice'
 import { ImageSize } from 'lib/components/ImageSize/ImageSize'
 import { UsageLimitPaywall } from 'lib/components/PayGateMini/UsageLimitPaywall'
+import { ProjectTimezoneHint } from 'lib/components/ScheduledRunStatus'
 import { TZLabel } from 'lib/components/TZLabel'
 import { UserActivityIndicator } from 'lib/components/UserActivityIndicator/UserActivityIndicator'
 import { usersLemonSelectOptions } from 'lib/components/UserSelectItem'
@@ -32,6 +33,7 @@ import { preflightLogic } from 'lib/logic/preflightLogic'
 import { maxGlobalLogic } from 'scenes/max/maxGlobalLogic'
 import { organizationLogic } from 'scenes/organizationLogic'
 import { AIConsentPopoverWrapper } from 'scenes/settings/organization/AIConsentPopoverWrapper'
+import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 import { userLogic } from 'scenes/userLogic'
 
@@ -82,12 +84,12 @@ function LastDeliveryStatus({
     lastDelivery,
     loading,
     failed,
-    currentTimezone,
+    timezone,
 }: {
     lastDelivery: SubscriptionDeliveryApi | null
     loading: boolean
     failed: boolean
-    currentTimezone: string | undefined
+    timezone: string
 }): JSX.Element {
     if (loading) {
         return <LemonSkeleton className="w-32 h-4 inline-block" />
@@ -103,11 +105,12 @@ function LastDeliveryStatus({
             Last run:{' '}
             <TZLabel
                 time={lastDelivery.finished_at ?? lastDelivery.created_at}
+                displayTimezone={timezone}
                 formatDate="ddd, MMM D"
                 formatTime="h:mm A"
                 timestampStyle="absolute"
             />{' '}
-            {currentTimezone}
+            <ProjectTimezoneHint />
         </>
     )
 }
@@ -268,6 +271,7 @@ export function EditSubscription({
     const { applyDefaultSelectedInsights, generatePreview, sendTestDelivery, replaceTeamsWebhook } = useActions(logic)
     const { preflight, siteUrlMisconfigured } = useValues(preflightLogic)
     const { currentOrganization } = useValues(organizationLogic)
+    const { timezone } = useValues(teamLogic)
     const { deleteSubscription } = useActions(subscriptionslogic)
     const { slackIntegrations, integrations } = useValues(integrationsLogic)
     const { dataProcessingAccepted } = useValues(maxGlobalLogic)
@@ -312,10 +316,7 @@ export function EditSubscription({
         onDelete()
     }
 
-    const formatter = new Intl.DateTimeFormat('en-US', { timeZoneName: 'shortGeneric' })
-    const parts = formatter.formatToParts(new Date())
-    const currentTimezone = parts?.find((part) => part.type === 'timeZoneName')?.value
-    const nextDeliveryDate = subscription ? getNextDeliveryDate(subscription) : null
+    const nextDeliveryDate = subscription ? getNextDeliveryDate(subscription, timezone) : null
 
     let saveDisabledReason: string | undefined = undefined
     if (aiGate.submitBlocked) {
@@ -759,7 +760,11 @@ export function EditSubscription({
                                     <span>at</span>
                                     <LemonField name="start_date">
                                         {({ value, onChange }) => (
-                                            <SubscriptionTimePicker value={value} onChange={onChange} />
+                                            <SubscriptionTimePicker
+                                                value={value}
+                                                timezone={timezone}
+                                                onChange={onChange}
+                                            />
                                         )}
                                     </LemonField>
                                 </div>
@@ -774,11 +779,12 @@ export function EditSubscription({
                                     Next delivery:{' '}
                                     <TZLabel
                                         time={dayjs(nextDeliveryDate)}
+                                        displayTimezone={timezone}
                                         formatDate="ddd, MMM D"
                                         formatTime="h:mm A"
                                         timestampStyle="absolute"
                                     />{' '}
-                                    {currentTimezone}
+                                    <ProjectTimezoneHint />
                                 </div>
                             )}
                             <div className="flex items-center justify-between gap-2 mt-1">
@@ -787,7 +793,7 @@ export function EditSubscription({
                                         lastDelivery={lastDelivery}
                                         loading={lastDeliveryLoading}
                                         failed={lastDeliveryLoadFailed}
-                                        currentTimezone={currentTimezone}
+                                        timezone={timezone}
                                     />
                                     {' · '}
                                     <Link to={urls.subscription(id)}>View history</Link>
@@ -900,6 +906,7 @@ export function EditSubscription({
                                             {' ('}
                                             <TZLabel
                                                 time={dayjs(nextDeliveryDate)}
+                                                displayTimezone={timezone}
                                                 formatDate="ddd, MMM D"
                                                 formatTime="h:mm A"
                                                 timestampStyle="absolute"

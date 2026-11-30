@@ -778,7 +778,9 @@ async def notify_subscription_delivery_failure(subscription_id: int, failure_id:
 
 @temporalio.activity.defn
 async def advance_next_delivery_date(subscription_id: int) -> None:
-    subscription = await database_sync_to_async(Subscription.objects.get, thread_sensitive=False)(pk=subscription_id)
+    subscription = await database_sync_to_async(
+        Subscription.objects.select_related("team").get, thread_sensitive=False
+    )(pk=subscription_id)
     # Disabled subs (e.g. auto-disabled this run / paused by user) don't get a
     # future delivery date — avoids showing a misleading "next delivery" in the UI.
     if not subscription.enabled:

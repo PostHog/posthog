@@ -546,9 +546,9 @@ function SubscriptionContentStep({
 
 function SubscriptionScheduleStep({ logicProps }: { logicProps: SubscriptionLogicProps }): JSX.Element {
     const { subscription } = useValues(subscriptionLogic(logicProps))
-    const { currentTeam } = useValues(teamLogic)
+    const { currentTeam, timezone } = useValues(teamLogic)
     const availableFrequencyOptions = subscription?.interval === 1 ? frequencyOptionsSingular : frequencyOptionsPlural
-    const nextDeliveryDate = subscription ? getNextDeliveryDate(subscription) : null
+    const nextDeliveryDate = subscription ? getNextDeliveryDate(subscription, timezone) : null
 
     return (
         <div className="flex flex-col gap-4">
@@ -615,7 +615,9 @@ function SubscriptionScheduleStep({ logicProps }: { logicProps: SubscriptionLogi
                 ) : null}
                 <span>at</span>
                 <LemonField name="start_date">
-                    {({ value, onChange }) => <SubscriptionTimePicker value={value} onChange={onChange} />}
+                    {({ value, onChange }) => (
+                        <SubscriptionTimePicker value={value} timezone={timezone} onChange={onChange} />
+                    )}
                 </LemonField>
             </div>
             {nextDeliveryDate ? (
@@ -750,9 +752,10 @@ function SubscriptionReviewStep({
 }): JSX.Element {
     const { previewLoading, previewError, previewImageUrl } = useValues(subscriptionLogic(logicProps))
     const { generatePreview } = useActions(subscriptionLogic(logicProps))
+    const { timezone } = useValues(teamLogic)
     const selectedInsightsCount = subscription.dashboard_export_insights?.length ?? 0
     const advancedSettings = getSubscriptionAdvancedSettings(subscription)
-    const nextDeliveryDate = getNextDeliveryDate(subscription)
+    const nextDeliveryDate = getNextDeliveryDate(subscription, timezone)
     const isAiPrompt = subscription.resource_type === SubscriptionResourceTypes.AiPrompt
     let reviewNotice: JSX.Element
 
@@ -764,6 +767,7 @@ function SubscriptionReviewStep({
                 No test report will be sent. The first scheduled report will arrive{' '}
                 <TZLabel
                     time={dayjs(nextDeliveryDate)}
+                    displayTimezone={timezone}
                     formatDate="ddd, MMM D"
                     formatTime="h:mm A"
                     timestampStyle="absolute"
@@ -793,7 +797,7 @@ function SubscriptionReviewStep({
                     ? 'Microsoft Teams webhook URL (not shown)'
                     : subscription.target_value,
         },
-        { label: 'Runs', value: formatSubscriptionSchedule(subscription) },
+        { label: 'Runs', value: formatSubscriptionSchedule(subscription, timezone) },
         ...(dashboard
             ? [
                   {
