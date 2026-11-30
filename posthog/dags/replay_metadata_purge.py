@@ -29,8 +29,8 @@ from posthog.dags.clickhouse_cleanup import (
     MUTATION_POLL_SECONDS,
     MutationProgress,
     MutationStalled,
-    MutationStatus,
     SnapshotTable,
+    read_mutation_status,
 )
 from posthog.dags.common import JobOwners, skip_if_already_running
 from posthog.dags.common.common import ACTIVE_RUN_STATUSES, settings_with_log_comment
@@ -317,41 +317,17 @@ def _wait_for_shard_mutations(
 ) -> None:
     """Wait for each shard's mutation on every host of that shard, and fail while cleanup can still run if it is stuck."""
 
-    def status(waiter: MutationWaiter, client: Client) -> MutationStatus:
-        [[done, visible, parts_to_do, fail_time, fail_reason, server_now]] = client.execute(
-            """
-            SELECT
-                countIf(is_done) = count() AND count() = %(expected)s,
-                count() = %(expected)s,
-                sum(parts_to_do),
-                max(latest_fail_time),
-                argMax(latest_fail_reason, latest_fail_time),
-                now()
-            FROM system.mutations
-            WHERE database = %(database)s AND table = %(table)s AND mutation_id IN %(ids)s
-            """,
-            {
-                "database": settings.CLICKHOUSE_DATABASE,
-                "table": waiter.table,
-                "ids": tuple(waiter.mutation_ids),
-                "expected": len(waiter.mutation_ids),
-            },
-        )
-        return MutationStatus(
-            done=bool(done),
-            visible=bool(visible),
-            parts_to_do=int(parts_to_do or 0),
-            latest_fail_time=fail_time if fail_reason else None,
-            latest_fail_reason=fail_reason or "",
-            server_now=server_now,
-        )
-
     progress = MutationProgress(
         stall_timeout=config.mutation_stall_timeout, wait_deadline=config.mutation_wait_deadline
     )
     while True:
         statuses = list(
-            cluster.map_all_hosts_in_shards({shard: partial(status, waiter) for shard, waiter in waiters.items()})
+            cluster.map_all_hosts_in_shards(
+                {
+                    shard: partial(read_mutation_status, table=waiter.table, mutation_ids=tuple(waiter.mutation_ids))
+                    for shard, waiter in waiters.items()
+                }
+            )
             .result()
             .values()
         )
