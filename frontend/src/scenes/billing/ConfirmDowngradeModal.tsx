@@ -20,7 +20,7 @@ export function ConfirmDowngradeModal({ product }: { product: BillingProductV2Ad
         unusedPlatformAddonAmount,
         switchPlanLoading,
         billing,
-        productAnalyticsPlanAfterPackageDowngrade,
+        currentProductAnalyticsPlan,
     } = useValues(billingLogic)
     const { currentAndUpgradePlans, confirmDowngradeModalOpen, proratedAmount } = useValues(
         billingProductLogic({ product })
@@ -114,10 +114,10 @@ export function ConfirmDowngradeModal({ product }: { product: BillingProductV2Ad
                 </p>
 
                 <AddonFeatureLossNotice product={currentPlatformAddon} targetProduct={product} />
-                {/* Teams to Boost keeps the package level, so billing keeps grandfathered retention. */}
+                {/* A switch between packages with equal events retention changes nothing. */}
                 {!keepsEventsRetentionMonths(currentPlatformAddonPlan, targetPlan) && (
                     <EventsRetentionDowngradeNotice
-                        plansAfterChange={[targetPlan, productAnalyticsPlanAfterPackageDowngrade]}
+                        plansAfterChange={[targetPlan, currentProductAnalyticsPlan]}
                         className="mt-2"
                     />
                 )}

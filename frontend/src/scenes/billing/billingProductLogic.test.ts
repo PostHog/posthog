@@ -9,7 +9,11 @@ import { dayjs } from 'lib/dayjs'
 // replaces `.error` on the same `lemonToast` singleton the logic calls at runtime (see the same
 // note in paymentEntryLogic.test.ts).
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
-import { billingLogic } from 'lib/logic/billing/billingLogic'
+import {
+    billingLogic,
+    GRANDFATHERED_EVENTS_RETENTION_PLAN_KEY,
+    GRANDFATHERED_EVENTS_RETENTION_WITH_PACKAGE_PLAN_KEY,
+} from 'lib/logic/billing/billingLogic'
 import { billingProductLogic } from 'scenes/billing/billingProductLogic'
 import { paymentEntryLogic } from 'scenes/billing/paymentEntryLogic'
 import { organizationLogic } from 'scenes/organizationLogic'
@@ -291,6 +295,20 @@ describe('billingProductLogic', () => {
                 expected: ['paid-20240111'],
             },
             {
+                name: 'removing the platform package from the 7-year plan',
+                subscriptionLevel: 'paid' as const,
+                productType: BillingPlan.Scale,
+                analyticsPlanKey: GRANDFATHERED_EVENTS_RETENTION_PLAN_KEY,
+                expected: [GRANDFATHERED_EVENTS_RETENTION_PLAN_KEY],
+            },
+            {
+                name: 'removing the platform package from the package-bound 7-year plan',
+                subscriptionLevel: 'paid' as const,
+                productType: BillingPlan.Scale,
+                analyticsPlanKey: GRANDFATHERED_EVENTS_RETENTION_WITH_PACKAGE_PLAN_KEY,
+                expected: [null],
+            },
+            {
                 name: 'unsubscribing from another product',
                 subscriptionLevel: 'custom' as const,
                 productType: 'session_replay',
@@ -298,12 +316,19 @@ describe('billingProductLogic', () => {
             },
         ])(
             'compares events retention against the plans left after $name',
-            async ({ subscriptionLevel, productType, expected }) => {
+            async ({ subscriptionLevel, productType, analyticsPlanKey, expected }) => {
                 const subscribedScale: BillingProductV2AddonType = {
                     ...scaleAddon,
                     subscribed: true,
                     plans: scaleAddon.plans.map((plan) => ({ ...plan, current_plan: true })),
                 }
+                const [freePlan, paidPlan] = productByType('product_analytics').plans
+                const analyticsPlans = analyticsPlanKey
+                    ? [
+                          { ...freePlan, current_plan: false },
+                          { ...paidPlan, plan_key: analyticsPlanKey, current_plan: true },
+                      ]
+                    : null
                 useMocks({
                     get: {
                         '/api/billing': () => [
@@ -314,7 +339,9 @@ describe('billingProductLogic', () => {
                                 products: billingJson.products.map((product) =>
                                     product.type === 'platform_and_support'
                                         ? { ...product, addons: [subscribedScale] }
-                                        : product
+                                        : product.type === 'product_analytics' && analyticsPlans
+                                          ? { ...product, plans: analyticsPlans }
+                                          : product
                                 ),
                             },
                         ],
