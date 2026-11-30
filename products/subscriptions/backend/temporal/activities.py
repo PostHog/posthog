@@ -18,7 +18,7 @@ from posthog.utils import pluralize
 
 from products.dashboards.backend.facade import api as dashboards_api
 from products.dashboards.backend.facade.contracts import DashboardInsightTileSummary, DashboardSummary
-from products.exports.backend.models.exported_asset import ExportedAsset
+from products.exports.backend.models.exported_asset import CREDENTIAL_DENIED_SCOPES_KEY, ExportedAsset
 from products.product_analytics.backend.facade.api import insights_including_soft_deleted_for_team
 from products.product_analytics.backend.facade.models import Insight
 from products.subscriptions.backend.logic import _capture_delivery_failed_event
@@ -38,6 +38,7 @@ from products.subscriptions.backend.logic.subscription_utils import (
     ASSET_GENERATION_FAILED_MESSAGE,
     MAX_INSIGHTS,
     _has_asset_failed,
+    delivery_export_context,
 )
 from products.subscriptions.backend.logic.teams_subscriptions import build_teams_subscription_card
 from products.subscriptions.backend.models.subscription import Subscription, SubscriptionDelivery
@@ -364,7 +365,7 @@ async def create_export_assets(inputs: CreateExportAssetsInputs) -> CreateExport
             # The exporter runs the insight query as the asset's creator; without it the render is
             # userless and warehouse access control fails closed, breaking subscription deliveries.
             created_by=subscription.created_by,
-            export_context={"image_size": subscription.delivery_config.get("image_size", {})},
+            export_context=delivery_export_context(subscription.delivery_config),
         )
         for _tile, insight in export_pairs
     ]
@@ -494,7 +495,12 @@ async def _deliver_subscription(inputs: DeliverSubscriptionInputs) -> DeliverSub
     )
 
     if subscription.resource_type == Subscription.ResourceType.AI_PROMPT:
-        return await _deliver_ai_subscription(subscription, inputs, recipient_results)
+        # The AI path runs its queries here, as the owner, rather than through an export asset.
+        from posthog.hogql.database.database import credential_denied_scopes  # noqa: PLC0415
+
+        delivery_config = subscription.delivery_config if isinstance(subscription.delivery_config, dict) else {}
+        with credential_denied_scopes(delivery_config.get(CREDENTIAL_DENIED_SCOPES_KEY) or ()):
+            return await _deliver_ai_subscription(subscription, inputs, recipient_results)
 
     return await _deliver_insight_dashboard_subscription(
         subscription, inputs, recipient_results, send_only_to_new_recipients
