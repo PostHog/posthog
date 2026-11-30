@@ -112,6 +112,9 @@ class _WarehouseCatalog:
     view_queries: dict[str, object] = field(default_factory=dict)
     looked_up_names: set[str] = field(default_factory=set)
     walked_views: set[str] = field(default_factory=set)
+    # The names this walk's own definitions read. Lookups are shared across walks, so a check on one
+    # materialized view must not see the names another view's walk looked up.
+    read_names: set[str] = field(default_factory=set)
 
     def for_next_fingerprint(self) -> "_WarehouseCatalog":
         """A catalog that reuses these name lookups but walks views afresh. Walked views must not carry
@@ -166,6 +169,7 @@ class _WarehouseCatalog:
 
         from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery  # noqa: PLC0415
 
+        self.read_names |= names
         unknown_names = names - self.looked_up_names
         if unknown_names:
             # An authored model is also queryable as `models.<stored name>` (see the schema build in

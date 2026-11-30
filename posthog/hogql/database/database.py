@@ -211,6 +211,7 @@ if TYPE_CHECKING:
         HogQLQueryModifiers,
     )
 
+    from posthog.hogql_queries.access_controlled_resources import _WarehouseCatalog
     from posthog.models import User
     from posthog.models.team.team import Team
     from posthog.shared_link_user import SharedLinkUser
@@ -808,14 +809,13 @@ def record_read_scopes(scopes: Collection[str]) -> None:
         read_scopes.update(scopes)
 
 
-def record_posthog_table_scopes(scopes: Collection[str]) -> None:
-    """Records reads of gated resources that reached the query through a stored copy of their rows."""
-    read_scopes = _read_posthog_table_scopes.get()
-    if read_scopes is not None:
-        read_scopes.update(scopes)
+def is_collecting_read_scopes() -> bool:
+    return _read_posthog_table_scopes.get() is not None
 
 
-def materialized_view_read_scopes(table: S3Table, team: Team, lookups: Any = None) -> frozenset[str]:
+def materialized_view_read_scopes(
+    table: S3Table, team: Team, lookups: _WarehouseCatalog | None = None
+) -> frozenset[str]:
     """The resources gating `posthog.*` tables that a materialized view's definition reads, at any depth.
 
     The materialized copy holds those rows but resolves as a plain S3 table, so it is gated on what its
@@ -848,9 +848,9 @@ def materialized_view_read_scopes(table: S3Table, team: Team, lookups: Any = Non
         view_query = catalog.view_queries.get(name)
         if isinstance(view_query, dict) and isinstance(view_query.get("query"), str):
             definitions.append(view_query["query"])
-    if _reads_tables_the_walk_cannot_name(definitions, catalog.looked_up_names, frozenset(gated_tables), team.pk):
+    if _reads_tables_the_walk_cannot_name(definitions, catalog.read_names, frozenset(gated_tables), team.pk):
         return gated
-    if _definition_changed_since_materialized(table.saved_query_id, catalog.looked_up_names, team.pk):
+    if _definition_changed_since_materialized(table.saved_query_id, catalog.read_names, team.pk):
         return gated
     return frozenset(scopes & gated)
 

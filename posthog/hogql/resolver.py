@@ -15,9 +15,10 @@ from posthog.hogql.constants import SQL_TARGET_DIALECTS, HogQLDialect
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import (
     Database,
+    is_collecting_read_scopes,
     materialized_view_read_scopes,
     record_posthog_table_read,
-    record_posthog_table_scopes,
+    record_read_scopes,
 )
 from posthog.hogql.database.direct_clickhouse_table import DirectClickHouseTable
 from posthog.hogql.database.models import (
@@ -3360,6 +3361,10 @@ class Resolver(CloningVisitor):
         The copy resolves as a plain S3 table, so the schema strip that hides the gated table never reaches it.
         """
         assert table.saved_query_id is not None
+        denied = self.database.denied_posthog_table_scopes() if self.database is not None else set()
+        # The walk costs several Postgres queries per view, so skip it when nothing would use its result.
+        if not denied and not is_collecting_read_scopes():
+            return
         scopes = self.context.materialized_view_read_scopes.get(table.saved_query_id)
         if scopes is None:
             from posthog.models import Team  # noqa: PLC0415
@@ -3373,9 +3378,9 @@ class Resolver(CloningVisitor):
             self.context.materialized_view_read_scopes[table.saved_query_id] = scopes
         if not scopes:
             return
-        if self.database is not None and not scopes.isdisjoint(self.database.denied_posthog_table_scopes()):
+        if not scopes.isdisjoint(denied):
             raise TableAccessDeniedError(table_name)
-        record_posthog_table_scopes(scopes)
+        record_read_scopes(scopes)
 
     def _record_saved_query_read(self, saved_query_id: str, *, is_user_view: bool) -> None:
         self.context.referenced_saved_query_ids.add(saved_query_id)

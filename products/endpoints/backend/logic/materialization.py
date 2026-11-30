@@ -11,6 +11,7 @@ from datetime import timedelta
 from typing import cast
 
 from django.db import DatabaseError, transaction
+from django.utils import timezone
 
 import structlog
 from rest_framework.exceptions import APIException, ValidationError
@@ -397,12 +398,16 @@ class EndpointMaterializationService:
         bucket_overrides: dict[str, str] | None,
     ) -> None:
         """Point the saved query at the version's materializable HogQL."""
-        saved_query.query = build_endpoint_hogql(
+        query = build_endpoint_hogql(
             version.query,
             self.team,
             bucket_overrides=bucket_overrides,
             user=self.user,
         )
+        if saved_query.query != query:
+            # The access gate treats the copy as stale until it rebuilds from the new definition.
+            saved_query.query_updated_at = timezone.now()
+        saved_query.query = query
         saved_query.external_tables = saved_query.s3_tables
         saved_query.is_materialized = True
         saved_query.save()
