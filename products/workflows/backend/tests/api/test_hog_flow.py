@@ -134,7 +134,14 @@ def _sms_function_template() -> dict:
     template["name"] = "Twilio"
     template["inputs_schema"] = [
         {"key": "twilio_account", "type": "integration", "integration": "twilio", "label": "Account", "required": True},
-        {"key": "from_number", "type": "string", "label": "From", "required": True},
+        {
+            "key": "from_number",
+            "type": "integration_field",
+            "integration_key": "twilio_account",
+            "integration_field": "twilio_phone_number",
+            "label": "From",
+            "required": True,
+        },
         {"key": "to_number", "type": "string", "label": "To", "required": True},
         {"key": "message", "type": "string", "label": "Message", "required": True},
     ]
