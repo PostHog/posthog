@@ -459,7 +459,10 @@ REVISIONS_SITE_KWARGS = {"site_url": SITE, "username": "admin", "application_pas
 
 
 class TestRevisions:
-    @pytest.mark.parametrize("endpoint, parent", [("post_revisions", "posts"), ("page_revisions", "pages")])
+    @pytest.mark.parametrize(
+        "endpoint, parent",
+        [("post_revisions", "posts"), ("page_revisions", "pages"), ("block_revisions", "blocks")],
+    )
     def test_fans_out_over_every_parent_page_and_child_page(self, endpoint, parent):
         parent_page_2 = f"{SITE}/wp-json/wp/v2/{parent}?page=2"
         child_page_2 = f"{SITE}/wp-json/wp/v2/{parent}/1/revisions?page=2"
@@ -584,15 +587,20 @@ class TestRevisions:
         assert result.urls[0] == resume_url
         assert [row["id"] for row in result.rows] == [41]
 
-    def test_requires_credentials_before_any_request(self):
-        result = _driver().run("post_revisions", [_response(json_data=[{"id": 1}])])
+    # WordPress answers an anonymous blocks request with an empty list, so without this check the
+    # table would sync empty instead of failing.
+    @pytest.mark.parametrize("endpoint", ["post_revisions", "blocks"])
+    def test_requires_credentials_before_any_request(self, endpoint):
+        result = _driver().run(endpoint, [_response(json_data=[{"id": 1}])])
 
         assert isinstance(result.raised, WordpressCredentialsRequiredError)
         assert result.requests == []
 
 
 class TestKeyedObjectEndpoints:
-    @pytest.mark.parametrize("endpoint, path", [("post_types", "/types"), ("taxonomies", "/taxonomies")])
+    @pytest.mark.parametrize(
+        "endpoint, path", [("post_types", "/types"), ("taxonomies", "/taxonomies"), ("statuses", "/statuses")]
+    )
     def test_reads_one_object_keyed_by_slug_into_rows(self, endpoint, path):
         body = {
             "post": {"slug": "post", "name": "Posts", "rest_base": "posts"},

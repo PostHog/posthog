@@ -134,6 +134,32 @@ WORDPRESS_ENDPOINTS: dict[str, WordpressEndpointConfig] = {
         sort_mode=None,
         requires_credentials=True,
     ),
+    # Synced patterns (the `wp_block` post type). WordPress only lets users who can edit posts read
+    # them, so an anonymous request answers an empty list.
+    "blocks": WordpressEndpointConfig(
+        name="blocks",
+        path="/blocks",
+        incremental_fields=[
+            _datetime_incremental_field("modified"),
+            _datetime_incremental_field("date"),
+        ],
+        default_incremental_field="modified",
+        incremental_filter_params={"modified": "modified_after", "date": "after"},
+        stable_order_by="date",
+        partition_key="date",
+        requires_credentials=True,
+    ),
+    "block_revisions": WordpressEndpointConfig(
+        name="block_revisions",
+        path="/blocks/{parent_id}/revisions",
+        parent_path="/blocks",
+        incremental_fields=[_datetime_incremental_field("date")],
+        default_incremental_field="date",
+        incremental_filter_params={"date": "modified_after"},
+        partition_key="date",
+        sort_mode=None,
+        requires_credentials=True,
+    ),
     "post_types": WordpressEndpointConfig(
         name="post_types",
         path="/types",
@@ -144,6 +170,13 @@ WORDPRESS_ENDPOINTS: dict[str, WordpressEndpointConfig] = {
     "taxonomies": WordpressEndpointConfig(
         name="taxonomies",
         path="/taxonomies",
+        primary_key="slug",
+        sort_mode=None,
+        keyed_object_response=True,
+    ),
+    "statuses": WordpressEndpointConfig(
+        name="statuses",
+        path="/statuses",
         primary_key="slug",
         sort_mode=None,
         keyed_object_response=True,

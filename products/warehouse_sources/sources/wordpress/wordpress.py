@@ -40,7 +40,7 @@ TLS_CERTIFICATE_ERROR = (
     "verification. Install a publicly trusted certificate (not a self-signed one) on the site and try again."
 )
 
-CREDENTIALS_REQUIRED_ERROR = "WordPress revisions require a username and application password"
+CREDENTIALS_REQUIRED_ERROR = "WordPress revisions and patterns require a username and application password"
 
 # Parent rows only carry their id, so a fan-out reads parents in the largest page WordPress allows.
 PARENT_PAGE_SIZE = 100
