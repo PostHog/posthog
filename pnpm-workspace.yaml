@@ -74,11 +74,6 @@ overrides:
     'kea-typegen>typescript': 5.9.3
     'kea-forms>typescript': 5.9.3
     ultimate-express>uWebSockets.js: '-'
-    '@stripe/ui-extension-tools>eslint': '-'
-    '@stripe/ui-extension-tools>@typescript-eslint/eslint-plugin': '-'
-    '@stripe/ui-extension-tools>@typescript-eslint/parser': '-'
-    '@stripe/ui-extension-tools>eslint-plugin-react': '-'
-    '@stripe/ui-extension-tools>eslint-plugin-react-hooks': '-'
     fast-xml-parser@^4: '>=4.5.4'
     fast-xml-parser@^5: '>=5.3.5'
     jest-playwright-preset>playwright-core: 1.60.0
