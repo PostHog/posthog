@@ -237,6 +237,24 @@ if ! grep -qE "^BATCH_EXPORTS_ENABLED=" .env; then
     fi
 fi
 
+# These settings moved from the instance settings page to env vars. Copy any value the old stack stored.
+for KEY in EMAIL_ENABLED EMAIL_HOST EMAIL_PORT EMAIL_HOST_USER EMAIL_HOST_PASSWORD EMAIL_USE_TLS EMAIL_USE_SSL EMAIL_DEFAULT_FROM EMAIL_REPLY_TO EMAIL_TIMEOUT GITHUB_APP_SLUG GITHUB_WEBHOOK_SECRET SLACK_APP_CLIENT_ID SLACK_APP_CLIENT_SECRET SLACK_APP_SIGNING_SECRET SUPPORT_SLACK_APP_CLIENT_ID SUPPORT_SLACK_APP_CLIENT_SECRET SUPPORT_SLACK_SIGNING_SECRET SUPPORT_TEAMS_APP_ID SUPPORT_TEAMS_APP_SECRET SUPPORT_TEAMS_APP_TENANT_ID SUPPORT_TEAMS_CATALOG_APP_ID CONVERSATIONS_EMAIL_INBOUND_DOMAIN CONVERSATIONS_HMAC_SIGNING_SECRET CONVERSATIONS_EMAIL_WEBHOOK_SIGNING_KEY CONVERSATIONS_EMAIL_MAILGUN_API_KEY GROWTH_RESCORE_WEBHOOK_SECRET REDIRECT_APP_TO_US; do
+    grep -qE "^$KEY=" .env && continue
+    VALUE=$(docker-compose exec -T db psql -U posthog -d posthog -tAc "SELECT raw_value FROM posthog_instancesetting WHERE key = 'constance:posthog:$KEY'" 2>/dev/null || true)
+    [[ -z "$VALUE" || "$VALUE" == '""' ]] && continue
+    if [[ "$VALUE" == \"*\" ]]; then
+        VALUE="${VALUE:1:${#VALUE}-2}"
+        VALUE="${VALUE//\\\"/\"}"
+        VALUE="${VALUE//\\\\/\\}"
+    fi
+    if [[ "$VALUE" == *"'"* || "$VALUE" == *$'\n'* ]]; then
+        echo "⚠️  $KEY is stored in the database but could not be copied. Set it in .env yourself."
+        continue
+    fi
+    echo "$KEY='$VALUE'" >> .env
+    echo "Copied $KEY from the instance settings page to .env"
+done
+
 # MinIO is no longer in the stack. This asks for a decision while the old stack still
 # runs, because the objects cannot be moved after the swap without a temporary MinIO
 # container. The marker also covers the older SESSION_RECORDING_STORAGE_MIGRATED_TO_SEAWEEDFS

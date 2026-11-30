@@ -9,7 +9,13 @@ import { preflightLogic } from 'lib/logic/preflightLogic'
 import { isUserLoggedIn } from 'lib/utils/getAppContext'
 import { userLogic } from 'scenes/userLogic'
 
-import { InstanceSetting, SystemStatus, SystemStatusQueriesResult, SystemStatusRow } from '~/types'
+import {
+    InstanceSetting,
+    MovedInstanceSetting,
+    SystemStatus,
+    SystemStatusQueriesResult,
+    SystemStatusRow,
+} from '~/types'
 
 export enum ConfigMode {
     View = 'view',
@@ -54,6 +60,8 @@ export interface systemStatusLogicValues {
     instanceConfigMode: ConfigMode
     instanceSettings: InstanceSetting[]
     instanceSettingsLoading: boolean
+    movedInstanceSettings: MovedInstanceSetting[]
+    movedInstanceSettingsLoading: boolean
     openSections: string[]
     overview: SystemStatusRow[]
     queries: SystemStatusQueriesResult | null
@@ -85,6 +93,21 @@ export interface systemStatusLogicActions {
         payload?: any
     ) => {
         instanceSettings: InstanceSetting[]
+        payload?: any
+    }
+    loadMovedInstanceSettings: () => any
+    loadMovedInstanceSettingsFailure: (
+        error: string,
+        errorObject?: any
+    ) => {
+        error: string
+        errorObject?: any
+    }
+    loadMovedInstanceSettingsSuccess: (
+        movedInstanceSettings: MovedInstanceSetting[],
+        payload?: any
+    ) => {
+        movedInstanceSettings: MovedInstanceSetting[]
         payload?: any
     }
     loadQueries: () => any
@@ -194,6 +217,15 @@ export const systemStatusLogic = kea<systemStatusLogicType>([
                 loadInstanceSettings: async () => {
                     // nosemgrep: prefer-codegen-api -- Legacy raw API call with a hand-written URL and an unchecked response type. No generated function covers this endpoint yet. Find out why the generated client skips it (no schema, no product tag, or excluded from the spec) and fix that first.
                     return (await api.get('api/instance_settings')).results ?? []
+                },
+            },
+        ],
+        movedInstanceSettings: [
+            [] as MovedInstanceSetting[],
+            {
+                loadMovedInstanceSettings: async () => {
+                    // nosemgrep: prefer-codegen-api -- Legacy raw API call with a hand-written URL and an unchecked response type. No generated function covers this endpoint yet. Find out why the generated client skips it (no schema, no product tag, or excluded from the spec) and fix that first.
+                    return (await api.get('api/instance_settings/moved')) ?? []
                 },
             },
         ],

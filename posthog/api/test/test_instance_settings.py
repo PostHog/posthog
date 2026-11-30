@@ -150,6 +150,23 @@ class TestInstanceSettings(APIBaseTest):
     def _instance_setting_logs(self):
         return ActivityLog.objects.filter(scope="InstanceSetting")
 
+    def test_moved_lists_stored_values_the_env_var_does_not_match(self):
+        set_instance_setting("EMAIL_HOST", "smtp.stored.example.com")
+        set_instance_setting("SLACK_APP_SIGNING_SECRET", "stored-secret")
+        set_instance_setting("EMAIL_PORT", 587)
+        set_instance_setting("GITHUB_APP_SLUG", "")
+
+        with self.settings(EMAIL_HOST="", SLACK_APP_SIGNING_SECRET="env-secret", EMAIL_PORT=587, GITHUB_APP_SLUG=""):
+            response = self.client.get("/api/instance_settings/moved/")
+
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json() == [
+            {"key": "EMAIL_HOST", "status": "env_var_not_set"},
+            {"key": "SLACK_APP_SIGNING_SECRET", "status": "env_var_differs"},
+        ]
+        assert "stored-secret" not in response.content.decode()
+        assert "env-secret" not in response.content.decode()
+
     def _clear_user_org(self):
         self.user.current_organization = None
         self.user.current_team = None
