@@ -311,7 +311,8 @@ def validate_credentials(
                 page_size = 1 if MACIE_ENDPOINTS[endpoint].page_size else None
                 request_child(client, endpoint, items[0][parent.id_key], None, page_size)
             return True, None
-        page = client.request(MACIE_ENDPOINTS[endpoint].operation, list_payload(endpoint, None, 1))
+        page_size = 1 if MACIE_ENDPOINTS[endpoint].page_size else None
+        page = client.request(MACIE_ENDPOINTS[endpoint].operation, list_payload(endpoint, None, page_size))
         if schema_name == "findings" and page.get("findingIds"):
             client.request("GetFindings", {"findingIds": page["findingIds"][:1]})
     except AwsMacieError as error:

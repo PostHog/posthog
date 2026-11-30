@@ -1605,21 +1605,17 @@ Diffed against: <https://raw.githubusercontent.com/boto/botocore/develop/botocor
 - [x] `Resource profile detections (ListResourceProfileDetections, GET /resource-profiles/detections)` — shows sensitive data types and occurrence counts for each bucket (high)
 - [x] `Resource profile artifacts (ListResourceProfileArtifacts, GET /resource-profiles/artifacts)` — shows selected objects and analysis outcomes, including skipped objects and objects without sensitive data (medium)
 - [x] `Usage statistics (GetUsageStatistics, POST /usage/statistics)` — reports classification usage, quotas, and estimated costs by account (medium)
-- [x] `Custom data identifiers (ListCustomDataIdentifiers, POST /custom-data-identifiers/list; GetCustomDataIdentifier, GET /custom-data-identifiers/{id})` — resolves custom data identifier IDs in findings and detections to their name and regex
-- [x] `Automated discovery accounts (ListAutomatedDiscoveryAccounts, GET /automated-discovery/accounts)` — shows which accounts have automated sensitive data discovery on
-- [x] `Managed data identifiers (ListManagedDataIdentifiers, POST /managed-data-identifiers/list)` — lookup for built-in detection type IDs and categories
-- [x] `Classification scopes (ListClassificationScopes, GET /classification-scopes; GetClassificationScope, GET /classification-scopes/{id})` — lists the scope with bucket exclusions for automated discovery
 
 Note: Compared the official Macie V2 botocore operation model with the static endpoint map and extraction code. Findings already call GetFindings; bucket inventory already includes sensitivity scores, so scores alone are not a gap. Profile endpoints require bucket ARN traversal and automated discovery; artifacts expose a limited sample rather than a complete object inventory. Classification jobs currently contain list summaries; raw sensitive data retrieval, filters, and setup endpoints were excluded.
 
 Re-audited 2026-11-19 against: <https://raw.githubusercontent.com/boto/botocore/develop/botocore/data/macie2/2020-01-01/service-2.json>
 
-- [ ] `Custom data identifiers (ListCustomDataIdentifiers, POST /custom-data-identifiers/list; BatchGetCustomDataIdentifiers, POST /custom-data-identifiers/get)` — resolves custom data identifier IDs in findings and resource profile detections to their name and regex (medium)
+- [x] `Custom data identifiers (ListCustomDataIdentifiers, POST /custom-data-identifiers/list; GetCustomDataIdentifier, GET /custom-data-identifiers/{id})` — resolves custom data identifier IDs in findings and resource profile detections to their name and regex (medium). Built with GetCustomDataIdentifier, because BatchGetCustomDataIdentifiers does not return the regex
 - [ ] `Allow lists (ListAllowLists, GET /allow-lists)` — shows which text or patterns are excluded from sensitive data findings (low)
 - [ ] `Findings filters and suppression rules (ListFindingsFilters, GET /findingsfilters)` — lists saved filters and the suppression or archive rules for findings (low)
-- [ ] `Automated discovery accounts (ListAutomatedDiscoveryAccounts, GET /automated-discovery/accounts)` — shows which member accounts have automated sensitive data discovery on (medium)
-- [ ] `Classification scopes (ListClassificationScopes, GET /classification-scopes)` — lists the scope with bucket exclusions for automated discovery (low)
-- [ ] `Managed data identifiers (ListManagedDataIdentifiers, POST /managed-data-identifiers/list)` — lookup for built-in detection type IDs and categories seen in detections (low)
+- [x] `Automated discovery accounts (ListAutomatedDiscoveryAccounts, GET /automated-discovery/accounts)` — shows which member accounts have automated sensitive data discovery on (medium)
+- [x] `Classification scopes (ListClassificationScopes, GET /classification-scopes; GetClassificationScope, GET /classification-scopes/{id})` — lists the scope with bucket exclusions for automated discovery (low)
+- [x] `Managed data identifiers (ListManagedDataIdentifiers, POST /managed-data-identifiers/list)` — lookup for built-in detection type IDs and categories seen in detections (low)
 
 Note (2026-11-19): Parsed all List/Get/Describe operations in the botocore model and removed items already built. Custom identifier IDs are also used in classification job configuration. GetBucketStatistics and GetFindingStatistics are aggregates only, and GetUsageTotals overlaps usage_statistics, so they were excluded. Invitations, organization admin settings, reveal configuration and export settings are setup and were excluded.
 

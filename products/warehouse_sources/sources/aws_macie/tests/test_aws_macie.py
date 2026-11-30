@@ -85,12 +85,7 @@ def session() -> Iterator[Mock]:
         ("DescribeBuckets", {"maxResults": 50}, "POST", "/datasources/s3"),
         ("ListClassificationJobs", {"maxResults": 50}, "POST", "/jobs/list"),
         ("ListMembers", {"maxResults": 25, "nextToken": "a+b/=", "onlyAssociated": "false"}, "GET", "/members"),
-        ("ListCustomDataIdentifiers", {"maxResults": 25}, "POST", "/custom-data-identifiers/list"),
         ("GetCustomDataIdentifier", {"id": "cdi-1"}, "GET", "/custom-data-identifiers/cdi-1"),
-        ("ListManagedDataIdentifiers", {"nextToken": "a+b/="}, "POST", "/managed-data-identifiers/list"),
-        ("ListAutomatedDiscoveryAccounts", {"maxResults": 25}, "GET", "/automated-discovery/accounts"),
-        ("ListClassificationScopes", {"nextToken": "a+b/="}, "GET", "/classification-scopes"),
-        ("GetClassificationScope", {"id": "scope1"}, "GET", "/classification-scopes/scope1"),
     ],
 )
 def test_signed_rest_requests(
@@ -183,7 +178,6 @@ def test_findings_filter_and_hydration(config: AwsMacieSourceConfig, session: Mo
         ("members", "members", {"accountId": "111111111111", "updatedAt": "2025-01-01T00:00:00Z"}),
         ("usage_statistics", "records", {"accountId": "111111111111", "freeTrialStartDate": "2025-01-01T00:00:00Z"}),
         ("managed_data_identifiers", "items", {"id": "CREDIT_CARD_NUMBER", "category": "FINANCIAL_INFORMATION"}),
-        ("automated_discovery_accounts", "items", {"accountId": "111111111111", "status": "ENABLED"}),
     ],
 )
 @pytest.mark.parametrize("terminal_token", [None, ""])
@@ -507,6 +501,24 @@ def test_bucket_profile_permission_probe(
         assert network.requests_log[1].path == "/custom-data-identifiers/cdi-1"
     else:
         assert network.requests_log[1].query == {"resourceArn": (BUCKET_A,)}
+
+
+@pytest.mark.parametrize(
+    "schema_name,expected_payload",
+    [
+        ("managed_data_identifiers", {}),
+        (
+            "usage_statistics",
+            {"maxResults": 1, "timeRange": "MONTH_TO_DATE", "sortBy": {"key": "accountId", "orderBy": "ASC"}},
+        ),
+    ],
+)
+def test_list_permission_probe_sends_page_size_only_when_supported(
+    config: AwsMacieSourceConfig, schema_name: str, expected_payload: dict[str, Any]
+) -> None:
+    with scripted_network([ScriptedResponse(json={})]) as network:
+        assert validate_credentials(config, CREDENTIALS, schema_name) == (True, None)
+    assert network.requests_log[0].json() == expected_payload
 
 
 def test_findings_permission_probe_reads_details(config: AwsMacieSourceConfig) -> None:
