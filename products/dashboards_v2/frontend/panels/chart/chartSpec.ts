@@ -60,7 +60,8 @@ export function chartTimeOverride(config: ChartConfig): TimeRange | undefined {
     return config.timeOverride ?? config.time
 }
 
-// A saved board is not checked filter by filter when it loads, so an override no kind accepts is dropped where it applies.
+// A saved board is not checked filter by filter when it loads, so an override no kind accepts is dropped where it
+// applies. A host with no filter kinds accepts none, so nothing unchecked ever reaches a query.
 function acceptsOverride(kinds: FilterSpec[], filter: ChartFilterOverrides['values'][number]): boolean {
     const kind = findFilterType(kinds, filter.type)
     return (
@@ -70,7 +71,7 @@ function acceptsOverride(kinds: FilterSpec[], filter: ChartFilterOverrides['valu
 
 /** How many of a chart's own filters `chartFilters` drops because no kind in `kinds` accepts them. */
 export function rejectedOverrideCount(own: ChartFilterOverrides | undefined, kinds: FilterSpec[] | undefined): number {
-    return kinds ? (own?.values ?? []).filter((filter) => !acceptsOverride(kinds, filter)).length : 0
+    return (own?.values ?? []).filter((filter) => !acceptsOverride(kinds ?? [], filter)).length
 }
 
 /** The filters a chart applies: the ones around it with its own on top, less the kinds it ignores. */
@@ -80,7 +81,7 @@ export function chartFilters(
     ignoredTypes: string[],
     kinds?: FilterSpec[]
 ): AppliedFilter[] {
-    const accepted = (own?.values ?? []).filter((filter) => !kinds || acceptsOverride(kinds, filter))
+    const accepted = (own?.values ?? []).filter((filter) => acceptsOverride(kinds ?? [], filter))
     const owned = accepted.map(({ type, config, value }, index) => ({
         id: `chart-${index}`,
         type,
