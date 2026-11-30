@@ -3389,7 +3389,10 @@ def test_refused_verdict_strips_trigger_label(
     label_removals = [w for w in writes if w["kind"] == "remove_label"]
     assert label_removals == [{"kind": "remove_label", "repo": REPO, "number": 101, "label": "stamphog"}]
     (review,) = [w for w in writes if w["kind"] == "comment_review"]
-    assert "Comment `@posthog stamp` to request another review once you have addressed this." in review["body"]["body"]
+    assert (
+        "Ask for another review through the PostHog MCP or comment `@posthog stamp` once you have addressed this."
+        in review["body"]["body"]
+    )
 
     # Neither mode hands off to ReviewHog: this PR has a human author who reads the refusal, so a
     # second unrequested bot review is not stamphog's call to make. Only self-driving runs hand off
@@ -3955,7 +3958,11 @@ def _size_refused_engine_output() -> str:
     "engine_output, trigger, expect_hint, expect_headline",
     [
         pytest.param(
-            _refused_engine_output(), "label", "Comment `@posthog stamp`", _REFUSED_HEADLINE, id="reviewer-refusal"
+            _refused_engine_output(),
+            "label",
+            "or comment `@posthog stamp` once you have",
+            _REFUSED_HEADLINE,
+            id="reviewer-refusal",
         ),
         # A re-review of the same files refuses again, so the review must not invite one.
         pytest.param(
@@ -3974,7 +3981,11 @@ def _size_refused_engine_output() -> str:
             id="migrations-only",
         ),
         pytest.param(
-            _size_refused_engine_output(), "label", "Comment `@posthog stamp`", _REFUSED_HEADLINE, id="size-refusal"
+            _size_refused_engine_output(),
+            "label",
+            "or comment `@posthog stamp` once you have",
+            _REFUSED_HEADLINE,
+            id="size-refusal",
         ),
         # A deny that a pending check can lift waits for that check and re-reviews when it reports.
         pytest.param(
@@ -4039,7 +4050,9 @@ def test_each_non_approval_posts_its_own_review(
         assert review["body"]["body"].startswith(expect_headline)
         # LABEL mode strips the trigger label, so the review has to say how to ask again.
         assert (expect_hint or "") in review["body"]["body"]
-        assert ("@posthog stamp" in review["body"]["body"]) is (expect_hint is not None)
+        # Both ways to ask, because a repo without the PostHog app cannot use the comment.
+        for route in ("PostHog MCP", "@posthog stamp"):
+            assert (route in review["body"]["body"]) is (expect_hint is not None)
     assert bool([w for w in writes if w["kind"] == "remove_label"]) is (expect_hint is not None)
 
 

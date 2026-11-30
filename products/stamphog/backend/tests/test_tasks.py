@@ -566,7 +566,7 @@ def test_labeled_rereview_cooldown_skips_rapid_retrigger(
         return
     mock_execute.github.remove_pr_label.assert_called_once_with(REPO, 42, "stamphog")
     _, _, body = mock_execute.github.upsert_sticky_comment.call_args.args
-    assert "To request another review, comment `@posthog stamp`." in body
+    assert "To request another review, ask through the PostHog MCP or comment `@posthog stamp`." in body
 
 
 @pytest.mark.django_db(databases=PRODUCT_DATABASES)

@@ -2801,11 +2801,20 @@ def _verdict_body(parsed: ReviewerVerdict, verdict: str, relabel_label: str | No
     if _only_a_human_can_approve(parsed):
         headline = _VERDICT_HEADLINES[ReviewVerdict.REFUSED]
         if relabel_label:
-            headline += "\n\nAsking again with `@posthog stamp` gives the same result unless the changed files change."
+            headline += (
+                "\n\nAsking again through the PostHog MCP or with `@posthog stamp` gives the same result "
+                "unless the changed files change."
+            )
     elif relabel_label and gate_refused and _deny_categories(parsed) == ["migrations"]:
-        headline += "\n\nComment `@posthog stamp` to request another review once the `Migration risk` check passes."
+        headline += (
+            "\n\nAsk for another review through the PostHog MCP or comment `@posthog stamp` "
+            "once the `Migration risk` check passes."
+        )
     elif relabel_label:
-        headline += "\n\nComment `@posthog stamp` to request another review once you have addressed this."
+        headline += (
+            "\n\nAsk for another review through the PostHog MCP or comment `@posthog stamp` "
+            "once you have addressed this."
+        )
     detail = parsed.review_body or _reasoning_detail(parsed)
     return f"{headline}\n\n{neutralize_active_markdown(detail)}".rstrip()
 
