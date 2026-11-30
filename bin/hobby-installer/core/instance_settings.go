@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 )
@@ -49,7 +50,7 @@ func decodeStoredSetting(raw string) string {
 
 func psql(sql string) (string, error) {
 	name, args := GetDockerComposeCommand()
-	cmd := exec.Command(name, append(args, "exec", "-T", "db", "psql", "-U", "posthog", "-d", "posthog", "-tA", "-F", "\t", "-c", sql)...)
+	cmd := exec.Command(name, append(args, "-f", "docker-compose.yml", "exec", "-T", "db", "psql", "-U", "posthog", "-d", "posthog", "-tA", "-F", "\t", "-c", sql)...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -60,6 +61,9 @@ func psql(sql string) (string, error) {
 }
 
 func CopyInstanceSettingsToEnv() ([]string, error) {
+	for _, key := range append([]string{"COMPOSE_PROJECT_NAME", "COMPOSE_FILE"}, movedInstanceSettings...) {
+		_ = os.Unsetenv(key)
+	}
 	out, err := psql("SELECT key, raw_value FROM posthog_instancesetting WHERE key LIKE '" + instanceSettingPrefix + "%'")
 	if err != nil {
 		return nil, fmt.Errorf("could not read instance settings: %w", err)
@@ -79,6 +83,9 @@ func CopyInstanceSettingsToEnv() ([]string, error) {
 			continue
 		}
 		value := decodeStoredSetting(raw)
+		if movedSecretSettings[key] && !strings.HasPrefix(raw, `"`) {
+			value = ""
+		}
 		if envHasKey(key) {
 			if ReadEnvValue(key) != value {
 				unmoved = append(unmoved, key)
