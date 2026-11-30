@@ -220,14 +220,16 @@ def resolve_chatgpt_apps_mode(slack_workspace_id: str, slack_user_id: str | None
     """
     if not slack_user_id:
         return ChatGPTAppsMode.OFF
-    return _resolve_personal_mode(
-        slack_workspace_id,
-        slack_user_id,
-        "chatgpt_apps_mode",
-        ChatGPTAppsMode,
-        unset=ChatGPTAppsMode.OFF,
-        unknown=ChatGPTAppsMode.OFF,
+
+    from products.slack_app.backend.models import SlackSettings
+
+    # Only the plan owner decides, so a workspace default never applies, unlike the reply settings.
+    stored = (
+        SlackSettings.objects.filter(slack_workspace_id=slack_workspace_id, slack_user_id=slack_user_id)
+        .values_list("chatgpt_apps_mode", flat=True)
+        .first()
     )
+    return mode_from_stored(stored, ChatGPTAppsMode, unset=ChatGPTAppsMode.OFF, unknown=ChatGPTAppsMode.OFF)
 
 
 def set_chatgpt_apps_mode(slack_workspace_id: str, slack_user_id: str, mode: ChatGPTAppsMode) -> None:
