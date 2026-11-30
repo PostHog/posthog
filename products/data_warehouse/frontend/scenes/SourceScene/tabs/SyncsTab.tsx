@@ -18,7 +18,7 @@ import { JobLogsViewer } from 'products/data_warehouse/frontend/shared/component
 import { destinationLookupLogic } from 'products/data_warehouse/frontend/shared/logics/destinationLookupLogic'
 
 import { sourceSettingsLogic } from './sourceSettingsLogic'
-import { syncDurationLabel } from './syncDuration'
+import { syncDurationLabel } from './syncDurationLabel'
 
 const StatusTagSetting: Record<ExternalDataJob['status'], LemonTagType> = {
     Running: 'primary',

@@ -1,11 +1,13 @@
 import { Dayjs, dayjs } from 'lib/dayjs'
 import { humanFriendlyDuration } from 'lib/utils/durations'
 
-import { ExternalDataJob, ExternalDataJobStatus } from '~/types'
+import { ExternalDataJobStatus } from '~/types'
+
+import { ExternalDataJobSerializersApi } from 'products/warehouse_sources/frontend/generated/api.schemas'
 
 /** Duration text for a sync run, or null when the run has no end time and is not running. */
 export function syncDurationLabel(
-    job: Pick<ExternalDataJob, 'status' | 'created_at' | 'finished_at'>,
+    job: Pick<ExternalDataJobSerializersApi, 'status' | 'created_at' | 'finished_at'>,
     now: Dayjs = dayjs()
 ): string | null {
     const startedAt = dayjs(job.created_at)

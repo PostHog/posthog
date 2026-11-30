@@ -1,14 +1,16 @@
 import { dayjs } from 'lib/dayjs'
 
-import { ExternalDataJob, ExternalDataJobStatus } from '~/types'
+import { ExternalDataJobStatus } from '~/types'
 
-import { syncDurationLabel } from './syncDuration'
+import { ExternalDataJobSerializersApi } from 'products/warehouse_sources/frontend/generated/api.schemas'
+
+import { syncDurationLabel } from './syncDurationLabel'
 
 const STARTED_AT = '2026-01-10T10:00:00Z'
 const NOW = dayjs('2026-01-10T10:07:30Z')
 
 describe('syncDurationLabel', () => {
-    test.each<[string, Pick<ExternalDataJob, 'status' | 'created_at' | 'finished_at'>, string | null]>([
+    test.each<[string, Pick<ExternalDataJobSerializersApi, 'status' | 'created_at' | 'finished_at'>, string | null]>([
         [
             'completed run',
             { status: ExternalDataJobStatus.Completed, created_at: STARTED_AT, finished_at: '2026-01-10T10:03:25Z' },
