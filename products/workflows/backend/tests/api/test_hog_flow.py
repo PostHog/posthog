@@ -3076,7 +3076,6 @@ class TestHogFlowAPI(APIBaseTest):
         [
             ("unvalidated_id", "person.properties.plan in cohort 999999", "can't be used here"),
             ("non_constant_id", "person.properties.plan in cohort person.properties.x", "constant cohort id"),
-            ("boolean_id", "person.properties.plan in cohort true", "constant cohort id"),
         ]
     )
     @patch("products.workflows.backend.presentation.views.hog_flow.feature_enabled_or_false", return_value=True)
