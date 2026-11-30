@@ -504,7 +504,6 @@ def _generate_claimed(
             logger.warning("error_tracking_issue_summary_budget_unavailable", team_id=team_id, error=bucket_error)
             return IssueSummaryResult(outcome=IssueSummaryOutcome.RATE_LIMITED, summary=None)
 
-    # Only the Go gateway honours privacy mode, so the Python gateway fallback is never used.
     if resolve_ai_gateway_config() is None:
         refund(budget_key, budget)
         return IssueSummaryResult(outcome=IssueSummaryOutcome.GATEWAY_UNCONFIGURED, summary=None)
@@ -789,7 +788,6 @@ ISSUE_SUMMARY_RESPONSE_FORMAT: ResponseFormatJSONSchema = {
 
 def _call_model(team_id: int, issue_id: UUID | str, prompt: str) -> str:
     client: OpenAI = build_openai_client(
-        "django",
         ai_product=ISSUE_SUMMARY_AI_PRODUCT,
         properties={"team_id": str(team_id), "issue_id": str(issue_id)},
         distinct_id=team_distinct_id(team_id),

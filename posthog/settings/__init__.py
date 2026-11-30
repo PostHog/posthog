@@ -23,7 +23,6 @@ from posthog.settings.canvas import *
 
 from posthog.settings.access import *
 from posthog.settings.activity_log import *
-from posthog.settings.async_migrations import *
 from posthog.settings.batch_exports import *
 from posthog.settings.celery import *
 from posthog.settings.cohorts import *

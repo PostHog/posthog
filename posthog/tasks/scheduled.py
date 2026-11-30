@@ -27,6 +27,7 @@ from posthog.tasks.hypercache_verification import (
 )
 from posthog.tasks.integrations import expire_unverified_email_senders, refresh_integrations
 from posthog.tasks.js_snippet_versioning import sync_js_snippet_manifest
+from posthog.tasks.proxy import reconcile_managed_proxies
 from posthog.tasks.quota_migration import schedule_quota_redis_comparison
 from posthog.tasks.remote_config import (
     cleanup_stale_remote_config_expiry_tracking_task,
@@ -39,7 +40,6 @@ from posthog.tasks.tasks import (
     calculate_decide_usage,
     capture_task_run_state_metrics,
     capture_task_status_shadow_metrics,
-    check_async_migration_health,
     clean_stale_partials,
     clear_clickhouse_deleted_person,
     clear_expired_sessions,
@@ -120,6 +120,7 @@ from products.feature_flags.backend.tasks import (
     compute_feature_flag_metrics,
     drain_flag_definitions_rebuild_requests,
     feature_flags_local_eval_canary_task,
+    maintain_flag_definitions_v2_cache_entries,
     refresh_expiring_flag_definitions_cache_entries,
     refresh_expiring_flags_cache_entries,
     report_django_local_evaluation_usage_task,
@@ -182,6 +183,7 @@ from products.web_analytics.backend.tasks.heatmap_screenshot import (
 )
 from products.wizard.backend.facade.tasks import reconcile_wizard_runs
 from products.workflows.backend.facade.tasks import (
+    capture_workflow_first_real_sends,
     check_ses_sender_health,
     poll_ses_account_enforcement,
     poll_ses_reputation_findings,
@@ -382,6 +384,13 @@ def setup_periodic_tasks(sender: Celery, **kwargs: Any) -> None:
         name="workflows email sending tier recomputation",
     )
 
+    add_periodic_task_with_expiry(
+        sender,
+        crontab(hour="7", minute="45"),
+        capture_workflow_first_real_sends.s(),
+        name="workflows first real send capture",
+    )
+
     # Stale QUEUED task run cleanup - hourly
     add_periodic_task_with_expiry(
         sender,
@@ -562,6 +571,15 @@ def setup_periodic_tasks(sender: Celery, **kwargs: Any) -> None:
         expires_seconds=60 * 60,
     )
 
+    # Flag definitions v2 cache upkeep - hourly at minute 5
+    add_periodic_task_with_expiry(
+        sender,
+        crontab(hour="*", minute="5"),
+        maintain_flag_definitions_v2_cache_entries.s(),
+        name="maintain flag definitions v2 cache entries",
+        expires_seconds=60 * 60,
+    )
+
     # Flag definitions self-heal - every minute. Drains the queue the Rust
     # /flags/definitions endpoint fills on cache miss and rebuilds those caches,
     # so a missing entry heals in ~1 min instead of waiting for the hourly verifier.
@@ -697,8 +715,6 @@ def setup_periodic_tasks(sender: Celery, **kwargs: Any) -> None:
         report_upcoming_events_deletions.s(),
         name="report upcoming events deletions",
     )
-
-    sender.add_periodic_task(crontab(minute="*/15"), check_async_migration_health.s())
 
     sender.add_periodic_task(
         get_crontab(settings.CALCULATE_COHORTS_DAY_SCHEDULE),
@@ -1155,6 +1171,14 @@ def setup_periodic_tasks(sender: Celery, **kwargs: Any) -> None:
         crontab(minute="*"),
         sync_sandbox_sender_tenant_state.s(),
         name="workflows sandbox sender tenant state",
+    )
+
+    # Activation hooks can miss broker delivery, so reconcile retained proxies independently.
+    add_periodic_task_with_expiry(
+        sender,
+        crontab(minute="17"),
+        reconcile_managed_proxies.s(),
+        name="managed proxy activation reconciliation",
     )
 
     # LLM gateway policy cache sync - hourly at :05 to stagger from team_metadata at :13
