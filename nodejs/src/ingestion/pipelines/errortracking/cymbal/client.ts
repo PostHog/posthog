@@ -12,6 +12,7 @@ import {
     parseItemResults,
     respondedWithItemResults,
 } from '~/ingestion/common/service-response'
+import { IngestionOverflowMode } from '~/ingestion/config'
 
 import { CymbalRequest, CymbalResponse } from './types'
 
@@ -106,7 +107,12 @@ export interface CymbalClientConfig {
     fetch?: FetchFunction
     /** Custom DNS resolution function for testing. */
     dnsResolve?: DnsResolveFunction
+    /** Sent to Cymbal so it can cap a flooding team per lane. Defaults to `disabled`, which sends nothing. */
+    overflowMode?: IngestionOverflowMode
 }
+
+/** Cymbal sheds a capped event as `retry` when the lane can redirect it, and waits when the lane cannot. */
+const CYMBAL_OVERFLOW_MODE_HEADER = 'x-cymbal-overflow-mode'
 
 /**
  * Error class that indicates whether the error is retriable.
@@ -209,12 +215,19 @@ export class CymbalClient {
     private maxBodyBytes: number
     private fetch: FetchFunction
     private dnsResolve: DnsResolveFunction
+    private requestHeaders: Record<string, string>
 
     constructor(config: CymbalClientConfig) {
         this.timeoutMs = config.timeoutMs
         this.maxBodyBytes = config.maxBodyBytes
         this.fetch = config.fetch ?? internalFetch
         this.dnsResolve = config.dnsResolve ?? defaultDnsResolve
+        const overflowMode = config.overflowMode ?? 'disabled'
+        this.requestHeaders = {
+            'Content-Type': 'application/json',
+            [SERVICE_RESPONSE_HEADER]: SERVICE_RESPONSE_VERSION,
+            ...(overflowMode !== 'disabled' ? { [CYMBAL_OVERFLOW_MODE_HEADER]: overflowMode } : {}),
+        }
 
         const parsed = new URL(config.baseUrl)
         this.hostname = parsed.hostname
@@ -522,10 +535,7 @@ export class CymbalClient {
         try {
             const response = await this.fetch(`${url}/process`, {
                 method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    [SERVICE_RESPONSE_HEADER]: SERVICE_RESPONSE_VERSION,
-                },
+                headers: this.requestHeaders,
                 body: JSON.stringify(requests),
                 timeoutMs: this.timeoutMs,
             })
