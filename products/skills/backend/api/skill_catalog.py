@@ -74,4 +74,5 @@ def readable_ordinary_skills(team: Team, user_access_control: UserAccessControl)
 
 def skills_named(team: Team, user_access_control: UserAccessControl, names: list[str]) -> list[dict[str, str]]:
     queryset = readable_ordinary_skills(team, user_access_control).filter(name__in=names)
-    return list(queryset.order_by("name").values("name", "description"))
+    rows = queryset.order_by("name").values_list("name", "description")
+    return [{"name": name, "description": description} for name, description in rows]
