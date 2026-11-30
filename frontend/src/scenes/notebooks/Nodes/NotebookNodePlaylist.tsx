@@ -32,6 +32,7 @@ import {
     notebookFilteredBlockKey,
     type NotebookPlaylistCollection,
 } from 'products/notebooks/frontend/notebookFilters'
+import { NotebookFiltersAppliedTag } from 'products/notebooks/frontend/NotebookFiltersAppliedTag'
 
 import { notebookLogic } from '../Notebook/notebookLogic'
 import { NotebookNodeAttributeProperties, NotebookNodeProps, NotebookNodeType } from '../types'
@@ -96,10 +97,8 @@ function NotebookPlaylistView({
     }
     const key = notebookFilteredBlockKey(shortId, props.attributes.nodeId, notebookFilters)
     return (
-        <div className="flex h-full flex-col">
-            <LemonTag className="self-start" type="highlight">
-                Notebook filters applied
-            </LemonTag>
+        <>
+            <NotebookFiltersAppliedTag />
             <NotebookReplayPlaylist
                 key={key}
                 logicKey={key}
@@ -112,7 +111,7 @@ function NotebookPlaylistView({
                 readOnlyFilters
                 listEmptyState={<span>No recordings match the notebook filters.</span>}
             />
-        </div>
+        </>
     )
 }
 

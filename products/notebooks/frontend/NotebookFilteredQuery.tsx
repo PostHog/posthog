@@ -10,6 +10,7 @@ import { QuerySchema } from '~/queries/schema/schema-general'
 import { isSavedInsightNode } from '~/queries/utils'
 
 import { getFilteredNotebookQuery, notebookFilteredBlockKey, NotebookFilters } from './notebookFilters'
+import { NotebookFiltersAppliedTag } from './NotebookFiltersAppliedTag'
 
 export function NotebookFilteredQuery({
     shortId,
@@ -43,10 +44,8 @@ export function NotebookFilteredQuery({
     const key = notebookFilteredBlockKey(shortId, nodeId, filters)
     const embeddedQuery = { ...filtered, full: false, embedded: true }
     return (
-        <div className="flex h-full flex-col">
-            <LemonTag className="self-start" type="highlight">
-                Notebook filters applied
-            </LemonTag>
+        <>
+            <NotebookFiltersAppliedTag />
             <Query
                 key={key}
                 uniqueKey={key}
@@ -61,6 +60,6 @@ export function NotebookFilteredQuery({
                 embedded
                 readOnly
             />
-        </div>
+        </>
     )
 }
