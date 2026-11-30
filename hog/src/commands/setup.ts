@@ -130,6 +130,11 @@ function printSetup(out: Output, result: SetupResult, ranSteps: boolean): void {
     const notes = joinBlocks([...contextLines(out, result), nextBlock(out, result)])
 
     if (result.status === 'connected') {
+        const logo = context.loggedIn ? out.logo() : undefined
+        if (logo) {
+            out.line(logo.join('\n'))
+            out.line()
+        }
         out.report({
             status: context.loggedIn ? 'done' : 'partial',
             result: `PostHog is set up in ${folder}`,
@@ -154,6 +159,7 @@ function printSetup(out: Output, result: SetupResult, ranSteps: boolean): void {
 
 export default defineCommand({
     description: 'Set up PostHog in this folder, one step at a time',
+    logo: true,
     args: {
         action: {
             description: '`status` shows the current step and changes nothing',

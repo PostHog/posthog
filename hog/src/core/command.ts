@@ -85,6 +85,11 @@ interface CommandDefinition<Args, Options, Result> {
     scopes?: readonly string[]
     notes?: string
     examples?: readonly string[]
+    // The human view draws the PostHog logo with `out.logo()`. hog asks the terminal for its
+    // background before that view runs, and only for these commands, because it costs a round trip.
+    logo?: boolean
+    // Left out of help and `hog commands`, for something only people go looking for, like `hog say`.
+    hidden?: boolean
     // Does the work and returns data. It never prints: `human` and `agent` decide how the data
     // looks. Import heavy dependencies here with `await import()`, so other commands don't load them.
     run(input: CommandInput<Args, Options> & { ctx: Context }): Promise<Result> | Result

@@ -1,6 +1,8 @@
 import Table from 'cli-table3'
 import { styleText } from 'node:util'
 
+import { type Background, canDrawColors, logo, strip } from '@/brand/draw'
+
 import type { Mode } from './agent'
 import { type HogError, SERVER_DETAIL_HIDDEN, withServerDetail } from './errors'
 import type { Runtime } from './runtime'
@@ -59,11 +61,38 @@ const STATUS_MARKS: Record<NonNullable<Report['status']>, { mark: string; styles
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/
 
+// Brand drawings are for a person at a terminal: never for agents, pipes or -o json, and not with
+// NO_COLOR.
+function brandShows(runtime: Runtime, mode: Mode): boolean {
+    return mode.color && mode.format === 'text' && mode.agent === undefined && runtime.stdoutIsTTY
+}
+
 export class Output {
     constructor(
         private readonly runtime: Runtime,
-        private readonly mode: Mode
+        private readonly mode: Mode,
+        // Set only by `forBrand`, which asks the terminal for it.
+        private readonly background?: Background
     ) {}
+
+    // An Output that can draw the PostHog logo, for views that show it. Only then does hog ask the
+    // terminal for its background, because the question costs a round trip to the terminal.
+    static async forBrand(runtime: Runtime, mode: Mode): Promise<Output> {
+        const asks = brandShows(runtime, mode) && canDrawColors(runtime.stdoutColorDepth)
+        return new Output(runtime, mode, asks ? await runtime.terminalBackground() : undefined)
+    }
+
+    strip(): string | undefined {
+        const depth = this.runtime.stdoutColorDepth
+        return brandShows(this.runtime, this.mode) && canDrawColors(depth) ? strip(depth, this.background) : undefined
+    }
+
+    // The logomark, 5 lines tall. It needs millions of colors and a background the terminal named, so
+    // it never draws in a version that vanishes on the background.
+    logo(): string[] | undefined {
+        const fullColor = this.runtime.stdoutColorDepth >= 24
+        return brandShows(this.runtime, this.mode) && fullColor && this.background ? logo(this.background) : undefined
+    }
 
     style(text: string, ...styles: Style[]): string {
         // hog decides about color itself, so styleText must not check the stream again.

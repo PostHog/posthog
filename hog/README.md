@@ -161,7 +161,14 @@ The plan to replace posthog-cli with hog, and its calendar, is in the [posthog-c
 | A pipe or a script     | JSON                                      | Same as an agent                                                            |
 
 `-o text` or `-o json` overrides the default, and `--raw` prints a command's full result as JSON.
-Every error ends with the `hog feedback` command to report it, with `--area` set to the command that failed. Agents get it as `feedback` in the error JSON. Errors from `hog feedback` itself and a cancelled prompt don't have it.
+
+A person at a terminal with color also sees PostHog's colors:
+
+- `hog --version` starts with the logo's four colors. Scripts and pipes still get the version alone.
+- The spinners use them too: the colors rotate while hog waits for an approval, and a tiny bar chart moves while a query runs.
+- `hog` alone and the end of `hog setup` draw the logomark, 5 lines tall. It needs a terminal with millions of colors (`COLORTERM=truecolor`), and hog asks the terminal whether its background is dark or light (OSC 11, or `COLORFGBG` when it's set). A light terminal gets the full-color logomark, a dark one a cream version. A terminal that doesn't answer gets no logo.
+- `NO_COLOR` turns all of it off.
+  Every error ends with the `hog feedback` command to report it, with `--area` set to the command that failed. Agents get it as `feedback` in the error JSON. Errors from `hog feedback` itself and a cancelled prompt don't have it.
 
 The exit code says what happened, so a script or an agent can branch without reading stderr:
 

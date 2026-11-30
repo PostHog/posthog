@@ -74,7 +74,8 @@ async function follow(ctx: Context, id: string, pollFirst: boolean): Promise<Run
     const resumable = resumableQueryId(id)
     const limited = resumable !== undefined && !(ctx.mode.agent === undefined && (runtime.stdoutIsTTY || ctx.mode.isCI))
     const spinner = ctx.prompts?.spinner(
-        resumable ? `Waiting for query ${resumable} to finish` : 'Waiting for the query to finish'
+        resumable ? `Waiting for query ${resumable} to finish` : 'Waiting for the query to finish',
+        'chart'
     )
     if (!spinner && resumable && !limited && runtime.stdoutIsTTY) {
         runtime.writeStderr(
