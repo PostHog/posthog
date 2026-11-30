@@ -1082,6 +1082,10 @@ class TestNodeSuspension:
             "</Message></Error>",
             "Kernel error -> Generic S3 error\n  Error performing GET https://bucket.example.com/models/_delta_log\n"
             "  503 Service Unavailable\n  <Error><Code>SlowDown</Code></Error>",
+            "OSError: Kernel error -> Generic S3 error\n  Error performing GET https://bucket.example.com/models/"
+            '_delta_log/_last_checkpoint after 10 retries\n  503 Service Unavailable\n  <?xml version="1.0" '
+            'encoding="UTF-8"?><Error><Code>SlowDown</Code><Message>Please reduce your request rate.</Message>'
+            "</Error>",
             "failed to execute: HTTPSConnectionPool(host='trino.example.com', port=443): Max retries exceeded with "
             "url: /v1/statement (Caused by ProxyError('Cannot connect to proxy.', OSError('Tunnel connection "
             "failed: 407 Request rejected by proxy')))",
@@ -1208,6 +1212,12 @@ class TestNodeSuspension:
             "out: s3.example.com:443: While executing Remote. (NETWORK_ERROR)",
             "ClickHouseError: Code: 210. DB::Exception: Received from [host]. DB::Exception: Connection reset by peer, "
             "while reading from socket (10.0.0.3:443): While executing Remote. (NETWORK_ERROR)",
+            "OSError: Kernel error -> The operation lacked the necessary privileges to complete for path "
+            "models/_delta_log/_last_checkpoint\n  Error performing GET https://bucket.example.com/models/"
+            "_delta_log/_last_checkpoint - Server returned non-2xx status code\n  403 Forbidden\n  <Error>"
+            "<Code>AccessDenied</Code><Message>Access Denied</Message></Error>",
+            "OSError: Kernel error -> Generic S3 error\n  Error performing GET https://bucket.example.com/models/"
+            "_delta_log/_last_checkpoint\n  400 Bad Request\n  <Error><Code>InvalidAccessKeyId</Code></Error>",
             "failed to execute: HTTPSConnectionPool(host='trino.example.com', port=443): Read timed out. "
             "(read timeout=300)",
             "failed to execute: HTTPSConnectionPool(host='trino.example.com', port=443): Max retries exceeded with "

@@ -174,9 +174,10 @@ WORKER_FAULT_ERROR_PREFIXES = (
 )
 
 # S3 throttled the model's Delta table bucket, which only delta-rs talks to. The error code is in
-# the XML body that S3 returns.
+# the XML body that S3 returns. Opening a table stores both prefixes, a write stores the class only,
+# and older rows store the kernel prefix only.
 S3_THROTTLED_ERROR_PATTERN = re.compile(
-    r"(?:OSError: |Kernel error -> )Generic S3 error\b.*<Code>SlowDown</Code>", re.DOTALL
+    r"(?:OSError: )?(?:Kernel error -> )?Generic S3 error\b.*<Code>SlowDown</Code>", re.DOTALL
 )
 
 SUSPENDED_ERROR_PREFIX = (
