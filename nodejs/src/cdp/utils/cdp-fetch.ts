@@ -276,7 +276,7 @@ export const isFetchResponseRetriable = (response: FetchResponse | null, error: 
 
 const MAX_RETRY_AFTER_MS = 5 * 60 * 1000
 
-const DELTA_SECONDS = /^(\d+\.?\d*|\.\d+)$/
+const DELTA_SECONDS = /^(\d+(\.\d*)?|\.\d+)$/
 
 function retryAfterDelayMs(header: string): number {
     if (DELTA_SECONDS.test(header)) {
