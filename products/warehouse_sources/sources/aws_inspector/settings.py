@@ -13,6 +13,8 @@ class AwsInspectorEndpoint:
     page_size: int | None = None
     timestamp_columns: tuple[str, ...] = ()
     partition_key: str | None = None
+    # Each result item holds a list under this key. The table has one row per list entry.
+    nested_rows_key: str | None = None
     # A fan-out table probes and walks this listing, then calls its own operation once per listed item.
     parent: "AwsInspectorEndpoint | None" = None
 
@@ -93,6 +95,14 @@ AWS_INSPECTOR_ENDPOINTS = {
         page_size=100,
         parent=COVERAGE_ENDPOINT,
     ),
+    "usage_totals": AwsInspectorEndpoint(
+        operation="ListUsageTotals",
+        path="/usage/list",
+        result_key="totals",
+        primary_keys=("region", "account_id", "type"),
+        page_size=500,
+        nested_rows_key="usage",
+    ),
 }
 ENDPOINTS = tuple(AWS_INSPECTOR_ENDPOINTS)
 INCREMENTAL_FIELDS: dict[str, list[IncrementalField]] = {
@@ -121,6 +131,7 @@ ENDPOINT_DESCRIPTIONS = {
     "cis_scans": "CIS benchmark scans with their status and passed and failed check counts.",
     "cis_scan_result_details": "Outcome of each CIS benchmark check for each scanned resource.",
     "clusters_for_image": "Amazon ECS and Amazon EKS clusters that run each Amazon ECR image Inspector covers.",
+    "usage_totals": "Amazon Inspector usage and estimated monthly cost for each account and scan type over the last 30 days.",
 }
 
 ERROR_MESSAGES = {
@@ -135,3 +146,17 @@ ERROR_MESSAGES = {
     "HTTP 401": "AWS rejected the credentials. Check the access key ID, secret access key, and session token.",
     "HTTP 403": "AWS denied access. Check the IAM permissions for the selected tables.",
 }
+
+
+# The IAM actions this source calls. A role session can use only these.
+AWS_SESSION_ACTIONS = (
+    "inspector2:GetCisScanResultDetails",
+    "inspector2:GetClustersForImage",
+    "inspector2:ListCisScanResultsAggregatedByTargetResource",
+    "inspector2:ListCisScans",
+    "inspector2:ListCoverage",
+    "inspector2:ListCoverageStatistics",
+    "inspector2:ListFindings",
+    "inspector2:ListMembers",
+    "inspector2:ListUsageTotals",
+)

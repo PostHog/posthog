@@ -75,7 +75,9 @@ from products.messaging.backend.services.resend_client import (
     ResendClient,
     ResendKeyCannotRead,
     ResendKeyRejected,
+    ResendPage,
     ResendRateLimited,
+    read_ahead,
 )
 from products.workflows.backend.facade.contracts import ImportedEmail, ImportedStepEmail
 from products.workflows.backend.facade.people_import import MAX_SOURCE_NAME_LENGTH, resend_segment_description
@@ -218,6 +220,7 @@ class ResendImportProvider(ImportProvider):
                 "time, so PostHog reads up to about 25,000 contacts an hour."
             ),
             count_labels=(("opted_out", "People with a new topic opt-out"), ("contacts", "Contacts checked")),
+            total_from=("opt_outs",),
         ),
         # Needs the opt-out steps in the same run and after them, so no imported contact can be sent marketing email
         # they left in Resend.
@@ -246,6 +249,7 @@ class ResendImportProvider(ImportProvider):
                 "PostHog reads up to about 25,000 contacts an hour."
             ),
             count_labels=(("people", "People with properties sent"), ("contacts", "Contacts checked")),
+            total_from=("contacts", "opt_outs"),
             requires=("contacts",),
             needs=("contacts",),
             counts_as_events=True,
@@ -434,13 +438,17 @@ def _fetch_contacts(client: ResendClient, context: ImportContext) -> Iterator[Im
     # Each list's cohort fills in one go, so the step reads every contact before it saves, and a retry reads them again.
     contacts = ContactCollector()
     unsubscribed: set[str] = set()
+    read = 0
     for page in client.pages("/contacts"):
+        read += len(page.data)
         _collect(contacts, page.data)
         unsubscribed.update(
             email.lower()
             for contact in page.data
             if contact.get("unsubscribed") is True and (email := exact_email(contact.get("email")))
         )
+    # Read before the segments, whose contacts are all repeats of contacts already read.
+    repeats_merged, invalid_skipped = contacts.repeats_merged, contacts.invalid_skipped
     # The opt-out steps saw only these contacts, so a contact added to Resend later waits for the next import.
     scanned = {row["email"].lower() for row in contacts.everyone}
     segments: list[ContactList] = []
@@ -477,11 +485,16 @@ def _fetch_contacts(client: ResendClient, context: ImportContext) -> Iterator[Im
     # One shared set, so a large opt-out list isn't copied once per segment.
     non_members = frozenset(unsubscribed)
     yield ImportPage(
-        processed=len(everyone),
+        processed=read,
         save=partial(
             save_contact_lists,
             context,
-            replace(_everyone(everyone), non_members=non_members),
+            replace(
+                _everyone(everyone),
+                non_members=non_members,
+                repeats_merged=repeats_merged,
+                invalid_skipped=invalid_skipped,
+            ),
             # Unsubscribed contacts stay out of every cohort, as they do for the cohort of all contacts.
             [replace(segment, non_members=non_members) for segment in segments],
             contacts.other_spellings,
@@ -511,18 +524,31 @@ def _fetch_contact_properties(
     if "contacts" not in context.steps or not any(page.data for page in client.pages("/contact-properties")):
         yield ImportPage(processed=0, save=lambda: SavedPage(imported=0))
         return
-    for page in client.pages("/contacts", _after(checkpoint)):
-        listed = [contact for contact in page.data if contact.get("id")]
+    # Saving looks up each contact's person, which can take longer than reading the next page, so the reads go on
+    # meanwhile and the next save takes every page read since.
+    for batch in read_ahead(
+        client, client.pages("/contacts", _after(checkpoint)), partial(_read_page_properties, client)
+    ):
         contacts = ContactCollector()
-        for contact, properties in zip(listed, client.each(partial(_read_properties, client), listed)):
-            if properties:
-                contacts.add(contact.get("email"), {name: _property_value(value) for name, value in properties.items()})
+        for _, page_properties in batch:
+            for email, properties in page_properties:
+                contacts.add(email, properties)
         rows = tuple(row for row in contacts.everyone if len(row) > 1)
+        read = sum(len(page.data) for page, _ in batch)
         yield ImportPage(
-            processed=len(page.data),
-            save=partial(save_contact_properties, context, _everyone(rows), len(page.data)),
-            checkpoint=_next_checkpoint(page.next_after),
+            processed=read,
+            save=partial(save_contact_properties, context, _everyone(rows), read),
+            checkpoint=_next_checkpoint(batch[-1][0].next_after),
         )
+
+
+def _read_page_properties(client: ResendClient, page: ResendPage) -> list[tuple[Any, dict[str, Any]]]:
+    listed = [contact for contact in page.data if contact.get("id")]
+    return [
+        (contact.get("email"), {name: _property_value(value) for name, value in properties.items()})
+        for contact, properties in zip(listed, client.each(partial(_read_properties, client), listed))
+        if properties
+    ]
 
 
 def _read_properties(client: ResendClient, contact: dict[str, Any]) -> dict[str, Any] | None:
