@@ -1,6 +1,8 @@
 import json
-from collections.abc import Iterator
+import uuid
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
+from datetime import datetime
 from typing import Any
 
 from unittest.mock import patch
@@ -14,6 +16,62 @@ CAPTURE_HOST = "https://capture.example.com"
 CAPTURE_EVENTS_PATH = "/i/v1/analytics/events"
 CAPTURE_API_KEY = "phc_workflows_test"
 
+# Capture v1's request contract, as rust/capture/src/v1/README.md states it.
+REQUIRED_HEADERS = (
+    "PostHog-Sdk-Info",
+    "PostHog-Attempt",
+    "PostHog-Request-Id",
+    "PostHog-Request-Timestamp",
+    "Content-Type",
+    "User-Agent",
+)
+
+
+def _is_rfc3339(value: object) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        return datetime.fromisoformat(value).tzinfo is not None
+    except ValueError:
+        return False
+
+
+def _is_uuid(value: object) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        uuid.UUID(value)
+    except ValueError:
+        return False
+    return True
+
+
+def _request_error(request: PreparedRequest) -> str | None:
+    missing = [header for header in REQUIRED_HEADERS if not request.headers.get(header)]
+    if missing:
+        return f"missing headers: {', '.join(missing)}"
+    if request.headers["Content-Type"].split(";")[0].strip() != "application/json":
+        return "content type is not application/json"
+    if not request.headers["PostHog-Attempt"].isdigit() or int(request.headers["PostHog-Attempt"]) < 1:
+        return "invalid PostHog-Attempt"
+    if not _is_uuid(request.headers["PostHog-Request-Id"]):
+        return "invalid PostHog-Request-Id"
+    if not _is_rfc3339(request.headers["PostHog-Request-Timestamp"]):
+        return "invalid PostHog-Request-Timestamp"
+    return None
+
+
+def _drop_reason(event: Mapping[str, Any]) -> str | None:
+    if not isinstance(event.get("event"), str) or not event["event"]:
+        return "missing_event_name"
+    if not isinstance(event.get("distinct_id"), str) or not event["distinct_id"].strip():
+        return "missing_distinct_id"
+    if not _is_rfc3339(event.get("timestamp")):
+        return "invalid_timestamp"
+    if not isinstance(event.get("properties", {}), dict):
+        return "invalid_properties"
+    return None
+
 
 @contextmanager
 def recorded_analytics_events() -> Iterator[list[dict[str, Any]]]:
@@ -22,11 +80,27 @@ def recorded_analytics_events() -> Iterator[list[dict[str, Any]]]:
     def record(request: PreparedRequest) -> tuple[int, dict[str, str], str]:
         if request.headers.get("Authorization") != f"Bearer {CAPTURE_API_KEY}":
             return 401, {}, json.dumps({"error": "invalid api key"})
-        batch = json.loads(request.body or "{}")["batch"]
-        if any(not event.get("distinct_id") or not event.get("event") or not event.get("uuid") for event in batch):
-            return 400, {}, json.dumps({"error": "invalid event"})
-        received.extend(batch)
-        return 200, {}, json.dumps({"results": {event["uuid"]: {"result": "ok"} for event in batch}})
+        error = _request_error(request)
+        if error:
+            return 400, {}, json.dumps({"error": error})
+        try:
+            batch = json.loads(request.body or "")["batch"]
+        except (ValueError, KeyError, TypeError):
+            return 400, {}, json.dumps({"error": "invalid body"})
+        if not isinstance(batch, list) or not batch or not all(isinstance(event, dict) for event in batch):
+            return 400, {}, json.dumps({"error": "empty or invalid batch"})
+        if not all(_is_uuid(event.get("uuid")) for event in batch):
+            return 400, {}, json.dumps({"error": "invalid uuid"})
+
+        results: dict[str, dict[str, str]] = {}
+        for event in batch:
+            reason = _drop_reason(event)
+            if reason:
+                results[event["uuid"]] = {"result": "drop", "details": reason}
+            else:
+                received.append(event)
+                results[event["uuid"]] = {"result": "ok"}
+        return 200, {}, json.dumps({"results": results})
 
     client = posthoganalytics.Posthog(
         CAPTURE_API_KEY,

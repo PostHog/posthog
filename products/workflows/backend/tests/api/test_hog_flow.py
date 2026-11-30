@@ -128,6 +128,26 @@ def _email_function_template() -> dict:
     return template
 
 
+def _sms_function_template() -> dict:
+    template = deepcopy(webhook_template)
+    template["id"] = "template-twilio"
+    template["name"] = "Twilio"
+    template["inputs_schema"] = [
+        {"key": "twilio_account", "type": "integration", "integration": "twilio", "label": "Account", "required": True},
+        {
+            "key": "from_number",
+            "type": "integration_field",
+            "integration_key": "twilio_account",
+            "integration_field": "twilio_phone_number",
+            "label": "From",
+            "required": True,
+        },
+        {"key": "to_number", "type": "string", "label": "To", "required": True},
+        {"key": "message", "type": "string", "label": "Message", "required": True},
+    ]
+    return template
+
+
 def _valid_email_inputs() -> dict:
     return {
         "email": {
@@ -7513,33 +7533,29 @@ class TestHogFlowAPI(APIBaseTest):
         assert len(deleted_events) == 1
         assert deleted_events[0].args[2]["workflow_id"] == flow_id
 
-    @parameterized.expand(
-        [
-            (
-                "broadcast",
-                "broadcasts",
-                None,
-                False,
-                {"has_messaging_step": False, "channels": [], "kind": "broadcast"},
-            ),
-            (
-                "workflow",
-                None,
-                "6f1c4a52-0d7e-4b8a-9c3d-2e5f8a1b7c90",
-                False,
-                {"has_messaging_step": False, "channels": [], "kind": "automation"},
-            ),
-            ("push", None, None, True, {"has_messaging_step": True, "channels": ["push"], "kind": "messaging"}),
-        ]
-    )
-    def test_created_and_activated_usage_events_carry_origin_product_entry_attempt_and_class(
-        self, _name, origin_product, entry_attempt_id, push, workflow_class
-    ):
-        if push:
-            sync_template_to_db(_push_function_template())
-            provider = Integration.objects.create(team=self.team, kind="firebase", config={})
-            hog_flow, _ = self._create_hog_flow_with_action(
-                {
+    def _lifecycle_step(self, channel: str) -> tuple[str, dict[str, Any]]:
+        match channel:
+            case "email":
+                sync_template_to_db(_email_function_template())
+                inputs = _valid_email_inputs()
+                inputs["email"]["value"]["from"] = {"integrationId": self._email_sender(verified=True).id}
+                return "function_email", {"template_id": "template-email", "inputs": inputs}
+            case "sms":
+                sync_template_to_db(_sms_function_template())
+                account = Integration.objects.create(team=self.team, kind="twilio", config={})
+                return "function_sms", {
+                    "template_id": "template-twilio",
+                    "inputs": {
+                        "twilio_account": {"value": account.id},
+                        "from_number": {"value": "+15550100"},
+                        "to_number": {"value": "{person.properties.phone}"},
+                        "message": {"value": "Hi"},
+                    },
+                }
+            case "push":
+                sync_template_to_db(_push_function_template())
+                provider = Integration.objects.create(team=self.team, kind="firebase", config={})
+                return "function_push", {
                     "template_id": "template-native-push",
                     "inputs": {
                         "distinctId": {"value": "{event.distinct_id}"},
@@ -7547,12 +7563,51 @@ class TestHogFlowAPI(APIBaseTest):
                         "title": {"value": "Hi"},
                     },
                 }
-            )
-            hog_flow["actions"][1]["type"] = "function_push"
-        else:
-            hog_flow, _ = self._create_hog_flow_with_action(
-                {"template_id": "template-webhook", "inputs": {"url": {"value": "https://example.com"}}},
-            )
+            case _:
+                return "function", {
+                    "template_id": "template-webhook",
+                    "inputs": {"url": {"value": "https://example.com"}},
+                }
+
+    def test_a_draft_with_an_unknown_trigger_type_sends_no_trigger_type(self):
+        hog_flow, _ = self._create_hog_flow_with_action(
+            {"template_id": "template-webhook", "inputs": {"url": {"value": "https://example.com"}}},
+        )
+        hog_flow["actions"][0]["config"]["type"] = "event "
+
+        with recorded_analytics_events() as events:
+            response = self.client.post(f"/api/projects/{self.team.id}/hog_flows", hog_flow)
+
+        assert response.status_code == 201, response.json()
+        assert [event["trigger_type"] for event in properties_of(events, "hog_flow_created")] == [None]
+
+    @parameterized.expand(
+        [
+            (
+                "broadcast",
+                "broadcasts",
+                None,
+                "webhook",
+                {"has_messaging_step": False, "channels": [], "kind": "broadcast"},
+            ),
+            (
+                "workflow",
+                None,
+                "6f1c4a52-0d7e-4b8a-9c3d-2e5f8a1b7c90",
+                "webhook",
+                {"has_messaging_step": False, "channels": [], "kind": "automation"},
+            ),
+            ("email", None, None, "email", {"has_messaging_step": True, "channels": ["email"], "kind": "messaging"}),
+            ("sms", None, None, "sms", {"has_messaging_step": True, "channels": ["sms"], "kind": "messaging"}),
+            ("push", None, None, "push", {"has_messaging_step": True, "channels": ["push"], "kind": "messaging"}),
+        ]
+    )
+    def test_created_and_activated_usage_events_carry_origin_product_entry_attempt_and_class(
+        self, _name, origin_product, entry_attempt_id, channel, workflow_class
+    ):
+        step_type, step_config = self._lifecycle_step(channel)
+        hog_flow, action = self._create_hog_flow_with_action(step_config)
+        action["type"] = step_type
         if origin_product:
             hog_flow["origin_product"] = origin_product
         if entry_attempt_id:
