@@ -1,6 +1,10 @@
-import { MakeLogicType, actions, kea, key, path, props, reducers } from 'kea'
+import { MakeLogicType, actions, kea, key, listeners, path, props, reducers } from 'kea'
 
+import { MAX_SIDE_PANEL_ID } from '~/layout/ai/aiPanelIds'
+import { aiPromptLogic } from '~/layout/ai/aiPromptLogic'
 import type { AttachedContextItem } from '~/layout/ai/attachedContext'
+import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
+import { SidePanelTab } from '~/types'
 
 export interface ComposerSeed {
     prompt: string
@@ -69,5 +73,28 @@ export const composerSeedLogic = kea<composerSeedLogicType>([
                 consumeSeed: () => null,
             },
         ],
+    }),
+
+    listeners(({ actions, values, props }) => {
+        const dropHandoff = (): void => {
+            const requestId = values.seed?.handoffRequestId
+            if (props.panelId !== MAX_SIDE_PANEL_ID || !requestId) {
+                return
+            }
+            actions.consumeSeed()
+            aiPromptLogic.findMounted()?.actions.acknowledgePrompt(requestId)
+        }
+        return {
+            [sidePanelStateLogic.actionTypes.setSidePanelOpen]: ({ open }) => {
+                if (!open) {
+                    dropHandoff()
+                }
+            },
+            [sidePanelStateLogic.actionTypes.openSidePanel]: ({ tab }) => {
+                if (tab !== SidePanelTab.Max) {
+                    dropHandoff()
+                }
+            },
+        }
     }),
 ])

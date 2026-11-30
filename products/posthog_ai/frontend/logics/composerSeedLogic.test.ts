@@ -1,0 +1,61 @@
+import { MAX_SIDE_PANEL_ID } from '~/layout/ai/aiPanelIds'
+import { aiPromptLogic } from '~/layout/ai/aiPromptLogic'
+import { AI_PROMPT_HANDOFF_KEY } from '~/layout/ai/aiPromptRequest'
+import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
+import { initKeaTests } from '~/test/init'
+import { SidePanelTab } from '~/types'
+
+import { type ComposerSeed, composerSeedLogic } from './composerSeedLogic'
+
+describe('composerSeedLogic', () => {
+    beforeEach(() => {
+        initKeaTests()
+        sessionStorage.clear()
+    })
+
+    it.each([
+        {
+            shown: 'a handed-off seed when the panel closes',
+            panelId: MAX_SIDE_PANEL_ID,
+            handoffRequestId: 'request-1',
+            act: () => sidePanelStateLogic.actions.closeSidePanel(),
+            kept: false,
+        },
+        {
+            shown: 'a handed-off seed when the panel switches tabs',
+            panelId: MAX_SIDE_PANEL_ID,
+            handoffRequestId: 'request-1',
+            act: () => sidePanelStateLogic.actions.openSidePanel(SidePanelTab.Notebooks),
+            kept: false,
+        },
+        {
+            shown: 'a typed seed when the panel closes',
+            panelId: MAX_SIDE_PANEL_ID,
+            handoffRequestId: undefined,
+            act: () => sidePanelStateLogic.actions.closeSidePanel(),
+            kept: true,
+        },
+        {
+            shown: 'a scene seed when the panel closes',
+            panelId: undefined,
+            handoffRequestId: 'request-1',
+            act: () => sidePanelStateLogic.actions.closeSidePanel(),
+            kept: true,
+        },
+    ])('keeps $shown: $kept', ({ panelId, handoffRequestId, act, kept }) => {
+        aiPromptLogic.mount()
+        sidePanelStateLogic.mount()
+        sidePanelStateLogic.actions.openSidePanel(SidePanelTab.Max)
+        const logic = composerSeedLogic({ panelId })
+        logic.mount()
+        const seed: ComposerSeed = { prompt: 'Explain this insight', autoSubmit: true, handoffRequestId }
+        sessionStorage.setItem(AI_PROMPT_HANDOFF_KEY, JSON.stringify({ id: 'request-1' }))
+        logic.actions.setSeed(seed)
+
+        act()
+
+        expect(logic.values.seed).toEqual(kept ? seed : null)
+        expect(sessionStorage.getItem(AI_PROMPT_HANDOFF_KEY) !== null).toBe(kept)
+        logic.unmount()
+    })
+})

@@ -220,11 +220,26 @@ describe('aiPromptLogic', () => {
             go: () => router.actions.replace('/insights/first', { step: 'useful' }),
             opened: true,
         },
-    ])('opens a loading prompt only if it is still on its page when $shown', async ({ go, opened }) => {
+        {
+            shown: 'the side panel closes',
+            target: 'sidepanel' as const,
+            go: () => sidePanelStateLogic.actions.closeSidePanel(),
+            opened: false,
+        },
+        {
+            shown: 'only the search changes beside the side panel',
+            target: 'sidepanel' as const,
+            go: () => router.actions.replace('/insights/first', { step: 'useful' }, router.values.hashParams),
+            opened: true,
+        },
+    ])('opens a loading prompt only if it is still on its page when $shown', async ({ go, opened, target }) => {
         router.actions.push('/insights/first')
         const logic = aiPromptLogic()
         logic.mount()
         sidePanelStateLogic.mount()
+        if (target === 'sidepanel') {
+            sidePanelStateLogic.actions.openSidePanel(SidePanelTab.Max)
+        }
         const realRetryImport = retryImportModule.retryImport
         let releaseChunk = (): void => {}
         const chunkLoaded = new Promise<void>((resolve) => {
@@ -236,12 +251,14 @@ describe('aiPromptLogic', () => {
         })
 
         try {
-            const launch = openAiPrompt('Explain this insight', { target: 'scene' })
+            const launch = openAiPrompt('Explain this insight', { target: target ?? 'scene' })
             go()
             releaseChunk()
 
             expect(await launch).toBe(opened)
-            expect(logic.values.pendingPrompts.scene?.prompt ?? null).toBe(opened ? 'Explain this insight' : null)
+            expect(logic.values.pendingPrompts[target ?? 'scene']?.prompt ?? null).toBe(
+                opened ? 'Explain this insight' : null
+            )
         } finally {
             loadChunk.mockRestore()
             sidePanelStateLogic.unmount()

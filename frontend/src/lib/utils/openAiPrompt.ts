@@ -18,17 +18,21 @@ type LaunchResult = 'opened' | 'cancelled' | 'failed'
 
 const pendingLaunches = new Map<string, Promise<LaunchResult>>()
 
-function watchForPageChange(): { left: () => boolean; stop: () => void } {
+function watchForPageChange(target: OpenAiPromptOptions['target']): { left: () => boolean; stop: () => void } {
     const startPath = router.values.location.pathname
+    const startPanel = target === 'sidepanel' || !target ? router.values.hashParams.panel : undefined
+    const changed = (): boolean =>
+        router.values.location.pathname !== startPath ||
+        (startPanel !== undefined && router.values.hashParams.panel !== startPanel)
     let left = false
     const stop = getContext().store.subscribe(() => {
-        left = left || router.values.location.pathname !== startPath
+        left = left || changed()
     })
-    return { left: () => left || router.values.location.pathname !== startPath, stop }
+    return { left: () => left || changed(), stop }
 }
 
 export function openAiPrompt(prompt: string, options: OpenAiPromptOptions = {}): Promise<boolean> {
-    const page = watchForPageChange()
+    const page = watchForPageChange(options.target)
     const launchOptions: OpenAiPromptOptions = {
         ...options,
         isCancelled: () => page.left() || !!options.isCancelled?.(),
