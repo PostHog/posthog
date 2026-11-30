@@ -242,7 +242,9 @@ class TestReportSync:
             AdMobResumeConfig(next_start_date="2026-03-14", window_days=7),
             AdMobResumeConfig(next_start_date="2026-03-15", window_days=7),
         ]
-        assert result.final_state is None
+        # The pipeline may still hold the last chunk when the generator ends, so only on_complete clears the cursor.
+        assert result.final_state == AdMobResumeConfig(next_start_date="2026-03-15", window_days=7)
+        assert result.completed_state is None
 
     @parameterized.expand(
         [
@@ -438,10 +440,20 @@ class TestReportSync:
         ]
         assert [row["ad_unit"] for row in result.rows] == ["app-a-all", "app-b-all", "app-c-FR", "app-c-US"]
 
-    def test_day_after_a_split_day_goes_straight_to_the_split(self) -> None:
+    @parameterized.expand(
+        [
+            ("busy_next_day", False, 8),
+            ("quiet_next_day", True, 4),
+        ]
+    )
+    def test_day_after_a_split_day_goes_straight_to_the_split(
+        self, _name: str, quiet_next_day: bool, expected_rows: int
+    ) -> None:
         def answer(request: RecordedRequest) -> ScriptedResponse:
             spec = request.json()["reportSpec"]
             if spec["dimensions"] == ["APP"]:
+                if quiet_next_day and _date_ranges([request])[0] == ("2026-03-14", "2026-03-14"):
+                    return _report()
                 return _report(*[{"row": {"dimensionValues": {"APP": {"value": a}}}} for a in ("app-a", "app-b")])
             if not spec.get("dimensionFilters"):
                 return _report(*[_network_row("20260313", str(i)) for i in range(4)], matching=5)
@@ -460,7 +472,7 @@ class TestReportSync:
             and not r.json()["reportSpec"].get("dimensionFilters")
         ]
         assert whole_day_requests == [("2026-03-13", "2026-03-14"), ("2026-03-13", "2026-03-13")]
-        assert len(result.rows) == 8
+        assert len(result.rows) == expected_rows
 
     @parameterized.expand(
         [

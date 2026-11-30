@@ -504,6 +504,9 @@ def _split_day(
     dimension, rest = dimensions[0], dimensions[1:]
     values = _dimension_values(client, publisher_id, report, day, filters, dimension)
     safe_point()
+    if not values:
+        # No rows match, for example on a quiet day after a split day that skipped the whole-day request.
+        return
     if len(values) == 1:
         # The one value selects the same rows as the unsplit day, so split it by the next dimension.
         yield from _split_day(
@@ -737,8 +740,6 @@ def get_report_rows(
         cursor = next_cursor
         window_days = next_window_days
 
-    resumable_source_manager.clear_state()
-
 
 def get_list_rows(
     client: AdMobClient,
@@ -806,4 +807,7 @@ def google_admob_source(
         partition_mode="datetime",
         partition_format="month",
         partition_keys=[DATE_FIELD],
+        # The pipeline can still hold the last window's rows when the generator ends, so the cursor is
+        # cleared only after it has staged them.
+        on_complete=resumable_source_manager.clear_state,
     )
