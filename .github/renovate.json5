@@ -90,6 +90,14 @@
       depNameTemplate: 'corepack',
       datasourceTemplate: 'npm',
     },
+    {
+      customType: 'regex',
+      description: 'Update the Node and pnpm versions that the mobile eas.json repeats from .node-version and packageManager',
+      // Each match takes the dependency name of the pin it repeats, so that Renovate updates both files in one PR
+      managerFilePatterns: ['/^products/mobile/eas\\.json$/'],
+      matchStrings: ['"(?<depName>node|pnpm)": "(?<currentValue>\\d+\\.\\d+\\.\\d+)"'],
+      datasourceTemplate: "{{#if (equals depName 'node')}}node-version{{else}}npm{{/if}}",
+    },
   ],
   customDatasources: {
     'chrome-for-testing': {

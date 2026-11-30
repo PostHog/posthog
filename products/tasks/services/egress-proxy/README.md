@@ -538,6 +538,15 @@ Execution revocation, replacement and sandbox cleanup erase the payload.
 Expiry denies access even when cleanup has not run; an abandoned row can retain expired ciphertext until cleanup.
 Registration metadata lookups do not load or return the credential.
 
+`publish_repositories` replaces a complete set of up to ten repository credentials under one version.
+Each repository has its own token and expiry; lookup returns only the exact repository named in the service JWT.
+Duplicate repositories, empty sets and invalid lifetimes are refused before the stored set changes.
+Reordering an identical retry is safe. Omitting a repository removes its grant; a stale publisher cannot add it back.
+The proxy can retain previously fetched authority until its existing lease expires.
+Single-repository publication keeps the existing stored format and lookup response.
+Deploy these readers before adding workers that publish multiple repositories; older readers refuse the new format.
+The current worker and enrollment cohort still accept only one repository. This storage support does not enable multi-repository runs or GitHub API access.
+
 The grant endpoint has its own `posthog:agent_egress_credentials` audience and `AGENT_EGRESS_CREDENTIALS_JWT_SECRETS` key list, newest first.
 Provision separate values per region; there is no default or fallback to the registration key.
 Tokens last at most 30 seconds and bind team, run, execution, region, repository and the `git_read_grant` operation.

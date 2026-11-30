@@ -1,24 +1,16 @@
 import clsx from 'clsx'
 import type { ReactNode } from 'react'
 
-import * as magnifyingGlass from '@posthog/brand/hoggies/png/magnifying-glass'
+import * as errorHoggie from '@posthog/brand/hoggies/png/error'
+import * as rocket from '@posthog/brand/hoggies/png/rocket'
 import * as stampDenied from '@posthog/brand/hoggies/png/stamp-denied'
-import { IconWarning } from '@posthog/icons'
-import {
-    Empty,
-    EmptyContent,
-    EmptyDescription,
-    EmptyHeader,
-    EmptyMedia,
-    EmptyTitle,
-    IconStack,
-    IconStackItem,
-} from '@posthog/quill'
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@posthog/quill'
 
 import { pngHoggie } from 'lib/brand/hoggies'
 
-const HedgehogSearching = pngHoggie(magnifyingGlass)
 const HedgehogDenied = pngHoggie(stampDenied)
+const HedgehogError = pngHoggie(errorHoggie)
+const HedgehogRocket = pngHoggie(rocket)
 
 export type UnavailableReason = 'notFound' | 'noAccess' | 'error'
 
@@ -30,7 +22,7 @@ type ProblemView = {
 
 const DEFAULT_VIEWS: Record<UnavailableReason, ProblemView> = {
     notFound: {
-        illustration: <HedgehogSearching />,
+        illustration: <HedgehogRocket />,
         title: 'Dashboard not found',
         description: 'It may have been deleted, or the link is wrong. Check the link or go back to your dashboards.',
     },
@@ -40,13 +32,7 @@ const DEFAULT_VIEWS: Record<UnavailableReason, ProblemView> = {
         description: 'Ask the dashboard owner or a project admin to give you access.',
     },
     error: {
-        illustration: (
-            <IconStack>
-                <IconStackItem color="var(--destructive-foreground)">
-                    <IconWarning />
-                </IconStackItem>
-            </IconStack>
-        ),
+        illustration: <HedgehogError />,
         title: "This dashboard couldn't be shown",
         description: 'Refresh the page, and if it keeps happening contact support.',
     },
