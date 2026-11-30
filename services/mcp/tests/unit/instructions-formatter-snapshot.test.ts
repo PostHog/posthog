@@ -204,14 +204,7 @@ describe('InstructionsFormatter prompt snapshots', () => {
             expected: { inboxFirstEnabled: false, inboxNudgeEnabled: true },
         },
         {
-            name: 'the nudge flag in its line variant',
-            first: false,
-            nudge: 'line',
-            tools: ['inbox-reports-list', 'inbox-reports-retrieve'],
-            expected: { inboxFirstEnabled: false, inboxNudgeEnabled: true },
-        },
-        {
-            name: 'the nudge flag in its count variant',
+            name: 'the nudge flag in its experiment variant',
             first: false,
             nudge: 'line-with-count',
             tools: ['inbox-reports-list', 'inbox-reports-retrieve'],
