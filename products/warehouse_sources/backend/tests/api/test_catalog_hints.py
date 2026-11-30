@@ -98,9 +98,10 @@ class TestCatalogHintsEndpoint(APIBaseTest):
         return {"status": response.status_code, "body": response.json()}
 
     def _stored(self) -> list[dict[str, str]]:
-        return list(
-            WarehouseCatalogHint.objects.for_team(self.team.pk).values("table_name", "column_name", "description")
-        )
+        return [
+            {"table_name": hint.table_name, "column_name": hint.column_name, "description": hint.description}
+            for hint in WarehouseCatalogHint.objects.for_team(self.team.pk)
+        ]
 
     def test_a_later_hint_replaces_the_earlier_one_for_the_same_column(self) -> None:
         first = {
