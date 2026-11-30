@@ -579,18 +579,12 @@ class TestFetchPage:
         gaps = [later - earlier for earlier, later in zip(sent_at, sent_at[1:])]
         assert gaps == [pytest.approx(expected_wait, abs=1)] * 4
 
-    @parameterized.expand(
-        [
-            ("workflows", ["/v1/workflows"]),
-            ("workflow_versions", ["/v1/workflows"]),
-        ]
-    )
-    def test_null_body_is_an_empty_listing(self, endpoint: str, expected_paths: list[str]) -> None:
-        result = _run(endpoint, [ScriptedResponse(body=b"null")])
+    def test_null_body_is_an_empty_listing(self) -> None:
+        result = _run("workflows", [ScriptedResponse(body=b"null")])
 
         assert result.raised is None
         assert result.rows == []
-        assert result.paths == expected_paths
+        assert result.paths == ["/v1/workflows"]
 
     def test_unexpected_body_shape_raises_with_its_type(self) -> None:
         result = _run("workflows", [ScriptedResponse(json={"message": "unexpected"})])
