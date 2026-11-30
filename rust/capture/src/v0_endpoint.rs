@@ -109,7 +109,6 @@ pub async fn event(
     skip_all,
     fields(
         path,
-        token,
         batch_size,
         user_agent,
         content_encoding,

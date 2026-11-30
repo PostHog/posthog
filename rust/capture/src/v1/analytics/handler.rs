@@ -1,8 +1,6 @@
-use std::borrow::Cow;
-
 use axum::body::Body;
 use axum::extract::{MatchedPath, RawQuery, State};
-use axum::http::{header, HeaderMap, Method};
+use axum::http::{HeaderMap, Method};
 use axum::response::IntoResponse;
 use axum_client_ip::InsecureClientIp;
 
@@ -12,9 +10,7 @@ use super::lenient::parse_batch;
 use super::types::Batch;
 use tracing::Level;
 
-use crate::token::loggable_token;
 use crate::v1::constants::*;
-use crate::v1::context::bearer_token;
 use crate::{ctx_log, log_stat_error, router, v1};
 
 pub async fn handle_request(
@@ -137,7 +133,6 @@ fn log_and_return_header_error(
     method: &Method,
     path: &MatchedPath,
 ) -> v1::Error {
-    let token = loggable_authorization(headers);
     let request_id = raw_header_str(headers, POSTHOG_REQUEST_ID);
     let sdk_info = raw_header_str(headers, POSTHOG_SDK_INFO);
     let attempt = raw_header_str(headers, POSTHOG_ATTEMPT);
@@ -149,7 +144,6 @@ fn log_and_return_header_error(
     let msg = format!("{}: {err:#}", err.tag());
     match err.log_level() {
         Level::WARN => tracing::warn!(
-            token = %token,
             request_id = %request_id,
             sdk_info = %sdk_info,
             attempt = %attempt,
@@ -164,7 +158,6 @@ fn log_and_return_header_error(
             "{}", msg
         ),
         _ => tracing::error!(
-            token = %token,
             request_id = %request_id,
             sdk_info = %sdk_info,
             attempt = %attempt,
@@ -181,16 +174,6 @@ fn log_and_return_header_error(
     }
     err.stat_error(None::<&crate::v1::context::RequestContext>);
     err
-}
-
-fn loggable_authorization(headers: &HeaderMap) -> Cow<'_, str> {
-    let Some(value) = headers.get(header::AUTHORIZATION) else {
-        return Cow::Borrowed("absent");
-    };
-    let Ok(value) = value.to_str() else {
-        return Cow::Borrowed("********");
-    };
-    loggable_token(bearer_token(value).unwrap_or(value))
 }
 
 fn raw_header_str<'a>(headers: &'a HeaderMap, name: &str) -> &'a str {

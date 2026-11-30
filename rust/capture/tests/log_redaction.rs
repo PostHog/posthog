@@ -87,37 +87,17 @@ fn v1_with_all_headers(authorization: &str) -> Request<Body> {
         .unwrap()
 }
 
-fn v1_legacy_key_with_missing_header() -> Request<Body> {
-    v1_request(&format!("Bearer {LEGACY_PERSONAL_API_KEY}"))
-        .body(Body::from("{}"))
-        .unwrap()
-}
-
 #[rstest]
 #[case::v0_event(CaptureMode::Events, v0_event_request("phc_log_redaction_token"))]
-#[case::v0_legacy_key(CaptureMode::Events, v0_event_request(LEGACY_PERSONAL_API_KEY))]
+#[case::v0_accepted_token(CaptureMode::Events, v0_event_request(LEGACY_PERSONAL_API_KEY))]
 #[case::otel(CaptureMode::Ai, otel_request())]
-#[case::v1_personal_api_key(
+#[case::v1_rejected_token(
     CaptureMode::Events,
     v1_with_all_headers(&format!("Bearer {PERSONAL_API_KEY}"))
 )]
-#[case::v1_repeated_scheme(
-    CaptureMode::Events,
-    v1_with_all_headers(&format!("Bearer Bearer {PERSONAL_API_KEY}"))
-)]
-#[case::v1_no_scheme(CaptureMode::Events, v1_with_all_headers(PERSONAL_API_KEY))]
-#[case::v1_legacy_key(
+#[case::v1_accepted_token(
     CaptureMode::Events,
     v1_with_all_headers(&format!("Bearer {LEGACY_PERSONAL_API_KEY}"))
-)]
-#[case::v1_missing_header(CaptureMode::Events, v1_legacy_key_with_missing_header())]
-#[case::v1_key_after_project_token(
-    CaptureMode::Events,
-    v1_with_all_headers(&format!("Bearer phc_t {PERSONAL_API_KEY}"))
-)]
-#[case::v1_legacy_key_after_project_token(
-    CaptureMode::Events,
-    v1_with_all_headers(&format!("Bearer phc_t {LEGACY_PERSONAL_API_KEY}"))
 )]
 #[tokio::test]
 async fn request_credentials_stay_out_of_logs(

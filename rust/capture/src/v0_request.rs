@@ -14,7 +14,6 @@ use crate::{
     event_restrictions::Pipeline,
     ingestion_warnings::SdkAttribution,
     payload::{decompress_payload, Compression},
-    token::loggable_token,
 };
 
 #[derive(Deserialize)]
@@ -168,7 +167,7 @@ impl fmt::Debug for ProcessingContext {
         let Self {
             user_agent,
             sent_at,
-            token,
+            token: _,
             now,
             client_ip,
             request_id,
@@ -183,7 +182,6 @@ impl fmt::Debug for ProcessingContext {
         f.debug_struct("ProcessingContext")
             .field("user_agent", user_agent)
             .field("sent_at", sent_at)
-            .field("token", &loggable_token(token))
             .field("now", now)
             .field("client_ip", client_ip)
             .field("request_id", request_id)
@@ -194,7 +192,7 @@ impl fmt::Debug for ProcessingContext {
             .field("capture_mode", capture_mode)
             .field("ai_max_event_bytes", ai_max_event_bytes)
             .field("sdk_attribution", sdk_attribution)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 

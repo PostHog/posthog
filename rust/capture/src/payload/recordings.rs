@@ -19,7 +19,7 @@ use crate::{
     ingestion_warnings::replay::attribution_from_event,
     payload::{decompress_payload, extract_and_record_metadata, extract_payload_bytes, EventQuery},
     router,
-    token::{loggable_token, validate_token},
+    token::validate_token,
     v0_request::ProcessingContext,
 };
 
@@ -116,7 +116,6 @@ pub async fn handle_recording_payload(
         .extract_token()
         .ok_or(CaptureError::NoTokenError)?;
     validate_token(&token)?;
-    Span::current().record("token", loggable_token(&token).as_ref());
 
     counter!("capture_events_received_total").increment(events.len() as u64);
 
