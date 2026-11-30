@@ -31,25 +31,34 @@ describe('slack template', () => {
         await tester.beforeEach()
     })
 
-    it('should post a message', async () => {
-        const response = await tester.invoke(commonInputs)
+    it.each([
+        [
+            'post a new message',
+            {},
+            'https://slack.com/api/chat.postMessage',
+            { channel: 'channel', icon_emoji: ':hedgehog:', username: 'PostHog', blocks: [], text: 'hello' },
+        ],
+        [
+            // Slack refuses chat.update calls that carry thread_ts, and the edited message keeps its bot name
+            // and icon, so none of the three may be sent.
+            'edit the message given by update_ts',
+            { update_ts: '1700000000.000200', thread_ts: '1699999999.000000' },
+            'https://slack.com/api/chat.update',
+            { channel: 'channel', ts: '1700000000.000200', blocks: [], text: 'hello' },
+        ],
+    ])('should %s', async (_name, inputs, expectedUrl, expectedBody) => {
+        const response = await tester.invoke({ ...commonInputs, ...inputs })
 
         expect(response.error).toBeUndefined()
         expect(response.invocation.queueParameters).toMatchObject({
-            url: 'https://slack.com/api/chat.postMessage',
+            url: expectedUrl,
             method: 'POST',
             headers: {
                 Authorization: 'Bearer xoxb-1234',
                 'Content-Type': 'application/json',
             },
         })
-        expect(bodyOf(response.invocation.queueParameters)).toEqual({
-            channel: 'channel',
-            icon_emoji: ':hedgehog:',
-            username: 'PostHog',
-            blocks: [],
-            text: 'hello',
-        })
+        expect(bodyOf(response.invocation.queueParameters)).toEqual(expectedBody)
 
         const fetchResponse = await tester.invokeFetchResponse(response.invocation, {
             status: 200,
@@ -140,8 +149,14 @@ describe('slack template', () => {
     it.each([
         ['a non-200 status', { status: 400, body: { ok: true } }, "Failed to post message to Slack: 400: {'ok': true}"],
         ['ok: false', { status: 200, body: { ok: false } }, "Failed to post message to Slack: 200: {'ok': false}"],
-    ])('should throw on %s', async (_name, fetchResponse, expectedError) => {
-        let response = await tester.invoke(commonInputs)
+        [
+            'an edit Slack refuses',
+            { status: 200, body: { ok: false, error: 'cant_update_message' } },
+            "Failed to update message to Slack: 200: {'ok': false, 'error': 'cant_update_message'}",
+            { update_ts: '1700000000.000200' },
+        ],
+    ])('should throw on %s', async (_name, fetchResponse, expectedError, inputs: Record<string, any> = {}) => {
+        let response = await tester.invoke({ ...commonInputs, ...inputs })
         response = await tester.invokeFetchResponse(response.invocation, fetchResponse)
 
         expect(response.error).toEqual(expectedError)
