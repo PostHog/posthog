@@ -15,6 +15,7 @@ from django.utils import timezone
 
 from parameterized import parameterized
 from PIL import Image
+from posthoganalytics import Client
 from slack_sdk.errors import SlackApiError
 from slack_sdk.models.blocks import Block
 from slack_sdk.web.slack_response import SlackResponse
@@ -794,19 +795,34 @@ class TestHandlePosthogLinkUnfurl(APIBaseTest):
         return slack
 
     def _advent_flag(self, *, on_for_team_id: int) -> Any:
-        sharer = str(self.user.distinct_id or self.user.uuid)
-
-        def feature_enabled(
-            flag: str, distinct_id: str, *, groups: dict, only_evaluate_locally: bool, **_: Any
-        ) -> bool:
-            return (
-                only_evaluate_locally
-                and flag == "workflows-advent-calendar"
-                and distinct_id == sharer
-                and groups.get("project") == str(on_for_team_id)
-            )
-
-        return patch("posthoganalytics.feature_enabled", side_effect=feature_enabled)
+        flags = Client("phc_test", send=False, enable_local_evaluation=False)
+        self.addCleanup(flags.shutdown)
+        flags.group_type_mapping = {"0": "organization", "1": "instance", "2": "project"}
+        flags.feature_flags = [
+            {
+                "id": 1,
+                "key": "workflows-advent-calendar",
+                "active": True,
+                "filters": {
+                    "groups": [
+                        {
+                            "properties": [
+                                {
+                                    "key": "id",
+                                    "type": "group",
+                                    "group_type_index": 2,
+                                    "value": [str(on_for_team_id)],
+                                    "operator": "exact",
+                                }
+                            ],
+                            "rollout_percentage": 100,
+                            "aggregation_group_type_index": 2,
+                        }
+                    ]
+                },
+            }
+        ]
+        return patch("posthoganalytics.feature_enabled", side_effect=flags.feature_enabled)
 
     @parameterized.expand(
         [
@@ -915,17 +931,21 @@ class TestHandlePosthogLinkUnfurl(APIBaseTest):
             "replay": f"{base}/replay/0192f0a0-0000-4000-8000-0000000000aa",
         }
         mock_delay.side_effect = lambda **kwargs: start_slack_unfurl_charts(**json.loads(json.dumps(kwargs)))
-        chart_runs: dict[str, tuple[list[str], dict]] = {}
+        chart_runs: dict[str, tuple[list[tuple[str, int | None, dict | None]], dict]] = {}
 
         async def start_workflow(_workflow: Any, inputs: Any, **_: Any) -> None:
-            chart_runs[inputs.channel] = ([chart.url for chart in inputs.charts], inputs.unfurls)
+            chart_runs[inputs.channel] = (
+                [(chart.url, chart.insight_id, chart.query) for chart in inputs.charts],
+                inputs.unfurls,
+            )
 
         mock_sync_connect.return_value.start_workflow = start_workflow
         slack = self._fake_slack(sharer_email=self.user.email)
         links = [urls[resource] for resource in resources]
 
-        with self._advent_flag(on_for_team_id=self.team.pk):
+        with self._advent_flag(on_for_team_id=self.team.pk) as flag:
             self._unfurl_links([_ADVENT_URL, *links], channel="C_WITH")
+            advent_checks = [call for call in flag.call_args_list if call.args[0] == "workflows-advent-calendar"]
             tips = get_feature_tips_state(self.integration.integration_id, "U1")
             self._unfurl_links(links, channel="C_WITHOUT")
 
@@ -933,6 +953,7 @@ class TestHandlePosthogLinkUnfurl(APIBaseTest):
             [posted.unfurls for posted in slack.unfurls if posted.channel == channel]
             for channel in ("C_WITHOUT", "C_WITH")
         )
+        assert advent_checks == []
         assert with_calendar == without
         assert [set(posted) for posted in with_calendar] == (
             [{urls[card] for card in posted_cards}] if posted_cards else []

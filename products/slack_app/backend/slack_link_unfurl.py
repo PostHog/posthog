@@ -1365,15 +1365,13 @@ def _names_a_resource(url: str) -> bool:
     return _page_ref(url) is None and (parse_posthog_resource_link(url) or object_ref_for_url(url)) is not None
 
 
-def _without_pages_beside_resources(
-    cards: dict[str, tuple[str, _UnfurlCard]], links: list[dict], skipped: list[dict[str, str]]
-) -> dict[str, tuple[str, _UnfurlCard]]:
-    pages = [url for url, (kind, _) in cards.items() if kind == PAGE_KIND]
+def _without_pages_beside_resources(links: list[dict], skipped: list[dict[str, str]]) -> list[dict]:
     urls = [url for link in links if (url := link.get("url"))]
-    if not pages or not any(_names_a_resource(url) for url in urls):
-        return cards
+    if not any(_names_a_resource(url) for url in urls):
+        return links
+    pages = [url for url in dict.fromkeys(urls) if _page_ref(url) is not None]
     skipped.extend({"kind": PAGE_KIND, "ref": urlsplit(url).path, "reason": "multiple_links"} for url in pages)
-    return {url: entry for url, entry in cards.items() if url not in pages}
+    return [link for link in links if link.get("url") not in pages]
 
 
 def _queue_unfurl_charts(
@@ -1590,7 +1588,7 @@ def handle_posthog_link_unfurl(event: dict, integration: WorkspaceIntegration) -
     # can be answered from logs instead of by re-deriving the path by hand.
     skipped: list[dict[str, str]] = []
 
-    for link_obj in links:
+    for link_obj in _without_pages_beside_resources(links, skipped):
         raw_url = link_obj.get("url")
         if not raw_url:
             continue
@@ -1616,8 +1614,6 @@ def handle_posthog_link_unfurl(event: dict, integration: WorkspaceIntegration) -
             skipped.append({"kind": ref.kind, "ref": ref.id, "reason": card})
             continue
         cards[raw_url] = (ref.kind, card)
-
-    cards = _without_pages_beside_resources(cards, links, skipped)
 
     # A card shows a chart only when it is the only link. An ad hoc card has no card without its
     # chart, because the flag check is a network call this webhook cannot afford before it acks.
