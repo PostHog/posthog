@@ -1068,7 +1068,6 @@ class AlertSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerialize
             ):
                 instance.refresh_from_db(fields=["owner", "owner_changed_at"])
                 if threshold is not None:
-                    # The id and creation time later reads show for a copy's threshold, so this response matches them.
                     threshold.id = instance.id
                     threshold.created_at = instance.created_at
             instance.threshold = threshold
@@ -3329,8 +3328,7 @@ class ThresholdViewSet(TeamAndOrgViewSetMixin, viewsets.ReadOnlyModelViewSet):
         # An alert can move to another insight and keep its threshold, so each embedded alert passes
         # the same gates on its own insight. Prefetched, so the page's alerts are the same objects its
         # thresholds then serialize.
-        # A threshold row is listed only for the alerts insight still owns. An alert the platform owns is
-        # listed from its copy, which holds its current threshold, and an orphaned row is not listed.
+        # Platform-owned alerts list from their copies, which hold the current threshold.
         insight_owned = self._readable_alerts().exclude(owner=PlatformAlertOwner.PLATFORM)
         return queryset.filter(
             insight_id__in=viewable.values("id"), id__in=insight_owned.values("threshold_id")
@@ -3383,8 +3381,7 @@ class ThresholdViewSet(TeamAndOrgViewSetMixin, viewsets.ReadOnlyModelViewSet):
         for alert in moved:
             if alert.threshold is None:
                 continue
-            # The same id and creation time whether or not the row has a threshold, so deleting the legacy
-            # rows leaves the listing unchanged.
+            # One id whether or not the row has a threshold, so deleting the legacy rows keeps the listing.
             alert.threshold.id = alert.id
             alert.threshold.created_at = alert.created_at
             alerts.append(alert)

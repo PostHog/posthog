@@ -654,7 +654,7 @@ class TestPlatformOwnedInsightAlert(ClickhouseTestMixin, APIBaseTest):
                 name="Row alert",
                 created_by=self.user,
             )
-            # Edits to the row alert still write the threshold row, so the row lists with the row alert alone.
+            # Edits to the row alert still write the threshold row, so the row's bounds are current.
             expected = sorted(
                 [
                     *expected,
