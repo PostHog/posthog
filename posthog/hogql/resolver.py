@@ -2771,10 +2771,7 @@ class Resolver(CloningVisitor):
             if cte:
                 if len(node.chain) > 1:
                     if cte.cte_type == "subquery":
-                        raise QueryError(
-                            f"Cannot read {'.'.join(str(c) for c in node.chain)}: the CTE {name} is not a table in FROM. "
-                            f"Add {name} to FROM or a JOIN, or read it in a scalar subquery."
-                        )
+                        return self._resolve_cte_qualifier_outside_from(node, name)
                     raise QueryError(f"Cannot access fields on CTE {name} yet")
 
                 assert isinstance(cte.type, ast.CTETableType)
@@ -3225,6 +3222,35 @@ class Resolver(CloningVisitor):
             return isinstance(node.type.resolve_constant_type(self.context), ast.UUIDType)
         except Exception:
             return False
+
+    def _resolve_cte_qualifier_outside_from(self, node: ast.Field, cte_name: str) -> ast.Expr:
+        # The printer drops the qualifier of a CTE that is not joined, so ClickHouse reads the
+        # bare column from FROM. Saved queries rely on that, for example `SELECT a.n FROM (SELECT n
+        # FROM a)`. Keep that result, and fail clearly when FROM has no such column.
+        qualified_name = ".".join(str(c) for c in node.chain)
+        unqualified = ast.Field(chain=node.chain[1:], start=node.start, end=node.end)
+        # Outside the ClickHouse dialect an unresolved field records an error instead of raising.
+        errors_before = len(self.context.errors)
+        resolved: Optional[ast.Expr] = None
+        try:
+            resolved = self.visit_field(unqualified)
+        except QueryError as error:
+            if not str(error).startswith(UNRESOLVED_FIELD_MESSAGE):
+                raise
+        if resolved is None or len(self.context.errors) > errors_before:
+            del self.context.errors[errors_before:]
+            raise QueryError(
+                f"Cannot read {qualified_name}: the CTE {cte_name} is not a table in FROM. "
+                f"Add {cte_name} to FROM or a JOIN, or read it in a scalar subquery.",
+                node=node,
+            )
+        self.context.add_warning(
+            start=node.start,
+            end=node.end,
+            message=f"The CTE {cte_name} is not a table in FROM, so {qualified_name} reads the column "
+            f"{'.'.join(str(c) for c in node.chain[1:])} from FROM. Remove the {cte_name} qualifier, or add {cte_name} to FROM or a JOIN.",
+        )
+        return resolved
 
     def _get_scope(self):
         if len(self.scopes) > 0:

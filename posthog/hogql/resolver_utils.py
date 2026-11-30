@@ -233,8 +233,8 @@ def lookup_table_by_name(
         return scope.tables[str(node.chain[0])]
 
     # A CTE name only qualifies a column when the CTE is joined into this scope. Here it can only be
-    # joined under an alias, so the column resolves through that alias. A CTE outside FROM has no
-    # table for the printed column to read from, so the resolver reports it later.
+    # joined under an alias, so the column resolves through that alias. `Resolver.visit_field`
+    # handles a CTE that is not joined.
     if len(node.chain) > 1 and str(node.chain[0]) in ctes:
         cte_name = ctes[str(node.chain[0])].name
         aliased_joins = [

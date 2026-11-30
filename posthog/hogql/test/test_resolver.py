@@ -17,7 +17,7 @@ from posthog.schema import HogQLQueryModifiers, PersonsOnEventsMode
 import posthog.hogql.resolver_utils as resolver_utils
 from posthog.hogql import ast
 from posthog.hogql.compilation import COMPILATION_TIMEOUT_SECONDS
-from posthog.hogql.constants import MAX_SELECT_RETURNED_ROWS
+from posthog.hogql.constants import MAX_SELECT_RETURNED_ROWS, HogQLDialect
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database
 from posthog.hogql.database.models import (
@@ -201,12 +201,13 @@ class TestCteQualifiedColumns(SimpleTestCase):
     @parameterized.expand(
         [
             ("no_from", "WITH a AS (SELECT 1 AS n) SELECT a.n", "the CTE a is not a table in FROM"),
-            ("other_table", "WITH a AS (SELECT 1 AS n) SELECT a.n FROM events", "the CTE a is not a table in FROM"),
             (
-                "other_cte",
-                "WITH a AS (SELECT 1 AS n), b AS (SELECT 2 AS n) SELECT a.n FROM b",
+                "no_from_hogql_dialect",
+                "WITH a AS (SELECT 1 AS n) SELECT a.n",
                 "the CTE a is not a table in FROM",
+                "hogql",
             ),
+            ("other_table", "WITH a AS (SELECT 1 AS n) SELECT a.n FROM events", "the CTE a is not a table in FROM"),
             (
                 "outer_cte_in_subquery",
                 "WITH a AS (SELECT 1 AS n) SELECT (SELECT a.n FROM events) FROM a",
@@ -219,10 +220,33 @@ class TestCteQualifiedColumns(SimpleTestCase):
             ),
         ]
     )
-    def test_rejects_cte_qualifier_without_a_table_in_scope(self, _name: str, query: str, message: str) -> None:
+    def test_rejects_cte_qualifier_without_a_table_in_scope(
+        self, _name: str, query: str, message: str, dialect: HogQLDialect = "clickhouse"
+    ) -> None:
         context = HogQLContext(database=Database(), enable_select_queries=True)
         with self.assertRaisesRegex(QueryError, message):
-            resolve_types(parse_select(query), context, "clickhouse")
+            resolve_types(parse_select(query), context, dialect)
+
+    @parameterized.expand(
+        [
+            ("subquery", "WITH a AS (SELECT 1 AS n) SELECT a.n FROM (SELECT n FROM a)"),
+            ("aliased_subquery", "WITH a AS (SELECT 1 AS n) SELECT a.n FROM (SELECT * FROM a) AS sub"),
+            ("other_cte", "WITH a AS (SELECT 1 AS n), b AS (SELECT 2 AS n) SELECT a.n FROM b"),
+        ]
+    )
+    def test_cte_qualifier_outside_from_reads_the_column_from_from(self, _name: str, query: str) -> None:
+        context = HogQLContext(database=Database(), enable_select_queries=True)
+        resolved = resolve_types(parse_select(query), context, "clickhouse")
+
+        assert isinstance(resolved, ast.SelectQuery)
+        field_type = resolved.select[0].type
+        assert isinstance(field_type, ast.FieldAliasType)
+        assert isinstance(field_type.type, ast.FieldType)
+        assert field_type.type.name == "n"
+        assert [warning.message for warning in context.warnings] == [
+            "The CTE a is not a table in FROM, so a.n reads the column n from FROM. "
+            "Remove the a qualifier, or add a to FROM or a JOIN."
+        ]
 
     def test_cte_qualifier_resolves_through_the_alias_of_the_joined_cte(self) -> None:
         context = HogQLContext(database=Database(), enable_select_queries=True)
@@ -250,7 +274,9 @@ class TestCteQualifiedColumns(SimpleTestCase):
         assert isinstance(outer_call, ast.Call) and isinstance(outer_call.args[0], ast.Lambda)
         inner_call = outer_call.args[0].expr
         assert isinstance(inner_call, ast.Call) and isinstance(inner_call.args[0], ast.Lambda)
-        field_type = inner_call.args[0].expr.type
+        inner_body = inner_call.args[0].expr
+        assert isinstance(inner_body, ast.Alias)
+        field_type = inner_body.type
         assert isinstance(field_type, ast.FieldAliasType)
         assert isinstance(field_type.type, ast.FieldType)
         assert isinstance(field_type.type.table_type, ast.CTETableType)
