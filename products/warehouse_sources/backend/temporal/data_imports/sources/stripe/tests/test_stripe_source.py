@@ -438,7 +438,7 @@ class TestStripeLatestObjectsOldestFirst:
         resource: str,
         objects: list[dict[str, Any]],
         field: str,
-        watermark: int,
+        watermark: int | None,
         at: int = NOW + INCREMENTAL_SETTLE_SECONDS,
     ) -> DriveResult:
         with time_machine.travel(datetime.fromtimestamp(at, UTC), tick=False):
@@ -457,9 +457,9 @@ class TestStripeLatestObjectsOldestFirst:
         assert result.raised is None
         return result
 
-    def test_a_row_that_appears_late_in_the_newest_second_still_loads(self) -> None:
+    @pytest.mark.parametrize("watermark", [NOW - 3600, None], ids=["incremental_read", "first_sync"])
+    def test_a_row_that_appears_late_in_the_newest_second_still_loads(self, watermark: int | None) -> None:
         charges: list[dict[str, Any]] = [{"id": "ch_early", "object": "charge", "created": NOW}]
-        watermark = NOW - 3600
         loaded: list[str] = []
 
         def sync_at(at: int) -> None:
