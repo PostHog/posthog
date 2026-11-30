@@ -155,6 +155,9 @@ export function ToolDrawerBody({
                         size="small"
                         to={viewAllHref}
                         sideIcon={<IconArrowRight />}
+                        // The link carries the tool name as a scope. Replay compresses its snapshots before any
+                        // redaction runs, so the link stays out of recordings.
+                        className="ph-no-capture"
                         data-attr={`${DATA_ATTR}-view-all`}
                     >
                         View all in Activity
