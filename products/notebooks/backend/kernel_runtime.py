@@ -5,6 +5,7 @@ import json
 import atexit
 import base64
 import signal
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -16,6 +17,7 @@ from django.utils import timezone
 import structlog
 
 from posthog.hogql import ast
+from posthog.hogql.database.database import read_posthog_table_scopes
 from posthog.hogql.parser import parse_select
 from posthog.hogql.query import execute_hogql_query
 
@@ -26,6 +28,7 @@ from posthog.redis import get_client
 from products.notebooks.backend.compute_pricing import get_default_compute_preset
 from products.notebooks.backend.kernel_sandbox_usage import record_sandbox_ended, record_sandbox_started
 from products.notebooks.backend.models import KernelRuntime, Notebook
+from products.notebooks.backend.sql_v2_runs import add_kernel_read_scopes
 from products.tasks.backend.facade.sandbox import (
     SandboxBase,
     SandboxClass,
@@ -200,6 +203,7 @@ class KernelRuntimeSession:
         capture_variables: bool = True,
         variable_names: list[str] | None = None,
         timeout: float | None = None,
+        authorize: Callable[[KernelRuntime], None] | None = None,
     ) -> KernelExecutionResult:
         return self.service.execute(
             self.notebook,
@@ -208,6 +212,7 @@ class KernelRuntimeSession:
             capture_variables=capture_variables,
             variable_names=variable_names,
             timeout=timeout,
+            authorize=authorize,
         )
 
 
@@ -304,7 +309,9 @@ class KernelRuntimeService:
         capture_variables: bool = True,
         variable_names: list[str] | None = None,
         timeout: float | None = None,
+        authorize: Callable[[KernelRuntime], None] | None = None,
     ) -> KernelExecutionResult:
+        """`authorize` sees the runtime the code will run in, which can be a live handle whose row is not marked running."""
         valid_variable_names = [name for name in (variable_names or []) if name.isidentifier()]
         handle = self._ensure_handle(notebook, user)
 
@@ -312,6 +319,8 @@ class KernelRuntimeService:
         with self._acquire_lock(handle.lock_name, timeout=lock_timeout):
             if not self._is_handle_alive(handle):
                 handle = self._reset_handle(notebook, user, handle)
+            if authorize is not None:
+                authorize(handle.runtime)
 
             if handle.backend in (KernelRuntime.Backend.MODAL, KernelRuntime.Backend.DOCKER):
                 return self._execute_in_sandbox(
@@ -504,9 +513,12 @@ class KernelRuntimeService:
         else:
             try:
                 placeholders = self._parse_hogql_placeholders_payload(placeholders_payload)
-                response = execute_hogql_query(
-                    query=query, team=team, placeholders=placeholders, user=handle.runtime.user
-                )
+                with read_posthog_table_scopes() as read_scopes:
+                    response = execute_hogql_query(
+                        query=query, team=team, placeholders=placeholders, user=handle.runtime.user
+                    )
+                # Recorded before the rows reach the kernel, which holds them for every later request.
+                add_kernel_read_scopes(team.id, handle.runtime.id, set(read_scopes))
                 if hasattr(response, "model_dump"):
                     response_payload = response.model_dump(exclude_none=True)
                 else:

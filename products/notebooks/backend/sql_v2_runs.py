@@ -115,8 +115,11 @@ def record_kernel_read_scopes(team_id: int, run_id: str, read_scopes: set[str]) 
     kernel_runtime_id = (
         NotebookNodeRun.objects.for_team(team_id).filter(id=run_id).values_list("kernel_runtime_id", flat=True).first()
     )
-    if kernel_runtime_id is None:
-        return
+    if kernel_runtime_id is not None:
+        add_kernel_read_scopes(team_id, kernel_runtime_id, read_scopes)
+
+
+def add_kernel_read_scopes(team_id: int, kernel_runtime_id: UUID, read_scopes: set[str]) -> None:
     with transaction.atomic():
         # nosemgrep: idor-lookup-without-user-and-team (internal data-plane path; a user filter would skip a kernel another user owns and lift its gate)
         runtime = KernelRuntime.objects.select_for_update().filter(id=kernel_runtime_id, team_id=team_id).first()
