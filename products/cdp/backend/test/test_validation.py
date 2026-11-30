@@ -1,11 +1,15 @@
 import json
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin, QueryMatchingTest
+from unittest.mock import patch
 
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
 
+import jwt
+import requests
 from parameterized import parameterized
 from rest_framework.exceptions import ValidationError
 
@@ -1827,3 +1831,75 @@ class TestReservedFunctionsUsed(SimpleTestCase):
     )
     def test_reserved_functions_used(self, _name: str, hog: str, expected: set[str]) -> None:
         assert reserved_functions_used(hog) == expected
+
+
+def _cdp_response(status_code: int, body: dict) -> requests.Response:
+    response = requests.Response()
+    response.status_code = status_code
+    response._content = json.dumps(body).encode()
+    return response
+
+
+@override_settings(CDP_LIQUID_VALIDATE_JWT_SECRETS=["test-liquid-key"])
+class TestLiquidValidationOnSave(SimpleTestCase):
+    schema = [
+        {"key": "body", "type": "json", "required": True, "templating": "liquid"},
+        {"key": "headers", "type": "dictionary", "required": False, "templating": "liquid"},
+        {"key": "subject", "type": "string", "required": False},
+        {"key": "token", "type": "string", "required": False, "secret": True, "templating": "liquid"},
+    ]
+    inputs = {
+        "body": {"value": {"event": {"name": "{% invalid %}"}}},
+        "headers": {"value": {"X-Name": "{{ person.properties.name }}"}},
+        "subject": {"value": "{{'plan': 'pro'}}", "templating": "hog"},
+        "token": {"value": "{{ secret }}"},
+    }
+
+    def _validate(self) -> dict:
+        return validate_inputs(self.schema, self.inputs, context_extra={"get_team": lambda: SimpleNamespace(id=7)})
+
+    def test_rejects_the_input_the_plugin_server_cannot_parse(self) -> None:
+        error = 'Liquid template error at "event.name": tag "invalid" not found, line:1, col:1'
+        with patch(
+            "posthog.plugins.plugin_server_api.internal_requests.post",
+            return_value=_cdp_response(200, {"errors": {"body": error}}),
+        ) as post:
+            with pytest.raises(ValidationError) as ctx:
+                self._validate()
+
+        assert ctx.value.detail["inputs"] == {"body": error}
+        assert post.call_args.args[0].endswith("/api/projects/7/liquid/validate")
+        assert post.call_args.kwargs["json"] == {
+            "values": {"body": self.inputs["body"]["value"], "headers": self.inputs["headers"]["value"]}
+        }
+        claims = jwt.decode(
+            post.call_args.kwargs["headers"]["Authorization"].removeprefix("Bearer "),
+            "test-liquid-key",
+            audience="posthog:cdp:liquid_validate",
+            algorithms=["HS256"],
+        )
+        assert claims["team_id"] == 7
+
+    @parameterized.expand(
+        [
+            ("valid_templates", _cdp_response(200, {"errors": {}})),
+            ("plugin_server_down", requests.ConnectionError("connection refused")),
+            ("plugin_server_without_its_key", _cdp_response(503, {"error": "not configured"})),
+        ]
+    )
+    def test_saves_when_the_plugin_server_reports_no_error(self, _name: str, outcome: Any) -> None:
+        with patch(
+            "posthog.plugins.plugin_server_api.internal_requests.post",
+            **({"side_effect": outcome} if isinstance(outcome, Exception) else {"return_value": outcome}),
+        ):
+            validated = self._validate()
+
+        assert validated["body"]["value"] == self.inputs["body"]["value"]
+
+    @override_settings(CDP_LIQUID_VALIDATE_JWT_SECRETS=[])
+    def test_makes_no_call_until_the_key_is_provisioned(self) -> None:
+        with patch("posthog.plugins.plugin_server_api.internal_requests.post") as post:
+            validated = self._validate()
+
+        post.assert_not_called()
+        assert validated["body"]["value"] == self.inputs["body"]["value"]

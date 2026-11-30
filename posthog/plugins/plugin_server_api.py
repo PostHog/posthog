@@ -284,6 +284,24 @@ def resume_workflow_step(team_id: int, origin_key: str, status: str, result: dic
     )
 
 
+CDP_LIQUID_VALIDATE_JWT_PURPOSE = ScopedServiceJwtPurpose(
+    audience=PosthogJwtAudience.CDP_LIQUID_VALIDATE,
+    settings_name="CDP_LIQUID_VALIDATE_JWT_SECRETS",
+    default_ttl=timedelta(minutes=2),
+)
+
+
+def validate_liquid_templates(team_id: int, values: dict[str, Any]) -> requests.Response:
+    """Parse the Liquid in each value with the plugin server's LiquidJS, which renders it at send time.
+    A 200 maps each input key with a broken template to its error. Raises when the key is unset."""
+    return internal_requests.post(
+        CDP_API_URL + f"/api/projects/{team_id}/liquid/validate",
+        json={"values": values},
+        headers={"Authorization": f"Bearer {CDP_LIQUID_VALIDATE_JWT_PURPOSE.mint({'team_id': team_id})}"},
+        timeout=5,
+    )
+
+
 WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_PURPOSE = ScopedServiceJwtPurpose(
     audience=PosthogJwtAudience.WORKFLOWS_SEND_TRANSACTIONAL_EMAIL,
     settings_name="WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_SECRETS",

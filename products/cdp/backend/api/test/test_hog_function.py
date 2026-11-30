@@ -8,8 +8,10 @@ from unittest.mock import ANY, MagicMock, patch
 
 from django.conf import UserSettingsHolder, settings
 from django.db import DatabaseError, connection
+from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 
+import requests
 from parameterized import parameterized
 from rest_framework import status
 
@@ -975,6 +977,30 @@ class TestHogFunctionAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
             data={"type": "destination", "name": f"Fine {_name}", "hog": hog, "inputs": {}},
         )
         assert response.status_code == status.HTTP_201_CREATED, response.json()
+
+    @override_settings(CDP_LIQUID_VALIDATE_JWT_SECRETS=["test-liquid-key"])
+    def test_create_with_liquid_the_plugin_server_cannot_parse_is_blocked(self) -> None:
+        error = 'Liquid template error at "event.name": tag "invalid" not found, line:1, col:1'
+        cdp_response = requests.Response()
+        cdp_response.status_code = 200
+        cdp_response._content = json.dumps({"errors": {"body": error}}).encode()
+        with patch("posthog.plugins.plugin_server_api.internal_requests.post", return_value=cdp_response) as post:
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/hog_functions/",
+                data={
+                    "type": "destination",
+                    "name": "Broken liquid",
+                    "hog": "return inputs.body",
+                    "inputs_schema": [{"key": "body", "type": "json", "required": True}],
+                    "inputs": {"body": {"value": {"event": {"name": "{% invalid %}"}}, "templating": "liquid"}},
+                },
+            )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json()["attr"] == "inputs__body"
+        assert response.json()["detail"] == error
+        assert post.call_args.args[0].endswith(f"/api/projects/{self.team.id}/liquid/validate")
+        assert not HogFunction.objects.filter(team=self.team, name="Broken liquid").exists()
 
     @parameterized.expand(
         [

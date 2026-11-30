@@ -25,6 +25,7 @@ from posthog.integrations import IntegrationManager
 from posthog.models.integration import POSTHOG_CONNECT_KIND, WAREHOUSE_SOURCE_TYPE_CONFIG_KEY
 from posthog.models.team.team import Team
 from posthog.models.user import User
+from posthog.plugins.plugin_server_api import CDP_LIQUID_VALIDATE_JWT_PURPOSE, validate_liquid_templates
 
 from products.actions.backend.facade.api import get_actions
 from products.cdp.backend.filters import (
@@ -1113,8 +1114,7 @@ class InputsItemSerializer(serializers.Serializer):
         try:
             if value and schema.get("templating", True):
                 if attrs.get("templating") == "liquid":
-                    # NOTE: We don't do validaton at this level. The frontend will validate for us
-                    # and we don't care about it being invalid at this stage.
+                    # InputsSerializer parses every Liquid input of the function in one plugin server call.
                     pass
                 else:
                     # If we have a value and hog templating is enabled, we need to transpile the value
@@ -1222,6 +1222,39 @@ def restore_masked_dictionary_entries(value: Any, stored: Any) -> tuple[Any, lis
     return {**stored_metadata, **value, "value": restored}, missing
 
 
+LIQUID_VALIDATED_INPUT_TYPES = ("string", "json", "dictionary")
+
+
+def liquid_template_errors(inputs_schema: list[dict], inputs: dict[str, dict], context: dict) -> dict[str, str]:
+    """Map each Liquid input the plugin server cannot parse to its error. Django cannot run LiquidJS, so
+    the plugin server parses the values. A save never waits on that check: when the key is unset or the
+    call fails, the save goes through and only the log records it."""
+    values = {
+        key: inputs[key]["value"]
+        for schema in inputs_schema
+        if schema.get("type") in LIQUID_VALIDATED_INPUT_TYPES
+        and not schema.get("secret")
+        and (key := str(schema["key"])) in inputs
+        and inputs[key].get("templating") == "liquid"
+    }
+    get_team = context.get("get_team")
+    if not values or get_team is None:
+        return {}
+    if not CDP_LIQUID_VALIDATE_JWT_PURPOSE.enabled():
+        logger.info("liquid_validation_skipped", extra={"reason": "key_unset"})
+        return {}
+    try:
+        response = validate_liquid_templates(get_team().id, values)
+        response.raise_for_status()
+        errors = response.json().get("errors")
+    except Exception as e:
+        logger.warning("liquid_validation_skipped", extra={"reason": "request_failed", "error": str(e)})
+        return {}
+    if not isinstance(errors, dict):
+        return {}
+    return {key: message for key, message in errors.items() if key in values and isinstance(message, str)}
+
+
 class InputsSerializer(serializers.DictField):
     """
     Provides the same typing as the DictField but with custom validation to only include the inputs that are in the schema
@@ -1312,6 +1345,8 @@ class InputsSerializer(serializers.DictField):
                     errors[key] = e.detail.get("input")
                 else:
                     errors[key] = e.detail
+
+        errors.update(liquid_template_errors(inputs_schema, result, self.context))
 
         if errors:
             raise ValidationError(errors)
