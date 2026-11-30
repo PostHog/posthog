@@ -3,7 +3,8 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any, Literal, TypeVar, cast
 
-from drf_spectacular.utils import OpenApiResponse
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import OpenApiParameter, OpenApiResponse
 from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
@@ -47,6 +48,7 @@ from products.aeo.backend.facade.api import (
     get_brand,
     get_brand_detail,
     get_prompt,
+    get_prompt_check,
     get_prompt_set_movers,
     get_prompt_set_overview,
     get_prompt_set_rankings,
@@ -73,6 +75,7 @@ from products.aeo.backend.facade.api import (
 )
 from products.aeo.backend.facade.contracts import (
     AI_VISIBILITY_ACCESS_FLAG,
+    ANSWER_SNIPPET_CHARS,
     BRAND_DOMAIN_MAX_LENGTH,
     BRAND_NAME_MAX_LENGTH,
     COMPETITOR_CANDIDATE_DAYS,
@@ -124,6 +127,7 @@ from products.aeo.backend.facade.contracts import (
     Prompt,
     PromptAuthor,
     PromptCheck,
+    PromptCheckNotFoundError,
     PromptCitation,
     PromptDailyEngineStats,
     PromptEngineCheck,
@@ -492,8 +496,15 @@ class AEOPromptCheckSerializer(DataclassSerializer):
             "top_cited_domains": {"help_text": "Distinct hosts across the cited URLs."},
             "search_queries": {"help_text": "Web searches the engine ran to answer the prompt."},
             "answer_text": {
-                "help_text": "The engine's answer as plain text, sanitized and truncated. Null when the check failed, and on every check when the request set include_answer_text=false. "
+                "help_text": "The engine's whole answer as plain text, sanitized. Only a single check's read returns it, and it is null when the check failed. Lists return null: read 'answer_snippet', and the check by its id for the rest. "
                 + THIRD_PARTY_TEXT_HELP
+            },
+            "answer_snippet": {
+                "help_text": f"The first {ANSWER_SNIPPET_CHARS} characters of the answer. Null when the check failed. "
+                + THIRD_PARTY_TEXT_HELP
+            },
+            "answer_truncated": {
+                "help_text": "Whether the answer goes on past 'answer_snippet'. Read the check by its id to get the whole answer."
             },
             "prompt_version": {
                 "help_text": "Version of the prompt that ran. Null for checks recorded before prompts had versions."
@@ -521,10 +532,6 @@ class AEOPromptChecksQuerySerializer(serializers.Serializer):
     since = serializers.DateTimeField(
         required=False,
         help_text="Only list checks that ran at or after this time, in ISO 8601 (for example 2026-10-01T00:00:00Z).",
-    )
-    include_answer_text = serializers.BooleanField(
-        default=True,
-        help_text="Set to false to return answer_text as null on every check. Use it to page through history without the engines' answers.",
     )
 
 
@@ -1672,10 +1679,6 @@ class AEOPromptCitationSerializer(AEOPromptCheckSerializer):
         ref_name = "AEOPromptCitation"
         extra_kwargs = {
             **AEOPromptCheckSerializer.Meta.extra_kwargs,
-            "answer_text": {
-                "help_text": "The engine's answer as plain text, sanitized and truncated. Null unless the request set include_answer_text=true. "
-                + THIRD_PARTY_TEXT_HELP
-            },
             "prompt_id": {"help_text": "Id of the prompt that ran. Open it with aeo_prompts/<id>/."},
             "prompt_text": {"help_text": "The prompt's text as it ran, which can differ from its current version."},
             "prompt_topic": {"help_text": "The prompt's topic when it ran. Empty when it had none."},
@@ -1716,10 +1719,6 @@ class AEOPromptSetCitationsQuerySerializer(AEOCheckScopeQuerySerializer):
             "or 'non_branded'. Pass the value the overview or rankings used so the list matches their counts. "
             + BRANDED_PROMPT_HELP
         ),
-    )
-    include_answer_text = serializers.BooleanField(
-        default=False,
-        help_text="Set to true to return each engine's answer in answer_text. Left out by default to keep pages small.",
     )
     brand = serializers.UUIDField(
         required=False,
@@ -1763,6 +1762,7 @@ class AEOPromptViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
         "retrieve",
         "topics",
         "checks",
+        "check",
         "stats",
         "versions",
         "overview",
@@ -1903,7 +1903,7 @@ class AEOPromptViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
         query_serializer=AEOPromptChecksQuerySerializer,
         operation_id="aeo_prompts_checks",
         summary="List an AEO prompt's checks",
-        description="Lists every check of one prompt, newest first, one page at a time. Filter by engine, by prompt version, or with since to see only checks from a point in time on. Each check has the engine's answer, the URLs it cited, the searches it ran and the prompt version it ran. Set include_answer_text=false to leave the answers out and page through history with smaller responses.",
+        description="Lists every check of one prompt, newest first, one page at a time. Filter by engine, by prompt version, or with since to see only checks from a point in time on. Each check has the start of the engine's answer, the URLs it cited, the searches it ran and the prompt version it ran. Get one check to read its whole answer.",
         responses={200: AEOPromptCheckSerializer(many=True)},
         tags=["web_analytics"],
     )
@@ -1919,13 +1919,31 @@ class AEOPromptViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
                 engine=request.validated_query_data.get("engine"),
                 version=request.validated_query_data.get("version"),
                 since=request.validated_query_data.get("since"),
-                include_answer_text=request.validated_query_data["include_answer_text"],
             )
         except PromptNotFoundError:
             raise NotFound()
         paginator.set_count(count)
         page = self.paginate_queryset(checks)
         return self.get_paginated_response(AEOPromptCheckSerializer(page, many=True).data)
+
+    @validated_request(
+        operation_id="aeo_prompts_check_retrieve",
+        summary="Get one check of an AEO prompt",
+        description="Gets one check of a prompt with the engine's whole answer in answer_text, the URLs it cited and the searches it ran.",
+        parameters=[OpenApiParameter("check_id", OpenApiTypes.UUID, OpenApiParameter.PATH, description="Check id.")],
+        responses={
+            200: OpenApiResponse(response=AEOPromptCheckSerializer),
+            404: OpenApiResponse(description="No such prompt or check."),
+        },
+        tags=["web_analytics"],
+    )
+    @action(detail=True, methods=["get"], url_path=r"checks/(?P<check_id>[^/.]+)", pagination_class=None)
+    def check(self, request: Request, pk: str, check_id: str, **kwargs: Any) -> Response:
+        try:
+            check = get_prompt_check(self.team_id, pk, check_id)
+        except (PromptNotFoundError, PromptCheckNotFoundError):
+            raise NotFound()
+        return Response(AEOPromptCheckSerializer(check).data)
 
     @validated_request(
         operation_id="aeo_prompts_stats",
@@ -2101,7 +2119,6 @@ class AEOPromptViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
                     engine=data["engine"],
                     topic=data["topic"],
                     branded=BrandedSegment(data["branded"]),
-                    include_answer_text=data["include_answer_text"],
                     brand_id=str(brand) if brand else None,
                 )
         except BrandNotFoundError:
