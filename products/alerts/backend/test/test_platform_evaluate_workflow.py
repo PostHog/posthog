@@ -830,7 +830,7 @@ async def test_a_recorded_firing_emits_its_inbox_signal_and_a_failed_send_keeps_
     )
 
 
-async def test_a_recorded_check_starts_its_series_values_comparison_without_recording_the_request(
+async def test_recorded_checks_start_their_series_values_comparisons_one_at_a_time_without_recording_the_requests(
     environment: WorkflowEnvironment,
 ) -> None:
     scheduled: list[str] = []
@@ -848,16 +848,30 @@ async def test_a_recorded_check_starts_its_series_values_comparison_without_reco
         live_cached=False,
         live_duration_ms=120,
     )
-    outcome = _outcome(ADMITTED[0], AlertEventKind.CHECK, "not_firing")
-    outcome = replace(outcome, groups=(replace(outcome.groups[0], source_detail={"value": 5.0}),))
+    checked = {
+        configuration_id: _outcome(configuration_id, AlertEventKind.CHECK, "not_firing")
+        for configuration_id in ADMITTED
+    }
+    outcomes = {
+        configuration_id: replace(outcome, groups=(replace(outcome.groups[0], source_detail={"value": 5.0}),))
+        for configuration_id, outcome in checked.items()
+    }
+    evaluating = asyncio.Barrier(len(ADMITTED))
 
     @activity.defn(name="plan_platform_insight_checks_activity")
     async def plan(inputs: InsightBatchPlanInputs) -> list[AdmittedInsightCheck]:
-        return [] if inputs.exclude else [AdmittedInsightCheck(configuration_id=ADMITTED[0], owned_by_platform=True)]
+        if inputs.exclude:
+            return []
+        return [
+            AdmittedInsightCheck(configuration_id=configuration_id, owned_by_platform=True)
+            for configuration_id in ADMITTED
+        ]
 
     @activity.defn(name="evaluate_platform_insight_check_activity")
     async def evaluate(inputs: InsightCheckInputs) -> SourceBatchEvaluation | None:
-        return SourceBatchEvaluation(outcomes=(with_shadow_requests(outcome, (requested,)),), deliveries=())
+        await evaluating.wait()
+        outcome = with_shadow_requests(outcomes[inputs.configuration_id], (requested,))
+        return SourceBatchEvaluation(outcomes=(outcome,), deliveries=())
 
     @activity.defn(name=RECORD_OUTCOMES_ACTIVITY)
     async def record(inputs: SourceOutcomeInputs) -> int:
@@ -877,7 +891,7 @@ async def test_a_recorded_check_starts_its_series_values_comparison_without_reco
         activities=[plan, evaluate, record, compare],
         workflow_runner=UnsandboxedWorkflowRunner(),
     ):
-        result = await environment.client.execute_workflow(
+        handle = await environment.client.start_workflow(
             InsightAlertPlatformEvaluateWorkflow.run,
             SourceEvaluationInputs(
                 source=SourceKind.INSIGHT,
@@ -887,16 +901,28 @@ async def test_a_recorded_check_starts_its_series_values_comparison_without_reco
             id=f"test-{uuid.uuid4()}",
             task_queue=QUEUE,
         )
-        shadow = environment.client.get_workflow_handle(
-            f"{SERIES_VALUES_SHADOW_WORKFLOW}-{ADMITTED[0]}-{outcome.evaluation_key}"
-        )
-        await shadow.result()
+        result = await handle.result()
+        for configuration_id, outcome in outcomes.items():
+            shadow = environment.client.get_workflow_handle(
+                f"{SERIES_VALUES_SHADOW_WORKFLOW}-{configuration_id}-{outcome.evaluation_key}"
+            )
+            await shadow.result()
+        history = await handle.fetch_history()
 
-    assert result == 1
-    assert scheduled == ["record", "compare"]
-    assert [group.source_detail for group in recorded[0].outcomes[0].groups] == [{"value": 5.0}]
-    assert compared == [
-        SeriesValuesShadowInputs(
-            team_id=1, configuration_id=ADMITTED[0], evaluation_key=outcome.evaluation_key, requests=(requested,)
-        )
+    started_by = [
+        event.start_child_workflow_execution_initiated_event_attributes.workflow_task_completed_event_id
+        for event in history.events
+        if event.event_type == EventType.EVENT_TYPE_START_CHILD_WORKFLOW_EXECUTION_INITIATED
     ]
+    assert result == 2
+    assert (scheduled[0], scheduled.count("compare")) == ("record", 2)
+    assert [group.source_detail for inputs in recorded for o in inputs.outcomes for group in o.groups] == [
+        {"value": 5.0}
+    ] * 2
+    assert sorted(compared, key=lambda inputs: inputs.configuration_id) == [
+        SeriesValuesShadowInputs(
+            team_id=1, configuration_id=configuration_id, evaluation_key=outcome.evaluation_key, requests=(requested,)
+        )
+        for configuration_id, outcome in outcomes.items()
+    ]
+    assert len(set(started_by)) == len(started_by) == 2

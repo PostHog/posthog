@@ -547,6 +547,7 @@ class InsightAlertPlatformEvaluateWorkflow(PostHogWorkflow):
         # A record's investigation claims and inbox signals, which the batch waits for before it ends.
         self._after_record: list[asyncio.Task[None]] = []
         self._late_charts: dict[str, str] = {}
+        self._one_shadow_start_at_a_time = asyncio.Lock()
         if workflow.patched(_PATCH_READMISSION) and workflow.patched(_PATCH_RECORD_AS_FINISHED):
             return await self._evaluate_and_record_in_rounds(inputs, expires_at)
         if workflow.patched(_PATCH_READMISSION):
@@ -1032,7 +1033,9 @@ class InsightAlertPlatformEvaluateWorkflow(PostHogWorkflow):
             pass
 
     async def _start_series_values_shadows(self, shadows: tuple[SeriesValuesShadowInputs, ...]) -> None:
-        await asyncio.gather(*(self._start_series_values_shadow(shadow) for shadow in shadows))
+        for shadow in shadows:
+            async with self._one_shadow_start_at_a_time:
+                await self._start_series_values_shadow(shadow)
 
     async def _start_series_values_shadow(self, shadow: SeriesValuesShadowInputs) -> None:
         try:
