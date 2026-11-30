@@ -596,7 +596,7 @@ class QueryContext:
             },
         )
 
-    def as_sql(self, order_by_verified: bool):
+    def as_sql(self, order_by_verified: bool) -> str:
         verified_ordering = f"{_METADATA_TABLE}.verified DESC NULLS LAST," if order_by_verified else ""
         length_ordering = (
             f"length({self.property_definition_table}.name) ASC," if self.order_by_search_relevance else ""
