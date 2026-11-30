@@ -131,7 +131,16 @@ describe('aiFirstHomepageLogic', () => {
         }
     })
 
-    it('drops the new-view handoff when the homepage unmounts while the chunk loads', async () => {
+    it.each([
+        { shown: 'the homepage unmounts', leave: () => logic.unmount() },
+        {
+            shown: 'the person switches to search',
+            leave: () => {
+                logic.actions.setQuery('signups')
+                logic.actions.submitQuery('search')
+            },
+        },
+    ])('drops the new-view handoff when $shown while the chunk loads', async ({ leave }) => {
         featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.PHAI_SANDBOX_MODE], {
             [FEATURE_FLAGS.PHAI_SANDBOX_MODE]: true,
         })
@@ -150,7 +159,7 @@ describe('aiFirstHomepageLogic', () => {
         try {
             logic.actions.setQuery('what is my dau')
             logic.actions.submitQuery('ai')
-            logic.unmount()
+            leave()
             releaseChunk()
             await new Promise((resolve) => setImmediate(resolve))
 
@@ -158,7 +167,9 @@ describe('aiFirstHomepageLogic', () => {
             expect(router.values.location.pathname).toEqual('/project/997/home')
         } finally {
             loadChunk.mockRestore()
-            logic.mount()
+            if (!logic.isMounted()) {
+                logic.mount()
+            }
         }
     })
 

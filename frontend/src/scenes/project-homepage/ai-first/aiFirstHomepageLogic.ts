@@ -607,9 +607,11 @@ export const aiFirstHomepageLogic = kea<aiFirstHomepageLogicType>([
             }
             cache.launching = true
             const disposables = cache.disposables
+            const handoff = {}
+            cache.handoff = handoff
             const opened = await openAiPrompt(prompt, {
                 target: 'scene',
-                isCancelled: () => disposables.isDisposed,
+                isCancelled: () => disposables.isDisposed || cache.handoff !== handoff,
             })
             cache.launching = false
             if (!opened && !disposables.isDisposed && !values.query) {
@@ -620,6 +622,9 @@ export const aiFirstHomepageLogic = kea<aiFirstHomepageLogicType>([
             // A manual submit mid-animation sends what's in the input; the typewriter must not
             // keep typing into the started thread (no-op when the animation already finished)
             cache.disposables.dispose('suggestionTyping')
+            if (mode === 'search') {
+                cache.handoff = null
+            }
 
             // Once the draft has been submitted, it's no longer a draft — clear it so we don't
             // resurrect it as "unsent input" the next time the homepage is mounted.
