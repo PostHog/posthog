@@ -7,7 +7,6 @@ import { ComponentType, Suspense, useEffect, useRef } from 'react'
 import 'scenes/project-homepage/today/Today.scss'
 import { keyBinds } from 'lib/components/Shortcuts/shortcuts'
 import { useShortcut } from 'lib/components/Shortcuts/useShortcut'
-import { Resizer } from 'lib/lemon-ui/Resizer/Resizer'
 import { ResizerLogicProps, resizerLogic } from 'lib/lemon-ui/Resizer/resizerLogic'
 import { cn } from 'lib/utils/css-classes'
 import { lazyWithRetry } from 'lib/utils/retryImport'
@@ -25,6 +24,7 @@ import { TodayRail } from './TodayRail'
 import { TodayRailCustomizeDemo } from './TodayRailCustomizeDemo'
 import { TODAY_PANES } from './todayRailItems'
 import { todayRecentsLogic } from './todayRecentsLogic'
+import { TodayResizeGrip } from './TodayResizeGrip'
 import { TODAY_SIDEBAR_CLOSE_THRESHOLD, TodayRailPane, clampSidebarWidth, todayShellLogic } from './todayShellLogic'
 import { TODAY_RAIL_WIDTH } from './todayShellSizes'
 import { TodaySidebarCollapseButton } from './TodaySidebarCollapseButton'
@@ -112,7 +112,6 @@ export function TodayShell({ className }: { className?: string }): JSX.Element {
         persistent: true,
         closeThreshold: TODAY_SIDEBAR_CLOSE_THRESHOLD,
         onToggleClosed: (closed) => setSidebarOpen(!closed),
-        onDoubleClick: () => toggleSidebar('resizer'),
     }
     const { desiredSize } = useValues(resizerLogic(resizerLogicProps))
 
@@ -260,8 +259,14 @@ export function TodayShell({ className }: { className?: string }): JSX.Element {
                         style={{ width: sidebarWidth }}
                     >
                         {pane}
-                        {/* The frame already draws the seam, so the handle's own line shows only on hover. */}
-                        <Resizer {...resizerLogicProps} visible={false} className="z-2" offset={0} />
+                        {/* The frame already draws the seam, so only the pill shows, centered on it. */}
+                        <TodayResizeGrip
+                            resizerProps={resizerLogicProps}
+                            tooltipSide="right"
+                            aria-label="Resize sidebar"
+                            data-attr="today-sidebar-resize"
+                            className="end-0 translate-x-1/2 rtl:-translate-x-1/2"
+                        />
                     </aside>
                 )
             )}
