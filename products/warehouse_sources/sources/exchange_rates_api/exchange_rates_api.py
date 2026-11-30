@@ -320,7 +320,7 @@ def get_rows(
         for index, value_date in enumerate(days):
             try:
                 data = fetch(value_date.isoformat(), {**common_params, "base": base})
-            except (ExchangeRatesApiError, requests.HTTPError) as error:
+            except (ExchangeRatesApiError, ExchangeRatesApiRetryableError, requests.RequestException) as error:
                 if not read_any:
                     raise
                 # The watermark moves only when a run completes. End the run here, so the days already

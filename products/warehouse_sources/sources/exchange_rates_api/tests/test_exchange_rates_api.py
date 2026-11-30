@@ -291,36 +291,44 @@ class TestGetRows:
 
     @parameterized.expand(
         [
-            ("functional_error_after_a_day_keeps_progress", "functional", "middle", None, ["2024-03-07"]),
-            ("client_error_after_a_day_keeps_progress", "http", "middle", None, ["2024-03-07"]),
-            ("functional_error_on_first_day_raises", "functional", "first", ExchangeRatesApiError, []),
-            ("client_error_on_first_day_raises", "http", "first", requests.HTTPError, []),
+            ("functional_error_after_a_day_keeps_progress", "functional", "2024-03-08", None, ["2024-03-07"]),
+            ("client_error_after_a_day_keeps_progress", "client", "2024-03-08", None, ["2024-03-07"]),
+            ("exhausted_retries_after_a_day_keep_progress", "server", "2024-03-08", None, ["2024-03-07"]),
+            ("functional_error_on_first_day_raises", "functional", "2024-03-07", ExchangeRatesApiError, []),
+            ("client_error_on_first_day_raises", "client", "2024-03-07", requests.HTTPError, []),
+            ("exhausted_retries_on_first_day_raise", "server", "2024-03-07", ExchangeRatesApiRetryableError, []),
         ]
     )
     @time_machine.travel("2024-03-10T00:30:00Z", tick=False)
-    def test_historical_failed_day(
+    def test_historical_incremental_failed_day(
         self,
         _name: str,
         kind: str,
-        position: str,
+        failing_day: str,
         expected_raised: type[BaseException] | None,
         expected_dates: list[str],
     ) -> None:
-        failure = (
-            ScriptedResponse(json={"success": False, "error": {"code": 106, "info": "No rates for this date."}})
-            if kind == "functional"
-            else ScriptedResponse(status=404)
+        failure = {
+            "functional": ScriptedResponse(json={"success": False, "error": {"code": 106, "info": "No rates."}}),
+            "client": ScriptedResponse(status=404),
+            "server": ScriptedResponse(status=500),
+        }[kind]
+
+        def answer(request: RecordedRequest) -> ScriptedResponse:
+            if request.path == f"/v1/{failing_day}":
+                return failure
+            return self._historical_answer(request)
+
+        result = self._driver().run(
+            "historical", answer, incremental_field="date", db_incremental_field_last_value="2024-03-06"
         )
-        good = ScriptedResponse(json={"success": True, "base": "EUR", "rates": {"USD": 1.1}})
-        script = [good, failure] if position == "middle" else [failure]
-        result = self._driver("2024-03-07").run("historical", script)
         if expected_raised is None:
             assert result.raised is None
         else:
             assert isinstance(result.raised, expected_raised)
         assert [row["date"] for row in result.rows] == expected_dates
-        # The run stops at the failed day and makes no further request.
-        assert len(result.requests) == len(script)
+        # The run stops at the failed day and never requests a later one.
+        assert "/v1/2024-03-09" not in result.paths
 
     @time_machine.travel("2024-03-10T00:30:00Z", tick=False)
     def test_historical_run_without_any_rates_raises(self) -> None:
