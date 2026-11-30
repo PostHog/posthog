@@ -51,6 +51,7 @@ class ClevertapResumeConfig:
     window_from: str | None = None
     campaign_id: int | None = None
     catalog_id: int | None = None
+    catalog_created_at: int | None = None
 
 
 class ClevertapPaginator(BasePaginator):
@@ -153,7 +154,7 @@ def catalog_paginator() -> PageNumberPaginator:
 
 
 def catalog_list_params(sort_by: str, size: int = CATALOG_PAGE_SIZE) -> dict[str, Any]:
-    # Full refresh: an explicit ascending sort keeps page boundaries stable while rows are added.
+    # Full refresh: an explicit sort keeps the page order the same from one request to the next.
     return {"size": size, "sortBy": sort_by, "sortOrder": "ASC"}
 
 
@@ -227,6 +228,7 @@ def _endpoint_config(config: ClevertapSourceConfig, endpoint: str, start: date, 
             "path": CATALOGS_PATH,
             "params": catalog_list_params("createdTs", 1 if probe else CATALOG_PAGE_SIZE),
             "data_selector": "content",
+            "data_selector_required": True,
             "paginator": SinglePagePaginator() if probe else catalog_paginator(),
             "response_actions": CATALOG_RESPONSE_ACTIONS,
         }
@@ -359,6 +361,27 @@ def iter_campaign_reports(
         client.session.close()
 
 
+def _catalogs_to_resume(
+    catalogs: list[dict[str, Any]], resume: ClevertapResumeConfig
+) -> tuple[list[dict[str, Any]], int]:
+    # A resume state names the catalog in progress. With no page left, that catalog is done.
+    ids = [catalog["id"] for catalog in catalogs]
+    if resume.catalog_id in ids:
+        index = ids.index(resume.catalog_id)
+        if resume.page is None:
+            return catalogs[index + 1 :], 0
+        return catalogs[index:], resume.page
+    # The catalog was deleted: continue from its place in the createdTs order.
+    created_at = resume.catalog_created_at
+    if created_at is None:
+        return catalogs, 0
+    return [
+        catalog
+        for catalog in catalogs
+        if not isinstance(catalog.get("createdAt"), int) or catalog["createdAt"] >= created_at
+    ], 0
+
+
 def iter_catalog_products(
     config: ClevertapSourceConfig,
     manager: ResumableSourceManager[ClevertapResumeConfig],
@@ -368,39 +391,49 @@ def iter_catalog_products(
     product_hooks = create_response_hooks(CATALOG_PRODUCT_RESPONSE_ACTIONS, "catalog_products")
     client = _report_client(config)
     try:
-        catalog_ids: list[int] = []
+        catalogs: list[dict[str, Any]] = []
         for page in client.paginate(
             path=CATALOGS_PATH,
             params=catalog_list_params("createdTs"),
             paginator=catalog_paginator(),
             data_selector="content",
+            data_selector_required=True,
             hooks=list_hooks,
         ):
-            catalog_ids += [catalog["id"] for catalog in page if isinstance(catalog, dict) and "id" in catalog]
+            catalogs += [catalog for catalog in page if isinstance(catalog, dict) and "id" in catalog]
             manager.safe_point()
 
-        # A resume state names the catalog in progress. With no page left, that catalog is done.
         start_page = 0
-        if resume is not None and resume.catalog_id in catalog_ids:
-            index = catalog_ids.index(resume.catalog_id)
-            if resume.page is None:
-                catalog_ids = catalog_ids[index + 1 :]
-            else:
-                catalog_ids = catalog_ids[index:]
-                start_page = resume.page
+        if resume is not None and resume.catalog_id is not None:
+            catalogs, start_page = _catalogs_to_resume(catalogs, resume)
 
-        for catalog_id in catalog_ids:
-            manager.save_state(ClevertapResumeConfig(cursor=None, catalog_id=catalog_id, page=start_page))
+        for catalog in catalogs:
+            catalog_id = catalog["id"]
+            created_at = catalog.get("createdAt") if isinstance(catalog.get("createdAt"), int) else None
+            manager.save_state(
+                ClevertapResumeConfig(
+                    cursor=None, catalog_id=catalog_id, catalog_created_at=created_at, page=start_page
+                )
+            )
 
-            def stage(state: dict[str, Any] | None, has_next_page: bool, catalog_id: int = catalog_id) -> None:
+            def stage(
+                state: dict[str, Any] | None,
+                has_next_page: bool,
+                catalog_id: int = catalog_id,
+                created_at: int | None = created_at,
+            ) -> None:
                 page = state.get("page") if state is not None and has_next_page else None
-                manager.save_state(ClevertapResumeConfig(cursor=None, catalog_id=catalog_id, page=page))
+                manager.save_state(
+                    ClevertapResumeConfig(cursor=None, catalog_id=catalog_id, catalog_created_at=created_at, page=page)
+                )
 
             for page in client.paginate(
                 path=ENDPOINTS["catalog_products"].path.format(catalog_id=catalog_id),
-                params=catalog_list_params("createdAt"),
+                # identity is unique in a catalog, so pages do not split rows that share a timestamp.
+                params=catalog_list_params("identity"),
                 paginator=catalog_paginator(),
                 data_selector="content",
+                data_selector_required=True,
                 hooks=product_hooks,
                 initial_paginator_state={"page": start_page},
                 page_state_hook=stage,

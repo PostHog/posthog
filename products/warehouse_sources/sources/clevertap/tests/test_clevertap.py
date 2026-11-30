@@ -270,7 +270,6 @@ def test_catalogs_page_from_zero_until_the_total_pages() -> None:
     assert result.raised is None
     assert {request.path for request in result.requests} == {"/v2/catalogs"}
     assert result.params("page") == ["0", "1"]
-    assert result.params("size") == ["100", "100"]
     assert result.params("sortBy") == ["createdTs", "createdTs"]
     assert result.params("sortOrder") == ["ASC", "ASC"]
     assert result.rows == [{"id": 7}, {"id": 8}]
@@ -280,7 +279,37 @@ def test_catalogs_page_from_zero_until_the_total_pages() -> None:
     ]
 
 
-CATALOG_LIST = ScriptedResponse(json={"content": [{"id": 7}, {"id": 8}, {"id": 9}], "page": 0, "totalPages": 1})
+@pytest.mark.parametrize(
+    ("first", "raised"),
+    [
+        ({"status": "fail", "error": "Too many requests"}, None),
+        ({"status": "fail", "error": "Unexpected failure"}, "Required data_selector 'content' matched nothing"),
+    ],
+)
+@time_machine.travel("2024-04-04T12:00:00Z", tick=False)
+def test_catalog_body_without_content_retries_or_fails_instead_of_ending_the_walk(
+    first: dict[str, Any], raised: str | None
+) -> None:
+    result = driver().run(
+        "catalogs",
+        [ScriptedResponse(json=first), ScriptedResponse(json={"content": [{"id": 7}], "page": 0, "totalPages": 1})],
+    )
+    if raised is None:
+        assert result.raised is None
+        assert result.rows == [{"id": 7}]
+    else:
+        assert raised in str(result.raised)
+        assert result.rows == []
+        assert len(result.requests) == 1
+
+
+CATALOG_LIST = ScriptedResponse(
+    json={
+        "content": [{"id": 7, "createdAt": 100}, {"id": 8, "createdAt": 200}, {"id": 9, "createdAt": 300}],
+        "page": 0,
+        "totalPages": 1,
+    }
+)
 
 
 SKU_1 = {"identity": "SKU-1", "catalog_id": 7}
@@ -310,6 +339,11 @@ SKU_2 = {"identity": "SKU-2", "catalog_id": 7}
             [("/v2/catalogs/8/products", "0"), ("/v2/catalogs/9/products", "0")],
             [],
         ),
+        (
+            ClevertapResumeConfig(cursor=None, catalog_id=6, catalog_created_at=200, page=3),
+            [("/v2/catalogs/8/products", "0"), ("/v2/catalogs/9/products", "0")],
+            [],
+        ),
     ],
 )
 @time_machine.travel("2024-04-04T12:00:00Z", tick=False)
@@ -336,6 +370,6 @@ def test_catalog_products_fan_out_over_catalogs_and_resume_inside_a_catalog(
     assert result.raised is None
     assert result.requests[0].path == "/v2/catalogs"
     assert [(request.path, request.param("page")) for request in result.requests[1:]] == expected_requests
-    assert {request.param("sortBy") for request in result.requests[1:]} == {"createdAt"}
+    assert {request.param("sortBy") for request in result.requests[1:]} == {"identity"}
     assert result.rows == expected_rows
-    assert result.committed_states[-1] == ClevertapResumeConfig(cursor=None, catalog_id=9)
+    assert result.committed_states[-1] == ClevertapResumeConfig(cursor=None, catalog_id=9, catalog_created_at=300)

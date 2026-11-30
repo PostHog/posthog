@@ -18,6 +18,7 @@ from products.warehouse_sources.sources.clevertap.settings import (
     INCREMENTAL_FIELDS,
     PERMISSION_ERROR,
     REPORT_ERROR,
+    SYNC_OFF_BY_DEFAULT,
 )
 from products.warehouse_sources.sources.sdk import (
     CanonicalDescriptions,
@@ -169,6 +170,7 @@ class ClevertapSource(ResumableSource[ClevertapSourceConfig, ClevertapResumeConf
             INCREMENTAL_FIELDS,
             names,
             descriptions={name: definition.description for name, definition in ENDPOINTS.items()},
+            should_sync_default=SYNC_OFF_BY_DEFAULT,
         )
 
     def validate_credentials(

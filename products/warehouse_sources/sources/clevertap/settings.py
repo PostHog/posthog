@@ -87,6 +87,8 @@ ENDPOINTS = {
         partition_key="createdAt",
     ),
 }
+# Product catalogs are a separate CleverTap feature, so accounts without it opt in to these tables.
+SYNC_OFF_BY_DEFAULT = {"catalogs": False, "catalog_products": False}
 # Date filtering and ordering have no live verification. Profiles have no update timestamp filter.
 INCREMENTAL_FIELDS: dict[str, list[IncrementalField]] = {name: [] for name in ENDPOINTS}
 
@@ -147,6 +149,7 @@ REPORT_RESPONSE_ACTIONS: list[ResponseAction] = [
 CATALOG_RESPONSE_ACTIONS: list[ResponseAction] = [
     {"status_code": 401, "action": "raise", "message": CATALOG_ERROR},
     {"status_code": 403, "action": "raise", "message": CATALOG_ERROR},
+    *RETRY_ACTIONS,
 ]
 # A catalog can be deleted between the catalog list and its product list.
 CATALOG_PRODUCT_RESPONSE_ACTIONS: list[ResponseAction] = [
