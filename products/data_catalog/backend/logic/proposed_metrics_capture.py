@@ -30,6 +30,7 @@ class ProposedMetricsRunTotals:
     teams_skipped: int
     teams_failed: int
     draft_failures: int
+    failed_error_types: dict[str, int]
     duration_seconds: float
 
 
@@ -45,6 +46,7 @@ def capture_run_finished(totals: ProposedMetricsRunTotals) -> None:
             "teams_skipped": totals.teams_skipped,
             "teams_failed": totals.teams_failed,
             "draft_failures": totals.draft_failures,
+            "failed_error_types": totals.failed_error_types,
             "duration_seconds": totals.duration_seconds,
         },
     )
