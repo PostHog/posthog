@@ -72,10 +72,10 @@ describe('AdventCalendarScene', () => {
     })
 
     it.each([
-        ['on', true, [true, true, true, 'false', false]],
-        ['off', false, [false, false, false, null, true]],
+        ['on', true, [true, true, true, 'false', true, false]],
+        ['off', false, [false, false, false, null, false, true]],
     ])(
-        'with the flag %s, shows the raffle flow stage with its doors and the share button, or the not found page',
+        'with the flag %s, shows the raffle flow stage with its doors, the share and call to action buttons, or the not found page',
         async (_, isFlagOn, expected) => {
             await renderScene(isFlagOn)
 
@@ -85,6 +85,7 @@ describe('AdventCalendarScene', () => {
                     'Door 3, ready',
                 !!screen.queryByText('Raffle draw'),
                 share(),
+                !!document.querySelector('[data-attr="advent-cta"]'),
                 !!document.querySelector('[data-attr="not-found-page"]'),
             ]).toEqual(expected)
         }
