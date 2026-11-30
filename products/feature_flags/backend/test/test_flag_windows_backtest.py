@@ -32,7 +32,7 @@ from products.feature_flags.backend.flag_windows.backtest import (
 from products.feature_flags.backend.flag_windows.baseline import HOUR, BaselineHour, HourErrors
 from products.feature_flags.backend.flag_windows.errors import ErrorBucket, ErrorCounts
 from products.feature_flags.backend.flag_windows.exposure import ExposureBucket
-from products.feature_flags.backend.flag_windows.history import FlagHistory, FlagVersion, flag_histories
+from products.feature_flags.backend.flag_windows.history import FlagHistory, FlagVersion, flag_histories, settle
 from products.feature_flags.backend.flag_windows.opening import watched_edit
 from products.feature_flags.backend.flag_windows.query import WatchedCondition
 from products.feature_flags.backend.flag_windows.window import CloseReason
@@ -163,6 +163,34 @@ class TestFindCandidates(SimpleTestCase):
             for window in candidates.windows
         ] == [("entry-1", _flag(0), "entry-3"), ("entry-2", _flag(0), "entry-3")]
         assert candidates.misses == ()
+
+    @parameterized.expand(
+        [
+            param("in_a_burst", apart=timedelta(minutes=1), windows=[("entry-3", _flag(10), _flag(40))]),
+            param(
+                "quiet_apart",
+                apart=timedelta(minutes=5),
+                windows=[
+                    ("entry-1", _flag(10), _flag(20)),
+                    ("entry-2", _flag(20), _flag(30)),
+                    ("entry-3", _flag(30), _flag(40)),
+                ],
+            ),
+        ]
+    )
+    def test_saves_in_a_burst_open_one_window_from_before_the_burst(
+        self, _: str, apart: timedelta, windows: list[tuple[str, FlagExposureConfig, FlagExposureConfig]]
+    ) -> None:
+        history = _history(
+            (None, _flag(10), None),
+            *((apart * index, _flag(rollout), None) for index, rollout in enumerate((20, 30, 40))),
+        )
+
+        candidates = find_candidates([settle(history)], EDITED_AT, EDITED_AT + timedelta(days=1), DEFAULT_PARAMETERS)
+
+        assert [
+            (window.edit.id, window.window.config_before, window.window.config_after) for window in candidates.windows
+        ] == windows
 
     @parameterized.expand(
         [

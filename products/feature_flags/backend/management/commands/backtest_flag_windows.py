@@ -29,7 +29,7 @@ from products.feature_flags.backend.flag_windows.backtest import (
     run_backtest,
     summarize,
 )
-from products.feature_flags.backend.flag_windows.history import flag_histories, owned_flag_ids
+from products.feature_flags.backend.flag_windows.history import flag_histories, owned_flag_ids, settle
 
 
 class Command(BaseCommand):
@@ -52,7 +52,7 @@ class Command(BaseCommand):
             raise CommandError("--end must come after --start")
         parameters = DEFAULT_PARAMETERS
 
-        histories = {history.flag_id: history for history in flag_histories(team.pk, start)}
+        histories = {history.flag_id: settle(history) for history in flag_histories(team.pk, start)}
         excluded = owned_flag_ids(team.pk, histories)
         candidates = find_candidates(histories.values(), start, end, parameters, excluded)
         self.stdout.write(

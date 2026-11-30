@@ -7,7 +7,7 @@ flag row.
 
 import dataclasses
 from collections.abc import Iterable, Mapping, Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from posthog.dataclasses import frozen
@@ -28,6 +28,9 @@ _CONFIG_FIELDS = {
     "ensure_experience_continuity": "ensure_experience_continuity",
 }
 _BOOLEAN_FIELDS = frozenset({"active", "deleted"})
+# Edits of a flag less than this apart are one edit. A script that saves a flag thousands of times in a row, or a
+# person who fixes an edit right after saving it, then opens one window instead of one window per save.
+EDIT_QUIET_PERIOD = timedelta(minutes=5)
 
 
 @frozen
@@ -70,6 +73,26 @@ def flag_histories(team_id: int, since: datetime) -> list[FlagHistory]:
             entries.setdefault(int(entry.item_id), []).append(entry)
     flags = FeatureFlag.objects_including_soft_deleted.filter(team_id=team_id, id__in=entries)
     return [rebuild_history(flag.id, _config(flag), entries[flag.id]) for flag in flags]
+
+
+def settle(history: FlagHistory, quiet: timedelta = EDIT_QUIET_PERIOD) -> FlagHistory:
+    """The history with each burst of versions less than `quiet` apart merged into the last version of the burst, so
+    the burst is one edit from the config before its first version to the config of its last."""
+    versions: list[FlagVersion] = []
+    for version in history.versions:
+        previous = versions[-1] if versions else None
+        if (
+            previous is not None
+            and previous.since is not None
+            and version.since is not None
+            and version.since - previous.since < quiet
+        ):
+            versions[-1] = dataclasses.replace(
+                version, rollback_reason=version.rollback_reason or previous.rollback_reason
+            )
+        else:
+            versions.append(version)
+    return dataclasses.replace(history, versions=tuple(versions))
 
 
 def owned_flag_ids(team_id: int, flag_ids: Iterable[int]) -> frozenset[int]:
