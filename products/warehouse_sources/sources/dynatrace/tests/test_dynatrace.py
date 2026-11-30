@@ -149,6 +149,33 @@ class TestFirstPageParams:
         assert result.requests[0].param("from") == expected_from
         assert "+request" in (result.requests[0].param("fields") or "")
 
+    @pytest.mark.parametrize(
+        ("endpoint", "path", "body"),
+        [
+            (
+                "synthetic_monitors",
+                "/api/v1/synthetic/monitors",
+                {"monitors": [{"entityId": "SYNTHETIC_TEST-1"}, {"entityId": "SYNTHETIC_TEST-2"}]},
+            ),
+            (
+                "synthetic_locations",
+                "/api/v2/synthetic/locations",
+                {
+                    "locations": [
+                        {"entityId": "SYNTHETIC_LOCATION-1", "type": "PUBLIC", "ips": ["192.0.2.10"]},
+                        {"entityId": "SYNTHETIC_LOCATION-2", "type": "PRIVATE"},
+                    ]
+                },
+            ),
+        ],
+    )
+    def test_unpaginated_listing_is_read_in_one_request(self, endpoint: str, path: str, body: dict[str, Any]) -> None:
+        result = _driver().run(endpoint, [ScriptedResponse(json=body)])
+        assert result.raised is None
+        assert result.paths == [path]
+        assert result.queries[0] == {}
+        assert [row["entityId"] for row in result.rows] == [row["entityId"] for row in next(iter(body.values()))]
+
     def test_metric_data_points_without_a_selector_is_refused(self) -> None:
         result = _driver(metric_selector="   ").run("metric_data_points", [])
         assert isinstance(result.raised, ValueError)
