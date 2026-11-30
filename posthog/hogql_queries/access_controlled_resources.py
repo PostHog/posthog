@@ -749,9 +749,14 @@ def _reads_a_name_that_resolves_to_nothing(
     read_names: Collection[str], catalog: _WarehouseCatalog, team: Team, fresh_as_of: datetime
 ) -> bool:
     """True when the definition reads a name that is no saved view, built-in table or warehouse table now, or only
-    a warehouse table created after `fresh_as_of`, which is not what the copy read under that name."""
+    a warehouse table created after `fresh_as_of`, which is not what the copy read under that name.
+
+    Also true for a materialized view's backing table read by name: a renamed view leaves it queryable under the
+    old name, and its rows came from a definition this walk never sees.
+    """
     from posthog.hogql.database.database import get_data_warehouse_table_name  # noqa: PLC0415
 
+    from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery  # noqa: PLC0415
     from products.warehouse_sources.backend.facade.models import DataWarehouseTable  # noqa: PLC0415
 
     builtin = _builtin_table_paths()
@@ -764,6 +769,12 @@ def _reads_a_name_that_resolves_to_nothing(
         table_names.add(name)
     if not table_names:
         return False
+    if DataWarehouseTable.objects.filter(
+        team_id=team.pk,
+        name__in=table_names,
+        id__in=DataWarehouseSavedQuery.objects.filter(team_id=team.pk, table_id__isnull=False).values("table_id"),
+    ).exists():
+        return True
     for table in (
         DataWarehouseTable.objects.filter(team_id=team.pk, created_at__gt=fresh_as_of)
         .exclude(deleted=True)

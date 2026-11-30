@@ -227,6 +227,8 @@ class _Upstream(Enum):
     RENAMED_ONTO_READ_NAME = "renamed_onto_read_name"
     # The upstream was dematerialized after this copy read its stale copy, which clears its flag and run time.
     DEMATERIALIZED = "dematerialized"
+    # This copy read the upstream's backing table by name, as a renamed view leaves it queryable under the old one.
+    READS_THE_BACKING_TABLE = "reads_the_backing_table"
 
 
 @frozen
@@ -281,6 +283,13 @@ _UPSTREAM_CASES = [
         upstream_edited_minutes=-30,
         denied=True,
         scenario=_Upstream.RENAMED_ONTO_READ_NAME,
+    ),
+    _UpstreamCase(
+        name="upstream_backing_table_read_by_name",
+        view_sql="SELECT name FROM spans_src_backing",
+        upstream_edited_minutes=-30,
+        denied=True,
+        scenario=_Upstream.READS_THE_BACKING_TABLE,
     ),
     _UpstreamCase(
         name="upstream_dematerialized",
@@ -1120,6 +1129,7 @@ class TestDeniedTableError(BaseTest):
         )
         # Created well before both builds, so only the upstream copy's own age can mark this one stale.
         DataWarehouseSavedQuery.objects.filter(id=upstream.id).update(created_at=built_at - timedelta(minutes=40))
+        DataWarehouseTable.objects.filter(id=upstream.table_id).update(created_at=built_at - timedelta(minutes=40))
         # (started, finished) minutes from this copy's build.
         jobs = {
             _Upstream.REBUILT_AFTER: [(-20, -20), (2, 2)],
