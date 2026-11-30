@@ -16,6 +16,16 @@ STEP_TYPE_CHANNELS: Final[Mapping[str, MessageChannel]] = {
 
 MESSAGING_ACTION_TYPES: Final[list[str]] = list(STEP_TYPE_CHANNELS)
 
+GENERIC_STEP_TYPE: Final = "function"
+
+# The worker executes a step by its template, so a generic step that runs a messaging template sends like the
+# dedicated step type does.
+TEMPLATE_CHANNELS: Final[Mapping[str, MessageChannel]] = {
+    "template-email": MessageChannel.EMAIL,
+    "template-twilio": MessageChannel.SMS,
+    "template-native-push": MessageChannel.PUSH,
+}
+
 # The trigger's own kinds, which live in the workflow's `trigger` field rather than on an action.
 # Callers confuse the two (a stored workflow had an action of type "webhook", which is a trigger
 # kind), so the rejection message can say which mistake was made. Mirrors HogFlowTriggerSchema in
@@ -50,21 +60,17 @@ EventPropertyValue = str | bool | list[str] | None
 BEHAVIOURAL_KINDS: Final = frozenset({WorkflowKind.MESSAGING, WorkflowKind.AUTOMATION})
 
 
-def step_types_of(actions: object) -> list[str]:
+def channels_of(actions: object) -> frozenset[MessageChannel]:
     if not isinstance(actions, list):
-        return []
-    return sorted({step["type"] for step in actions if isinstance(step, Mapping) and isinstance(step.get("type"), str)})
+        return frozenset()
+    return frozenset(channel for step in actions if (channel := _step_channel(step)) is not None)
 
 
-def channels_of(step_types: Collection[str]) -> frozenset[MessageChannel]:
-    return frozenset(STEP_TYPE_CHANNELS[step_type] for step_type in step_types if step_type in STEP_TYPE_CHANNELS)
-
-
-def kind_of(origin_product: str | None, step_types: Collection[str]) -> WorkflowKind:
+def kind_of(origin_product: str | None, channels: Collection[MessageChannel]) -> WorkflowKind:
     owned = OWNED_ORIGIN_KINDS.get(origin_product or "")
     if owned is not None:
         return owned
-    return WorkflowKind.MESSAGING if channels_of(step_types) else WorkflowKind.AUTOMATION
+    return WorkflowKind.MESSAGING if channels else WorkflowKind.AUTOMATION
 
 
 def kind_q(kinds: Collection[WorkflowKind]) -> Q:
@@ -81,24 +87,29 @@ def kind_q(kinds: Collection[WorkflowKind]) -> Q:
     return owned | (unowned & (sends_messages if WorkflowKind.MESSAGING in behavioural else ~sends_messages))
 
 
-def event_properties(origin_product: str | None, step_types: Collection[str]) -> dict[str, EventPropertyValue]:
-    channels = channels_of(step_types)
-    return {
-        "has_messaging_step": bool(channels),
-        "channels": sorted(channel.value for channel in channels),
-        "kind": kind_of(origin_product, step_types).value,
-    }
-
-
 def lifecycle_event_properties(
     origin_product: str | None,
     actions: list[dict[str, Any]] | dict[str, Any] | None,
     trigger: dict[str, Any] | None,
 ) -> dict[str, EventPropertyValue]:
+    channels = channels_of(actions)
     return {
-        **event_properties(origin_product, step_types_of(actions)),
+        "has_messaging_step": bool(channels),
+        "channels": sorted(channel.value for channel in channels),
+        "kind": kind_of(origin_product, channels).value,
         "trigger_type": _trigger_type_of(trigger),
     }
+
+
+def _step_channel(step: object) -> MessageChannel | None:
+    if not isinstance(step, Mapping):
+        return None
+    step_type = step.get("type")
+    if step_type == GENERIC_STEP_TYPE:
+        config = step.get("config")
+        template_id = config.get("template_id") if isinstance(config, Mapping) else None
+        return TEMPLATE_CHANNELS.get(template_id) if isinstance(template_id, str) else None
+    return STEP_TYPE_CHANNELS.get(step_type) if isinstance(step_type, str) else None
 
 
 def _trigger_type_of(trigger: object) -> str | None:
@@ -110,4 +121,6 @@ def _has_message_step_q() -> Q:
     sends = Q()
     for step_type in MESSAGING_ACTION_TYPES:
         sends |= Q(actions__contains=[{"type": step_type}])
+    for template_id in TEMPLATE_CHANNELS:
+        sends |= Q(actions__contains=[{"type": GENERIC_STEP_TYPE, "config": {"template_id": template_id}}])
     return sends
