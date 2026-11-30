@@ -1,26 +1,26 @@
 import { mockProducerObserver } from '~/tests/helpers/mocks/producer.mock'
 
-import { SESv2Client } from '@aws-sdk/client-sesv2'
 import { DateTime } from 'luxon'
 import { randomUUID } from 'node:crypto'
-import { AddressInfo, Socket, connect, createServer } from 'node:net'
 import { Client, Pool } from 'pg'
 import { Histogram, register } from 'prom-client'
 
 import { FixtureHogFlowBuilder } from '~/cdp/_tests/builders/hogflow.builder'
 import {
     BucketProxy,
+    EmailQueueOfOneTest,
+    PostgresProxy,
     StoredFile,
     attachmentStoreConfig,
     deliveredTo,
-    sesClientFor,
+    sesTransportFor,
     uploadAttachment,
 } from '~/cdp/_tests/email-delivery-fakes'
 import { FakeSes, startFakeSes } from '~/cdp/_tests/fake-ses'
 import { insertHogFunctionTemplate, insertIntegration } from '~/cdp/_tests/fixtures'
 import { insertHogFlow } from '~/cdp/_tests/fixtures-hogflows'
 import { HogFlow } from '~/cdp/schema/hogflow'
-import { CyclotronV2Manager } from '~/cdp/services/cyclotron-v2'
+import { CyclotronV2Janitor, CyclotronV2Manager, CyclotronV2WorkerConfig } from '~/cdp/services/cyclotron-v2'
 import { createHogFlowInvocation } from '~/cdp/services/hogflows/hogflow-executor.service'
 import { TRANSACTIONAL_EMAIL_EVENT } from '~/cdp/services/hogflows/hogflow-sensitivity'
 import { CONSUMER_STOP_DEADLINE_MS, CyclotronJobQueuePostgresV2 } from '~/cdp/services/job-queue/job-queue-postgres-v2'
@@ -31,7 +31,8 @@ import {
     LARGEST_SEND_FILE_BYTES,
     estimateSend,
 } from '~/cdp/services/messaging/in-flight-registry'
-import { CyclotronJobInvocation, CyclotronJobInvocationResult, CyclotronJobQueueKind } from '~/cdp/types'
+import { SesTransport } from '~/cdp/services/messaging/ses-transport'
+import { CYCLOTRON_QUEUE_ROLES, CyclotronJobInvocation } from '~/cdp/types'
 import { convertToHogFunctionFilterGlobal } from '~/cdp/utils/hog-function-filtering'
 import { KAFKA_EMAIL_STATUS } from '~/common/config/kafka-topics'
 import { closeHub, createHub } from '~/common/utils/db/hub'
@@ -39,11 +40,16 @@ import { PostgresRouter } from '~/common/utils/db/postgres'
 import { parseJSON } from '~/common/utils/json-parse'
 import { UUIDT } from '~/common/utils/utils'
 import { createCdpConsumerDeps } from '~/tests/helpers/cdp'
+import { assertTestDatabaseName } from '~/tests/helpers/database-guard'
 import { waitForExpect } from '~/tests/helpers/expectations'
 import { createTestTeamFixture } from '~/tests/helpers/sql'
 
 import { Hub, Team } from '../../types'
-import { CdpCyclotronWorkerEmail, RESULT_WRITE_MARGIN_MS } from './cdp-cyclotron-worker-email.consumer'
+import {
+    CdpCyclotronWorkerEmail,
+    EMAIL_QUEUE_CONSUMERS,
+    RESULT_WRITE_MARGIN_MS,
+} from './cdp-cyclotron-worker-email.consumer'
 
 jest.setTimeout(60_000)
 
@@ -55,155 +61,12 @@ jest.mock('node:dns/promises', () => ({
     })),
 }))
 
-class EmailQueueOfOneTest extends CyclotronJobQueuePostgresV2 {
-    constructor(
-        private readonly queueName: string,
-        config: ConstructorParameters<typeof CyclotronJobQueuePostgresV2>[1]
-    ) {
-        super(10, config)
-    }
-
-    public override startAsConsumer(
-        _queue: CyclotronJobQueueKind,
-        consumeBatch: (invocations: CyclotronJobInvocation[]) => Promise<{ backgroundTask: Promise<any> }>
-    ): Promise<void> {
-        return super.startAsConsumer(this.queueName as CyclotronJobQueueKind, (invocations) =>
-            consumeBatch(invocations.map((invocation) => ({ ...invocation, queue: 'email' })))
-        )
-    }
-
-    public override queueInvocations(invocations: CyclotronJobInvocation[]): Promise<void> {
-        return super.queueInvocations(invocations.map((invocation) => this.onOwnQueue(invocation)))
-    }
-
-    public override queueInvocationResults(results: CyclotronJobInvocationResult[]): Promise<void> {
-        return super.queueInvocationResults(
-            results.map((result) => ({ ...result, invocation: this.onOwnQueue(result.invocation) }))
-        )
-    }
-
-    private onOwnQueue(invocation: CyclotronJobInvocation): CyclotronJobInvocation {
-        const queue = invocation.queue === 'email' ? this.queueName : `${this.queueName}/${invocation.queue}`
-        return { ...invocation, queue: queue as CyclotronJobQueueKind }
-    }
-}
-
-type HeldQuery = { release: () => void; drop: () => void }
-
-const SSL_REQUEST = 80877103
-const GSS_ENCRYPTION_REQUEST = 80877104
-const ENDS_A_REQUEST = new Set(['S', 'Q', 'X', 'p', 'H', 'c', 'f'])
-
-class CyclotronProxy {
-    url = ''
-    private readonly waiting: { matches: (request: string) => boolean; caught: (held: HeldQuery) => void }[] = []
-    private readonly holding = new Set<HeldQuery>()
-    private readonly sockets = new Set<Socket>()
-    private readonly server = createServer((client) => this.forward(client))
-
-    static async start(upstream: URL): Promise<CyclotronProxy> {
-        const proxy = new CyclotronProxy(upstream)
-        await new Promise<void>((resolve) => proxy.server.listen(0, '127.0.0.1', resolve))
-        const url = new URL(upstream)
-        url.host = `127.0.0.1:${(proxy.server.address() as AddressInfo).port}`
-        proxy.url = url.toString()
-        return proxy
-    }
-
-    private constructor(private readonly upstream: URL) {}
-
-    hold(matches: (request: string) => boolean): Promise<HeldQuery> {
-        return new Promise((caught) => this.waiting.push({ matches, caught }))
-    }
-
-    releaseAll(): void {
-        this.waiting.splice(0)
-        for (const held of this.holding) {
-            held.release()
-        }
-    }
-
-    async close(): Promise<void> {
-        for (const socket of this.sockets) {
-            socket.destroy()
-        }
-        await new Promise((resolve) => this.server.close(resolve))
-    }
-
-    private forward(client: Socket): void {
-        const upstream = connect(Number(this.upstream.port || 5432), this.upstream.hostname)
-        for (const socket of [client, upstream]) {
-            this.sockets.add(socket)
-            socket.on('error', () => undefined)
-            socket.on('close', () => {
-                client.destroy()
-                upstream.destroy()
-            })
-        }
-        upstream.pipe(client)
-
-        let unread = Buffer.alloc(0)
-        let request: Buffer[] = []
-        let startedUp = false
-        let paused = false
-        const forwardRequests = (): void => {
-            while (!paused) {
-                const typeBytes = startedUp ? 1 : 0
-                if (unread.length < typeBytes + 4) {
-                    return
-                }
-                const length = typeBytes + unread.readInt32BE(typeBytes)
-                if (unread.length < length) {
-                    return
-                }
-                const message = unread.subarray(0, length)
-                unread = unread.subarray(length)
-                if (!startedUp) {
-                    const code = message.readInt32BE(4)
-                    startedUp = code !== SSL_REQUEST && code !== GSS_ENCRYPTION_REQUEST
-                    upstream.write(message)
-                    continue
-                }
-                request.push(message)
-                if (!ENDS_A_REQUEST.has(String.fromCharCode(message[0]))) {
-                    continue
-                }
-                const whole = Buffer.concat(request)
-                request = []
-                const index = this.waiting.findIndex(({ matches }) => matches(whole.toString('latin1')))
-                if (index === -1) {
-                    upstream.write(whole)
-                    continue
-                }
-                const [{ caught }] = this.waiting.splice(index, 1)
-                paused = true
-                const held: HeldQuery = {
-                    release: () => {
-                        this.holding.delete(held)
-                        upstream.write(whole)
-                        paused = false
-                        forwardRequests()
-                    },
-                    drop: () => {
-                        this.holding.delete(held)
-                        client.destroy()
-                    },
-                }
-                this.holding.add(held)
-                caught(held)
-            }
-        }
-        client.on('data', (chunk: Buffer) => {
-            unread = Buffer.concat([unread, chunk])
-            forwardRequests()
-        })
-    }
-}
-
 const completes = (request: string): boolean => request.includes("SET status = 'completed'")
 const fails = (request: string): boolean => request.includes("SET status = 'failed'")
 const dequeues = (request: string): boolean => request.includes("SET status = 'running'")
 const defers = (request: string): boolean => request.includes('dequeue_seq = COALESCE')
+const checksOwnership = (request: string): boolean =>
+    request.includes('SELECT 1 FROM cyclotron_jobs WHERE id = $1 AND lock_id = $2')
 const writeOf =
     (write: (request: string) => boolean, id: string) =>
     (request: string): boolean =>
@@ -238,7 +101,7 @@ describe('CdpCyclotronWorkerEmail on Cyclotron Postgres', () => {
     let recipient: string
     let ses: FakeSes
     let bucket: BucketProxy
-    let cyclotron: CyclotronProxy
+    let cyclotron: PostgresProxy
     let workers: CdpCyclotronWorkerEmail[]
     let producer: EmailQueueOfOneTest
     let invoice: StoredFile
@@ -259,6 +122,8 @@ describe('CdpCyclotronWorkerEmail on Cyclotron Postgres', () => {
         hub = await createHub()
         db = new Pool({ connectionString: hub.CYCLOTRON_NODE_DATABASE_URL })
         posthogDb = new Pool({ connectionString: hub.DATABASE_URL })
+        const { rows } = await db.query('SELECT current_database() AS name')
+        assertTestDatabaseName(rows[0].name, 'Cyclotron node Postgres')
     })
 
     afterAll(async () => {
@@ -278,7 +143,7 @@ describe('CdpCyclotronWorkerEmail on Cyclotron Postgres', () => {
             [hub.SES_UNTRACKED_CONFIGURATION_SET]: { tracking: false },
         })
         bucket = await BucketProxy.start()
-        cyclotron = await CyclotronProxy.start(new URL(hub.CYCLOTRON_NODE_DATABASE_URL!))
+        cyclotron = await PostgresProxy.start(new URL(hub.CYCLOTRON_NODE_DATABASE_URL!))
         mockProducerObserver.resetKafkaProducer()
 
         integration = await insertIntegration(hub.postgres, team.id, {
@@ -382,8 +247,10 @@ describe('CdpCyclotronWorkerEmail on Cyclotron Postgres', () => {
 
     async function startWorker(
         limits: InFlightLimits | null,
-        sesClient: SESv2Client = sesClientFor(ses),
-        postgres: PostgresRouter = hub.postgres
+        sesTransport: SesTransport = sesTransportFor(ses),
+        postgres: PostgresRouter = hub.postgres,
+        overrides: Partial<Hub> = {},
+        workerOverrides: Partial<CyclotronV2WorkerConfig> = {}
     ): Promise<CdpCyclotronWorkerEmail> {
         const config = {
             ...hub,
@@ -393,14 +260,15 @@ describe('CdpCyclotronWorkerEmail on Cyclotron Postgres', () => {
             CDP_EMAIL_ATTACHMENTS_S3_ENDPOINT: bucket.endpoint,
             CDP_EMAIL_ATTACHMENTS_S3_PREFIX: attachmentStoreConfig.CDP_EMAIL_ATTACHMENTS_S3_PREFIX,
             EMAIL_STATUS_ENABLED: true,
+            ...overrides,
         }
         const worker = new CdpCyclotronWorkerEmail(
             config,
             { ...createCdpConsumerDeps(hub), postgres },
-            new EmailQueueOfOneTest(queueName, config),
+            new EmailQueueOfOneTest(queueName, config, workerOverrides),
             new InFlightRegistry(limits, () => 0)
         )
-        worker.emailService.sesV2Client = sesClient
+        worker.emailService.sesTransport = sesTransport
         workers.push(worker)
         await worker.start()
         return worker
@@ -485,6 +353,176 @@ describe('CdpCyclotronWorkerEmail on Cyclotron Postgres', () => {
         )
         return latest && { status: latest.status, reason: latest.reason, sendingDomain: latest.sending_domain }
     }
+
+    it.each(Object.entries(EMAIL_QUEUE_CONSUMERS))(
+        'the %s queue has a worker that sends what the queue writer stored on it',
+        async (emailQueue, EmailWorker) => {
+            const config = { ...hub, CDP_CYCLOTRON_BATCH_DELAY_MS: POLL_DELAY_MS }
+            const writer = new CyclotronJobQueuePostgresV2(10, config)
+            await writer.startAsProducer()
+            const send = transactionalSend(null)
+            try {
+                await writer.queueInvocations([send])
+                const worker = new EmailWorker(
+                    config,
+                    createCdpConsumerDeps(hub),
+                    new CyclotronJobQueuePostgresV2(10, config),
+                    new InFlightRegistry(null, () => 0)
+                )
+                worker.emailService.sesTransport = sesTransportFor(ses)
+                workers.push(worker)
+                await worker.start()
+
+                expect(await ended(send.id)).toBe('completed')
+                const { rows } = await db.query('SELECT queue_name FROM cyclotron_jobs WHERE id = $1', [send.id])
+                expect(rows).toEqual([{ queue_name: emailQueue }])
+                expect(delivered()).toHaveLength(1)
+            } finally {
+                await writer.stopProducer()
+                await db.query('DELETE FROM cyclotron_jobs WHERE id = $1', [send.id])
+            }
+        }
+    )
+
+    it('counts a deleted sender separately in Prometheus and retains the workflow failure metric', async () => {
+        await posthogDb.query('DELETE FROM posthog_integration WHERE id = $1 AND team_id = $2', [
+            integration.id,
+            team.id,
+        ])
+        const emailCount = (metricName: string) =>
+            metric('cdp_hog_function_metric', { metric_kind: 'email', metric_name: metricName })
+        const unverifiedBefore = await emailCount('email_sender_unverified')
+        const failuresBefore = await emailCount('email_failed')
+        const send = transactionalSend(null)
+        await enqueue(send)
+        await startWorker(null)
+
+        await waitForExpect(() => {
+            const rows = mockProducerObserver
+                .getProducedKafkaMessagesForTopic(hub.HOG_FUNCTION_MONITORING_APP_METRICS_TOPIC)
+                .map(({ value }) => value)
+            expect(rows).toContainEqual(
+                expect.objectContaining({
+                    team_id: team.id,
+                    metric_kind: 'email',
+                    metric_name: 'email_failed',
+                    count: 1,
+                })
+            )
+        })
+        expect(await emailCount('email_sender_unverified')).toBe(unverifiedBefore + 1)
+        expect(await emailCount('email_failed')).toBe(failuresBefore)
+        expect(delivered()).toEqual([])
+    })
+
+    it('a worker whose job the janitor re-queued to another worker does not send it, and its write is refused', async () => {
+        const ownershipChecked = { CDP_EMAIL_JOB_OWNERSHIP_CHECK_TEAMS: String(team.id) }
+        const staleReschedules = (): Promise<number> =>
+            metric('cdp_cyclotron_v2_stale_commits_total', { queue: queueName, operation: 'reschedule' })
+        const staleBefore = await staleReschedules()
+        const [id] = await enqueue(transactionalSend(null))
+        const firstWorkersCheck = cyclotron.hold(writeOf(checksOwnership, id))
+        await startWorker(null, sesTransportFor(ses), hub.postgres, {
+            ...ownershipChecked,
+            CDP_CYCLOTRON_HEARTBEAT_INTERVAL_MS: 0,
+        })
+        const heldCheck = await firstWorkersCheck
+
+        await db.query(`UPDATE cyclotron_jobs SET last_heartbeat = NOW() - INTERVAL '1 minute' WHERE id = $1`, [id])
+        const janitor = new CyclotronV2Janitor({
+            pool: { dbUrl: hub.CYCLOTRON_NODE_DATABASE_URL! },
+            stallTimeoutMs: 30_000,
+            stallBackoffBaseMs: 0,
+            cleanupGraceMs: 60_000,
+        })
+        const { stalled } = await janitor.runOnce()
+        await janitor.stop()
+        expect(stalled).toBeGreaterThanOrEqual(1)
+        await startWorker(null, sesTransportFor(ses), hub.postgres, ownershipChecked)
+        expect(await ended(id)).toBe('completed')
+
+        heldCheck.release()
+        await waitForExpect(async () => expect(await staleReschedules()).toBe(staleBefore + 1))
+        expect(delivered()).toEqual([[]])
+        expect((await jobRow(id)).status).toBe('completed')
+    })
+
+    it('a worker with one Postgres connection sends once while its first ownership check never gets an answer', async () => {
+        const [id] = await enqueue(transactionalSend(null))
+        const unansweredCheck = cyclotron.hold(writeOf(checksOwnership, id))
+        await startWorker(
+            null,
+            sesTransportFor(ses),
+            hub.postgres,
+            { CDP_EMAIL_JOB_OWNERSHIP_CHECK_TEAMS: String(team.id) },
+            { pool: { dbUrl: cyclotron.url, maxConnections: 1 }, ownershipReadTimeoutMs: 200 }
+        )
+        await unansweredCheck
+
+        expect(await ended(id)).toBe('completed')
+        expect(delivered()).toEqual([[]])
+    })
+
+    it('a worker that claims its own re-queued send with files again sends it once, from the newer claim', async () => {
+        const staleReschedules = (): Promise<number> =>
+            metric('cdp_cyclotron_v2_stale_commits_total', { queue: queueName, operation: 'reschedule' })
+        const staleBefore = await staleReschedules()
+        const [id] = await enqueue(transactionalSend([invoice.metadata]))
+        const olderClaimsCheck = cyclotron.hold(writeOf(checksOwnership, id))
+        await startWorker(roomFor(2), sesTransportFor(ses), hub.postgres, {
+            CDP_EMAIL_JOB_OWNERSHIP_CHECK_TEAMS: String(team.id),
+            CDP_CYCLOTRON_HEARTBEAT_INTERVAL_MS: 0,
+        })
+        const heldCheck = await olderClaimsCheck
+
+        await db.query(`UPDATE cyclotron_jobs SET last_heartbeat = NOW() - INTERVAL '1 minute' WHERE id = $1`, [id])
+        const janitor = new CyclotronV2Janitor({
+            pool: { dbUrl: hub.CYCLOTRON_NODE_DATABASE_URL! },
+            stallTimeoutMs: 30_000,
+            stallBackoffBaseMs: 0,
+            cleanupGraceMs: 60_000,
+        })
+        const { stalled } = await janitor.runOnce()
+        await janitor.stop()
+        expect(stalled).toBeGreaterThanOrEqual(1)
+        expect(await ended(id)).toBe('completed')
+
+        heldCheck.release()
+        await waitForExpect(async () => expect(await staleReschedules()).toBe(staleBefore + 1))
+        expect(delivered()).toEqual([['invoice.pdf']])
+        expect((await jobRow(id)).status).toBe('completed')
+    })
+
+    it('a worker that claims its own re-queued send with files again while the older claim still downloads sends it once', async () => {
+        const staleReschedules = (): Promise<number> =>
+            metric('cdp_cyclotron_v2_stale_commits_total', { queue: queueName, operation: 'reschedule' })
+        const staleBefore = await staleReschedules()
+        bucket.answer = 'hold'
+        const [id] = await enqueue(transactionalSend([invoice.metadata]))
+        await startWorker(roomFor(2), sesTransportFor(ses), hub.postgres, {
+            CDP_EMAIL_JOB_OWNERSHIP_CHECK_TEAMS: String(team.id),
+            CDP_CYCLOTRON_HEARTBEAT_INTERVAL_MS: 0,
+        })
+        await waitForExpect(() => expect(bucket.heldRequests).toBeGreaterThan(0))
+        const olderClaimsDownloads = bucket.heldRequests
+
+        await db.query(`UPDATE cyclotron_jobs SET last_heartbeat = NOW() - INTERVAL '1 minute' WHERE id = $1`, [id])
+        const janitor = new CyclotronV2Janitor({
+            pool: { dbUrl: hub.CYCLOTRON_NODE_DATABASE_URL! },
+            stallTimeoutMs: 30_000,
+            stallBackoffBaseMs: 0,
+            cleanupGraceMs: 60_000,
+        })
+        const { stalled } = await janitor.runOnce()
+        await janitor.stop()
+        expect(stalled).toBeGreaterThanOrEqual(1)
+        await waitForExpect(() => expect(bucket.heldRequests).toBeGreaterThan(olderClaimsDownloads))
+
+        bucket.release('pass')
+        expect(await ended(id)).toBe('completed')
+        await waitForExpect(async () => expect(await staleReschedules()).toBe(staleBefore + 1))
+        expect(delivered()).toEqual([['invoice.pdf']])
+    })
 
     it('writes the plain sends of a batch and dequeues the next one while a send with files waits on its download', async () => {
         bucket.answer = 'hold'
@@ -656,8 +694,8 @@ describe('CdpCyclotronWorkerEmail on Cyclotron Postgres', () => {
     describe('with a send whose SES call never settles, not even on abort', () => {
         const callsCannotOutlast = CONSUMER_STOP_DEADLINE_MS - RESULT_WRITE_MARGIN_MS
 
-        const stalledSes = (askedForCredentials: () => void = () => undefined): SESv2Client =>
-            sesClientFor(ses, {
+        const stalledSes = (askedForCredentials: () => void = () => undefined): SesTransport =>
+            sesTransportFor(ses, {
                 credentials: () => {
                     askedForCredentials()
                     return new Promise(() => undefined)
@@ -886,14 +924,17 @@ describe('CdpCyclotronWorkerEmail on Cyclotron Postgres', () => {
                 await lockWorkflowTable()
             }
             if (cancel) {
-                const manager = new CyclotronV2Manager({ pool: { dbUrl: hub.CYCLOTRON_NODE_DATABASE_URL! } })
+                const manager = new CyclotronV2Manager({
+                    pool: { dbUrl: hub.CYCLOTRON_NODE_DATABASE_URL! },
+                    ...CYCLOTRON_QUEUE_ROLES,
+                })
                 await manager.connect()
                 await manager.cancelJobs({ teamId: team.id, functionId: hogFlow.id, jobIds: [id] })
                 await manager.disconnect()
             }
             await startWorker(
                 room === null ? null : roomFor(room),
-                sesClientFor(ses),
+                sesTransportFor(ses),
                 lookupsFail ? postgresThatStopsWaitingOnLocks() : hub.postgres
             )
 

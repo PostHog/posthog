@@ -3,8 +3,8 @@
 Fires `emit_embedding_request` so the text lands as a row in `document_embeddings`, scoped to the scanner
 via `metadata.scanner_id` for later natural-language search. monitor/classifier/scorer embed their
 `reasoning` paragraph under `rendering="reasoning"`; the summarizer embeds its title and summary as one
-document under `rendering="summary"`. Empty content is skipped. Failures surface to the workflow, which
-logs and swallows them — the observation is already marked succeeded.
+document under `rendering="summary"`. Empty content is skipped. Failures surface to the finalize
+activity, which retries, counts and logs them without failing the already succeeded observation.
 
 The worker's results topic feeds Highlight feed ranking, see `watch_rank_consumer`.
 
@@ -17,13 +17,15 @@ from uuid import UUID
 
 import structlog
 from asgiref.sync import sync_to_async
-from temporalio import activity
 
 from posthog.api.embedding_worker import emit_embedding_request
 from posthog.kafka_client.client import ProduceResult
 from posthog.kafka_client.routing import producer_scope
 from posthog.kafka_client.topics import KAFKA_DOCUMENT_EMBEDDINGS_INPUT_TOPIC
 
+from products.replay_vision.backend.core.scanners.classifier import ClassifierOutput
+from products.replay_vision.backend.core.scanners.monitor import MonitorOutput
+from products.replay_vision.backend.core.scanners.scorer import ScorerOutput
 from products.replay_vision.backend.embeddings import (
     EMBEDDING_DOCUMENT_TYPE,
     EMBEDDING_PRODUCT,
@@ -32,10 +34,6 @@ from products.replay_vision.backend.embeddings import (
 from products.replay_vision.backend.observation_formatting import flatten_markdown
 from products.replay_vision.backend.tags import slugify_tag
 from products.replay_vision.backend.temporal.constants import KAFKA_DELIVERY_TIMEOUT_S
-from products.replay_vision.backend.temporal.decorators import track_activity
-from products.replay_vision.backend.temporal.scanners.classifier import ClassifierOutput
-from products.replay_vision.backend.temporal.scanners.monitor import MonitorOutput
-from products.replay_vision.backend.temporal.scanners.scorer import ScorerOutput
 from products.replay_vision.backend.temporal.types import AnyScannerOutput, EmbedObservationInputs
 
 logger = structlog.get_logger(__name__)
@@ -108,9 +106,7 @@ async def _emit_embeddings(
     await sync_to_async(emit_all, thread_sensitive=False)()
 
 
-@activity.defn
-@track_activity(side_effect="embed")
-async def embed_observation_activity(inputs: EmbedObservationInputs) -> None:
+async def embed_observation(inputs: EmbedObservationInputs) -> None:
     """Emit an embedding for the observation's explanation text when it is non-empty."""
     metadata = {
         "session_id": inputs.session_id,
@@ -126,6 +122,3 @@ async def embed_observation_activity(inputs: EmbedObservationInputs) -> None:
         metadata=metadata,
         renderings=_renderings_for(inputs.model_output),
     )
-
-
-__all__ = ["embed_observation_activity"]

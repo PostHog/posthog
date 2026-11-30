@@ -27,7 +27,7 @@ import {
     RefreshType,
     WebStatsTableQueryResponse,
 } from '~/queries/schema/schema-general'
-import { OnlineExportContext, QueryExportContext } from '~/types'
+import { OnlineExportContext, QueryExportContext, TeamType } from '~/types'
 
 import { dataWarehouseSourcesFromResponse, isAsyncResponse } from './utils'
 
@@ -225,7 +225,8 @@ export async function pollForResults(
     queryId: string,
     methodOptions?: ApiMethodOptions,
     onPoll?: (response: QueryStatus) => void,
-    onResultPollTiming?: (timing: ApiRequestTiming) => void
+    onResultPollTiming?: (timing: ApiRequestTiming) => void,
+    teamId?: TeamType['id']
 ): Promise<QueryStatus> {
     // A hidden or offline tab must not consume the polling deadline while it cannot poll.
     let activeElapsedMs = 0
@@ -249,7 +250,8 @@ export async function pollForResults(
                         onRequestTiming: (timing) => {
                             pollTiming = timing
                         },
-                    }
+                    },
+                    teamId
                 )
             ).query_status
             if (statusResponse.complete) {
@@ -301,7 +303,8 @@ async function executeQuery<N extends DataNode>(
      */
     acceptStaleCache = false,
     /** True on the retry below, so a failed retry cannot start another one. */
-    retriedAfterExpiry = false
+    retriedAfterExpiry = false,
+    teamId?: TeamType['id']
 ): Promise<NonNullable<N['response']>> {
     if (!pollOnly) {
         const refreshParam: RefreshType = refresh || 'blocking'
@@ -335,6 +338,7 @@ async function executeQuery<N extends DataNode>(
                         filtersOverride,
                         variablesOverride,
                         limitContext,
+                        teamId,
                     })
                 } catch (error) {
                     retryStatus = error instanceof ApiError ? (error.status ?? null) : null
@@ -400,9 +404,15 @@ async function executeQuery<N extends DataNode>(
 
     let statusResponse: QueryStatus
     try {
-        statusResponse = await pollForResults(queryId, methodOptions, setPollResponse, (timing) => {
-            submitTelemetry.result_poll_timing = timing
-        })
+        statusResponse = await pollForResults(
+            queryId,
+            methodOptions,
+            setPollResponse,
+            (timing) => {
+                submitTelemetry.result_poll_timing = timing
+            },
+            teamId
+        )
     } catch (e: any) {
         // A backgrounded tab can outlive the query's status. Submit once more to recover its result.
         //
@@ -428,7 +438,8 @@ async function executeQuery<N extends DataNode>(
             false,
             limitContext,
             acceptStaleCache,
-            true
+            true,
+            teamId
         )
     }
     submitTelemetry.retry_recovered =
@@ -436,10 +447,16 @@ async function executeQuery<N extends DataNode>(
     return statusResponse.results
 }
 
+export interface QueryRequestOptions extends ApiMethodOptions {
+    captureQueryTelemetry?: boolean
+    queryTelemetry?: 'metadata'
+    teamId?: TeamType['id']
+}
+
 // Return data for a given query
 export async function performQuery<N extends DataNode>(
     queryNode: N,
-    methodOptions?: ApiMethodOptions,
+    options?: QueryRequestOptions,
     refresh?: RefreshType,
     queryId?: string,
     setPollResponse?: (status: QueryStatus) => void,
@@ -449,6 +466,8 @@ export async function performQuery<N extends DataNode>(
     limitContext?: 'posthog_ai',
     acceptStaleCache = false
 ): Promise<NonNullable<N['response']>> {
+    const { captureQueryTelemetry = true, queryTelemetry, teamId, ...apiMethodOptions } = options ?? {}
+    const telemetryQuery = queryTelemetry === 'metadata' ? { kind: queryNode.kind } : queryNode
     let response: NonNullable<N['response']>
     const logParams: Record<string, any> = {}
     const submitTelemetry: QuerySubmitTelemetry = {
@@ -464,12 +483,12 @@ export async function performQuery<N extends DataNode>(
     try {
         if (isPersonsNode(queryNode)) {
             // nosemgrep: prefer-codegen-api -- Legacy raw API call with a URL built at runtime and an unchecked response type. Use a generated function if one covers this endpoint.
-            response = await api.get(getPersonsEndpoint(queryNode), methodOptions)
+            response = await api.get(getPersonsEndpoint(queryNode), apiMethodOptions)
         } else {
             response = await executeQuery(
                 queryNode,
                 submitTelemetry,
-                methodOptions,
+                apiMethodOptions,
                 refresh,
                 queryId,
                 setPollResponse,
@@ -477,9 +496,11 @@ export async function performQuery<N extends DataNode>(
                 variablesOverride,
                 pollOnly,
                 limitContext,
-                acceptStaleCache
+                acceptStaleCache,
+                false,
+                teamId
             )
-            if (isHogQLQuery(queryNode) && response && typeof response === 'object') {
+            if (queryTelemetry !== 'metadata' && isHogQLQuery(queryNode) && response && typeof response === 'object') {
                 logParams.clickhouse_sql = (response as HogQLQueryResponse)?.clickhouse
             }
             if (response && typeof response === 'object') {
@@ -500,37 +521,39 @@ export async function performQuery<N extends DataNode>(
             }
         }
         const warehouseSources = dataWarehouseSourcesFromResponse(response)
-        posthog.capture('query completed', {
-            query: queryNode,
-            queryId,
-            duration: performance.now() - startTime,
-            is_cached: response?.is_cached,
-            uses_data_warehouse_source: warehouseSources.length > 0 || queryUsesDataWarehouse(queryNode),
-            data_warehouse_source_ids: warehouseSources.map((s) => s.id),
-            data_warehouse_source_types: warehouseSources.map((s) => s.source_type).filter(Boolean),
-            ...logParams,
-            ...submitTelemetry,
-            ...requestTimingProperties(submitTelemetry),
-        })
-        const historySources = warehouseSources.filter((s) => s.uses_history_table)
-        if (historySources.length > 0) {
-            posthog.capture('data warehouse history table queried', {
-                query_kind: queryNode.kind,
+        if (captureQueryTelemetry) {
+            posthog.capture('query completed', {
+                query: telemetryQuery,
                 queryId,
+                duration: performance.now() - startTime,
                 is_cached: response?.is_cached,
-                data_warehouse_source_ids: historySources.map((s) => s.id),
-                data_warehouse_source_types: historySources.map((s) => s.source_type).filter(Boolean),
+                uses_data_warehouse_source: warehouseSources.length > 0 || queryUsesDataWarehouse(queryNode),
+                data_warehouse_source_ids: warehouseSources.map((s) => s.id),
+                data_warehouse_source_types: warehouseSources.map((s) => s.source_type).filter(Boolean),
+                ...logParams,
+                ...submitTelemetry,
+                ...requestTimingProperties(submitTelemetry),
             })
+            const historySources = warehouseSources.filter((s) => s.uses_history_table)
+            if (historySources.length > 0) {
+                posthog.capture('data warehouse history table queried', {
+                    query_kind: queryNode.kind,
+                    queryId,
+                    is_cached: response?.is_cached,
+                    data_warehouse_source_ids: historySources.map((s) => s.id),
+                    data_warehouse_source_types: historySources.map((s) => s.source_type).filter(Boolean),
+                })
+            }
         }
         return response
     } catch (e) {
         // A superseded query or navigating away mid-request aborts, not fails — skip so the
         // 'query failed' metric isn't drowned in cancellation noise.
-        if (!isAbortError(e)) {
+        if (captureQueryTelemetry && !isAbortError(e)) {
             // Raw error detail/message can echo query fragments, so telemetry only gets status and code
             const error = e as (Error & { status?: number; code?: string | null; queryId?: string }) | null
             posthog.capture('query failed', {
-                query: queryNode,
+                query: telemetryQuery,
                 queryId: error?.queryId ?? queryId,
                 duration: performance.now() - startTime,
                 error_status: error?.status ?? null,

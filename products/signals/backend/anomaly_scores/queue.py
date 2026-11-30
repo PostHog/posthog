@@ -13,6 +13,10 @@ whose model is due for a soft retrain goes to the train pass first. When the tra
 the score pass scores it with the old model, so the train budget does not decide the score coverage.
 The first score walk leaves a share of the score cap for these stale models, so ready picks cannot take every slot.
 
+The train pass offers its first slots to the first-train lane: the daily insights of projects with no trained daily
+model. A new project then gets its first daily model in its first ticks, and does not wait behind the never-scored
+insights of older projects. A slot that the lane does not fill goes to the rest of the train pass.
+
 The CPU limits of `spend.py` apply before the query budgets: a walk leaves out the insights of a team over its
 daily CPU limit, and every insight of a pass that the fleet limit stops.
 """
@@ -27,7 +31,8 @@ from enum import StrEnum
 from typing import Any, cast
 
 from django.core.cache import cache
-from django.db.models import Count, Min
+from django.db.models import Count, Exists, F, Min, OuterRef, Q, Window
+from django.db.models.functions import RowNumber
 
 import structlog
 
@@ -60,7 +65,13 @@ from products.product_analytics.backend.facade.api import (
     insights_including_soft_deleted_for_team,
     saved_trends_insights,
 )
-from products.signals.backend.anomaly_scores.config import AnomalyScoringConfig, ScoringRun, in_rollout
+from products.signals.backend.anomaly_scores.config import (
+    DEFAULT_MAX_MODEL_AGE_BUCKETS,
+    AnomalyScoringConfig,
+    ScoringRun,
+    in_rollout,
+    judges_team,
+)
 from products.signals.backend.anomaly_scores.scoring import bucket_end
 from products.signals.backend.anomaly_scores.selection import (
     Candidate,
@@ -73,7 +84,13 @@ from products.signals.backend.anomaly_scores.selection import (
     score_order,
 )
 from products.signals.backend.anomaly_scores.spend import CpuSpendReport, cpu_gate
-from products.signals.backend.anomaly_scores.state import RunPlan, load_states, plan_run, score_ready_by_insight
+from products.signals.backend.anomaly_scores.state import (
+    RunPlan,
+    load_states,
+    plan_run,
+    score_ready_by_insight,
+    score_ready_rows,
+)
 from products.signals.backend.contracts import ALERT_SCOPE_SOURCE
 from products.signals.backend.models import AnomalyScoringDueInsight, SignalSourceConfig, SignalTeamConfig
 from products.subscriptions.backend.facade.api import insight_ids_with_active_subscriptions
@@ -138,6 +155,19 @@ _MAX_DUE_ROWS = 5000
 # mostly the oldest due rows. They get at most this many of the rows that one plan reads. Without this limit, a train
 # backlog larger than the read fills every plan, and no scored row reaches the score pass.
 _MAX_NEVER_SCORED_DUE_ROWS = _MAX_DUE_ROWS // 2
+# The never-scored rows that one project gets in the read. Far more than the train picks of one project in one tick,
+# so that rows in a cooldown or over a budget leave rows to pick from. Without this limit, one project with a large
+# train backlog fills the read, and the never-scored rows of the other projects never reach a plan.
+_MAX_NEVER_SCORED_DUE_ROWS_PER_TEAM = 50
+# The read keeps one in this many of the rows that never-scored rows leave for scored rows whose stored model a score
+# step can read. A model that needs a train step keeps its row the longest overdue, so without this share, a hard train
+# backlog larger than the read fills every plan, and a newly trained insight waits for the whole backlog to clear.
+_SCORE_READY_SHARE = 2
+# The score-ready rows that one project gets in that share. Far more than the score picks of one project in one tick.
+_MAX_SCORE_READY_DUE_ROWS_PER_TEAM = 250
+# More rows than the lane picks, so that rows in a cooldown or over a budget leave rows to pick from.
+_FIRST_TRAIN_ROWS_PER_TEAM = 10
+_MAX_FIRST_TRAIN_DUE_ROWS = 500
 # The score pass keeps one in this many of its slots for stale models, so ready picks cannot take every slot.
 _STALE_SCORE_SHARE = 4
 # The scorer rejects these, so selection leaves them out instead of picking them on every tick.
@@ -195,6 +225,8 @@ class InsightPick:
     too_expensive: int = 0
     # Consecutive train picks with no series before this pick.
     empty_train: int = 0
+    # A daily insight of a project with no trained daily model.
+    first_train: bool = False
 
 
 @frozen
@@ -205,6 +237,29 @@ class TeamCensus:
     active: int
     active_reasons: dict[str, int]
     active_intervals: dict[str, int]
+
+
+@frozen
+class FirstTrainReport:
+    """What the first-train lane saw and did in one plan, for the tick event."""
+
+    # Projects with due daily insights and no trained daily model, also the projects past the read cap of the plan.
+    waiting_teams: int = 0
+    picked: int = 0
+    # Due rows that never scored, also the rows past the read cap. None when the tick does not plan from the due list.
+    never_scored_due: int | None = None
+
+
+@frozen
+class ScoredDueBacklog:
+    """The scored due rows of the whole due list, also the rows past the read caps, for the tick event."""
+
+    # Rows whose stored model a score step can probably read, and the time since the oldest of them became due.
+    score_ready: int = 0
+    score_ready_oldest_due_seconds: int | None = None
+    # Rows that wait for a train step.
+    needs_train: int = 0
+    needs_train_oldest_due_seconds: int | None = None
 
 
 @frozen
@@ -225,6 +280,8 @@ class Selection:
     # Due train candidates that the train pass did not pick: soft ones still score with a stale model, hard ones do not.
     train_backlog_soft: int = 0
     train_backlog_hard: int = 0
+    # Active insights whose stored model was fit with older detector settings, and still scores with them.
+    older_version_models: int = 0
     # Active insights of the eligible teams, and how many of them have each reason. One insight can have several.
     active: int = 0
     active_reasons: dict[str, int] = dataclasses.field(default_factory=dict)
@@ -236,6 +293,8 @@ class Selection:
     # Eligible teams, and their organizations.
     enrolled_teams: int = 0
     enrolled_organizations: int = 0
+    # Eligible teams that score with `default-v2`.
+    ai_judge_teams: int = 0
     # Insights in a cooldown after two or more consecutive too-expensive visits.
     long_cooldown: int = 0
     # Insights in a cooldown after a train pick with no series.
@@ -245,6 +304,10 @@ class Selection:
     due_insights: int | None = None
     oldest_due_seconds: int | None = None
     oldest_refresh_seconds: int | None = None
+    # Due rows that the read caps left out. None when the tick does not plan from the due list.
+    due_unread: int | None = None
+    scored_due: ScoredDueBacklog | None = None
+    first_train: FirstTrainReport | None = None
     cpu: CpuSpendReport | None = None
 
 
@@ -259,6 +322,13 @@ class DueList:
     rows: int
     oldest_due_seconds: int | None
     oldest_refresh_seconds: int | None
+    # Projects with due daily rows and no scored daily row. Only `first_train_waiting` counts the projects past the read cap.
+    first_train_teams: frozenset[int] = frozenset()
+    first_train_waiting: int = 0
+    never_scored_due: int = 0
+    # Due rows that the read caps left out. The backlog counts of the plan do not include them.
+    due_unread: int = 0
+    scored_due: ScoredDueBacklog = ScoredDueBacklog()
 
 
 @frozen
@@ -269,6 +339,8 @@ class ScorePassOrder:
     stale_order: list[int]
     # Every active insight with a current model, due or not.
     ready: set[int]
+    # Active insights with a model fit with older detector settings, to the train time of that model.
+    older_version: dict[int, datetime.datetime] = dataclasses.field(default_factory=dict)
 
 
 @frozen
@@ -310,6 +382,14 @@ def eligible_teams(config: AnomalyScoringConfig) -> list[Team]:
     # Capture drops every event of a project over its event quota, so scoring it wastes the query.
     limited = set(list_limited_team_attributes(QuotaResource.EVENTS, QuotaLimitingCaches.QUOTA_LIMITER_CACHE_KEY))
     return [team for team in Team.objects.filter(id__in=enrolled) if team.api_token not in limited]
+
+
+def analytics_source_enabled_at(team_id: int) -> datetime.datetime | None:
+    """When the project turned on the Product analytics source that enrolls it in scoring. None when it is off."""
+    source_product, source_type = ALERT_SCOPE_SOURCE
+    return SignalSourceConfig.objects.filter(
+        team_id=team_id, source_product=source_product, source_type=source_type, enabled=True
+    ).aggregate(created=Min("created_at"))["created"]
 
 
 def turned_off_in_settings(team: Team) -> bool:
@@ -470,19 +550,66 @@ def parse_watermarks(value: Any) -> dict[str, datetime.datetime]:
     return watermarks
 
 
-def load_due_list(team_ids: Collection[int], intervals: tuple[IntervalType, ...], now: datetime.datetime) -> DueList:
+def load_due_list(
+    team_ids: Collection[int],
+    intervals: tuple[IntervalType, ...],
+    now: datetime.datetime,
+    first_train_lane: bool = True,
+    max_model_age: Mapping[IntervalType, int] = DEFAULT_MAX_MODEL_AGE_BUCKETS,
+) -> DueList:
     """The due rows of the teams, longest overdue first, in a fixed number of queries.
 
-    Never-scored rows and scored rows are read apart, so that the train backlog cannot crowd out the score pass.
+    Never-scored rows, score-ready rows, and the other scored rows are read apart, so that the train backlog cannot
+    crowd out the score pass. A share that one group does not fill goes to the other scored rows.
+    With ``first_train_lane``, the daily rows of projects with no scored daily row are read apart too, so that the
+    never-scored rows of older projects cannot hide a new project from the first-train lane.
     """
     scope = AnomalyScoringDueInsight.all_teams.filter(team_id__in=list(team_ids))
     summary = scope.aggregate(rows=Count("id"), oldest_refresh=Min("refreshed_at"))
     due = scope.filter(next_due_at__lte=now, interval__in=[interval.value for interval in intervals]).order_by(
         "next_due_at", "insight_id"
     )
-    never_scored = list(due.filter(series_scored_through={})[:_MAX_NEVER_SCORED_DUE_ROWS])
-    scored = list(due.exclude(series_scored_through={})[: _MAX_DUE_ROWS - len(never_scored)])
-    rows = sorted([*never_scored, *scored], key=lambda row: (row.next_due_at, row.insight_id))
+    never_scored_due = due.filter(series_scored_through={})
+    # Never-scored rows all have the same staleness, so `pick_order` weighs them by usage alone. The read takes the
+    # first row of each project, then the second, and so on, so every project with a train backlog gets a share.
+    never_scored = list(
+        never_scored_due.alias(team_rank=_usage_rank())
+        .filter(team_rank__lte=_MAX_NEVER_SCORED_DUE_ROWS_PER_TEAM)
+        .order_by("team_rank", "next_due_at", "insight_id")[:_MAX_NEVER_SCORED_DUE_ROWS]
+    )
+    scored_due = due.exclude(series_scored_through={}).alias(
+        score_ready=Exists(score_ready_rows(max_model_age, now).filter(insight_id=OuterRef("insight_id")))
+    )
+    scored_slots = _MAX_DUE_ROWS - len(never_scored)
+    score_ready = list(
+        scored_due.filter(score_ready=True)
+        .alias(team_rank=_overdue_rank())
+        .filter(team_rank__lte=_MAX_SCORE_READY_DUE_ROWS_PER_TEAM)
+        .order_by("next_due_at", "insight_id")[: scored_slots // _SCORE_READY_SHARE]
+    )
+    others = scored_due.exclude(insight_id__in=[row.insight_id for row in score_ready])
+    scored = [*score_ready, *others[: scored_slots - len(score_ready)]]
+    backlog = scored_due.order_by().aggregate(
+        ready_rows=Count("id", filter=Q(score_ready=True)),
+        ready_oldest=Min("next_due_at", filter=Q(score_ready=True)),
+        train_rows=Count("id", filter=Q(score_ready=False)),
+        train_oldest=Min("next_due_at", filter=Q(score_ready=False)),
+    )
+    trained_daily_teams = (
+        scope.filter(interval=IntervalType.DAY.value).exclude(series_scored_through={}).values("team_id")
+    )
+    first_train_due = never_scored_due.filter(interval=IntervalType.DAY.value).exclude(team_id__in=trained_daily_teams)
+    first_train = (
+        list(
+            first_train_due.alias(team_rank=_usage_rank()).filter(team_rank__lte=_FIRST_TRAIN_ROWS_PER_TEAM)[
+                :_MAX_FIRST_TRAIN_DUE_ROWS
+            ]
+        )
+        if first_train_lane
+        else []
+    )
+    by_id = {row.insight_id: row for row in [*never_scored, *scored, *first_train]}
+    rows = sorted(by_id.values(), key=lambda row: (row.next_due_at, row.insight_id))
     oldest_refresh = summary["oldest_refresh"]
     return DueList(
         insights=[
@@ -496,6 +623,34 @@ def load_due_list(team_ids: Collection[int], intervals: tuple[IntervalType, ...]
         rows=summary["rows"],
         oldest_due_seconds=round((now - rows[0].next_due_at).total_seconds()) if rows else None,
         oldest_refresh_seconds=None if oldest_refresh is None else round((now - oldest_refresh).total_seconds()),
+        first_train_teams=frozenset(row.team_id for row in first_train),
+        first_train_waiting=first_train_due.order_by().values("team_id").distinct().count(),
+        never_scored_due=never_scored_due.count(),
+        due_unread=due.count() - len(rows),
+        scored_due=ScoredDueBacklog(
+            score_ready=backlog["ready_rows"],
+            score_ready_oldest_due_seconds=_seconds_since(now, backlog["ready_oldest"]),
+            needs_train=backlog["train_rows"],
+            needs_train_oldest_due_seconds=_seconds_since(now, backlog["train_oldest"]),
+        ),
+    )
+
+
+def _seconds_since(now: datetime.datetime, then: datetime.datetime | None) -> int | None:
+    return None if then is None else round((now - then).total_seconds())
+
+
+def _overdue_rank() -> Window:
+    """The rank of a due row in its project, the longest overdue row first."""
+    return Window(RowNumber(), partition_by=F("team_id"), order_by=[F("next_due_at").asc(), F("insight_id").asc()])
+
+
+def _usage_rank() -> Window:
+    """The rank of a due row in its project, the most used row first."""
+    return Window(
+        RowNumber(),
+        partition_by=F("team_id"),
+        order_by=[F("has_enabled_alert").desc(), F("viewers").desc(), F("insight_id").asc()],
     )
 
 
@@ -680,6 +835,16 @@ def reserve_queries(
     return False
 
 
+def charge_queries(team_id: int, queries: int, now: datetime.datetime, kind: ScoringRun) -> None:
+    """Charge ``queries`` that a pick sent past its plan to both hourly budgets of ``kind``.
+
+    The pick has already sent them, so the charge can pass a cap. Later plans then have that much less budget.
+    """
+    for key in (_fleet_budget_key(now, kind), _project_budget_key(team_id, now, kind)):
+        cache.add(key, 0, timeout=int(_BUDGET_TTL.total_seconds()))
+        cache.incr(key, queries)
+
+
 def within_budget(
     order: list[int],
     team_ids: dict[int, int],
@@ -736,7 +901,7 @@ def _run_plans(
     team: Team, insight_ids: list[int], config: AnomalyScoringConfig, now: datetime.datetime
 ) -> dict[int, RunPlan]:
     insights = insights_including_soft_deleted_for_team(team_id=team.id, insight_ids=insight_ids)
-    states = load_states(team, insights) if config.train_score_split else {}
+    states = load_states(team, insights, config.ai_judge) if config.train_score_split else {}
     plans = {insight.id: plan_run(insight, team, states.get(insight.id), config, now) for insight in insights}
     # An insight that no longer exists sends no query, but one query is the safe charge.
     missing = RunPlan(queries=1, run=ScoringRun.TRAIN if config.train_score_split else None)
@@ -817,12 +982,15 @@ def select_insights(
     cpu_skipped: Counter[ScoringRun] = Counter()
     due_list: DueList | None = None
     if config.due_list:
-        due_list = load_due_list(teams, config.intervals, now)
+        due_list = load_due_list(
+            teams, config.intervals, now, config.first_train_insights_per_tick > 0, config.max_model_age_buckets
+        )
         insights = due_list.insights
         state = due_list.scored_through
         # The refresh job sends the activity reasons and the census.
         active, active_reasons, census = due_list.rows, {}, []
         loaded_teams = teams_with_insights = {insight.team_id for insight in insights}
+        first_train_teams = set(due_list.first_train_teams)
     else:
         insights = active_insights(list(teams), config.intervals, now, config.active_window_days)
         active = len(insights)
@@ -832,6 +1000,7 @@ def select_insights(
         state, loaded_teams = load_scored_state(config, teams, insights, now, deadline)
         # Without its scored state, every insight of the team looks never scored, so the team waits for a later tick.
         insights = [insight for insight in insights if insight.team_id in loaded_teams]
+        first_train_teams = _first_train_teams(insights, state)
 
     # A due row of a never scored insight has no watermarks, so its newest bucket is None.
     newest_buckets = {
@@ -875,6 +1044,7 @@ def select_insights(
     score_order_ids: list[int] = []
     stale_order_ids: list[int] = []
     score_ready: set[int] = set()
+    older_version: dict[int, datetime.datetime] = {}
     score_picked: dict[int, RunPlan] = {}
     score_skipped = 0
     shards = config.fan_out().shards
@@ -882,6 +1052,7 @@ def select_insights(
     if config.train_score_split:
         score_pass = _score_order(active_by_id, teams, config, now)
         score_order_ids, stale_order_ids, score_ready = score_pass.order, score_pass.stale_order, score_pass.ready
+        older_version = score_pass.older_version
         stale_reserve = min(len(stale_order_ids), _stale_reserve(score_cap))
         score_picked, score_skipped = walk(score_order_ids, ScoringRun.SCORE, score_cap - stale_reserve)
         # A spent score budget makes the walk load no plan. Plan the head of the order anyway, so that an
@@ -925,24 +1096,50 @@ def select_insights(
                 usage=usage[insight.insight_id],
             )
         )
-    train_order = _take_turns(
-        {
-            team_id: pick_order(
-                candidates,
-                config=selection_config,
-                tick_start=now,
-                max_staleness=config.limits.max_backfill_buckets,
-            )
-            for team_id, candidates in candidates_by_team.items()
-        },
-        now,
-    )
+    team_orders = {
+        team_id: pick_order(
+            candidates,
+            config=selection_config,
+            tick_start=now,
+            max_staleness=config.limits.max_backfill_buckets,
+        )
+        for team_id, candidates in candidates_by_team.items()
+    }
     if config.train_score_split:
         train_cap = config.max_train_insights_per_tick * shards
     else:
         train_cap = config.max_insights_per_tick * shards
+    if limit is not None:
+        train_cap = limit
+    first_train_ids = {
+        insight_id
+        for insight_id, insight in due_by_id.items()
+        if insight.team_id in first_train_teams and insight.interval == IntervalType.DAY
+    }
+    lane = _take_turns(
+        {
+            team_id: [insight_id for insight_id in team_orders[team_id] if insight_id in first_train_ids][
+                : config.first_train_insights_per_project
+            ]
+            for team_id in sorted(first_train_teams & team_orders.keys())
+        },
+        now,
+    )[: min(config.first_train_insights_per_tick * shards, train_cap)]
+    in_lane = set(lane)
+    rest = [insight_id for insight_id in _take_turns(team_orders, now) if insight_id not in in_lane]
+    # A model fit with older detector settings still scores, so its refit comes after the other train candidates.
+    # The oldest model goes first, so that no model passes `max_model_age_buckets` while it waits.
+    older_version_order = sorted(
+        (insight_id for insight_id in rest if insight_id in older_version), key=older_version.__getitem__
+    )
+    # The lane leads the one walk of the pass, so it charges the same budgets and a slot it cannot fill goes to the rest.
+    train_order = [
+        *lane,
+        *(insight_id for insight_id in rest if insight_id not in older_version),
+        *older_version_order,
+    ]
     # A stale model plans as a train step here. With the split off, every pick charges the train budgets.
-    train_picked, train_skipped = walk(train_order, ScoringRun.TRAIN, train_cap if limit is None else limit)
+    train_picked, train_skipped = walk(train_order, ScoringRun.TRAIN, train_cap)
 
     stale_picked: dict[int, RunPlan] = {}
     stale_skipped = 0
@@ -971,6 +1168,7 @@ def select_insights(
             run=plan.run,
             too_expensive=too_expensive.get(insight_id, 0),
             empty_train=empty_train.get(insight_id, 0),
+            first_train=insight_id in first_train_ids,
         )
         for insight_id, plan in [*score_picked.items(), *train_picked.items()]
     ]
@@ -984,6 +1182,7 @@ def select_insights(
         stale_candidates=len(stale_candidates),
         train_backlog_soft=sum(insight_id in stale_ready for insight_id in backlog),
         train_backlog_hard=sum(insight_id not in stale_ready for insight_id in backlog),
+        older_version_models=len(older_version),
         active=active,
         active_reasons=active_reasons,
         census=census,
@@ -991,11 +1190,21 @@ def select_insights(
         teams_skipped=len(teams_with_insights) - len(loaded_teams),
         enrolled_teams=len(teams),
         enrolled_organizations=len({team.organization_id for team in teams.values()}),
+        ai_judge_teams=sum(judges_team(config.ai_judge, team) for team in teams.values()),
         long_cooldown=sum(too_expensive.get(insight_id, 0) > 1 for insight_id in cooling),
         empty_backoff=sum(insight_id in empty_train for insight_id in cooling),
         due_insights=None if due_list is None else len(due_list.insights),
         oldest_due_seconds=None if due_list is None else due_list.oldest_due_seconds,
         oldest_refresh_seconds=None if due_list is None else due_list.oldest_refresh_seconds,
+        due_unread=None if due_list is None else due_list.due_unread,
+        scored_due=None if due_list is None else due_list.scored_due,
+        first_train=FirstTrainReport(
+            waiting_teams=len({team_ids[insight_id] for insight_id in first_train_ids})
+            if due_list is None
+            else due_list.first_train_waiting,
+            picked=len(in_lane & train_picked.keys()),
+            never_scored_due=None if due_list is None else due_list.never_scored_due,
+        ),
         cpu=CpuSpendReport(
             status=gate.status,
             fleet_cpu_seconds=gate.fleet_cpu_seconds,
@@ -1005,6 +1214,16 @@ def select_insights(
             score_skipped=cpu_skipped[ScoringRun.SCORE],
         ),
     )
+
+
+def _first_train_teams(
+    insights: Collection[ActiveInsight], state: Mapping[int, dict[str, datetime.datetime]]
+) -> set[int]:
+    """The teams with an active daily insight and no daily insight with a scored bucket."""
+    daily = [insight for insight in insights if insight.interval == IntervalType.DAY]
+    return {insight.team_id for insight in daily} - {
+        insight.team_id for insight in daily if state.get(insight.insight_id)
+    }
 
 
 def _stale_reserve(score_cap: int) -> int:
@@ -1031,11 +1250,17 @@ def _score_order(
     team_orders: dict[int, list[int]] = {}
     stale_orders: dict[int, list[int]] = {}
     ready: set[int] = set()
+    older_version: dict[int, datetime.datetime] = {}
     for team_id in sorted({insight.team_id for insight in active_by_id.values()}):
         team = teams[team_id]
         team_insights = [insight for insight in active_by_id.values() if insight.team_id == team_id]
         scored = score_ready_by_insight(team, [insight.insight_id for insight in team_insights], config, now)
         ready.update(insight_id for insight_id, state in scored.items() if not state.stale_model)
+        older_version.update(
+            (insight_id, state.trained_at)
+            for insight_id, state in scored.items()
+            if state.older_version and state.trained_at is not None
+        )
         candidates = [
             (
                 scored[insight.insight_id].stale_model,
@@ -1055,4 +1280,9 @@ def _score_order(
                 now=now,
                 max_staleness=config.limits.max_backfill_buckets,
             )
-    return ScorePassOrder(order=_take_turns(team_orders, now), stale_order=_take_turns(stale_orders, now), ready=ready)
+    return ScorePassOrder(
+        order=_take_turns(team_orders, now),
+        stale_order=_take_turns(stale_orders, now),
+        ready=ready,
+        older_version=older_version,
+    )
