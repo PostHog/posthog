@@ -19,7 +19,14 @@ from products.warehouse_sources.backend.facade.models import (
 from products.warehouse_sources.backend.facade.types import ExternalDataSourceType
 
 _COLUMNS = {"id": {"hogql": "StringDatabaseField", "clickhouse": "Nullable(String)", "schema_valid": True}}
-_ALL_WAREHOUSE_NAMES = {"plain_table", "acme_stripe_charges", "stripe.acme.charges", "revenue_view", "endpoint_view"}
+_ALL_WAREHOUSE_NAMES = {
+    "plain_table",
+    "acme_stripe_charges",
+    "stripe.acme.charges",
+    "revenue_view",
+    "endpoint_view",
+    "materialized_view",
+}
 
 
 class TestDeniedTableNames(BaseTest):
@@ -54,6 +61,38 @@ class TestDeniedTableNames(BaseTest):
             url_pattern="https://bucket.s3/charges/*",
             external_data_source=source,
             columns=_COLUMNS,
+        )
+        materialized = DataWarehouseSavedQuery.objects.create(
+            team=self.team, name="materialized_view", query={"kind": "HogQLQuery", "query": "SELECT 1 AS id"}
+        )
+        materialized.table = DataWarehouseTable.objects.create(
+            name="materialized_view_backing",
+            format="Parquet",
+            team=self.team,
+            credential=credential,
+            url_pattern=f"https://bucket.s3/{materialized.folder_path}/materialized_view/*",
+            columns=_COLUMNS,
+        )
+        materialized.save()
+        direct_source = ExternalDataSource.objects.create(
+            team=self.team,
+            source_id="direct",
+            connection_id="direct",
+            status=ExternalDataSource.Status.COMPLETED,
+            source_type=ExternalDataSourceType.POSTGRES,
+            access_method=ExternalDataSource.AccessMethod.DIRECT,
+        )
+        DataWarehouseTable.objects.create(
+            name="direct_table",
+            format="Parquet",
+            team=self.team,
+            credential=credential,
+            url_pattern="https://bucket.s3/direct/*",
+            external_data_source=direct_source,
+            columns=_COLUMNS,
+        )
+        DataWarehouseSavedQuery.objects.create(
+            team=self.team, name="system.reserved_view", query={"kind": "HogQLQuery", "query": "SELECT 1 AS id"}
         )
         self.view = DataWarehouseSavedQuery.objects.create(
             team=self.team, name="revenue_view", query={"kind": "HogQLQuery", "query": "SELECT 1 AS id"}

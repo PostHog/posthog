@@ -759,7 +759,7 @@ def metrics_visible_to_user(
     """Live metrics whose definitions do not disclose a warehouse table the caller cannot read.
 
     With ``filters``, only the metrics the list shows. The plain list and the ranked search both pass them here.
-    Building the denied-table set loads the team's whole HogQL catalog, so a caller that already has it passes it in.
+    Loading the denied-table set queries every warehouse table and view of the team, so a caller that already has it passes it in.
     """
     metrics = metrics_for_team(team)
     if filters is not None and filters.status:
