@@ -1,6 +1,7 @@
 import {
     type ColumnDef,
     type ColumnSizingState,
+    type ExpandedState,
     type PaginationState,
     type RowSelectionState,
     type Row,
@@ -15,7 +16,7 @@ import {
     getSortedRowModel,
     useReactTable,
 } from '@tanstack/react-table'
-import { ArrowDown, ArrowUp, ChevronsUpDown, Inbox } from 'lucide-react'
+import { ArrowDown, ArrowUp, ChevronRight, ChevronsUpDown, Inbox } from 'lucide-react'
 import * as React from 'react'
 
 import {
@@ -45,6 +46,7 @@ import {
     TableBody,
     TableCell,
     TableColumnResizer,
+    TableFooter,
     TableHead,
     TableHeader,
     TableRow,
@@ -63,6 +65,8 @@ declare module '@tanstack/react-table' {
         sticky?: 'left' | 'right'
         /** `data-attr` for the column's sort button. */
         sortDataAttr?: string
+        /** Controls shown after the header's label or sort button, such as a menu of column actions. */
+        headerActions?: React.ReactNode
     }
 }
 
@@ -115,6 +119,30 @@ export interface DataTableProps<TData, TValue> {
     onRowClick?: (row: TData) => void
     /** Optional class name for a row, for example to highlight a selected record. */
     rowClassName?: (row: TData) => string | undefined
+    /**
+     * Extra attributes for a row's `<tr>`, such as a `data-attr` or a CSS variable in `style`. The table merges their
+     * `className` with its own and calls their `onClick` before its own row click.
+     */
+    rowProps?: (row: TData) => React.ComponentProps<'tr'> | undefined
+    /**
+     * Content for a row that heads a group of rows instead of showing a record, such as a date above the events of that
+     * day. Return `null` or `undefined` for a normal row. A group row renders as one cell across every column.
+     */
+    renderGroupRow?: (row: TData) => React.ReactNode
+    /**
+     * Details shown in a full-width row below a record. Setting it adds a leading column with a button that shows and
+     * hides each row's details.
+     */
+    renderExpandedRow?: (row: TData) => React.ReactNode
+    /** Whether a row has details to show. Rows without details get no button. Defaults to every row. */
+    getRowCanExpand?: (row: TData) => boolean
+    /** Controls which rows show their details, as `true` by row id. Pass `getRowId` so that it survives a change of `data`. */
+    expanded?: Record<string, boolean>
+    onExpandedChange?: (expanded: Record<string, boolean>) => void
+    /** Content for a full-width row after the last record, such as a button that loads more rows. An empty table hides it. */
+    footer?: React.ReactNode
+    /** Shows a loading bar at the top of the table while new rows load, and keeps the current rows in place. */
+    loading?: boolean
     /** Called when the user moves between pages. Page numbers are one-based. */
     onPageChange?: (page: number, nextPage: number) => void
     /** Sizing/scroll classes for the table container (forwarded to the Table primitive). */
@@ -321,9 +349,33 @@ function DataTableHead<TData>({
 }): React.ReactElement {
     const { column, isPlaceholder } = header
     const sorted = column.getIsSorted()
-    const { align, expand, sticky, sortDataAttr } = column.columnDef.meta ?? {}
+    const { align, expand, sticky, sortDataAttr, headerActions } = column.columnDef.meta ?? {}
     const label = isPlaceholder ? null : flexRender(column.columnDef.header, header.getContext())
     const title = column.columnDef.header
+    const content =
+        column.getCanSort() && !isPlaceholder ? (
+            <Button
+                size="sm"
+                // The Button's built-in selected styling (fill-selected, with
+                // hover preserved via its own :not(:hover) rule) marks the
+                // active sort. Real semantics live in aria-sort on the <th>.
+                aria-selected={sorted ? true : undefined}
+                data-attr={sortDataAttr}
+                className={cn('gap-1.5', sorted && 'text-foreground', !sorted && 'hover:bg-fill-hover/50')}
+                onClick={column.getToggleSortingHandler()}
+            >
+                {label}
+                {sorted === 'asc' ? (
+                    <ArrowUp className="size-3" />
+                ) : sorted === 'desc' ? (
+                    <ArrowDown className="size-3" />
+                ) : (
+                    <ChevronsUpDown className="size-3 opacity-50" />
+                )}
+            </Button>
+        ) : (
+            label
+        )
     return (
         <TableHead
             colSpan={header.colSpan}
@@ -334,28 +386,13 @@ function DataTableHead<TData>({
             // While the columns fit their content, this is what holds an expand column at its minimum.
             style={expand && resizable ? { minWidth: column.columnDef.minSize } : undefined}
         >
-            {column.getCanSort() && !isPlaceholder ? (
-                <Button
-                    size="sm"
-                    // The Button's built-in selected styling (fill-selected, with
-                    // hover preserved via its own :not(:hover) rule) marks the
-                    // active sort. Real semantics live in aria-sort on the <th>.
-                    aria-selected={sorted ? true : undefined}
-                    data-attr={sortDataAttr}
-                    className={cn('gap-1.5', sorted && 'text-foreground', !sorted && 'hover:bg-fill-hover/50')}
-                    onClick={column.getToggleSortingHandler()}
-                >
-                    {label}
-                    {sorted === 'asc' ? (
-                        <ArrowUp className="size-3" />
-                    ) : sorted === 'desc' ? (
-                        <ArrowDown className="size-3" />
-                    ) : (
-                        <ChevronsUpDown className="size-3 opacity-50" />
-                    )}
-                </Button>
+            {headerActions && !isPlaceholder ? (
+                <div className="flex min-w-0 items-center gap-1">
+                    {content}
+                    {headerActions}
+                </div>
             ) : (
-                label
+                content
             )}
             {resizable ? (
                 <TableColumnResizer
@@ -384,69 +421,113 @@ function DataTableBodyInner<TData, TValue>({
     filler,
     onRowClick,
     rowClassName,
+    rowProps,
+    renderGroupRow,
+    renderExpandedRow,
     empty,
 }: {
     rows: Row<TData>[]
     rowSelection: RowSelectionState
     rowSelectionDisabledReason: DataTableProps<TData, TValue>['rowSelectionDisabledReason']
+    expanded: ExpandedState
     columns: ColumnDef<TData, TValue>[]
     filler: boolean
     onRowClick?: (row: TData) => void
     rowClassName?: (row: TData) => string | undefined
+    rowProps?: (row: TData) => React.ComponentProps<'tr'> | undefined
+    renderGroupRow?: (row: TData) => React.ReactNode
+    renderExpandedRow?: (row: TData) => React.ReactNode
     empty: React.ReactNode
 }): React.ReactElement {
+    const fullSpan = columns.length + (filler ? 1 : 0)
     return (
         <TableBody>
             {rows.length ? (
-                rows.map((row) => (
-                    <TableRow
-                        key={row.id}
-                        data-state={row.getIsSelected() ? 'selected' : undefined}
-                        className={cn(
-                            onRowClick &&
-                                'cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring',
-                            rowClassName?.(row.original)
-                        )}
-                        tabIndex={onRowClick ? 0 : undefined}
-                        onClick={
-                            onRowClick
-                                ? (event) => {
-                                      if (!shouldIgnoreRowClick(event.target, event.currentTarget)) {
-                                          onRowClick(row.original)
-                                      }
-                                  }
-                                : undefined
-                        }
-                        onKeyDown={
-                            onRowClick
-                                ? (event) => {
-                                      if (
-                                          event.target === event.currentTarget &&
-                                          (event.key === 'Enter' || event.key === ' ')
-                                      ) {
-                                          event.preventDefault()
-                                          onRowClick(row.original)
-                                      }
-                                  }
-                                : undefined
-                        }
-                    >
-                        {row.getVisibleCells().map((cell) => (
-                            <TableCell
-                                key={cell.id}
-                                align={cell.column.columnDef.meta?.align}
-                                expand={cell.column.columnDef.meta?.expand}
-                                sticky={cell.column.columnDef.meta?.sticky}
+                rows.map((row) => {
+                    const groupContent = renderGroupRow?.(row.original)
+                    if (groupContent != null) {
+                        return (
+                            <TableRow key={row.id} data-slot="table-group-row" className="hover:bg-transparent">
+                                <TableCell
+                                    colSpan={fullSpan}
+                                    className="bg-fill-secondary text-xs font-medium text-muted-foreground"
+                                >
+                                    {groupContent}
+                                </TableCell>
+                            </TableRow>
+                        )
+                    }
+                    const {
+                        className: extraClassName,
+                        onClick: extraOnClick,
+                        ...extraProps
+                    } = rowProps?.(row.original) ?? {}
+                    const isExpanded = !!renderExpandedRow && row.getIsExpanded()
+                    return (
+                        <React.Fragment key={row.id}>
+                            <TableRow
+                                {...extraProps}
+                                data-state={row.getIsSelected() ? 'selected' : undefined}
+                                data-expanded={isExpanded ? '' : undefined}
+                                className={cn(
+                                    onRowClick &&
+                                        'cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring',
+                                    rowClassName?.(row.original),
+                                    extraClassName
+                                )}
+                                tabIndex={onRowClick ? 0 : extraProps.tabIndex}
+                                onClick={
+                                    onRowClick || extraOnClick
+                                        ? (event) => {
+                                              extraOnClick?.(event)
+                                              if (
+                                                  onRowClick &&
+                                                  !shouldIgnoreRowClick(event.target, event.currentTarget)
+                                              ) {
+                                                  onRowClick(row.original)
+                                              }
+                                          }
+                                        : undefined
+                                }
+                                onKeyDown={
+                                    onRowClick
+                                        ? (event) => {
+                                              if (
+                                                  event.target === event.currentTarget &&
+                                                  (event.key === 'Enter' || event.key === ' ')
+                                              ) {
+                                                  event.preventDefault()
+                                                  onRowClick(row.original)
+                                              }
+                                          }
+                                        : extraProps.onKeyDown
+                                }
                             >
-                                {flexRender(cell.column.columnDef.cell, cell.getContext())}
-                            </TableCell>
-                        ))}
-                        {filler ? <TableCell filler /> : null}
-                    </TableRow>
-                ))
+                                {row.getVisibleCells().map((cell) => (
+                                    <TableCell
+                                        key={cell.id}
+                                        align={cell.column.columnDef.meta?.align}
+                                        expand={cell.column.columnDef.meta?.expand}
+                                        sticky={cell.column.columnDef.meta?.sticky}
+                                    >
+                                        {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                                    </TableCell>
+                                ))}
+                                {filler ? <TableCell filler /> : null}
+                            </TableRow>
+                            {isExpanded ? (
+                                <TableRow data-slot="table-expanded-row" className="hover:bg-transparent">
+                                    <TableCell colSpan={fullSpan} className="whitespace-normal">
+                                        {renderExpandedRow(row.original)}
+                                    </TableCell>
+                                </TableRow>
+                            ) : null}
+                        </React.Fragment>
+                    )
+                })
             ) : (
                 <TableRow>
-                    <TableCell colSpan={columns.length + (filler ? 1 : 0)} className="p-2 hover:bg-transparent">
+                    <TableCell colSpan={fullSpan} className="p-2 hover:bg-transparent">
                         {empty}
                     </TableCell>
                 </TableRow>
@@ -551,6 +632,39 @@ function useSelectionColumn<TData>(
     }, [selectable])
 }
 
+const EXPAND_COLUMN_ID = '__expand'
+
+function useExpandColumn<TData>(expandable: boolean): ColumnDef<TData, unknown> | null {
+    return React.useMemo(() => {
+        if (!expandable) {
+            return null
+        }
+        return {
+            id: EXPAND_COLUMN_ID,
+            enableSorting: false,
+            enableResizing: false,
+            header: () => <span className="sr-only">Details</span>,
+            cell: ({ row }) =>
+                row.getCanExpand() ? (
+                    <Button
+                        size="icon-xs"
+                        variant="default"
+                        aria-label={row.getIsExpanded() ? 'Hide details' : 'Show details'}
+                        aria-expanded={row.getIsExpanded()}
+                        onClick={row.getToggleExpandedHandler()}
+                    >
+                        <ChevronRight
+                            className={cn(
+                                'transition-transform motion-reduce:transition-none',
+                                row.getIsExpanded() && 'rotate-90'
+                            )}
+                        />
+                    </Button>
+                ) : null,
+        }
+    }, [expandable])
+}
+
 /**
  * Headless TanStack Table wired onto the quill Table primitive — client-side
  * sorting out of the box (sortable columns render a sort button + indicator and
@@ -565,6 +679,14 @@ function DataTable<TData, TValue>({
     data,
     onRowClick,
     rowClassName,
+    rowProps,
+    renderGroupRow,
+    renderExpandedRow,
+    getRowCanExpand,
+    expanded: controlledExpanded,
+    onExpandedChange,
+    footer,
+    loading,
     className,
     stickyHeader,
     viewportRef,
@@ -594,9 +716,19 @@ function DataTable<TData, TValue>({
         {}
     )
     const selectionColumn = useSelectionColumn<TData>(selectable, rowSelectionLabel, rowSelectionDisabledReason)
+    const expandColumn = useExpandColumn<TData>(!!renderExpandedRow)
     const tableColumns = React.useMemo(
-        () => (selectionColumn ? [selectionColumn as ColumnDef<TData, TValue>, ...columns] : columns),
-        [selectionColumn, columns]
+        () => [
+            ...(selectionColumn ? [selectionColumn as ColumnDef<TData, TValue>] : []),
+            ...(expandColumn ? [expandColumn as ColumnDef<TData, TValue>] : []),
+            ...columns,
+        ],
+        [selectionColumn, expandColumn, columns]
+    )
+    const [expanded, setExpanded] = useControllable<ExpandedState>(
+        controlledExpanded,
+        onExpandedChange as ((next: ExpandedState) => void) | undefined,
+        {}
     )
     const [sorting, setSorting] = useControllable<SortingState>(controlledSorting, onSortingChange, [])
     const [columnSizing, setColumnSizing] = useControllable<ColumnSizingState>(
@@ -623,9 +755,11 @@ function DataTable<TData, TValue>({
             ? (row: Row<TData>) => rowSelectionDisabledReason(row.original) === null
             : true,
         onRowSelectionChange: setRowSelection,
+        getRowCanExpand: getRowCanExpand ? (row: Row<TData>) => getRowCanExpand(row.original) : () => true,
+        onExpandedChange: setExpanded,
         enableColumnResizing: resizableColumns,
         defaultColumn: { minSize: MIN_TABLE_COLUMN_WIDTH, maxSize: Infinity },
-        state: { sorting, columnSizing, rowSelection, pagination },
+        state: { sorting, columnSizing, rowSelection, pagination, expanded },
         onColumnSizingChange: setColumnSizing,
         manualSorting: controlledSorting !== undefined,
         // A list sorted on the server always has an order, so its headers have no "off" state.
@@ -679,25 +813,54 @@ function DataTable<TData, TValue>({
                 rows={table.getRowModel().rows}
                 rowSelection={table.getState().rowSelection}
                 rowSelectionDisabledReason={rowSelectionDisabledReason}
+                expanded={table.getState().expanded}
                 columns={tableColumns}
                 filler={hasFiller}
                 onRowClick={onRowClick}
                 rowClassName={rowClassName}
+                rowProps={rowProps}
+                renderGroupRow={renderGroupRow}
+                renderExpandedRow={renderExpandedRow}
                 empty={empty}
             />
+            {footer != null && data.length > 0 ? (
+                <TableFooter>
+                    <TableRow className="hover:bg-transparent">
+                        <TableCell colSpan={tableColumns.length + (hasFiller ? 1 : 0)}>{footer}</TableCell>
+                    </TableRow>
+                </TableFooter>
+            ) : null}
         </Table>
     )
+
+    // The wrapper depends on whether the caller tracks loading at all, not on its current value, so that the table never
+    // remounts when loading starts or ends.
+    const loadingBar = loading ? (
+        <div
+            role="progressbar"
+            aria-label="Loading"
+            className="pointer-events-none absolute inset-x-0 top-0 z-20 h-0.5 animate-pulse bg-primary motion-reduce:animate-none"
+        />
+    ) : null
 
     // The pager shows only when the rows need more than one page at the smallest page size on offer. An empty table
     // shows only its empty state. A user who picks a larger size from the selector keeps the selector, to pick a smaller
     // one again.
     const smallestPageSize = Math.min(pagination.pageSize, ...(pageSizeOptions ?? []))
     if (!paginated || table.getFilteredRowModel().rows.length <= smallestPageSize) {
-        return tableElement
+        return loading !== undefined ? (
+            <div className="relative" aria-busy={loading || undefined}>
+                {loadingBar}
+                {tableElement}
+            </div>
+        ) : (
+            tableElement
+        )
     }
 
     return (
-        <div className="flex flex-col gap-2">
+        <div className="relative flex flex-col gap-2" aria-busy={loading || undefined}>
+            {loadingBar}
             {tableElement}
             <DataTablePagination table={table} pageSizeOptions={pageSizeOptions} onPageChange={onPageChange} />
         </div>

@@ -1,6 +1,8 @@
 import { useActions, useValues } from 'kea'
 
+import { QuillTestAccountFilterSwitch } from 'lib/components/QuillTestAccountFilterSwitch'
 import { TestAccountFilterSwitch } from 'lib/components/TestAccountFiltersSwitch'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { filterTestAccountsDefaultsLogic } from 'scenes/settings/environment/filterTestAccountDefaultsLogic'
 import { teamLogic } from 'scenes/teamLogic'
 
@@ -23,6 +25,7 @@ export function TestAccountFilters({ query, setQuery }: TestAccountFiltersProps)
     const { currentTeam } = useValues(teamLogic)
     const hasFilters = (currentTeam?.test_account_filters || []).length > 0
     const { setLocalDefault } = useActions(filterTestAccountsDefaultsLogic)
+    const quillSurface = useQuillSurface()
 
     // A source-less ActorsQuery is the persons list, which carries its own filterTestAccounts flag
     // (like EventsQuery). Actors queries with an insight source use the source query's toggle instead.
@@ -65,15 +68,26 @@ export function TestAccountFilters({ query, setQuery }: TestAccountFiltersProps)
             }
           : undefined
 
+    const onToggle = (checked: boolean): void => {
+        onChange?.(checked)
+        setLocalDefault(checked)
+    }
+    // The persons list is a person-level query: only person and cohort test filters apply.
+    const applicableFilterTypes: ('person' | 'cohort')[] | undefined = isSourcelessActorsQuery
+        ? ['person', 'cohort']
+        : undefined
+
+    if (quillSurface) {
+        return (
+            <QuillTestAccountFilterSwitch
+                checked={checked}
+                onChange={onToggle}
+                applicableFilterTypes={applicableFilterTypes}
+            />
+        )
+    }
+
     return (
-        <TestAccountFilterSwitch
-            checked={checked}
-            onChange={(checked: boolean) => {
-                onChange?.(checked)
-                setLocalDefault(checked)
-            }}
-            // The persons list is a person-level query: only person and cohort test filters apply.
-            applicableFilterTypes={isSourcelessActorsQuery ? ['person', 'cohort'] : undefined}
-        />
+        <TestAccountFilterSwitch checked={checked} onChange={onToggle} applicableFilterTypes={applicableFilterTypes} />
     )
 }

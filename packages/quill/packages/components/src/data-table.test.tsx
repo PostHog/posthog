@@ -142,6 +142,44 @@ describe('DataTable', () => {
         expect(rows[1].classList.contains('highlighted-row')).toBe(true)
     })
 
+    it('shows and hides the details of a row from its expand button', () => {
+        const columns: ColumnDef<TestRow>[] = [{ accessorKey: 'name', header: 'Name' }]
+        render(
+            <DataTable
+                columns={columns}
+                data={[{ name: 'Ada' }, { name: 'Grace' }]}
+                renderExpandedRow={(row) => `Details of ${row.name}`}
+                getRowCanExpand={(row) => row.name === 'Ada'}
+            />
+        )
+
+        expect(screen.getAllByRole('button', { name: 'Show details' })).toHaveLength(1)
+        fireEvent.click(screen.getByRole('button', { name: 'Show details' }))
+        expect(screen.getByText('Details of Ada')).toBeTruthy()
+
+        fireEvent.click(screen.getByRole('button', { name: 'Hide details' }))
+        expect(screen.queryByText('Details of Ada')).toBeNull()
+    })
+
+    it('renders a group row as one cell across every column', () => {
+        const columns: ColumnDef<TestRow>[] = [
+            { accessorKey: 'name', header: 'Name' },
+            { id: 'other', header: 'Other', cell: () => 'x' },
+        ]
+        const { container } = render(
+            <DataTable
+                columns={columns}
+                data={[{ name: 'Monday' }, { name: 'Ada' }]}
+                renderGroupRow={(row) => (row.name === 'Monday' ? row.name : null)}
+            />
+        )
+        const [groupRow, recordRow] = Array.from(container.querySelectorAll('tbody tr'))
+
+        expect(groupRow.querySelectorAll('td')).toHaveLength(1)
+        expect(groupRow.querySelector('td')?.getAttribute('colspan')).toBe('2')
+        expect(recordRow.querySelectorAll('td')).toHaveLength(2)
+    })
+
     it('reports page changes with one-based page numbers', () => {
         const onPageChange = jest.fn()
         const columns: ColumnDef<TestRow>[] = [{ accessorKey: 'name', header: 'Name' }]

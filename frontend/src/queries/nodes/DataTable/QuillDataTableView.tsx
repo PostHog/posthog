@@ -1,0 +1,263 @@
+import { type ColumnDef, type SortingState } from '@tanstack/react-table'
+import { isValidElement, useCallback, useMemo } from 'react'
+
+import { Card, DataTable as QuillDataTable, Separator, cn } from '@posthog/quill'
+
+import { QuillTableSkeleton } from 'lib/components/QuillTableSkeleton/QuillTableSkeleton'
+import { TaxonomicFilterGroupType } from 'lib/components/TaxonomicFilter/types'
+import { ExpandableConfig, LemonTableColumn, Sorting } from 'lib/lemon-ui/LemonTable'
+
+import { DataTableColumnMenu } from '~/queries/nodes/DataTable/dataTableColumnMenu'
+import { DataTableRow } from '~/queries/nodes/DataTable/dataTableLogic'
+import { AnyDataNode } from '~/queries/schema/schema-general'
+
+import { QuillDataTableColumnMenu } from './QuillDataTableColumnMenu'
+import { QuillDataTableToolbar } from './QuillDataTableToolbar'
+
+export type DataTableColumn = LemonTableColumn<DataTableRow, any> & { menu?: DataTableColumnMenu }
+
+export interface QuillDataTableViewProps {
+    hogQLEditor: React.ReactNode
+    compactToolbar: boolean
+    toolbarClassName?: string
+    firstRowLeft: React.ReactNode[]
+    firstRowRight: React.ReactNode[]
+    secondRowLeft: React.ReactNode[]
+    secondRowRight: React.ReactNode[]
+    showFirstRow: boolean
+    showSecondRow: boolean
+    savedFilters: React.ReactNode
+    belowToolbar: React.ReactNode
+    floatingEditorButton: React.ReactNode
+    showResultsTable: boolean
+    allowContentScroll?: boolean
+    badge: React.ReactNode
+    dataAttr?: string
+    stickyHeader?: boolean
+    embedded?: boolean
+    loading: boolean
+    columns: DataTableColumn[]
+    rows: DataTableRow[]
+    sorting: Sorting | null
+    onSort: (sorting: Sorting | null) => void
+    expandable?: ExpandableConfig<DataTableRow>
+    rowActions?: (row: DataTableRow) => React.ReactNode
+    rowClassName: (row: DataTableRow) => string
+    onRow: (row: DataTableRow) => React.HTMLProps<HTMLTableRowElement>
+    pinnedColumns?: string[]
+    emptyState: React.ReactNode
+    footer: React.ReactNode
+    groupTypes: TaxonomicFilterGroupType[]
+    metadataSource: AnyDataNode
+}
+
+interface CellRepresentation {
+    children?: React.ReactNode
+    props?: Record<string, unknown>
+}
+
+function isCellRepresentation(value: unknown): value is CellRepresentation {
+    return !!value && typeof value === 'object' && !isValidElement(value) && 'props' in value
+}
+
+/** The quill view of the shared query table. It renders the toolbar and rows that `DataTable` builds, with quill parts. */
+export function QuillDataTableView({
+    hogQLEditor,
+    compactToolbar,
+    toolbarClassName,
+    firstRowLeft,
+    firstRowRight,
+    secondRowLeft,
+    secondRowRight,
+    showFirstRow,
+    showSecondRow,
+    savedFilters,
+    belowToolbar,
+    floatingEditorButton,
+    showResultsTable,
+    allowContentScroll,
+    badge,
+    dataAttr,
+    stickyHeader,
+    embedded,
+    loading,
+    columns,
+    rows,
+    sorting,
+    onSort,
+    expandable,
+    rowActions,
+    rowClassName,
+    onRow,
+    pinnedColumns,
+    emptyState,
+    footer,
+    groupTypes,
+    metadataSource,
+}: QuillDataTableViewProps): JSX.Element {
+    const rowCount = rows.length
+    // Only the first pinned column freezes: quill pins one column per side, and a second would cover the first.
+    const pinnedColumn = pinnedColumns?.[0]
+    const expandColumnKey = columns.find((column) => column.title !== '' && column.width !== 0)?.dataIndex
+
+    const quillColumns = useMemo<ColumnDef<DataTableRow>[]>(() => {
+        const definitions: ColumnDef<DataTableRow>[] = columns.map((column) => {
+            const key = String(column.dataIndex)
+            return {
+                id: key,
+                header: () => column.title ?? null,
+                enableSorting: !!column.sorter,
+                enableResizing: false,
+                cell: ({ row }) => {
+                    const output = column.render?.(undefined, row.original, row.index, rowCount)
+                    const content = isCellRepresentation(output) ? output.children : (output as React.ReactNode)
+                    const actions = column.cellActions?.(undefined, row.original, row.index)
+                    if (!actions) {
+                        return content
+                    }
+                    return (
+                        <div className="group/cell flex min-w-0 items-center gap-1">
+                            <div className="min-w-0 flex-1">{content}</div>
+                            <div className="opacity-0 group-hover/cell:opacity-100 focus-within:opacity-100">
+                                {actions}
+                            </div>
+                        </div>
+                    )
+                },
+                meta: {
+                    align: column.align,
+                    expand: column.dataIndex === expandColumnKey,
+                    sticky: pinnedColumn !== undefined && key === pinnedColumn ? 'left' : undefined,
+                    headerActions: column.menu ? (
+                        <QuillDataTableColumnMenu
+                            menu={column.menu}
+                            groupTypes={groupTypes}
+                            metadataSource={metadataSource}
+                        />
+                    ) : undefined,
+                },
+            }
+        })
+        if (rowActions) {
+            definitions.push({
+                id: '__actions',
+                header: () => <span className="sr-only">Actions</span>,
+                enableSorting: false,
+                enableResizing: false,
+                cell: ({ row }) => rowActions(row.original),
+                meta: { align: 'right' },
+            })
+        }
+        return definitions
+    }, [columns, rowActions, rowCount, pinnedColumn, expandColumnKey, groupTypes, metadataSource])
+
+    const quillSorting = useMemo<SortingState>(
+        () => (sorting ? [{ id: sorting.columnKey, desc: sorting.order === -1 }] : []),
+        [sorting]
+    )
+    const onSortingChange = useCallback(
+        (next: SortingState) => {
+            const [first] = next
+            onSort(first ? { columnKey: first.id, order: first.desc ? -1 : 1 } : null)
+        },
+        [onSort]
+    )
+
+    const rowIndexOf = useCallback((row: DataTableRow) => rows.indexOf(row), [rows])
+    const expanded = useMemo(() => {
+        if (!expandable?.isRowExpanded) {
+            return undefined
+        }
+        const state: Record<string, boolean> = {}
+        rows.forEach((row, index) => {
+            if (expandable.isRowExpanded?.(row, index)) {
+                state[String(index)] = true
+            }
+        })
+        return state
+    }, [expandable, rows])
+    const onExpandedChange = useCallback(
+        (next: Record<string, boolean>) => {
+            rows.forEach((row, index) => {
+                const isOpen = !!expanded?.[String(index)]
+                const shouldOpen = !!next[String(index)]
+                if (shouldOpen && !isOpen) {
+                    expandable?.onRowExpand?.(row, index)
+                } else if (!shouldOpen && isOpen) {
+                    expandable?.onRowCollapse?.(row, index)
+                }
+            })
+        },
+        [rows, expanded, expandable]
+    )
+
+    const table = (
+        <QuillDataTable
+            columns={quillColumns}
+            data={rows}
+            size="sm"
+            fullWidth={expandColumnKey !== undefined}
+            stickyHeader={stickyHeader}
+            className={allowContentScroll ? 'h-full' : undefined}
+            getRowId={(_, index) => String(index)}
+            sorting={quillSorting}
+            onSortingChange={onSortingChange}
+            rowClassName={rowClassName}
+            rowProps={(row) => onRow(row) as React.ComponentProps<'tr'>}
+            renderGroupRow={(row) => row.label ?? null}
+            renderExpandedRow={
+                expandable ? (row) => expandable.expandedRowRender?.(row, rowIndexOf(row)) ?? null : undefined
+            }
+            getRowCanExpand={
+                expandable?.rowExpandable ? (row) => !!expandable.rowExpandable?.(row, rowIndexOf(row)) : undefined
+            }
+            expanded={expanded}
+            onExpandedChange={onExpandedChange}
+            footer={footer}
+            loading={loading && rows.length > 0}
+            empty={loading ? <QuillTableSkeleton label="Loading results" /> : emptyState}
+        />
+    )
+
+    return (
+        <div className="relative flex h-full min-h-0 w-full flex-1 flex-col gap-2">
+            {hogQLEditor}
+            {compactToolbar ? (
+                <>
+                    <QuillDataTableToolbar
+                        left={[...(showFirstRow ? firstRowLeft : []), ...(showSecondRow ? secondRowLeft : [])]}
+                        right={[...(showFirstRow ? firstRowRight : []), ...(showSecondRow ? secondRowRight : [])]}
+                        className={toolbarClassName}
+                    />
+                    {savedFilters}
+                </>
+            ) : (
+                <>
+                    {showFirstRow ? <QuillDataTableToolbar left={firstRowLeft} right={firstRowRight} /> : null}
+                    {savedFilters}
+                    {showFirstRow && showSecondRow ? <Separator /> : null}
+                    {showSecondRow && secondRowLeft.length > 0 && secondRowRight.length > 0 ? (
+                        <QuillDataTableToolbar left={secondRowLeft} right={secondRowRight} />
+                    ) : null}
+                </>
+            )}
+            {belowToolbar}
+            {floatingEditorButton}
+            {showResultsTable ? (
+                <div
+                    data-attr={dataAttr}
+                    className={cn('DataTable relative', allowContentScroll && 'min-h-0 flex-1 overflow-hidden')}
+                >
+                    {badge}
+                    {embedded ? (
+                        table
+                    ) : (
+                        <Card size="sm" flush className="pt-0">
+                            {table}
+                        </Card>
+                    )}
+                </div>
+            ) : null}
+        </div>
+    )
+}

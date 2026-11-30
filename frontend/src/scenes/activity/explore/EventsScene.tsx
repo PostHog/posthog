@@ -2,10 +2,12 @@ import { useActions, useValues } from 'kea'
 
 import { LiveUserCount } from 'lib/components/LiveUserCount'
 import { FEATURE_FLAGS } from 'lib/constants'
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { LemonBanner } from 'lib/lemon-ui/LemonBanner'
 import { LemonButton } from 'lib/lemon-ui/LemonButton'
 import { Link } from 'lib/lemon-ui/Link'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { QuillSurfaceContext } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { ActivitySceneHeader } from 'scenes/activity/ActivitySceneHeader'
 import { FLAG_EVALUATIONS_RETENTION_DAYS } from 'scenes/feature-flags/flagEvaluationsTable'
 import { sceneConfigurations } from 'scenes/scenes'
@@ -32,6 +34,7 @@ export function EventsScene(): JSX.Element {
     const { query, flagCallsNote } = useValues(eventsSceneLogic())
     const { setQuery } = useActions(eventsSceneLogic())
     const { featureFlags } = useValues(featureFlagLogic)
+    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
 
     const dataTableQuery = isDataTableNode(query) ? query : null
     const eventsSource = dataTableQuery && isEventsQuery(dataTableQuery.source) ? dataTableQuery.source : null
@@ -71,36 +74,40 @@ export function EventsScene(): JSX.Element {
                     This list shows feature flag calls from the last {FLAG_EVALUATIONS_RETENTION_DAYS} days.
                 </LemonBanner>
             )}
-            <Query
-                attachTo={eventsSceneLogic()}
-                uniqueKey="events-scene"
-                query={query}
-                setQuery={setQuery}
-                context={{
-                    showOpenEditorButton: true,
-                    extraDataTableQueryFeatures: [QueryFeature.highlightExceptionEventRows],
-                    dataTableMaxPaginationLimit: 200,
-                    // A live-data explorer over captured events, so it keeps the hidden ones selectable.
-                    includeHiddenEvents: true,
-                    dataTableSampleRows: SAMPLE_EVENTS_SOURCE,
-                    // The scene defaults to the last hour, so an empty list is often a narrow window,
-                    // not missing data. Offer the next wider range in one click.
-                    emptyStateDetail:
-                        widerQuery && widerRange ? (
-                            <div className="flex flex-col items-center gap-2">
-                                <span>Try changing the date range, or pick another action, event or breakdown.</span>
-                                <LemonButton
-                                    type="secondary"
-                                    size="small"
-                                    data-attr="events-empty-widen-date-range"
-                                    onClick={() => setQuery(widerQuery)}
-                                >
-                                    {widerRange.label}
-                                </LemonButton>
-                            </div>
-                        ) : undefined,
-                }}
-            />
+            <QuillSurfaceContext.Provider value={todayRailNav}>
+                <Query
+                    attachTo={eventsSceneLogic()}
+                    uniqueKey="events-scene"
+                    query={query}
+                    setQuery={setQuery}
+                    context={{
+                        showOpenEditorButton: true,
+                        extraDataTableQueryFeatures: [QueryFeature.highlightExceptionEventRows],
+                        dataTableMaxPaginationLimit: 200,
+                        // A live-data explorer over captured events, so it keeps the hidden ones selectable.
+                        includeHiddenEvents: true,
+                        dataTableSampleRows: SAMPLE_EVENTS_SOURCE,
+                        // The scene defaults to the last hour, so an empty list is often a narrow window,
+                        // not missing data. Offer the next wider range in one click.
+                        emptyStateDetail:
+                            widerQuery && widerRange ? (
+                                <div className="flex flex-col items-center gap-2">
+                                    <span>
+                                        Try changing the date range, or pick another action, event or breakdown.
+                                    </span>
+                                    <LemonButton
+                                        type="secondary"
+                                        size="small"
+                                        data-attr="events-empty-widen-date-range"
+                                        onClick={() => setQuery(widerQuery)}
+                                    >
+                                        {widerRange.label}
+                                    </LemonButton>
+                                </div>
+                            ) : undefined,
+                    }}
+                />
+            </QuillSurfaceContext.Provider>
         </SceneContent>
     )
 }

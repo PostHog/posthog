@@ -400,3 +400,54 @@ export const StickyColumnAndGrowingRows: Story = {
         )
     },
 }
+
+interface Visit {
+    id: string
+    day?: string
+    page?: string
+    visitor?: string
+    referrer?: string
+}
+
+const visits: Visit[] = [
+    { id: 'day-1', day: 'Monday, June 16' },
+    { id: 'v-1', page: '/pricing', visitor: 'ava@example.com', referrer: 'google.com' },
+    { id: 'v-2', page: '/docs', visitor: 'ben@example.com', referrer: 'news.example.com' },
+    { id: 'day-2', day: 'Sunday, June 15' },
+    { id: 'v-3', page: '/blog', visitor: 'cara@example.com' },
+]
+
+const visitColumns: ColumnDef<Visit>[] = [
+    { accessorKey: 'page', header: 'Page', enableSorting: false, meta: { expand: true } },
+    { accessorKey: 'visitor', header: 'Visitor', enableSorting: false },
+]
+
+// Rows that head a group render across every column, a row with a referrer can show its details below it, and a footer
+// row offers to load more. Toggle "Loading" to see the bar the table shows while new rows load.
+export const GroupsDetailsAndFooter: Story = {
+    render: function Render() {
+        const [loading, setLoading] = React.useState(false)
+        return (
+            <div className="flex flex-col gap-2">
+                <Field orientation="horizontal">
+                    <Checkbox id="loading" checked={loading} onCheckedChange={setLoading} />
+                    <Label htmlFor="loading">Loading</Label>
+                </Field>
+                <DataTable
+                    columns={visitColumns}
+                    data={visits}
+                    fullWidth
+                    getRowId={(row) => row.id}
+                    renderGroupRow={(row) => row.day}
+                    renderExpandedRow={(row) => (
+                        <span className="text-muted-foreground">Referred by {row.referrer}</span>
+                    )}
+                    getRowCanExpand={(row) => !!row.referrer}
+                    footer={<span className="text-xs text-muted-foreground">Showing the first 3 visits</span>}
+                    loading={loading}
+                    className="rounded-md border border-[var(--border)]"
+                />
+            </div>
+        )
+    },
+}

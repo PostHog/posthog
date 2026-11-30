@@ -2,18 +2,18 @@ import './DataTable.scss'
 
 import clsx from 'clsx'
 import { BindLogic, BuiltLogic, LogicWrapper, useActions, useValues } from 'kea'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { PreAggregatedBadge } from 'lib/components/PreAggregatedBadge'
 import { TaxonomicFilterGroupType } from 'lib/components/TaxonomicFilter/types'
-import { TaxonomicPopover } from 'lib/components/TaxonomicPopover/TaxonomicPopover'
 import ViewRecordingButton, { RecordingPlayerType } from 'lib/components/ViewRecordingButton/ViewRecordingButton'
 import { dayjs } from 'lib/dayjs'
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
-import { LemonButton } from 'lib/lemon-ui/LemonButton'
 import { LemonDivider } from 'lib/lemon-ui/LemonDivider'
-import { LemonTable, LemonTableColumn, Sorting } from 'lib/lemon-ui/LemonTable'
+import { LemonTable, Sorting } from 'lib/lemon-ui/LemonTable'
 import { useAttachedLogic } from 'lib/logic/scenes/useAttachedLogic'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
+import { retryImport } from 'lib/utils/retryImport'
 import { InsightEmptyState, InsightErrorState } from 'scenes/insights/EmptyStates'
 import { createMarketingAnalyticsOrderBy } from 'scenes/web-analytics/tabs/marketing-analytics/frontend/logic/utils'
 
@@ -27,6 +27,8 @@ import { TestAccountFilters } from '~/queries/nodes/DataNode/TestAccountFilters'
 import { BackToSource } from '~/queries/nodes/DataTable/BackToSource'
 import { buildSampleTable } from '~/queries/nodes/DataTable/buildSampleTable'
 import { ColumnConfigurator } from '~/queries/nodes/DataTable/ColumnConfigurator/ColumnConfigurator'
+import { DataTableColumnMenu } from '~/queries/nodes/DataTable/DataTableColumnMenu'
+import { ColumnFeature, buildDataTableColumnMenu } from '~/queries/nodes/DataTable/dataTableColumnMenu'
 import { DataTableCount } from '~/queries/nodes/DataTable/DataTableCount'
 import { DataTableExport } from '~/queries/nodes/DataTable/DataTableExport'
 import { DataTableLogicProps, DataTableRow, dataTableLogic } from '~/queries/nodes/DataTable/dataTableLogic'
@@ -35,18 +37,11 @@ import { DataTableSavedFiltersButton } from '~/queries/nodes/DataTable/DataTable
 import { EventRowActions } from '~/queries/nodes/DataTable/EventRowActions'
 import { InsightActorsQueryOptions } from '~/queries/nodes/DataTable/InsightActorsQueryOptions'
 import { QueryFeature } from '~/queries/nodes/DataTable/queryFeatures'
-import { DATETIME_KEYS, getContextColumn, renderColumn } from '~/queries/nodes/DataTable/renderColumn'
+import { getContextColumn, renderColumn } from '~/queries/nodes/DataTable/renderColumn'
 import { renderColumnMeta } from '~/queries/nodes/DataTable/renderColumnMeta'
 import { SavedQueries } from '~/queries/nodes/DataTable/SavedQueries'
 import { TableViewSelector } from '~/queries/nodes/DataTable/TableView/TableViewSelector'
-import {
-    extractExpressionComment,
-    getDataNodeDefaultColumns,
-    orderByForSelectKey,
-    removeAsAlias,
-    removeExpressionComment,
-    sortingForOrderBy,
-} from '~/queries/nodes/DataTable/utils'
+import { orderByForSelectKey, sortingForOrderBy } from '~/queries/nodes/DataTable/utils'
 import { EventName } from '~/queries/nodes/EventsNode/EventName'
 import { EventPropertyFilters } from '~/queries/nodes/EventsNode/EventPropertyFilters'
 import { EventsFilter } from '~/queries/nodes/EventsNode/EventsFilter'
@@ -79,14 +74,9 @@ import { QueryContext } from '~/queries/types'
 import {
     isEventsQuery,
     isGroupsQuery,
-    isHogQLAggregation,
     isInsightActorsQuery,
     isMarketingAnalyticsTableQuery,
     isSessionsQuery,
-    taxonomicEventFilterToHogQL,
-    taxonomicGroupFilterToHogQL,
-    taxonomicPersonFilterToHogQL,
-    taxonomicSessionFilterToHogQL,
 } from '~/queries/utils'
 import { CampaignMappingCellActions } from '~/scenes/web-analytics/tabs/marketing-analytics/frontend/components/CampaignMapping/CampaignMappingCellActions'
 import { getMappableColumn } from '~/scenes/web-analytics/tabs/marketing-analytics/frontend/components/CampaignMapping/mappingUtils'
@@ -100,15 +90,12 @@ import { GroupsSearch } from '../GroupsQuery/GroupsSearch'
 import { DataTableOpenEditor } from './DataTableOpenEditor'
 import { DataTableViewReplays } from './DataTableViewReplays'
 import { ExpandedEventRow } from './ExpandedEventRow'
+import type { DataTableColumn } from './QuillDataTableView'
 import { TableViewSupportedQueryType } from './TableView/tableViewLogic'
 
-export enum ColumnFeature {
-    canSort = 'canSort',
-    canEdit = 'canEdit',
-    canAddColumns = 'canAddColumns',
-    canRemove = 'canRemove',
-    canPin = 'canPin',
-}
+const QuillDataTableView = lazy(() =>
+    retryImport(() => import('./QuillDataTableView')).then((m) => ({ default: m.QuillDataTableView }))
+)
 
 interface DataTableProps {
     uniqueKey?: string | number
@@ -166,6 +153,7 @@ export function DataTable({
     dataAttr,
     attachTo,
 }: DataTableProps): JSX.Element {
+    const quillSurface = useQuillSurface()
     const [uniqueNodeKey] = useState(() => uniqueNode++)
     const [dataKey] = useState(() => `DataNode.${uniqueKey || uniqueNodeKey}`)
     const insightProps: InsightLogicProps<DataTableNode> = context?.insightProps || {
@@ -394,7 +382,7 @@ export function DataTable({
     // Memoized so the columns array keeps its identity between data refreshes: LemonTable derives
     // column groups from it and passes those to every memoized TableRow, so a per-render rebuild
     // here re-renders every row each poll cycle. Intentionally NOT keyed on the response itself.
-    const lemonColumns: LemonTableColumn<DataTableRow, any>[] = useMemo(
+    const lemonColumns: DataTableColumn[] = useMemo(
         () =>
             [
                 ...columnsInLemonTable.map((key, index) => {
@@ -406,6 +394,22 @@ export function DataTable({
                         key !== 'person' &&
                         columnFeatures.includes(ColumnFeature.canSort)
                     const sortableInHeader = sortable && sortOnHeaderClick
+                    const menu =
+                        !isReadOnly && showActions && sourceFeatures.has(QueryFeature.selectAndOrderByColumns)
+                            ? buildDataTableColumnMenu({
+                                  key,
+                                  index,
+                                  query,
+                                  setQuery,
+                                  sourceFeatures,
+                                  columnFeatures,
+                                  columnsInQuery,
+                                  columnsInLemonTable,
+                                  sortable,
+                                  setSorting,
+                                  orderByForKey,
+                              })
+                            : undefined
                     return {
                         dataIndex: key as any,
                         ...renderColumnMeta(key, query, context, { showSortingIndicator: !sortableInHeader }),
@@ -454,292 +458,10 @@ export function DataTable({
                                       return <CampaignMappingCellActions columnName={key} value={value} />
                                   }
                                 : undefined,
-                        more:
-                            !isReadOnly && showActions && sourceFeatures.has(QueryFeature.selectAndOrderByColumns) ? (
-                                <>
-                                    <div className="px-2 py-1 max-w-md">
-                                        <div className="font-mono font-bold truncate">
-                                            {extractExpressionComment(key)}
-                                        </div>
-                                        {extractExpressionComment(key) !== removeExpressionComment(key) && (
-                                            <div className="font-mono truncate">{removeExpressionComment(key)}</div>
-                                        )}
-                                    </div>
-                                    {(isEventsQuery(query.source) || isActorsQuery(query.source)) &&
-                                    DATETIME_KEYS.includes(removeExpressionComment(key)) ? (
-                                        <>
-                                            <LemonDivider />
-                                            <LemonButton
-                                                fullWidth
-                                                data-attr="datatable-toggle-absolute-time"
-                                                onClick={() => {
-                                                    setQuery?.({
-                                                        ...query,
-                                                        showAbsoluteTime: !query.showAbsoluteTime,
-                                                    })
-                                                }}
-                                            >
-                                                {query.showAbsoluteTime ? 'Show relative time' : 'Show absolute time'}
-                                            </LemonButton>
-                                        </>
-                                    ) : null}
-                                    {columnFeatures.includes(ColumnFeature.canEdit) && (
-                                        <>
-                                            <LemonDivider />
-                                            <TaxonomicPopover
-                                                groupType={groupTypes[0]}
-                                                value={key}
-                                                groupTypes={groupTypes}
-                                                metadataSource={query.source}
-                                                renderValue={() => <>Edit column</>}
-                                                type="tertiary"
-                                                fullWidth
-                                                selectingKeyOnly
-                                                onChange={(v, g) => {
-                                                    const hogQl = isActorsQuery(query.source)
-                                                        ? taxonomicPersonFilterToHogQL(g, v)
-                                                        : isSessionsQuery(query.source)
-                                                          ? taxonomicSessionFilterToHogQL(g, v)
-                                                          : taxonomicEventFilterToHogQL(g, v)
-                                                    if (
-                                                        setQuery &&
-                                                        hogQl &&
-                                                        sourceFeatures.has(QueryFeature.selectAndOrderByColumns)
-                                                    ) {
-                                                        // Typecasting to a query type with select and order_by fields.
-                                                        // The actual query may or may not be an events query.
-                                                        const source = query.source as EventsQuery
-                                                        const columns =
-                                                            columnsInLemonTable ?? getDataNodeDefaultColumns(source)
-                                                        const isAggregation = isHogQLAggregation(hogQl)
-                                                        const orderKey = orderByForKey(key)
-                                                        const isOrderBy = source.orderBy?.[0] === orderKey
-                                                        const isDescOrderBy =
-                                                            source.orderBy?.[0] === `${orderKey} DESC` ||
-                                                            source.orderBy?.[0] === `${orderKey}\n DESC`
-                                                        setQuery({
-                                                            ...query,
-                                                            source: {
-                                                                ...source,
-                                                                select: columns
-                                                                    .map((s, i) => (i === index ? hogQl : s))
-                                                                    .filter((c) =>
-                                                                        isAggregation
-                                                                            ? c !== '*' && c !== 'person.$delete'
-                                                                            : true
-                                                                    ),
-                                                                orderBy:
-                                                                    isOrderBy || isDescOrderBy
-                                                                        ? [
-                                                                              isDescOrderBy
-                                                                                  ? `${removeAsAlias(hogQl)}\n DESC`
-                                                                                  : removeAsAlias(hogQl),
-                                                                          ]
-                                                                        : source.orderBy,
-                                                            },
-                                                        })
-                                                    }
-                                                }}
-                                            />
-                                        </>
-                                    )}
-                                    {sortable ? (
-                                        <>
-                                            <LemonDivider />
-                                            <LemonButton
-                                                fullWidth
-                                                data-attr="datatable-sort-asc"
-                                                onClick={() => setSorting({ columnKey: key, order: 1 })}
-                                            >
-                                                Sort ascending
-                                            </LemonButton>
-                                            <LemonButton
-                                                fullWidth
-                                                data-attr="datatable-sort-desc"
-                                                onClick={() => setSorting({ columnKey: key, order: -1 })}
-                                            >
-                                                Sort descending
-                                            </LemonButton>
-                                            <LemonButton
-                                                fullWidth
-                                                data-attr="datatable-reset-sort"
-                                                onClick={() => setSorting(null)}
-                                            >
-                                                Reset sorting
-                                            </LemonButton>
-                                        </>
-                                    ) : null}
-
-                                    {columnFeatures.includes(ColumnFeature.canAddColumns) && (
-                                        <>
-                                            <LemonDivider />
-                                            <TaxonomicPopover
-                                                groupType={groupTypes[0]}
-                                                value=""
-                                                groupTypes={groupTypes}
-                                                metadataSource={query.source}
-                                                placeholder={<span className="not-italic">Add column left</span>}
-                                                data-attr="datatable-add-column-left"
-                                                type="tertiary"
-                                                fullWidth
-                                                onChange={(v, g) => {
-                                                    const hogQl = isActorsQuery(query.source)
-                                                        ? taxonomicPersonFilterToHogQL(g, v)
-                                                        : isGroupsQuery(query.source)
-                                                          ? taxonomicGroupFilterToHogQL(g, v)
-                                                          : isSessionsQuery(query.source)
-                                                            ? taxonomicSessionFilterToHogQL(g, v)
-                                                            : taxonomicEventFilterToHogQL(g, v)
-                                                    if (
-                                                        setQuery &&
-                                                        hogQl &&
-                                                        sourceFeatures.has(QueryFeature.selectAndOrderByColumns)
-                                                    ) {
-                                                        const isAggregation = isHogQLAggregation(hogQl)
-                                                        const source = query.source as EventsQuery
-                                                        const columns =
-                                                            columnsInLemonTable ?? getDataNodeDefaultColumns(source)
-                                                        setQuery({
-                                                            ...query,
-                                                            source: {
-                                                                ...source,
-                                                                select: [
-                                                                    ...columns.slice(0, index),
-                                                                    hogQl,
-                                                                    ...columns.slice(index),
-                                                                ].filter((c) =>
-                                                                    isAggregation
-                                                                        ? c !== '*' && c !== 'person.$delete'
-                                                                        : true
-                                                                ),
-                                                            } as EventsQuery | ActorsQuery,
-                                                        })
-                                                    }
-                                                }}
-                                            />
-                                            <TaxonomicPopover
-                                                groupType={groupTypes[0]}
-                                                value=""
-                                                groupTypes={groupTypes}
-                                                metadataSource={query.source}
-                                                placeholder={<span className="not-italic">Add column right</span>}
-                                                data-attr="datatable-add-column-right"
-                                                type="tertiary"
-                                                fullWidth
-                                                onChange={(v, g) => {
-                                                    const hogQl = isActorsQuery(query.source)
-                                                        ? taxonomicPersonFilterToHogQL(g, v)
-                                                        : isGroupsQuery(query.source)
-                                                          ? taxonomicGroupFilterToHogQL(g, v)
-                                                          : isSessionsQuery(query.source)
-                                                            ? taxonomicSessionFilterToHogQL(g, v)
-                                                            : taxonomicEventFilterToHogQL(g, v)
-                                                    if (
-                                                        setQuery &&
-                                                        hogQl &&
-                                                        sourceFeatures.has(QueryFeature.selectAndOrderByColumns)
-                                                    ) {
-                                                        const isAggregation = isHogQLAggregation(hogQl)
-                                                        const source = query.source as EventsQuery
-                                                        const columns =
-                                                            columnsInLemonTable ?? getDataNodeDefaultColumns(source)
-                                                        setQuery?.({
-                                                            ...query,
-                                                            source: {
-                                                                ...source,
-                                                                select: [
-                                                                    ...columns.slice(0, index + 1),
-                                                                    hogQl,
-                                                                    ...columns.slice(index + 1),
-                                                                ].filter((c) =>
-                                                                    isAggregation
-                                                                        ? c !== '*' && c !== 'person.$delete'
-                                                                        : true
-                                                                ),
-                                                            } as EventsQuery | ActorsQuery,
-                                                        })
-                                                    }
-                                                }}
-                                            />
-                                        </>
-                                    )}
-                                    {columnsInQuery.filter((c) => c !== '*').length > 1 &&
-                                        columnFeatures.includes(ColumnFeature.canRemove) && (
-                                            <>
-                                                <LemonDivider />
-                                                <LemonButton
-                                                    fullWidth
-                                                    status="danger"
-                                                    data-attr="datatable-remove-column"
-                                                    onClick={() => {
-                                                        const cleanColumnKey = removeExpressionComment(key)
-                                                        const newSource: EventsQuery = {
-                                                            ...(query.source as EventsQuery),
-                                                            select: (query.source as EventsQuery).select.filter(
-                                                                (_, i) => i !== index
-                                                            ),
-                                                            // remove the current column from orderBy if it's there
-                                                            orderBy: (
-                                                                query.source as
-                                                                    | EventsQuery
-                                                                    | MarketingAnalyticsTableQuery
-                                                            ).orderBy?.find((orderKey) => {
-                                                                if (
-                                                                    typeof orderKey === 'object' &&
-                                                                    isMarketingAnalyticsTableQuery(query.source)
-                                                                ) {
-                                                                    return orderKey[0] === cleanColumnKey
-                                                                } else if (typeof orderKey === 'string') {
-                                                                    return (
-                                                                        removeExpressionComment(orderKey) ===
-                                                                            cleanColumnKey ||
-                                                                        removeExpressionComment(orderKey) ===
-                                                                            `-${cleanColumnKey}`
-                                                                    )
-                                                                }
-                                                            })
-                                                                ? undefined
-                                                                : (query.source as EventsQuery).orderBy,
-                                                        }
-                                                        const newPinnedColumns = query.pinnedColumns?.filter(
-                                                            (column) => column !== key
-                                                        )
-                                                        setQuery?.({
-                                                            ...query,
-                                                            source: newSource,
-                                                            pinnedColumns: newPinnedColumns,
-                                                        })
-                                                    }}
-                                                >
-                                                    Remove column
-                                                </LemonButton>
-                                            </>
-                                        )}
-                                    {columnFeatures.includes(ColumnFeature.canPin) && (
-                                        <>
-                                            <LemonDivider />
-                                            <LemonButton
-                                                fullWidth
-                                                data-attr="datatable-pin-column"
-                                                onClick={() => {
-                                                    let newPinnedColumns = new Set(query.pinnedColumns ?? [])
-                                                    if (newPinnedColumns.has(key)) {
-                                                        newPinnedColumns.delete(key)
-                                                    } else {
-                                                        newPinnedColumns.add(key)
-                                                    }
-                                                    setQuery?.({
-                                                        ...query,
-                                                        pinnedColumns: Array.from(newPinnedColumns),
-                                                    })
-                                                }}
-                                            >
-                                                {query.pinnedColumns?.includes(key) ? 'Unpin' : 'Pin column'}
-                                            </LemonButton>
-                                        </>
-                                    )}
-                                </>
-                            ) : undefined,
+                        more: menu ? (
+                            <DataTableColumnMenu menu={menu} groupTypes={groupTypes} metadataSource={query.source} />
+                        ) : undefined,
+                        menu,
                     }
                 }),
                 ...(recordingColumnShown
@@ -995,7 +717,7 @@ export function DataTable({
         showCount && sourceFeatures.has(QueryFeature.showCount) ? (
             <DataTableCount key="count" nouns={context?.dataTableNouns} />
         ) : null,
-        shouldShowCount && showElapsedTime ? <LemonDivider vertical={true} key="divider" /> : null,
+        shouldShowCount && showElapsedTime && !quillSurface ? <LemonDivider vertical={true} key="divider" /> : null,
         showElapsedTime ? <ElapsedTime key="elapsed-time" showTimings={showTimings} /> : null,
     ].filter((x) => !!x)
 
@@ -1049,6 +771,139 @@ export function DataTable({
         }
     }
 
+    const tableLoading = responseLoading && !nextDataLoading && !newDataLoading && !context?.externalLoadingIndicator
+    const emptyState =
+        context?.externalLoadingIndicator && responseLoading ? null : responseError ? (
+            sourceFeatures.has(QueryFeature.displayResponseError) ? (
+                <InsightErrorState
+                    query={query}
+                    queryId={responseErrorObject?.queryId ?? queryId}
+                    titleStatus={responseErrorObject?.status}
+                    retryAfterTimestamp={responseErrorObject?.retryAfterTimestamp}
+                    // A cancel is the user's own action: no apology or bug-report guidance
+                    excludeDetail={queryCancelled}
+                    onRetry={() => loadData('force_blocking')}
+                    title={
+                        queryCancelled
+                            ? 'The query was cancelled'
+                            : response && 'error' in response
+                              ? response.error
+                              : responseError
+                    }
+                />
+            ) : (
+                <InsightErrorState
+                    query={query}
+                    titleStatus={responseErrorObject?.status}
+                    retryAfterTimestamp={responseErrorObject?.retryAfterTimestamp}
+                    onRetry={() => loadData('force_blocking')}
+                />
+            )
+        ) : (
+            <InsightEmptyState
+                heading={context?.emptyStateHeading}
+                detail={context?.emptyStateDetail}
+                icon={context?.emptyStateIcon}
+                sampleDataVariant="table"
+                sampleTable={sampleTable}
+                insightProps={insightProps}
+            />
+        )
+    const footer =
+        (dataTableRows ?? []).length > 0 &&
+        (context?.showLoadNextButton || !sourceFeatures.has(QueryFeature.hideLoadNextButton)) &&
+        (!context?.dataTableHideLoadNextWhenComplete || canLoadNextData || nextDataLoading) ? (
+            <LoadNext
+                query={query.source}
+                nouns={context?.dataTableNouns}
+                expectedTotalRows={context?.dataTableExpectedTotalRows}
+            />
+        ) : null
+    const rowClassName = ({ result, label }: DataTableRow): string =>
+        clsx('DataTable__row', {
+            'DataTable__row--highlight_once': result && highlightedRows.has(result),
+            'DataTable__row--category_row': !!label,
+            'border border-x-danger-dark bg-danger-highlight':
+                sourceFeatures.has(QueryFeature.highlightExceptionEventRows) &&
+                result &&
+                (result as any[])[0] &&
+                (result as any[])[0]['event'] === '$exception',
+            DataTable__has_pinned_columns: (query.pinnedColumns ?? []).length > 0,
+        })
+    const hogQLEditor =
+        showHogQLEditor && isHogQLQuery(query.source) && !isReadOnly ? (
+            <HogQLQueryEditor query={query.source} setQuery={setQuerySource} embedded={embedded} />
+        ) : null
+    const preAggregatedBadge = usedWebAnalyticsLazyPrecompute ? (
+        <PreAggregatedBadge
+            variant="precomputed"
+            onDisable={context?.onDisableWebAnalyticsPrecompute}
+            computedAt={preComputedAt}
+            stale={preComputeStale}
+        />
+    ) : usedWebAnalyticsPreAggregatedTables ? (
+        <PreAggregatedBadge variant="preagg" />
+    ) : null
+
+    if (quillSurface) {
+        return (
+            <BindLogic logic={dataTableLogic} props={dataTableLogicProps}>
+                <BindLogic logic={dataNodeLogic} props={dataNodeLogicProps}>
+                    <Suspense fallback={null}>
+                        <QuillDataTableView
+                            key={[...(columnsInResponse ?? []), ...columnsInQuery].join('::')}
+                            hogQLEditor={hogQLEditor}
+                            compactToolbar={!!context?.compactDataTableToolbar}
+                            toolbarClassName={context?.dataTableToolbarClassName}
+                            firstRowLeft={firstRowLeft}
+                            firstRowRight={firstRowRight}
+                            secondRowLeft={secondRowLeft}
+                            secondRowRight={secondRowRight}
+                            showFirstRow={showFirstRow}
+                            showSecondRow={showSecondRow}
+                            savedFilters={
+                                showSavedFilters && uniqueKey ? (
+                                    <DataTableSavedFilters
+                                        uniqueKey={String(uniqueKey)}
+                                        query={query}
+                                        setQuery={setQuery}
+                                    />
+                                ) : null
+                            }
+                            belowToolbar={context?.dataTableBelowToolbar}
+                            floatingEditorButton={
+                                showOpenEditorButton && inlineEditorButtonOnRow === 0 && !isReadOnly ? (
+                                    <div className="absolute right-0 z-10 p-1">{editorButton}</div>
+                                ) : null
+                            }
+                            showResultsTable={!!showResultsTable}
+                            allowContentScroll={context?.dataTableAllowContentScroll}
+                            badge={preAggregatedBadge}
+                            dataAttr={dataAttr}
+                            stickyHeader={!!context?.dataTableStickyHeader}
+                            embedded={embedded}
+                            loading={tableLoading}
+                            columns={lemonColumns}
+                            rows={dataTableRows ?? NO_ROWS}
+                            sorting={sorting}
+                            onSort={setSorting}
+                            expandable={expandableConfig}
+                            rowActions={rowActions}
+                            rowClassName={rowClassName}
+                            onRow={onRow}
+                            pinnedColumns={query.pinnedColumns}
+                            emptyState={emptyState}
+                            footer={footer}
+                            groupTypes={groupTypes}
+                            metadataSource={query.source}
+                        />
+                    </Suspense>
+                    <PersonDeleteModal />
+                </BindLogic>
+            </BindLogic>
+        )
+    }
+
     const compactToolbarLeft = [...(showFirstRow ? firstRowLeft : []), ...(showSecondRow ? secondRowLeft : [])]
     const compactToolbarRight = [...(showFirstRow ? firstRowRight : []), ...(showSecondRow ? secondRowRight : [])]
 
@@ -1056,9 +911,7 @@ export function DataTable({
         <BindLogic logic={dataTableLogic} props={dataTableLogicProps}>
             <BindLogic logic={dataNodeLogic} props={dataNodeLogicProps}>
                 <div className="relative w-full flex flex-col gap-2 flex-1 h-full min-h-0">
-                    {showHogQLEditor && isHogQLQuery(query.source) && !isReadOnly ? (
-                        <HogQLQueryEditor query={query.source} setQuery={setQuerySource} embedded={embedded} />
-                    ) : null}
+                    {hogQLEditor}
                     {context?.compactDataTableToolbar ? (
                         <>
                             {compactToolbarLeft.length > 0 || compactToolbarRight.length > 0 ? (
@@ -1121,27 +974,13 @@ export function DataTable({
                                 context?.dataTableAllowContentScroll && 'min-h-0 flex-1 overflow-hidden'
                             )}
                         >
-                            {usedWebAnalyticsLazyPrecompute ? (
-                                <PreAggregatedBadge
-                                    variant="precomputed"
-                                    onDisable={context?.onDisableWebAnalyticsPrecompute}
-                                    computedAt={preComputedAt}
-                                    stale={preComputeStale}
-                                />
-                            ) : usedWebAnalyticsPreAggregatedTables ? (
-                                <PreAggregatedBadge variant="preagg" />
-                            ) : null}
+                            {preAggregatedBadge}
                             <LemonTable
                                 data-attr={dataAttr}
                                 className="DataTable"
                                 allowContentScroll={context?.dataTableAllowContentScroll}
                                 stickyHeader={context?.dataTableStickyHeader}
-                                loading={
-                                    responseLoading &&
-                                    !nextDataLoading &&
-                                    !newDataLoading &&
-                                    !context?.externalLoadingIndicator
-                                }
+                                loading={tableLoading}
                                 columns={lemonColumns}
                                 tableLayout={context?.tableLayout}
                                 tableStyle={context?.tableStyle}
@@ -1158,71 +997,10 @@ export function DataTable({
                                 sorting={sorting}
                                 onSort={setSorting}
                                 useURLForSorting={false}
-                                emptyState={
-                                    context?.externalLoadingIndicator && responseLoading ? null : responseError ? (
-                                        sourceFeatures.has(QueryFeature.displayResponseError) ? (
-                                            <InsightErrorState
-                                                query={query}
-                                                queryId={responseErrorObject?.queryId ?? queryId}
-                                                titleStatus={responseErrorObject?.status}
-                                                retryAfterTimestamp={responseErrorObject?.retryAfterTimestamp}
-                                                // A cancel is the user's own action: no apology or bug-report guidance
-                                                excludeDetail={queryCancelled}
-                                                onRetry={() => loadData('force_blocking')}
-                                                title={
-                                                    queryCancelled
-                                                        ? 'The query was cancelled'
-                                                        : response && 'error' in response
-                                                          ? response.error
-                                                          : responseError
-                                                }
-                                            />
-                                        ) : (
-                                            <InsightErrorState
-                                                query={query}
-                                                titleStatus={responseErrorObject?.status}
-                                                retryAfterTimestamp={responseErrorObject?.retryAfterTimestamp}
-                                                onRetry={() => loadData('force_blocking')}
-                                            />
-                                        )
-                                    ) : (
-                                        <InsightEmptyState
-                                            heading={context?.emptyStateHeading}
-                                            detail={context?.emptyStateDetail}
-                                            icon={context?.emptyStateIcon}
-                                            sampleDataVariant="table"
-                                            sampleTable={sampleTable}
-                                            insightProps={insightProps}
-                                        />
-                                    )
-                                }
+                                emptyState={emptyState}
                                 expandable={expandableConfig}
-                                rowClassName={({ result, label }) =>
-                                    clsx('DataTable__row', {
-                                        'DataTable__row--highlight_once': result && highlightedRows.has(result),
-                                        'DataTable__row--category_row': !!label,
-                                        'border border-x-danger-dark bg-danger-highlight':
-                                            sourceFeatures.has(QueryFeature.highlightExceptionEventRows) &&
-                                            result &&
-                                            (result as any[])[0] &&
-                                            (result as any[])[0]['event'] === '$exception',
-                                        DataTable__has_pinned_columns: (query.pinnedColumns ?? []).length > 0,
-                                    })
-                                }
-                                footer={
-                                    (dataTableRows ?? []).length > 0 &&
-                                    (context?.showLoadNextButton ||
-                                        !sourceFeatures.has(QueryFeature.hideLoadNextButton)) &&
-                                    (!context?.dataTableHideLoadNextWhenComplete ||
-                                        canLoadNextData ||
-                                        nextDataLoading) ? (
-                                        <LoadNext
-                                            query={query.source}
-                                            nouns={context?.dataTableNouns}
-                                            expectedTotalRows={context?.dataTableExpectedTotalRows}
-                                        />
-                                    ) : null
-                                }
+                                rowClassName={rowClassName}
+                                footer={footer}
                                 nouns={context?.dataTableNouns}
                                 onRow={onRow}
                                 pinnedColumns={query.pinnedColumns}
