@@ -7,6 +7,7 @@ import pyarrow as pa
 import structlog
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
+import botocore.exceptions
 from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential_jitter
 
 from products.data_warehouse.backend.facade.api import get_s3_client
@@ -100,17 +101,27 @@ def _read_first_values(s3: Any, path: str) -> pa.Table:
 
 
 def _is_transient_s3_read_error(exc: BaseException) -> bool:
-    # aiobotocore streams the GetObject body straight from aiohttp; a connection the remote end
-    # drops mid-read never gets s3fs's OSError translation (that only covers a response it got
-    # back in full), so it reaches here as the raw aiohttp error. Re-opening the object starts a
-    # fresh GET and the object itself is untouched, so a retry is safe — the same class of blip
-    # s3/writer.py already retries on the write side.
-    return isinstance(exc, aiohttp.ClientPayloadError | aiohttp.ClientConnectionError)
+    # aiobotocore streams the GetObject body straight from aiohttp. A connection the remote end
+    # drops mid-read, or a read that times out, gets aiobotocore's own translation into a plain
+    # botocore HTTPClientError/ConnectionError (aiobotocore/response.py's StreamingBody.read()).
+    # SSLError is a ConnectionError subclass but usually means a bad certificate, not a blip, so
+    # it is excluded here too, matching s3/writer.py's _is_transient_s3_write_error. aiohttp's
+    # ClientPayloadError is not a ClientConnectionError subclass, so aiobotocore never translates
+    # it; it reaches here raw instead.
+    if isinstance(exc, botocore.exceptions.SSLError):
+        return False
+    if isinstance(exc, botocore.exceptions.HTTPClientError | botocore.exceptions.ConnectionError):
+        return True
+    return isinstance(exc, aiohttp.ClientPayloadError)
 
 
 @retry(
     retry=retry_if_exception(_is_transient_s3_read_error),
-    stop=stop_after_attempt(4),
+    # s3fs already retries each range fetch up to `fs.retries` (5) times for this exact class of
+    # error before it ever reaches here, so a failure that does reach here already outlasted that
+    # budget. This is a small top-up, not a second full retry budget: one extra attempt, re-reading
+    # the whole file fresh, without compounding the cost the way matching s3fs's own count would.
+    stop=stop_after_attempt(2),
     wait=wait_exponential_jitter(initial=1, max=10),
     reraise=True,
 )
