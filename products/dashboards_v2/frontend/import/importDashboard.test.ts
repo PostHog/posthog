@@ -320,6 +320,27 @@ describe('importDashboard', () => {
         expect(statuses(result)).toEqual({ Odd: 'unsupported' })
     })
 
+    it('leaves a New Relic query out when its SQL is longer than a board query can be', () => {
+        const values = Array.from({ length: 30000 }, (_, i) => `'value-${i}'`).join(', ')
+        const widget = {
+            title: 'Huge',
+            visualization: { id: 'viz.line' },
+            rawConfiguration: {
+                nrqlQueries: [
+                    { query: `SELECT count(*) FROM OrderPlaced WHERE plan IN (${values}) TIMESERIES` },
+                    { query: 'SELECT count(*) FROM OrderPlaced TIMESERIES' },
+                ],
+            },
+        }
+        const result = imported({ name: 'Huge', pages: [{ name: 'Page', widgets: [widget] }] })
+
+        expect(byTitle(result)['Huge'].panel.config.query.query).not.toContain('value-0')
+        expect(result.report.tiles[0]).toMatchObject({
+            status: 'partial',
+            reasons: [expect.stringContaining('too long'), expect.stringContaining('1 of its 2 queries')],
+        })
+    })
+
     it('keeps markdown in a New Relic visualization id out of the note heading', () => {
         const widget = { title: 'Odd', visualization: { id: 'viz.x\n```\n# Injected' }, rawConfiguration: {} }
         const result = imported({ name: 'Odd', pages: [{ name: 'Page', widgets: [widget] }] })

@@ -1,7 +1,7 @@
 import type { Dashboard, GridTab, Tile } from '../dashboard/document/dashboardTypes'
 import type { TimeRange } from '../filters/time/timeRangeSchema'
 import type { ChartConfig } from '../panels/chart/chartSpec'
-import type { PanelQuery } from '../query/querySchema'
+import { type PanelQuery, panelQuerySchema } from '../query/querySchema'
 import {
     type ImportResult,
     type TileStatus,
@@ -135,15 +135,21 @@ export function importNewRelic(input: unknown): ImportResult {
                     reasons.push(`${prefix}It asks for a different time range than the chart's first query.`)
                     continue
                 }
+                // Line and bar charts draw the first number of each query, so each column gets its own query.
+                const queriesOut: PanelQuery[] = ((overTime && translation.hogqlPerColumn) || [translation.hogql]).map(
+                    (hogql) => ({ language: 'hogql', query: hogql })
+                )
+                // One query over the board's size limit would fail the whole batch, and every other tile with it.
+                if (!queriesOut.every((query) => panelQuerySchema.safeParse(query).success)) {
+                    failed.push(nrql)
+                    reasons.push(`${prefix}Its SQL is too long for a board query.`)
+                    continue
+                }
                 time = queryTime
                 translation.properties.forEach((property) => report.require('properties', property))
                 reasons.push(...translation.notes)
-                // Line and bar charts draw the first number of each query, so each column gets its own query.
-                for (const hogql of (overTime && translation.hogqlPerColumn) || [translation.hogql]) {
-                    targets.push({
-                        refId: String.fromCharCode(65 + targets.length),
-                        query: { language: 'hogql', query: hogql },
-                    })
+                for (const query of queriesOut) {
+                    targets.push({ refId: String.fromCharCode(65 + targets.length), query })
                 }
             }
 
