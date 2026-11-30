@@ -13,12 +13,9 @@ from rest_framework.response import Response
 from posthog.clickhouse.query_tagging import get_query_tags
 from posthog.cloud_utils import is_cloud
 from posthog.exceptions_capture import capture_exception
-from posthog.scopes import (
-    INTERNAL_API_SCOPE_OBJECTS,
-    scopes_covered_by_legacy_fallback,
-    scopes_not_covered,
-    scopes_within_ceiling,
-)
+from posthog.scopes.ceilings import scopes_within_ceiling
+from posthog.scopes.checks import scopes_covered_by_legacy_fallback, scopes_not_covered
+from posthog.scopes.exposure import INTERNAL_API_SCOPE_OBJECTS
 
 logger = structlog.get_logger(__name__)
 
@@ -155,6 +152,13 @@ class ClickHouseQueryTimeOut(APIException):
     user_safe = True
     status_code = 504
     default_detail = "Query has hit the max execution time before completing. See our docs for how to improve your query performance. You may need to materialize."
+
+
+class ClickHouseUDFTimeOut(ClickHouseQueryTimeOut):
+    # The funnel functions (aggregate_funnel_*) run in a fixed pool of external processes.
+    default_detail = (
+        "The funnel calculation timed out. Shorten the date range or remove some steps, then run the query again."
+    )
 
 
 class ClickHouseQueryMemoryLimitExceeded(APIException):

@@ -1,6 +1,7 @@
 import { z } from 'zod'
 
 import type { Context } from '@/core/context'
+import { SKILL_COMMANDS } from '@/core/skill-commands'
 
 export const PRODUCT_IDS = [
     'product-analytics',
@@ -31,7 +32,8 @@ export const ProductListSchema = z.string().transform((raw, ctx) => {
     const unknown = ids.filter((id) => !ProductIdSchema.safeParse(id).success)
 
     if (ids.length === 0 || unknown.length > 0) {
-        const message = unknown.length > 0 ? `There is no product named ${unknown.join(', ')}.` : 'Name a product.'
+        const message =
+            unknown.length > 0 ? `Unknown product ID: ${unknown.join(', ')}.` : 'Pass at least one product ID.'
         ctx.issues.push({ code: 'custom', input: raw, message })
         return z.NEVER
     }
@@ -42,8 +44,9 @@ export const ProductListSchema = z.string().transform((raw, ctx) => {
 interface ProductInfo {
     label: string
     description: string
-    // Keywords for `hog learn -s` when the product has no `posthog:instrument-<id>` skill.
+    // Keywords for `hog skills search` when the product has no `posthog:instrument-<id>` skill.
     search: string
+    skill?: string
 }
 
 // What setup says about each product. PostHog records a product intent under the id with
@@ -56,13 +59,14 @@ const PRODUCTS: Record<ProductId, ProductInfo> = {
     },
     'web-analytics': {
         label: 'Web analytics',
-        description: 'See traffic, referrers and top pages for your site.',
+        description: 'See traffic, referrers, and top pages for your site.',
         search: 'web analytics',
     },
     'session-replay': {
         label: 'Session replay',
-        description: 'Watch recordings of real sessions in your app.',
+        description: 'Watch recordings of user sessions in your app.',
         search: 'session replay',
+        skill: 'integration-session-replay',
     },
     'feature-flags': {
         label: 'Feature flags',
@@ -73,6 +77,7 @@ const PRODUCTS: Record<ProductId, ProductInfo> = {
         label: 'Experiments',
         description: 'Run A/B tests and see which version wins.',
         search: 'experiments',
+        skill: 'creating-experiments',
     },
     'error-tracking': {
         label: 'Error tracking',
@@ -83,10 +88,11 @@ const PRODUCTS: Record<ProductId, ProductInfo> = {
         label: 'Surveys',
         description: 'Ask users questions inside your app.',
         search: 'surveys',
+        skill: 'creating-surveys',
     },
     'llm-analytics': {
-        label: 'LLM analytics',
-        description: 'Track LLM calls, their costs and their traces.',
+        label: 'AI observability',
+        description: 'Track LLM calls, costs, and traces.',
         search: 'llm analytics',
     },
     'mcp-analytics': {
@@ -123,7 +129,7 @@ export interface Product {
     id: ProductId
     label: string
     description: string
-    // The `hog learn` command for adding the product to an app.
+    // The `hog skills read` or `hog skills search` command for adding the product to an app.
     command: string
 }
 
@@ -136,18 +142,25 @@ export function productIntent(id: ProductId): string {
 }
 
 // `skills` lists the `posthog:instrument-*` skills, or is undefined when they didn't load.
-// Without it, every product points to a search, which works whether or not its skill exists.
+// A product without an instrument skill points to its named skill once the list loads, since both
+// ship in the same skills bundle. Without the list, every product points to a search, which works
+// whether or not its skill exists.
 function productList(skills: readonly string[] | undefined): Product[] {
     const known = new Set(skills)
 
     return PRODUCT_IDS.map((id) => {
-        const { label, description, search } = PRODUCTS[id]
-        const skill = `${INSTRUMENT_PREFIX}${id}`
-        return { id, label, description, command: known.has(skill) ? `hog learn ${skill}` : `hog learn -s "${search}"` }
+        const { label, description, search, skill } = PRODUCTS[id]
+        const instrument = `${INSTRUMENT_PREFIX}${id}`
+        const command = known.has(instrument)
+            ? SKILL_COMMANDS.read(instrument.replace(/^posthog:/, ''))
+            : skill !== undefined && skills !== undefined
+              ? SKILL_COMMANDS.read(skill)
+              : SKILL_COMMANDS.search(search)
+        return { id, label, description, command }
     })
 }
 
-// The skill list downloads like any `hog learn`. A failure leaves every product on a search.
+// The skill list downloads like any `hog skills read`. A failure leaves every product on a search.
 export async function loadProducts(ctx: Context): Promise<Product[]> {
     try {
         const result = await (await ctx.skills()).instrumentSkills()

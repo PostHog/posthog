@@ -191,6 +191,14 @@ export const UI_APPS: Array<{
         uri: EMAIL_TEMPLATE_RESOURCE_URI,
         description: 'Email Template detail view',
         appDir: 'generated/email-template',
+        resourceDomains: [
+            'https://us-media.posthog.com/uploaded_media/',
+            'https://eu-media.posthog.com/uploaded_media/',
+            'https://us.posthog.com/uploaded_media/',
+            'https://eu.posthog.com/uploaded_media/',
+            'https://assets.unlayer.com/projects/275430/',
+            'https://cdn.tools.unlayer.com/social/icons/',
+        ],
     },
     {
         name: 'PostHog Error Details',
@@ -281,6 +289,14 @@ export const UI_APPS: Array<{
         uri: RENDER_UI_RESOURCE_URI,
         description: 'Renders the visualization for a PostHog MCP tool result',
         appDir: 'render-ui',
+        resourceDomains: [
+            'https://us-media.posthog.com/uploaded_media/',
+            'https://eu-media.posthog.com/uploaded_media/',
+            'https://us.posthog.com/uploaded_media/',
+            'https://eu.posthog.com/uploaded_media/',
+            'https://assets.unlayer.com/projects/275430/',
+            'https://cdn.tools.unlayer.com/social/icons/',
+        ],
     },
     {
         name: 'PostHog Session Recording',
@@ -333,7 +349,7 @@ export const UI_APPS: Array<{
     {
         name: 'PostHog Visual Review Snapshots',
         uri: VISUAL_REVIEW_SNAPSHOTS_RESOURCE_URI,
-        description: 'Visual review run snapshots — diff viewer with approve/tolerate actions',
+        description: 'Visual review run snapshots: diff viewer with accept and tolerate actions',
         appDir: 'visual-review-snapshots',
         resourceDomains: [
             'https://s3.us-east-1.amazonaws.com/posthog-cloud-prod-us-east-1-app-assets/visual_review/',

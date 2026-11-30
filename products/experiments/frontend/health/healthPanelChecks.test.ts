@@ -13,7 +13,17 @@ import type { HealthPanelFinding } from './healthPanelFindings'
 const check = (
     key: ExperimentHealthCheckResultApi['key'],
     status: ExperimentHealthCheckResultApi['status']
-): ExperimentHealthCheckResultApi => ({ key, name: key, description: '', status, reason: null, values: {}, rule: null })
+): ExperimentHealthCheckResultApi => ({
+    key,
+    name: key,
+    description: '',
+    status,
+    reason: null,
+    values: {},
+    rule: null,
+    rows: [],
+    as_of: '2026-11-03T10:00:00Z',
+})
 
 const finding = (severity: HealthPanelFinding['severity']): HealthPanelFinding => ({
     code: 'no_metric',
