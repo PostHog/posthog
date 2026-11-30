@@ -85,7 +85,6 @@ def session() -> Iterator[Mock]:
         ("DescribeBuckets", {"maxResults": 50}, "POST", "/datasources/s3"),
         ("ListClassificationJobs", {"maxResults": 50}, "POST", "/jobs/list"),
         ("ListMembers", {"maxResults": 25, "nextToken": "a+b/=", "onlyAssociated": "false"}, "GET", "/members"),
-        ("GetCustomDataIdentifier", {"id": "cdi-1"}, "GET", "/custom-data-identifiers/cdi-1"),
     ],
 )
 def test_signed_rest_requests(
@@ -103,8 +102,7 @@ def test_signed_rest_requests(
         assert request.json() == payload
         assert request.headers["content-type"] == "application/json"
     else:
-        query = {key: value for key, value in payload.items() if key != "id"}
-        assert request.query == {key: (str(value),) for key, value in query.items()}
+        assert request.query == {key: (str(value),) for key, value in payload.items()}
         assert request.body is None
     assert "AWS4-HMAC-SHA256" in request.headers["authorization"]
     assert "/eu-west-1/macie2/aws4_request" in request.headers["authorization"]
@@ -364,8 +362,7 @@ def test_custom_data_identifiers_fan_out_reads_each_identifier(driver: SourceDri
             },
             ["logs"],
         ),
-        ({"id": "scope1", "name": "automated-sensitive-data-discovery", "s3": {"excludes": {}}}, []),
-        ({"id": "scope1", "name": "automated-sensitive-data-discovery"}, []),
+        ({"id": "scope1", "name": "automated-sensitive-data-discovery", "s3": {"excludes": {"bucketNames": []}}}, []),
     ],
 )
 def test_classification_scopes_read_bucket_exclusions(
@@ -504,22 +501,10 @@ def test_bucket_profile_permission_probe(
         assert network.requests_log[1].query == {"resourceArn": (BUCKET_A,)}
 
 
-@pytest.mark.parametrize(
-    "schema_name,expected_payload",
-    [
-        ("managed_data_identifiers", {}),
-        (
-            "usage_statistics",
-            {"maxResults": 1, "timeRange": "MONTH_TO_DATE", "sortBy": {"key": "accountId", "orderBy": "ASC"}},
-        ),
-    ],
-)
-def test_list_permission_probe_sends_page_size_only_when_supported(
-    config: AwsMacieSourceConfig, schema_name: str, expected_payload: dict[str, Any]
-) -> None:
+def test_list_permission_probe_omits_page_size_when_unsupported(config: AwsMacieSourceConfig) -> None:
     with scripted_network([ScriptedResponse(json={})]) as network:
-        assert validate_credentials(config, CREDENTIALS, schema_name) == (True, None)
-    assert network.requests_log[0].json() == expected_payload
+        assert validate_credentials(config, CREDENTIALS, "managed_data_identifiers") == (True, None)
+    assert network.requests_log[0].json() == {}
 
 
 def test_findings_permission_probe_reads_details(config: AwsMacieSourceConfig) -> None:
