@@ -370,7 +370,6 @@ macro_rules! ctx_log {
             content_encoding = ?ctx.content_encoding,
             client_ip = %ctx.client_ip,
             method = %ctx.method,
-            query = ?ctx.raw_query,
             path = %ctx.path,
             $($rest)+
         )

@@ -49,8 +49,8 @@ impl<'a> MakeWriter<'a> for LogBuffer {
     }
 }
 
-fn v1_request(authorization: &str) -> axum::http::request::Builder {
-    Request::post(CAPTURE_V1_PATH)
+fn v1_request(uri: &str, authorization: &str) -> axum::http::request::Builder {
+    Request::post(uri)
         .header("Authorization", authorization)
         .header("Content-Type", "application/json")
         .header("X-Forwarded-For", "127.0.0.1")
@@ -80,11 +80,15 @@ fn otel_request() -> Request<Body> {
         .unwrap()
 }
 
-fn v1_with_all_headers(authorization: &str) -> Request<Body> {
-    v1_request(authorization)
+fn v1_with_all_headers(uri: &str, authorization: &str) -> Request<Body> {
+    v1_request(uri, authorization)
         .header(POSTHOG_REQUEST_ID, "0195ea43-5a3c-7c3a-8f2e-1b2c3d4e5f60")
         .body(Body::from("{}"))
         .unwrap()
+}
+
+fn v1_key_in_query() -> String {
+    format!("{CAPTURE_V1_PATH}?api_key={PERSONAL_API_KEY}")
 }
 
 #[rstest]
@@ -93,11 +97,21 @@ fn v1_with_all_headers(authorization: &str) -> Request<Body> {
 #[case::otel(CaptureMode::Ai, otel_request())]
 #[case::v1_rejected_token(
     CaptureMode::Events,
-    v1_with_all_headers(&format!("Bearer {PERSONAL_API_KEY}"))
+    v1_with_all_headers(CAPTURE_V1_PATH, &format!("Bearer {PERSONAL_API_KEY}"))
 )]
 #[case::v1_accepted_token(
     CaptureMode::Events,
-    v1_with_all_headers(&format!("Bearer {LEGACY_PERSONAL_API_KEY}"))
+    v1_with_all_headers(CAPTURE_V1_PATH, &format!("Bearer {LEGACY_PERSONAL_API_KEY}"))
+)]
+#[case::v1_query_on_header_error(
+    CaptureMode::Events,
+    v1_request(&v1_key_in_query(), "Bearer phc_log_redaction_token")
+        .body(Body::from("{}"))
+        .unwrap()
+)]
+#[case::v1_query_on_request_error(
+    CaptureMode::Events,
+    v1_with_all_headers(&v1_key_in_query(), "Bearer phc_log_redaction_token")
 )]
 #[tokio::test]
 async fn request_credentials_stay_out_of_logs(

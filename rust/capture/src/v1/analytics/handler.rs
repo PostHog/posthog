@@ -30,9 +30,7 @@ pub async fn handle_request(
         method.clone(),
         static_path,
     )
-    .map_err(|err| {
-        log_and_return_header_error(err, &headers, &ip, raw_query.as_deref(), &method, &path)
-    })?;
+    .map_err(|err| log_and_return_header_error(err, &headers, &ip, &method, &path))?;
 
     ctx_log!(Level::DEBUG, context, "handle_request called");
 
@@ -129,7 +127,6 @@ fn log_and_return_header_error(
     err: v1::Error,
     headers: &HeaderMap,
     ip: &InsecureClientIp,
-    raw_query: Option<&str>,
     method: &Method,
     path: &MatchedPath,
 ) -> v1::Error {
@@ -153,7 +150,6 @@ fn log_and_return_header_error(
             content_encoding = %content_encoding,
             client_ip = %ip.0,
             method = %method,
-            query = ?raw_query,
             path = %path.as_str(),
             "{}", msg
         ),
@@ -167,7 +163,6 @@ fn log_and_return_header_error(
             content_encoding = %content_encoding,
             client_ip = %ip.0,
             method = %method,
-            query = ?raw_query,
             path = %path.as_str(),
             "{}", msg
         ),
