@@ -1,14 +1,13 @@
 import json
 import asyncio
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
 
 from posthog.test.base import BaseTest, ClickhouseTestMixin
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 from django.test import SimpleTestCase
 
@@ -66,21 +65,31 @@ def _index() -> CatalogIndex:
     )
 
 
-def _reply(text: str) -> SimpleNamespace:
-    return SimpleNamespace(content=[SimpleNamespace(type="text", text=text)])
+def _reply(text: str | None) -> SimpleNamespace:
+    return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=text))])
+
+
+def _client(create: Callable[..., Awaitable[SimpleNamespace]]) -> SimpleNamespace:
+    return SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
 
 
 class _Gateway:
-    def __init__(self, calls_with_consent: int, first_draft_reply: str = "") -> None:
+    def __init__(self, calls_with_consent: int, first_draft_reply: str = "", first_merge_reply: str = "") -> None:
         self.calls: list[str] = []
         self.calls_with_consent = calls_with_consent
         self.first_draft_reply = first_draft_reply
-        self.messages = SimpleNamespace(create=self._create, stream=self._stream)
+        self.first_merge_reply = first_merge_reply
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
 
     async def consent_holds(self) -> bool:
         return len(self.calls) < self.calls_with_consent
 
-    async def _create(self, **_: Any) -> SimpleNamespace:
+    async def _create(self, **request: Any) -> SimpleNamespace:
+        if "same" in request["response_format"]["json_schema"]["schema"]["properties"]:
+            self.calls.append("merge check")
+            if self.first_merge_reply and self.calls.count("merge check") == 1:
+                return _reply(self.first_merge_reply)
+            return _reply(json.dumps({"same": [["1", "2", "3"]]}))
         self.calls.append("draft")
         if self.first_draft_reply and len(self.calls) == 1:
             return _reply(self.first_draft_reply)
@@ -89,16 +98,6 @@ class _Gateway:
                 {"keep": True, "name": "revenue", "description": "d", "definition": "SELECT 1", "merge_key": "revenue"}
             )
         )
-
-    @asynccontextmanager
-    async def _stream(self, **_: Any) -> AsyncIterator[SimpleNamespace]:
-        self.calls.append("merge check")
-        reply = _reply(json.dumps({"same": [["1", "2", "3"]]}))
-
-        async def final_message() -> SimpleNamespace:
-            return reply
-
-        yield SimpleNamespace(get_final_message=final_message)
 
 
 class TestMeasureFolder(SimpleTestCase):
@@ -256,26 +255,39 @@ class TestProposalDrafts(SimpleTestCase):
             (
                 "a_readable_second_reply_gives_the_draft",
                 [
-                    "Keep it.",
-                    '{"keep": true, "name": "revenue", "description": "d", "definition": "SELECT 1", "merge_key": "r"}',
+                    _reply("Keep it."),
+                    _reply(
+                        '{"keep": true, "name": "revenue", "description": "d", "definition": "SELECT 1", "merge_key": "r"}'
+                    ),
                 ],
                 ProposalDraft(name="revenue", description="d", definition="SELECT 1", merge_key="r"),
             ),
-            ("not_json_twice", ["Keep it.", "Keep it."], None),
-            ("cut_off_twice", ['{"keep": true, "name": "revenue", "definition": "SELECT'] * 2, None),
+            ("not_json_twice", [_reply("Keep it.")] * 2, None),
+            ("cut_off_twice", [_reply('{"keep": true, "name": "revenue", "definition": "SELECT')] * 2, None),
+            (
+                "a_refused_reply_without_content",
+                [
+                    _reply(None),
+                    _reply(
+                        '{"keep": true, "name": "revenue", "description": "d", "definition": "SELECT 1", "merge_key": "r"}'
+                    ),
+                ],
+                ProposalDraft(name="revenue", description="d", definition="SELECT 1", merge_key="r"),
+            ),
+            ("no_choice_twice", [SimpleNamespace(choices=[])] * 2, None),
         ]
     )
     def test_an_unreadable_reply_is_asked_once_more_and_never_reads_as_noise(
-        self, _name: str, replies: list[str], expected: ProposalDraft | None
+        self, _name: str, replies: list[SimpleNamespace], expected: ProposalDraft | None
     ) -> None:
         answers = iter(replies)
         events: list[str] = []
 
         async def create(**_: Any) -> SimpleNamespace:
             events.append("model call")
-            return SimpleNamespace(content=[SimpleNamespace(type="text", text=next(answers))])
+            return next(answers)
 
-        client = SimpleNamespace(messages=SimpleNamespace(create=create))
+        client = _client(create)
         group = UncoveredGroup(
             fingerprint_digest="a",
             measure="revenue",
@@ -342,14 +354,14 @@ class TestProposalDrafts(SimpleTestCase):
 
     @parameterized.expand(
         [
-            ("different_numbers", {"same": []}, {}),
-            ("two_spellings_of_one_number", {"same": [["2", "1"]]}, {"b": "a"}),
-            ("an_id_in_two_sets_counts_once", {"same": [["1", "2"], ["2", "3"]]}, {"b": "a"}),
-            ("unreadable_reply", ValueError("The reply holds no JSON object"), {}),
+            ("different_numbers", '{"same": []}', {}),
+            ("two_spellings_of_one_number", '{"same": [["2", "1"]]}', {"b": "a"}),
+            ("an_id_in_two_sets_counts_once", '{"same": [["1", "2"], ["2", "3"]]}', {"b": "a"}),
+            ("unreadable_reply", "They all match.", {}),
         ]
     )
     def test_the_merge_check_merges_only_the_groups_it_names(
-        self, _name: str, reply: dict[str, Any] | Exception, expected: dict[str, str]
+        self, _name: str, reply: str, expected: dict[str, str]
     ) -> None:
         candidates = [
             UncoveredGroup(
@@ -365,13 +377,16 @@ class TestProposalDrafts(SimpleTestCase):
             )
             for digest in ("a", "b", "c")
         ]
-        ask = AsyncMock(side_effect=reply) if isinstance(reply, Exception) else AsyncMock(return_value=reply)
+        prompts: list[str] = []
 
-        with patch.object(usage_uncovered, "ask_model_json", ask):
-            merges = asyncio.run(confirm_merges(MagicMock(), candidates))
+        async def create(**request: Any) -> SimpleNamespace:
+            prompts.append(request["messages"][-1]["content"])
+            return _reply(reply)
+
+        merges = asyncio.run(confirm_merges(_client(create), candidates, heartbeat=lambda: None))  # type: ignore[arg-type]
 
         assert merges == expected
-        assert ask.call_args.kwargs["prompt"].count("</measure>") == len(candidates)
+        assert {prompt.count("</measure>") for prompt in prompts} == {len(candidates)}
 
 
 class TestDraftConsent(SimpleTestCase):
@@ -397,7 +412,7 @@ class TestDraftConsent(SimpleTestCase):
             patch.object(usage_uncovered, "_fold_window", AsyncMock(return_value=folded)),
             patch.object(usage_uncovered, "_proposed_metrics", return_value=[]),
             patch.object(usage_uncovered, "write_uncovered_sections") as write,
-            patch.object(usage_uncovered, "build_async_anthropic_client") as build_client,
+            patch.object(usage_uncovered, "build_async_openai_client") as build_client,
             patch.object(usage_uncovered, "draft_proposal", AsyncMock(return_value=draft)),
         ):
             asyncio.run(
@@ -412,10 +427,18 @@ class TestDraftConsent(SimpleTestCase):
 
     @parameterized.expand(
         [
-            ("consent_stays", 99, "", ["draft", "draft", "draft", "merge check"], False),
-            ("consent_goes_during_the_drafts", 1, "", ["draft"], True),
-            ("consent_goes_before_the_second_ask", 1, "Keep it.", ["draft"], True),
-            ("consent_goes_before_the_merge_check", 3, "", ["draft", "draft", "draft"], True),
+            ("consent_stays", 99, "", "", ["draft", "draft", "draft", "merge check"], False),
+            ("consent_goes_during_the_drafts", 1, "", "", ["draft"], True),
+            ("consent_goes_before_the_second_ask", 1, "Keep it.", "", ["draft"], True),
+            ("consent_goes_before_the_merge_check", 3, "", "", ["draft", "draft", "draft"], True),
+            (
+                "consent_goes_before_the_second_merge_ask",
+                4,
+                "",
+                "They all match.",
+                ["draft", "draft", "draft", "merge check"],
+                True,
+            ),
         ]
     )
     def test_no_model_call_starts_after_consent_goes_away(
@@ -423,10 +446,11 @@ class TestDraftConsent(SimpleTestCase):
         _name: str,
         calls_with_consent: int,
         first_draft_reply: str,
+        first_merge_reply: str,
         expected_calls: list[str],
         expected_stopped: bool,
     ) -> None:
-        gateway = _Gateway(calls_with_consent, first_draft_reply)
+        gateway = _Gateway(calls_with_consent, first_draft_reply, first_merge_reply)
         candidates = [
             UncoveredGroup(
                 fingerprint_digest=digest,
@@ -486,7 +510,7 @@ class TestDraftConsent(SimpleTestCase):
             ),
             patch.object(usage_uncovered, "_proposed_metrics", return_value=[]),
             patch.object(usage_uncovered, "write_uncovered_sections") as write,
-            patch.object(usage_uncovered, "build_async_anthropic_client"),
+            patch.object(usage_uncovered, "build_async_openai_client"),
             patch.object(usage_uncovered, "draft_proposal", AsyncMock(side_effect=draft_or_fail)),
             patch.object(usage_uncovered, "readable_sql", lambda sql: f"readable {sql}"),
         ):
