@@ -1,7 +1,6 @@
 from collections import Counter
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from django.db import transaction
 from django.utils import timezone
 
 import structlog
@@ -36,13 +35,13 @@ from products.replay_vision.backend.models.replay_observation import (
     ObservationVerdict,
     ReplayObservation,
 )
-from products.replay_vision.backend.models.replay_observation_label import ReplayObservationLabel
 from products.replay_vision.backend.models.replay_observation_request import (
     ObservationRequestSource,
     ReplayObservationRequest,
 )
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerType
 from products.replay_vision.backend.observation_formatting import format_line, plain_snippet, read_output
+from products.replay_vision.backend.observation_labels import RATED_EVENT, rate_observation
 from products.replay_vision.backend.observation_requests import (
     InlineScanSpec,
     RequestSessionState,
@@ -2149,43 +2148,14 @@ class LabelReplayVisionObservationTool(ReplayVisionGatesMixin, MaxTool):
         if observation is None:
             return _observation_not_found(observation_id)
         cleaned_feedback = (feedback or "").strip()[:MAX_FEEDBACK_LENGTH]
-        # One shared label per observation, like the API: a second rating replaces the first. Atomic
-        # because the one-to-one turns two concurrent labels into an IntegrityError rather than a retry.
-        with transaction.atomic():
-            # The same parent lock the API path takes. Without it the `previous` read can land before a
-            # concurrent rater commits, and this path then reports a change that never happened.
-            ReplayObservation.objects.select_for_update().only("pk").filter(
-                pk=observation.pk, team_id=observation.team_id
-            ).first()
-            previous = (
-                ReplayObservationLabel.objects.filter(observation=observation, team_id=observation.team_id)
-                .values("is_correct", "feedback")
-                .first()
-            )
-            label, is_new = ReplayObservationLabel.objects.update_or_create(
-                observation=observation,
-                team_id=observation.team_id,
-                defaults={
-                    "is_correct": is_correct,
-                    "feedback": cleaned_feedback,
-                    "created_by": self._user,
-                },
-            )
-        verdict_changed = previous is None or previous["is_correct"] != label.is_correct
-        feedback_changed = previous is None or previous["feedback"] != label.feedback
-        # Same gate as the API path, so a re-rate that changes nothing does not count a second time.
-        if verdict_changed or feedback_changed:
+        rating = rate_observation(
+            observation=observation, user=self._user, is_correct=is_correct, feedback=cleaned_feedback
+        )
+        if rating.changed:
             report_user_action(
                 self._user,
-                "replay_vision_observation_rated",
-                {
-                    "observation_id": str(observation.id),
-                    "scanner_id": str(observation.scanner_id),
-                    "is_correct": label.is_correct,
-                    "has_feedback": bool(label.feedback),
-                    "is_new": is_new,
-                    "verdict_changed": verdict_changed,
-                },
+                RATED_EVENT,
+                rating.event_properties,
                 team=self._team,
                 analytics_props={"source": EventSource.POSTHOG_AI},
             )
