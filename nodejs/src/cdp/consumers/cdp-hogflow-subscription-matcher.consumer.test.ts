@@ -460,7 +460,9 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
                     await jest.advanceTimersByTimeAsync(30_000)
                     expect(await parsed()).toBe(0)
                 } else {
-                    await jest.advanceTimersByTimeAsync(30_000)
+                    await jest.advanceTimersByTimeAsync(20_000)
+                    expect(connect).not.toHaveBeenCalled()
+                    await jest.advanceTimersByTimeAsync(10_000)
                     await started
                     expect(connect).toHaveBeenCalled()
                     expect(await parsed()).toBe(0)
