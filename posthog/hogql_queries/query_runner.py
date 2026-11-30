@@ -199,7 +199,10 @@ from posthog.event_usage import AnalyticsProps, EventSource, groups, report_team
 from posthog.exceptions import APIQueriesBudgetExceeded, QueryRanConcurrently
 from posthog.exceptions_capture import capture_exception
 from posthog.git import get_git_commit_short
-from posthog.hogql_queries.access_controlled_resources import queried_access_controlled_resources
+from posthog.hogql_queries.access_controlled_resources import (
+    legacy_result_read_scopes,
+    queried_access_controlled_resources,
+)
 from posthog.hogql_queries.dashboard_v2_batch_scope import DASHBOARD_V2_BATCH_ONLY_KINDS, in_dashboard_v2_batch
 from posthog.hogql_queries.phase_times import compute_phase_times
 from posthog.hogql_queries.query_failure_handling import (
@@ -3756,9 +3759,7 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
         Labelling it as reading nothing would let whoever publishes it, such as a notebook run, stamp
         it ungated for good. An unparseable query could read anything, so it is held to every gated resource.
         """
-        gated = set(access_controlled_posthog_tables().values())
-        queried = queried_access_controlled_resources(self.query, self.team)
-        return sorted(gated if queried is None else queried & gated)
+        return legacy_result_read_scopes(self.query, self.team)
 
     def _denies_cached_read_scopes(self, read_scopes: Collection[str]) -> bool:
         """True when this run's principal may not read a `posthog.*` table the cached result was computed from."""

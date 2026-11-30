@@ -10,7 +10,7 @@ import dataclasses
 import pickletools
 from collections import defaultdict
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
-from contextvars import ContextVar
+from contextvars import ContextVar, Token
 from datetime import UTC, datetime
 from functools import cache, lru_cache
 from types import MappingProxyType
@@ -820,6 +820,15 @@ def credential_denied_scopes(scopes: Collection[str]) -> Iterator[None]:
 
 def current_credential_denied_scopes() -> frozenset[str]:
     return _credential_denied_scopes.get()
+
+
+def set_credential_denied_scopes(scopes: Collection[str]) -> Token[frozenset[str]]:
+    """The token form of `credential_denied_scopes`, for a request lifecycle that sets and resets in different hooks."""
+    return _credential_denied_scopes.set(frozenset(scopes))
+
+
+def reset_credential_denied_scopes(token: Token[frozenset[str]]) -> None:
+    _credential_denied_scopes.reset(token)
 
 
 def denied_posthog_table_scopes(
