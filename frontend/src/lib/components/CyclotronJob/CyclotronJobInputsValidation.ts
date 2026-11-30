@@ -20,7 +20,8 @@ const GLOBAL_ROOTS = 'event|person|groups|inputs|source|project'
 // literal JSON key that happens to be named after a global (`{"event": "pageview"}`).
 const GLOBAL_REFERENCE = `\\b(${GLOBAL_ROOTS})\\s*[.\\[]`
 
-const HOG_DICT_LITERAL = /^\s*(['"])(?:\\.|(?!\1)[^\\])*\1\s*:/
+// `{{'plan': person.properties.plan}}` in a Hog field is a dictionary literal inside a Hog expression, not Liquid output.
+const HOG_DICT_LITERAL = /^\{\{\s*(['"])[^'"]*\1\s*:/
 
 export const TEMPLATING_MISMATCH_WARNINGS = {
     // Hog single-brace expression authored in a Liquid field — rendered literally.
@@ -69,11 +70,12 @@ const detectTemplatingMismatch = (value: unknown, language: 'hog' | 'liquid'): s
     // Hog field. Beyond `{{ global.… }}`, a pipe filter inside double braces (`{{ x | upcase }}`)
     // or a `{% … %}` tag is unambiguously Liquid regardless of what it references — Hog has no
     // single-pipe operator and no percent tags, so these fail Hog compilation at activation.
-    const globalReference = new RegExp(GLOBAL_REFERENCE)
-    const looksLikeLiquidOutput = Array.from(value.matchAll(/\{\{([^{}]*)\}\}/g)).some(
-        ([, inner]) => globalReference.test(inner) && !HOG_DICT_LITERAL.test(inner)
-    )
-    if (looksLikeLiquidOutput || /\{\{[^{}]*\|[^{}]*\}\}/.test(value) || /\{%[\s\S]*?%\}/.test(value)) {
+    const liquidOutputs = value.match(new RegExp(`\\{\\{[^}]*${GLOBAL_REFERENCE}[^}]*\\}\\}`, 'g')) ?? []
+    if (
+        liquidOutputs.some((output) => !HOG_DICT_LITERAL.test(output)) ||
+        /\{\{[^{}]*\|[^{}]*\}\}/.test(value) ||
+        /\{%[\s\S]*?%\}/.test(value)
+    ) {
         return TEMPLATING_MISMATCH_WARNINGS.liquidSyntaxInHogField
     }
 }
@@ -137,34 +139,38 @@ const eachStringLeaf = (
     }
 }
 
-const scanCache = new Map<string, string | undefined>()
-const SCAN_CACHE_LIMIT = 20
+const objectScanCache = new WeakMap<object, Map<string, string | undefined>>()
+const stringScanCache = new Map<string, string | undefined>()
+const STRING_SCAN_CACHE_LIMIT = 100
 
-const serializeForScan = (root: unknown): string | undefined => {
-    try {
-        return JSON.stringify(root)
-    } catch {
-        return undefined
-    }
-}
-
+// Validation reruns on every form change, so an input that did not change keeps its last result.
 const scanStringLeaves = (
     root: unknown,
     scanKey: string,
     visit: (leaf: string, getPath: () => string) => string | undefined
 ): string | undefined => {
-    const serialized = typeof root === 'string' ? `s${root}` : serializeForScan(root)
-    if (serialized === undefined) {
+    if (root !== null && typeof root === 'object') {
+        let results = objectScanCache.get(root)
+        if (!results) {
+            results = new Map()
+            objectScanCache.set(root, results)
+        }
+        if (!results.has(scanKey)) {
+            results.set(scanKey, eachStringLeaf(root, visit))
+        }
+        return results.get(scanKey)
+    }
+    if (typeof root !== 'string') {
         return eachStringLeaf(root, visit)
     }
-    const cacheKey = `${scanKey}\u0000${serialized}`
-    if (!scanCache.has(cacheKey)) {
-        if (scanCache.size >= SCAN_CACHE_LIMIT) {
-            scanCache.clear()
+    const cacheKey = `${scanKey}\u0000${root}`
+    if (!stringScanCache.has(cacheKey)) {
+        if (stringScanCache.size >= STRING_SCAN_CACHE_LIMIT) {
+            stringScanCache.clear()
         }
-        scanCache.set(cacheKey, eachStringLeaf(root, visit))
+        stringScanCache.set(cacheKey, eachStringLeaf(root, visit))
     }
-    return scanCache.get(cacheKey)
+    return stringScanCache.get(cacheKey)
 }
 
 const detectInputWarning = (

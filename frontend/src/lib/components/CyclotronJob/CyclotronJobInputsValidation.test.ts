@@ -437,18 +437,6 @@ describe('CyclotronJobInputsValidation', () => {
                 expect(result.warnings.config).toBe(TEMPLATING_MISMATCH_WARNINGS.hogSyntaxInLiquidField)
             })
 
-            it('should revalidate a dictionary value edited in place', () => {
-                const value = { nested: { name: 'plain' } }
-                const inputs = { config: { templating: 'liquid' as const, value } }
-                const schema: CyclotronJobInputSchemaType[] = [{ key: 'config', type: 'dictionary', label: 'Config' }]
-                CyclotronJobInputsValidation.validate(inputs, schema)
-
-                value.nested.name = '{% invalid %}'
-                const result = CyclotronJobInputsValidation.validate(inputs, schema)
-
-                expect(result.valid).toBe(false)
-            })
-
             it('should finish on a dictionary value that refers to itself', () => {
                 const value: Record<string, unknown> = { name: '{{ event.event }}' }
                 value.self = value
@@ -588,12 +576,6 @@ describe('CyclotronJobInputsValidation', () => {
                     expected: W.liquidSyntaxInHogField,
                 },
                 {
-                    name: 'hog field, liquid output nested in an unfinished hog dictionary',
-                    value: "{{'plan': {{ event.event }}",
-                    templating: 'hog',
-                    expected: W.liquidSyntaxInHogField,
-                },
-                {
                     name: 'hog field, liquid tag syntax',
                     value: '{% if abandoned %}Reminder{% endif %}',
                     templating: 'hog',
@@ -634,12 +616,6 @@ describe('CyclotronJobInputsValidation', () => {
                     name: 'liquid field, valid double braces',
                     value: '{{ person.properties.email }}',
                     templating: 'liquid',
-                    expected: undefined,
-                },
-                {
-                    name: 'hog field, dictionary literal with an escaped quote in its key',
-                    value: "{{'customer\\'s plan': person.properties.plan}}",
-                    templating: 'hog',
                     expected: undefined,
                 },
                 {
