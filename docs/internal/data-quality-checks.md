@@ -131,6 +131,8 @@ An error row ranks as P2, below a firing insight alert.
 A warning row has the same priority but a lower score, so it is the first to drop when the list is full.
 A check whose query could not run (`errored`) does not appear.
 Both rows open the Data quality tab with the failing filter selected (`/models?tab=data-quality&status=failing`).
+A viewer without warehouse viewer access cannot open that tab, so their rows count only metric checks.
+One metric links to its own Data quality tab, and several metrics link to the catalog's metrics section.
 
 ## Model detail
 

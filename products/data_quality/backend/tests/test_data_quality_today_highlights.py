@@ -6,9 +6,12 @@ from unittest.mock import patch
 
 from django.core.cache import cache
 
+from parameterized import parameterized
+
 from posthog.constants import AvailableFeature
 
 from products.access_control.backend.facade.testing import create_access_control
+from products.data_catalog.backend.facade.api import upsert_metric
 from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
 from products.data_quality.backend.facade.enums import CheckRunStatus, CheckSeverity, CheckType, SubjectType
 from products.data_quality.backend.facade.today_highlights import HIGHLIGHT_SOURCES
@@ -41,6 +44,34 @@ class TestDataQualityTodayHighlights(BaseTest):
             "last_status": CheckRunStatus.FAILED,
         }
         return DataQualityCheck.objects.for_team(self.team.id).create(**{**defaults, **kwargs})
+
+    def _metric_check(self, name: str) -> DataQualityCheck:
+        metric = upsert_metric(
+            team=self.team,
+            user=self.user,
+            name=name,
+            description=name,
+            definition={"kind": "HogQLQuery", "query": "SELECT 1 AS value"},
+        )
+        return self._check(
+            self.orders,
+            subject_type=SubjectType.METRIC,
+            saved_query_id=None,
+            metric_id=metric.id,
+            subject_name=metric.name,
+            check_type=CheckType.CUSTOM_SQL,
+            column_name="",
+            config={"query": "SELECT * FROM {metric} WHERE value < 1"},
+            severity=CheckSeverity.ERROR,
+        )
+
+    def _deny_warehouse(self) -> None:
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save(update_fields=["available_product_features"])
+        create_access_control(team_id=self.team.id, resource="warehouse_objects", access_level="none")
+        cache.clear()
 
     def _find(self) -> list[tuple[str, str, str, str | None]]:
         source = next(s for s in HIGHLIGHT_SOURCES if s.name == "data_quality_failing_checks")
@@ -98,3 +129,31 @@ class TestDataQualityTodayHighlights(BaseTest):
         self._deny_view(self.orders)
 
         self.assertEqual(self._find(), [])
+
+    @parameterized.expand(
+        [
+            (
+                "one_metric",
+                ["revenue"],
+                "Data quality check on ‘revenue’ is failing",
+                "Review it in Data quality",
+                "/data-catalog/metrics/revenue?tab=data-quality",
+            ),
+            (
+                "several_metrics",
+                ["revenue", "signups"],
+                "2 data quality checks are failing",
+                "Review them in the data catalog",
+                "/data-catalog?tab=metrics",
+            ),
+        ]
+    )
+    def test_a_viewer_without_warehouse_access_is_sent_to_the_metrics_they_can_open(
+        self, _name: str, metric_names: list[str], title: str, detail: str, url: str
+    ) -> None:
+        self._check(self.orders, severity=CheckSeverity.ERROR)
+        for name in metric_names:
+            self._metric_check(name)
+        self._deny_warehouse()
+
+        self.assertEqual(self._find(), [("data_quality_failing:error", title, detail, url)])
