@@ -8,6 +8,16 @@ PAGE_SIZE = 1000
 
 
 @dataclass(frozen=True)
+class XmattersChainedFanoutConfig:
+    # A fan-out endpoint in this catalog; its own parent is the root of the chain.
+    parent_name: str
+    # Child path param -> field of the parent row that binds it.
+    resolve_fields: dict[str, str]
+    include_from_parent: list[str]
+    parent_field_renames: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
 class XmattersEndpointConfig:
     name: str
     path: str  # Path under the API base URL, e.g. "/events"
@@ -23,6 +33,10 @@ class XmattersEndpointConfig:
     sort_by: Optional[str] = None
     # Set for per-parent endpoints; the parent is another endpoint in this catalog.
     fanout: Optional[DependentEndpointConfig] = None
+    # Set for endpoints two levels below a top-level listing (groups -> shifts -> members).
+    chained_fanout: Optional[XmattersChainedFanoutConfig] = None
+    # False for endpoints that return a bare JSON array with no pagination.
+    paginated: bool = True
     default_incremental_field: Optional[str] = None
     page_size: int = PAGE_SIZE
 
@@ -204,6 +218,46 @@ XMATTERS_ENDPOINTS: dict[str, XmattersEndpointConfig] = {
             child_params={"membersPerShift": 100},
             child_response_actions=[{"status_code": 404, "action": "ignore"}],
         ),
+    ),
+    "on_call_summary": XmattersEndpointConfig(
+        name="on_call_summary",
+        # Returns a bare array of each shift's active members in escalation order, with no paging.
+        path="/on-call-summary?groups={group_id}",
+        primary_keys=["group_id", "shift_id", "recipient_id", "escalationLevel"],
+        paginated=False,
+        fanout=DependentEndpointConfig(
+            parent_name="groups",
+            resolve_param="group_id",
+            resolve_field="id",
+            include_from_parent=["id"],
+            parent_field_renames={"id": "group_id"},
+            parent_params={"groupType": "ON_CALL"},
+            # The default is 3 recipients per shift; 100 is the documented maximum.
+            child_params={"recipientsPerShift": 100},
+            child_response_actions=[{"status_code": 404, "action": "ignore"}],
+        ),
+    ),
+    "shift_members": XmattersEndpointConfig(
+        name="shift_members",
+        path="/groups/{group_id}/shifts/{shift_id}/members",
+        primary_keys=["group_id", "shift_id", "recipient_id"],
+        chained_fanout=XmattersChainedFanoutConfig(
+            parent_name="group_shifts",
+            resolve_fields={"group_id": "group_id", "shift_id": "id"},
+            include_from_parent=["id", "group_id"],
+            parent_field_renames={"id": "shift_id", "group_id": "group_id"},
+        ),
+    ),
+    "forms": XmattersEndpointConfig(
+        name="forms",
+        path="/forms",
+    ),
+    "changes": XmattersEndpointConfig(
+        name="changes",
+        # `/changes` documents no time filter or sort, so it stays full refresh. Change records
+        # cannot be edited after creation, so `changedAt` is a stable partition key.
+        path="/changes",
+        partition_key="changedAt",
     ),
 }
 

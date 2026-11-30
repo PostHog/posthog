@@ -10,11 +10,15 @@ from requests import Response
 
 from products.warehouse_sources.sources.sdk import (
     ClientConfig,
+    Endpoint,
+    EndpointResource,
     OffsetPaginator,
     Resource,
+    ResponseAction,
     RESTAPIConfig,
     ResumableSourceManager,
     SourceResponse,
+    build_chained_resource,
     build_dependent_resource,
     make_tracked_session,
     rest_api_resource,
@@ -128,10 +132,24 @@ def _normalize_user_delivery(item: dict[str, Any]) -> dict[str, Any]:
     return {**item, "person_id": item["person"]["id"]}
 
 
+def _normalize_on_call_summary(item: dict[str, Any]) -> dict[str, Any]:
+    return {**item, "shift_id": item["shift"]["id"], "recipient_id": item["recipient"]["id"]}
+
+
+def _normalize_shift_member(item: dict[str, Any]) -> dict[str, Any]:
+    return {**item, "recipient_id": item["recipient"]["id"]}
+
+
+def _lift_shift_group_id(item: dict[str, Any]) -> dict[str, Any]:
+    return {**item, "group_id": item["group"]["id"]}
+
+
 _FANOUT_ROW_MAPS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "group_members": _normalize_group_member,
     "on_call": _normalize_on_call,
     "user_deliveries": _normalize_user_delivery,
+    "on_call_summary": _normalize_on_call_summary,
+    "shift_members": _normalize_shift_member,
 }
 
 
@@ -168,9 +186,11 @@ def validate_credentials(
     endpoint).
     """
     config = XMATTERS_ENDPOINTS.get(endpoint) if endpoint else None
-    if config and config.fanout:
-        # A per-parent path needs a parent id, so probe the parent listing instead.
-        config = XMATTERS_ENDPOINTS[config.fanout.parent_name]
+    # A per-parent path needs a parent id, so probe the top-level listing instead.
+    while config and (config.fanout or config.chained_fanout):
+        parent = config.fanout or config.chained_fanout
+        assert parent is not None
+        config = XMATTERS_ENDPOINTS[parent.parent_name]
     path = config.path if config else "/people"
     url = f"{_base_url(subdomain)}{path}?{urlencode({'limit': 1})}"
 
@@ -211,6 +231,10 @@ def _fanout_source(
         historical_at = _historical_at(datetime.now(UTC))
     child_params_extra = {"at": historical_at} if historical_at is not None else None
 
+    child_endpoint_extra: Endpoint = (
+        {"data_selector": "data"} if config.paginated else {"data_selector": "$", "paginator": "single_page"}
+    )
+
     def save_fanout_checkpoint(state: Optional[dict[str, Any]]) -> None:
         if state:
             resumable_source_manager.save_state(
@@ -230,8 +254,10 @@ def _fanout_source(
             # The per-parent endpoints have no server-side time filter, so they are full refresh.
             db_incremental_field_last_value=None,
             parent_endpoint_extra={"data_selector": "data"},
-            child_endpoint_extra={"data_selector": "data"},
+            child_endpoint_extra=child_endpoint_extra,
             child_params_extra=child_params_extra,
+            # The offset paginator sets `limit` itself; an unpaginated child must not get one.
+            page_size_param="limit" if config.paginated else None,
             resume_hook=save_fanout_checkpoint,
             initial_paginator_state=initial_paginator_state,
         ),
@@ -245,6 +271,101 @@ def _fanout_source(
         items=lambda: resource,
         primary_keys=config.primary_keys,
         sort_mode="asc",
+        partition_count=1,
+        partition_size=1,
+        partition_mode="datetime" if config.partition_key else None,
+        partition_format="week" if config.partition_key else None,
+        partition_keys=[config.partition_key] if config.partition_key else None,
+        column_hints=resource.column_hints,
+    )
+
+
+def _list_resource(
+    config: XmattersEndpointConfig,
+    params: dict[str, Any],
+    response_actions: Optional[list[ResponseAction]] = None,
+    include_from_parent: Optional[list[str]] = None,
+    data_map: Optional[Callable[[dict[str, Any]], dict[str, Any]]] = None,
+) -> EndpointResource:
+    endpoint: Endpoint = {
+        "path": config.path,
+        "params": params,
+        "data_selector": "data",
+        "paginator": XmattersPaginator(limit=config.page_size),
+    }
+    if response_actions:
+        endpoint["response_actions"] = response_actions
+    resource: EndpointResource = {
+        "name": config.name,
+        "table_name": config.name,
+        "write_disposition": "replace",
+        "endpoint": endpoint,
+        "table_format": "delta",
+    }
+    if include_from_parent:
+        resource["include_from_parent"] = include_from_parent
+    if data_map is not None:
+        resource["data_map"] = data_map
+    return resource
+
+
+def _chained_fanout_source(
+    config: XmattersEndpointConfig, client_config: ClientConfig, team_id: int, job_id: str
+) -> SourceResponse:
+    """Walk root -> middle fan-out -> child. A chain carries no resume state, so a retry starts over."""
+    chained = config.chained_fanout
+    assert chained is not None
+    middle_config = XMATTERS_ENDPOINTS[chained.parent_name]
+    root_fanout = middle_config.fanout
+    if root_fanout is None:
+        raise ValueError(f"'{chained.parent_name}' does not fan out from a top-level endpoint")
+    root_config = XMATTERS_ENDPOINTS[root_fanout.parent_name]
+
+    root_resource = _list_resource(root_config, dict(root_fanout.parent_params))
+    middle_resource = _list_resource(
+        middle_config,
+        {
+            root_fanout.resolve_param: {
+                "type": "resolve",
+                "resource": root_config.name,
+                "field": root_fanout.resolve_field,
+            },
+        },
+        response_actions=root_fanout.child_response_actions,
+        # Shift rows carry their group as a nested reference; the child path needs its id.
+        data_map=_lift_shift_group_id,
+    )
+    child_resource = _list_resource(
+        config,
+        {
+            param: {"type": "resolve", "resource": middle_config.name, "field": field_name}
+            for param, field_name in chained.resolve_fields.items()
+        },
+        # A shift removed between its listing and this fetch must not fail the run.
+        response_actions=[{"status_code": 404, "action": "ignore"}],
+        include_from_parent=chained.include_from_parent,
+    )
+
+    resource = cast(
+        Resource,
+        build_chained_resource(
+            resources=[root_resource, middle_resource, child_resource],
+            child_name=config.name,
+            parent_name=middle_config.name,
+            parent_field_renames=chained.parent_field_renames,
+            client_config=client_config,
+            team_id=team_id,
+            job_id=job_id,
+        ),
+    )
+    row_map = _FANOUT_ROW_MAPS.get(config.name)
+    if row_map is not None:
+        resource = resource.add_map(row_map)
+
+    return SourceResponse(
+        name=config.name,
+        items=lambda: resource,
+        primary_keys=config.primary_keys,
         partition_count=1,
         partition_size=1,
         partition_mode="datetime" if config.partition_key else None,
@@ -274,6 +395,9 @@ def xmatters_source(
         "auth": {"type": "http_basic", "username": username, "password": password},
         "paginator": XmattersPaginator(limit=PAGE_SIZE),
     }
+
+    if config.chained_fanout is not None:
+        return _chained_fanout_source(config, client_config, team_id, job_id)
 
     if config.fanout is not None:
         return _fanout_source(config, client_config, team_id, job_id, resumable_source_manager)
