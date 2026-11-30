@@ -6,18 +6,15 @@ from uuid import UUID
 
 from django.core.cache import cache
 from django.db import transaction
-from django.db.models import Prefetch
 from django.utils import timezone
 
 import structlog
-from social_django.models import UserSocialAuth
 
 from posthog.egress.limiter.policies import Priority
 from posthog.github.installations import installation_team_ids
 from posthog.integrations import CrossTeamFilter, IntegrationManager
-from posthog.models import Team, User
+from posthog.models import OrganizationMembership, Team, User
 from posthog.models.integration import GitHubIntegration
-from posthog.models.user_integration import UserIntegration
 
 from products.access_control.backend.facade import api as access_control_api
 from products.access_control.backend.facade.contracts import ExternalRoleReference
@@ -32,7 +29,7 @@ from products.signals.backend.github_identity.oauth_sync import (
     IDENTITY_PAGE_SIZE,
     integration_is_github_organization,
     integration_lacks_members_permission,
-    iter_team_github_identity_rows,
+    load_live_oauth_identities,
     org_github_integrations,
     seed_verified_oauth_member_mappings,
 )
@@ -248,22 +245,11 @@ def maybe_enqueue_member_github_mapping_for_active_user(*, team_id: int, user_id
     if has_existing:
         return False
 
-    user = (
-        User.objects.filter(id=user_id, is_active=True)
-        .prefetch_related(
-            Prefetch(
-                "integrations",
-                UserIntegration.objects.filter(kind=UserIntegration.IntegrationKind.GITHUB),
-                to_attr="_prefetched_github_user_integrations",
-            ),
-            Prefetch("social_auth", UserSocialAuth.objects.filter(provider="github")),
-        )
-        .first()
-    )
-    if user is None:
+    if not OrganizationMembership.objects.filter(
+        organization_id=org_id, user_id=user_id, user__is_active=True
+    ).exists():
         return False
-    user._prefetched_github_integrations = iter_team_github_identity_rows([user.id])
-    if user.get_github_login():
+    if load_live_oauth_identities(org_id, user_ids=[user_id]):
         seed_verified_oauth_member_mappings(org_id)
         return False
 

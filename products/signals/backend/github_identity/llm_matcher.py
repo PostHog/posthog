@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-import re
 import json
 from collections.abc import Mapping, Sequence
 from uuid import UUID
@@ -26,7 +25,6 @@ IDENTITY_MATCHING_MODEL = os.getenv("SIGNAL_IDENTITY_LLM_MODEL") or "claude-sonn
 MIN_PROPOSAL_CONFIDENCE = 0.70
 MAX_REASON_CHARS = 300
 _PIPELINE_DISTINCT_ID = "signals_github_identity"
-_AFFINITY_AFFIX_TOKENS = frozenset({"team", "squad", "group", "crew", "org", "eng", "engineering"})
 
 
 @frozen
@@ -214,54 +212,6 @@ def enforce_member_match_invariants(
     return resolutions
 
 
-def _deterministic_member_decisions(
-    github_users: Sequence[GitHubUserDossier],
-    candidate_members: Sequence[OrganizationMemberDossier],
-    rejected_by_login: Mapping[str, frozenset[UUID]],
-) -> list[_LLMMemberDecision]:
-    by_email: dict[str, list[OrganizationMemberDossier]] = {}
-    by_full_name: dict[str, list[OrganizationMemberDossier]] = {}
-    for member in candidate_members:
-        if member.email.strip():
-            by_email.setdefault(member.email.strip().lower(), []).append(member)
-        full_name = f"{member.first_name} {member.last_name}".strip().lower()
-        if full_name and " " in full_name:
-            by_full_name.setdefault(" ".join(full_name.split()), []).append(member)
-
-    decisions: list[_LLMMemberDecision] = []
-    for gh_user in github_users:
-        rejected = rejected_by_login.get(gh_user.github_login, frozenset())
-        if gh_user.public_email:
-            email_matches = [
-                m
-                for m in by_email.get(gh_user.public_email.strip().lower(), [])
-                if m.organization_member_id not in rejected
-            ]
-            if len(email_matches) == 1:
-                decisions.append(
-                    _LLMMemberDecision(
-                        github_login=gh_user.github_login,
-                        organization_member_id=email_matches[0].organization_member_id,
-                        confidence=0.95,
-                        reason="Public GitHub email matches PostHog member email.",
-                    )
-                )
-                continue
-        if gh_user.display_name:
-            norm_name = " ".join(gh_user.display_name.strip().lower().split())
-            name_matches = [m for m in by_full_name.get(norm_name, []) if m.organization_member_id not in rejected]
-            if len(name_matches) == 1:
-                decisions.append(
-                    _LLMMemberDecision(
-                        github_login=gh_user.github_login,
-                        organization_member_id=name_matches[0].organization_member_id,
-                        confidence=0.86,
-                        reason=f"GitHub display name matches {name_matches[0].first_name} {name_matches[0].last_name}.",
-                    )
-                )
-    return decisions
-
-
 def match_github_users_to_members(
     *,
     organization_id: UUID,
@@ -332,77 +282,10 @@ def match_github_users_to_members(
             evaluated_by_llm=True,
         )
     except GatewayNotConfiguredError:
-        fallback_decisions = _deterministic_member_decisions(github_users, candidate_members, rejected_by_login)
-        return enforce_member_match_invariants(
-            github_users=github_users,
-            decisions=fallback_decisions,
-            valid_member_ids=valid_member_ids,
-            rejected_by_login=rejected_by_login,
-            evaluated_by_llm=False,
-        )
+        return []
     except Exception:
         logger.warning("signals.github_identity.member_llm_failed", organization_id=str(organization_id), exc_info=True)
-        fallback_decisions = _deterministic_member_decisions(github_users, candidate_members, rejected_by_login)
-        return enforce_member_match_invariants(
-            github_users=github_users,
-            decisions=fallback_decisions,
-            valid_member_ids=valid_member_ids,
-            rejected_by_login=rejected_by_login,
-            evaluated_by_llm=False,
-        )
-
-
-def _normalize_team_stem(raw: str) -> str:
-    tokens = [t for t in re.split(r"[^a-z0-9]+", raw.lower()) if t]
-    while len(tokens) > 1 and tokens[0] in _AFFINITY_AFFIX_TOKENS:
-        tokens = tokens[1:]
-    while len(tokens) > 1 and tokens[-1] in _AFFINITY_AFFIX_TOKENS:
-        tokens = tokens[:-1]
-    return " ".join(tokens)
-
-
-def _deterministic_team_decisions(
-    teams: Sequence[GitHubTeamDossier],
-    roles: Sequence[PostHogRoleDossier],
-) -> list[_LLMTeamDecision]:
-    by_stem: dict[str, list[PostHogRoleDossier]] = {}
-    for role in roles:
-        stem = _normalize_team_stem(role.name)
-        if stem:
-            by_stem.setdefault(stem, []).append(role)
-
-    decisions: list[_LLMTeamDecision] = []
-    for team in teams:
-        matched_role: PostHogRoleDossier | None = None
-        for candidate_text in (team.name, team.slug):
-            stem = _normalize_team_stem(candidate_text)
-            matches = by_stem.get(stem, []) if stem else []
-            if len(matches) == 1:
-                matched_role = matches[0]
-                break
-        if matched_role is not None:
-            decisions.append(
-                _LLMTeamDecision(
-                    provider_organization_id=team.provider_organization_id,
-                    slug=team.slug,
-                    matched_role_id=matched_role.role_id,
-                    preferred_new_role_name=team.name,
-                    confidence=0.90,
-                    reason=f"GitHub team @{team.provider_organization_id}/{team.slug} matches the {matched_role.name} role name.",
-                )
-            )
-        else:
-            decisions.append(
-                _LLMTeamDecision(
-                    provider_organization_id=team.provider_organization_id,
-                    slug=team.slug,
-                    matched_role_id=None,
-                    preferred_new_role_name=team.name or team.slug,
-                    confidence=0.0,
-                    reason="",
-                )
-            )
-    return decisions
+        return []
 
 
 def enforce_team_role_invariants(
@@ -457,7 +340,7 @@ def match_github_teams_to_roles(
     team_id: int | None,
     teams: Sequence[GitHubTeamDossier],
     candidate_roles: Sequence[PostHogRoleDossier],
-) -> list[TeamRoleResolution]:
+) -> list[TeamRoleResolution] | None:
     if not teams:
         return []
     valid_roles = {r.role_id: r for r in candidate_roles}
@@ -511,9 +394,7 @@ def match_github_teams_to_roles(
         parsed = _LLMTeamBatchResponse.model_validate_json(raw_json)
         return enforce_team_role_invariants(teams=teams, decisions=parsed.teams, valid_roles=valid_roles)
     except GatewayNotConfiguredError:
-        fallback = _deterministic_team_decisions(teams, candidate_roles)
-        return enforce_team_role_invariants(teams=teams, decisions=fallback, valid_roles=valid_roles)
+        return None
     except Exception:
         logger.warning("signals.github_identity.team_llm_failed", organization_id=str(organization_id), exc_info=True)
-        fallback = _deterministic_team_decisions(teams, candidate_roles)
-        return enforce_team_role_invariants(teams=teams, decisions=fallback, valid_roles=valid_roles)
+        return None

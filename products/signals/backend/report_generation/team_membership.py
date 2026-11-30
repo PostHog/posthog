@@ -36,7 +36,6 @@ logger = structlog.get_logger(__name__)
 
 # Matches the vocabulary ``RoleExternalReference.provider`` uses for the same external-group idea.
 GITHUB_PROVIDER = "github"
-POSTHOG_ROLE_PROVIDER = "posthog_role"
 
 
 @frozen

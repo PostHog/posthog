@@ -4,7 +4,6 @@ from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timedelta
-from typing import Any
 from uuid import UUID
 
 from django.db import IntegrityError, transaction
@@ -91,8 +90,8 @@ def _suppress_role_created_trigger() -> Iterator[None]:
         _creating_synced_role.reset(token)
 
 
-def _list_raw_github_org_teams(github: GitHubIntegration) -> list[dict[str, Any]] | None:
-    raw_teams: list[dict[str, Any]] = []
+def _list_raw_github_org_teams(github: GitHubIntegration) -> list[Mapping[str, object]] | None:
+    raw_teams: list[Mapping[str, object]] = []
     offset = 0
     for _ in range(_MAX_TEAM_PAGES):
         try:
@@ -524,15 +523,15 @@ def _reconcile_unmapped_teams(
         areas_by_login=repo_signals.areas_by_login,
         member_id_by_login=_all_member_id_by_login(organization_id),
     )
-    res_by_slug = {
-        r.slug: r
-        for r in match_github_teams_to_roles(
-            organization_id=organization_id,
-            team_id=team_id,
-            teams=team_dossiers,
-            candidate_roles=candidate_roles,
-        )
-    }
+    resolutions = match_github_teams_to_roles(
+        organization_id=organization_id,
+        team_id=team_id,
+        teams=team_dossiers,
+        candidate_roles=candidate_roles,
+    )
+    if resolutions is None:
+        return _UnmappedTeamCounts(created_roles=0, proposed_roles=0)
+    res_by_slug = {r.slug: r for r in resolutions}
     created_roles = 0
     proposed_roles = 0
     for team in unmapped_teams:

@@ -1,11 +1,13 @@
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
 from uuid import UUID
 
 from django.db import IntegrityError, transaction
-from django.db.models import Prefetch
+from django.db.models import Prefetch, Subquery
+from django.db.models.fields.json import KeyTextTransform, KeyTransform
+from django.db.models.functions import Lower
 from django.utils import timezone
 
 from social_django.models import UserSocialAuth
@@ -23,6 +25,13 @@ IDENTITY_PAGE_SIZE = 500
 
 @frozen
 class _OAuthIdentity:
+    github_login: str
+    github_user_id: int | None
+
+
+@frozen
+class LiveOAuthMemberIdentity:
+    membership: OrganizationMembership
     github_login: str
     github_user_id: int | None
 
@@ -127,22 +136,83 @@ def _extract_oauth_github_identity(user: User) -> _OAuthIdentity | None:
     return None
 
 
-def _collect_verified_oauth_by_login(
-    memberships: Sequence[OrganizationMembership],
-) -> dict[str, tuple[OrganizationMembership, int | None]]:
+def load_live_oauth_identities(
+    organization_id: UUID,
+    *,
+    user_ids: Collection[int] | None = None,
+) -> list[LiveOAuthMemberIdentity]:
+    if user_ids is not None and not user_ids:
+        return []
+    qs = OrganizationMembership.objects.filter(organization_id=organization_id, user__is_active=True)
+    if user_ids is not None:
+        qs = qs.filter(user_id__in=set(user_ids))
+    memberships = list(
+        qs.select_related("user")
+        .prefetch_related(
+            Prefetch(
+                "user__integrations",
+                UserIntegration.objects.filter(kind=UserIntegration.IntegrationKind.GITHUB),
+                to_attr="_prefetched_github_user_integrations",
+            ),
+            Prefetch("user__social_auth", UserSocialAuth.objects.filter(provider="github")),
+        )
+        .order_by("user_id")
+    )
+    if not memberships:
+        return []
+
     team_rows_by_user: dict[int, list[IntegrationRecord]] = {m.user_id: [] for m in memberships}
     for integration_row in iter_team_github_identity_rows(list(team_rows_by_user)):
         if integration_row.created_by_id in team_rows_by_user:
             team_rows_by_user[integration_row.created_by_id].append(integration_row)
 
-    verified_by_login: dict[str, tuple[OrganizationMembership, int | None]] = {}
+    identities: list[LiveOAuthMemberIdentity] = []
     for membership in memberships:
         user = membership.user
         user._prefetched_github_integrations = team_rows_by_user[user.id]  # type: ignore[attr-defined]
-        extracted = _extract_oauth_github_identity(user)
-        if extracted is not None:
-            verified_by_login.setdefault(extracted.github_login, (membership, extracted.github_user_id))
-    return verified_by_login
+        if (extracted := _extract_oauth_github_identity(user)) is not None:
+            identities.append(
+                LiveOAuthMemberIdentity(
+                    membership=membership,
+                    github_login=extracted.github_login,
+                    github_user_id=extracted.github_user_id,
+                )
+            )
+    return identities
+
+
+def find_live_oauth_identities_for_logins(
+    organization_id: UUID,
+    logins_lower: frozenset[str],
+) -> dict[str, LiveOAuthMemberIdentity]:
+    if not logins_lower:
+        return {}
+    member_sq = Subquery(OrganizationMembership.objects.filter(organization_id=organization_id).values("user_id"))
+    candidate_user_ids: set[int] = set(
+        UserSocialAuth.objects.filter(provider="github", user_id__in=member_sq)
+        .annotate(_login_lc=Lower(KeyTextTransform("login", "extra_data")))
+        .filter(_login_lc__in=sorted(logins_lower))
+        .values_list("user_id", flat=True)
+    )
+    candidate_user_ids.update(
+        UserIntegration.objects.filter(kind=UserIntegration.IntegrationKind.GITHUB, user_id__in=member_sq)
+        .annotate(_login_lc=Lower(KeyTextTransform("login", KeyTransform("github_user", "config"))))
+        .filter(_login_lc__in=sorted(logins_lower))
+        .values_list("user_id", flat=True)
+    )
+    org_user_ids = list(
+        OrganizationMembership.objects.filter(organization_id=organization_id).values_list("user_id", flat=True)
+    )
+    for row in iter_team_github_identity_rows(org_user_ids):
+        login = row.config.get("connecting_user_github_login")
+        if isinstance(login, str) and row.created_by_id is not None and login.lower() in logins_lower:
+            candidate_user_ids.add(row.created_by_id)
+
+    resolved: dict[str, LiveOAuthMemberIdentity] = {}
+    for identity in load_live_oauth_identities(organization_id, user_ids=candidate_user_ids):
+        if identity.github_login in logins_lower:
+            resolved.setdefault(identity.github_login, identity)
+    return resolved
 
 
 def _update_verified_oauth_row(
@@ -230,23 +300,10 @@ def _upsert_verified_oauth_row(
 
 def seed_verified_oauth_member_mappings(organization_id: UUID) -> int:
     """Sync GitHub OAuth and UserIntegration links into ``GitHubMemberMapping(status=VERIFIED)``."""
-    memberships = list(
-        OrganizationMembership.objects.filter(organization_id=organization_id, user__is_active=True)
-        .select_related("user")
-        .prefetch_related(
-            Prefetch(
-                "user__integrations",
-                UserIntegration.objects.filter(kind=UserIntegration.IntegrationKind.GITHUB),
-                to_attr="_prefetched_github_user_integrations",
-            ),
-            Prefetch("user__social_auth", UserSocialAuth.objects.filter(provider="github")),
-        )
-        .order_by("user_id")
-    )
-    if not memberships:
-        return 0
+    verified_by_login: dict[str, tuple[OrganizationMembership, int | None]] = {}
+    for identity in load_live_oauth_identities(organization_id):
+        verified_by_login.setdefault(identity.github_login, (identity.membership, identity.github_user_id))
 
-    verified_by_login = _collect_verified_oauth_by_login(memberships)
     now = timezone.now()
     verified_count = 0
     with transaction.atomic():

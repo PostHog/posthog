@@ -28,6 +28,7 @@ from posthog.models.user import User
 from posthog.models.user_integration import UserIntegration
 
 from products.signals.backend.contracts import RelevantCommit
+from products.signals.backend.facade.github_identity import likely_github_logins
 from products.signals.backend.report_generation.author_activity import without_inactive_authors
 from products.signals.backend.report_generation.repo_activity import (
     ACTIVITY_WINDOW_DAYS,
@@ -1004,24 +1005,8 @@ def get_org_member_github_logins_by_user_uuid(team_id: int, user_uuids: list[str
     if not org_member_user_ids:
         return {}
 
-    users = User.objects.filter(id__in=org_member_user_ids).prefetch_related(*_github_identity_prefetches())
-    mapped_by_user: dict[int, str] = {
-        user_id: login.lower()
-        for user_id, login in GitHubMemberMapping.objects.filter(
-            organization_id=org_id,
-            organization_member__user_id__in=org_member_user_ids,
-            status__in=[GitHubMemberMapping.Status.VERIFIED, GitHubMemberMapping.Status.CONFIRMED],
-        ).values_list("organization_member__user_id", "github_login")
-        if user_id is not None
-    }
-
-    user_uuid_to_login: dict[str, str] = {}
-    for user in _with_team_github_integrations(users):
-        login = user.get_github_login() or mapped_by_user.get(user.id)
-        if login:
-            user_uuid_to_login[str(user.uuid)] = login.lower()
-
-    return user_uuid_to_login
+    resolved = likely_github_logins(org_member_user_ids, organization_id=org_id, include_proposed=False)
+    return {str(entry.user_uuid): entry.github_login for entry in resolved.values()}
 
 
 MAX_PROJECT_MEMBERS = 200
@@ -1103,7 +1088,7 @@ def list_project_members(
             | Q(last_name__icontains=search)
             | Q(_full_name__icontains=search)
         )
-    users = users.prefetch_related(*_github_identity_prefetches()).order_by("id")
+    users = users.order_by("id")
     if team_slug is None:
         users = users[:limit]
     elif role_team is not None:
@@ -1113,20 +1098,10 @@ def list_project_members(
         # handful of rows. The cap waits for the maintainer ordering, which needs the whole team.
         users = _users_holding_logins(users, team, _logins_on_team(roster, team_slug))
 
-    loaded_users = _with_team_github_integrations(users)
+    loaded_users = list(users)
     loaded_user_ids = [user.id for user in loaded_users]
-    mapped_logins_by_user: dict[int, str] = (
-        {
-            user_id: login.lower()
-            for user_id, login in GitHubMemberMapping.objects.filter(
-                organization_id=team.organization_id,
-                organization_member__user_id__in=loaded_user_ids,
-                status__in=[GitHubMemberMapping.Status.VERIFIED, GitHubMemberMapping.Status.CONFIRMED],
-            ).values_list("organization_member__user_id", "github_login")
-            if user_id is not None
-        }
-        if loaded_user_ids
-        else {}
+    resolved_logins = likely_github_logins(
+        loaded_user_ids, organization_id=team.organization_id, include_proposed=False
     )
     mapped_teams_by_user = resolve_user_mapped_teams(team, loaded_user_ids) if team_slug is None else {}
     role_member_team = (
@@ -1144,8 +1119,8 @@ def list_project_members(
 
     members: list[ProjectMemberIdentity] = []
     for user in loaded_users:
-        raw = user.get_github_login() or mapped_logins_by_user.get(user.id)
-        login = raw.lower() if raw else None
+        mapped_login = resolved_logins.get(user.id)
+        login = mapped_login.github_login if mapped_login is not None else None
         extra_teams = role_member_team if team_slug is not None else mapped_teams_by_user.get(user.id, ())
         members.append(
             ProjectMemberIdentity(

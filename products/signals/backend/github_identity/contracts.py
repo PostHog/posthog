@@ -84,23 +84,6 @@ class GitHubMemberMappingRecord:
 
 
 @frozen
-class AppliedRoleSyncReference:
-    id: UUID
-    provider: str
-    provider_organization_id: str
-    provider_role_id: str
-    provider_role_slug: str | None
-    provider_role_name: str
-    role_id: UUID
-    role_name: str
-    sync_mode: str
-    role_created_by_sync: bool
-    match_reason: str | None
-    orphaned_at: datetime | None
-    last_synced_at: datetime | None
-
-
-@frozen
 class GitHubIdentitySyncOutcome:
     verified_members: int
     proposed_members: int

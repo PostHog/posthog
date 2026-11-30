@@ -14,8 +14,8 @@ from posthog.models.user import User
 from products.access_control.backend.facade.api import (
     ExternalRoleReferenceNotFoundError as ExternalRoleReferenceNotFoundError,
 )
+from products.access_control.backend.facade.contracts import ExternalRoleReference as ExternalRoleReference
 from products.signals.backend.github_identity.contracts import (
-    AppliedRoleSyncReference as AppliedRoleSyncReference,
     GitHubIdentitySyncOutcome as GitHubIdentitySyncOutcome,
     GitHubMemberMappingRecord as GitHubMemberMappingRecord,
     GitHubMemberMappingStatus as GitHubMemberMappingStatus,
@@ -63,31 +63,16 @@ def apply_role_external_reference_sync(
     organization_id: UUID | str,
     reference_id: UUID | str,
     mode: RoleSyncActionMode,
-) -> AppliedRoleSyncReference:
+) -> ExternalRoleReference:
     from products.signals.backend.github_identity.service import (  # noqa: PLC0415 - keep GitHub and LLM clients off facade import path
         ExternalRoleSyncUnavailableError as _ServiceUnavailableError,
         apply_role_external_reference_sync as _apply_sync,
     )
 
     try:
-        updated = _apply_sync(organization_id=organization_id, reference_id=reference_id, mode=mode)
+        return _apply_sync(organization_id=organization_id, reference_id=reference_id, mode=mode)
     except _ServiceUnavailableError as exc:
         raise ExternalRoleSyncUnavailableError(str(exc)) from exc
-    return AppliedRoleSyncReference(
-        id=updated.id,
-        provider=updated.provider,
-        provider_organization_id=updated.provider_organization_id,
-        provider_role_id=updated.provider_role_id,
-        provider_role_slug=updated.provider_role_slug,
-        provider_role_name=updated.provider_role_name,
-        role_id=updated.role_id,
-        role_name=updated.role_name,
-        sync_mode=updated.sync_mode.value,
-        role_created_by_sync=updated.role_created_by_sync,
-        match_reason=updated.match_reason,
-        orphaned_at=updated.orphaned_at,
-        last_synced_at=updated.last_synced_at,
-    )
 
 
 def confirm_github_member_mapping(
@@ -171,7 +156,7 @@ def enqueue_github_identity_webhook(
 
 
 __all__ = [
-    "AppliedRoleSyncReference",
+    "ExternalRoleReference",
     "ExternalRoleReferenceNotFoundError",
     "ExternalRoleSyncUnavailableError",
     "GitHubIdentitySyncOutcome",

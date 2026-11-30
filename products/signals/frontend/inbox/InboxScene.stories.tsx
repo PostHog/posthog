@@ -74,10 +74,6 @@ const sceneMocks = mswDecorator({
         '/api/projects/:id/tasks/repo_routing_rules/': () => [200, []],
         '/api/organizations/:id/roles/': () => [200, { results: [], count: 0 }],
         '/api/organizations/:id/role_external_references/': () => [200, { results: [], count: 0 }],
-        '/api/projects/:id/signals/codeowners_teams/': () => [
-            200,
-            { teams: [], scanned_repository_count: 0, total_repository_count: 0 },
-        ],
         '/api/projects/:id/signals/github_identity/': () => [200, { mappings: [] }],
         '/api/projects/:id/signals/github_identity/pending_self/': () => [200, { mapping: null }],
         '/api/projects/:id/tasks/:taskId': (req) => [200, mockTask(req.params.taskId as string)],

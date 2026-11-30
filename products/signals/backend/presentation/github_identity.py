@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import dataclasses
-from typing import Any, cast
+from typing import cast
 from uuid import UUID
 
 from drf_spectacular.types import OpenApiTypes
@@ -203,7 +203,7 @@ class AppliedRoleSyncResponseSerializer(serializers.Serializer):
     )
 
 
-def _serialize_mapping(record: GitHubMemberMappingRecord) -> dict[str, Any]:
+def _serialize_mapping(record: GitHubMemberMappingRecord) -> dict[str, object]:
     return GitHubMemberMappingSerializer(dataclasses.asdict(record)).data
 
 
@@ -239,7 +239,7 @@ class SignalGitHubIdentityViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSe
         responses={200: GitHubMemberMappingListResponseSerializer},
         operation_id="signals_github_identity_list",
     )
-    def list(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+    def list(self, request: Request, *args: object, **kwargs: object) -> Response:
         org_id = self._canonical_organization_id()
         records = list_github_member_mappings(organization_id=org_id, include_unmatched=False)
         payload = {"mappings": [dataclasses.asdict(record) for record in records]}
@@ -256,7 +256,7 @@ class SignalGitHubIdentityViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSe
         },
         operation_id="signals_github_identity_create",
     )
-    def create(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+    def create(self, request: Request, *args: object, **kwargs: object) -> Response:
         org_id = self._require_org_admin(request)
         serializer = GitHubMemberMappingUpsertSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -290,7 +290,7 @@ class SignalGitHubIdentityViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSe
         },
         operation_id="signals_github_identity_destroy",
     )
-    def destroy(self, request: Request, pk: Any = None, *args: Any, **kwargs: Any) -> Response:
+    def destroy(self, request: Request, pk: str | None = None, *args: object, **kwargs: object) -> Response:
         org_id = self._require_org_admin(request)
         mapping_id = _parse_uuid_pk(pk)
         try:
@@ -308,7 +308,7 @@ class SignalGitHubIdentityViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSe
         operation_id="signals_github_identity_pending_self_retrieve",
     )
     @action(detail=False, methods=["GET"], url_path="pending_self")
-    def pending_self(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+    def pending_self(self, request: Request, *args: object, **kwargs: object) -> Response:
         org_id = self._canonical_organization_id()
         pending = get_pending_member_mapping_for_user(organization_id=org_id, user=cast(User, request.user))
         return Response(
@@ -336,7 +336,7 @@ class SignalGitHubIdentityViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSe
         operation_id="signals_github_identity_confirm_create",
     )
     @action(detail=True, methods=["POST"], url_path="confirm")
-    def confirm(self, request: Request, pk: Any = None, *args: Any, **kwargs: Any) -> Response:
+    def confirm(self, request: Request, pk: str | None = None, *args: object, **kwargs: object) -> Response:
         org_id = self._canonical_organization_id()
         user = cast(User, request.user)
         is_admin = user_can_manage_organization_github_identity(organization_id=org_id, user=user)
@@ -372,7 +372,7 @@ class SignalGitHubIdentityViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSe
         operation_id="signals_github_identity_reject_create",
     )
     @action(detail=True, methods=["POST"], url_path="reject")
-    def reject(self, request: Request, pk: Any = None, *args: Any, **kwargs: Any) -> Response:
+    def reject(self, request: Request, pk: str | None = None, *args: object, **kwargs: object) -> Response:
         org_id = self._canonical_organization_id()
         user = cast(User, request.user)
         is_admin = user_can_manage_organization_github_identity(organization_id=org_id, user=user)
@@ -401,7 +401,7 @@ class SignalGitHubIdentityViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSe
         operation_id="signals_github_identity_sync_create",
     )
     @action(detail=False, methods=["POST"], url_path="sync")
-    def sync(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+    def sync(self, request: Request, *args: object, **kwargs: object) -> Response:
         org_id = self._require_org_admin(request)
         outcome = sync_organization_github_identity(organization_id=org_id, interactive=True)
         return Response(GitHubIdentitySyncResponseSerializer(dataclasses.asdict(outcome)).data)
@@ -419,7 +419,7 @@ class SignalGitHubIdentityViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSe
         operation_id="signals_github_identity_apply_role_sync_create",
     )
     @action(detail=False, methods=["POST"], url_path="apply_role_sync")
-    def apply_role_sync(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+    def apply_role_sync(self, request: Request, *args: object, **kwargs: object) -> Response:
         org_id = self._require_org_admin(request)
         serializer = ApplyRoleSyncRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -433,4 +433,5 @@ class SignalGitHubIdentityViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSe
             raise NotFound() from exc
         except ExternalRoleSyncUnavailableError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(AppliedRoleSyncResponseSerializer(dataclasses.asdict(updated)).data)
+        payload = {**dataclasses.asdict(updated), "sync_mode": updated.sync_mode.value}
+        return Response(AppliedRoleSyncResponseSerializer(payload).data)

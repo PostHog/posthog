@@ -567,6 +567,34 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
         assert new_ref.role_id != old_role.id
         assert new_ref.provider_role_slug == "growth"
 
+    def test_llm_failure_does_not_create_duplicate_roles_when_unmapped_roles_exist(self) -> None:
+        Role.objects.create(name="Error Tracking", organization=self.organization)
+        with (
+            patch.object(
+                GitHubIntegration,
+                "list_teams",
+                return_value=([{"id": 1001, "slug": "team-cymbal", "name": "Team Cymbal", "description": ""}], False),
+            ),
+            patch.object(GitHubIntegration, "list_team_members", return_value={"success": True, "logins": ["jcymbal"]}),
+            patch.object(GitHubIntegration, "list_all_cached_repositories", return_value=[]),
+            patch(
+                "products.signals.backend.github_identity.service.fetch_github_user_profiles",
+                return_value={"jcymbal": {"id": 6002, "name": "Jane Cymbal", "email": None}},
+            ),
+            patch(
+                "products.signals.backend.github_identity.llm_matcher._call_structured_anthropic",
+                side_effect=RuntimeError("gateway timeout"),
+            ),
+        ):
+            outcome = sync_organization_github_identity(organization_id=self.organization.id, interactive=True)
+
+        assert outcome.verified_members == 1
+        assert outcome.proposed_members == 0
+        assert outcome.created_roles == 0
+        assert outcome.proposed_roles == 0
+        assert not RoleExternalReference.objects.filter(organization=self.organization).exists()
+        assert not GitHubMemberMapping.objects.filter(organization=self.organization, github_login="jcymbal").exists()
+
     def test_event_triggers_for_role_creation_active_user_and_team_membership_webhook(self) -> None:
         enqueued_orgs: list[str] = []
 

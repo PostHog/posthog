@@ -5,19 +5,13 @@ from collections.abc import Collection, Iterable, Sequence
 from uuid import UUID
 
 from django.db import IntegrityError, transaction
-from django.db.models import Prefetch, Subquery
-from django.db.models.fields.json import KeyTextTransform, KeyTransform
 from django.db.models.functions import Lower
 from django.utils import timezone
 
-from social_django.models import UserSocialAuth
-
 from posthog.dataclasses import frozen
-from posthog.integrations import CrossTeamFilter, IntegrationManager
 from posthog.models.organization import OrganizationMembership
 from posthog.models.team.team import Team
 from posthog.models.user import User
-from posthog.models.user_integration import UserIntegration
 
 from products.access_control.backend.facade.api import list_external_role_references
 from products.access_control.backend.facade.contracts import ExternalRoleReference, RoleSyncMode
@@ -32,11 +26,14 @@ from products.signals.backend.github_identity.contracts import (
     LikelyMember,
     LikelyRole,
 )
+from products.signals.backend.github_identity.oauth_sync import (
+    find_live_oauth_identities_for_logins,
+    load_live_oauth_identities,
+)
 from products.signals.backend.models import GitHubMemberMapping
 
 DEFAULT_PROPOSED_MIN_CONFIDENCE = 0.80
 _GITHUB_LOGIN_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$")
-_OAUTH_IDENTITY_PAGE_SIZE = 500
 
 
 class GitHubMemberMappingNotFoundError(LookupError):
@@ -235,105 +232,22 @@ def _to_likely_member(row: GitHubMemberMapping) -> LikelyMember | None:
     )
 
 
-def _iter_team_github_identity_rows(created_by_ids: Iterable[int]) -> list[object]:
-    user_ids = tuple(created_by_ids)
-    if not user_ids:
-        return []
-    rows: list[object] = []
-    after_id: int | None = None
-    while True:
-        page = IntegrationManager.github.any.list_across_teams(
-            CrossTeamFilter(
-                created_by_ids=user_ids,
-                has_config_key="connecting_user_github_login",
-                limit=_OAUTH_IDENTITY_PAGE_SIZE,
-                after_id=after_id,
-            )
-        )
-        rows.extend(
-            row
-            for row in page
-            if row.created_by_id is not None and row.config.get("connecting_user_github_login") is not None
-        )
-        if len(page) < _OAUTH_IDENTITY_PAGE_SIZE:
-            break
-        after_id = page[-1].id
-    return rows
-
-
 def _live_oauth_members_for_logins(org_id: UUID, logins_lower: frozenset[str]) -> dict[str, LikelyMember]:
-    if not logins_lower:
-        return {}
-    member_sq = Subquery(OrganizationMembership.objects.filter(organization_id=org_id).values("user_id"))
-    candidate_user_ids: set[int] = set()
-    candidate_user_ids.update(
-        UserSocialAuth.objects.filter(provider="github", user_id__in=member_sq)
-        .annotate(_login_lc=Lower(KeyTextTransform("login", "extra_data")))
-        .filter(_login_lc__in=sorted(logins_lower))
-        .values_list("user_id", flat=True)
-    )
-    candidate_user_ids.update(
-        UserIntegration.objects.filter(kind=UserIntegration.IntegrationKind.GITHUB, user_id__in=member_sq)
-        .annotate(_login_lc=Lower(KeyTextTransform("login", KeyTransform("github_user", "config"))))
-        .filter(_login_lc__in=sorted(logins_lower))
-        .values_list("user_id", flat=True)
-    )
-    org_member_user_ids = list(
-        OrganizationMembership.objects.filter(organization_id=org_id).values_list("user_id", flat=True)
-    )
-    for row in _iter_team_github_identity_rows(org_member_user_ids):
-        login = getattr(row, "config", {}).get("connecting_user_github_login")
-        created_by_id = getattr(row, "created_by_id", None)
-        if isinstance(login, str) and created_by_id is not None and login.lower() in logins_lower:
-            candidate_user_ids.add(created_by_id)
-
-    if not candidate_user_ids:
-        return {}
-
-    memberships = list(
-        OrganizationMembership.objects.filter(
-            organization_id=org_id,
-            user_id__in=candidate_user_ids,
-            user__is_active=True,
-        )
-        .select_related("user")
-        .prefetch_related(
-            Prefetch(
-                "user__integrations",
-                UserIntegration.objects.filter(kind=UserIntegration.IntegrationKind.GITHUB),
-                to_attr="_prefetched_github_user_integrations",
-            ),
-            Prefetch("user__social_auth", UserSocialAuth.objects.filter(provider="github")),
-        )
-        .order_by("user_id")
-    )
-    team_rows_by_user: dict[int, list[object]] = {m.user_id: [] for m in memberships}
-    for row in _iter_team_github_identity_rows(team_rows_by_user):
-        created_by_id = getattr(row, "created_by_id", None)
-        if created_by_id in team_rows_by_user:
-            team_rows_by_user[created_by_id].append(row)
-
     resolved: dict[str, LikelyMember] = {}
-    for membership in memberships:
-        user = membership.user
-        user._prefetched_github_integrations = team_rows_by_user[user.id]  # type: ignore[attr-defined]
-        raw_login = user.get_github_login()
-        if not raw_login:
-            continue
-        login_lc = raw_login.strip().lower()
-        if login_lc in logins_lower and login_lc not in resolved:
-            resolved[login_lc] = LikelyMember(
-                organization_member_id=membership.id,
-                user_id=user.id,
-                user_uuid=user.uuid,
-                email=user.email,
-                first_name=user.first_name,
-                last_name=user.last_name,
-                github_login=login_lc,
-                status=IdentityMatchStatus.VERIFIED,
-                confidence=1.0,
-                reason="Linked via GitHub OAuth.",
-            )
+    for login_lc, identity in find_live_oauth_identities_for_logins(org_id, logins_lower).items():
+        user = identity.membership.user
+        resolved[login_lc] = LikelyMember(
+            organization_member_id=identity.membership.id,
+            user_id=user.id,
+            user_uuid=user.uuid,
+            email=user.email,
+            first_name=user.first_name,
+            last_name=user.last_name,
+            github_login=login_lc,
+            status=IdentityMatchStatus.VERIFIED,
+            confidence=1.0,
+            reason="Linked via GitHub OAuth.",
+        )
     return resolved
 
 
@@ -406,43 +320,18 @@ def likely_member(
 
 
 def _backfill_oauth_github_logins(org_id: UUID, missing_user_ids: set[int]) -> dict[int, LikelyGitHubLogin]:
-    memberships = list(
-        OrganizationMembership.objects.filter(
-            organization_id=org_id,
-            user_id__in=missing_user_ids,
-            user__is_active=True,
-        )
-        .select_related("user")
-        .prefetch_related(
-            Prefetch(
-                "user__integrations",
-                UserIntegration.objects.filter(kind=UserIntegration.IntegrationKind.GITHUB),
-                to_attr="_prefetched_github_user_integrations",
-            ),
-            Prefetch("user__social_auth", UserSocialAuth.objects.filter(provider="github")),
-        )
-    )
-    team_rows_by_user: dict[int, list[object]] = {m.user_id: [] for m in memberships}
-    for integration_row in _iter_team_github_identity_rows(team_rows_by_user):
-        created_by_id = getattr(integration_row, "created_by_id", None)
-        if created_by_id in team_rows_by_user:
-            team_rows_by_user[created_by_id].append(integration_row)
-
     backfilled: dict[int, LikelyGitHubLogin] = {}
-    for membership in memberships:
-        user = membership.user
-        user._prefetched_github_integrations = team_rows_by_user[user.id]  # type: ignore[attr-defined]
-        raw_login = user.get_github_login()
-        if raw_login:
-            backfilled[user.id] = LikelyGitHubLogin(
-                user_id=user.id,
-                user_uuid=user.uuid,
-                organization_member_id=membership.id,
-                github_login=raw_login.strip().lower(),
-                status=IdentityMatchStatus.VERIFIED,
-                confidence=1.0,
-                reason="Linked via GitHub OAuth.",
-            )
+    for identity in load_live_oauth_identities(org_id, user_ids=missing_user_ids):
+        user = identity.membership.user
+        backfilled[user.id] = LikelyGitHubLogin(
+            user_id=user.id,
+            user_uuid=user.uuid,
+            organization_member_id=identity.membership.id,
+            github_login=identity.github_login,
+            status=IdentityMatchStatus.VERIFIED,
+            confidence=1.0,
+            reason="Linked via GitHub OAuth.",
+        )
     return backfilled
 
 

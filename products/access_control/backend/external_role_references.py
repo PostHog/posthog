@@ -145,21 +145,6 @@ def upsert_external_role_reference(
                 .order_by("created_at", "id")
                 .first()
             )
-            if row is None and input.provider_role_slug:
-                for candidate in (
-                    RoleExternalReference.objects.select_for_update()
-                    .filter(
-                        organization_id=org_id,
-                        provider=input.provider,
-                        provider_organization_id__iexact=input.provider_organization_id,
-                        provider_role_slug__iexact=input.provider_role_slug,
-                    )
-                    .order_by("created_at", "id")
-                ):
-                    if candidate.provider_role_id.isdigit() and input.provider_role_id.isdigit():
-                        continue
-                    row = candidate
-                    break
 
         _clear_colliding_orphaned_slugs(
             org_id=org_id,

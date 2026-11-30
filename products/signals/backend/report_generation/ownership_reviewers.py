@@ -19,8 +19,6 @@ from posthog.ownership.paths import UNOWNED_TEAM, resolve_path_owners
 from products.access_control.backend.facade.api import valid_role_member_user_ids_by_role
 from products.signals.backend.facade.github_identity import likely_github_logins, likely_roles
 from products.signals.backend.report_generation.resolve_reviewers import (
-    _github_identity_prefetches,
-    _with_team_github_integrations,
     bounded_reviewer_reason,
     resolve_org_github_login_to_users,
 )
@@ -89,9 +87,8 @@ def _extract_org_team_handles(org: str, groups: list[tuple[list[str], str]]) -> 
     return team_handles
 
 
-def _candidate_identity_for_user(user: User, fallback_login: str | None = None) -> _CandidateIdentity:
-    raw_login = user.get_github_login() or fallback_login
-    login = raw_login.lower() if raw_login else None
+def _candidate_identity_for_user(user: User, github_login: str | None) -> _CandidateIdentity:
+    login = github_login.lower() if github_login else None
     user_uuid = str(user.uuid)
     key = login if login else f"uuid:{user_uuid}"
     return _CandidateIdentity(key=key, login=login, user_uuid=user_uuid)
@@ -119,12 +116,7 @@ def _resolve_role_team_members(
     if not all_user_ids:
         return {}
 
-    accessible_users = _with_team_github_integrations(
-        team.all_users_with_access()
-        .filter(id__in=all_user_ids)
-        .prefetch_related(*_github_identity_prefetches())
-        .order_by("id")
-    )
+    accessible_users = list(team.all_users_with_access().filter(id__in=all_user_ids).order_by("id"))
     mapped_logins = likely_github_logins(
         [user.id for user in accessible_users],
         organization_id=team.organization_id,
