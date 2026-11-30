@@ -418,7 +418,6 @@ tools:
     external-data-sources-catalog-hints-create:
         operation: external_data_sources_catalog_hints_create
         enabled: true
-        feature_flag: warehouse-catalog-hints
         scopes:
             - external_data_source:write
         annotations:
@@ -439,6 +438,7 @@ tools:
                 aliases:
                     - source_id
                     - sourceId
+        feature_flag: warehouse-catalog-hints
     external-data-sources-cdc-status-retrieve:
         operation: external_data_sources_cdc_status_retrieve
         enabled: true
