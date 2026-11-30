@@ -237,6 +237,24 @@ class TestCteQualifiedColumns(SimpleTestCase):
         assert isinstance(field_type.type.table_type, ast.CTETableAliasType)
         assert field_type.type.table_type.alias == "x"
 
+    def test_cte_qualifier_resolves_inside_nested_lambdas(self) -> None:
+        context = HogQLContext(database=Database(), enable_select_queries=True)
+        resolved = resolve_types(
+            parse_select("WITH a AS (SELECT 1 AS n) SELECT arrayMap(x -> arrayMap(y -> a.n, [1]), [1]) FROM a"),
+            context,
+            "clickhouse",
+        )
+
+        assert isinstance(resolved, ast.SelectQuery)
+        outer_call = resolved.select[0]
+        assert isinstance(outer_call, ast.Call) and isinstance(outer_call.args[0], ast.Lambda)
+        inner_call = outer_call.args[0].expr
+        assert isinstance(inner_call, ast.Call) and isinstance(inner_call.args[0], ast.Lambda)
+        field_type = inner_call.args[0].expr.type
+        assert isinstance(field_type, ast.FieldAliasType)
+        assert isinstance(field_type.type, ast.FieldType)
+        assert isinstance(field_type.type.table_type, ast.CTETableType)
+
 
 class TestResolver(BaseTest):
     maxDiff = None

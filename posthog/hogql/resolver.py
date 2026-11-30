@@ -2689,7 +2689,7 @@ class Resolver(CloningVisitor):
         )
         return node
 
-    def visit_field(self, node: ast.Field):
+    def visit_field(self, node: ast.Field) -> ast.Expr:
         """Visit a field such as ast.Field(chain=["e", "properties", "$browser"])"""
         if len(node.chain) == 0:
             raise ResolutionError("Invalid field access with empty chain")
@@ -2749,12 +2749,15 @@ class Resolver(CloningVisitor):
         if not type:
             type = lookup_field_by_name(scope, name, self.context)
 
-        # If scope is a lambda, check with the parent scope
-        if not type and scope.is_lambda_type and len(self.scopes) > 1:
-            type = lookup_table_by_name(self.scopes[-2], self.ctes, node)
-
-            if not type:
-                type = lookup_field_by_name(self.scopes[-2], name, self.context)
+        # A lambda body can read its enclosing scopes. Nested lambdas each add a scope, so look
+        # outwards through every enclosing lambda up to the first SELECT scope.
+        if not type and scope.is_lambda_type:
+            for enclosing_scope in reversed(self.scopes[:-1]):
+                type = lookup_table_by_name(enclosing_scope, self.ctes, node) or lookup_field_by_name(
+                    enclosing_scope, name, self.context
+                )
+                if type or not enclosing_scope.is_lambda_type:
+                    break
 
         # The number of leading chain segments that name the table or field found above.
         qualifier_length = 1
