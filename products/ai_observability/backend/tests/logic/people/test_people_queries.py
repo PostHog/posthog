@@ -373,6 +373,12 @@ class TestPeopleQueries(ClickhouseTestMixin, BaseTest):
 
         assert ([row.person_id for row in page.rows], self._shown_ids(page)) == ([CAROL], ["user-carol"])
 
+    def test_person_search_ignores_a_distinct_id_used_only_past_the_range(self) -> None:
+        self._person(CAROL, "carol-new-phone", "user-carol")
+        seed(self.team, [generation("t-carol", 2, "user-carol"), generation("t-carol-phone", 65, "carol-new-phone")])
+
+        assert self._page(person_search="new-phone").rows == ()
+
     def test_person_search_finds_a_personless_person_by_distinct_id(self) -> None:
         self._person(DAVE, "user-dave")
         seed(

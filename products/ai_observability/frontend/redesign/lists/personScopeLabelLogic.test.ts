@@ -57,4 +57,18 @@ describe('personScopeLabelLogic', () => {
         expect(reads).toEqual([{ id: PERSON_ID, date_from: '-30d', filter_test_accounts: 'false' }])
         expect(logic.values.person?.id ?? null).toEqual(personId)
     })
+
+    it('never reads an id that cannot name a person, such as a sub-resource path', async () => {
+        const read = jest.fn()
+        useMocks({ get: { [PERSON_URL]: () => (read(), [200, makePersonListItem({ id: PERSON_ID })]) } })
+        initKeaTests()
+        shellScopeLogic.mount()
+
+        logic = personScopeLabelLogic({ personId: 'new_count' })
+        logic.mount()
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(read).not.toHaveBeenCalled()
+        expect(logic.values.person).toBeNull()
+    })
 })
