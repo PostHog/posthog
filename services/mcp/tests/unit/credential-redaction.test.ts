@@ -178,7 +178,6 @@ describe('credential redaction', () => {
     })
 
     it('masks a credential in doubly escaped JSON in linear time', () => {
-        // No quote closes a string in escaped JSON, so a scan from every quote to the end of the text is quadratic.
         const fields = Object.fromEntries(Array.from({ length: 5_000 }, (_, i) => [`field_${i}`, `value ${i}`]))
         const escape = (value: object): string => JSON.stringify(JSON.stringify(JSON.stringify(value)))
 

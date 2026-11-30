@@ -11,7 +11,6 @@ export type CredentialNameRule = (name: string) => boolean
 export const isLogCredentialName: CredentialNameRule = (name) =>
     CREDENTIAL_NAMES.has(name) || CREDENTIAL_NAME_FRAGMENTS.some((part) => name.includes(part))
 
-// An assignment is a name that follows one of these characters (or starts the text), then `=` or `:`.
 const NAME_PREFIX_PATTERN = /[?&;\s{,("'\\]/
 const NAME_CHAR_PATTERN = /[A-Za-z0-9_%.[\]-]/
 const WHITESPACE_PATTERN = /\s/
