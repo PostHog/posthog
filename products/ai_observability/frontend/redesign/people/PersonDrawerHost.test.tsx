@@ -24,7 +24,7 @@ jest.mock('../trace/TraceDrawerHost', () => {
     }
 })
 
-const PERSON_ID = 'person-ana'
+const PERSON_ID = '0192f3c9-0000-7000-8000-00000000a0aa'
 const PAGE = makePersonListPage([], {
     results: [makePersonListItem({ id: PERSON_ID, person: { distinctId: 'ana@example.com', label: 'Ana Example' } })],
 })

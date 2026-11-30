@@ -36,7 +36,7 @@ import {
     traceRowOf,
 } from '../shared/drawerReads'
 import { FirstSeen, isNew } from '../shared/firstSeen'
-import { PersonRange, personRange, readPerson } from '../shared/personReads'
+import { PersonRange, isPersonId, personRange, readPerson } from '../shared/personReads'
 import { noEntries, toLoadFailure } from '../shared/readOrFailure'
 import { SESSION_PARAM, SESSION_TIMESTAMP_PARAM, shellHref } from '../shell/shellNavigation'
 import { shellScopeLogic } from '../shell/shellScopeLogic'
@@ -207,7 +207,8 @@ export interface personDrawerLogicMeta {
         ) => boolean
         personLoad: (
             person: PersonListItemApi | null,
-            personFailure: LoadFailure | null
+            personFailure: LoadFailure | null,
+            personId: string
         ) => DetailLoad<PersonListItemApi>
         firstSeen: (
             firstSeenLoads: ReadonlyMap<string, TraceCellLoad<FirstSeen>>,
@@ -420,9 +421,13 @@ export const personDrawerLogic = kea<personDrawerLogicType>([
             ): boolean => person === null && !lookedUpLoading && personFailure === null && listState !== 'loading',
         ],
         personLoad: [
-            (s) => [s.person, s.personFailure],
-            (person: PersonListItemApi | null, personFailure: LoadFailure | null): DetailLoad<PersonListItemApi> =>
-                detailLoadOf(person, personFailure),
+            (s, p) => [s.person, s.personFailure, p.personId],
+            (
+                person: PersonListItemApi | null,
+                personFailure: LoadFailure | null,
+                personId: string
+            ): DetailLoad<PersonListItemApi> =>
+                isPersonId(personId) ? detailLoadOf(person, personFailure) : { status: 'not_found' },
         ],
         firstSeen: [
             (s, p) => [s.firstSeenLoads, p.personId],
@@ -534,8 +539,10 @@ export const personDrawerLogic = kea<personDrawerLogicType>([
     subscriptions(({ actions, values, props }) => ({
         scope: (scope: PersonRange) => {
             actions.scopeChanged()
-            actions.loadPersonRecentTraces(scope)
-            actions.loadPersonRecentSessions(scope)
+            if (isPersonId(props.personId)) {
+                actions.loadPersonRecentTraces(scope)
+                actions.loadPersonRecentSessions(scope)
+            }
         },
         listedPerson: (listedPerson: PersonListItemApi | null) => {
             if (listedPerson) {
@@ -543,7 +550,7 @@ export const personDrawerLogic = kea<personDrawerLogicType>([
             }
         },
         needsLookUp: (needsLookUp: boolean) => {
-            if (needsLookUp) {
+            if (needsLookUp && isPersonId(props.personId)) {
                 actions.loadPersonDetail(values.scope)
             }
         },

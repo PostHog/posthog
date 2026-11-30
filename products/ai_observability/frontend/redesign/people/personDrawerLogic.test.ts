@@ -36,8 +36,9 @@ import {
 
 const TRACES_URL = '/api/projects/:team_id/ai_observability/traces/'
 const SESSIONS_URL = '/api/projects/:team_id/ai_observability/sessions/'
-const LISTED = 'person-listed'
-const UNLISTED = 'person-unlisted'
+const LISTED = '0192f3c9-0000-7000-8000-00000000a001'
+const UNLISTED = '0192f3c9-0000-7000-8000-00000000a002'
+const OTHER = '0192f3c9-0000-7000-8000-00000000a003'
 const RANGE = { date_from: '-24h', filter_test_accounts: 'false' }
 const PAGE = makePersonListPage([LISTED])
 const MODEL_FILTER: AnyPropertyFilter = {
@@ -172,6 +173,13 @@ describe('personDrawerLogic', () => {
         expect(logic.values.person?.id ?? null).toEqual(holdsThem ? UNLISTED : null)
     })
 
+    it('says not found for an id that cannot name a person, and reads nothing for it', async () => {
+        await openPerson('new_count')
+
+        expect(logic.values.personLoad.status).toEqual('not_found')
+        expect([peopleReads.filter((read) => read.person_id), traceReads, sessionReads]).toEqual([[], [], []])
+    })
+
     it('reads the first seen of a person the list does not hold, in the range', async () => {
         await openPerson(UNLISTED)
 
@@ -255,13 +263,13 @@ describe('personDrawerLogic', () => {
         ],
     ])('keeps showing the person when the list %s and no longer holds them', async (_name, listParams, change) => {
         await openPerson(LISTED, listParams)
-        pageAnswer = makePersonListPage(['person-other'])
+        pageAnswer = makePersonListPage([OTHER])
 
         change()
         await expectLogic(peopleListLogic).toFinishAllListeners()
         await expectLogic(logic).toFinishAllListeners()
 
-        expect(peopleListLogic.values.items.map((item) => item.id)).toEqual(['person-other'])
+        expect(peopleListLogic.values.items.map((item) => item.id)).toEqual([OTHER])
         expect(logic.values).toMatchObject({ person: PAGE.results[0], personLoad: { status: 'ready' } })
         expect(peopleReads.filter((read) => read.person_id)).toEqual([])
     })
