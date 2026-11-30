@@ -28,6 +28,7 @@ import {
     EXAMPLE_ENGINE_SETTINGS,
     EXAMPLE_SETUP_CONTEXT,
     EXAMPLE_PROMPTS,
+    EXAMPLE_FULL_CHECK,
     EXAMPLE_PROMPT_CHECKS,
     EXAMPLE_PROMPT_CITATIONS,
     EXAMPLE_PROMPT_VERSIONS,
@@ -129,6 +130,7 @@ const workspaceHandlers = ({
                 200,
                 { count: EXAMPLE_PROMPT_CHECKS.length, next: null, previous: null, results: EXAMPLE_PROMPT_CHECKS },
             ],
+            '/api/projects/:team_id/aeo_prompts/:id/checks/:check_id/': () => [200, EXAMPLE_FULL_CHECK],
         },
         post: {
             '/api/environments/:team_id/query/:query_kind/': queryResponse,

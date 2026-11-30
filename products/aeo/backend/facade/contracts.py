@@ -75,6 +75,9 @@ class CheckFrequency(LabeledStrEnum):
 AEO_CITATION_TRACKING_FLAG = "aeo-citation-tracking"
 AI_VISIBILITY_ACCESS_FLAG = "web-analytics-content-autopilot"
 DEFAULT_MAX_ACTIVE_PROMPTS = 100
+# A list page holds up to 100 checks, and an answer can run to tens of thousands of characters, so lists
+# carry this much of each answer, stored when the check is written.
+ANSWER_SNIPPET_CHARS = 300
 PROMPT_LIMIT_ERROR_CODE = "prompt_limit_reached"
 
 OUT_OF_AI_CREDITS_MESSAGE = (
@@ -178,7 +181,11 @@ class PromptCheck:
     target_best_position: int | None
     top_cited_domains: tuple[str, ...]
     search_queries: tuple[str, ...]
+    # The whole answer, only on a single check's read. Lists carry the snippet alone.
     answer_text: str | None
+    # The first ANSWER_SNIPPET_CHARS characters of the answer, and whether the answer goes on past them.
+    answer_snippet: str | None
+    answer_truncated: bool
     prompt_version: int | None
     # Sentiment of the sentences that name the brand. None until scored, and when the brand is not named.
     brand_sentiment: str | None = None
@@ -594,6 +601,10 @@ class PromptVersion:
 
 
 class PromptNotFoundError(Exception):
+    pass
+
+
+class PromptCheckNotFoundError(Exception):
     pass
 
 
