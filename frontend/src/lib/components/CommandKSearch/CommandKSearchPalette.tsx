@@ -34,7 +34,9 @@ export function CommandKSearchPalette(): JSX.Element {
     }, [highlightedKey])
 
     useEffect(() => {
-        scrollerRef.current?.scrollTo({ top: 0 })
+        if (scrollerRef.current) {
+            scrollerRef.current.scrollTop = 0
+        }
     }, [activeTab])
 
     return (

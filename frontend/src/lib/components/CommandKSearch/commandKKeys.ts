@@ -25,15 +25,30 @@ export interface KeyState {
     hasTabs: boolean
 }
 
-/** What a key press does in the search input, or null to let the input handle it. */
-export function keyIntent(
-    key: string,
-    modifiers: { metaKey: boolean; ctrlKey: boolean; shiftKey?: boolean; altKey?: boolean },
-    state: KeyState
-): KeyIntent | null {
-    const { atStart, chipCount, chipSelection } = state
+type KeyModifiers = { metaKey: boolean; ctrlKey: boolean; shiftKey?: boolean; altKey?: boolean }
+
+/** ← and → walk through the chips first, then leave the text at either edge for the next tab. */
+function horizontalIntent(direction: 1 | -1, modifiers: KeyModifiers, state: KeyState): KeyIntent | null {
+    const { atStart, atEnd, chipCount, chipSelection, hasTabs } = state
+    if (chipSelection === 'all') {
+        return { type: 'select-chip', index: null, keepDefault: true }
+    }
+    const chipIndex = typeof chipSelection === 'number' ? chipSelection : null
+    if (direction === 1 && chipIndex !== null) {
+        return { type: 'select-chip', index: chipIndex + 1 < chipCount ? chipIndex + 1 : null }
+    }
+    if (direction === -1 && chipCount > 0 && atStart) {
+        return { type: 'select-chip', index: chipIndex === null ? chipCount - 1 : Math.max(0, chipIndex - 1) }
+    }
     // A modified arrow selects or jumps through text, so only a bare arrow leaves the text for the next tab.
     const bareArrow = !modifiers.metaKey && !modifiers.ctrlKey && !modifiers.shiftKey && !modifiers.altKey
+    const atEdge = direction === -1 ? atStart : atEnd
+    return hasTabs && atEdge && bareArrow ? { type: 'switch-tab', direction } : null
+}
+
+/** What a key press does in the search input, or null to let the input handle it. */
+export function keyIntent(key: string, modifiers: KeyModifiers, state: KeyState): KeyIntent | null {
+    const { atStart, chipCount, chipSelection } = state
     const chipsBeforeCaret = chipCount > 0 && atStart
     const chipIndex = typeof chipSelection === 'number' ? chipSelection : null
     switch (key) {
@@ -72,24 +87,9 @@ export function keyIntent(
         case 'End':
             return chipSelection === 'all' ? { type: 'select-chip', index: null, keepDefault: true } : null
         case 'ArrowLeft':
-            if (chipSelection === 'all') {
-                return { type: 'select-chip', index: null, keepDefault: true }
-            }
-            if (!chipsBeforeCaret) {
-                return state.hasTabs && atStart && bareArrow ? { type: 'switch-tab', direction: -1 } : null
-            }
-            return {
-                type: 'select-chip',
-                index: chipIndex === null ? chipCount - 1 : Math.max(0, chipIndex - 1),
-            }
+            return horizontalIntent(-1, modifiers, state)
         case 'ArrowRight':
-            if (chipSelection === 'all') {
-                return { type: 'select-chip', index: null, keepDefault: true }
-            }
-            if (chipIndex === null) {
-                return state.hasTabs && state.atEnd && bareArrow ? { type: 'switch-tab', direction: 1 } : null
-            }
-            return { type: 'select-chip', index: chipIndex + 1 < chipCount ? chipIndex + 1 : null }
+            return horizontalIntent(1, modifiers, state)
         default:
             return null
     }
