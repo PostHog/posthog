@@ -629,9 +629,7 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
         },
         runs,
     })),
-    // Pull requests read the Hoglint fact cache. turbo-discover reads it only where it runs Hoglint,
-    // on a diff without a legacy change. The merge queue never reads it, so a cache entry a pull
-    // request forged cannot change what lands.
+    // The merge queue never reads the cache, so an entry a pull request forged cannot change what lands.
     ...[
         { name: 'ready product-only PR', legacy: false, github: pullRequest(), runs: true },
         { name: 'draft product-only PR', legacy: false, github: pullRequest({ draft: true }), runs: true },
@@ -681,7 +679,6 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
             runs,
         }))
     ),
-    // Only a master push whose boundary check passed writes the cache, once per bucket.
     ...[
         { name: 'master push', github: push(), stubs: {}, runs: true },
         {
