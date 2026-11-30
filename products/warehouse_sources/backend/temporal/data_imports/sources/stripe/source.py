@@ -657,20 +657,28 @@ If automatic creation failed with a permissions error, the fix depends on how yo
                 "Stripe rejected the API key. Double-check that you pasted a restricted key (rk_live_...) for the same Stripe account, with no extra whitespace, and that it has not been revoked.",
             )
         except StripePermissionError as e:
-            if config.auth_method.selection == "oauth":
-                # The scopes Stripe names here belong to the app, not to anything the user controls.
+            stripe_messages = list(e.missing_permissions.values())
+            if config.auth_method.selection == "oauth" and any(
+                STRIPE_OAUTH_MISSING_SCOPE_PATTERN in msg for msg in stripe_messages
+            ):
                 return (
                     False,
                     f"The PostHog Stripe app doesn't have access to {', '.join(e.missing_permissions.keys())}. "
                     f"{STRIPE_OAUTH_MISSING_SCOPE_NEXT_STEP}",
                 )
+            # Other 403s, such as revoked app access, have curated copy. The missing scope entry is
+            # skipped because its copy is for a sync that was turned off.
+            for msg in stripe_messages:
+                for pattern, friendly in self.get_non_retryable_errors().items():
+                    if friendly and pattern != STRIPE_OAUTH_MISSING_SCOPE_PATTERN and pattern in msg:
+                        return False, friendly
             # Stripe's verbose error (request id, status, headers) bloats the toast, so keep only the
             # resource names and the scope names Stripe says would allow the request.
             message = f"Stripe credentials lack permissions for {', '.join(e.missing_permissions.keys())}."
             scopes = sorted(
                 {
                     scope
-                    for stripe_message in e.missing_permissions.values()
+                    for stripe_message in stripe_messages
                     for scope in STRIPE_PERMISSION_NAME_PATTERN.findall(stripe_message)
                 }
             )

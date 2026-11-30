@@ -932,6 +932,22 @@ class TestStripeSource:
                 "permission update for the PostHog app, approve it. Otherwise, connect with a restricted API key that "
                 "has read access to this table.",
             ),
+            (
+                "oauth",
+                {
+                    "Event": "The provided key 'sk_live_***abc' does not have access to account 'acct_123' (or that "
+                    "account does not exist). Application access may have been revoked."
+                },
+                "Stripe rejected the request because your API key isn't authorized for the configured Stripe account. "
+                "Remove or correct the 'Account id' in your source settings if your key belongs directly to the "
+                "account. If you connected via OAuth, the application access may have been revoked — reconnect your "
+                "Stripe account.",
+            ),
+            (
+                "oauth",
+                {"Event": "This application does not have the required permissions for this endpoint."},
+                "Stripe credentials lack permissions for Event.",
+            ),
         ],
     )
     def test_validate_credentials_permission_error_names_stripe_scopes(
