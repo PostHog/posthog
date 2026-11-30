@@ -211,6 +211,29 @@ class TestExperimentVariants(_VisionAPITestCase):
         resp = self.client.get(f"{self.scanners_url}{monitor.id}/variants/")
         assert resp.status_code == 400
 
+    def test_observations_of_an_earlier_experiment_are_left_out(self) -> None:
+        # A scanner can be moved between experiments, and its earlier observations stay attached to
+        # it. Counting those would report the first experiment's variants under the second's name,
+        # which is the comparison this readout exists to be trusted for.
+        other = create_experiment(self.team, "earlier-flag", launched=True, variants=["control", "test"])
+        earlier = self._observation(variant="control")
+        ReplayObservation.objects.filter(pk=earlier.pk).update(
+            scanner_snapshot={
+                **snapshot_for(self.scanner),
+                "experiment_targeting": {"experiment_id": other.id},
+                "scope": None,
+                "scanner_config": {"prompt": "p"},
+            }
+        )
+        self._observation(variant="control")
+
+        resp = self.client.get(self.variants_url)
+
+        assert resp.status_code == 200, resp.content
+        counts = {v["key"]: v["observations"] for v in resp.json()["variants"]}
+        assert counts.get("control") == 1, resp.json()
+        assert resp.json()["window"]["total_observations"] == 1, resp.json()
+
     def test_a_scoped_scanner_of_another_type_has_variants(self) -> None:
         # The readout is for the experiment a scanner watches, not for a scanner type. Gating on
         # the type answers 400 for every scanner the scope-aware create path makes, which is an
