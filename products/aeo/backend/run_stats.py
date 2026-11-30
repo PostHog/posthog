@@ -16,7 +16,7 @@ import datetime as dt
 from collections.abc import Iterable
 
 from django.db import connection, transaction
-from django.db.models import DateTimeField, F, Func, Q
+from django.db.models import F, Q
 from django.utils import timezone
 
 from posthog.models.scoping.manager import resolve_effective_team_id
@@ -63,13 +63,18 @@ _WRITE_SQL = """
 """
 
 
-class _Clock(Func):
-    """The database's clock when the statement runs. A request and a write compare times from the same
-    clock, and `now()` would give every statement of a transaction the time the transaction began."""
-
-    function = "clock_timestamp"
-    template = "clock_timestamp()"
-    output_field = DateTimeField()
+def _stamp_requested(team_id: int, run_ids: list[str] | None = None, *, end: bool = False) -> None:
+    """Stamp the runs' `stats_requested_at` with the database's clock, which `write_run_stats` compares it
+    with. `now()` would give every statement of a transaction the time the transaction began."""
+    with connection.cursor() as cursor:
+        cursor.execute(
+            """
+            UPDATE posthog_aeo_run SET stats_requested_at = clock_timestamp(),
+                ended_at = CASE WHEN %(end)s THEN coalesce(ended_at, clock_timestamp()) ELSE ended_at END
+            WHERE team_id = %(team_id)s AND (%(run_ids)s::uuid[] IS NULL OR run_id = ANY(%(run_ids)s::uuid[]))
+            """,
+            {"team_id": team_id, "run_ids": run_ids, "end": end},
+        )
 
 
 def register_run(team_id: int, run_id: str) -> None:
@@ -95,17 +100,13 @@ def _request(team_id: int, run_ids: list[str], *, ended: bool) -> None:
         [AEORun(run_id=run_id, team_id=team_id, stats_requested_at=now, ended_at=now) for run_id in run_ids],
         ignore_conflicts=True,
     )
-    runs.filter(run_id__in=run_ids).update(stats_requested_at=_Clock())
-    if ended:
-        runs.filter(run_id__in=run_ids, ended_at__isnull=True).update(ended_at=now)
+    _stamp_requested(team_id, run_ids, end=ended)
 
 
 def request_all_run_stats(team_id: int) -> None:
     """Ask for the stats of every run of the team, after a change that touched its whole history."""
     canonical_team_id = resolve_effective_team_id(team_id)
-    transaction.on_commit(
-        lambda: AEORun.objects.for_team(canonical_team_id, canonical=True).update(stats_requested_at=_Clock())
-    )
+    transaction.on_commit(lambda: _stamp_requested(canonical_team_id))
 
 
 def rollup_run(team_id: int, run_id: str) -> None:
@@ -177,9 +178,10 @@ def request_open_run_stats(team_id: int, *, run_live: bool) -> None:
     """Ask again for the stats of the runs that have not ended, so a long run shows its checks before it
     ends. Without a live run, such a run was stopped before its last step, and it is marked ended."""
     team_id = resolve_effective_team_id(team_id)
-    now = timezone.now()
     open_runs = AEORun.objects.for_team(team_id, canonical=True).filter(ended_at__isnull=True)
-    open_runs.update(stats_requested_at=_Clock(), **({} if run_live else {"ended_at": now}))
+    run_ids = [str(run_id) for run_id in open_runs.values_list("run_id", flat=True)]
+    if run_ids:
+        _stamp_requested(team_id, run_ids, end=not run_live)
 
 
 def write_pending_run_stats(team_id: int, *, deadline: dt.datetime | None = None) -> int:
