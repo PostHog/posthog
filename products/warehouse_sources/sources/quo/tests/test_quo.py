@@ -326,3 +326,82 @@ class TestContactNotes:
         assert result.raised is None
         assert result.paths == expected_paths
         assert result.params("after") == expected_after
+
+
+def _call(call_id: str, **fields: Any) -> dict[str, Any]:
+    return {"id": call_id, "createdAt": f"2026-02-0{call_id[-1]}T00:00:00Z", **fields}
+
+
+class TestCallArtifacts:
+    @pytest.mark.parametrize(
+        "endpoint, child_key, child_path",
+        [
+            ("call_recordings", "id", "recordings"),
+            ("call_transcripts", "recordingId", "transcripts"),
+        ],
+    )
+    def test_fans_out_over_dated_calls_with_call_columns(self, endpoint, child_key, child_path):
+        result = _source(
+            endpoint,
+            [
+                _dated_page([_call("AC1"), _call("AC2")]),
+                _dated_page([{child_key: "CR1"}], next_cursor="r2"),
+                _dated_page([{child_key: "CR2"}]),
+                # AC2 was deleted after the calls page was read.
+                ScriptedResponse(status=404, json={"message": "Not Found"}),
+            ],
+            api_version=QUO_API_VERSION_V1,
+        )
+
+        assert result.raised is None
+        assert [(row["callId"], row["callCreatedAt"], row[child_key]) for row in result.rows] == [
+            ("AC1", "2026-02-01T00:00:00Z", "CR1"),
+            ("AC1", "2026-02-01T00:00:00Z", "CR2"),
+        ]
+        assert result.paths == [
+            "/calls",
+            f"/calls/AC1/{child_path}",
+            f"/calls/AC1/{child_path}",
+            f"/calls/AC2/{child_path}",
+        ]
+        assert result.queries[0] == {"limit": ("50",)}
+        assert result.queries[1:] == [{"limit": ("50",)}, {"limit": ("50",), "after": ("r2",)}, {"limit": ("50",)}]
+        assert {request.headers["quo-api-version"] for request in result.requests} == {"2026-03-30"}
+
+    @pytest.mark.parametrize(
+        "endpoint, expected_error",
+        [
+            # Transcripts need a Business or Scale plan, so their 403 names that cause.
+            ("call_transcripts", "Quo denied access to call transcripts"),
+            ("call_recordings", "403 Client Error: Forbidden for url: https://api.quo.com/calls/AC1/recordings"),
+        ],
+    )
+    def test_forbidden_call_artifacts_fail_with_their_cause(self, endpoint, expected_error):
+        result = _source(
+            endpoint,
+            [_dated_page([_call("AC1")]), ScriptedResponse(status=403, json={"message": "Forbidden"})],
+        )
+
+        assert expected_error in str(result.raised)
+
+    @pytest.mark.parametrize("api_version", [QUO_API_VERSION_V1, QUO_API_VERSION_2026_03_30])
+    def test_voicemails_come_from_the_calls_list(self, api_version):
+        voicemail = {"id": "VM1", "status": "completed", "duration": 12, "recordingUrl": None, "transcript": "Hi"}
+        result = _source(
+            "call_voicemails",
+            [
+                _dated_page(
+                    [_call("AC1", voicemail=voicemail, duration=30), _call("AC2"), _call("AC3", voicemail=None)],
+                    next_cursor="c2",
+                ),
+                _dated_page([_call("AC4")]),
+            ],
+            api_version=api_version,
+        )
+
+        assert result.raised is None
+        assert result.rows == [{**voicemail, "callId": "AC1", "callCreatedAt": "2026-02-01T00:00:00Z"}]
+        assert result.paths == ["/calls", "/calls"]
+        assert result.queries[0] == {"limit": ("50",), "include": ("voicemail",)}
+        assert result.params("after") == [None, "c2"]
+        assert {request.headers["quo-api-version"] for request in result.requests} == {"2026-03-30"}
