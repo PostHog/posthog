@@ -463,10 +463,12 @@ jobs:
                         - turbo.json
                         - bin/download-mmdb
                         - bin/hogli
+                      # Skills that backend code reads at runtime. tasks hashes every product's
+                      # skills tree, so every skills file counts, and the backend filter's
+                      # '!**/*.md' exclude would veto its Markdown. CROSS_PRODUCT_SKILLS_READERS in
+                      # turbo-discover.js names the products each skills file reaches.
                       product_skills_read_at_runtime:
-                        - 'products/signals/skills/**'
-                        - 'products/review_hog/skills/**'
-                        - 'products/workflows/skills/**'
+                        - 'products/*/skills/**'
                       # Prompts that product code sends to a model, or that its tests read. The
                       # backend filter's '!**/*.md' exclude vetoes them, and no include can undo an
                       # exclude, so they need a filter of their own. Any Markdown in a prompts/

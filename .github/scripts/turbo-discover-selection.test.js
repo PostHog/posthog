@@ -258,6 +258,7 @@ test('a product cascade gets the lowest phase that covers every file it changed'
         ],
         ['non_isolated_product', ['products/tasks/backend/tests/test_api.py', 'products/tasks/backend/facade/temporal_types.py'], 3],
         ['non_isolated_product', ['products/tasks/backend/tests/test_api.py', 'products/tasks/backend/prompts/plan.md'], 3],
+        ['non_isolated_product', ['products/tasks/backend/tests/test_api.py', 'products/tasks/skills/building-loops/SKILL.md'], 3],
         ['contract_cascade', ['products/logs/backend/logic.py'], 2],
         ['contract_cascade', ['products/logs/backend/migrations/0002_add_column.py'], 2],
         ['non_isolated_product', ['products/tasks/backend/logic.py', 'products/tasks/backend/tests/test_logic.py'], 3],
@@ -344,11 +345,18 @@ test('only phase 1 product cascades select today, and the rest report a shadow s
     }
 })
 
-test('a changed non-Python test input selects its own product', () => {
-    const allProducts = new Set(['access-control', 'signals'])
+test('a changed non-Python test input selects its own product, and a skills file every product that reads it', () => {
+    const allProducts = new Set(['access-control', 'context-layer', 'replay-vision', 'signals', 'skills', 'tasks', 'workflows'])
     const cases = [
         [['products/access_control/backend/tests/__snapshots__/test_access_control.ambr'], ['access-control']],
-        [['products/signals/skills/authoring-scouts/SKILL.md'], ['signals']],
+        [['products/signals/skills/authoring-scouts/SKILL.md'], ['signals', 'skills', 'tasks']],
+        [['products/context_layer/skills/context-layer-dreaming/SKILL.md'], ['context-layer', 'skills', 'tasks']],
+        [
+            ['products/replay_vision/skills/exploring-replay-vision-observations/SKILL.md'],
+            ['replay-vision', 'signals', 'skills', 'tasks'],
+        ],
+        [['products/replay_vision/skills/creating-replay-vision-scanners/SKILL.md'], ['replay-vision', 'skills', 'tasks']],
+        [['products/workflows/skills/building-workflows/SKILL.md'], ['skills', 'tasks', 'workflows']],
         [['products/signals/backend/AGENTS.md'], []],
         [['products/signals/backend/reviewer/prompts/core.md'], ['signals']],
         [['products/signals/mcp/prompts/query-signals.md'], ['signals']],

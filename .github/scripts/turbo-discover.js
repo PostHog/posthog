@@ -408,6 +408,34 @@ function isProductPromptMarkdown(file) {
 // LEGACY_CHANGED for these files.
 const CORE_MARKDOWN_READ_AT_RUNTIME = ['posthog/templates/llms_txt.md']
 
+// Backend code reads a product's skills/ files at runtime, so its Markdown is input, not documentation.
+const PRODUCT_SKILLS_FILE = /^products\/[^/]+\/skills\//
+
+function isProductSkillsFile(file) {
+    return PRODUCT_SKILLS_FILE.test(file)
+}
+
+// The products whose backend reads another product's skills at runtime, with the path each one reads.
+// A skills file reaches its own product, and every reader whose path it sits under. A product that
+// reads only its own skills, such as context_layer, needs no entry.
+// The product_skills_read_at_runtime filter in ci-backend.yml starts this workflow for every skills file.
+const CROSS_PRODUCT_SKILLS_READERS = [
+    // tasks/backend/logic/services/local_skills.py walks and hashes every products/*/skills tree to
+    // build the skills that task sandboxes get.
+    { path: 'products/', reader: 'tasks' },
+    // skills/backend/bundled_skills.py reads the name of every products/*/skills skill.
+    { path: 'products/', reader: 'skills' },
+    // signals/backend/scout_harness/lazy_seed.py seeds this skill into each team's scout skills.
+    { path: 'products/replay_vision/skills/exploring-replay-vision-observations/', reader: 'signals' },
+]
+
+function skillsReadersOf(file) {
+    if (!isProductSkillsFile(file)) {
+        return []
+    }
+    return CROSS_PRODUCT_SKILLS_READERS.filter(({ path }) => file.startsWith(path)).map(({ reader }) => reader)
+}
+
 const UNDECLARED_PRODUCT_INPUT = /^products\/([^/]+)\/(backend|skills)\/(.+)$/
 
 function isUndeclaredProductInput(file) {
@@ -428,9 +456,10 @@ function productsWithUndeclaredInputChanges(changedFiles, allProductSet) {
         if (!isUndeclaredProductInput(file)) {
             continue
         }
-        const product = moduleToProduct(productOfFile(file))
-        if (allProductSet.has(product)) {
-            products.add(product)
+        for (const product of [moduleToProduct(productOfFile(file)), ...skillsReadersOf(file)]) {
+            if (allProductSet.has(product)) {
+                products.add(product)
+            }
         }
     }
     return [...products].sort()
@@ -1870,15 +1899,15 @@ function isProductTestFile(file) {
 //   2  an isolated product's contract cascade
 //   3  a non-isolated product change, while it touches no models or migrations
 // A changed file outside products/ that the backend can read leaves the cascade unclassified,
-// because the cascade logic cannot say what it reaches. Markdown other than a prompt, and
-// frontend code, cannot.
+// because the cascade logic cannot say what it reaches. Markdown other than a prompt or a skill,
+// and frontend code, cannot.
 function productCascadePhase(runLegacyReason, changedFiles) {
     if (!PRODUCT_CASCADE_REASONS.has(runLegacyReason) || !Array.isArray(changedFiles)) {
         return null
     }
     const productFiles = []
     for (const file of changedFiles) {
-        const isDocumentation = /\.mdx?$/.test(file) && !isProductPromptMarkdown(file)
+        const isDocumentation = /\.mdx?$/.test(file) && !isProductPromptMarkdown(file) && !isProductSkillsFile(file)
         if (isDocumentation || file.startsWith('frontend/') || PRODUCT_FRONTEND_FILE.test(file)) {
             continue
         }
