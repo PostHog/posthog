@@ -18,6 +18,7 @@ from typing import Any
 
 from django.db import connection, transaction
 from django.db.models import F, Q, QuerySet, Sum
+from django.db.models.functions import Lower
 from django.utils import timezone
 
 from posthog.exceptions_capture import capture_exception
@@ -27,7 +28,7 @@ from posthog.models.team import Team
 from products.aeo.backend.facade.contracts import BrandedSegment, BrandKind, BrandStatus
 from products.aeo.backend.models import AEOCitationCheck, AEORun, AEORunStat
 from products.aeo.backend.scope import CheckScope
-from products.aeo.backend.stored_results import bump_data_version_on_commit
+from products.aeo.backend.stored_results import bump_data_version, bump_data_version_on_commit
 
 # `own_mentioned` counts what the ranking counts for the project: a citation of an own domain, or a
 # brand row of an own brand.
@@ -134,9 +135,9 @@ def rollup_run(team_id: int, run_id: str) -> None:
     write_run_stats(team_id, run_id)
 
 
-def write_run_stats(team_id: int, run_id: str) -> bool:
+def write_run_stats(team_id: int, run_id: str, *, invalidate: bool = True) -> bool:
     """Replace the run's stats with ones counted from its checks and brand rows now. Returns False when
-    the run is not in the queue."""
+    the run is not in the queue. Without `invalidate`, the caller drops the stored results itself."""
     team = Team.objects.only("id", "timezone").get(id=resolve_effective_team_id(team_id))
     with transaction.atomic():
         # Two writes of one run wait for each other here, so neither inserts beside the other's rows.
@@ -161,7 +162,8 @@ def write_run_stats(team_id: int, run_id: str) -> bool:
         AEORun.objects.for_team(team.id, canonical=True).filter(run_id=run_id).update(
             stats_written_at=started, stats_timezone=team.timezone
         )
-        bump_data_version_on_commit(team.id)
+        if invalidate:
+            bump_data_version_on_commit(team.id)
     return True
 
 
@@ -209,10 +211,16 @@ def write_pending_run_stats(team_id: int, *, deadline: dt.datetime | None = None
         _discover(team.id)
     written = 0
     pending = AEORun.objects.for_team(team.id, canonical=True).filter(_pending(team)).order_by("stats_requested_at")
-    for run_id in list(pending.values_list("run_id", flat=True)):
-        if deadline is not None and timezone.now() >= deadline:
-            break
-        written += write_run_stats(team.id, str(run_id))
+    try:
+        for run_id in list(pending.values_list("run_id", flat=True)):
+            if deadline is not None and timezone.now() >= deadline:
+                break
+            written += write_run_stats(team.id, str(run_id), invalidate=False)
+    finally:
+        # Once, not per run: reads count the fact rows until the last run is written, and a drop after each
+        # run would throw away those results while they are still right.
+        if written:
+            bump_data_version(team.id)
     return written
 
 
@@ -230,11 +238,14 @@ def _discover(team_id: int) -> None:
         )
 
 
-def ready(team_id: int) -> bool:
+def ready(team_id: int, *, timezone_name: str) -> bool:
     """Whether every run's stats are current, so a read can sum them. While a run is open, or any run's
     stats wait for a rewrite, the read counts the fact rows instead: part of every response comes from the
     fact rows, and stats that leave a run out or count it as it was would not add up with them."""
     team = Team.objects.only("id", "timezone").get(id=resolve_effective_team_id(team_id))
+    # The stats count days in the timezone of the team that owns them. A child environment can read in its own.
+    if timezone_name != team.timezone:
+        return False
     if _undiscovered(team.id):
         return False
     return not (
@@ -276,7 +287,8 @@ def check_slices(team_id: int, *, scope: CheckScope, since: dt.date, until: dt.d
     return list(
         _in_scope(team_id, scope, since, until)
         .filter(brand_id__isnull=True)
-        .values("day", "engine", "topic", "branded")
+        # The key comes from the database, so it matches the keys the other reads group by.
+        .values("day", "engine", "topic", "branded", topic_key=Lower("topic"))
         .annotate(
             checks=Sum("checks"),
             failed=Sum("failed"),

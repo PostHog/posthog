@@ -170,7 +170,7 @@ def get_rankings(
         mode=CheckMode.WEB_SEARCH,
     )
     # The run stats have no prompt, so a read of the current prompts only counts the checks.
-    use_stats = not scope.current_prompts and run_stats.ready(team_id)
+    use_stats = not scope.current_prompts and run_stats.ready(team_id, timezone_name=timezone_name)
     answers = (
         sum(
             row["checks"] - row["failed"]

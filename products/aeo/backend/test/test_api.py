@@ -706,7 +706,7 @@ class TestAEOPromptAPI(APIBaseTest):
         if run_stats_written:
             with self.captureOnCommitCallbacks(execute=True):
                 run_stats.write_pending_run_stats(self.team.pk)
-            assert run_stats.ready(self.team.pk)
+            assert run_stats.ready(self.team.pk, timezone_name=self.team.timezone)
 
         assert answers(self.client.get(f"{self.url}{path}").json()) == 2
         assert answers(self.client.get(f"{self.url}{path}?current_prompts=true").json()) == 1

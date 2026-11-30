@@ -117,7 +117,9 @@ def _page_movers(movers: list[tuple[str, _Change]]) -> tuple[PageMover, ...]:
     )
 
 
-def get_movers(team_id: int, *, target_domains: list[str], window: CheckWindow, scope: CheckScope) -> PromptSetMovers:
+def get_movers(
+    team_id: int, *, target_domains: list[str], timezone_name: str, window: CheckWindow, scope: CheckScope
+) -> PromptSetMovers:
     window_start = window.start
     previous_start = window.previous_start
     until = window.until
@@ -131,7 +133,7 @@ def get_movers(team_id: int, *, target_domains: list[str], window: CheckWindow, 
         check_failed=False,
         mode=CheckMode.WEB_SEARCH,
     )
-    if run_stats.ready(team_id):
+    if run_stats.ready(team_id, timezone_name=timezone_name):
         totals = {"answers": 0, "previous_answers": 0}
         previous_from = window.window_from - dt.timedelta(days=window.days)
         for row in run_stats.check_slices(team_id, scope=scope, since=previous_from, until=window.window_to):

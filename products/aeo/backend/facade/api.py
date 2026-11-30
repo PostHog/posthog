@@ -832,7 +832,7 @@ def _compute_prompt_set_overview(
     scope = CheckScope(segment=branded, engine=engine, topic=topic, current_prompts=current_prompts)
     target_domains = catalog.own_domains(team_id)
     # The run stats have no prompt, so a read of the current prompts only counts the checks.
-    use_stats = not current_prompts and run_stats.ready(team_id)
+    use_stats = not current_prompts and run_stats.ready(team_id, timezone_name=timezone_name)
     counts = (
         _overview_counts_from_run_stats(team_id, window=window, scope=scope)
         if use_stats
@@ -868,7 +868,8 @@ def _compute_prompt_set_overview(
     engine_topics = tuple(
         PromptSetEngineTopicCounts(
             engine=row["engine"],
-            topic=topic_labels[row["topic_key"]],
+            # The topics and these rows are separate reads, so a rename between them leaves a key only these rows have.
+            topic=topic_labels.get(row["topic_key"], row["label"]),
             answers=row["answers"],
             mentioned=row["mentioned"],
         )
@@ -955,7 +956,9 @@ def _overview_counts_from_checks(
         engine_topics=tuple(
             current.filter(check_failed=False)
             .values("engine", topic_key=Lower("prompt_topic"))
-            .annotate(answers=Count("id"), mentioned=Count("id", filter=mention_filter()))
+            .annotate(
+                answers=Count("id"), mentioned=Count("id", filter=mention_filter()), label=_topic_label("prompt_topic")
+            )
             .order_by("engine", "topic_key")
         ),
         daily=_daily_engine_counts(current, tz),
@@ -1000,7 +1003,7 @@ def _overview_counts_from_run_stats(team_id: int, *, window: CheckWindow, scope:
         if not in_window:
             previous.add(row)
             continue
-        topic_key = row["topic"].lower()
+        topic_key = row["topic_key"]
         # The spelling that sorts first by code point, as `_topic_label` picks it from the checks.
         labels[topic_key] = min(labels.get(topic_key, row["topic"]), row["topic"])
         for tally in (current, engines[row["engine"]], topics[topic_key], daily[(row["day"], row["engine"])]):
@@ -1020,7 +1023,7 @@ def _overview_counts_from_run_stats(team_id: int, *, window: CheckWindow, scope:
             for key, tally in sorted(topics.items())
         },
         engine_topics=tuple(
-            {"engine": engine, "topic_key": key, "answers": answered, "mentioned": mentioned}
+            {"engine": engine, "topic_key": key, "label": labels[key], "answers": answered, "mentioned": mentioned}
             for (engine, key), (answered, mentioned) in sorted(engine_topics.items())
             if answered
         ),
@@ -1183,6 +1186,7 @@ def get_prompt_set_movers(
         lambda: movers.get_movers(
             team_id,
             target_domains=catalog.own_domains(team_id),
+            timezone_name=timezone_name,
             window=window,
             scope=CheckScope(segment=branded, engine=engine, topic=topic),
         ),
@@ -1398,6 +1402,10 @@ def update_brand(team_id: int, brand_id: str, change: BrandUpdate, *, by_person:
     # like no change and still make the brand own together. A recompute with nothing stale writes nothing.
     if "kind" in changed or "status" in changed:
         _recompute_own_citations_on_commit(brand.team_id)
+        # The stats count own mentions from the own brands when they were written, so they wait for a
+        # rewrite from here, not from when the delayed recompute runs.
+        if BrandKind.OWN in (previous_kind, brand.kind):
+            run_stats.request_all_run_stats(brand.team_id)
         # Rankings read the catalog's competitors, so a stored ranking from before the edit is stale.
         bump_data_version_on_commit(brand.team_id)
         # A person's verdict on a brand is the ground truth the shadow comparison scores models against.
