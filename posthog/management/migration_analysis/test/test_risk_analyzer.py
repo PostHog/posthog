@@ -5,7 +5,7 @@ from unittest.mock import MagicMock, patch
 
 from django.conf import settings
 from django.contrib.postgres.functions import RandomUUID
-from django.db import migrations, models
+from django.db import connection, migrations, models
 from django.db.migrations.state import ModelState, ProjectState
 from django.utils import timezone
 
@@ -36,10 +36,23 @@ from posthog.migration_helpers import (
     SafeRemoveIndexConcurrently,
     ValidateConstraint,
 )
+from posthog.product_db_config import ProductDBRoute
 
 
 def _custom_default():
     return {"version": 1}
+
+
+def _create_widget_table(*extra_sql):
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "CREATE TABLE posthog_widget (id serial PRIMARY KEY, name varchar(100) NOT NULL, "
+            "slug varchar(100) NOT NULL, note varchar(100), count integer NOT NULL, flag boolean NOT NULL DEFAULT false)"
+        )
+        cursor.execute("CREATE INDEX widget_slug_idx ON posthog_widget (slug)")
+        cursor.execute("CREATE INDEX widget_note_idx ON posthog_widget (note)")
+        for sql in extra_sql:
+            cursor.execute(sql)
 
 
 def create_mock_operation(op_class, **kwargs):
@@ -343,7 +356,13 @@ class TestAlterOperations:
             ),
         ]
     )
+    @pytest.mark.django_db
     def test_alter_field_scores_the_sql_it_emits(self, _name, operations, expected_score):
+        _create_widget_table()
+
+        assert self._analyze(operations).max_score == expected_score
+
+    def _analyze(self, operations):
         migration = MagicMock()
         migration.app_label = "posthog"
         migration.name = "0001_test"
@@ -351,9 +370,44 @@ class TestAlterOperations:
         state = self._state()
 
         with patch.object(AlterFieldAnalyzer, "_state_before", lambda _self, _migration: state):
-            migration_risk = self.analyzer.analyze_migration(migration, "posthog/migrations/0001_test.py")
+            return self.analyzer.analyze_migration(migration, "posthog/migrations/0001_test.py")
+
+    @parameterized.expand(
+        [
+            ("no_dependents", True, [], (), 1),
+            ("raw_expression_index", True, ["CREATE INDEX widget_lower_name ON posthog_widget ((lower(name)))"], (), 3),
+            (
+                "raw_partial_index",
+                True,
+                ["CREATE INDEX widget_counted ON posthog_widget (count) WHERE name <> ''"],
+                (),
+                3,
+            ),
+            ("view_on_the_column", True, ["CREATE VIEW widget_names AS SELECT name FROM posthog_widget"], (), 3),
+            ("table_missing", False, [], (), 3),
+            (
+                "database_not_resolvable",
+                True,
+                [],
+                (ProductDBRoute(app_label="posthog", database="nowhere", source="test"),),
+                3,
+            ),
+        ]
+    )
+    @pytest.mark.django_db
+    def test_type_change_checks_the_live_catalog(self, _name, create_table, extra_sql, routes, expected_score):
+        if create_table:
+            _create_widget_table(*extra_sql)
+
+        with patch("posthog.management.migration_analysis.live_catalog.get_product_db_routes", return_value=routes):
+            migration_risk = self._analyze([migrations.AlterField("widget", "name", models.CharField(max_length=200))])
 
         assert migration_risk.max_score == expected_score
+
+    def test_type_change_without_database_access_needs_review(self):
+        migration_risk = self._analyze([migrations.AlterField("widget", "name", models.CharField(max_length=200))])
+
+        assert migration_risk.max_score == 3
 
 
 class TestRenameOperations:

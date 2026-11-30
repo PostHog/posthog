@@ -80,6 +80,8 @@ def _field_is_indexed(model: Any, field: Any) -> bool:
 @frozen
 class AlterFieldSql:
     statements: list[str]
+    table: str
+    column: str
     old_type: str
     new_type: str
     old_field_indexed: bool
@@ -104,6 +106,8 @@ class AlterFieldSql:
             statements = editor.collected_sql + [str(statement) for statement in editor.deferred_sql]
             return cls(
                 statements=statements,
+                table=from_model._meta.db_table,
+                column=old_field.column,
                 old_type=str(old_field.db_parameters(connection=connection)["type"]),
                 new_type=str(new_field.db_parameters(connection=connection)["type"]),
                 old_field_indexed=_field_is_indexed(from_model, old_field),
@@ -154,6 +158,9 @@ class AlterFieldSql:
             if not self._is_safe_action(action):
                 return action
         return None
+
+    def changes_column_type(self) -> bool:
+        return any(" TYPE " in statement for statement in self.statements)
 
     def first_risky_part(self) -> Optional[str]:
         for statement in self.statements:

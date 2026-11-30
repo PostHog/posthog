@@ -7,6 +7,7 @@ from django.db import models
 from django.db.migrations.state import ProjectState
 
 from posthog.management.migration_analysis.alter_field_sql import AlterFieldSql
+from posthog.management.migration_analysis.live_catalog import LiveColumnDependents
 from posthog.management.migration_analysis.models import OperationRisk
 from posthog.management.migration_analysis.utils import (
     VolatileFunctionDetector,
@@ -329,6 +330,15 @@ class AlterFieldAnalyzer(OperationAnalyzer):
                 type=self.operation_type,
                 score=3,
                 reason=sql.risk_reason(risky_part),
+                details={**details, "sql": sql.statements},
+            )
+
+        # Model state misses indexes that raw SQL created, so a type change also checks the live catalog.
+        if sql.changes_column_type() and LiveColumnDependents.may_exist(migration.app_label, sql.table, sql.column):
+            return OperationRisk(
+                type=self.operation_type,
+                score=3,
+                reason=f"Column type change ({sql.old_type} to {sql.new_type}) needs no rewrite, but the live database has an index, constraint or view on the column, or the analyzer could not check it. Postgres rebuilds an expression or partial index on the column",
                 details={**details, "sql": sql.statements},
             )
 
