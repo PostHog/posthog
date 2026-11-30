@@ -33,6 +33,7 @@ import {
     counterUnmatchedEventNameInvoked,
 } from './metrics'
 import { PUSH_NOTIFICATION_OPENED_EVENT, buildPushOpenedMetric } from './push-open-tracking'
+import { queueWithinBudget } from './queue-within-budget'
 
 const isEventObject = (value: unknown): value is RawClickHouseEvent =>
     typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -83,6 +84,7 @@ export class CdpEventsConsumer<
             consumerGroup: groupId,
             resolveMessage: (globals) => this.messageByGlobals.get(globals),
         })
+        this.assertEnqueueRetryBudgetFits()
         this.hogFunctionPipeline = new HogFunctionInvocationPipeline(config, {
             hogFunctionManager: this.hogFunctionManager,
             hogInputsService: this.hogInputsService,
@@ -197,7 +199,7 @@ export class CdpEventsConsumer<
                     this.hogQueue.queueInvocations(hogInvocations)
                 ),
                 instrumentFn({ key: 'cdp.background_task.queue_hogflow_invocations', sendException: false }, () =>
-                    this.hogflowQueue.queueInvocations(hogflowInvocations)
+                    this.queueHogFlowInvocations(hogflowInvocations, hogflowBuild.release)
                 ),
                 this.flushMonitoring(),
                 instrumentFn({ key: 'cdp.background_task.lifecycle_running_flush', sendException: false }, () =>
@@ -205,6 +207,43 @@ export class CdpEventsConsumer<
                 ),
             ]),
             invocations: [...hogInvocations, ...hogflowInvocations],
+        }
+    }
+
+    private async queueHogFlowInvocations(
+        invocations: CyclotronJobInvocation[],
+        releaseMaskingClaims: (kept: CyclotronJobInvocation[]) => Promise<void>
+    ): Promise<void> {
+        if (this.config.CDP_EVENTS_ENQUEUE_RETRY_BUDGET_MS <= 0) {
+            return await this.hogflowQueue.queueInvocations(invocations)
+        }
+        const { failure, provenNotQueued } = await queueWithinBudget(invocations, {
+            queue: (chunk) => this.hogflowQueue.queueInvocations(chunk),
+            chunkSize: this.config.CDP_CYCLOTRON_INSERT_MAX_BATCH_SIZE,
+            parallel: this.config.CDP_CYCLOTRON_INSERT_PARALLEL_BATCHES,
+            budgetMs: this.config.CDP_EVENTS_ENQUEUE_RETRY_BUDGET_MS,
+        })
+        if (failure === undefined) {
+            return
+        }
+        const notQueued = new Set(provenNotQueued)
+        await releaseMaskingClaims(invocations.filter((invocation) => !notQueued.has(invocation)))
+        throw failure
+    }
+
+    private assertEnqueueRetryBudgetFits(): void {
+        const budgetMs = this.config.CDP_EVENTS_ENQUEUE_RETRY_BUDGET_MS
+        const limits = {
+            CONSUMER_REBALANCE_TIMEOUT_MS: this.config.CONSUMER_REBALANCE_TIMEOUT_MS,
+            CONSUMER_BACKGROUND_TASK_TIMEOUT_MS: this.config.CONSUMER_BACKGROUND_TASK_TIMEOUT_MS,
+            CYCLOTRON_NODE_JANITOR_CLEANUP_GRACE_MS: this.config.CYCLOTRON_NODE_JANITOR_CLEANUP_GRACE_MS,
+        }
+        for (const [name, limitMs] of Object.entries(limits)) {
+            if (budgetMs >= limitMs) {
+                throw new Error(
+                    `CDP_EVENTS_ENQUEUE_RETRY_BUDGET_MS (${budgetMs}) must be below ${name} (${limitMs}): a retry past it can outlive a rebalance, time out the batch, or queue again a job the janitor already deleted`
+                )
+            }
         }
     }
 
