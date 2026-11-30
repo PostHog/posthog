@@ -181,6 +181,7 @@ export interface maxThreadLogicValues {
     activeStreamingThreads: number // maxLogic
     activeThreadKey: string // maxLogic
     autoRun: boolean // maxLogic
+    inAppPromptMode: { mode: AgentMode | null } | null // maxLogic
     parentConversationId: string | null // maxLogic
     pendingBindTaskId: string | null // maxLogic
     question: string // maxLogic
@@ -781,6 +782,7 @@ export const maxThreadLogic = kea<maxThreadLogicType>([
             [
                 'question',
                 'autoRun',
+                'inAppPromptMode',
                 'threadLogicKey as activeThreadKey',
                 'activeStreamingThreads',
                 'conversationId as parentConversationId',
@@ -3013,6 +3015,14 @@ export const maxThreadLogic = kea<maxThreadLogicType>([
                 }
                 break
             }
+        }
+
+        if (values.inAppPromptMode !== null) {
+            actions.setAgentMode(values.inAppPromptMode.mode)
+        }
+        const { ask, chat, task, mode } = router.values.searchParams
+        if (props.panelId !== SIDE_PANEL_PANEL_ID && ask && !chat && !task && typeof mode === 'string') {
+            actions.setAgentMode(agentModeFromParam(mode, values.featureFlags))
         }
 
         // Check for URL-based mode from side panel options (e.g., #panel=max:mode=research:question)

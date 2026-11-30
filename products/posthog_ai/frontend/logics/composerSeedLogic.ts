@@ -1,12 +1,18 @@
-import { MakeLogicType, actions, kea, key, path, props, reducers } from 'kea'
+import { MakeLogicType, actions, kea, key, listeners, path, props, reducers } from 'kea'
+import { router } from 'kea-router'
 
+import { MAX_SIDE_PANEL_ID } from '~/layout/ai/aiPanelIds'
+import { aiPromptLogic } from '~/layout/ai/aiPromptLogic'
 import type { AttachedContextItem } from '~/layout/ai/attachedContext'
+import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
+import { SidePanelTab } from '~/types'
 
 export interface ComposerSeed {
     prompt: string
     autoSubmit: boolean
     contextItems?: AttachedContextItem[]
     files?: File[]
+    handoffRequestId?: string
 }
 
 // `panelId` keys the seed to a specific embedded composer (e.g. Max's side panel runner), matching the
@@ -68,5 +74,41 @@ export const composerSeedLogic = kea<composerSeedLogicType>([
                 consumeSeed: () => null,
             },
         ],
+    }),
+
+    listeners(({ actions, values, props, cache }) => {
+        const dropHandoff = (): void => {
+            const requestId = values.seed?.handoffRequestId
+            if (!requestId) {
+                return
+            }
+            actions.consumeSeed()
+            aiPromptLogic.findMounted()?.actions.acknowledgePrompt(requestId)
+        }
+        const dropPanelHandoff = (): void => {
+            if (props.panelId === MAX_SIDE_PANEL_ID) {
+                dropHandoff()
+            }
+        }
+        return {
+            setSeed: () => {
+                cache.seedPath = router.values.location.pathname
+            },
+            [router.actionTypes.locationChanged]: ({ pathname }) => {
+                if (pathname !== cache.seedPath) {
+                    dropHandoff()
+                }
+            },
+            [sidePanelStateLogic.actionTypes.setSidePanelOpen]: ({ open }) => {
+                if (!open) {
+                    dropPanelHandoff()
+                }
+            },
+            [sidePanelStateLogic.actionTypes.openSidePanel]: ({ tab }) => {
+                if (tab !== SidePanelTab.Max) {
+                    dropPanelHandoff()
+                }
+            },
+        }
     }),
 ])
