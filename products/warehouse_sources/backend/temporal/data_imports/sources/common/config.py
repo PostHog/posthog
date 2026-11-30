@@ -167,19 +167,23 @@ def _selection_options(config_type: type) -> tuple[str, ...] | None:
     return None
 
 
+_SWITCH_OFF_VALUES = frozenset({"false", "no", "0"})
+
+
 def _is_disabled_switch_group(config_type: type, value: typing.Any) -> bool:
     """Whether `value` explicitly turns off a switch-group config (a nested config with `enabled`).
 
     The setup form sends a disabled group as `{"enabled": False, <inner fields>: ""}`, but API
     and MCP callers send only `{"enabled": False}` or a bare `False`. The inner fields are
-    unused when the group is off, so they must not be reported as missing.
+    unused when the group is off, so they must not be reported as missing. Only the known
+    "off" spellings count, so a malformed flag such as "on" still gets full validation.
     """
     if not any(f.name == "enabled" for f in dataclasses.fields(config_type)):
         return False
     flag = value.get("enabled") if isinstance(value, dict) else value
-    if not isinstance(flag, bool | str):
-        return False
-    return not str_to_bool(flag)
+    if isinstance(flag, bool):
+        return not flag
+    return isinstance(flag, str) and flag.strip().lower() in _SWITCH_OFF_VALUES
 
 
 def missing_field_error(field_name: str) -> str:
@@ -191,10 +195,17 @@ def missing_field_error(field_name: str) -> str:
 
 
 def validate_config(
-    config_cls: type, d: dict[str, typing.Any], prefixes: tuple[str, ...] | None = None
+    config_cls: type,
+    d: dict[str, typing.Any],
+    prefixes: tuple[str, ...] | None = None,
+    *,
+    require_fields: bool = True,
 ) -> tuple[bool, list[str]]:
     """
     Validate a dict against a config class.
+
+    With `require_fields=False`, absent fields are not errors, but present values are still
+    converted. A disabled switch group uses this, because `to_config` still converts its values.
 
     Returns:
         (is_valid, error_messages): Tuple of validation result and list of error messages
@@ -218,7 +229,7 @@ def validate_config(
 
         if field_flat_key not in d and field_nested_key not in d and field.name not in d:
             # Field not found in dict
-            if field.default is dataclasses.MISSING and field.default_factory is dataclasses.MISSING:
+            if require_fields and field.default is dataclasses.MISSING and field.default_factory is dataclasses.MISSING:
                 errors.append(missing_field_error(field.name))
             continue
 
@@ -230,13 +241,19 @@ def validate_config(
                 config_types = [arg for arg in typing.get_args(field_type) if is_config(arg)]
 
             for config_type in config_types:
-                if field_nested_key in d and _is_disabled_switch_group(config_type, d[field_nested_key]):
-                    continue
+                group_disabled = field_nested_key in d and _is_disabled_switch_group(config_type, d[field_nested_key])
                 if field_nested_key in d and isinstance(d[field_nested_key], dict):
-                    is_valid, nested_errors = validate_config(config_type, d[field_nested_key], prefixes)
+                    is_valid, nested_errors = validate_config(
+                        config_type,
+                        d[field_nested_key],
+                        prefixes,
+                        require_fields=require_fields and not group_disabled,
+                    )
                     if not is_valid:
                         errors.extend(nested_errors)
                 else:
+                    if group_disabled:
+                        continue
                     # A select container sent as a bare string names the branch to use, so an
                     # unknown value would otherwise pass validation and land on the default branch.
                     selection_options = _selection_options(config_type)
@@ -255,7 +272,9 @@ def validate_config(
                         field_prefixes = _resolve_field_prefixes(
                             config_type, field_type_meta, field_meta, top_level_prefixes
                         )
-                        is_valid, nested_errors = validate_config(config_type, d, field_prefixes)
+                        is_valid, nested_errors = validate_config(
+                            config_type, d, field_prefixes, require_fields=require_fields
+                        )
                         if not is_valid:
                             errors.extend(nested_errors)
 

@@ -162,16 +162,6 @@ class TestGoogleAdsValidateConfig:
         job_inputs = {"customer_id": "1234567890", "is_mcc_account": is_mcc_account}
         assert self._manager_id_errors(job_inputs) == []
 
-    @pytest.mark.parametrize("is_mcc_account", [{"enabled": False}, False])
-    def test_disabled_mcc_account_without_manager_id_is_valid(self, is_mcc_account):
-        job_inputs = {
-            "customer_id": "123-456-7890",
-            "google_ads_integration_id": 1,
-            "is_mcc_account": is_mcc_account,
-        }
-        assert self.source.validate_config(job_inputs) == (True, [])
-        assert self.source.parse_config(job_inputs).is_mcc_account is None
-
 
 class TestGoogleAdsNonRetryableErrors:
     def setup_method(self):

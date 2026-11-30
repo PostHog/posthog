@@ -910,6 +910,7 @@ def test_validate_dict_with_nested_dict():
 @config.config
 class _SwitchGroupConfig(config.Config):
     client_id: str
+    retries: int = config.value(converter=config.str_to_int, default=3)
     enabled: bool = config.value(converter=config.str_to_bool, default=False)
 
 
@@ -928,10 +929,14 @@ class _SourceWithSwitchGroupConfig(config.Config):
         (False, []),
         ("false", []),
         ({"enabled": False, "client_id": ""}, []),
+        ({"enabled": "no"}, []),
+        ({"enabled": False, "retries": "abc"}, ["Field 'retries' has an invalid value"]),
         ({"enabled": True, "client_id": "abc"}, []),
         ({"enabled": True}, ["Required field 'client_id' is missing"]),
         ({"enabled": "true"}, ["Required field 'client_id' is missing"]),
         ({}, ["Required field 'client_id' is missing"]),
+        ({"enabled": "on"}, ["Required field 'client_id' is missing"]),
+        ("on", ["Required field 'client_id' is missing"]),
     ],
 )
 def test_validate_dict_skips_inner_fields_of_disabled_switch_group(group, expected_errors):
