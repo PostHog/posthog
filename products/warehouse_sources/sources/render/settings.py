@@ -68,6 +68,10 @@ class RenderEndpointConfig:
     # Set on an endpoint whose rows are owners: when the source is scoped to one workspace,
     # fan-out children only visit the parent row whose value in this field matches it.
     owner_id_field: str | None = None
+    # (field, value): skip a fan-out parent whose own row matches this before fetching this
+    # child at all, for a parent known in advance to be ineligible. Saves the wasted request
+    # that `skip_parent_on_bad_request` still makes, and keeps a 400 for any other reason loud.
+    exclude_parent_when: tuple[str, str] | None = None
     # Some endpoints return secrets the API key is only meant to *use* for sync (env var
     # values, secret-file contents), not data worth warehousing. Maps a list column to the
     # item keys whose values are redacted before a row is yielded, keeping the safe metadata
@@ -245,9 +249,10 @@ RENDER_ENDPOINTS: dict[str, RenderEndpointConfig] = {
         parent="services",
         inject_parent_key="serviceId",
         paginated=False,
-        # Render 400s /instances for service types with no running instances (cron jobs run as
-        # discrete job executions, not instances). Skip those parents rather than failing the sync.
-        skip_parent_on_bad_request=True,
+        # Cron job services run as discrete job executions, not instances, and Render 400s this
+        # endpoint for them. Exclude by the parent's own type instead of skip_parent_on_bad_request,
+        # so a 400 for any other reason still fails the sync loudly.
+        exclude_parent_when=("type", "cron_job"),
     ),
     "members": RenderEndpointConfig(
         name="members",

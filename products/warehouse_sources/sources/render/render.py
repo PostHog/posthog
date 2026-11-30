@@ -327,6 +327,13 @@ def _iter_parent_rows(
         yield from rows
 
 
+def _excludes_parent(row: dict[str, Any], exclude_parent_when: tuple[str, str] | None) -> bool:
+    if exclude_parent_when is None:
+        return False
+    field, value = exclude_parent_when
+    return row.get(field) == value
+
+
 def _get_top_level_rows(
     session: requests.Session,
     headers: dict[str, str],
@@ -366,7 +373,9 @@ def _get_fan_out_rows(
     assert config.parent is not None
     parent_config = RENDER_ENDPOINTS[config.parent]
     parents = [
-        (row["id"], row) for row in _iter_parent_rows(session, headers, logger, parent_config, owner_id) if "id" in row
+        (row["id"], row)
+        for row in _iter_parent_rows(session, headers, logger, parent_config, owner_id)
+        if "id" in row and not _excludes_parent(row, config.exclude_parent_when)
     ]
 
     # Resolve the saved parent-ID bookmark to the slice of parents still to process. If the
