@@ -1,4 +1,4 @@
-import { useActions } from 'kea'
+import { useActions, useValues } from 'kea'
 
 import { Button, Item, ItemActions, ItemContent, ItemTitle, Text } from '@posthog/quill'
 
@@ -6,21 +6,14 @@ import { LinkPrimitive } from 'lib/lemon-ui/Link'
 import { urls } from 'scenes/urls'
 import { RecommendationsActionLocation } from 'scenes/web-analytics/tabs/marketing-analytics/frontend/logic/marketingAnalyticsLogic'
 
+import { QuillRecommendationConnectSearchConsole } from './QuillRecommendationConnectSearchConsole'
 import { QuillRecommendationServerDataGap } from './QuillRecommendationServerDataGap'
 import { RecommendationDataGapDescription } from './RecommendationDataGapDescription'
-import { RecommendationDataGap, ServerDataGap } from './recommendations'
 import { recommendationsLogic } from './recommendationsLogic'
 
-export function QuillRecommendationDataGapList({
-    gaps,
-    serverGaps,
-    location,
-}: {
-    gaps: RecommendationDataGap[]
-    serverGaps: ServerDataGap[]
-    location: RecommendationsActionLocation
-}): JSX.Element {
+export function QuillRecommendationDataGapList({ location }: { location: RecommendationsActionLocation }): JSX.Element {
     const { reportRecommendationsActionClicked } = useActions(recommendationsLogic)
+    const { dataGaps: gaps, serverDataGaps: serverGaps, searchConsoleMissing } = useValues(recommendationsLogic)
     const sourceIds = [...new Set(gaps.map((gap) => gap.sourceId))]
     return (
         <div className="flex flex-col gap-2">
@@ -30,6 +23,7 @@ export function QuillRecommendationDataGapList({
             {serverGaps.map((gap) => (
                 <QuillRecommendationServerDataGap key={`${gap.kind}-${gap.sourceName}`} gap={gap} location={location} />
             ))}
+            {searchConsoleMissing && <QuillRecommendationConnectSearchConsole location={location} />}
             {gaps.length > 0 && (
                 <Text size="xs" variant="muted" render={<p className="m-0" />}>
                     Some rules need tables that these sources do not sync yet.
