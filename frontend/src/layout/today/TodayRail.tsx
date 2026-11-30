@@ -39,6 +39,8 @@ const WizardRailButton = lazyWithRetry(() =>
     }))
 )
 
+const BOOT_LAYOUT_WRITE_DELAY_MS = 500
+
 const RAIL_PREVIEWS = Object.fromEntries(
     Object.keys(TODAY_PANES)
         .filter((pane) => pane !== 'home')
@@ -81,12 +83,18 @@ export function TodayRail(): JSX.Element {
     // Only while the person arranges the rail: a pane that moves into More on a short window just goes.
     useTodayRailFlip(paneListRef, visiblePanes, customizeOpen)
 
+    // A sidebar drag changes the width every frame, so the write waits until it settles.
     useEffect(() => {
-        writeTodayBootLayout({
-            railTiles: visiblePanes.length,
-            footTile: footPaneShown,
-            sidebarWidth: dockedSidebarWidth,
-        })
+        const timer = window.setTimeout(
+            () =>
+                writeTodayBootLayout({
+                    railTiles: visiblePanes.length,
+                    footTile: footPaneShown,
+                    sidebarWidth: dockedSidebarWidth,
+                }),
+            BOOT_LAYOUT_WRITE_DELAY_MS
+        )
+        return () => window.clearTimeout(timer)
     }, [visiblePanes.length, footPaneShown, dockedSidebarWidth])
 
     const renderTile = (pane: TodayRailPane): JSX.Element => {

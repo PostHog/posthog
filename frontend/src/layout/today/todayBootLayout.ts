@@ -1,3 +1,5 @@
+import { isEmbeddedPageFrame } from 'lib/utils/embeddedPageFrame'
+
 import { TODAY_DRAWER_MAX_WIDTH, TODAY_PHONE_MAX_WIDTH } from './todayShellSizes'
 
 export interface TodayBootLayout {
@@ -34,7 +36,7 @@ export function writeTodayBootLayout(layout: TodayBootLayout | null): void {
 
 export function todayBootSkeletonLayout(): TodayBootLayout | null {
     const layout = readTodayBootLayout()
-    if (!layout || !isLoggedInPage() || window.innerWidth < TODAY_PHONE_MAX_WIDTH) {
+    if (!layout || !isLoggedInPage() || isEmbeddedPageFrame() || window.innerWidth < TODAY_PHONE_MAX_WIDTH) {
         return null
     }
     return window.innerWidth < TODAY_DRAWER_MAX_WIDTH ? { ...layout, sidebarWidth: 0 } : layout
