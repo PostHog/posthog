@@ -594,6 +594,23 @@ def _repository_ref_rows(
                 yield {"repo": repo, "repo_project": repository.get("project"), "ref_type": ref_type, "name": ref}
 
 
+def _sync_window_rows(identity: dict[str, Any], data: Any) -> Iterator[dict[str, Any]]:
+    if isinstance(data, dict):
+        yield {
+            **identity,
+            "can_sync": data.get("canSync"),
+            "active_windows": data.get("activeWindows"),
+            "assigned_windows": data.get("assignedWindows"),
+        }
+
+
+_NON_APPLICATION_CHILD_ROWS = {
+    "project_events": _project_event_rows,
+    "applicationset_events": _applicationset_event_rows,
+    "repository_refs": _repository_ref_rows,
+}
+
+
 def _child_rows(
     session: requests.Session,
     host: str,
@@ -603,14 +620,9 @@ def _child_rows(
     logger: FilteringBoundLogger,
     deadline: float,
 ) -> Iterator[dict[str, Any]]:
-    if endpoint == "project_events":
-        yield from _project_event_rows(session, host, headers, parent, logger)
-        return
-    if endpoint == "applicationset_events":
-        yield from _applicationset_event_rows(session, host, headers, parent, logger)
-        return
-    if endpoint == "repository_refs":
-        yield from _repository_ref_rows(session, host, headers, parent, logger)
+    non_application_rows = _NON_APPLICATION_CHILD_ROWS.get(endpoint)
+    if non_application_rows is not None:
+        yield from non_application_rows(session, host, headers, parent, logger)
         return
 
     app = parent
@@ -646,13 +658,7 @@ def _child_rows(
         return
 
     if endpoint == "application_sync_windows":
-        if isinstance(data, dict):
-            yield {
-                **identity,
-                "can_sync": data.get("canSync"),
-                "active_windows": data.get("activeWindows"),
-                "assigned_windows": data.get("assignedWindows"),
-            }
+        yield from _sync_window_rows(identity, data)
     elif endpoint == "application_events":
         for item in _items(data):
             yield {**identity, **_normalize_event(item)}
