@@ -9284,7 +9284,16 @@ class TestCohortGenerationForFeatureFlag(APIBaseTest, ClickhouseTestMixin):
         else:
             TeamFeatureFlagsConfig.objects.filter(team=self.team).update(null_counts_as_not_set=stored_value)
         cohort = self._create_static_cohort()
-        mock_batch_evaluate.side_effect = [self._page([], next_cursor=100), self._page([], next_cursor=None)]
+        pages = iter([self._page([], next_cursor=100), self._page([], next_cursor=None)])
+
+        def evaluate_page(*args, **kwargs):
+            # The mock flips the stored setting during the run. A per-page read would then send a different value.
+            TeamFeatureFlagsConfig.objects.update_or_create(
+                team=self.team, defaults={"null_counts_as_not_set": not expected_value}
+            )
+            return next(pages)
+
+        mock_batch_evaluate.side_effect = evaluate_page
 
         get_cohort_actors_for_feature_flag(cohort.pk, "some-feature", self.team.pk)
 

@@ -101,7 +101,7 @@ class TestBatchEvaluateFlagForTeam(SimpleTestCase):
 
     @override_settings(INTERNAL_REQUEST_TOKEN="secret")
     @patch("posthog.api.services.flags_service._FLAGS_SERVICE_SESSION.post")
-    def test_accepts_legacy_response_without_property_matching_version(self, mock_post):
+    def test_accepts_legacy_response_without_pinned_fields(self, mock_post):
         response_data: dict[str, object] = {"matched_person_uuids": [], "next_cursor": None, "errors_count": 0}
         response = MagicMock()
         response.status_code = 200
@@ -114,6 +114,7 @@ class TestBatchEvaluateFlagForTeam(SimpleTestCase):
             flag_key="my-flag",
             expected_version=7,
             expected_property_matching_version=1,
+            expected_null_counts_as_not_set=False,
             cursor=0,
             limit=100,
         )
@@ -122,16 +123,21 @@ class TestBatchEvaluateFlagForTeam(SimpleTestCase):
 
     @parameterized.expand(
         [
-            ("property_matching_version", {"expected_property_matching_version": 2}),
-            ("null_counts_as_not_set", {"expected_null_counts_as_not_set": True}),
+            ("property_matching_version", {"expected_property_matching_version": 2}, {}),
+            ("null_counts_as_not_set", {"expected_null_counts_as_not_set": True}, {}),
+            (
+                "null_counts_as_not_set_reported_true",
+                {"expected_null_counts_as_not_set": False},
+                {"null_counts_as_not_set": True},
+            ),
         ]
     )
     @override_settings(INTERNAL_REQUEST_TOKEN="secret")
     @patch("posthog.api.services.flags_service._FLAGS_SERVICE_SESSION.post")
-    def test_rejects_legacy_response_that_ignored_a_pin(self, _name, pin, mock_post):
+    def test_rejects_response_that_did_not_use_a_pin(self, _name, pin, reported, mock_post):
         response = MagicMock()
         response.status_code = 200
-        response.json.return_value = {"matched_person_uuids": [], "next_cursor": None, "errors_count": 0}
+        response.json.return_value = {"matched_person_uuids": [], "next_cursor": None, "errors_count": 0, **reported}
         mock_post.return_value = response
 
         with self.assertRaises(PropertyMatchingVersionConflictError):
