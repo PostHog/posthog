@@ -9,7 +9,6 @@ finds the deleted sessions through the Distributed table and deletes every row o
 marker and the original rows together, on every shard.
 """
 
-from dataclasses import replace
 from functools import partial
 
 from django.conf import settings
@@ -22,6 +21,7 @@ from posthog.clickhouse.client.connection import NodeRole
 from posthog.clickhouse.cluster import ClickhouseCluster, LightweightDeleteMutationRunner
 from posthog.clickhouse.replay_metadata_purge import REPLAY_METADATA_PURGE_WORKLIST_TABLE
 from posthog.clickhouse.workload import Workload
+from posthog.dags.clickhouse_cleanup import SnapshotTable
 from posthog.dags.common import JobOwners, skip_if_already_running
 from posthog.dags.common.common import settings_with_log_comment
 from posthog.dags.common.dictionaries import Dictionary
@@ -64,48 +64,48 @@ class ReplayMetadataPurgeConfig(dagster.Config):
 
 
 @frozen
-class PurgeRun:
-    run_id: str
-    dry_run: bool
-    shards: int
-    max_execution_time: int
-    max_memory_usage: int
-    dictionary_load_timeout: int
-    session_count: int = 0
+class WorklistTable(SnapshotTable):
+    table_name = REPLAY_METADATA_PURGE_WORKLIST_TABLE
+    keys = "team_id, session_id"
+    dictionary_types = "team_id Int64, session_id String"
 
-    @property
-    def query_settings(self) -> dict[str, int]:
-        return {"max_execution_time": self.max_execution_time, "max_memory_usage": self.max_memory_usage}
+
+@frozen
+class PurgeRun:
+    worklist: WorklistTable
+    config: ReplayMetadataPurgeConfig
+    session_count: int
 
     @property
     def dictionary(self) -> "WorklistDictionary":
-        return WorklistDictionary(run_id=self.run_id, load_timeout=self.dictionary_load_timeout)
+        return WorklistDictionary(worklist=self.worklist, load_timeout=self.config.dictionary_load_timeout)
+
+
+def _worklist_for(dagster_run_id: str) -> WorklistTable:
+    # A Dagster run id with its dashes replaced needs no quoting where it is interpolated into SQL.
+    return WorklistTable(run_id=dagster_run_id.replace("-", "_"))
 
 
 @frozen
 class WorklistDictionary(Dictionary):
-    run_id: str
+    worklist: WorklistTable
 
     @property
     def name(self) -> str:
         # The run id is part of the name, so a retried or overlapping run never reads another run's rows.
-        return f"{REPLAY_METADATA_PURGE_WORKLIST_TABLE}_{self.run_id}_dictionary"
+        return f"{self.worklist.table_name}_{self.worklist.run_id}_dictionary"
 
     @property
     def schema(self) -> str:
-        return "team_id Int64, session_id String"
+        return self.worklist.dictionary_types
 
     @property
     def primary_key(self) -> str:
-        return "team_id, session_id"
+        return self.worklist.keys
 
     @property
     def query(self) -> str:
-        # The run id is a Dagster run id with its dashes replaced, so it needs no quoting.
-        return (
-            f"SELECT team_id, session_id FROM {settings.CLICKHOUSE_DATABASE}.{REPLAY_METADATA_PURGE_WORKLIST_TABLE} "
-            f"WHERE run_id = '{self.run_id}' GROUP BY team_id, session_id"
-        )
+        return f"{self.worklist.run_keys_query} GROUP BY {self.worklist.keys}"
 
     def staged(self) -> StagedDictionary:
         raise NotImplementedError(
@@ -113,37 +113,23 @@ class WorklistDictionary(Dictionary):
         )
 
 
-def _snapshot_deleted_sessions(
-    client: Client, run_id: str, config: ReplayMetadataPurgeConfig, query_settings: dict[str, int]
-) -> None:
+def _snapshot_deleted_sessions(client: Client, worklist: WorklistTable, config: ReplayMetadataPurgeConfig) -> int:
+    query_settings = {"max_execution_time": config.max_execution_time, "max_memory_usage": config.max_memory_usage}
     team_filter = f" AND team_id IN ({', '.join(str(int(t)) for t in config.team_ids)})" if config.team_ids else ""
     client.execute(
         f"""
-        INSERT INTO {settings.CLICKHOUSE_DATABASE}.{REPLAY_METADATA_PURGE_WORKLIST_TABLE} (run_id, team_id, session_id)
+        INSERT INTO {worklist.qualified_name} (run_id, team_id, session_id)
         SELECT %(run_id)s, team_id, session_id
         FROM {settings.CLICKHOUSE_DATABASE}.{SESSION_REPLAY_EVENTS_DISTRIBUTED_TABLE}
         WHERE is_deleted = 1{team_filter}
         GROUP BY team_id, session_id
         HAVING max(_timestamp) < now() - toIntervalDay(%(grace_period_days)s)
-        ORDER BY team_id, session_id
         LIMIT %(max_sessions)s
         """,
-        {"run_id": run_id, "grace_period_days": config.grace_period_days, "max_sessions": config.max_sessions},
+        {"run_id": worklist.run_id, "grace_period_days": config.grace_period_days, "max_sessions": config.max_sessions},
         settings=query_settings,
     )
-
-
-def _sync_worklist_replica(client: Client) -> None:
-    client.execute(f"SYSTEM SYNC REPLICA {settings.CLICKHOUSE_DATABASE}.{REPLAY_METADATA_PURGE_WORKLIST_TABLE} STRICT")
-
-
-def _count_worklist(client: Client, run_id: str) -> int:
-    [[count]] = client.execute(
-        f"SELECT count() FROM (SELECT team_id, session_id FROM {settings.CLICKHOUSE_DATABASE}.{REPLAY_METADATA_PURGE_WORKLIST_TABLE} "
-        "WHERE run_id = %(run_id)s GROUP BY team_id, session_id)",
-        {"run_id": run_id},
-    )
-    return count
+    return worklist.distinct_key_count(client, settings=query_settings)
 
 
 def _count_surviving_rows(client: Client, dictionary: WorklistDictionary) -> int:
@@ -155,18 +141,10 @@ def _count_surviving_rows(client: Client, dictionary: WorklistDictionary) -> int
     return count
 
 
-def _drop_run_partition(client: Client, run_id: str) -> None:
-    client.execute(
-        f"ALTER TABLE {settings.CLICKHOUSE_DATABASE}.{REPLAY_METADATA_PURGE_WORKLIST_TABLE} DROP PARTITION %(run_id)s",
-        {"run_id": run_id},
-    )
-
-
-def _drop_run_assets(cluster: ClickhouseCluster, run_id: str) -> None:
-    dictionary = WorklistDictionary(run_id=run_id)
-    cluster.map_all_hosts(dictionary.drop).result()
+def _drop_run_assets(cluster: ClickhouseCluster, worklist: WorklistTable) -> None:
+    cluster.map_all_hosts(WorklistDictionary(worklist=worklist).drop).result()
     # A replicated DROP PARTITION must run on a replica that can become leader, and only the online replicas can.
-    cluster.any_host_by_role(partial(_drop_run_partition, run_id=run_id), NodeRole.DATA, Workload.ONLINE).result()
+    cluster.any_host_by_role(worklist.drop_run_partition, NodeRole.DATA, Workload.ONLINE).result()
 
 
 @dagster.op
@@ -176,24 +154,16 @@ def snapshot_deleted_sessions(
     cluster: dagster.ResourceParam[ClickhouseCluster],
 ) -> PurgeRun:
     """Write the deleted sessions past the grace period into this run's worklist partition."""
-    run = PurgeRun(
-        run_id=context.run_id.replace("-", "_"),
-        dry_run=config.dry_run,
-        shards=config.shards,
-        max_execution_time=config.max_execution_time,
-        max_memory_usage=config.max_memory_usage,
-        dictionary_load_timeout=config.dictionary_load_timeout,
-    )
-    cluster.any_host_by_role(
-        partial(_snapshot_deleted_sessions, run_id=run.run_id, config=config, query_settings=run.query_settings),
+    worklist = _worklist_for(context.run_id)
+    # The count runs on the host that wrote the rows, so it needs no replica sync.
+    count = cluster.any_host_by_role(
+        partial(_snapshot_deleted_sessions, worklist=worklist, config=config),
         NodeRole.DATA,
     ).result()
-    cluster.map_all_hosts(_sync_worklist_replica).result()
-    count = cluster.any_host_by_role(partial(_count_worklist, run_id=run.run_id), NodeRole.DATA).result()
     context.add_output_metadata(
-        {"sessions": dagster.MetadataValue.int(count), "dry_run": dagster.MetadataValue.bool(run.dry_run)}
+        {"sessions": dagster.MetadataValue.int(count), "dry_run": dagster.MetadataValue.bool(config.dry_run)}
     )
-    return replace(run, session_count=count)
+    return PurgeRun(worklist=worklist, config=config, session_count=count)
 
 
 @dagster.op
@@ -203,18 +173,20 @@ def delete_deleted_sessions(
     run: PurgeRun,
 ) -> PurgeRun:
     """Delete every row of the worklist sessions on every shard, then prove that none is still readable."""
-    if run.dry_run or run.session_count == 0:
-        context.log.info(f"Not deleting {run.session_count} session(s), dry run: {run.dry_run}")
+    if run.config.dry_run or run.session_count == 0:
+        context.log.info(f"Not deleting {run.session_count} session(s), dry run: {run.config.dry_run}")
         return run
 
+    # Every host loads the dictionary from its own replica of the worklist.
+    cluster.map_all_hosts(run.worklist.sync_replica).result()
     dictionary = run.dictionary
     create_on_every_cluster(
         context,
         [cluster],
         dictionary,
-        shards=run.shards,
-        max_execution_time=run.max_execution_time,
-        max_memory_usage=run.max_memory_usage,
+        shards=run.config.shards,
+        max_execution_time=run.config.max_execution_time,
+        max_memory_usage=run.config.max_memory_usage,
     )
     load_and_verify_on_every_cluster([cluster], dictionary)
 
@@ -240,13 +212,13 @@ def drop_purge_assets(
     cluster: dagster.ResourceParam[ClickhouseCluster],
     run: PurgeRun,
 ) -> None:
-    _drop_run_assets(cluster, run.run_id)
+    _drop_run_assets(cluster, run.worklist)
 
 
 @dagster.failure_hook(required_resource_keys={"cluster"})
 def drop_purge_assets_on_failure(context: dagster.HookContext) -> None:
     # The dictionary holds memory on every host until it is dropped. The worklist partition has a TTL.
-    _drop_run_assets(context.resources.cluster, context.run_id.replace("-", "_"))
+    _drop_run_assets(context.resources.cluster, _worklist_for(context.run_id))
 
 
 @dagster.job(

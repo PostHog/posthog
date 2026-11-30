@@ -15,29 +15,30 @@ LONG_AGO = NOW - timedelta(days=30)
 RECENTLY = NOW - timedelta(days=2)
 
 
-def _insert(cluster: ClickhouseCluster, rows: list[tuple[str, int, str, datetime, int, datetime]]) -> None:
+Row = tuple[str, int, str, datetime, int]
+
+
+def _insert(cluster: ClickhouseCluster, *rows: Row) -> None:
     def insert(client: Client) -> None:
         client.execute(
             "INSERT INTO sharded_session_replay_events "
             "(session_id, team_id, distinct_id, min_first_timestamp, max_last_timestamp, is_deleted, _timestamp) VALUES",
             [
-                (session_id, team_id, distinct_id, start, start, is_deleted, ts)
-                for session_id, team_id, distinct_id, start, is_deleted, ts in rows
+                (session_id, team_id, distinct_id, at, at, is_deleted, at)
+                for session_id, team_id, distinct_id, at, is_deleted in rows
             ],
         )
 
     cluster.any_host(insert).result()
 
 
-def _recording(session_id: str, team_id: int) -> list[tuple[str, int, str, datetime, int, datetime]]:
-    return [(session_id, team_id, "user", LONG_AGO - timedelta(days=5), 0, LONG_AGO - timedelta(days=5))]
+def _recording(session_id: str, team_id: int) -> Row:
+    return (session_id, team_id, "user", LONG_AGO - timedelta(days=5), 0)
 
 
-def _deletion_marker(
-    session_id: str, team_id: int, deleted_at: datetime
-) -> list[tuple[str, int, str, datetime, int, datetime]]:
+def _deletion_marker(session_id: str, team_id: int, deleted_at: datetime) -> Row:
     # Matches the recording API's marker: an empty distinct_id and the deletion time as its start.
-    return [(session_id, team_id, "", deleted_at, 1, deleted_at)]
+    return (session_id, team_id, "", deleted_at, 1)
 
 
 def _sessions_left(cluster: ClickhouseCluster) -> dict[str, int]:
@@ -56,13 +57,11 @@ def _run(cluster: ClickhouseCluster, **config: object) -> None:
 def test_purge_removes_every_row_of_sessions_deleted_before_the_grace_period(cluster: ClickhouseCluster) -> None:
     _insert(
         cluster,
-        [
-            *_recording("deleted-long-ago", TEAM),
-            *_deletion_marker("deleted-long-ago", TEAM, LONG_AGO),
-            *_recording("deleted-recently", TEAM),
-            *_deletion_marker("deleted-recently", TEAM, RECENTLY),
-            *_recording("kept", TEAM),
-        ],
+        _recording("deleted-long-ago", TEAM),
+        _deletion_marker("deleted-long-ago", TEAM, LONG_AGO),
+        _recording("deleted-recently", TEAM),
+        _deletion_marker("deleted-recently", TEAM, RECENTLY),
+        _recording("kept", TEAM),
     )
 
     _run(cluster, grace_period_days=10)
@@ -87,12 +86,10 @@ def test_purge_leaves_sessions_outside_its_scope(
 ) -> None:
     _insert(
         cluster,
-        [
-            *_recording("deleted", TEAM),
-            *_deletion_marker("deleted", TEAM, LONG_AGO),
-            *_recording("other-team-deleted", OTHER_TEAM),
-            *_deletion_marker("other-team-deleted", OTHER_TEAM, LONG_AGO),
-        ],
+        _recording("deleted", TEAM),
+        _deletion_marker("deleted", TEAM, LONG_AGO),
+        _recording("other-team-deleted", OTHER_TEAM),
+        _deletion_marker("other-team-deleted", OTHER_TEAM, LONG_AGO),
     )
 
     _run(cluster, **config)
