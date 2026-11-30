@@ -1,3 +1,5 @@
+import time
+
 import structlog
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
@@ -5,7 +7,7 @@ from temporalio.exceptions import ApplicationError
 from posthog.sync import database_sync_to_async
 
 from ...logic.metric_suggestions import RunHolder, SuggestionRun, delete_expired_suggestions, suggest_metrics_for_team
-from ...logic.proposed_metrics_capture import ProposedMetricsRunTotals, capture_run_finished
+from ...logic.proposed_metrics_capture import ProposedMetricsRunTotals, capture_run_finished, capture_team_suggested
 from ...logic.proposed_metrics_gate import ComputeListUnavailable, teams_due_for_proposed_metrics
 from ...logic.usage_snapshots import UsageWindow
 from .types import DeleteExpiredInput, SuggestTeamInput
@@ -33,13 +35,17 @@ async def list_proposed_metrics_teams() -> list[int]:
 @activity.defn(name="data-catalog-proposed-metrics-suggest-for-team")
 async def suggest_for_team(input: SuggestTeamInput) -> SuggestionRun:
     info = activity.info()
-    return await suggest_metrics_for_team(
+    started = time.monotonic()
+    result = await suggest_metrics_for_team(
         team_id=input.team_id,
         window=UsageWindow(start=input.window_start, end=input.window_end),
         heartbeat=activity.heartbeat,
         # Each retry of this activity keeps these ids and gets a higher attempt number.
         holder=RunHolder(step=f"{info.workflow_id}/{info.workflow_run_id}/{info.activity_id}", attempt=info.attempt),
     )
+    if not result.skipped:
+        capture_team_suggested(input.team_id, result, duration_seconds=time.monotonic() - started)
+    return result
 
 
 @activity.defn(name="data-catalog-proposed-metrics-report-run")
