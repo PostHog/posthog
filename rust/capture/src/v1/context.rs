@@ -48,6 +48,16 @@ fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Result<&'a str, Error> 
         })
 }
 
+/// The Bearer scheme is case-insensitive per RFC 6750 Section 1.1.
+pub(crate) fn bearer_token(authorization: &str) -> Option<&str> {
+    let scheme = authorization.get(..7)?;
+    let token = authorization.get(7..)?;
+    if token.is_empty() || !scheme.eq_ignore_ascii_case("Bearer ") {
+        return None;
+    }
+    Some(token.trim())
+}
+
 impl RequestContext {
     pub fn clock_skew(&self) -> chrono::Duration {
         self.client_timestamp
@@ -111,15 +121,10 @@ impl RequestContext {
         }
 
         // All required headers are present — validate each one
-        // The Bearer scheme is case-insensitive per RFC 6750 Section 1.1.
         let auth_raw = header_str(headers, header::AUTHORIZATION.as_str())?;
-        let token_raw = if auth_raw.len() > 7 && auth_raw[..7].eq_ignore_ascii_case("Bearer ") {
-            auth_raw[7..].trim()
-        } else {
-            return Err(Error::InvalidHeaderValue(
-                "Authorization must use Bearer scheme".into(),
-            ));
-        };
+        let token_raw = bearer_token(auth_raw).ok_or_else(|| {
+            Error::InvalidHeaderValue("Authorization must use Bearer scheme".into())
+        })?;
         validate_token(token_raw).map_err(|reason| Error::InvalidApiToken(reason.to_string()))?;
         let api_token = token_raw.to_string();
 

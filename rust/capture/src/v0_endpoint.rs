@@ -13,7 +13,7 @@ use crate::{
     router,
 };
 
-#[instrument(skip(state, body, meta), fields(params_compression))]
+#[instrument(skip(state, body, meta, headers), fields(params_compression))]
 #[debug_handler]
 #[allow(clippy::too_many_arguments)]
 pub async fn event(

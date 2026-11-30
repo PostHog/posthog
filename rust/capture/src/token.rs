@@ -12,6 +12,7 @@ pub enum InvalidTokenReason {
     TooLong,
     NotAscii,
     PersonalApiKey,
+    SecretKey,
     NullByte,
 }
 
@@ -23,10 +24,13 @@ impl InvalidTokenReason {
             // Self::IsNotString => "not_string",
             Self::TooLong => "too_long",
             Self::PersonalApiKey => "personal_api_key",
+            Self::SecretKey => "secret_key",
             Self::NullByte => "null_byte",
         }
     }
 }
+
+const SECRET_KEY_PREFIXES: [&str; 5] = ["phs_", "pha_", "phr_", "phh_", "phe_"];
 
 impl Display for InvalidTokenReason {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
@@ -55,8 +59,12 @@ pub fn validate_token(token: &str) -> Result<(), InvalidTokenReason> {
         return Err(InvalidTokenReason::NotAscii);
     }
 
-    if token.starts_with("phx_") {
+    if has_part_with_prefix(token, &["phx_"]) {
         return Err(InvalidTokenReason::PersonalApiKey);
+    }
+
+    if has_part_with_prefix(token, &SECRET_KEY_PREFIXES) {
+        return Err(InvalidTokenReason::SecretKey);
     }
 
     // We refuse tokens with null bytes
@@ -67,9 +75,26 @@ pub fn validate_token(token: &str) -> Result<(), InvalidTokenReason> {
     Ok(())
 }
 
+// Checks each run of token characters, so that a secret behind a separator, such as
+// `Bearer phx_…` or ` phx_…`, is also found. A real project token is a single run.
+fn has_part_with_prefix(token: &str, prefixes: &[&str]) -> bool {
+    token
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+        .any(|part| prefixes.iter().any(|prefix| part.starts_with(prefix)))
+}
+
+pub(crate) fn mask_token(value: &str) -> String {
+    if value.len() < 16 || !value.is_ascii() {
+        return "********".to_string();
+    }
+    format!("{}...{}", &value[..4], &value[value.len() - 4..])
+}
+
 #[cfg(test)]
 mod tests {
-    use crate::token::{validate_token, InvalidTokenReason};
+    use rstest::rstest;
+
+    use crate::token::{mask_token, validate_token, InvalidTokenReason};
 
     #[test]
     fn blocks_empty_tokens() {
@@ -96,12 +121,26 @@ mod tests {
         assert_eq!(valid.unwrap_err(), InvalidTokenReason::NotAscii);
     }
 
-    #[test]
-    fn blocks_personal_api_key() {
-        let valid = validate_token("phx_hellothere");
+    #[rstest]
+    #[case::personal_api_key("phx_hellothere", InvalidTokenReason::PersonalApiKey)]
+    #[case::secret_api_token("phs_hellothere", InvalidTokenReason::SecretKey)]
+    #[case::oauth_access_token("pha_hellothere", InvalidTokenReason::SecretKey)]
+    #[case::oauth_refresh_token("phr_hellothere", InvalidTokenReason::SecretKey)]
+    #[case::heatmap_screenshot_secret("phh_hellothere", InvalidTokenReason::SecretKey)]
+    #[case::gateway_token("phe_hellothere", InvalidTokenReason::SecretKey)]
+    #[case::repeated_scheme("Bearer phx_hellothere", InvalidTokenReason::PersonalApiKey)]
+    #[case::leading_space(" phx_hellothere", InvalidTokenReason::PersonalApiKey)]
+    #[case::after_comma("Bearer,phs_hellothere", InvalidTokenReason::SecretKey)]
+    fn blocks_posthog_secrets(#[case] token: &str, #[case] reason: InvalidTokenReason) {
+        assert_eq!(validate_token(token), Err(reason));
+    }
 
-        assert!(valid.is_err());
-        assert_eq!(valid.unwrap_err(), InvalidTokenReason::PersonalApiKey);
+    #[rstest]
+    #[case::long_key("phx_0123456789abcdef", "phx_...cdef")]
+    #[case::short_value("abc", "********")]
+    #[case::non_ascii_value("🦀🦀🦀🦀🦀🦀🦀🦀", "********")]
+    fn masks_tokens(#[case] value: &str, #[case] expected: &str) {
+        assert_eq!(mask_token(value), expected);
     }
 
     #[test]
