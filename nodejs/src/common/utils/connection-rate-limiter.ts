@@ -75,7 +75,7 @@ export class ConnectionRateLimiter {
         // The script returns -1 when the bucket could not pay, and 0 when it paid its last token.
         batch.forEach(({ resolve }, index) => {
             const [error, result] = res?.[index] ?? [null, null]
-            if (error !== null || result === null) {
+            if (error !== null || !Array.isArray(result)) {
                 unavailableCounter.inc()
                 resolve(null)
                 return

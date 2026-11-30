@@ -68,16 +68,31 @@ describe('ConnectionRateLimiter', () => {
         })
     })
 
+    it('lets a check through on a malformed reply and keeps answering later checks', async () => {
+        const replies = [[[null, undefined]], [[null, [1, 0]]]]
+        const fake = {
+            usePipeline: (_options: unknown, build: (pipeline: unknown) => void) => {
+                build({ checkRateLimitV2: () => undefined })
+                return Promise.resolve(replies.shift())
+            },
+        } as unknown as RedisV2
+        const limiter = new ConnectionRateLimiter(fake, { perSecond: 1, burst: 1 })
+
+        expect(await limiter.tryTake(['limiter-test:1.1.1.1'])).toEqual([null])
+        expect(await limiter.tryTake(['limiter-test:1.1.1.1'])).toEqual([true])
+    })
+
     it('lets every connection through when Redis does not answer', async () => {
         const unreachable = {
             usePipeline: () => Promise.reject(new Error('Redis pool redis: acquisition passed its deadline')),
         } as unknown as RedisV2
         const limiter = new ConnectionRateLimiter(unreachable, { perSecond: 1, burst: 1 })
+        const unavailable = async (): Promise<number> =>
+            (await register.getSingleMetric('node_request_connection_rate_limiter_unavailable_total')!.get()).values[0]
+                ?.value ?? 0
+        const before = await unavailable()
 
         expect(await limiter.tryTake(['limiter-test:1.1.1.1', 'limiter-test:1.1.1.1'])).toEqual([null, null])
-        const unavailable = await register
-            .getSingleMetric('node_request_connection_rate_limiter_unavailable_total')!
-            .get()
-        expect(unavailable.values[0].value).toBe(2)
+        expect((await unavailable()) - before).toBe(2)
     })
 })
