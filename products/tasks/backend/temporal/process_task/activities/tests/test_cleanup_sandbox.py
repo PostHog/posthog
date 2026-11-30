@@ -261,6 +261,41 @@ def test_cleanup_sandbox_destroys_before_accounting_lookup(
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize(
+    "run_status,revoked",
+    [(TaskRun.Status.COMPLETED, True), (TaskRun.Status.IN_PROGRESS, False)],
+    ids=["ended_run", "live_run_that_left_an_old_sandbox"],
+)
+def test_cleanup_sandbox_revokes_gateway_tokens_only_for_an_ended_run(
+    mocker: MockerFixture, settings, test_task_run: TaskRun, run_status: str, revoked: bool
+) -> None:
+    token_hash = "a" * 64
+    settings.SANDBOX_AI_GATEWAY_URL = "https://ai-gateway.example.com"
+    settings.SANDBOX_AI_GATEWAY_MINT_KEY = "phs_test_mint"
+    TaskRun.objects.filter(id=test_task_run.id).update(
+        status=run_status, environment=TaskRun.Environment.CLOUD, state={"gateway_token_hashes": [token_hash]}
+    )
+    mocker.patch.object(Sandbox, "get_by_id", return_value=mocker.Mock(id="sandbox-123"))
+    mocker.patch(
+        "products.tasks.backend.stale_runs.posthoganalytics.get_feature_flag_payload",
+        return_value={test_task_run.task.profile or "none": "enforce"},
+    )
+    gateway = mocker.patch(
+        "products.tasks.backend.temporal.process_task.ai_gateway_token.requests.post",
+        return_value=mocker.Mock(status_code=200),
+    )
+
+    cleanup_sandbox_now(CleanupSandboxInput(sandbox_id="sandbox-123", run_id=str(test_task_run.id)))
+
+    test_task_run.refresh_from_db()
+    revoke_requests = [
+        call.kwargs["json"] for call in gateway.call_args_list if call.args[0].endswith("/v1/tokens/revoke")
+    ]
+    assert revoke_requests == ([{"token_hashes": [token_hash]}] if revoked else [])
+    assert ("gateway_token_hashes" in test_task_run.state) is not revoked
+
+
+@pytest.mark.django_db
 @pytest.mark.parametrize("complete_stream,uses_gateway", [(False, True), (True, True), (True, False)])
 def test_cleanup_sandbox_persists_compute_without_waiting_for_gateway_usage(
     mocker, test_task_run, accounting_session, complete_stream, uses_gateway

@@ -19,10 +19,13 @@ from products.tasks.backend.logic.stream.redis_stream import (
     TASK_RUN_STREAM_INITIAL_GENERATION,
     publish_task_run_stream_complete,
 )
+from products.tasks.backend.metrics import observe_ended_run_tokens_revoked_at_cleanup
 from products.tasks.backend.models import SandboxSession, TaskRun
 from products.tasks.backend.redis import run_uses_dedicated_stream
+from products.tasks.backend.run_token_fencing import FenceOutcome, fence_ended_runs
 from products.tasks.backend.temporal.metrics import increment_sandbox_exit_status, sandbox_runtime_label
 from products.tasks.backend.temporal.observability import log_activity_execution
+from products.tasks.backend.temporal.process_task.ai_gateway_token import revoke_scoped_token_hashes
 
 logger = logging.getLogger(__name__)
 
@@ -160,6 +163,16 @@ def cleanup_sandbox_now(input: CleanupSandboxInput) -> None:
         except Exception:
             logger.warning(
                 "cleanup_sandbox_task_run_cost_refresh_failed",
+                extra={"run_id": str(accounting_run.id)},
+                exc_info=True,
+            )
+        try:
+            for fenced in fence_ended_runs(revoke_scoped_token_hashes, run_id=accounting_run.id):
+                if fenced.outcome == FenceOutcome.REVOKED:
+                    observe_ended_run_tokens_revoked_at_cleanup(profile=fenced.profile, count=fenced.count)
+        except Exception:
+            logger.warning(
+                "cleanup_sandbox_gateway_token_revoke_failed",
                 extra={"run_id": str(accounting_run.id)},
                 exc_info=True,
             )

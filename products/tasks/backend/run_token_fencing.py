@@ -87,15 +87,17 @@ def _keep_for_retry(run_id: UUID) -> None:
     TaskRun.mutate_state_atomic(run_id, mark)
 
 
-def ended_runs_with_tokens() -> list[EndedRunTokens]:
+def ended_runs_with_tokens(run_id: UUID | None = None) -> list[EndedRunTokens]:
     now = timezone.now()
+    runs = TaskRun.objects.filter(
+        status__in=_ENDED_STATUSES,
+        environment=TaskRun.Environment.CLOUD,
+        state__has_key=TOKEN_HASHES_STATE_KEY,
+    )
+    if run_id is not None:
+        runs = runs.filter(id=run_id)
     ended = (
-        TaskRun.objects.filter(
-            status__in=_ENDED_STATUSES,
-            environment=TaskRun.Environment.CLOUD,
-            state__has_key=TOKEN_HASHES_STATE_KEY,
-        )
-        .annotate(ended_at=Coalesce(F("completed_at"), F("updated_at"), output_field=DateTimeField()))
+        runs.annotate(ended_at=Coalesce(F("completed_at"), F("updated_at"), output_field=DateTimeField()))
         .filter(
             Q(ended_at__gte=now - ENDED_WITHIN)
             | Q(ended_at__gte=now - REVOKE_RETRY_WINDOW, state__has_key=REVOKE_PENDING_STATE_KEY)
@@ -115,8 +117,8 @@ def _batches(runs: list[EndedRunTokens]) -> list[list[tuple[EndedRunTokens, str]
     return [hashes[start : start + MAX_HASHES_PER_REVOKE] for start in range(0, len(hashes), MAX_HASHES_PER_REVOKE)]
 
 
-def fence_ended_runs(revoke: Callable[[list[str]], bool]) -> list[FencedTokens]:
-    ended = ended_runs_with_tokens()
+def fence_ended_runs(revoke: Callable[[list[str]], bool], *, run_id: UUID | None = None) -> list[FencedTokens]:
+    ended = ended_runs_with_tokens(run_id)
     if not ended:
         return []
     modes = modes_for(FENCING_FLAG, {(run.team_id, run.profile) for run in ended})
