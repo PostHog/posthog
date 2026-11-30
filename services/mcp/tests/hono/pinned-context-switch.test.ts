@@ -409,7 +409,7 @@ describe('pinned project with switch-project (Hono)', () => {
             expect(mintedConversationId(fallback)).not.toBe(conversationId)
 
             const warning = expect.stringContaining(
-                `Tools that rely on the active project use the default project (ID ${PINNED_PROJECT}).`
+                `Tools that rely on the active project use the default project "Project ${PINNED_PROJECT}" (ID ${PINNED_PROJECT}).`
             )
             expect(withHandle.result?.content?.map(({ text }) => text)).not.toContainEqual(warning)
             expect(pinned.result?.content?.map(({ text }) => text)).not.toContainEqual(warning)
@@ -723,7 +723,9 @@ describe('pinned project with switch-project (Hono)', () => {
             })
             const restored = await postToolCall('execute-sql', args, conversation)
             expect(apiPaths).toEqual([pathsFor(PINNED_PROJECT, PINNED_ORG)[0], pathsFor(OTHER_PROJECT, OTHER_ORG)[0]])
-            const warning = expect.stringContaining(`default project (ID ${PINNED_PROJECT})`)
+            const warning = expect.stringContaining(
+                `default project "Project ${PINNED_PROJECT}" (ID ${PINNED_PROJECT})`
+            )
             expect(restored.result?.content?.map(({ text }) => text)).not.toContainEqual(warning)
             expect(fallback.result?.content?.map(({ text }) => text)).toContainEqual(warning)
             expect(fallback.result?.content?.map(({ text }) => text)).toContainEqual(

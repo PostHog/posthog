@@ -370,6 +370,8 @@ export class ToolExecutor {
 
         try {
             const projectId = await state.context.stateManager.getProjectId()
+            const project = await state.context.stateManager.getCachedOrFetchProject().catch(() => undefined)
+            const projectLabel = project?.name ? `"${project.name}" (ID ${projectId})` : `(ID ${projectId})`
             const usesTransportSession = Boolean(state.requestContext.mcpSessionId)
             const handle = usesTransportSession ? '`Mcp-Session-Id`' : '`conversation_id`'
             const reason = missingSavedSelection
@@ -387,7 +389,7 @@ export class ToolExecutor {
                     ...result.content,
                     {
                         type: 'text',
-                        text: `${reason} Tools that rely on the active project use the default project (ID ${projectId}). ${recovery}`,
+                        text: `${reason} Tools that rely on the active project use the default project ${projectLabel}. ${recovery}`,
                     },
                 ],
             }

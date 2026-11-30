@@ -14,7 +14,13 @@ import {
 import { getPostHogClient } from '@/lib/posthog'
 import { StateManager } from '@/lib/StateManager'
 import type { ApiRedactedPersonalApiKey, ApiUser } from '@/schema/api'
-import type { BusinessKnowledgeContent, PinnedActiveContext, SessionScopedState, State } from '@/tools/types'
+import type {
+    BusinessKnowledgeContent,
+    DefaultContextState,
+    PinnedActiveContext,
+    SessionScopedState,
+    State,
+} from '@/tools/types'
 
 describe('StateManager', () => {
     let stateManager: StateManager
@@ -636,6 +642,86 @@ describe('StateManager', () => {
             expect(await cache.get('orgId')).toBe('org-1')
             expect(await cache.get('projectId')).toBe('456')
         })
+
+        it.each([
+            { frozenProject: 'still readable', lookup: { success: true, data: { id: 456 } }, expected: '456' },
+            {
+                frozenProject: 'deleted',
+                lookup: {
+                    success: false,
+                    error: new PostHogApiError({
+                        status: 404,
+                        statusText: 'Not Found',
+                        body: '',
+                        url: 'https://us.posthog.com/api/projects/456/',
+                        method: 'GET',
+                    }),
+                },
+                expected: '999',
+            },
+            {
+                frozenProject: 'no longer accessible',
+                lookup: {
+                    success: false,
+                    error: new PostHogPermissionError({
+                        detail: 'You do not have access to this project.',
+                        url: '/api/projects/456/',
+                        method: 'GET',
+                    }),
+                },
+                expected: '999',
+            },
+            {
+                frozenProject: 'unreadable without project:read',
+                lookup: {
+                    success: false,
+                    error: new PostHogPermissionError({
+                        detail: "API key missing required scope 'project:read'",
+                        missingScope: 'project:read',
+                        url: '/api/projects/456/',
+                        method: 'GET',
+                    }),
+                },
+                expected: '456',
+            },
+        ])(
+            'keeps the sessionless default across an OAuth token refresh when the frozen project is $frozenProject',
+            async ({ frozenProject, lookup, expected }) => {
+                const credentialCache = new MemoryCache<DefaultContextState>(`credential-${frozenProject}`)
+                await credentialCache.clear()
+                let currentUser = mockUser
+                const tokenApi = (token: string): ApiClient =>
+                    ({
+                        config: { apiToken: token },
+                        users: () => ({ me: async () => ({ success: true, data: currentUser }) }),
+                        projects: () => ({ get: async () => lookup }),
+                    }) as unknown as ApiClient
+                const managerForToken = async (token: string): Promise<StateManager> => {
+                    const tokenCache = new MemoryCache<State>(`${token}-${frozenProject}`)
+                    await tokenCache.clear()
+                    await tokenCache.setMany({
+                        apiKey: { ...mockApiKey, user_distinct_id: 'distinct-123' },
+                        oauthClientId: 'client-1',
+                    })
+                    return new StateManager(
+                        tokenCache,
+                        tokenApi(token),
+                        undefined,
+                        undefined,
+                        new StateLookupCache(),
+                        () => credentialCache
+                    )
+                }
+
+                expect(await (await managerForToken('pha_first')).getProjectId()).toBe('456')
+                currentUser = {
+                    ...mockUser,
+                    team: { id: 999, name: 'Project opened in the browser', organization: 'org-1', timezone: 'UTC' },
+                }
+
+                expect(await (await managerForToken('pha_refreshed')).getProjectId()).toBe(expected)
+            }
+        )
 
         it("should use user's active org and team when org is in scoped list", async () => {
             const scopedOrgApiKey = {

@@ -13,7 +13,7 @@ import {
 import type { RequestProperties } from '@/lib/request-properties'
 import { SessionManager } from '@/lib/SessionManager'
 import { StateManager } from '@/lib/StateManager'
-import type { Context, Env, PinnedActiveContext, SessionScopedState, State } from '@/tools/types'
+import type { Context, DefaultContextState, Env, PinnedActiveContext, SessionScopedState, State } from '@/tools/types'
 
 import { RedisCache, type RedisLike } from './cache/RedisCache'
 import { getClientIpSigningKeys, getCustomApiBaseUrl, getPublicBaseUrl } from './constants'
@@ -30,6 +30,9 @@ import {
 // Matches McpSessionRedisStore's idle TTL: every session-scoped store describes
 // the same MCP protocol session, so their lifetimes should agree.
 const SESSION_CACHE_TTL_SECONDS = 24 * 60 * 60
+// Longer than the token cache TTL, so that a token cache entry expires and reads the frozen
+// default again before the frozen default expires. Each read renews this TTL.
+const CREDENTIAL_CACHE_TTL_SECONDS = 30 * 24 * 60 * 60
 
 export class RequestContext {
     private tokenCacheInstance: RedisCache<State> | undefined
@@ -114,6 +117,16 @@ export class RequestContext {
             this.redis,
             'session',
             SESSION_CACHE_TTL_SECONDS
+        )
+    }
+
+    private credentialCacheFor(ownerKey: string): RedisCache<DefaultContextState> {
+        const digest = createHash('sha256').update(ownerKey).digest()
+        return new RedisCache<DefaultContextState>(
+            digest.subarray(0, 16).toString('base64url'),
+            this.redis,
+            'credential',
+            CREDENTIAL_CACHE_TTL_SECONDS
         )
     }
 
@@ -220,7 +233,8 @@ export class RequestContext {
             api,
             this.pinnedContext,
             this.sessionScopedCache,
-            this.lookups
+            this.lookups,
+            (ownerKey) => this.credentialCacheFor(ownerKey)
         ))
         const partialContext: Omit<Context, 'trackEvent'> = {
             api,

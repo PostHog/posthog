@@ -32,6 +32,7 @@ import type {
     CachedOrg,
     CachedProject,
     CachedUser,
+    DefaultContextState,
     MetricCatalogContent,
     PinnedActiveContext,
     SessionScopedState,
@@ -66,7 +67,8 @@ export class StateManager {
         private readonly _api: ApiClient,
         private readonly _pinned?: PinnedActiveContext,
         private readonly _sessionCache?: ScopedCache<SessionScopedState>,
-        private readonly lookups = new StateLookupCache()
+        private readonly lookups = new StateLookupCache(),
+        private readonly _credentialCacheFor?: (ownerKey: string) => ScopedCache<DefaultContextState>
     ) {}
 
     get pinnedContext(): PinnedActiveContext | undefined {
@@ -332,34 +334,98 @@ export class StateManager {
         return fresh
     }
 
-    private async _getDefaultOrganizationAndProject(): Promise<NonNullable<SessionScopedState['defaultContext']>> {
-        const sessionCache = this._pinned?.sessionScoped ? this._sessionCache : undefined
-        if (!sessionCache) {
-            return this._fetchDefaultOrganizationAndProject()
+    /**
+     * A request without a session or a conversation handle keeps its default in the token cache.
+     * An OAuth access token changes on every refresh, and the token cache changes with it, so each
+     * refresh would read `current_team` again. A project switch in the web app would then move the
+     * agent to another project. This store outlives the token: it is keyed by the user and the
+     * OAuth application, or by the token when the credential is not an OAuth token.
+     */
+    private async _getCredentialDefaultsCache(): Promise<ScopedCache<DefaultContextState> | undefined> {
+        if (!this._credentialCacheFor || this._usesProjectSecretKey) {
+            return undefined
         }
-        const saved = await sessionCache.get('defaultContext')
+        const apiKey = await this.getApiKey()
+        const oauthClientId = await this._cache.get('oauthClientId')
+        const ownerKey =
+            oauthClientId && apiKey.user_distinct_id
+                ? `oauth\0${oauthClientId}\0${apiKey.user_distinct_id}`
+                : `token\0${this._cache.scope}`
+        return this._credentialCacheFor(ownerKey)
+    }
+
+    /**
+     * A frozen project can be deleted, or the owner can lose access to it. Then the default is
+     * read again. Any other failure keeps the frozen project, because a transient error must not
+     * move the agent to another project. A credential without `project:read` cannot do this check,
+     * so a missing scope also keeps the frozen project.
+     */
+    private async _dropInaccessibleDefault(cache: ScopedCache<DefaultContextState>): Promise<void> {
+        const saved = await cache.get('defaultContext')
+        const projectId = saved?.projectId ?? (await cache.get('defaultProjectId'))
+        if (projectId === undefined) {
+            return
+        }
+        const result = await this._api
+            .projects()
+            .get({ projectId: String(projectId) })
+            .catch(() => undefined)
+        if (!result || result.success) {
+            return
+        }
+        const permissionError = findPostHogPermissionError(result.error)
+        const lostAccess = permissionError
+            ? !permissionError.missingScope
+            : result.error instanceof PostHogApiError && (result.error.status === 403 || result.error.status === 404)
+        if (!lostAccess) {
+            return
+        }
+        await Promise.all([cache.delete('defaultContext'), cache.delete('defaultProjectId')])
+    }
+
+    private async _getFrozenDefaults(
+        cache: ScopedCache<DefaultContextState>
+    ): Promise<NonNullable<SessionScopedState['defaultContext']>> {
+        const saved = await cache.get('defaultContext')
         if (saved) {
             if (saved.projectId !== undefined || !saved.organizationId) {
                 return saved
             }
-            const cachedProjectId = await sessionCache.get('defaultProjectId')
+            const cachedProjectId = await cache.get('defaultProjectId')
             if (cachedProjectId !== undefined) {
                 return { ...saved, projectId: cachedProjectId }
             }
             const projectId = await this._fetchDefaultProjectInOrganization(saved.organizationId)
             if (projectId !== undefined) {
-                await sessionCache.setIfAbsent('defaultProjectId', projectId)
+                await cache.setIfAbsent('defaultProjectId', projectId)
             }
-            return { ...saved, projectId: await sessionCache.get('defaultProjectId') }
+            return { ...saved, projectId: await cache.get('defaultProjectId') }
         }
         const defaults = await this._fetchDefaultOrganizationAndProject()
         if (!defaults.organizationId && defaults.projectId === undefined) {
             return defaults
         }
-        if (await sessionCache.setIfAbsent('defaultContext', defaults)) {
+        if (await cache.setIfAbsent('defaultContext', defaults)) {
             return defaults
         }
-        return (await sessionCache.get('defaultContext')) ?? defaults
+        return (await cache.get('defaultContext')) ?? defaults
+    }
+
+    private async _getDefaultOrganizationAndProject(): Promise<NonNullable<SessionScopedState['defaultContext']>> {
+        if (this._pinned) {
+            const sessionCache = this._pinned.sessionScoped ? this._sessionCache : undefined
+            if (!sessionCache) {
+                return this._fetchDefaultOrganizationAndProject()
+            }
+            return this._getFrozenDefaults(sessionCache)
+        }
+        const credentialCache = await this._getCredentialDefaultsCache()
+        if (!credentialCache) {
+            return this._fetchDefaultOrganizationAndProject()
+        }
+        await credentialCache.refreshTtl(['defaultContext', 'defaultProjectId'])
+        await this._dropInaccessibleDefault(credentialCache)
+        return this._getFrozenDefaults(credentialCache)
     }
 
     private async _fetchDefaultOrganizationAndProject(): Promise<NonNullable<SessionScopedState['defaultContext']>> {
