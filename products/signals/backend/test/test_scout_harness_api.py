@@ -6313,6 +6313,59 @@ class TestScoutHarnessMembersAPI(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK, response.content
         assert [row["teams"] for row in response.json()] == [[]]
 
+    @parameterized.expand([("auto_synced", "auto"), ("proposed_reference", "proposed")])
+    def test_team_filter_resolves_posthog_role_without_synced_warehouse_roster(
+        self, _name: str, sync_mode: str
+    ) -> None:
+        from products.access_control.backend.models.role import Role, RoleMembership
+        from products.access_control.backend.models.role_external_reference import RoleExternalReference
+        from products.signals.backend.models import GitHubMemberMapping
+
+        role_member = User.objects.create_and_join(
+            self.organization, "rolemember@posthog.com", None, first_name="RoleMember"
+        )
+        User.objects.create_and_join(self.organization, "outsider@posthog.com", None, first_name="Outsider")
+        membership = OrganizationMembership.objects.get(organization=self.organization, user=role_member)
+        role = Role.objects.create(name="Error Tracking", organization=self.organization)
+        RoleMembership.objects.create(
+            role=role,
+            user=role_member,
+            organization_member=membership,
+        )
+        RoleExternalReference.objects.create(
+            organization=self.organization,
+            role=role,
+            provider="github",
+            provider_organization_id="posthog",
+            provider_role_id="team-cymbal",
+            provider_role_slug="team-cymbal",
+            provider_role_name="@posthog/team-cymbal",
+            sync_mode=sync_mode,
+        )
+        GitHubMemberMapping.objects.create(
+            organization=self.organization,
+            organization_member=membership,
+            github_login="rolemember-gh",
+            status=GitHubMemberMapping.Status.CONFIRMED,
+            confidence=1.0,
+        )
+
+        with patch(_TEAM_ROSTER, side_effect=RuntimeError("warehouse down")):
+            response = self.client.get(self._url(), data={"team": "@PostHog/team-cymbal"})
+
+        assert response.status_code == status.HTTP_200_OK, response.content
+        rows = response.json()
+        assert [row["email"] for row in rows] == ["rolemember@posthog.com"]
+        assert rows[0]["github_login"] == "rolemember-gh"
+        assert rows[0]["teams"] == [
+            {
+                "provider": "github",
+                "slug": "team-cymbal",
+                "name": role.name,
+                "is_maintainer": False,
+            }
+        ]
+
     @parameterized.expand([("session", None), ("public_read_token", "read_only")])
     def test_non_scout_auth_cannot_list_members(self, _name: str, scopes: PosthogMcpScopes | None) -> None:
         # The roster (member PII) is gated on the internal `signal_scout_internal` scope object, so neither

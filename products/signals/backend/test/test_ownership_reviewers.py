@@ -13,6 +13,8 @@ from posthog.models.organization import OrganizationMembership
 from posthog.ownership.paths import PathOwnership
 
 from products.access_control.backend.models.access_control import AccessControl
+from products.access_control.backend.models.role import Role, RoleMembership
+from products.access_control.backend.models.role_external_reference import RoleExternalReference
 from products.signals.backend.artefact_attribution import ArtefactAttribution
 from products.signals.backend.artefact_schemas import SignalFinding, SuggestedReviewers
 from products.signals.backend.implementation_authorization import ImplementationAuthorization
@@ -179,6 +181,65 @@ def test_codeowners_routes_without_owners_yaml_only_to_a_project_member(team):
         reviewers = suggest_repository_owners(team.id, "example/app", ["src/app.py"], [])
 
     assert reviewers == [OwnershipReviewer(login="inside", reason="CODEOWNERS: src/app.py")]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("sync_mode", ["auto", "proposed"])
+@pytest.mark.parametrize("login_source", ["oauth", "member_mapping", "none"])
+def test_codeowners_resolves_posthog_role_without_github_team_members_api(
+    team, sync_mode: str, login_source: str
+) -> None:
+    from products.signals.backend.models import GitHubMemberMapping
+
+    member = User.objects.create(email="role-member@example.com")
+    membership = OrganizationMembership.objects.create(organization=team.organization, user=member)
+    role = Role.objects.create(name="Error Tracking", organization=team.organization)
+    RoleMembership.objects.create(role=role, user=member, organization_member=membership)
+    RoleExternalReference.objects.create(
+        organization=team.organization,
+        role=role,
+        provider="github",
+        provider_organization_id="example",
+        provider_role_id="team-cymbal",
+        provider_role_slug="team-cymbal",
+        provider_role_name="@example/team-cymbal",
+        sync_mode=sync_mode,
+    )
+    if login_source == "member_mapping":
+        GitHubMemberMapping.objects.create(
+            organization=team.organization,
+            organization_member=membership,
+            github_login="mapped-handle",
+            status=GitHubMemberMapping.Status.CONFIRMED,
+            confidence=1.0,
+        )
+
+    github = MagicMock()
+    github.get_file_contents.return_value = {"content": "/src/ @example/team-cymbal\n"}
+    github.list_team_members.side_effect = AssertionError("GitHub team members API should not be called")
+    with (
+        patch(
+            "products.signals.backend.report_generation.ownership_reviewers.GitHubIntegration.first_for_team_repository",
+            return_value=github,
+        ),
+        patch(
+            "products.signals.backend.report_generation.ownership_reviewers.resolve_path_owners",
+            return_value=PathOwnership(team_by_path={}, registry={}, resolved=False),
+        ),
+        patch.object(User, "get_github_login", return_value="role-handle" if login_source == "oauth" else None),
+    ):
+        reviewers = suggest_repository_owners(team.id, "example/app", ["src/app.py"], [])
+
+    expected_login = (
+        "role-handle" if login_source == "oauth" else "mapped-handle" if login_source == "member_mapping" else None
+    )
+    assert reviewers == [
+        OwnershipReviewer(
+            login=expected_login,
+            reason="CODEOWNERS: src/app.py",
+            user_uuid=None if expected_login else str(member.uuid),
+        )
+    ]
 
 
 def test_ownership_suggestions_follow_repository_owners_then_commit_authors():
