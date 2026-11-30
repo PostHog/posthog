@@ -4,10 +4,15 @@
     'config:best-practices',
     ':dependencyDashboardApproval',
   ],
-  // Wednesdays from 10:00 to 13:59 UTC, so that the week's PRs are complete before DevEx starts to review them.
-  // The hosted Renovate app can leave about three hours between two runs, and Renovate's documentation
-  // asks for a window of at least three to four hours
-  schedule: ['* 10-13 * * 3'],
+  // Wednesdays from 06:00 to 13:59 UTC, so that the week's PRs are complete before DevEx starts to review them.
+  // The hosted Renovate app runs a repository about every four hours, so an eight-hour window gets two runs
+  schedule: ['* 6-13 * * 3'],
+  reviewers: ['team:team-devex'],
+  labels: ['dependencies'],
+  prBodyNotes: [
+    'When a package breaks CI, merge a PR that adds it to the hold list in `.github/renovate.json5`, then tick the rebase box below.',
+    'After you push a commit to this branch, Renovate stops updating it. Tick the rebase box below to rebuild the PR, which discards your commit.',
+  ],
   // An open PR changes only inside the window. To rebase a conflicted PR outside the window, tick the rebase box
   // in the PR body. That rebuilds the PR from the versions available at that time
   updateNotScheduled: false,
@@ -165,10 +170,13 @@
     // One PR per ecosystem each week, so that a person can review all of them and the number of PRs
     // stays the same when the number of releases changes. These rules override the preset monorepo groups,
     // which would otherwise open one PR per upstream repository
+    // Frontend and Node manifests share the root lock file, so this PR cannot be split by merge queue lane.
+    // The lane check passes only with the label
     {
       matchManagers: ['npm'],
       matchUpdateTypes: ['minor', 'patch'],
       groupName: 'npm non-major',
+      addLabels: ['cross-lane-change'],
     },
     {
       matchManagers: ['pep621'],
