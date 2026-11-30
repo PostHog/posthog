@@ -65,6 +65,7 @@ logger = structlog.get_logger(__name__)
 # The employee benefits endpoint reads its filter from a GET body, and BambooHR warns that a
 # gateway can strip that body. The endpoint then refuses the request with a 400.
 EMPLOYEE_BENEFITS_FILTER_REJECTED = "BambooHR refused the plan filter of the employee benefits request"
+EMPLOYEE_BENEFIT_PLAN_REFUSED = "BambooHR refused the enrollments of benefit plan"
 
 # A BambooHR company subdomain is the "<company>" slug from <company>.bamboohr.com — letters, digits,
 # and hyphens only. It's an editable, non-secret field spliced straight into the request path, so pin
@@ -142,16 +143,18 @@ class BambooHRPaginator(BaseNextUrlPaginator):
         return "BambooHRPaginator(_links.next|links.next)"
 
 
+def _as_int(value: Any) -> int | None:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def _page_from_url(url: Any) -> int | None:
     if not isinstance(url, str):
         return None
     values = parse_qs(urlsplit(url).query).get("page")
-    if not values:
-        return None
-    try:
-        return int(values[0])
-    except ValueError:
-        return None
+    return _as_int(values[0]) if values else None
 
 
 class BambooHRPageLinksPaginator(BasePaginator):
@@ -229,18 +232,42 @@ class BambooHRApplicationsPaginator(BambooHRPageLinksPaginator):
 
 
 class BambooHRNextPagePaginator(BambooHRPageLinksPaginator):
-    """Walks the ``pagination.next_page`` URL of the custom reports endpoint.
+    """Walks the custom reports endpoint by the ``pagination`` object of each response.
 
-    The endpoint clamps an out-of-range page to the last page instead of answering empty, so only
-    a null ``next_page`` or one that does not move forward can end the walk.
+    The endpoint clamps an out-of-range page to the last page instead of answering empty, so the
+    walk must never ask past the last page. ``current_page`` and ``total_pages`` bound it; the page
+    number in ``next_page`` is the fallback when they are missing.
     """
 
-    def _next_page_url(self, payload: dict[str, Any]) -> Any:
-        pagination = payload.get("pagination")
-        return pagination.get("next_page") if isinstance(pagination, dict) else None
+    def update_state(self, response: Response, data: Optional[list[Any]] = None) -> None:
+        self._has_next_page = False
+        try:
+            payload = response.json()
+        except Exception:
+            return
+        pagination = payload.get("pagination") if isinstance(payload, dict) else None
+        if not data or not isinstance(pagination, dict) or not pagination.get("next_page"):
+            return
+        # The first request sends no page, and the endpoint then serves page 1.
+        served = _as_int(pagination.get("current_page")) or self.page or 1
+        if self.page is not None and served < self.page:
+            return
+        total_pages = _as_int(pagination.get("total_pages"))
+        if total_pages is not None:
+            if served >= total_pages:
+                return
+            next_page = served + 1
+        else:
+            linked_page = _page_from_url(pagination["next_page"])
+            if linked_page is None or linked_page <= served:
+                logger.warning("BambooHR custom reports gave no next page number", next_page=pagination["next_page"])
+                return
+            next_page = linked_page
+        self.page = next_page
+        self._has_next_page = True
 
     def __str__(self) -> str:
-        return "BambooHRNextPagePaginator(pagination.next_page)"
+        return "BambooHRNextPagePaginator(pagination.current_page|total_pages|next_page)"
 
 
 def _paginator_for(config: BambooHREndpointConfig) -> BasePaginator:
@@ -492,7 +519,10 @@ def _employee_benefit_pages(client: RESTClient, config: BambooHREndpointConfig) 
     The endpoint refuses a request with no filter, and filters only by employee, plan or effective
     date. There are far fewer plans than employees, so one request per plan is the cheapest walk.
     """
+    # A 400 on every plan means the gateway dropped the filter body. A 400 on some plans only is
+    # about those plans, and it fails the sync: a full refresh without them would delete their rows.
     filter_accepted = False
+    refused: list[tuple[int, HTTPError]] = []
     for benefit in _rows_for(client, BAMBOOHR_ENDPOINTS[COMPANY_BENEFITS]):
         try:
             company_benefit_id = int(benefit.get("id"))
@@ -513,20 +543,20 @@ def _employee_benefit_pages(client: RESTClient, config: BambooHREndpointConfig) 
         except HTTPError as err:
             if err.response is None or err.response.status_code != 400:
                 raise
-            # After one plan's filter got through, a 400 is about that plan and not the filter.
-            if not filter_accepted:
-                raise ValueError(f"{EMPLOYEE_BENEFITS_FILTER_REJECTED}: {err}") from err
-            logger.warning(
-                "BambooHR refused the enrollments of one benefit plan", company_benefit_id=company_benefit_id
-            )
-            reach_safe_point()
-            continue
-        filter_accepted = True
+            refused.append((company_benefit_id, err))
+        else:
+            filter_accepted = True
+        if filter_accepted and refused:
+            plan_id, err = refused[0]
+            raise ValueError(f"{EMPLOYEE_BENEFIT_PLAN_REFUSED} {plan_id}: {err}") from err
         if rows:
             yield rows
         else:
             # Nothing is buffered between plans, so a plan with no enrollments is a safe point.
             reach_safe_point()
+    if refused:
+        _, err = refused[0]
+        raise ValueError(f"{EMPLOYEE_BENEFITS_FILTER_REJECTED}: {err}") from err
 
 
 def _employee_table_since(should_use_incremental_field: bool, db_incremental_field_last_value: Any) -> datetime:

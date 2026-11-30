@@ -10,6 +10,7 @@ from parameterized import parameterized
 from products.warehouse_sources.sources.bamboohr._config import BambooHRSourceConfig
 from products.warehouse_sources.sources.bamboohr.bamboohr import (
     BAMBOOHR_API_HOST,
+    EMPLOYEE_BENEFIT_PLAN_REFUSED,
     EMPLOYEE_BENEFITS_FILTER_REJECTED,
     EMPLOYEE_TABLE_HISTORY_START,
     INVALID_SUBDOMAIN_MESSAGE,
@@ -512,30 +513,66 @@ class TestPageLinksPagination:
         assert result.queries[1] == {name: (str(value),) for name, value in {**params, "page": 2}.items()}
 
 
+_REPORTS_URL = "https://acme.bamboohr.com/api/v1/custom-reports"
+
+
 class TestCustomReportsPagination:
     @parameterized.expand(
         [
-            ("null_next_page", None),
-            ("next_page_names_the_same_page", "https://acme.bamboohr.com/api/v1/custom-reports?page=2&page_size=1"),
+            (
+                "documented_envelope_stops_on_total_pages",
+                [
+                    {"current_page": 1, "total_pages": 2, "next_page": f"{_REPORTS_URL}?page=2&page_size=1"},
+                    {"current_page": 2, "total_pages": 2, "next_page": None},
+                ],
+                [None, "2"],
+            ),
+            (
+                "next_page_on_the_last_page_is_ignored",
+                [
+                    {"current_page": 1, "total_pages": 2, "next_page": f"{_REPORTS_URL}?page=2&page_size=1"},
+                    {"current_page": 2, "total_pages": 2, "next_page": f"{_REPORTS_URL}?page=3&page_size=1"},
+                ],
+                [None, "2"],
+            ),
+            (
+                "clamped_page_ends_the_walk",
+                [
+                    {"current_page": 1, "next_page": f"{_REPORTS_URL}?page=3&page_size=1"},
+                    {"current_page": 2, "next_page": f"{_REPORTS_URL}?page=3&page_size=1"},
+                ],
+                [None, "3"],
+            ),
+            ("null_next_page", [{"next_page": None}], [None]),
+            ("first_next_page_names_page_one", [{"next_page": f"{_REPORTS_URL}?page=1&page_size=1"}], [None]),
+            ("next_page_without_a_page_number", [{"next_page": f"{_REPORTS_URL}?cursor=abc"}], [None]),
+            (
+                "next_page_names_the_same_page",
+                [
+                    {"next_page": f"{_REPORTS_URL}?page=2&page_size=1"},
+                    {"next_page": f"{_REPORTS_URL}?page=2&page_size=1"},
+                ],
+                [None, "2"],
+            ),
         ]
     )
-    def test_walk_ends_on_the_last_page(self, _name: str, last_next_page: str | None) -> None:
-        # An out-of-range page is clamped to the last page, so the walk must stop on next_page
-        # rather than wait for an empty page that never comes.
-        page1 = {
-            "reports": [{"id": 1, "name": "Headcount"}],
-            "pagination": {"next_page": "https://acme.bamboohr.com/api/v1/custom-reports?page=2&page_size=1"},
-        }
-        page2 = {"reports": [{"id": 2, "name": "Turnover"}], "pagination": {"next_page": last_next_page}}
+    def test_walk_never_asks_past_the_last_page(
+        self, _name: str, paginations: list[dict[str, Any]], expected_pages: list[str | None]
+    ) -> None:
+        # An out-of-range page is clamped to the last page, so a request past it repeats rows.
+        responses = [
+            ScriptedResponse(json={"reports": [{"id": i, "name": f"Report {i}"}], "pagination": pagination})
+            for i, pagination in enumerate(paginations, start=1)
+        ]
 
-        result = _driver().run("custom_reports", [ScriptedResponse(json=page1), ScriptedResponse(json=page2)])
+        result = _driver().run("custom_reports", responses)
 
         assert result.raised is None
-        assert [r["id"] for r in result.rows] == [1, 2]
-        assert result.paths == ["/api/gateway.php/acme/v1/custom-reports"] * 2
+        assert [r["id"] for r in result.rows] == list(range(1, len(expected_pages) + 1))
+        assert result.paths == ["/api/gateway.php/acme/v1/custom-reports"] * len(expected_pages)
         assert result.queries == [
-            {"page_size": (str(CUSTOM_REPORTS_PAGE_SIZE),)},
-            {"page_size": (str(CUSTOM_REPORTS_PAGE_SIZE),), "page": ("2",)},
+            {"page_size": (str(CUSTOM_REPORTS_PAGE_SIZE),), **({"page": (page,)} if page else {})}
+            for page in expected_pages
         ]
 
 
@@ -584,31 +621,31 @@ class TestEmployeeBenefits:
             ("GET", "/api/gateway.php/acme/v1/benefit/employee_benefit", {"filters": {"companyBenefitId": 11}}),
         ]
 
-    def test_refused_filter_is_a_non_retryable_error(self) -> None:
-        responses = [
-            ScriptedResponse(json={"companyBenefits": [{"id": "10"}]}),
-            ScriptedResponse(status=400, json={"message": "filters is required"}),
+    @parameterized.expand(
+        [
+            ("only_plan_refused", [400], EMPLOYEE_BENEFITS_FILTER_REJECTED),
+            ("every_plan_refused", [400, 400, 400], EMPLOYEE_BENEFITS_FILTER_REJECTED),
+            ("plan_refused_after_one_got_through", [200, 400, 200], f"{EMPLOYEE_BENEFIT_PLAN_REFUSED} 2:"),
+            ("first_plan_refused_before_one_got_through", [400, 200, 200], f"{EMPLOYEE_BENEFIT_PLAN_REFUSED} 1:"),
         ]
+    )
+    def test_refused_plans_fail_the_sync(self, _name: str, statuses: list[int], expected_error: str) -> None:
+        # Only a 400 on every plan means the filter body was dropped. A 400 on some plans must still
+        # fail the sync, because a full refresh without those plans deletes their enrollments.
+        def respond(request: RecordedRequest) -> ScriptedResponse:
+            if request.path.endswith("/v1/benefit/company_benefit"):
+                return ScriptedResponse(json={"companyBenefits": [{"id": str(i)} for i in range(1, len(statuses) + 1)]})
+            plan_id = request.json()["filters"]["companyBenefitId"]
+            if statuses[plan_id - 1] == 400:
+                return ScriptedResponse(status=400, json={"message": "invalid companyBenefitId"})
+            return ScriptedResponse(
+                json={"employeeBenefits": [{"employeeId": 7, "employeeBenefit": [{"companyBenefitId": str(plan_id)}]}]}
+            )
 
-        result = _driver().run("employee_benefits", responses)
+        result = _driver().run("employee_benefits", respond)
 
         assert isinstance(result.raised, ValueError)
-        assert EMPLOYEE_BENEFITS_FILTER_REJECTED in str(result.raised)
-
-    def test_a_plan_refused_after_the_filter_got_through_is_skipped(self) -> None:
-        responses = [
-            ScriptedResponse(json={"companyBenefits": [{"id": "10"}, {"id": "11"}, {"id": "12"}]}),
-            ScriptedResponse(json={"employeeBenefits": []}),
-            ScriptedResponse(status=400, json={"message": "invalid companyBenefitId"}),
-            ScriptedResponse(
-                json={"employeeBenefits": [{"employeeId": 7, "employeeBenefit": [{"companyBenefitId": "12"}]}]}
-            ),
-        ]
-
-        result = _driver().run("employee_benefits", responses)
-
-        assert result.raised is None
-        assert [row["companyBenefitId"] for row in result.rows] == ["12"]
+        assert expected_error in str(result.raised)
 
     def test_plans_without_enrollments_reach_a_safe_point(self) -> None:
         def respond(request: RecordedRequest) -> ScriptedResponse:
