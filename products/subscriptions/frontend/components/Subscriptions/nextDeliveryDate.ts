@@ -1,6 +1,6 @@
 import { RRule } from 'rrule'
 
-import { dayjs, dayjsLocalToTimezone, dayjsNowInTimezone } from 'lib/dayjs'
+import { dayjs, dayjsNowInTimezone } from 'lib/dayjs'
 
 import { SubscriptionType, WeekdayType } from '~/types'
 
@@ -28,7 +28,7 @@ function toWallClock(date: dayjs.ConfigType, timezone: string): Date {
 }
 
 function fromWallClock(date: Date, timezone: string): Date {
-    return dayjsLocalToTimezone(dayjs.utc(date).format(WALL_CLOCK_FORMAT), timezone).toDate()
+    return dayjs.tz(dayjs.utc(date).format(WALL_CLOCK_FORMAT), timezone).toDate()
 }
 
 export function deliveryWeekday(startDate: string, timezone: string): WeekdayType {
@@ -36,10 +36,7 @@ export function deliveryWeekday(startDate: string, timezone: string): WeekdayTyp
 }
 
 export function deliveryTimeToday(time: string, timezone: string): string {
-    return dayjsLocalToTimezone(
-        `${dayjsNowInTimezone(timezone).format('YYYY-MM-DD')}T${time}:00`,
-        timezone
-    ).toISOString()
+    return dayjs.tz(`${dayjsNowInTimezone(timezone).format('YYYY-MM-DD')}T${time}:00`, timezone).toISOString()
 }
 
 // Client-side preview only — the authoritative next delivery date is computed
