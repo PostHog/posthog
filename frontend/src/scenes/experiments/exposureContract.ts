@@ -22,8 +22,8 @@ import { Experiment, PropertyFilterType, PropertyOperator } from '~/types'
  * resolves it the same way as an absent config (`get_exposure_config_params_for_builder`).
  *
  * Use this only to recognize the default; for the event actually counted, use the experiment's
- * server-resolved event (`experimentLogic`'s `resolvedExposureEvent`), which accounts for the
- * `$experiment_exposure` rollout.
+ * server-resolved event (`experimentLogic`'s `resolvedExposureEvent`), which is `$experiment_exposure`
+ * for an experiment that started at or after the exposure event cutoff.
  */
 export const EXPOSURE_DEFAULT_EVENT = '$feature_flag_called'
 export const EXPERIMENT_EXPOSURE_EVENT = '$experiment_exposure'
@@ -31,8 +31,9 @@ export const EXPOSURE_FEATURE_FLAG_RESPONSE_PROPERTY = '$feature_flag_response'
 
 /**
  * The event an experiment's default exposure is actually counted on, as resolved by the backend
- * (`resolve_default_exposure_event`). Falls back to the pre-rollout default for an experiment that
- * hasn't come from the API yet — a locally-constructed draft, or an older cached payload.
+ * (`resolve_default_exposure_event`). Falls back to `fallbackEvent` for an experiment that hasn't
+ * come from the API yet: a locally-constructed draft, or an older cached payload. A draft passes
+ * `draftDefaultExposureEvent` so it names the event it gets once saved.
  */
 export function resolvedExposureEvent(
     experiment: Pick<Experiment, 'resolved_exposure_event'>,
@@ -151,16 +152,28 @@ export function getActivationConfig(
         return undefined
     }
     const exposureConfig = exposureCriteria?.exposure_config
-    if (
-        exposureConfig &&
-        !(
-            isEventConfig(exposureConfig) &&
-            [EXPOSURE_DEFAULT_EVENT, EXPERIMENT_EXPOSURE_EVENT].includes(exposureConfig.event)
-        )
-    ) {
+    if (exposureConfig && !isDefaultExposureEventConfig(exposureConfig)) {
         return undefined
     }
     return activationConfig
+}
+
+function isDefaultExposureEventConfig(config: ExperimentExposureConfig): boolean {
+    return isEventConfig(config) && [EXPOSURE_DEFAULT_EVENT, EXPERIMENT_EXPOSURE_EVENT].includes(config.event)
+}
+
+/** Why the criteria can't apply to an experiment on a flag rule, or null. Mirrors the backend's `rule_exposure_criteria_error`. */
+export function ruleExposureCriteriaError(
+    exposureCriteria: ExperimentExposureCriteria | null | undefined
+): string | null {
+    const exposureConfig = exposureCriteria?.exposure_config
+    if (exposureConfig && !isDefaultExposureEventConfig(exposureConfig)) {
+        return 'An experiment on a feature flag rule counts exposures on the $experiment_exposure event of its rule. A custom exposure event, action or warehouse query is not supported for it yet.'
+    }
+    if (exposureCriteria?.activation_config) {
+        return 'An activation event is not supported yet for an experiment on a feature flag rule.'
+    }
+    return null
 }
 
 export type ExposureSource = 'warehouse_native' | 'activation' | 'custom' | 'default'
@@ -186,8 +199,8 @@ export function getExposureSource(exposureCriteria: ExperimentExposureCriteria |
  *   single event name applies (mirrors the backend returning `None`). Variant is on `$feature/<flag_key>`.
  *
  * `resolvedExposureEvent` is the experiment's server-resolved default (`experimentLogic`'s
- * `resolvedExposureEvent`). Pass it whenever an experiment is in hand — omitting it assumes the
- * pre-rollout default and will name the wrong event for experiments on `$experiment_exposure`.
+ * `resolvedExposureEvent`). Pass it whenever an experiment is in hand. Omitting it assumes
+ * `$feature_flag_called` and names the wrong event for an experiment on `$experiment_exposure`.
  */
 export function getExposureEventAndProperty({
     featureFlagKey,

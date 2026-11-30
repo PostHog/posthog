@@ -56,10 +56,12 @@ import { aiObservabilityEmptyState } from './emptyState/aiObservabilityEmptyStat
 import { useSortableColumns } from './hooks/useSortableColumns'
 import { InstrumentationChecklistCard } from './instrumentationChecklist/InstrumentationChecklistCard'
 import { llmPersonsLazyLoaderLogic } from './llmPersonsLazyLoaderLogic'
+import { ErrorsListHost } from './redesign/errors/ErrorsListHost'
 import { HomeHost } from './redesign/home/HomeHost'
 import { SessionPageHost } from './redesign/sessions/SessionPageHost'
 import { SessionsListHost } from './redesign/sessions/SessionsListHost'
 import { ShellHost } from './redesign/shell/ShellHost'
+import { ToolsListHost } from './redesign/tools/ToolsListHost'
 import { toFullPageListParams } from './redesign/trace/traceBackLink'
 import { TraceDrawerQueryHost } from './redesign/trace/TraceDrawerQueryHost'
 import { withoutTraceDrawerParams } from './redesign/trace/traceDrawerRows'
@@ -564,6 +566,8 @@ const SHELL_TAB_BODIES: Partial<Record<AIObservabilityTabId, () => JSX.Element>>
     traces: () => <TracesListHost />,
     dashboard: () => <HomeHost />,
     sessions: () => <SessionsListHost />,
+    errors: () => <ErrorsListHost />,
+    tools: () => <ToolsListHost />,
 }
 
 function TabBody({

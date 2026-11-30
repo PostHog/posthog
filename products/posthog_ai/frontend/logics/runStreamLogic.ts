@@ -29,12 +29,14 @@ import { attachedContextLogic } from '~/layout/ai/attachedContextLogic'
 
 import {
     tasksRunsCommandCreate,
+    tasksRunsComputeUsageRetrieve,
     tasksRunsRetrieve,
     tasksRunsStreamTokenRetrieve,
 } from 'products/tasks/frontend/generated/api'
 import {
     type TaskRunBootstrapCreateRequestInitialPermissionModeEnumApi,
     type TaskRunCommandRequestApi,
+    type TaskRunComputeUsageResponseApi,
     type TaskRunDetailDTOApi,
     TaskRuntimeEnumApi,
 } from 'products/tasks/frontend/generated/api.schemas'
@@ -102,6 +104,7 @@ import { computeTurnTrailers } from '../utils/turnTrailers'
 import { debugLogsLogic } from './debugLogsLogic'
 import { registerHmrStreamAbort } from './devHmrStreamAbort'
 import { foregroundStreamLogic } from './foregroundStreamLogic'
+import { RunStreamFrameBuffer } from './runStreamFrameBuffer'
 import {
     RunStreamRecovery,
     type RecoveryPhase,
@@ -110,6 +113,7 @@ import {
     STREAM_HISTORY_TIMEOUT_MS,
     STREAM_IDLE_TIMEOUT_MS,
 } from './runStreamRecovery'
+import { observeRunUiPerformance } from './runUiPerformance'
 import { hasReplayListener, toolStreamEventsLogic } from './toolStreamEventsLogic'
 import type { ToolStreamSubscription } from './toolStreamEventsLogic'
 
@@ -2636,6 +2640,7 @@ export interface runStreamLogicValues {
     user: UserType | null // userLogic
     availableCommands: AgentCommand[]
     awaitingOptimisticAttach: boolean
+    billedComputeCostUsd: number
     bootstrapError: StreamErrorEnvelope | null
     bootstrapLoading: boolean
     bootstrappedRunId: string | null
@@ -2676,6 +2681,7 @@ export interface runStreamLogicValues {
     respondingToPermission: boolean
     runArtifacts: RunArtifacts
     runConnectionState: RunConnectionState | null
+    runCostUsd: number | null
     runOpening: boolean
     runStarted: boolean
     sdkSession: SdkSession | null
@@ -2814,6 +2820,9 @@ export interface runStreamLogicActions {
         record: PermissionRequestRecord
         replayedFromHistory: boolean
     }
+    loadBilledComputeCost: () => {
+        value: true
+    }
     loadOlderHistory: () => {
         value: true
     }
@@ -2938,6 +2947,9 @@ export interface runStreamLogicActions {
     setAvailableCommands: (commands: AgentCommand[]) => {
         commands: AgentCommand[]
     }
+    setBilledComputeCostUsd: (costUsd: number) => {
+        costUsd: number
+    }
     setContextUsage: (usage: ContextUsage) => {
         usage: ContextUsage
     }
@@ -3022,6 +3034,7 @@ export interface runStreamLogicActions {
 export interface runStreamLogicMeta {
     key: string
     __keaTypeGenInternalSelectorTypes: {
+        runCostUsd: (contextUsage: ContextUsage | null, billedComputeCostUsd: number) => number | null
         respondingToPermission: (
             permissionResponseRequestIds: Set<string>,
             pendingPermissionRequest: PermissionRequestRecord | null
@@ -3293,6 +3306,8 @@ export const runStreamLogic = kea<runStreamLogicType>([
         /** Records the agent's `/clear` capability, read off each `_posthog/run_started` frame. */
         setConversationClearSupported: (supported: boolean) => ({ supported }),
         markTurnComplete: (isReplay: boolean = false) => ({ isReplay }),
+        loadBilledComputeCost: true,
+        setBilledComputeCostUsd: (costUsd: number) => ({ costUsd }),
         setTurnSuggestionLedger: (ledger: TurnSuggestionLedger) => ({ ledger }),
         loadTurnSuggestionLedger: (taskId: string, attempt: number = 0) => ({ taskId, attempt }),
         /** Records an outcome this tab sent to the server, so the card closes before the frame echoes back. */
@@ -3802,6 +3817,13 @@ export const runStreamLogic = kea<runStreamLogicType>([
                 reset: () => null,
             },
         ],
+        billedComputeCostUsd: [
+            0,
+            {
+                setBilledComputeCostUsd: (_, { costUsd }) => costUsd,
+                reset: () => 0,
+            },
+        ],
         // Kept across a resume: the successor run re-advertises its list, and until then the old one holds.
         availableCommands: [
             [] as AgentCommand[],
@@ -3821,6 +3843,15 @@ export const runStreamLogic = kea<runStreamLogicType>([
         ],
     }),
     selectors(({ cache }) => ({
+        /**
+         * The run cost the footer shows: the model spend the run reports plus the run's billed sandbox
+         * compute. `null` until the run reports a model cost, so compute alone never reads as the run cost.
+         */
+        runCostUsd: [
+            (s) => [s.contextUsage, s.billedComputeCostUsd],
+            (contextUsage: ContextUsage | null, billedComputeCostUsd: number): number | null =>
+                typeof contextUsage?.cost === 'number' ? contextUsage.cost + billedComputeCostUsd : null,
+        ],
         respondingToPermission: [
             (s) => [s.permissionResponseRequestIds, s.pendingPermissionRequest],
             (ids: Set<string>, record: PermissionRequestRecord | null): boolean =>
@@ -4353,6 +4384,7 @@ export const runStreamLogic = kea<runStreamLogicType>([
                 if (replayContextUsage) {
                     actions.setContextUsage(replayContextUsage)
                 }
+                actions.loadBilledComputeCost()
             }
         }
         const rememberLegacyBacklog = (session: RunStreamRecovery, entries: unknown[], offset: number): void => {
@@ -4567,7 +4599,7 @@ export const runStreamLogic = kea<runStreamLogicType>([
             }
             actions.setContextUsage(fold(values.contextUsage))
         }
-        const ingestFrame = (entry: StoredLogEntry, source: FrameSource): void => {
+        const ingestFrame = (entry: StoredLogEntry, source: FrameSource, append = true): void => {
             const notification = entry?.notification
             if (!notification) {
                 return
@@ -4609,7 +4641,7 @@ export const runStreamLogic = kea<runStreamLogicType>([
             // deduped (see `bootstrapRun`) and steady-state live frames resume exclusively, so the
             // side effects below run exactly once per frame without a per-frame key; the
             // run-started/permission/tool-completion guards enforce fire-once on their own.
-            if (!cache.rebuildingHistory) {
+            if (!cache.rebuildingHistory && append) {
                 actions.appendEntries([{ entry, source }])
             }
 
@@ -5058,6 +5090,24 @@ export const runStreamLogic = kea<runStreamLogicType>([
                 session.buffering = !skipHistory
                 actions.sseConnecting()
                 const controller = new AbortController()
+                const frames = new RunStreamFrameBuffer<StoredLogEntry>((entries) => {
+                    if (
+                        cache.recoverySession !== session ||
+                        cache.disposables.isDisposed ||
+                        values.currentProjectId !== session.projectId
+                    ) {
+                        return
+                    }
+                    actions.appendEntries(entries.map((entry) => ({ entry, source: 'live' as const })))
+                    for (const entry of entries) {
+                        ingestFrame(entry, 'live', false)
+                    }
+                })
+                let measuring = false
+                const stopMeasuring = (): void => {
+                    cache.disposables.dispose('run-ui-performance')
+                    measuring = false
+                }
                 let backlogRunId = session.committedBacklogRunId ?? (values.isBootstrapResumeRun ? undefined : runId)
                 const ownsStream = (): boolean => session.owns() && !controller.signal.aborted && !hasEnded(session)
                 const drop = (error?: StreamErrorEnvelope): void => {
@@ -5075,10 +5125,14 @@ export const runStreamLogic = kea<runStreamLogicType>([
                         return
                     }
                     if (event === STREAM_END_EVENT) {
+                        frames.flush()
+                        stopMeasuring()
                         actions.streamEnded()
                         return
                     }
                     if (event === 'error') {
+                        frames.flush()
+                        stopMeasuring()
                         try {
                             const envelope: SseErrorFrameData = JSON.parse(data)
                             drop({
@@ -5092,6 +5146,7 @@ export const runStreamLogic = kea<runStreamLogicType>([
                         return
                     }
                     if (event === 'end') {
+                        frames.flush()
                         let control: unknown
                         try {
                             control = JSON.parse(data)
@@ -5154,7 +5209,30 @@ export const runStreamLogic = kea<runStreamLogicType>([
                             !(cache.eventCoverage as RunEventCoverage).covers(entry)
                         ) {
                             ;(cache.eventCoverage as RunEventCoverage).add(entry)
-                            if (entry.first_event_id) {
+                            const update = entry.notification?.params?.update
+                            const isTextChunk =
+                                isRecord(update) &&
+                                (update.sessionUpdate === 'agent_message_chunk' ||
+                                    update.sessionUpdate === 'agent_thought_chunk')
+                            if (!id?.startsWith('log-') && !measuring) {
+                                measuring = true
+                                cache.disposables.add(
+                                    () =>
+                                        observeRunUiPerformance((metrics) =>
+                                            posthog.capture('sandbox_run_ui_performance', {
+                                                ...metrics,
+                                                run_id: runId,
+                                                task_id: taskId,
+                                                conversation_id: props.conversationId,
+                                            })
+                                        ),
+                                    'run-ui-performance'
+                                )
+                            }
+                            if (isTextChunk && !entry.first_event_id) {
+                                frames.push(entry)
+                            } else if (entry.first_event_id) {
+                                frames.flush()
                                 const log = mergeCoalescedRunLog(values.log, entry)
                                 cache.rebuildingHistory = true
                                 try {
@@ -5164,10 +5242,15 @@ export const runStreamLogic = kea<runStreamLogicType>([
                                 }
                                 actions.replaceLog(log)
                             } else {
+                                frames.flush()
                                 actions.ingestAcpFrame(entry, 'live')
+                            }
+                            if (entry.notification?.method === '_posthog/turn_complete') {
+                                stopMeasuring()
                             }
                         }
                     } else if (isPermissionRequestFrame(parsed)) {
+                        frames.flush()
                         if (session.buffering) {
                             session.buffer.push({
                                 type: 'notification',
@@ -5189,6 +5272,10 @@ export const runStreamLogic = kea<runStreamLogicType>([
                             actions.routePermissionRequest(record)
                         }
                     } else if (isTaskRunStateFrame(parsed)) {
+                        frames.flush()
+                        if (isTerminalRunStatus(parsed.status as RunStatus)) {
+                            stopMeasuring()
+                        }
                         if (parsed.stage !== undefined) {
                             actions.setCurrentStage(parsed.stage ?? null)
                         }
@@ -5315,6 +5402,8 @@ export const runStreamLogic = kea<runStreamLogicType>([
                         liveStreamControllers.add(entry)
                         void streamRun()
                         return () => {
+                            frames.flush()
+                            stopMeasuring()
                             liveStreamControllers.delete(entry)
                             controller.abort()
                             cache.disposables.dispose('stream-reader')
@@ -5772,6 +5861,41 @@ export const runStreamLogic = kea<runStreamLogicType>([
                 )
                 if (resume.turnComplete) {
                     actions.markTurnComplete()
+                }
+            },
+            markTurnComplete: ({ isReplay }) => {
+                // A history replay marks every past turn complete, so the compute loads once when the replay ends.
+                if (!isReplay) {
+                    actions.loadBilledComputeCost()
+                }
+            },
+            loadBilledComputeCost: async (_, breakpoint) => {
+                // The recovery session names the run that streams now. `bootstrappedRunId` does not follow a
+                // run that `openSseForRun` opened, which is how Max starts and continues a conversation.
+                const session = sessionNow()
+                if (!session?.owns()) {
+                    return
+                }
+                await breakpoint(100)
+                let usage: TaskRunComputeUsageResponseApi
+                try {
+                    // The session's controller aborts the request when a reset or a successor run replaces it.
+                    usage = await tasksRunsComputeUsageRetrieve(
+                        String(session.projectId),
+                        session.taskId,
+                        session.runId,
+                        {
+                            signal: session.controller.signal,
+                        }
+                    )
+                } catch {
+                    // The compute only adds to the model cost that the run reports, so a failed read keeps the last value.
+                    return
+                }
+                breakpoint()
+                const costUsd: unknown = usage?.compute_cost_usd
+                if (session.owns() && typeof costUsd === 'number') {
+                    actions.setBilledComputeCostUsd(costUsd)
                 }
             },
             attachOptimisticResume: ({ taskId, run }) => {

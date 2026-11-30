@@ -51,7 +51,7 @@ DEFAULT_VERSION_PAGE_SIZE = 50
 _LIST_EXCLUDED_FIELDS = ("body", "body_total_length", "body_next_offset", "files")
 MAX_SKILL_BODY_BYTES = 1_000_000
 MAX_SKILL_FILE_BYTES = 1_000_000
-MAX_SKILL_FILE_COUNT = 200
+MAX_SKILL_FILE_COUNT = 500
 # Ownership is a short routing list, not an ACL — cap it so a create/update can't resolve membership,
 # clear the owner set, and insert an owner row per entry for an oversized input before being rejected.
 MAX_SKILL_OWNERS = 25
@@ -260,6 +260,31 @@ class LLMSkillSearchResultSerializer(serializers.Serializer):
 class LLMSkillSearchResponseSerializer(serializers.Serializer):
     count = serializers.IntegerField(help_text="Number of matching skills returned, capped at 10.")
     results = LLMSkillSearchResultSerializer(many=True, help_text="Matching ordinary skills in relevance order.")
+
+
+MAX_NAMED_SKILL_LOOKUPS = 1_000
+
+
+class LLMSkillNamedLookupRequestSerializer(serializers.Serializer):
+    names = serializers.ListField(
+        child=serializers.CharField(trim_whitespace=False, max_length=64),
+        min_length=1,
+        max_length=MAX_NAMED_SKILL_LOOKUPS,
+        help_text="Candidate skill names to look up by exact name. Names that match no readable ordinary skill are ignored, so callers may pass every word of a request.",
+    )
+
+
+class LLMSkillNamedLookupResultSerializer(serializers.Serializer):
+    name = serializers.CharField(help_text="Unique skill name.")
+    description = serializers.CharField(help_text="What this skill does and when to use it.")
+
+
+@extend_schema_serializer(many=False)
+class LLMSkillNamedLookupResponseSerializer(serializers.Serializer):
+    count = serializers.IntegerField(help_text="Number of skills found.")
+    results = LLMSkillNamedLookupResultSerializer(
+        many=True, help_text="The latest version of each readable ordinary skill whose name was passed, by name."
+    )
 
 
 class LLMSkillSearchErrorSerializer(serializers.Serializer):
