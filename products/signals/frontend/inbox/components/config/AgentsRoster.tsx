@@ -978,6 +978,7 @@ export function AgentsRoster(): JSX.Element {
                         loading: isEvalReportsToggling,
                         requiresSetup: false,
                         syncStatus: null,
+                        steeringConfigs: evalReportsConfig ? [evalReportsConfig] : [],
                     }
                 case 'analytics':
                     return {

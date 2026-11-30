@@ -52,8 +52,8 @@ The trial state shows in the Inbox. No tool reads it.
 
 Prefer `config_set` and `config_remove` to `config` on every source update, because `config` replaces the whole object.
 
-These sources read `steering`: error tracking, health checks, product analytics alerts, support tickets, and most data warehouse imports, such as GitHub, Linear, Zendesk, and pganalyze.
-Other sources store the text but do not read it, including Replay Vision, LLM analytics, and Search Console.
+These sources read `steering`: error tracking, health checks, product analytics alerts, Replay Vision findings, AI observability eval reports, log alerts, support tickets, and most data warehouse imports, such as GitHub, Linear, Zendesk, and pganalyze.
+Other sources store the text but do not read it, including endpoints and Search Console.
 When the check is unavailable, it keeps the record. New rules do not remove signals that already exist.
 
 Before you turn off a whole source, check whether one of its parts drives the spend. These controls narrow a source without turning it off:

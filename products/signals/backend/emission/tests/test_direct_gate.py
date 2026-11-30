@@ -183,6 +183,9 @@ class TestEmitSignalWiring:
             ("error_tracking", "issue_created"),
             ("analytics", "anomaly_investigation"),
             ("analytics", "alert_firing"),
+            ("replay_vision", "scanner_finding"),
+            ("llm_analytics", "evaluation_report"),
+            ("logs", "alert_state_change"),
         ],
     )
     async def test_emit_signal_consults_the_gate_and_drops_a_filtered_signal_before_queueing(
