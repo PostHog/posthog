@@ -26,6 +26,8 @@ from posthog.permissions import (
 from posthog.rate_limit import (
     AEOBrandDetailBurstRateThrottle,
     AEOBrandDetailSustainedRateThrottle,
+    AEOLastRunBurstRateThrottle,
+    AEOLastRunSustainedRateThrottle,
     AEOPromptSuggestionsBurstRateThrottle,
     AEOPromptSuggestionsSustainedRateThrottle,
     AEOSearchDetailBurstRateThrottle,
@@ -2535,7 +2537,13 @@ class AEOEngineViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
         responses={200: AEOLastRunSerializer},
         tags=["web_analytics"],
     )
-    @action(detail=False, methods=["get"], url_path="last_run", pagination_class=None)
+    @action(
+        detail=False,
+        methods=["get"],
+        url_path="last_run",
+        pagination_class=None,
+        throttle_classes=[AEOLastRunBurstRateThrottle, AEOLastRunSustainedRateThrottle],
+    )
     def last_run(self, request: Request, **kwargs: Any) -> Response:
         return Response(AEOLastRunSerializer(get_last_run(self.team_id)).data)
 

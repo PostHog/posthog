@@ -26,6 +26,7 @@ from posthog.models.utils import generate_random_token_personal
 from posthog.rate_limit import (
     AEOBrandDetailBurstRateThrottle,
     AEOKeywordReportBurstRateThrottle,
+    AEOLastRunBurstRateThrottle,
     AEOSearchDetailBurstRateThrottle,
     AEOTopicRelabelBurstRateThrottle,
 )
@@ -1062,6 +1063,18 @@ class TestAEOPromptAPI(APIBaseTest):
         assert before_any_run.json() == {"ended_at": None}
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert response.json() == {"ended_at": "2026-10-20T09:00:00Z"}
+
+    @patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True)
+    def test_last_run_is_throttled_for_the_session_authenticated_ui(self, _rate_limit_enabled: MagicMock) -> None:
+        cache.clear()
+        self.addCleanup(cache.clear)
+
+        with patch.object(AEOLastRunBurstRateThrottle, "rate", "2/minute"):
+            statuses = [
+                self.client.get(f"/api/projects/{self.team.id}/aeo_engines/last_run/").status_code for _ in range(3)
+            ]
+
+        assert statuses == [status.HTTP_200_OK, status.HTTP_200_OK, status.HTTP_429_TOO_MANY_REQUESTS]
 
     @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
     def test_overview_counts_the_set_per_window_engine_and_topic(self) -> None:
