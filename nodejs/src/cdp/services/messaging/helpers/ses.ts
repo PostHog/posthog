@@ -142,14 +142,11 @@ const reachesToRecipient = (to: Set<string>, addresses: string[]): boolean =>
 
 const MAX_REPORTED_RECIPIENT_LENGTH = 512
 
-const hasPaddedLocalPart = (address: string): boolean => {
-    const local = address.slice(0, address.lastIndexOf('@'))
-    return local !== local.trim()
-}
-
+// The suppression store trims each address, so a decoded local part that starts with whitespace would
+// name another mailbox. Whitespace before the @ survives the trim.
 const decodedMailbox = (address: string): string | null => {
     const decoded = unquoteMailbox(address)
-    return decoded && !hasPaddedLocalPart(decoded) ? decoded : null
+    return decoded && decoded === decoded.trimStart() ? decoded : null
 }
 
 const singleMailbox = (entry: string): string | null => {
@@ -226,10 +223,9 @@ export const sentToRecipients = <T extends { emailAddress: string }>(rec: SesEve
 const resolveEmailStatusUpdate = (
     rec: SesEventRecord
 ): Pick<SesEmailStatusUpdate, 'status' | 'reason' | 'timestamp'> | null => {
-    const to = toHeaderAddresses(rec)
     switch (rec.eventType) {
         case 'Delivery':
-            return reachesToRecipient(to, rec.delivery.recipients ?? [])
+            return reachesToRecipient(toHeaderAddresses(rec), rec.delivery.recipients ?? [])
                 ? { status: 'delivered', timestamp: rec.delivery.timestamp }
                 : null
         case 'Bounce':
@@ -858,9 +854,8 @@ export class SesWebhookHandler extends SnsEnvelopeVerifier {
             // last-recorded bounce (checked at the SQL layer), so an out-of-order delivery from an
             // older send can't erase a fresh bounce.
             if (suppressionAllowed && rec.eventType === 'Delivery') {
-                const emails = (rec.delivery.recipients ?? rec.mail.destination ?? []).flatMap(
-                    (entry) => reportedMailbox(entry) ?? []
-                )
+                // Only the recipients SES reports as delivered, so one copy's delivery never clears another's state.
+                const emails = (rec.delivery.recipients ?? []).flatMap((entry) => reportedMailbox(entry) ?? [])
                 if (emails.length > 0) {
                     deliveredRecipients.push({
                         teamId,

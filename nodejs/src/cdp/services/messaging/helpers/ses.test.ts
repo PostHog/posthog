@@ -871,6 +871,46 @@ describe('SesWebhookHandler', () => {
         ])
     })
 
+    it.each([
+        ['bare', '"t "@example.com'],
+        ['named', '"Trail" <"t "@example.com>'],
+    ])(
+        'keeps a %s bounce report for a sent-to mailbox whose quoted local part ends in a space',
+        async (_desc, entry) => {
+            const body = [
+                {
+                    eventType: 'Bounce',
+                    mail: { ...baseMail, destination: ['"Trail" <"t "@example.com>'] },
+                    bounce: {
+                        bounceType: 'Permanent',
+                        bouncedRecipients: [{ emailAddress: entry, status: '5.1.1' }],
+                        timestamp: '2025-10-03T12:04:00Z',
+                    },
+                },
+            ]
+
+            const result = await handler.handleWebhook({ body, headers: {} })
+
+            expect(result.hardBounceRecipients).toEqual([
+                expect.objectContaining({ teamId: '1', emailAddresses: ['t @example.com'] }),
+            ])
+        }
+    )
+
+    it('resets no suppression for a Delivery that names no recipients', async () => {
+        const body = [
+            {
+                eventType: 'Delivery',
+                mail: { ...baseMail, destination: ['to@example.com', '"Other" <other@example.com>'] },
+                delivery: { timestamp: '2025-10-03T12:04:00Z' },
+            },
+        ]
+
+        const result = await handler.handleWebhook({ body, headers: {} })
+
+        expect(result.deliveredRecipients).toEqual([])
+    })
+
     it('returns 200, no metrics and no logged payload if tracking code is missing from both carriers', async () => {
         const logSpies = (['info', 'warn', 'error'] as const).map((level) => jest.spyOn(logger, level))
         const body = [
@@ -1424,6 +1464,12 @@ describe('SesWebhookHandler', () => {
                 update('bounced', '2025-10-03T12:02:00Z', 'unknown'),
             ],
             ['a complaint', {}, complaint(), update('complained', '2025-10-03T12:03:00Z')],
+            [
+                'a complaint reported with the display name',
+                {},
+                complaint('"Jane Doe" <To@Example.com>'),
+                update('complained', '2025-10-03T12:03:00Z'),
+            ],
             ['a not-spam correction', {}, complaint('to@example.com', 'Not-Spam'), []],
             [
                 'a rejection after SES accepted the send',
