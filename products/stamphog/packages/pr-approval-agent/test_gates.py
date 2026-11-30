@@ -623,10 +623,9 @@ def test_substantive_size_counts_only_non_exempt_files() -> None:
         {"filename": "posthog/schema.py", "additions": 700, "deletions": 300},
     ]
 
-    lines, file_count = substantive_size(files, frozenset({"posthog/schema.py"}))
+    size = substantive_size(files, frozenset({"posthog/schema.py"}))
 
-    assert lines == 40
-    assert file_count == 1
+    assert (size.lines, size.files) == (40, 1)
 
 
 def test_storybook_story_is_size_exempt_but_not_a_test() -> None:

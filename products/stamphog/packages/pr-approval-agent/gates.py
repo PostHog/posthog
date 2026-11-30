@@ -751,13 +751,19 @@ def is_size_exempt(path: str) -> bool:
     )
 
 
-def substantive_size(files: list[dict], generated_paths: frozenset[str] = frozenset()) -> tuple[int, int]:
-    """(changed lines, file count) over the files that count toward the size ceiling.
+@dataclass(frozen=True, kw_only=True)
+class SubstantiveSize:
+    lines: int
+    files: int
+
+
+def substantive_size(files: list[dict], generated_paths: frozenset[str] = frozenset()) -> SubstantiveSize:
+    """The changed lines and file count over the files that count toward the size ceiling.
 
     ``generated_paths`` are the files the base commit's .gitattributes mark linguist-generated.
     """
     counted = [f for f in files if not is_size_exempt(f["filename"]) and f["filename"] not in generated_paths]
-    return sum(f["additions"] + f["deletions"] for f in counted), len(counted)
+    return SubstantiveSize(lines=sum(f["additions"] + f["deletions"] for f in counted), files=len(counted))
 
 
 # ── Tier assignment ──────────────────────────────────────────────

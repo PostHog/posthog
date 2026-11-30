@@ -965,7 +965,8 @@ class Pipeline:
 
     def _check_size(self) -> tuple[bool, str]:
         generated = self.pr.generated_paths
-        lines, files = substantive_size(self.pr.files, generated)
+        size = substantive_size(self.pr.files, generated)
+        lines, files = size.lines, size.files
         binary_count = sum(1 for f in self.pr.files if f.get("binary"))
         exempt_files = len(self.pr.files) - files
         suffix_parts = []
@@ -983,7 +984,7 @@ class Pipeline:
         # without bound as more folders grant.
         budgets = self._size_budgets()
         for scope in budgets.line_scopes:
-            scope_lines, _ = substantive_size(self._files_in(scope), generated)
+            scope_lines = substantive_size(self._files_in(scope), generated).lines
             if scope_lines > scope.ceiling:
                 return (
                     False,
@@ -991,7 +992,7 @@ class Pipeline:
                     f"ceiling is {scope.ceiling}L; {lines}L, {files}F total{suffix})",
                 )
         for scope in budgets.file_scopes:
-            _, scope_files = substantive_size(self._files_in(scope), generated)
+            scope_files = substantive_size(self._files_in(scope), generated).files
             if scope_files > scope.ceiling:
                 return (
                     False,
@@ -1284,7 +1285,7 @@ class Pipeline:
         fam = self.familiarity
         prov = self.provenance
         lifted = cl.get("lifted_files") or {}
-        substantive_lines, substantive_files = substantive_size(pr.files, pr.generated_paths)
+        size = substantive_size(pr.files, pr.generated_paths)
         posthoganalytics.capture(
             distinct_id=pr.author,
             event="stamphog_review_completed",
@@ -1306,8 +1307,8 @@ class Pipeline:
                 "stamphog_commit_type": cl.get("commit_type") or "",
                 "stamphog_files_changed": len(pr.files),
                 "stamphog_lines_total": pr.lines_total,
-                "stamphog_substantive_lines": substantive_lines,
-                "stamphog_substantive_files": substantive_files,
+                "stamphog_substantive_lines": size.lines,
+                "stamphog_substantive_files": size.files,
                 "stamphog_head_sha": pr.head_sha,
                 "stamphog_deny_categories": cl.get("deny_categories", []),
                 "stamphog_failed_gates": [g.gate for g in self.gate_results if not g.passed],

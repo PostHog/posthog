@@ -491,12 +491,12 @@ def _size_denial_is_final(pipeline: Pipeline, folder_policies_known: bool) -> bo
     """
     if folder_policies_known:
         return True
-    lines, files = substantive_size(pipeline.pr.files, pipeline.pr.generated_paths)
+    size = substantive_size(pipeline.pr.files, pipeline.pr.generated_paths)
     line_contract = POLICY.overrides.get("size_gate.max_lines")
     file_contract = POLICY.overrides.get("size_gate.max_files")
     line_ceiling = max(POLICY.size_gate.max_lines, line_contract.ceiling if line_contract else 0)
     file_ceiling = max(POLICY.size_gate.max_files, file_contract.ceiling if file_contract else 0)
-    return lines > line_ceiling or files > file_ceiling
+    return size.lines > line_ceiling or size.files > file_ceiling
 
 
 def _pending_attestation_outcome_is_known(pipeline: Pipeline, folder_policies_known: bool) -> bool:
