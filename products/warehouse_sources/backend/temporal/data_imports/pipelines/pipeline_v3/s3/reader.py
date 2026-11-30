@@ -28,15 +28,16 @@ logger = structlog.get_logger(__name__)
 _shared_lock = threading.Lock()
 _shared_s3: Any = None
 
-# A body that S3 closed early or stopped sending before the declared length arrived. HTTPClientError
-# covers a dropped connection (ResponseStreamingError, ConnectionClosedError) and a stalled body
-# (ReadTimeoutError), but not SSLError or a failed connect. s3fs retries these inside one call, so one
-# of them reaching us means those retries are spent. The object is intact, so a new read after a short
-# pause usually succeeds.
+# A body that S3 closed early or stopped sending before the declared length arrived. s3fs retries these
+# inside one call, so one of them reaching us means those retries are spent. The object is intact, so a
+# new read after a short pause usually succeeds. Only the HTTPClientError subclasses are listed, because
+# aiobotocore raises the bare base class for any unexpected send failure, and that must stay reportable.
 _TRANSIENT_READ_ERRORS = (
     ClientPayloadError,
-    botocore.exceptions.HTTPClientError,
     botocore.exceptions.IncompleteReadError,
+    botocore.exceptions.ResponseStreamingError,
+    botocore.exceptions.ConnectionClosedError,
+    botocore.exceptions.ReadTimeoutError,
 )
 _TRANSIENT_READ_RETRY_DELAY_SECONDS = 1.0
 

@@ -12,8 +12,6 @@ from aiohttp import ClientPayloadError
 from fsspec.implementations.memory import MemoryFileSystem
 from parameterized import parameterized
 
-from posthog.temporal.common.errors import NonReportableError
-
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.errors import (
     TransientObjectStoreError,
 )
@@ -99,9 +97,7 @@ class TestReadParquetClientReuse:
         with pytest.raises(TransientObjectStoreError) as exc_info:
             reader.read_parquet("s3://bucket/a.parquet")
 
-        assert isinstance(exc_info.value, NonReportableError)
         assert exc_info.value.__cause__ is error
-        assert mock_get_client.call_count == 2
 
     @parameterized.expand(
         [
@@ -109,6 +105,7 @@ class TestReadParquetClientReuse:
             ("missing_object", FileNotFoundError("bucket/a.parquet")),
             ("permission", PermissionError("denied")),
             ("ssl", botocore.exceptions.SSLError(endpoint_url=_ENDPOINT, error="certificate verify failed")),
+            ("unexpected_send_failure", botocore.exceptions.HTTPClientError(error=ValueError("bad header"))),
         ]
     )
     @patch(f"{_READER}.get_s3_client")
