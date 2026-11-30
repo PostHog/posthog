@@ -3,7 +3,10 @@ from typing import TypeGuard
 from posthog.schema import PropertyGroupFilter, PropertyGroupFilterValue, PropertyOperator
 
 from posthog.hogql import ast
+from posthog.hogql.errors import BaseHogQLError
+from posthog.hogql.parser import parse_expr
 from posthog.hogql.property import property_to_expr
+from posthog.hogql.transforms.in_cohort import CohortCompareOperationTraverser
 
 from posthog.hogql_queries.query_context import QueryContext
 from posthog.types import AnyPropertyFilter
@@ -64,12 +67,24 @@ def has_negated_cohort_property(value: object) -> bool:
     if isinstance(value, list):
         return any(has_negated_cohort_property(item) for item in value)
     if isinstance(value, dict):
-        if value.get("type") in COHORT_PROPERTY_TYPES and (
+        property_type = value.get("type")
+        if property_type in COHORT_PROPERTY_TYPES and (
             value.get("negation") or value.get("operator") == PropertyOperator.NOT_IN.value
         ):
             return True
+        if property_type == "hogql" and isinstance(value.get("key"), str) and _hogql_has_not_in_cohort(value["key"]):
+            return True
         return any(has_negated_cohort_property(item) for item in value.values())
     return False
+
+
+def _hogql_has_not_in_cohort(expr: str) -> bool:
+    try:
+        parsed = parse_expr(expr)
+    except BaseHogQLError:
+        # The query reports the invalid expression itself when it runs.
+        return False
+    return any(op.op == ast.CompareOperationOp.NotInCohort for op in CohortCompareOperationTraverser(parsed).ops)
 
 
 class Properties:

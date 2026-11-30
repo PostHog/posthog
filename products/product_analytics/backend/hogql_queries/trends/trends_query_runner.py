@@ -256,7 +256,7 @@ class TrendsQueryRunner(AnalyticsQueryRunner[TrendsQueryResponse]):
         workload: Workload = Workload.DEFAULT,
         hogql_settings: Optional[HogQLGlobalSettings] = None,
         ch_user: ClickHouseUser | None = None,
-    ):
+    ) -> None:
         from posthog.hogql_queries.utils.utils import convert_active_user_math_based_on_interval
 
         if isinstance(query, dict):
@@ -1240,6 +1240,32 @@ class TrendsQueryRunner(AnalyticsQueryRunner[TrendsQueryResponse]):
         action_names = get_action_names(self.team, series_query) if needs_label else {}
         return [get_series_custom_name(node, action_names) for node in series_query["series"]]
 
+    def _can_conjoin_cohort_breakdown(self) -> bool:
+        breakdown_filter = self.query.breakdownFilter
+        if (
+            breakdown_filter is None
+            or breakdown_filter.breakdown_type != "cohort"
+            or not isinstance(breakdown_filter.breakdown, list)
+            or len(breakdown_filter.breakdown) <= 1
+            or any(value == "all" for value in breakdown_filter.breakdown)
+        ):
+            return False
+        # The conjoined resolver cannot express NOT IN COHORT and raises on it.
+        if has_negated_cohort_property(self.query.model_dump(mode="json")):
+            return False
+        if self.query.filterTestAccounts and has_negated_cohort_property(self.team.test_account_filters):
+            return False
+        series_nodes = [
+            node
+            for series in self.query.series
+            for node in (series.nodes if isinstance(series, GroupNode) else [series])
+        ]
+        action_ids = {int(node.id) for node in series_nodes if isinstance(node, ActionsNode)}
+        if not action_ids:
+            return True
+        actions = actions_facade.get_actions(action_ids=action_ids, project_id=self.team.project_id)
+        return not any(has_negated_cohort_property(step.properties) for action in actions for step in action.steps)
+
     def update_hogql_modifiers(self) -> None:
         # Dashboard filters call this again, so remember whether the caller left the cohort mode for us to pick.
         if self._picks_in_cohort_via is None:
@@ -1266,21 +1292,6 @@ class TrendsQueryRunner(AnalyticsQueryRunner[TrendsQueryResponse]):
         self.modifiers.sessionPropertyPreAggregation = (
             self._has_session_breakdown() and self._team_flag_session_property_pre_aggregation()
         )
-
-    def _can_conjoin_cohort_breakdown(self) -> bool:
-        breakdown_filter = self.query.breakdownFilter
-        if (
-            breakdown_filter is None
-            or breakdown_filter.breakdown_type != "cohort"
-            or not isinstance(breakdown_filter.breakdown, list)
-            or len(breakdown_filter.breakdown) <= 1
-            or any(value == "all" for value in breakdown_filter.breakdown)
-        ):
-            return False
-        # The conjoined resolver cannot express NOT IN COHORT and raises on it.
-        if has_negated_cohort_property(self.query.model_dump(mode="json")):
-            return False
-        return not (self.query.filterTestAccounts and has_negated_cohort_property(self.team.test_account_filters))
 
     def _has_session_breakdown(self) -> bool:
         filter = self.query.breakdownFilter

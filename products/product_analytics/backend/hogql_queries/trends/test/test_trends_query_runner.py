@@ -38,6 +38,7 @@ from posthog.schema import (
     CompareFilter,
     CompareItem,
     CountPerActorMathType,
+    DashboardFilter,
     DateRange,
     DayItem,
     EventMetadataPropertyFilter,
@@ -1565,7 +1566,16 @@ class TestTrendsQueryRunner(ClickhouseTestMixin, APIBaseTest):
         assert breakdown_values == {cohort_breakdown_a.pk, cohort_breakdown_b.pk}
         assert cohort_series_filter.pk not in breakdown_values
 
-    @parameterized.expand([("query_properties",), ("series_properties",), ("test_account_filters",)])
+    @parameterized.expand(
+        [
+            ("query_properties",),
+            ("series_properties",),
+            ("test_account_filters",),
+            ("hogql_property",),
+            ("action_steps",),
+            ("dashboard_filters",),
+        ]
+    )
     def test_multiple_cohort_breakdown_with_not_in_cohort_filter(self, filter_location: str):
         self._create_test_events()
         cohorts = []
@@ -1579,25 +1589,37 @@ class TestTrendsQueryRunner(ClickhouseTestMixin, APIBaseTest):
             cohorts.append(cohort)
         cohort_a, cohort_b, excluded_cohort = cohorts
         not_in_cohort = {"key": "id", "value": excluded_cohort.pk, "type": "cohort", "operator": "not_in"}
+        hogql_not_in_cohort = {"key": f"person_id NOT IN COHORT {excluded_cohort.pk}", "type": "hogql"}
         if filter_location == "test_account_filters":
             self.team.test_account_filters = [not_in_cohort]
             self.team.save()
 
-        response = self._run_trends_query(
+        series: EventsNode | ActionsNode = EventsNode(
+            event="$pageview",
+            properties=[not_in_cohort] if filter_location == "series_properties" else None,
+        )
+        if filter_location == "action_steps":
+            action = create_action(
+                team=self.team,
+                name="pageview outside the excluded cohort",
+                steps_json=[{"event": "$pageview", "properties": [not_in_cohort]}],
+            )
+            series = ActionsNode(id=action.id)
+        query_properties = {"query_properties": [not_in_cohort], "hogql_property": [hogql_not_in_cohort]}
+
+        runner = self._create_query_runner(
             "2020-01-09",
             "2020-01-20",
             IntervalType.DAY,
-            [
-                EventsNode(
-                    event="$pageview",
-                    properties=[not_in_cohort] if filter_location == "series_properties" else None,
-                )
-            ],
+            [series],
             None,
             BreakdownFilter(breakdown_type=BreakdownType.COHORT, breakdown=[cohort_a.pk, cohort_b.pk]),
-            properties=[not_in_cohort] if filter_location == "query_properties" else None,
+            properties=query_properties.get(filter_location),
             filter_test_accounts=filter_location == "test_account_filters",
         )
+        if filter_location == "dashboard_filters":
+            runner.apply_dashboard_filters(DashboardFilter(properties=[not_in_cohort]))
+        response = runner.calculate()
 
         counts = {result["breakdown_value"]: result["count"] for result in response.results}
         assert counts == {cohort_a.pk: 6, cohort_b.pk: 1}
