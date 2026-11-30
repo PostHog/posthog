@@ -13,6 +13,7 @@ from products.warehouse_sources.sources.sdk import (
     ResumableSourceManager,
     SourceResponse,
     make_tracked_session,
+    redact_literal_values,
     resolve_incremental_start,
     retry_with_deadline,
 )
@@ -325,7 +326,12 @@ def get_rows(
                     raise
                 # The watermark moves only when a run completes. End the run here, so the days already
                 # read are kept. The next sync starts at this day and raises if it still fails.
-                logger.warning(f"Exchange Rates API: historical stopped at {value_date.isoformat()}: {error}")
+                # A transport error's message carries the request URL with the access_key in it.
+                detail = redact_literal_values(str(error), (access_key,))
+                logger.warning(
+                    f"Exchange Rates API: historical stopped at {value_date.isoformat()}: "
+                    f"{type(error).__name__}: {detail}"
+                )
                 return
             rows = _iter_historical(data, value_date)
             if index + 1 < len(days):

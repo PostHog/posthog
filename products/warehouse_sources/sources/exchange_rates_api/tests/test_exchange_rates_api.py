@@ -331,6 +331,32 @@ class TestGetRows:
         assert "/v1/2024-03-09" not in result.paths
 
     @time_machine.travel("2024-03-10T00:30:00Z", tick=False)
+    def test_historical_stop_warning_does_not_leak_access_key(self) -> None:
+        access_key = "test-access-key-0000"
+
+        def answer(request: RecordedRequest) -> ScriptedResponse:
+            if request.path == "/v1/2024-03-08":
+                raise requests.ConnectionError(f"Max retries exceeded with url: /v1/2024-03-08?access_key={access_key}")
+            return self._historical_answer(request)
+
+        logger = mock.MagicMock()
+        result = SourceDriver(
+            ExchangeRatesApiSource(),
+            ExchangeRatesApiSourceConfig(access_key=access_key, base_currency="EUR", start_date=None),
+        ).run(
+            "historical",
+            answer,
+            incremental_field="date",
+            db_incremental_field_last_value="2024-03-06",
+            logger=logger,
+        )
+        assert result.raised is None
+        assert [row["date"] for row in result.rows] == ["2024-03-07"]
+        warning = str(logger.warning.call_args)
+        assert "ConnectionError" in warning
+        assert access_key not in warning
+
+    @time_machine.travel("2024-03-10T00:30:00Z", tick=False)
     def test_historical_run_without_any_rates_raises(self) -> None:
         empty = ScriptedResponse(json={"success": True, "base": "EUR", "rates": {}})
         result = self._driver("2024-03-08").run("historical", [empty, empty])
