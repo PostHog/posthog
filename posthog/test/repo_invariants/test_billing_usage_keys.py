@@ -4,6 +4,7 @@ from ee.billing.billing_manager import (
     AI_AUTOMATIC_RELOAD_KEY,
     AI_CREDIT_SETTING_KEYS,
     AI_DAY_KEYS,
+    AI_SEED_KEY,
     SUBSCRIPTION_PAST_DUE_KEY,
 )
 from ee.billing.quota_limiting import (
@@ -15,13 +16,15 @@ from ee.billing.quota_limiting import (
 
 
 def test_usage_keys_stay_in_sync() -> None:
-    # Billing's AI credit settings and the past-due time live in `usage` beside the billing period, but they are not usage.
+    # Billing's AI credit settings, the AI days and seed, and the past-due time live in `usage` beside the billing
+    # period, but they are not usage.
     org_usage_keys = set(OrganizationUsageInfo.__annotations__.keys()) - {
         "period",
         *BILLING_STATUS_STAMP_KEYS,
         AI_AUTOMATIC_RELOAD_KEY,
         *AI_CREDIT_SETTING_KEYS,
         *AI_DAY_KEYS,
+        AI_SEED_KEY,
         SUBSCRIPTION_PAST_DUE_KEY,
     }
 

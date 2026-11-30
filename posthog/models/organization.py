@@ -85,6 +85,9 @@ class OrganizationUsageInfo(TypedDict):
     ai_automatic_reload_enabled: NotRequired[bool]
     ai_start_day: NotRequired[str]
     ai_end_day: NotRequired[str]
+    # Each AI billing product's old counter usage for the billing period's days before the organization's first
+    # shadow day, in micro-dollars. The AI gateway reads it from llm_gateway_org.json.
+    ai_seed_micros: NotRequired[dict[str, int]]
     # When billing first saw the organization's subscription past due or unpaid in Stripe, as an ISO 8601 time.
     # Absent while the subscription is current. The AI gateway reads it from llm_gateway_org.json.
     subscription_past_due_since: NotRequired[str]

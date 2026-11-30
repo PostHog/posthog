@@ -49,6 +49,7 @@ class TestLLMGatewayOrgEntry(BaseTest):
             "ai_low_balance_threshold_usd": "5.50",
             "ai_automatic_reload_enabled": True,
             "ai_start_day": "2026-12-01",
+            "ai_seed_micros": {"posthog_ai": 125_000_000},
             "subscription_past_due_since": "2026-11-03T14:22:05Z",
         }
         self.organization.customer_trust_scores = {"ai_credits": 10}
@@ -66,6 +67,7 @@ class TestLLMGatewayOrgEntry(BaseTest):
             "customer_trust_scores": {"ai_credits": 10},
             "ai_start_day": "2026-12-01",
             "ai_end_day": None,
+            "ai_seed_micros": {"posthog_ai": 125_000_000},
             "subscription_past_due_since": "2026-11-03T14:22:05Z",
         }
 
@@ -95,6 +97,7 @@ class TestLLMGatewayOrgEntry(BaseTest):
             "customer_trust_scores": {},
             "ai_start_day": None,
             "ai_end_day": None,
+            "ai_seed_micros": None,
             "subscription_past_due_since": None,
         }
 

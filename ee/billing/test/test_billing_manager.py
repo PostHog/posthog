@@ -2416,6 +2416,7 @@ class TestAICreditSettingsFromBillingStatus(BaseTest):
             ai_automatic_reload_enabled=True,
             ai_start_day="2026-12-01",
             ai_end_day=None,
+            ai_seed_micros={"posthog_ai": 125_000_000, "inbox_usage": 0, "replay_vision": 0},
             subscription_past_due_since="2026-11-03T14:22:05Z",
         )
 
@@ -2423,6 +2424,7 @@ class TestAICreditSettingsFromBillingStatus(BaseTest):
         assert usage["ai_automatic_reload_enabled"] is True
         assert usage["ai_start_day"] == "2026-12-01"
         assert "ai_end_day" not in usage
+        assert usage["ai_seed_micros"] == {"posthog_ai": 125_000_000, "inbox_usage": 0, "replay_vision": 0}
         assert usage["subscription_past_due_since"] == "2026-11-03T14:22:05Z"
         project.assert_called_once_with(str(self.organization.id))
 
@@ -2462,6 +2464,7 @@ class TestAICreditSettingsFromBillingStatus(BaseTest):
             ai_low_balance_threshold_usd="5.00",
             ai_automatic_reload_enabled=True,
             ai_start_day="2026-12-01",
+            ai_seed_micros={"posthog_ai": 1},
             subscription_past_due_since="2026-11-03T14:22:05Z",
         )
 
@@ -2470,19 +2473,24 @@ class TestAICreditSettingsFromBillingStatus(BaseTest):
         assert usage["ai_low_balance_threshold_usd"] == "5.00"
         assert usage["ai_automatic_reload_enabled"] is True
         assert usage["ai_start_day"] == "2026-12-01"
+        assert usage["ai_seed_micros"] == {"posthog_ai": 1}
         assert usage["subscription_past_due_since"] == "2026-11-03T14:22:05Z"
 
     def test_a_null_setting_clears_it(self):
         self._apply(
             ai_low_balance_threshold_usd="5.00",
             ai_start_day="2026-12-01",
+            ai_seed_micros={"posthog_ai": 1},
             subscription_past_due_since="2026-11-03T14:22:05Z",
         )
 
-        usage = self._apply(ai_low_balance_threshold_usd=None, ai_start_day=None, subscription_past_due_since=None)
+        usage = self._apply(
+            ai_low_balance_threshold_usd=None, ai_start_day=None, ai_seed_micros=None, subscription_past_due_since=None
+        )
 
         assert "ai_low_balance_threshold_usd" not in usage
         assert "ai_start_day" not in usage
+        assert "ai_seed_micros" not in usage
         assert "subscription_past_due_since" not in usage
 
     def test_an_organization_without_settings_gains_no_keys(self):

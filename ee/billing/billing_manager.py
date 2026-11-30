@@ -150,6 +150,12 @@ AI_DAY_KEYS: tuple[Literal["ai_start_day", "ai_end_day"], ...] = ("ai_start_day"
 SUBSCRIPTION_PAST_DUE_KEY: Literal["subscription_past_due_since"] = "subscription_past_due_since"
 
 
+# Each AI billing product's usage from the old counters for the billing period's days before the organization's
+# first shadow day, in micro-dollars. Billing sends it with the start day, and the AI gateway counts it with its
+# shadow amounts.
+AI_SEED_KEY: Literal["ai_seed_micros"] = "ai_seed_micros"
+
+
 def _billing_status_text(organization: Organization, data: Mapping[str, object], key: str) -> str | None:
     """A text value from billing's status. A status without the key keeps the known value, and a null clears it.
     PostHog stores the text as billing sent it, so billing sends each time in one form on every path."""
@@ -166,6 +172,14 @@ def _ai_credit_setting(organization: Organization, data: Mapping[str, object], k
         return (organization.usage or {}).get(key)
     value = data[key]
     return None if value is None else f"{Decimal(str(value)):.2f}"
+
+
+def _ai_seed_micros(organization: Organization, data: Mapping[str, object]) -> dict[str, int] | None:
+    """The seed from billing's status. A status without the key keeps the known seed, and a null clears it."""
+    if AI_SEED_KEY not in data:
+        return (organization.usage or {}).get(AI_SEED_KEY)
+    value = data[AI_SEED_KEY]
+    return dict(value) if isinstance(value, dict) else None
 
 
 def _ai_automatic_reload_enabled(organization: Organization, data: Mapping[str, object]) -> bool:
@@ -908,6 +922,8 @@ class BillingManager:
                     usage_info[day_key] = day
             if (past_due_since := _billing_status_text(organization, data, SUBSCRIPTION_PAST_DUE_KEY)) is not None:
                 usage_info[SUBSCRIPTION_PAST_DUE_KEY] = past_due_since
+            if (seed := _ai_seed_micros(organization, data)) is not None:
+                usage_info[AI_SEED_KEY] = seed
             if _ai_automatic_reload_enabled(organization, data):
                 usage_info[AI_AUTOMATIC_RELOAD_KEY] = True
 
