@@ -1,0 +1,149 @@
+"""The Suggested list of a usage scan: proposals and uncovered measures, ranked when the scan writes them."""
+
+import dataclasses
+from collections.abc import Iterable, Sequence
+from uuid import UUID
+
+from pydantic import TypeAdapter
+
+from posthog.dataclasses import frozen
+
+from ..facade.contracts import ProposedMetric, SuggestedMetric, UncoveredGroup
+from ..facade.enums import ShapeOutcome
+from ..models import UsageSnapshot
+from .usage_snapshots import STORED_SAMPLE_SQL_CHARS, tables_named
+
+# A read hides the rows that the reader may not see, and the next rows take their place, so the scan keeps
+# more rows than the list shows.
+STORED_SUGGESTED_METRICS = 200
+
+_ROWS_ADAPTER = TypeAdapter(list[SuggestedMetric])
+
+
+@frozen
+class _Candidate:
+    row: SuggestedMetric
+    source: ProposedMetric | UncoveredGroup
+
+
+def _proposal_row(proposal: ProposedMetric) -> SuggestedMetric:
+    return SuggestedMetric(
+        key=f"proposal-{proposal.name}",
+        is_proposal=True,
+        name=proposal.name,
+        measure=None,
+        description=proposal.description,
+        sql=proposal.definition,
+        measures=proposal.measures,
+        outcome=ShapeOutcome.UNCOVERED,
+        matched_metric_id=None,
+        complexity=proposal.complexity,
+        priority=proposal.priority,
+        people=proposal.people,
+        built=proposal.built,
+        views=proposal.views,
+        charts=proposal.charts,
+        other_charts=proposal.other_charts,
+        surfaces=proposal.surfaces,
+        agents=proposal.agents,
+        tables=None,
+    )
+
+
+def _group_row(group: UncoveredGroup) -> SuggestedMetric:
+    return SuggestedMetric(
+        key=group.fingerprint_digest,
+        is_proposal=False,
+        name=group.draft_name,
+        measure=group.measure,
+        description=group.draft_description or "",
+        sql=group.draft_definition or group.sample_sql,
+        measures=1,
+        outcome=group.outcome,
+        matched_metric_id=group.matched_metric_id,
+        complexity=group.complexity,
+        priority=group.priority,
+        people=group.distinct_people,
+        built=group.built,
+        views=group.views,
+        charts=[],
+        other_charts=0,
+        surfaces=[],
+        agents=None,
+        tables=None,
+    )
+
+
+def _tables_of_all(sqls: Iterable[str]) -> frozenset[str] | None:
+    tables: set[str] = set()
+    for sql in sqls:
+        named = tables_named(sql)
+        if named is None:
+            return None
+        tables |= named
+    return frozenset(tables)
+
+
+def _group_tables(group: UncoveredGroup) -> frozenset[str] | None:
+    # The scan may have cut a sample query of this length, and the cut part can name any table.
+    if len(group.sample_sql) >= STORED_SAMPLE_SQL_CHARS:
+        return None
+    return _tables_of_all([group.sample_sql, *([group.draft_definition] if group.draft_definition else [])])
+
+
+def _proposal_tables(proposal: ProposedMetric, groups: dict[str, UncoveredGroup]) -> frozenset[str] | None:
+    # A read hides a proposal when it hides one of the merged measures, so the SQL of each measure counts too.
+    members = [groups[digest] for digest in proposal.fingerprint_digests if digest in groups]
+    if not members or len(members) < len(proposal.fingerprint_digests):
+        return None
+    tables = _tables_of_all([proposal.definition])
+    for member in members:
+        member_tables = _group_tables(member)
+        if tables is None or member_tables is None:
+            return None
+        tables = tables | member_tables
+    return tables
+
+
+def build_suggested_metrics(
+    uncovered: Sequence[UncoveredGroup], proposed_metrics: Sequence[ProposedMetric]
+) -> list[SuggestedMetric]:
+    """The top rows of the Suggested list, ranked by priority, then complexity, people, built and views.
+
+    The rows are proposals and every measure that no catalog metric covers. Each row carries the tables
+    its SQL names, so a read can filter the rows for a reader without parsing SQL.
+    """
+    candidates = [
+        *(_Candidate(row=_proposal_row(proposal), source=proposal) for proposal in proposed_metrics),
+        *(
+            _Candidate(row=_group_row(group), source=group)
+            for group in uncovered
+            if group.outcome != ShapeOutcome.COVERED
+        ),
+    ]
+    candidates.sort(
+        key=lambda candidate: (
+            -candidate.row.priority,
+            -candidate.row.complexity,
+            -candidate.row.people,
+            -candidate.row.built,
+            -candidate.row.views,
+            candidate.row.key,
+        )
+    )
+    groups = {group.fingerprint_digest: group for group in uncovered}
+    rows = []
+    for candidate in candidates[:STORED_SUGGESTED_METRICS]:
+        tables = (
+            _proposal_tables(candidate.source, groups)
+            if isinstance(candidate.source, ProposedMetric)
+            else _group_tables(candidate.source)
+        )
+        rows.append(dataclasses.replace(candidate.row, tables=None if tables is None else sorted(tables)))
+    return rows
+
+
+def write_suggested_metrics(team_id: int, snapshot_id: UUID, rows: list[SuggestedMetric]) -> None:
+    UsageSnapshot.objects.for_team(team_id).filter(id=snapshot_id).update(
+        suggested_metrics=_ROWS_ADAPTER.dump_python(rows, mode="json")
+    )
