@@ -111,7 +111,7 @@ dependencies = [
     "psycopg[binary]==3.2.13",
     "pyarrow==26.0.1",
     "pydantic~=2.14.2",
-    "pypdf==7.1.1",
+    "pypdf==7.2.0",
     "pyod==3.6.7",
     "pyjwt~=2.15.1",
     "pymssql==2.3.11",
@@ -331,7 +331,10 @@ proto-codegen = [
 required-version = ">=0.13.4"
 add-bounds = "major"
 exclude-newer = "7 days"
-exclude-newer-package = { brotli = false, certifi = false, hogql-parser = false, hogql-parser-rs = false, deltalite = false, posthoganalytics = false, pixelhog = false, hoglint = false, django = false, modal = false, pydantic = false, pydantic-core = false, posthog-hogland = false, google-ads = false, grpcio = false }
+# The pypdf cutoff admits 7.2.0 before the cooldown ends, because 7.2.0 fixes
+# GHSA-vxwm-8m4v-3m2w in PDF text extraction. Delete the pypdf entry after
+# 2026-12-03T15:38Z, or every later pypdf release fails to lock.
+exclude-newer-package = { brotli = false, certifi = false, hogql-parser = false, hogql-parser-rs = false, deltalite = false, posthoganalytics = false, pixelhog = false, hoglint = false, django = false, modal = false, pydantic = false, pydantic-core = false, posthog-hogland = false, google-ads = false, grpcio = false, pypdf = "2026-11-27T00:00:00Z" }
 # The SDK release bot rewrites the dependency spec on every release, so this constraint
 # is what stops a new major from landing by accident. Raise it in the migration PR that
 # moves the call sites to the next major.
