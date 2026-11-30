@@ -1109,7 +1109,9 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
         # Don't disclose an experiment (its id and variants) to a viewer who can't access it: a
         # scanner is viewable at a coarser grain than its targeted experiment. Mirrors the write-side
         # check in validate_experiment_targeting — a caller without experiment access sees null.
+        experiment_hidden = False
         if data.get("experiment_targeting") and not self._can_view_targeted_experiment(data["experiment_targeting"]):
+            experiment_hidden = True
             data["experiment_targeting"] = None
             # The query error can quote the experiment's exposure filter, so a denied caller gets the fact only.
             if data.get("filter_error"):
@@ -1121,6 +1123,7 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
         if instance.scanner_type == ScannerType.EXPERIMENT and isinstance(data.get("scanner_config"), dict):
             experiment_id = data["scanner_config"].get("experiment_id")
             if experiment_id is not None and not self._can_view_targeted_experiment({"experiment_id": experiment_id}):
+                experiment_hidden = True
                 data["scanner_config"] = {
                     key: value
                     for key, value in data["scanner_config"].items()
@@ -1130,9 +1133,13 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
                     data["filter_error"] = REDACTED_FILTER_ERROR
         # Same rule for the scope column: it carries the same experiment id the older stores do.
         if isinstance(data.get("scope"), dict) and not self._can_view_scope(data["scope"]):
+            experiment_hidden = True
             data["scope"] = None
             if data.get("filter_error"):
                 data["filter_error"] = REDACTED_FILTER_ERROR
+        # The pause reason would tell a denied caller that the experiment is paused, ended or archived.
+        if experiment_hidden and data.get("status_reason") == ScannerStatusReason.EXPERIMENT_NOT_RUNNING:
+            data["status_reason"] = None
         return data
 
     @extend_schema_field(serializers.CharField(allow_null=True))

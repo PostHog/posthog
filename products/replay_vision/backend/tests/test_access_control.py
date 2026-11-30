@@ -17,7 +17,7 @@ from products.access_control.backend.models.access_control import AccessControl
 from products.exports.backend.models.exported_asset import ExportedAsset
 from products.replay_vision.backend.models.replay_observation import ReplayObservation
 from products.replay_vision.backend.models.replay_observation_media import ReplayObservationMedia
-from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerType
+from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerType, SweepPauseReason
 from products.replay_vision.backend.tests.helpers import (
     _VisionAPITestCase,
     create_experiment,
@@ -300,6 +300,11 @@ class TestReplayScannerAccessControl(_AccessControlTestCase):
         experiment = create_experiment(self.team, "hidden-flag", created_by=self.user)
         targeting = {"experiment_id": experiment.id, "variant": "test"}
         scanner = self._create_scanner(name="targeted", experiment_targeting=targeting)
+        ReplayScanner.objects.filter(id=scanner.id).update(
+            enabled=True,
+            sweep_pause_reason=SweepPauseReason.EXPERIMENT_NOT_RUNNING,
+            sweep_paused_until=timezone.now() + dt.timedelta(hours=1),
+        )
         self._set_resource_default("replay_scanner", "viewer")
         self._set_resource_default("experiment", "none")
         self._grant_object_access(self.other_user, "experiment", str(experiment.id), "none")
@@ -308,11 +313,13 @@ class TestReplayScannerAccessControl(_AccessControlTestCase):
         resp = self.client.get(f"{self.scanners_url}{scanner.id}/")
         self.assertEqual(resp.status_code, 200, resp.json())
         self.assertIsNone(resp.json()["experiment_targeting"])
+        self.assertEqual((resp.json()["status"], resp.json()["status_reason"]), ("paused", None))
 
         # The creator, who can view the experiment, still sees it.
         self.client.force_login(self.user)
         resp = self.client.get(f"{self.scanners_url}{scanner.id}/")
         self.assertEqual(resp.json()["experiment_targeting"], targeting)
+        self.assertEqual(resp.json()["status_reason"], "experiment_not_running")
 
     @parameterized.expand([("column",), ("config",)])
     def test_list_hides_only_the_experiments_the_viewer_cannot_access(self, location: str) -> None:
