@@ -42,7 +42,7 @@ describe('ConnectionRateLimiter', () => {
         } as unknown as RedisV2
         const limiter = new ConnectionRateLimiter(unreachable, { perSecond: 1, burst: 1 })
 
-        expect(await limiter.tryTake(['limiter-test:1.1.1.1', 'limiter-test:1.1.1.1'])).toEqual([true, true])
+        expect(await limiter.tryTake(['limiter-test:1.1.1.1', 'limiter-test:1.1.1.1'])).toEqual([null, null])
         const unavailable = await register
             .getSingleMetric('node_request_connection_rate_limiter_unavailable_total')!
             .get()

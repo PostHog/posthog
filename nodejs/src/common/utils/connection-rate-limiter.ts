@@ -23,8 +23,8 @@ export class ConnectionRateLimiter {
         private readonly options: ConnectionRateLimiterOptions
     ) {}
 
-    // A negative cost hands tokens back.
-    async tryTake(keys: string[], cost = 1): Promise<boolean[]> {
+    // A negative cost hands tokens back. null means Redis did not answer, so the connection goes through unpaid.
+    async tryTake(keys: string[], cost = 1): Promise<(boolean | null)[]> {
         const { perSecond, burst, redisDeadlineMs = 50 } = this.options
         const now = Math.round(Date.now() / 1000)
         const ttlSeconds = Math.ceil(burst / perSecond) + 60
@@ -51,7 +51,7 @@ export class ConnectionRateLimiter {
             const [error, result] = res?.[index] ?? [null, null]
             if (error !== null || result === null) {
                 unavailableCounter.inc()
-                return true
+                return null
             }
             return Number(result[1]) >= 0
         })

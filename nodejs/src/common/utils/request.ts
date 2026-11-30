@@ -410,7 +410,7 @@ async function admitNewConnection(
     const teamId = fetchAttribution.getStore()?.teamId
     const keys = limited.map((address) => (teamId === undefined ? address : `${teamId}:${address}`))
     const hasToken = await connectionRateLimiter.tryTake(keys)
-    const admitted = new Set(limited.filter((_, index) => hasToken[index]))
+    const admitted = new Set(limited.filter((_, index) => hasToken[index] !== false))
     const enforced = requestConfig.EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_ENFORCED
     const address = limited.find((candidate) => !admitted.has(candidate))
     if (address !== undefined) {
@@ -435,7 +435,7 @@ async function admitNewConnection(
     if (kept.length === 0 || (needsEvery && kept.length < unique.length)) {
         if (needsEvery) {
             await connectionRateLimiter.tryTake(
-                keys.filter((_, index) => hasToken[index]),
+                keys.filter((_, index) => hasToken[index] === true),
                 -1
             )
         }
@@ -610,7 +610,8 @@ function admittingTunnel(connect: buildConnector.connector): buildConnector.conn
         const literal = options.hostname.replace(/^\[(.*)\]$/, '$1')
         const family = net.isIP(literal)
         if (family === 0 && stalledTunnelLookups >= MAX_STALLED_TUNNEL_LOOKUPS) {
-            proceed(false)
+            // undici's pool would re-enter this connector from a synchronous callback.
+            queueMicrotask(() => proceed(false))
             return
         }
         let settled = false
