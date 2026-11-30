@@ -442,6 +442,7 @@ class TestRunStatReads(RunStatsTestCase):
         with (
             patch.object(tasks.write_aeo_run_stats_task, "delay") as stats_pass,
             patch.object(tasks.recompute_aeo_own_citations_task, "apply_async"),
+            patch.object(tasks.enrich_aeo_check_brands_task, "apply_async"),
             self.captureOnCommitCallbacks(execute=True),
         ):
             update_brand(self.team.pk, str(brand_id), BrandUpdate(kind=BrandKind.OWN))

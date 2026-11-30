@@ -1324,8 +1324,9 @@ class TestAEOPromptAPI(APIBaseTest):
 
         assert statuses == [status.HTTP_200_OK, status.HTTP_200_OK, status.HTTP_429_TOO_MANY_REQUESTS]
 
+    @parameterized.expand([("from_checks", False), ("from_run_stats", True)])
     @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
-    def test_overview_averages_the_own_brand_place_by_first_mention(self) -> None:
+    def test_overview_averages_the_own_brand_place_by_first_mention(self, _name: str, from_run_stats: bool) -> None:
         ids = self._import_prompts([{"prompt": "funnels?"}])
         create_own_brand(self.team, "example.com")
         with team_scope(self.team.pk):
@@ -1346,6 +1347,9 @@ class TestAEOPromptAPI(APIBaseTest):
         ]:
             self._record_check(ids["funnels?"], "claude-web-search", minutes_ago=10, answer_text=answer)
         self._record_check(ids["funnels?"], "claude-web-search", minutes_ago=10, check_failed=True)
+        if from_run_stats:
+            run_stats.write_pending_run_stats(self.team.pk)
+            assert run_stats.ready(self.team.pk, timezone_name=self.team.timezone)
 
         overview = self.client.get(f"{self.url}overview/").json()
 

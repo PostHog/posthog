@@ -903,11 +903,26 @@ def _compute_prompt_set_overview(
             scope=scope,
         ),
         top_searches=_top_searches(team_id, window=window, target_domains=target_domains, scope=scope),
-        avg_mention_place=current.filter(check_failed=False).aggregate(place=Avg("mention_place"))["place"],
+        avg_mention_place=_avg_mention_place(team_id, window=window, scope=scope),
         tracked_competitors=AEOBrand.objects.for_team(team_id)
         .filter(kind=BrandKind.COMPETITOR)
         .exclude(status=BrandStatus.IGNORED)
         .count(),
+    )
+
+
+def _avg_mention_place(team_id: int, *, window: CheckWindow, scope: CheckScope) -> float | None:
+    # The run stats hold no mention place, so both overview paths read it from the checks in the window.
+    return (
+        AEOCitationCheck.objects.for_team(team_id)
+        .filter(
+            scope_filter(scope),
+            mode=CheckMode.WEB_SEARCH,
+            created_at__gte=window.start,
+            created_at__lt=window.until,
+            check_failed=False,
+        )
+        .aggregate(place=Avg("mention_place"))["place"]
     )
 
 
