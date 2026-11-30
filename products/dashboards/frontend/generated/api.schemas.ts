@@ -496,6 +496,21 @@ export interface PaginatedBoardVersionListApi {
     results: BoardVersionApi[]
 }
 
+export interface BoardFromDashboardRequestApi {
+    /**
+     * ID of the v1 dashboard to copy into a new board.
+     * @minimum 1
+     */
+    dashboard_id: number
+}
+
+export interface BoardFromDashboardApi {
+    /** The new board. */
+    board: BoardDetailApi
+    /** How many of the dashboard's insights the board leaves out because the user may not view them. */
+    skipped_tiles: number
+}
+
 /**
  * * `query` - Query
  * * `insight` - Insight

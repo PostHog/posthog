@@ -30,6 +30,7 @@ import {
 import { notebooksModel } from '~/models/notebooksModel'
 import { AccessControlLevel, AccessControlResourceType, DashboardMode, ExporterFormat } from '~/types'
 
+import { convertDashboardToV2, useCanConvertToV2 } from './convertDashboardToV2'
 import { dashboardInsightColorsModalLogic } from './dashboardInsightColorsModalLogic'
 import { DashboardTemplateModal } from './dashboards/templates/DashboardTemplateModal'
 import { DashboardSaveAsTemplateSceneActions } from './DashboardSaveAsTemplateSceneActions'
@@ -59,6 +60,7 @@ export function DashboardScenePanel(): JSX.Element | null {
     const { user } = useValues(userLogic)
     const { canCopyToProject } = useValues(interProjectCopyLogic)
     const hasDashboardColors = useFeatureFlag('PRODUCT_ANALYTICS_DASHBOARD_COLORS')
+    const canConvertToV2 = useCanConvertToV2(dashboard)
 
     const { push } = useActions(router)
 
@@ -84,6 +86,16 @@ export function DashboardScenePanel(): JSX.Element | null {
                             dataAttrKey={RESOURCE_TYPE}
                             onClick={() => showDuplicateDashboardModal(dashboard.id, dashboard.name)}
                         />
+                        {canConvertToV2 && (
+                            <ButtonPrimitive
+                                menuItem
+                                onClick={() => void convertDashboardToV2(dashboard.id)}
+                                data-attr="dashboard-copy-to-v2"
+                            >
+                                <IconCopy />
+                                Convert to v2
+                            </ButtonPrimitive>
+                        )}
                         {canCopyToProject && (
                             <ButtonPrimitive
                                 menuItem

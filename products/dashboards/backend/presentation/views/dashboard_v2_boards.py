@@ -25,6 +25,9 @@ from products.dashboards.backend.facade.contracts import (
     BoardSummary,
     BoardVersionConflict,
     BoardVersionNotFound,
+    DashboardConvertDenied,
+    DashboardNotConvertible,
+    DashboardNotFound,
 )
 from products.dashboards.backend.facade.enums import BoardManagedBy
 
@@ -91,6 +94,17 @@ class BoardCreateSerializer(serializers.Serializer):
     )
 
 
+class BoardFromDashboardRequestSerializer(serializers.Serializer):
+    dashboard_id = serializers.IntegerField(min_value=1, help_text="ID of the v1 dashboard to copy into a new board.")
+
+
+class BoardFromDashboardSerializer(serializers.Serializer):
+    board = BoardDetailSerializer(help_text="The new board.")
+    skipped_tiles = serializers.IntegerField(
+        help_text=("How many of the dashboard's insights the board leaves out because the user may not view them.")
+    )
+
+
 class BoardVersionSerializer(serializers.Serializer):
     version = serializers.IntegerField(help_text="The board's `version` after this save.")
     message = serializers.CharField(allow_blank=True, help_text="A note on what the save changed. Often empty.")
@@ -141,7 +155,7 @@ class DashboardV2BoardViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     # rule names a board by its row UUID, which never equals a classic dashboard's integer id.
     scope_object = "dashboard"
     scope_object_read_actions = ["list", "retrieve", "versions"]
-    scope_object_write_actions = ["create", "update", "destroy", "restore"]
+    scope_object_write_actions = ["create", "from_dashboard", "update", "destroy", "restore"]
     pagination_class = FacadeLimitOffsetPagination
     serializer_class = BoardDetailSerializer
     lookup_field = "uid"
@@ -202,6 +216,38 @@ class DashboardV2BoardViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         except BoardSpecInvalid as error:
             raise exceptions.ValidationError({"spec": str(error)}, code="invalid_spec")
         return Response(BoardDetailSerializer(board).data, status=status.HTTP_201_CREATED)
+
+    @validated_request(
+        request_serializer=BoardFromDashboardRequestSerializer,
+        responses={
+            201: OpenApiResponse(response=BoardFromDashboardSerializer),
+            400: OpenApiResponse(description="The dashboard uses something v2 dashboards don't support yet."),
+            404: OpenApiResponse(
+                description="No live dashboard the user may view has this ID, or dashboards v2 is off."
+            ),
+        },
+    )
+    @action(methods=["POST"], detail=False)
+    def from_dashboard(self, request: ValidatedRequest, **kwargs: Any) -> Response:
+        """Copy a v1 dashboard into a new board. Each insight becomes a chart that runs the insight's query, and each
+        text card becomes a text tile. The board is a copy: later changes to the dashboard or its insights do not
+        reach it."""
+        # TODO(2026-11-30): drop the staff check once copying opens to everyone on the dashboard-v2 flags.
+        if not request.user.is_staff:
+            raise exceptions.NotFound()
+        try:
+            result = api.create_board_from_dashboard(
+                team=self.team, user=cast(User, request.user), dashboard_id=request.validated_data["dashboard_id"]
+            )
+        except DashboardNotFound:
+            raise exceptions.NotFound()
+        except DashboardNotConvertible as error:
+            raise exceptions.ValidationError(str(error))
+        except DashboardConvertDenied:
+            raise exceptions.PermissionDenied("Only people who manage this dashboard can convert it.")
+        except BoardSpecInvalid as error:
+            raise exceptions.ValidationError({"dashboard_id": str(error)}, code="invalid_spec")
+        return Response(BoardFromDashboardSerializer(result).data, status=status.HTTP_201_CREATED)
 
     @extend_schema(responses={200: BoardDetailSerializer, 404: _NOT_FOUND})
     def retrieve(self, request: Request, uid: str, **kwargs: Any) -> Response:

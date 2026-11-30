@@ -14,6 +14,8 @@ import type {
     AddInsightToDashboardRequestApi,
     BoardCreateApi,
     BoardDetailApi,
+    BoardFromDashboardApi,
+    BoardFromDashboardRequestApi,
     BoardRestoreApi,
     BoardUpdateApi,
     BulkUpdateTagsRequestApi,
@@ -406,6 +408,28 @@ export const dashboardV2BoardsVersionsList = async (
     return apiMutator<PaginatedBoardVersionListApi>(getDashboardV2BoardsVersionsListUrl(projectId, uid, params), {
         ...options,
         method: 'GET',
+    })
+}
+
+export const getDashboardV2BoardsFromDashboardCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/dashboard_v2/boards/from_dashboard/`
+}
+
+/**
+ * Copy a v1 dashboard into a new board. Each insight becomes a chart that runs the insight's query, and each
+ * text card becomes a text tile. The board is a copy: later changes to the dashboard or its insights do not
+ * reach it.
+ */
+export const dashboardV2BoardsFromDashboardCreate = async (
+    projectId: string,
+    boardFromDashboardRequestApi: BoardFromDashboardRequestApi,
+    options?: RequestInit
+): Promise<BoardFromDashboardApi> => {
+    return apiMutator<BoardFromDashboardApi>(getDashboardV2BoardsFromDashboardCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(boardFromDashboardRequestApi),
     })
 }
 

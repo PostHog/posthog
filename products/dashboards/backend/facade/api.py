@@ -90,6 +90,7 @@ from products.dashboards.backend.v2 import (
     boards as v2_boards,
     cached_tiles as v2_cached_tiles,
     first_load as v2_first_load,
+    from_dashboard as v2_from_dashboard,
     query_batch as v2_query_batch,
 )
 from products.dashboards.backend.v2.query_batch import MAX_QUERIES_PER_BATCH
@@ -1591,6 +1592,34 @@ def check_board_spec(spec: dict[str, JsonValue]) -> None:
 def create_board(team_id: int, user_id: int, spec: dict[str, JsonValue]) -> contracts.BoardDetail:
     """Save a document as a new native board at version 1, upgraded to the current schema. Raises `BoardSpecInvalid`."""
     return v2_boards.create_board(team_id, user_id, spec)
+
+
+def create_board_from_dashboard(*, team: "Team", user: User, dashboard_id: int) -> contracts.BoardFromDashboard:
+    """Copy a v1 dashboard the user manages into a new native board. Insights the user may not view are left out.
+
+    Raises `DashboardNotFound` for a dashboard that is not live in this team or that the user may not view.
+    """
+    dashboard = Dashboard.objects.filter(team_id=team.id, pk=dashboard_id).first()
+    access = UserAccessControl(user=user, team=team)
+    if dashboard is None or access.check_access_level_for_object(dashboard, "viewer") is False:
+        raise contracts.DashboardNotFound()
+    if not access.check_can_modify_access_levels_for_object(dashboard):
+        raise contracts.DashboardConvertDenied()
+    tiles = DashboardTile.sort_tiles_by_layout(
+        DashboardTile.objects.filter(dashboard=dashboard)
+        .exclude(insight__deleted=True)
+        .select_related("insight", "text", "button_tile")
+    )
+    viewable = [
+        tile
+        for tile in tiles
+        if tile.insight is None or access.check_access_level_for_object(tile.insight, "viewer") is not False
+    ]
+    if reason := v2_from_dashboard.unsupported_reason(dashboard, viewable):
+        raise contracts.DashboardNotConvertible(reason)
+    spec, skipped = v2_from_dashboard.board_spec_from_dashboard(dashboard, viewable)
+    board = v2_boards.create_board(team.id, user.id, spec)
+    return contracts.BoardFromDashboard(board=board, skipped_tiles=skipped + len(tiles) - len(viewable))
 
 
 def update_board(

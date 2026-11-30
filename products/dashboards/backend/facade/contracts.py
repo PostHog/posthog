@@ -140,6 +140,14 @@ class DashboardInsights:
     tiles: tuple[DashboardInsightTile, ...]
 
 
+class DashboardNotConvertible(Exception):
+    """The dashboard uses something boards can't show yet. The message is safe to show."""
+
+
+class DashboardConvertDenied(Exception):
+    """The user may view the dashboard but does not manage it, so may not convert it to a board."""
+
+
 class DashboardCreationDenied(Exception):
     """The user cannot create a dashboard or its insights in this project. The message is safe to show."""
 
@@ -730,3 +738,11 @@ class BoardDetail(BoardSummary):
     """A saved `dashboard-v2` board with its document, upgraded to the current schema version."""
 
     spec: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class BoardFromDashboard:
+    """A board converted from a v1 dashboard, and how many of the dashboard's tiles it could not carry over."""
+
+    board: BoardDetail
+    skipped_tiles: int

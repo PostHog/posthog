@@ -24254,6 +24254,21 @@ export namespace Schemas {
       spec: BoardDetailSpec;
     }
 
+    export interface BoardFromDashboard {
+      /** The new board. */
+      board: BoardDetail;
+      /** How many of the dashboard's insights the board leaves out because the user may not view them. */
+      skipped_tiles: number;
+    }
+
+    export interface BoardFromDashboardRequest {
+      /**
+         * ID of the v1 dashboard to copy into a new board.
+         * @minimum 1
+         */
+      dashboard_id: number;
+    }
+
     export interface BoardRestore {
       /**
          * The saved version whose document to restore.

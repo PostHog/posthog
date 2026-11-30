@@ -425,6 +425,16 @@ export const DashboardV2BoardsRestoreCreateBody = /* @__PURE__ */ zod.object({
 })
 
 /**
+ * Copy a v1 dashboard into a new board. Each insight becomes a chart that runs the insight's query, and each
+ * text card becomes a text tile. The board is a copy: later changes to the dashboard or its insights do not
+ * reach it.
+ */
+
+export const DashboardV2BoardsFromDashboardCreateBody = /* @__PURE__ */ zod.object({
+    dashboard_id: zod.number().min(1).describe('ID of the v1 dashboard to copy into a new board.'),
+})
+
+/**
  * Run many panels' queries in one request and stream each result back as it is ready. Every query is read as the requesting user, keyed by its content, and cached hits come first.
  */
 export const dashboardV2QueryBatchCreateBodyQueriesItemTargetOneRefIdMax = 200

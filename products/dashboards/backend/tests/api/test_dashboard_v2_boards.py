@@ -18,8 +18,11 @@ from posthog.models.user import User
 from products.access_control.backend.models.access_control import AccessControl
 from products.dashboards.backend.facade.contracts import MAX_BOARD_SPEC_BYTES
 from products.dashboards.backend.facade.enums import BoardManagedBy
+from products.dashboards.backend.models.dashboard import Dashboard
+from products.dashboards.backend.models.dashboard_tile import ButtonTile, DashboardTile, Text
 from products.dashboards.backend.models.dashboard_v2_board import DashboardV2Board, DashboardV2BoardVersion
 from products.dashboards.backend.v2.board_schema import CURRENT_SCHEMA_VERSION, upgrade
+from products.product_analytics.backend.facade.models import Insight
 
 _FIXTURES = Path(__file__).parent.parent / "fixtures"
 
@@ -209,12 +212,12 @@ class TestDashboardV2Boards(APIBaseTest):
         assert self.client.get(self._url(team_id=child.pk)).status_code == status.HTTP_404_NOT_FOUND
         assert self.client.post(self._url(team_id=child.pk), {"spec": _board()}, format="json").status_code == 404
 
-    def _member(self) -> User:
+    def _member(self, is_staff: bool = False) -> User:
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
         ]
         self.organization.save()
-        member = User.objects.create_and_join(self.organization, "member@posthog.com", "password")
+        member = User.objects.create_and_join(self.organization, "member@posthog.com", "password", is_staff=is_staff)
         OrganizationMembership.objects.filter(user=member).update(level=OrganizationMembership.Level.MEMBER)
         return member
 
@@ -252,6 +255,189 @@ class TestDashboardV2Boards(APIBaseTest):
 
         assert [row["title"] for row in self.client.get(self._url()).json()["results"]] == ["Granted"]
         assert self.client.get(self._url(granted["uid"])).status_code == status.HTTP_200_OK
+
+    def test_a_v1_dashboard_copies_into_a_board_without_insights_the_member_may_not_view(self) -> None:
+        dashboard = Dashboard.objects.create(team=self.team, name="Growth")
+        query = {
+            "kind": "InsightVizNode",
+            "source": {"kind": "TrendsQuery", "series": [], "trendsFilter": {"display": "ActionsBar"}},
+        }
+        shown = Insight.objects.create(team=self.team, name="Signups", query=query)
+        hidden = Insight.objects.create(team=self.team, name="Revenue", query=query)
+        DashboardTile.objects.create(
+            dashboard=dashboard, insight=shown, layouts={"sm": {"x": 6, "y": 0, "w": 6, "h": 5}}
+        )
+        DashboardTile.objects.create(
+            dashboard=dashboard, insight=hidden, layouts={"sm": {"x": 0, "y": 0, "w": 6, "h": 5}}
+        )
+        DashboardTile.objects.create(dashboard=dashboard, text=Text.objects.create(team=self.team, body="# Notes"))
+        button = ButtonTile.objects.create(team=self.team, url="/insights", text="Go")
+        DashboardTile.objects.create(dashboard=dashboard, button_tile=button)
+        member = self._member(is_staff=True)
+        AccessControl.objects.create(
+            team=self.team,
+            resource="dashboard",
+            resource_id=str(dashboard.id),
+            access_level="manager",
+            organization_member=OrganizationMembership.objects.get(user=member),
+        )
+        AccessControl.objects.create(
+            team=self.team, resource="insight", resource_id=str(hidden.id), access_level="none"
+        )
+        self.client.force_login(member)
+
+        response = self.client.post(self._url() + "from_dashboard/", {"dashboard_id": dashboard.id}, format="json")
+
+        assert response.status_code == status.HTTP_201_CREATED, response.json()
+        assert response.json()["skipped_tiles"] == 1
+        spec = response.json()["board"]["spec"]
+        assert spec["title"] == "Growth"
+        chart, text, link = spec["tabs"][0]["tiles"]
+        assert chart["place"] == {"x": 12, "y": 0, "w": 12, "h": 22}
+        assert chart["panel"] == {
+            "type": "chart",
+            "title": "Signups",
+            "config": {"query": {"language": "query", "query": query}, "viz": {"type": "bar"}},
+        }
+        assert text["panel"] == {
+            "type": "markdown",
+            "title": "Notes",
+            "config": {"text": ""},
+            "appearance": {"backgroundColor": "transparent", "border": False},
+        }
+        assert text["place"]["y"] >= chart["place"]["h"]
+        assert link["panel"] == {
+            "type": "markdown",
+            "config": {"text": "[Go](</insights>)"},
+            "appearance": {"backgroundColor": "transparent", "border": False},
+        }
+
+    @parameterized.expand([("tabs", ["Overview", "Revenue"]), ("sections", ["Overview"])])
+    def test_v1_tile_groups_copy_as_tabs_or_sections(self, group_display: str, tab_titles: list[str]) -> None:
+        dashboard = Dashboard.objects.create(
+            team=self.team,
+            created_by=self.user,
+            name="Grouped",
+            customization={
+                "group_display": group_display,
+                "groups": {"a": {"title": "Overview"}, "b": {"title": "Revenue"}},
+            },
+        )
+        for group_key, y, body in [("a", 0, "first"), ("b", 10, "second")]:
+            text = Text.objects.create(team=self.team, body=body)
+            DashboardTile.objects.create(
+                dashboard=dashboard, text=text, group_key=group_key, layouts={"sm": {"x": 0, "y": y, "w": 6, "h": 2}}
+            )
+
+        self.user.is_staff = True
+        self.user.save()
+        spec = self.client.post(self._url() + "from_dashboard/", {"dashboard_id": dashboard.id}, format="json").json()[
+            "board"
+        ]["spec"]
+
+        assert [tab["title"] for tab in spec["tabs"]] == tab_titles
+        if group_display == "tabs":
+            assert [tab["tiles"][0]["place"]["y"] for tab in spec["tabs"]] == [0, 0]
+        else:
+            sections = spec["tabs"][0]["tiles"]
+            assert [(tile["panel"]["type"], tile["panel"]["title"]) for tile in sections] == [
+                ("section", "Overview"),
+                ("section", "Revenue"),
+            ]
+            assert sections[1]["panel"]["tiles"][0]["panel"]["config"] == {"text": "second"}
+
+    @parameterized.expand(
+        [
+            ("relative", {"date_from": "-30d"}, {"from": "now-30d", "to": "now"}),
+            ("months", {"date_from": "-3m", "date_to": "-1m"}, {"from": "now-3M", "to": "now-1M"}),
+            ("fixed", {"date_from": "2026-01-01", "date_to": "2026-02-01"}, {"from": "2026-01-01", "to": "2026-02-01"}),
+        ]
+    )
+    def test_a_v1_date_range_copies_as_the_board_time(
+        self, _name: str, filters: dict[str, Any], time: dict[str, str]
+    ) -> None:
+        dashboard = Dashboard.objects.create(team=self.team, created_by=self.user, name="Dated", filters=filters)
+        self.user.is_staff = True
+        self.user.save()
+
+        response = self.client.post(self._url() + "from_dashboard/", {"dashboard_id": dashboard.id}, format="json")
+
+        assert response.status_code == status.HTTP_201_CREATED, response.json()
+        assert response.json()["board"]["spec"]["time"] == time
+
+    @parameterized.expand(
+        [
+            ("dashboard variables", {"variables": {"v": {"code_name": "v"}}}, None),
+            ("property filters", {"filters": {"properties": [{"key": "$browser", "value": "Chrome"}]}}, None),
+            ("a date range v2 cannot express", {"filters": {"date_from": "mStart"}}, None),
+            (
+                "insight variables",
+                {},
+                {
+                    "kind": "DataVisualizationNode",
+                    "source": {"kind": "HogQLQuery", "query": "select 1", "variables": {"v": {}}},
+                },
+            ),
+            ("an insight without a query", {}, {}),
+            (
+                "a world map",
+                {},
+                {
+                    "kind": "InsightVizNode",
+                    "source": {"kind": "TrendsQuery", "series": [], "trendsFilter": {"display": "WorldMap"}},
+                },
+            ),
+            ("a text card with an image", {}, None, "![](https://example.com/a.png)"),
+            ("a button that runs script", {}, None, None, "javascript:alert(1)"),
+        ]
+    )
+    def test_a_dashboard_with_something_boards_cannot_show_is_refused(
+        self,
+        _name: str,
+        dashboard_fields: dict[str, Any],
+        insight_query: dict[str, Any] | None,
+        text_body: str | None = None,
+        button_url: str | None = None,
+    ) -> None:
+        dashboard = Dashboard.objects.create(
+            team=self.team, created_by=self.user, name="Unsupported", **dashboard_fields
+        )
+        if insight_query is not None:
+            insight = Insight.objects.create(team=self.team, name="Q", query=insight_query or None)
+            DashboardTile.objects.create(dashboard=dashboard, insight=insight)
+        if text_body is not None:
+            DashboardTile.objects.create(dashboard=dashboard, text=Text.objects.create(team=self.team, body=text_body))
+        if button_url is not None:
+            button = ButtonTile.objects.create(team=self.team, url=button_url, text="Go")
+            DashboardTile.objects.create(dashboard=dashboard, button_tile=button)
+        self.user.is_staff = True
+        self.user.save()
+
+        response = self.client.post(self._url() + "from_dashboard/", {"dashboard_id": dashboard.id}, format="json")
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert not DashboardV2Board.objects.for_team(self.team.id).exists()
+
+    @parameterized.expand(
+        [
+            ("none", True, status.HTTP_404_NOT_FOUND),
+            ("editor", True, status.HTTP_403_FORBIDDEN),
+            ("manager", False, status.HTTP_404_NOT_FOUND),
+        ]
+    )
+    def test_only_a_staff_dashboard_manager_may_copy_it(
+        self, access_level: str, is_staff: bool, expected_status: int
+    ) -> None:
+        dashboard = Dashboard.objects.create(team=self.team, name="Private")
+        AccessControl.objects.create(
+            team=self.team, resource="dashboard", resource_id=str(dashboard.id), access_level=access_level
+        )
+        self.client.force_login(self._member(is_staff=is_staff))
+
+        response = self.client.post(self._url() + "from_dashboard/", {"dashboard_id": dashboard.id}, format="json")
+
+        assert response.status_code == expected_status
+        assert not DashboardV2Board.objects.for_team(self.team.id).exists()
 
     def test_endpoints_are_not_found_without_the_flag(self) -> None:
         uid = self._create(_board()).json()["uid"]
