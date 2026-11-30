@@ -21,7 +21,7 @@ from posthog.test.base import (
 )
 from unittest.mock import MagicMock, call, patch
 
-from django.test import override_settings
+from django.test import SimpleTestCase, override_settings
 
 from parameterized import parameterized
 from pydantic import ValidationError
@@ -94,7 +94,10 @@ from products.event_definitions.backend.facade.testing import (
 )
 from products.feature_flags.backend.facade.enums import FlagEvaluationsMode
 from products.feature_flags.backend.models.organization_feature_flags_config import OrganizationFeatureFlagsConfig
-from products.product_analytics.backend.hogql_queries.trends.trends_query_runner import TrendsQueryRunner
+from products.product_analytics.backend.hogql_queries.trends.trends_query_runner import (
+    TrendsQueryRunner,
+    pick_in_cohort_via,
+)
 
 
 def _flag_call_event_series(team: Team, flag_keys: list[str]) -> EventsNode:
@@ -1566,18 +1569,7 @@ class TestTrendsQueryRunner(ClickhouseTestMixin, APIBaseTest):
         assert breakdown_values == {cohort_breakdown_a.pk, cohort_breakdown_b.pk}
         assert cohort_series_filter.pk not in breakdown_values
 
-    @parameterized.expand(
-        [
-            ("query_properties",),
-            ("series_properties",),
-            ("test_account_filters",),
-            ("hogql_property",),
-            ("action_steps",),
-            ("dashboard_filters",),
-        ]
-    )
-    def test_multiple_cohort_breakdown_with_not_in_cohort_filter(self, filter_location: str):
-        self._create_test_events()
+    def _create_not_in_cohort_breakdown_cohorts(self, *, calculate: bool) -> tuple[Cohort, Cohort, dict[str, Any]]:
         cohorts = []
         for name, members in [("breakdown a", ["p1", "p2"]), ("breakdown b", ["p2", "p3"]), ("excluded", ["p2"])]:
             cohort = Cohort.objects.create(
@@ -1585,19 +1577,30 @@ class TestTrendsQueryRunner(ClickhouseTestMixin, APIBaseTest):
                 groups=[{"properties": [{"key": "name", "value": members, "type": "person", "operator": "exact"}]}],
                 name=name,
             )
-            cohort.calculate_people_ch(pending_version=0)
+            if calculate:
+                cohort.calculate_people_ch(pending_version=0)
             cohorts.append(cohort)
         cohort_a, cohort_b, excluded_cohort = cohorts
         not_in_cohort = {"key": "id", "value": excluded_cohort.pk, "type": "cohort", "operator": "not_in"}
-        hogql_not_in_cohort = {"key": f"person_id NOT IN COHORT {excluded_cohort.pk}", "type": "hogql"}
+        return cohort_a, cohort_b, not_in_cohort
+
+    @parameterized.expand(
+        [
+            ("no_filter", InCohortVia.LEFTJOIN_CONJOINED),
+            ("query_properties", InCohortVia.AUTO),
+            ("test_account_filters", InCohortVia.AUTO),
+            ("action_steps", InCohortVia.AUTO),
+            ("dashboard_filters", InCohortVia.AUTO),
+        ]
+    )
+    def test_multiple_cohort_breakdown_cohort_mode_with_not_in_cohort_filter(
+        self, filter_location: str, expected_mode: InCohortVia
+    ):
+        cohort_a, cohort_b, not_in_cohort = self._create_not_in_cohort_breakdown_cohorts(calculate=False)
         if filter_location == "test_account_filters":
             self.team.test_account_filters = [not_in_cohort]
             self.team.save()
-
-        series: EventsNode | ActionsNode = EventsNode(
-            event="$pageview",
-            properties=[not_in_cohort] if filter_location == "series_properties" else None,
-        )
+        series: EventsNode | ActionsNode = EventsNode(event="$pageview")
         if filter_location == "action_steps":
             action = create_action(
                 team=self.team,
@@ -1605,7 +1608,6 @@ class TestTrendsQueryRunner(ClickhouseTestMixin, APIBaseTest):
                 steps_json=[{"event": "$pageview", "properties": [not_in_cohort]}],
             )
             series = ActionsNode(id=action.id)
-        query_properties = {"query_properties": [not_in_cohort], "hogql_property": [hogql_not_in_cohort]}
 
         runner = self._create_query_runner(
             "2020-01-09",
@@ -1614,15 +1616,37 @@ class TestTrendsQueryRunner(ClickhouseTestMixin, APIBaseTest):
             [series],
             None,
             BreakdownFilter(breakdown_type=BreakdownType.COHORT, breakdown=[cohort_a.pk, cohort_b.pk]),
-            properties=query_properties.get(filter_location),
+            properties=[not_in_cohort] if filter_location == "query_properties" else None,
             filter_test_accounts=filter_location == "test_account_filters",
         )
         if filter_location == "dashboard_filters":
+            assert runner.modifiers.inCohortVia == InCohortVia.LEFTJOIN_CONJOINED
             runner.apply_dashboard_filters(DashboardFilter(properties=[not_in_cohort]))
-        response = runner.calculate()
 
+        assert runner.modifiers.inCohortVia == expected_mode
+
+    @parameterized.expand([("no_formula", None, 1), ("formula", "A+B", 2)])
+    def test_multiple_cohort_breakdown_with_not_in_cohort_filter(
+        self, _name: str, formula: str | None, multiplier: int
+    ):
+        self._create_test_events()
+        cohort_a, cohort_b, not_in_cohort = self._create_not_in_cohort_breakdown_cohorts(calculate=True)
+
+        response = self._run_trends_query(
+            "2020-01-09",
+            "2020-01-20",
+            IntervalType.DAY,
+            [EventsNode(event="$pageview"), EventsNode(event="$pageview")]
+            if formula
+            else [EventsNode(event="$pageview")],
+            TrendsFilter(formula=formula) if formula else None,
+            BreakdownFilter(breakdown_type=BreakdownType.COHORT, breakdown=[cohort_a.pk, cohort_b.pk]),
+            properties=[not_in_cohort],
+        )
+
+        # The excluded cohort removes p2, so cohort a counts only p1 and cohort b only p3.
         counts = {result["breakdown_value"]: result["count"] for result in response.results}
-        assert counts == {cohort_a.pk: 6, cohort_b.pk: 1}
+        assert counts == {cohort_a.pk: 6 * multiplier, cohort_b.pk: 1 * multiplier}
 
     def test_trends_avg_session_duration_with_cohort_breakdown(self):
         # Regression test: queries with avg session_duration and multiple cohort
@@ -8581,3 +8605,48 @@ class TestTrendsQueryRunnerParallelExecution(ClickhouseTestMixin, APIBaseTest):
         )
 
         self.assertEqual(response.results, [])
+
+
+class TestPickInCohortVia(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("no_breakdown", None, [], InCohortVia.AUTO),
+            (
+                "event_breakdown",
+                BreakdownFilter(breakdown_type=BreakdownType.EVENT, breakdown="$browser"),
+                [],
+                InCohortVia.AUTO,
+            ),
+            ("one_cohort", BreakdownFilter(breakdown_type=BreakdownType.COHORT, breakdown=[1]), [], InCohortVia.AUTO),
+            (
+                "all_users_cohort",
+                BreakdownFilter(breakdown_type=BreakdownType.COHORT, breakdown=[1, "all"]),
+                [],
+                InCohortVia.AUTO,
+            ),
+            (
+                "two_cohorts",
+                BreakdownFilter(breakdown_type=BreakdownType.COHORT, breakdown=[1, 2]),
+                [[{"type": "cohort", "value": 3, "operator": "in"}]],
+                InCohortVia.LEFTJOIN_CONJOINED,
+            ),
+            (
+                "two_cohorts_with_not_in_cohort",
+                BreakdownFilter(breakdown_type=BreakdownType.COHORT, breakdown=[1, 2]),
+                [[], [{"type": "cohort", "value": 3, "operator": "not_in"}]],
+                InCohortVia.AUTO,
+            ),
+        ]
+    )
+    def test_pick_in_cohort_via(
+        self, _name: str, breakdown_filter: BreakdownFilter | None, cohort_filters: list, expected: InCohortVia
+    ) -> None:
+        assert pick_in_cohort_via(breakdown_filter, cohort_filters) == expected
+
+    def test_reads_no_filter_source_after_a_not_in_cohort(self) -> None:
+        def cohort_filters():
+            yield [{"type": "cohort", "value": 3, "operator": "not_in"}]
+            raise AssertionError("read a source after the decision was known")
+
+        breakdown_filter = BreakdownFilter(breakdown_type=BreakdownType.COHORT, breakdown=[1, 2])
+        assert pick_in_cohort_via(breakdown_filter, cohort_filters()) == InCohortVia.AUTO

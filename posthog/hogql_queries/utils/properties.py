@@ -62,6 +62,15 @@ def has_cohort_property(properties: object) -> bool:
 COHORT_PROPERTY_TYPES = frozenset({"cohort", "static-cohort", "precalculated-cohort"})
 
 
+def _hogql_has_not_in_cohort(expr: str) -> bool:
+    try:
+        parsed = parse_expr(expr)
+    except BaseHogQLError:
+        # The query reports the invalid expression itself when it runs.
+        return False
+    return any(op.op == ast.CompareOperationOp.NotInCohort for op in CohortCompareOperationTraverser(parsed).ops)
+
+
 def has_negated_cohort_property(value: object) -> bool:
     """Recursively check a JSON-like structure for a cohort filter that excludes the cohort's members."""
     if isinstance(value, list):
@@ -76,15 +85,6 @@ def has_negated_cohort_property(value: object) -> bool:
             return True
         return any(has_negated_cohort_property(item) for item in value.values())
     return False
-
-
-def _hogql_has_not_in_cohort(expr: str) -> bool:
-    try:
-        parsed = parse_expr(expr)
-    except BaseHogQLError:
-        # The query reports the invalid expression itself when it runs.
-        return False
-    return any(op.op == ast.CompareOperationOp.NotInCohort for op in CohortCompareOperationTraverser(parsed).ops)
 
 
 class Properties:

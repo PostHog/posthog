@@ -1,6 +1,6 @@
 import json
 from collections import defaultdict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from copy import deepcopy
 from datetime import date, datetime, timedelta
 from functools import cached_property, partial
@@ -16,6 +16,7 @@ from natsort import natsorted, ns
 from posthog.schema import (
     ActionsNode,
     BaseMathType,
+    BreakdownFilter,
     BreakdownItem,
     BreakdownType,
     CachedTrendsQueryResponse,
@@ -178,6 +179,22 @@ def _breakdown_ranking_key(breakdown_value: Any) -> str:
     if isinstance(breakdown_value, list | tuple):
         return json.dumps([str(part) for part in breakdown_value])
     return json.dumps(str(breakdown_value))
+
+
+def pick_in_cohort_via(breakdown_filter: BreakdownFilter | None, cohort_filters: Iterable[object]) -> InCohortVia:
+    """The cohort mode for a trends query. `cohort_filters` is lazy, so a later source is read only when needed."""
+    if (
+        breakdown_filter is None
+        or breakdown_filter.breakdown_type != "cohort"
+        or not isinstance(breakdown_filter.breakdown, list)
+        or len(breakdown_filter.breakdown) <= 1
+        or any(value == "all" for value in breakdown_filter.breakdown)
+    ):
+        return InCohortVia.AUTO
+    # The conjoined resolver cannot express NOT IN COHORT and raises on it.
+    if any(has_negated_cohort_property(filters) for filters in cohort_filters):
+        return InCohortVia.AUTO
+    return InCohortVia.LEFTJOIN_CONJOINED
 
 
 def _event_count_series(
@@ -1240,21 +1257,15 @@ class TrendsQueryRunner(AnalyticsQueryRunner[TrendsQueryResponse]):
         action_names = get_action_names(self.team, series_query) if needs_label else {}
         return [get_series_custom_name(node, action_names) for node in series_query["series"]]
 
-    def _can_conjoin_cohort_breakdown(self) -> bool:
-        breakdown_filter = self.query.breakdownFilter
-        if (
-            breakdown_filter is None
-            or breakdown_filter.breakdown_type != "cohort"
-            or not isinstance(breakdown_filter.breakdown, list)
-            or len(breakdown_filter.breakdown) <= 1
-            or any(value == "all" for value in breakdown_filter.breakdown)
-        ):
-            return False
-        # The conjoined resolver cannot express NOT IN COHORT and raises on it.
-        if has_negated_cohort_property(self.query.model_dump(mode="json")):
-            return False
-        if self.query.filterTestAccounts and has_negated_cohort_property(self.team.test_account_filters):
-            return False
+    def _cohort_filter_sources(self) -> Iterator[object]:
+        yield self.query.model_dump(mode="json")
+        if self.query.filterTestAccounts:
+            yield self.team.test_account_filters
+        yield self._series_action_step_properties
+
+    @cached_property
+    def _series_action_step_properties(self) -> list[list[dict] | None]:
+        # Dashboard filters run update_hogql_modifiers again, but they never change the series, so read actions once.
         series_nodes = [
             node
             for series in self.query.series
@@ -1262,18 +1273,16 @@ class TrendsQueryRunner(AnalyticsQueryRunner[TrendsQueryResponse]):
         ]
         action_ids = {int(node.id) for node in series_nodes if isinstance(node, ActionsNode)}
         if not action_ids:
-            return True
+            return []
         actions = actions_facade.get_actions(action_ids=action_ids, project_id=self.team.project_id)
-        return not any(has_negated_cohort_property(step.properties) for action in actions for step in action.steps)
+        return [step.properties for action in actions for step in action.steps]
 
     def update_hogql_modifiers(self) -> None:
         # Dashboard filters call this again, so remember whether the caller left the cohort mode for us to pick.
         if self._picks_in_cohort_via is None:
             self._picks_in_cohort_via = self.modifiers.inCohortVia == InCohortVia.AUTO
         if self._picks_in_cohort_via:
-            self.modifiers.inCohortVia = (
-                InCohortVia.LEFTJOIN_CONJOINED if self._can_conjoin_cohort_breakdown() else InCohortVia.AUTO
-            )
+            self.modifiers.inCohortVia = pick_in_cohort_via(self.query.breakdownFilter, self._cohort_filter_sources())
 
         datawarehouse_modifiers = []
         for series in self.query.series:
@@ -1399,14 +1408,13 @@ class TrendsQueryRunner(AnalyticsQueryRunner[TrendsQueryResponse]):
         if len(results) == 0:
             return []
 
-        # The "all" cohort makes us do special handling (basically we run a separate query per cohort,
-        # search for leftjoin_conjoined in self.setup_series). Here we undo the damage.
+        # Without the conjoined mode, setup_series runs a separate query per cohort. Here we undo the damage.
         if (
             has_breakdown
             and self.query.breakdownFilter
             and self.query.breakdownFilter.breakdown_type == "cohort"
             and isinstance(self.query.breakdownFilter.breakdown, list)
-            and "all" in self.query.breakdownFilter.breakdown
+            and len(self.query.breakdownFilter.breakdown) > 1
             and self.modifiers.inCohortVia != InCohortVia.LEFTJOIN_CONJOINED
             and not in_breakdown_clause
             and self.query.trendsFilter
