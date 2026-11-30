@@ -519,6 +519,9 @@ class ReplayScanner(Taggable, ModelActivityMixin, UUIDModel):
 
     # Written by sweeps and the read meter through queryset updates; a stale full save must not clobber them.
     _MACHINE_OWNED_FIELDS = (
+        "primed_at",
+        "estimated_at",
+        "estimated_monthly_observations",
         "estimate_attempted_at",
         "filter_error",
         "filter_error_at",
