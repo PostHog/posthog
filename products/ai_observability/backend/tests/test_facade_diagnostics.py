@@ -164,16 +164,36 @@ class TestErrorsFacade(ClickhouseTestMixin, BaseTest):
         assert (len(detail.bucket_starts), detail.previous_series) == (3, [1, 0, 1])
         assert detail.item.change_label == "−50%"
 
-    def test_an_errors_traces_is_the_total_of_the_traces_list_scoped_to_it(self) -> None:
+    @parameterized.expand(
+        [
+            ("a property filter matched on another event", {}, {}, 2),
+            ("the test account filters", {"deployment": "staging"}, {"filter_test_accounts": True}, 1),
+            ("the support rule", {"ai_support_impersonated": True}, {}, 1),
+            ("a group scope", {}, {"group": {"key": "acme", "type_index": 0}}, 1),
+        ]
+    )
+    def test_an_errors_traces_is_the_total_of_the_traces_list_scoped_to_it(
+        self, _name: str, excluded: dict[str, Any], rules: dict[str, Any], traces: int
+    ) -> None:
+        self.team.test_account_filters = [
+            {"key": "deployment", "value": ["staging"], "operator": "is_not", "type": "event"}
+        ]
+        self.team.save()
         gpt_a, gpt_b = {"$ai_model": "gpt-a"}, {"$ai_model": "gpt-b"}
+        in_group = {"$group_0": "acme"}
         seed(
             self.team,
             [
-                _flagged(TIMED_OUT, 10, "matching", properties=gpt_a),
-                _flagged(TIMED_OUT, 20, "matching", properties=gpt_a),
-                _flagged(TIMED_OUT, 30, "matching-elsewhere", properties=gpt_b),
-                {"event": "$ai_span", "trace_id": "matching-elsewhere", "minutes": 31, "properties": gpt_a},
-                _flagged(TIMED_OUT, 40, "filtered-out", properties=gpt_b),
+                _flagged(TIMED_OUT, 10, "matching", properties={**gpt_b, **in_group}),
+                # The error is on model A, and the trace's only model B event is one the rules can drop.
+                _flagged(TIMED_OUT, 20, "model-b-elsewhere", properties=gpt_a),
+                {
+                    "event": "$ai_span",
+                    "trace_id": "model-b-elsewhere",
+                    "minutes": 21,
+                    "properties": {**gpt_b, **in_group, **excluded},
+                },
+                _flagged(TIMED_OUT, 40, "filtered-out", properties=gpt_a),
             ],
         )
         selection = to_selection(
@@ -181,7 +201,8 @@ class TestErrorsFacade(ClickhouseTestMixin, BaseTest):
             {
                 "date_from": 0,
                 "date_to": 120,
-                "properties": [{"key": "$ai_model", "value": "gpt-a", "operator": "exact", "type": "event"}],
+                "properties": [{"key": "$ai_model", "value": "gpt-b", "operator": "exact", "type": "event"}],
+                **rules,
             },
         )
 
@@ -199,7 +220,30 @@ class TestErrorsFacade(ClickhouseTestMixin, BaseTest):
         )()
 
         assert scoped.counts is not None
-        assert row.traces == scoped.counts.total == 2
+        assert row.traces == scoped.counts.total == traces
+
+    def test_an_errors_users_are_the_people_the_person_scope_finds_it_with(self) -> None:
+        seed(
+            self.team,
+            [
+                {
+                    "event": "$ai_trace",
+                    "trace_id": "root-by-a",
+                    "minutes": 9,
+                    "distinct_id": "user-a",
+                    "person_id": PERSON_A,
+                },
+                _flagged(TIMED_OUT, 10, "root-by-a", distinct_id="root-by-a"),
+            ],
+        )
+
+        [row] = self._list().page.results
+        scoped = api.load_trace_list(
+            self.team, self.user, replace(self.selection, error=row.message, person_id=PERSON_A), cursor=None, limit=50
+        )()
+
+        assert scoped.counts is not None
+        assert row.users == scoped.counts.total == 1
 
     @parameterized.expand(
         [

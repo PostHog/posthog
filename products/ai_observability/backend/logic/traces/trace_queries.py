@@ -177,7 +177,10 @@ _SELECTED: dict[str, ast.Expr] = {
     "has_state": ast.Placeholder(expr=ast.Field(chain=["has_state"])),
     "git_branch": ast.Field(chain=["properties", "$ai_git_branch"]),
     "git_repo": ast.Field(chain=["properties", "$ai_git_repo"]),
-    "tools_called": ast.Field(chain=["properties", "$ai_tools_called"]),
+    # Decoded as `tool_names` decodes it, so a name holding a quote or a backslash reads as it was sent.
+    "tools_called": ast.Call(
+        name="JSONExtractString", args=[ast.Field(chain=["properties"]), ast.Constant(value="$ai_tools_called")]
+    ),
     "is_support": ast.Field(chain=["properties", "ai_support_impersonated"]),
 }
 

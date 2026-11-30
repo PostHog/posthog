@@ -40,7 +40,10 @@ class ErrorListItem(Contract):
         "previous period, `steady` otherwise."
     )
     traces: int = Field(description="How many traces raised the error in the date range.")
-    users: int = Field(description="How many identified users raised the error in the date range.")
+    users: int = Field(
+        description="How many identified people have an event in the traces that count for the error, as the person "
+        "scope of the traces list finds them."
+    )
     models: list[str] = Field(description="Up to three models that raised the error most often.")
     last_seen: datetime = Field(description="The latest occurrence in the date range.")
     series: list[int] = Field(description="The occurrences in each bucket of `bucketStarts`.")
