@@ -177,7 +177,8 @@ SHOPIFY_GRAPHQL_UNAUTHORIZED_ERROR_MESSAGE = (
 # The denied field can be nested and need a scope other than the table's own read scope.
 SHOPIFY_GRAPHQL_ACCESS_DENIED_ERROR_MESSAGE = (
     "Your Shopify access token is missing an access scope this table needs. Add the missing scope "
-    "to your Shopify app and update the app on your store, then re-enable the sync."
+    "to your Shopify app, update the app on your store and any pasted access token in the source, "
+    "then re-enable the sync."
 )
 # Every missing-scope message starts with this, so `get_non_retryable_errors` can match a
 # `ShopifyAccessDeniedError` and keep its message, which names the scope.
@@ -243,7 +244,8 @@ def access_denied_message(graphql_error: str) -> str:
     noun, pronoun = ("scope", "it") if len(scopes) == 1 else ("scopes", "them")
     return (
         f"{SHOPIFY_ACCESS_SCOPE_MISSING_PREFIX} the {', '.join(scopes)} access {noun} this table needs. "
-        f"Add {pronoun} to your Shopify app and update the app on your store, then re-enable the sync."
+        f"Add {pronoun} to your Shopify app, update the app on your store and any pasted access token in "
+        "the source, then re-enable the sync."
     )
 
 
