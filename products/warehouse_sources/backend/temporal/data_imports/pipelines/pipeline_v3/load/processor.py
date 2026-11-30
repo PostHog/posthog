@@ -1572,10 +1572,11 @@ def _process_external_destinations_only(
     export_signal: "ExportSignalMessage",
     verify_ownership: Callable[[], None] | None,
 ) -> None:
-    """Deliver a batch for a run that writes to external destinations only.
+    """Deliver a batch that writes no delta: a run to external destinations only, or an external sink's row.
 
     Same lifecycle as any other run, minus everything Delta-specific. The batch is done when
-    every destination has taken it, and the final batch completes the job.
+    every destination of the row has taken it, and the final batch completes the job once every
+    sink has landed.
     """
 
     from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.destinations_load.delivery import (  # noqa: PLC0415
@@ -1693,8 +1694,8 @@ def _process_message_reported(
         )
 
         if not warehouse_is_a_destination(export_signal):
-            # The customer asked for their data elsewhere and not here, so there is no delta
-            # write, no table to register and no post-import to run.
+            # No delta write and no table to register. Post-import runs only when this row lands
+            # the last sink of a run that also writes to the warehouse.
             _process_external_destinations_only(export_signal, verify_ownership)
             return
 

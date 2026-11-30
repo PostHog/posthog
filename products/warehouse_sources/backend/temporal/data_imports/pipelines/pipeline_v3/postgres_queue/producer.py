@@ -268,7 +268,7 @@ class PostgresProducer:
         )
 
     def send_final_batch_for_resumed_run(self, run_uuid: str) -> None:
-        """Append a final-only copy of the last queued batch from an earlier attempt."""
+        """Append a final-only copy of the last queued row from an earlier attempt, one per sink when the run has sinks."""
         if self._run_sinks:
             self._send_final_batch_for_resumed_run_per_sink(run_uuid)
             return
@@ -455,23 +455,7 @@ class PostgresProducer:
         if self._run_sinks:
             self._insert_for_each_sink(params, metadata)
         else:
-            with _queue_db_errors():
-                self._conn.execute(
-                    f"""
-        INSERT INTO {BATCH_TABLE} (
-            team_id, schema_id, source_id, job_id, run_uuid,
-            batch_index, s3_path, row_count, byte_size, is_final_batch,
-            total_batches, total_rows, sync_type, cumulative_row_count,
-            resource_name, is_resume, is_first_ever_sync, metadata, destination_ids, created_at
-        ) VALUES (
-            %(team_id)s, %(schema_id)s, %(source_id)s, %(job_id)s, %(run_uuid)s,
-            %(batch_index)s, %(s3_path)s, %(row_count)s, %(byte_size)s, %(is_final_batch)s,
-            %(total_batches)s, %(total_rows)s, %(sync_type)s, %(cumulative_row_count)s,
-            %(resource_name)s, %(is_resume)s, %(is_first_ever_sync)s, %(metadata)s, %(destination_ids)s, now()
-        )
-                """,
-                    params,
-                )
+            self._insert_one(params)
 
         self._batches_sent += 1
         if is_final_batch:
@@ -487,6 +471,25 @@ class PostgresProducer:
                 "batch_inserted_to_postgres_queue",
                 batch_index=batch_result.batch_index,
                 is_final_batch=False,
+            )
+
+    def _insert_one(self, params: dict[str, Any]) -> None:
+        with _queue_db_errors():
+            self._conn.execute(
+                f"""
+        INSERT INTO {BATCH_TABLE} (
+            team_id, schema_id, source_id, job_id, run_uuid,
+            batch_index, s3_path, row_count, byte_size, is_final_batch,
+            total_batches, total_rows, sync_type, cumulative_row_count,
+            resource_name, is_resume, is_first_ever_sync, metadata, destination_ids, created_at
+        ) VALUES (
+            %(team_id)s, %(schema_id)s, %(source_id)s, %(job_id)s, %(run_uuid)s,
+            %(batch_index)s, %(s3_path)s, %(row_count)s, %(byte_size)s, %(is_final_batch)s,
+            %(total_batches)s, %(total_rows)s, %(sync_type)s, %(cumulative_row_count)s,
+            %(resource_name)s, %(is_resume)s, %(is_first_ever_sync)s, %(metadata)s, %(destination_ids)s, now()
+        )
+                """,
+                params,
             )
 
     def _insert_for_each_sink(self, params: dict[str, Any], metadata: dict[str, Any]) -> None:

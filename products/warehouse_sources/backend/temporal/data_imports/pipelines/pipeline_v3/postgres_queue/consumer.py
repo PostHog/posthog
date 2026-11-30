@@ -408,47 +408,7 @@ class DeltaBatchConsumerAdapter:
             logger.exception("fail_run_queue_update_failed", batch_id=batch.id, run_uuid=batch.run_uuid)
             capture_exception(e)
 
-        sink_id = batch.metadata.get("sink_id")
-        if sink_id:
-            # Before the job is marked Failed, which cancels every sink run still running.
-            try:
-                await sync_to_async(_fail_sink_run)(
-                    job_id=batch.job_id, team_id=batch.team_id, sink_id=sink_id, error=reason
-                )
-            except Exception as e:
-                logger.exception("fail_run_sink_run_update_failed", job_id=batch.job_id, sink_id=sink_id)
-                capture_exception(e)
-
-        # A run that will not finish leaves scratch tables behind in someone else's database:
-        # a full refresh's staging table, and the run's merge stage. Nothing else drops them,
-        # because the next run stages under its own id.
-        if batch.destination_ids or sink_id:
-            from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.destinations_load.delivery import (  # noqa: PLC0415
-                abort_destinations,
-            )
-
-            try:
-                # `to_export_signal()` hands back a dict, so it needs parsing the same way the
-                # delivery path does before anything reads a field off it.
-                signal = ExportSignalMessage.from_dict(batch.to_export_signal())
-                if sink_id:
-                    # A sink's row names only its own destination, and the whole run is failing.
-                    signal = dataclasses.replace(
-                        signal,
-                        destination_ids=await sync_to_async(_job_destination_ids)(
-                            job_id=batch.job_id, team_id=batch.team_id
-                        ),
-                    )
-                await sync_to_async(abort_destinations)(signal, failure_reason=reason)
-            except Exception as e:
-                # Best effort by design: a leftover table costs the customer storage, not
-                # correctness, and is not worth failing the fail path over.
-                logger.warning(
-                    "fail_run_destination_abort_failed",
-                    job_id=batch.job_id,
-                    run_uuid=batch.run_uuid,
-                    error=str(e),
-                )
+        await self._fail_sink_and_abort_destinations(batch, reason)
 
         try:
             await sync_to_async(_update_job_status_to_failed)(
@@ -502,6 +462,49 @@ class DeltaBatchConsumerAdapter:
                     exc_info=True,
                 )
                 capture_exception(e)
+
+    async def _fail_sink_and_abort_destinations(self, batch: PendingBatch, reason: str) -> None:
+        sink_id = batch.metadata.get("sink_id")
+        if sink_id:
+            # Before the job is marked Failed, which cancels every sink run still running.
+            try:
+                await sync_to_async(_fail_sink_run)(
+                    job_id=batch.job_id, team_id=batch.team_id, sink_id=sink_id, error=reason
+                )
+            except Exception as e:
+                logger.exception("fail_run_sink_run_update_failed", job_id=batch.job_id, sink_id=sink_id)
+                capture_exception(e)
+
+        # A run that will not finish leaves scratch tables behind in someone else's database:
+        # a full refresh's staging table, and the run's merge stage. Nothing else drops them,
+        # because the next run stages under its own id.
+        if batch.destination_ids or sink_id:
+            from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.destinations_load.delivery import (  # noqa: PLC0415
+                abort_destinations,
+            )
+
+            try:
+                # `to_export_signal()` hands back a dict, so it needs parsing the same way the
+                # delivery path does before anything reads a field off it.
+                signal = ExportSignalMessage.from_dict(batch.to_export_signal())
+                if sink_id:
+                    # A sink's row names only its own destination, and the whole run is failing.
+                    signal = dataclasses.replace(
+                        signal,
+                        destination_ids=await sync_to_async(_job_destination_ids)(
+                            job_id=batch.job_id, team_id=batch.team_id
+                        ),
+                    )
+                await sync_to_async(abort_destinations)(signal, failure_reason=reason)
+            except Exception as e:
+                # Best effort by design: a leftover table costs the customer storage, not
+                # correctness, and is not worth failing the fail path over.
+                logger.warning(
+                    "fail_run_destination_abort_failed",
+                    job_id=batch.job_id,
+                    run_uuid=batch.run_uuid,
+                    error=str(e),
+                )
 
     async def verify_advisory_lock(
         self,
