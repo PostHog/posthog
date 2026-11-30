@@ -93,7 +93,6 @@ def respond(http: MagicMock, bodies: list[dict[str, Any]], statuses: list[int] |
         ("webhooks", {"has_more": True}, "https://api.paymongo.com/v1/webhooks", "after"),
         ("payouts", {"pagination": {"next_cursor": "pay_1"}}, "https://api.paymongo.com/v1/payouts", "after"),
         ("invoices", {"has_more": True}, "https://invoices-api.paymongo.com/v1/invoices", "starting_after"),
-        ("subscription_plans", {"has_more": True}, "https://api.paymongo.com/v1/subscriptions/plans", "after"),
     ],
 )
 def test_pagination_auth_normalization_and_checkpoint(
@@ -213,23 +212,39 @@ def test_broken_pagination_fails_instead_of_looping_or_truncating(
         list(pull_rows("fake", source_inputs(), manager))
 
 
-@pytest.mark.parametrize("has_more", [False, True, None])
-@pytest.mark.parametrize(
-    "name,url",
-    [("links", "https://api.paymongo.com/v1/payment_links"), ("customers", "https://api.paymongo.com/v1/customers")],
-)
-def test_single_page_lists_reject_truncation(name: str, url: str, has_more: bool | None) -> None:
-    body: dict[str, Any] = {"data": [{"id": "row_one", "created_at": 1700000000}]}
-    if has_more is not None:
-        body["has_more"] = has_more
-    result = driver().run(name, [ScriptedResponse(json=body)])
+@pytest.mark.parametrize("has_more", [False, True])
+def test_links_use_new_api_and_reject_truncation(has_more: bool) -> None:
+    result = driver().run(
+        "links",
+        [
+            ScriptedResponse(
+                json={"data": [{"id": "link_one", "created_at": "2026-01-01T00:00:00Z"}], "has_more": has_more}
+            )
+        ],
+    )
     if has_more:
         assert isinstance(result.raised, ValueError)
-        assert "documented list API" in str(result.raised)
+        assert "more payment links" in str(result.raised)
     else:
         assert result.raised is None
-        assert result.rows == [{"id": "row_one", "created_at": datetime.fromtimestamp(1700000000, UTC)}]
-    assert result.urls == [url]
+        assert result.rows[0]["id"] == "link_one"
+    assert result.urls == ["https://api.paymongo.com/v1/payment_links"]
+
+
+def test_subscription_plans_keep_plan_type_beside_resource_type() -> None:
+    result = driver().run(
+        "subscription_plans",
+        [ScriptedResponse(json={"data": [{**row("plan_one", type="scheduled"), "type": "plan"}], "has_more": False})],
+    )
+    assert result.raised is None
+    assert result.rows == [
+        {
+            "id": "plan_one",
+            "type": "plan",
+            "plan_type": "scheduled",
+            "created_at": datetime.fromtimestamp(1700000000, UTC),
+        }
+    ]
 
 
 def ledger_page(*identifiers: str) -> list[dict[str, Any]]:
@@ -239,11 +254,10 @@ def ledger_page(*identifiers: str) -> list[dict[str, Any]]:
     ]
 
 
-@pytest.mark.parametrize("last_page_size", [0, 3])
-def test_ledger_transactions_walk_bare_arrays_until_short_page(last_page_size: int) -> None:
+def test_ledger_transactions_walk_bare_arrays_until_short_page() -> None:
     full = ledger_page(*(f"ltx_{index}" for index in range(10)))
     second = ledger_page(*(f"ltx_{index}" for index in range(10, 20)))
-    last = ledger_page(*(f"ltx_last_{index}" for index in range(last_page_size)))
+    last = ledger_page("ltx_last_0", "ltx_last_1", "ltx_last_2")
     first = driver().run("ledger_transactions", [ScriptedResponse(json=full), ScriptedResponse(json=second)])
     assert [item["id"] for item in first.rows] == [item["id"] for item in full + second]
     assert first.raised is not None

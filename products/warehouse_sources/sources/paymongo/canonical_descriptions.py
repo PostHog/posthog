@@ -111,7 +111,7 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         "columns": {
             "id": "PayMongo plan identifier.",
             "name": "Name of the plan.",
-            "type": "Plan type: scheduled or on_demand.",
+            "plan_type": "Plan type: scheduled or on_demand.",
             "amount": "Amount charged for each cycle, in the currency's smallest unit.",
             "currency": "Three-letter ISO currency code.",
             "interval": "Billing interval of a scheduled plan, such as monthly.",

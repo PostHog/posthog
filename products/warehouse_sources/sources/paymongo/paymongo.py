@@ -37,6 +37,7 @@ if TYPE_CHECKING:
 
 
 PROBE_PARAMS: dict[str, dict[str, int]] = {"single": {}, "ledger": {"per_page": 1}}
+SINGLE_PAGE_LABELS = {"links": "payment links", "customers": "customers"}
 
 
 @frozen
@@ -90,6 +91,14 @@ def normalize_row(item: dict[str, Any]) -> dict[str, Any]:
     return row
 
 
+def normalize_plan_row(item: dict[str, Any]) -> dict[str, Any]:
+    # The plan's scheduled/on_demand type clashes with the JSON:API resource type at the row root.
+    attributes = item.get("attributes")
+    row = normalize_row(item)
+    row["plan_type"] = attributes.get("type") if isinstance(attributes, dict) else None
+    return row
+
+
 def get_resource(name: str) -> EndpointResource:
     settings = schema_for_resource(ENDPOINTS, name)
     endpoint: Endpoint = {"path": settings.path, "data_selector": "data", "data_selector_required": True}
@@ -102,7 +111,10 @@ def get_resource(name: str) -> EndpointResource:
                 "json_field": "has_more",
                 "json_values": [True],
                 "action": "raise",
-                "message": f"PayMongo returned more {name} rows than its documented list API can retrieve.",
+                "message": (
+                    f"PayMongo returned more {SINGLE_PAGE_LABELS.get(name, name)} than its list API can return. "
+                    "Turn off this table to keep syncing your other tables, and contact PostHog support."
+                ),
             }
         ]
     elif settings.pagination == "payout":
@@ -122,7 +134,7 @@ def get_resource(name: str) -> EndpointResource:
     resource: EndpointResource = {
         "name": name,
         "endpoint": endpoint,
-        "data_map": normalize_row,
+        "data_map": normalize_plan_row if name == "subscription_plans" else normalize_row,
         "primary_key": list(settings.primary_keys),
     }
     if name == "refunds":
