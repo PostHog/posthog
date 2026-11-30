@@ -11,6 +11,7 @@ import { platformAlertsLogic } from './platformAlertsLogic'
 
 jest.mock('posthog-js')
 jest.mock('./generated/api', () => ({
+    platformAlertsFacetsRetrieve: jest.fn().mockResolvedValue({ source_kinds: [] }),
     platformAlertsList: jest.fn(),
     platformAlertsPartialUpdate: jest.fn(),
     platformAlertsSnoozeCreate: jest.fn(),
@@ -207,6 +208,23 @@ describe('platformAlertsLogic', () => {
         await expectLogic(logic).toFinishAllListeners()
 
         expect(listed(SNOOZED.id)?.snooze_until).toBeNull()
+    })
+
+    it('lists only the alerts of the chosen types, from the first page', async () => {
+        logic.actions.setPage(2)
+        await expectLogic(logic).toFinishAllListeners()
+
+        logic.actions.toggleFilterValue('source_kind', 'logs')
+        logic.actions.toggleFilterValue('source_kind', 'metrics')
+        logic.actions.toggleFilterValue('source_kind', 'traces')
+        logic.actions.toggleFilterValue('source_kind', 'logs')
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(mockList).toHaveBeenLastCalledWith(expect.any(String), {
+            limit: 50,
+            offset: 0,
+            source_kind: ['metrics', 'traces'],
+        })
     })
 
     it('disables the alert and shows it in the reloaded list', async () => {
