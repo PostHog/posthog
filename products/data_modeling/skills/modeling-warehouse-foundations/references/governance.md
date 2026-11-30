@@ -8,7 +8,7 @@ PostHog has a data catalog with a semantic layer of **canonical metrics**. Befor
 headline number (MRR, activation rate, conversion rate, active users), check whether an approved definition
 already exists — reuse it instead of inventing a second, subtly-different number.
 
-Call `posthog:metric-list` and follow pagination until you have checked the complete catalog.
+Call `posthog:metric-list` with `search` set to the measure's key terms, separated by commas, such as `mrr, monthly recurring revenue`. Leave out generic words such as "our" or "customer". If no `match_reason` is a name match, an acronym, or all words, call it again without `search` and follow pagination until you have checked the complete catalog.
 Call `posthog:metric-describe` to read a candidate's full definition.
 Do not query `system.information_schema.metrics` with SQL for this check.
 

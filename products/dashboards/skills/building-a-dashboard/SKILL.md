@@ -68,7 +68,7 @@ Prefer reusing existing insights over recreating them.
 Use PostHog's Data Catalog as the source of truth for reusable business and telemetry metrics. Do this before you
 derive a metric from raw data or copy a definition from an existing dashboard:
 
-1. Call `posthog:metric-list` and follow pagination until you have checked the complete catalog.
+1. Call `posthog:metric-list` with `search` set to each measure's key terms, separated by commas, such as `mrr, monthly recurring revenue`. Leave out generic words such as "our" or "customer". If no `match_reason` is a name match, an acronym, or all words, call it again without `search` and follow pagination until you have checked the complete catalog.
 2. Call `posthog:metric-describe` for each possible match. Use only an `approved`, non-drifted exact match as a
    canonical definition.
 3. Call `posthog:data-catalog-metric-run` to verify an approved match. Use its definition when you build or update the

@@ -195,7 +195,7 @@ _HOW_A_RUN_WORKS = """# How a run works
 # says it exists and leaves the decision to use it with the scout and its skill body.
 _GOVERNED_METRICS_NUDGE = """# Governed metrics
 
-This project keeps approved metric definitions in its data catalog. When your work rests on a measure one of them may already define, `metric-list` shows what exists and `data-catalog-metric-run` runs one, so your number matches the one the team already reports."""
+This project keeps approved metric definitions in its data catalog. When your work rests on a measure one of them may already define, `metric-list` with `search` set to the measure's key terms, separated by commas, finds what exists and `data-catalog-metric-run` runs one, so your number matches the one the team already reports."""
 
 
 def _governed_metrics_section(project_has_governed_metrics: bool) -> str:
