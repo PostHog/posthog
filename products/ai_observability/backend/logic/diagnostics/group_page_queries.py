@@ -61,9 +61,11 @@ def rows_in_periods(
     columns: Sequence[str],
     *,
     holding: ast.Expr,
+    with_persons: bool = False,
 ) -> ast.SelectQuery:
     """The `rows` that count for the range or for `previous`, with their `trace_id`, `in_current` and `columns`,
-    read only over the traces with an event `holding` matches."""
+    read only over the traces with an event `holding` matches. `with_persons` adds `persons`, the identified persons
+    in each row's trace, as the person scope finds them."""
     # A row counts for the window whose traces hold it under the traces list's per-trace rules over all their events.
     # A trace in both windows counts only for the current one.
     query = parse_select(
@@ -76,13 +78,15 @@ def rows_in_periods(
         """,
         placeholders={
             "rows": rows,
-            "traces": period_membership(team, selection, previous, holding=holding),
+            "traces": period_membership(team, selection, previous, holding=holding, with_persons=with_persons),
             "current_read_start": ast.Constant(value=selection.window.read_bounds().start),
             "previous_read_end": ast.Constant(value=(previous or selection.window).read_bounds().end),
         },
     )
     assert isinstance(query, ast.SelectQuery)
     query.select.extend(ast.Alias(alias=column, expr=ast.Field(chain=["counted", column])) for column in columns)
+    if with_persons:
+        query.select.append(ast.Alias(alias="persons", expr=ast.Field(chain=["traces", "persons"])))
     return query
 
 
