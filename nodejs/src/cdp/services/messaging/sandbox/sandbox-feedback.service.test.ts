@@ -624,7 +624,7 @@ describe('POST /public/m/ses_sandbox_webhook', () => {
             }
         )
 
-        it('keeps the bounce counter and the global entry for a delivery that names no recipients', async () => {
+        it('counts a delivery that names no recipients without resetting the bounce counter or the global entry', async () => {
             startApi()
             await post(notification(sesRecord(team.id, transientBounce())))
             await hub.postgres.query(
@@ -642,6 +642,9 @@ describe('POST /public/m/ses_sandbox_webhook', () => {
             expect(res.status).toBe(200)
             expect(await suppressionRows()).toMatchObject([{ identifier: RECIPIENT, transient_bounce_count: 1 }])
             expect(await globalHardBounces()).toEqual([RECIPIENT])
+            await waitForExpect(() => {
+                expect(sandboxMetrics().map((m) => m.metric_name)).toContain('email_sandbox_delivered')
+            })
         })
 
         it.each([
