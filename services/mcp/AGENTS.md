@@ -11,7 +11,7 @@ Run these commands from the repository root:
 
 ## Product-specific agent text
 
-- **Text about one product lives in that product's files.** `[review]` Put a workflow in a skill under `products/<name>/skills/`. Put a note on a tool's result in `agent_note` in the product's `tools.yaml`. Put a section of the server instructions in `products/<name>/mcp/instructions/<section>.md`, and import it into `src/lib/instructions-formatter.ts` through the `products/*` alias. Every product shares `src/tools/exec.ts` and `src/templates/sections/`, so keep product text out of them.
+- **Text about one product lives in that product's files.** `[review]` Put a workflow in a skill under `products/<name>/skills/`. Put a note on a tool's result in `agent_note` in the product's `tools.yaml`. Put a section of the server instructions in `products/<name>/mcp/instructions/<section>.md`, and import it into `src/lib/instructions-formatter.ts` through the `products/*` alias. Read [Product instruction sections](CONTRIBUTING.md#product-instruction-sections) before you edit one: it covers snapshots, budgets and evals. Every product shares `src/tools/exec.ts` and `src/templates/sections/`, so keep product text out of them.
 - A redirect for a removed tool is the exception. It goes in `DEPRECATED_TOOL_REDIRECTS` in `src/tools/exec.ts`.
 
 ## Shared core: ask team-context-and-mcp first
