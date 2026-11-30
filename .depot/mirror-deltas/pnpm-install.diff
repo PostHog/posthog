@@ -66,8 +66,7 @@
 +          if: inputs.install != 'false'
            shell: bash
 @@
-           run: eval "$INSTALL_COMMAND"
-+
+ 
 +        # Save only on the default branch. Caches written on a PR/branch ref are
 +        # scoped to that ref alone — no other branch can read them, they evict
 +        # the shared master cache, and they only ever help that one PR's re-runs.
@@ -86,3 +85,4 @@
 +          with:
 +              path: ${{ steps.pnpm-cache.outputs.path }}/lockfile-verified.jsonl
 +              key: pnpm-verdict-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json') }}
++

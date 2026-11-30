@@ -55,6 +55,11 @@ class TestMirrorViolations:
                 id="exact-mirror-drifts",
             ),
             pytest.param(
+                lambda root: (root / ".depot/actions/setup-uv/action.yml").write_text("name: uv\f"),
+                ".depot/actions/setup-uv/ differs from .github/actions/setup-uv/ and has no recorded delta",
+                id="mirror-differs-only-by-line-break",
+            ),
+            pytest.param(
                 lambda root: _prepend(root, "# edit\n", ".github/actions/pnpm-install/action.yml"),
                 ".depot/actions/pnpm-install/ differs from .github/actions/pnpm-install/ by more than",
                 id="delta-mirror-drifts",

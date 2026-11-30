@@ -37,19 +37,21 @@ def _tracked_action_texts(root: Path) -> dict[str, str]:
         capture_output=True,
     )
     paths = [path for path in listing.stdout.decode().split("\0") if path and (root / path).is_file()]
-    return {path: (root / path).read_text(errors="replace") for path in paths}
+    # Strict decoding, so an undecodable byte fails the check instead of matching as a replacement character.
+    return {path: (root / path).read_bytes().decode() for path in paths}
 
 
 def _mirror_delta(texts: dict[str, str], name: str) -> str:
     """Returns the mirror's diff from its canonical action without line numbers, so a change made in both copies
-    leaves it the same. One line of context ties each delta line to its place, so moving it changes the delta."""
+    leaves it the same. One line of context ties each delta line to its place, so moving it changes the delta.
+    Lines split only on `\\n`: `str.splitlines()` also splits on `\\r` and `\\f`, which JavaScript reads differently."""
     canonical_dir, mirror_dir = f".github/actions/{name}/", f".depot/actions/{name}/"
     relative_paths = {path.removeprefix(d) for path in texts for d in (canonical_dir, mirror_dir) if path.startswith(d)}
     lines: list[str] = []
     for path in sorted(relative_paths):
         diff = difflib.unified_diff(
-            texts.get(canonical_dir + path, "").splitlines(),
-            texts.get(mirror_dir + path, "").splitlines(),
+            texts.get(canonical_dir + path, "").split("\n"),
+            texts.get(mirror_dir + path, "").split("\n"),
             canonical_dir + path,
             mirror_dir + path,
             n=1,
@@ -74,7 +76,7 @@ def mirror_violations(root: Path) -> list[str]:
             violations.append(f"A Depot file uses the {name} action, but {mirror} does not exist.")
             continue
         recorded = root / DELTAS_DIR / f"{name}.diff"
-        expected = recorded.read_text() if recorded.is_file() else ""
+        expected = recorded.read_bytes().decode() if recorded.is_file() else ""
         if _mirror_delta(texts, name) != expected:
             delta = f"by more than {DELTAS_DIR}/{name}.diff" if expected else "and has no recorded delta"
             violations.append(
@@ -91,7 +93,7 @@ def record_deltas(root: Path, names: set[str]) -> None:
     for name in names:
         recorded = deltas_dir / f"{name}.diff"
         if delta := _mirror_delta(texts, name):
-            recorded.write_text(delta)
+            recorded.write_bytes(delta.encode())
         else:
             recorded.unlink(missing_ok=True)
 
