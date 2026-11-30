@@ -64,7 +64,7 @@ function AppSession({
     const { shortId, sessionId } = viewer
     const { layout } = release
     const logic = notebookAppViewerLogic(viewer)
-    const { variables, chartFilterVariables, results, publishedResults, refreshFailed: error } = useValues(logic)
+    const { variables, chartFilterVariables, results, nativeOutputIds, publishedResults, refreshFailed: error } = useValues(logic)
     const { changeInput, changeInputs } = useActions(logic)
     const cells = useMemo(() => appSourceCells(release.markdown), [release.markdown])
     const [activeTab, setActiveTab] = useState(
@@ -148,7 +148,12 @@ function AppSession({
                         ) : (
                             saved
                         )
-                        if (cell.tagName === 'PythonV2' || (sql && cell.props.connectionId)) {
+                        if (
+                            cell.tagName === 'PythonV2' ||
+                            (sql &&
+                                (cell.props.connectionId ||
+                                    (nativeOutputIds !== null && !nativeOutputIds.includes(cell.id))))
+                        ) {
                             return (
                                 <ViewerComputeCell
                                     key={cell.id}
