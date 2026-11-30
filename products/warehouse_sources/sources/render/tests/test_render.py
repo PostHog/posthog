@@ -1,6 +1,8 @@
+import time
 from datetime import UTC, date, datetime, timedelta, timezone
 from typing import Any
 
+import pytest
 import time_machine
 from unittest.mock import MagicMock
 
@@ -18,7 +20,16 @@ from products.warehouse_sources.sources.render.render import (
 )
 from products.warehouse_sources.sources.render.settings import RENDER_ENDPOINTS, RenderEndpointConfig
 from products.warehouse_sources.sources.render.source import RenderSource
-from products.warehouse_sources.sources.sdk.testing import DriveResult, Script, ScriptedResponse, SourceDriver, always
+from products.warehouse_sources.sources.sdk.testing import (
+    DriveResult,
+    Script,
+    ScriptedResponse,
+    SourceDriver,
+    always,
+    error_message_matches,
+)
+
+_FROZEN_NOW = datetime(2026, 11, 25, 12, 0, 0, tzinfo=UTC)
 
 
 def _driver(owner_id: str | None = "tea-123") -> SourceDriver:
@@ -176,6 +187,64 @@ class TestPagination:
 
         assert len(result.items) == 1
         assert len(result.requests) == 1
+
+
+class TestWorkflowAndMaintenanceEndpoints:
+    @parameterized.expand(
+        [
+            ("workflows", "/v1/workflows", "workflow", {"id": "wf-1", "name": "Report builder"}),
+            ("tasks", "/v1/tasks", "task", {"id": "task-1", "workflowId": "wf-1"}),
+            ("task_runs", "/v1/task-runs", "taskRun", {"id": "run-1", "taskId": "task-1", "status": "running"}),
+        ]
+    )
+    def test_workflow_resources_unwrap_rows_and_keep_workspace_scope(
+        self, endpoint: str, path: str, wrapper: str, row: dict[str, Any]
+    ) -> None:
+        result = _run(endpoint, _pages([{wrapper: row, "cursor": "next-page"}], []))
+
+        assert result.raised is None
+        assert result.rows == [row]
+        assert result.paths == [path, path]
+        assert result.params("ownerId") == ["tea-123", "tea-123"]
+        assert result.params("cursor") == [None, "next-page"]
+
+    def test_workflow_versions_filter_each_page_by_workflow(self) -> None:
+        first = {"id": "ver-1", "workflowId": "wf-1", "status": "ready"}
+        second = {"id": "ver-2", "workflowId": "wf-2", "status": "building"}
+        result = _run(
+            "workflow_versions",
+            _pages(
+                [{"workflow": {"id": "wf-1"}, "cursor": "more-workflows"}],
+                [{"workflow": {"id": "wf-2"}}],
+                [{"workflowVersion": first, "cursor": "more-versions"}],
+                [],
+                [{"workflowVersion": second}],
+            ),
+        )
+
+        assert result.raised is None
+        assert result.rows == [first, second]
+        assert result.paths == ["/v1/workflows"] * 2 + ["/v1/workflowversions"] * 3
+        assert result.params("ownerId") == ["tea-123"] * 5
+        assert result.params("workflowID") == [None, None, "wf-1", "wf-1", "wf-2"]
+        assert result.params("cursor") == [None, "more-workflows", None, "more-versions", None]
+
+    def test_maintenance_returns_bare_rows_without_pagination(self) -> None:
+        row = {
+            "id": "maintenance-1",
+            "resourceId": "srv-1",
+            "type": "database_upgrade",
+            "state": "scheduled",
+            "scheduledAt": "2025-01-01T00:00:00Z",
+        }
+        result = _run("maintenance_runs", _pages([row]))
+
+        assert result.raised is None
+        assert result.rows == [row]
+        assert result.paths == ["/v1/maintenance"]
+        assert result.params("ownerId") == ["tea-123"]
+        assert result.params("limit") == [None]
+        assert result.params("cursor") == [None]
 
 
 class TestFanOut:
@@ -486,6 +555,29 @@ class TestFetchPage:
         result = _run("owners", always(ScriptedResponse(status=status_code, json={"message": "unavailable"})))
 
         assert isinstance(result.raised, RenderRetryableError)
+        # `RenderSource.get_retryable_errors()` must keep matching the exception `_fetch_page` actually
+        # raises, so an exhausted 429/5xx stays a warning instead of reporting to error tracking.
+        assert error_message_matches(str(result.raised), RenderSource().get_retryable_errors())
+
+    @parameterized.expand(
+        [
+            ("delay_seconds", "45", 45.0),
+            ("epoch_seconds", str(int(_FROZEN_NOW.timestamp()) + 30), 30.0),
+        ]
+    )
+    def test_rate_limit_waits_until_the_window_resets(self, _name: str, reset: str, expected_wait: float) -> None:
+        sent_at: list[float] = []
+
+        def rate_limited(_request: Any) -> ScriptedResponse:
+            sent_at.append(time.monotonic())
+            return ScriptedResponse(status=429, json={"message": "rate limited"}, headers={"Ratelimit-Reset": reset})
+
+        with time_machine.travel(_FROZEN_NOW, tick=False):
+            result = _run("owners", rate_limited)
+
+        assert isinstance(result.raised, RenderRetryableError)
+        gaps = [later - earlier for earlier, later in zip(sent_at, sent_at[1:])]
+        assert gaps == [pytest.approx(expected_wait, abs=1)] * 4
 
     def test_auth_error_raises_without_retry(self) -> None:
         result = _run("owners", [ScriptedResponse(status=401, json={"message": "Unauthorized"})])
