@@ -12,7 +12,7 @@ from posthog.models.sharing_configuration import SharingConfiguration
 from posthog.tasks import exporter
 from posthog.utils import wait_for_parallel_celery_group
 
-from products.exports.backend.models.exported_asset import ExportedAsset
+from products.exports.backend.models.exported_asset import CREDENTIAL_DENIED_SCOPES_KEY, ExportedAsset
 from products.product_analytics.backend.facade.models import Insight
 from products.subscriptions.backend.facade.contracts import SharedInsightImage
 from products.subscriptions.backend.logic.auto_disable import get_assets_owner_disable_reason
@@ -42,6 +42,16 @@ SUBSCRIPTION_ASSET_GENERATION_TIMER = Histogram(
     labelnames=["execution_path"],
     buckets=(1, 5, 10, 30, 60, 120, 240, 300, 360, 420, 480, 540, 600, float("inf")),
 )
+
+
+def delivery_export_context(delivery_config: dict | None) -> dict:
+    """The export context for a delivery's assets: its image size, and the table denials of the credential that
+    set up the subscription, which the export worker applies to every query it runs as the owner."""
+    config = delivery_config or {}
+    context: dict = {"image_size": config.get("image_size", {})}
+    if denied := config.get(CREDENTIAL_DENIED_SCOPES_KEY):
+        context[CREDENTIAL_DENIED_SCOPES_KEY] = denied
+    return context
 
 
 def _has_asset_failed(asset: ExportedAsset) -> bool:
@@ -140,7 +150,7 @@ def generate_assets(
                 dashboard=resource.dashboard,
                 expires_after=expiry,
                 created_by=asset_created_by,
-                export_context={"image_size": resource.delivery_config.get("image_size", {})}
+                export_context=delivery_export_context(resource.delivery_config)
                 if isinstance(resource, Subscription)
                 else {},
             )
