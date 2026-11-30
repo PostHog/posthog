@@ -156,7 +156,7 @@ class TestInstanceSettings(APIBaseTest):
         set_instance_setting("EMAIL_PORT", 587)
         set_instance_setting("GITHUB_APP_SLUG", "")
 
-        with self.settings(EMAIL_HOST="", SLACK_APP_SIGNING_SECRET="env-secret", EMAIL_PORT=587, GITHUB_APP_SLUG=""):
+        with self.settings(EMAIL_HOST="", SLACK_APP_SIGNING_SECRET="Stored-Secret", EMAIL_PORT=587, GITHUB_APP_SLUG=""):
             response = self.client.get("/api/instance_settings/moved/")
 
         assert response.status_code == status.HTTP_200_OK
@@ -165,7 +165,7 @@ class TestInstanceSettings(APIBaseTest):
             {"key": "SLACK_APP_SIGNING_SECRET", "status": "env_var_differs"},
         ]
         assert "stored-secret" not in response.content.decode()
-        assert "env-secret" not in response.content.decode()
+        assert "Stored-Secret" not in response.content.decode()
 
     def _clear_user_org(self):
         self.user.current_organization = None

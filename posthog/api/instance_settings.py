@@ -237,6 +237,12 @@ class MovedInstanceSettingSerializer(serializers.Serializer):
     )
 
 
+def _same_value(current: Any, stored: Any) -> bool:
+    if isinstance(current, bool):
+        return str(current).lower() == str(stored).lower()
+    return str(current) == str(stored)
+
+
 def moved_settings_needing_env_vars() -> list[dict[str, str]]:
     rows = InstanceSetting.objects.filter(key__in=[CONSTANCE_DATABASE_PREFIX + key for key in SETTINGS_MOVED_TO_ENV])
     results = []
@@ -248,7 +254,7 @@ def moved_settings_needing_env_vars() -> list[dict[str, str]]:
         current = getattr(settings, key, None)
         if current is None or current == "":
             status = MovedSettingStatus.ENV_VAR_NOT_SET
-        elif str(current).lower() != str(stored).lower():
+        elif not _same_value(current, stored):
             status = MovedSettingStatus.ENV_VAR_DIFFERS
         else:
             continue
