@@ -82,7 +82,7 @@ from products.alerts_platform.backend.facade.lifecycle import (
     decide_incident_action,
     evaluate_alert_check,
 )
-from products.alerts_platform.backend.facade.parallel_queries import StartedQuery, rotated, run_queries
+from products.alerts_platform.backend.facade.parallel_queries import StartedQuery, rotation_start, run_queries
 from products.alerts_platform.backend.facade.payload import MAX_BATCH_PAYLOAD_BYTES, payload_bytes
 from products.alerts_platform.backend.facade.platform_metrics import (
     increment_checks,
@@ -95,6 +95,7 @@ from products.alerts_platform.backend.facade.platform_metrics import (
 from products.alerts_platform.backend.facade.scheduling import is_utc_datetime_blocked, parse_blocked_windows_tuples
 from products.metrics.backend.alerts.destinations import EVENT_IDS_BY_INCIDENT_ACTION, EVENT_IDS_BY_KIND
 from products.metrics.backend.alerts.freshness import (
+    TRANSPORT_MARGIN_SECONDS,
     IngestionReach,
     fetch_metrics_freshness,
     fetch_partition_checkpoint,
@@ -122,8 +123,9 @@ FRESHNESS_QUERY_SECONDS: Final = 5
 # fullest at the start of the minute, and it frees a token each time a query ends.
 FIRST_TOKEN_WAIT_SECONDS: Final = 5
 QUERY_POOL_KEY: Final = "alerts:platform:metrics:queries"
-# Covers the longest query, and the two freshness reads that the batch's first token is held for.
-QUERY_TOKEN_LEASE_SECONDS: Final = MAX_QUERY_SECONDS + 5
+# Covers the longest query, and the two freshness reads the batch's first token is held for. Each
+# read can take its own limit plus the transport margin of its ClickHouse client.
+QUERY_TOKEN_LEASE_SECONDS: Final = max(MAX_QUERY_SECONDS, 2 * (FRESHNESS_QUERY_SECONDS + TRANSPORT_MARGIN_SECONDS)) + 5
 BATCH_POOL_KEY: Final = "alerts:platform:metrics:batches"
 # Outlasts the evaluation activity's run, so a slot frees before its batch ends only when a worker
 # died mid-batch.
@@ -171,8 +173,12 @@ class _Sample:
 
 
 @frozen
-class _Steps:
-    samples: list[list[_Sample]]
+class _Observed:
+    observations: list[GroupObservation]
+    # Groups held without a verdict, because a series had no number.
+    unknown: frozenset[str]
+    # For each earlier check, newest first, the groups that had a breaching series.
+    prior: list[frozenset[str]]
     duration_ms: int
 
 
@@ -255,7 +261,8 @@ def _evaluate_admitted(
     decided: list[Decision] = []
     pending: list[_Read] = []
     behind_floor = 0
-    for check in rotated(checks, cutoff):
+    start = rotation_start(len(checks), cutoff)
+    for check in [*checks[start:], *checks[:start]]:
         at = reach.evaluation_time(check.next_check_at or cutoff)
         floor = floors.get(str(check.id))
         if floor is not None and at < floor:
@@ -271,9 +278,14 @@ def _evaluate_admitted(
             continue
         pending.append(_Read(check=check, config=config, at=at))
 
+    observed: dict[int, _Observed] = {}
+
+    def observe(index: int, timeout_seconds: float) -> None:
+        observed[index] = _observe(team, pending[index], timeout_seconds)
+
     run = run_queries(
-        pending,
-        lambda read, timeout_seconds: _steps(team, read, timeout_seconds),
+        len(pending),
+        observe,
         pool=pool,
         team_id=team.id,
         concurrency=settings.ALERTS_PLATFORM_METRICS_QUERIES_PER_BATCH,
@@ -284,11 +296,12 @@ def _evaluate_admitted(
     )
     # One write for the batch rather than one per query, because queries that read the same metric
     # would otherwise contend for its row and drop counts on the lock timeout.
-    record_promql_queries(team, [started.item.config.query for started in run.started])
+    record_promql_queries(team, [pending[started.index].config.query for started in run.started])
     reads: dict[str, datetime] = {}
     for started in run.started:
-        decided.append(_decide(team, started, now=cutoff, reach=reach))
-        reads[str(started.item.check.id)] = started.item.at
+        read = pending[started.index]
+        decided.append(_decide(team, read, started, observed.get(started.index), now=cutoff, reach=reach))
+        reads[str(read.check.id)] = read.at
     evaluation = _collect(
         decided,
         team_id=team.id,
@@ -337,10 +350,11 @@ def _muted(check: PlatformAlertCheckInput, now: datetime, team: Team) -> bool:
     return _in_quiet_hours(check, now, team.timezone)
 
 
-def _steps(team: Team, read: _Read, timeout_seconds: float) -> _Steps:
-    """Runs on a query thread, so it must not read Postgres."""
+def _observe(team: Team, read: _Read, timeout_seconds: float) -> _Observed:
+    """Runs on a query thread, so it must not read Postgres. It keeps only each group's verdict, so
+    the batch drops each response's samples as soon as its query returns."""
     started_at = time.monotonic()
-    samples = _query(
+    steps = _query(
         team,
         read.config.query,
         at=read.at,
@@ -348,21 +362,29 @@ def _steps(team: Team, read: _Read, timeout_seconds: float) -> _Steps:
         interval=timedelta(minutes=read.check.check_interval_minutes),
         timeout_seconds=timeout_seconds,
     )
-    return _Steps(samples=samples, duration_ms=int((time.monotonic() - started_at) * 1000))
+    duration_ms = int((time.monotonic() - started_at) * 1000)
+    prior = _breaching_keys(read.check, read.config.condition, steps[1:])
+    observations, unknown = _observations(read.check, read.config.condition, steps[0], prior=prior)
+    return _Observed(observations=observations, unknown=unknown, prior=prior, duration_ms=duration_ms)
 
 
-def _decide(team: Team, started: StartedQuery[_Read, _Steps], *, now: datetime, reach: IngestionReach) -> Decision:
-    check, config = started.item.check, started.item.config
+def _decide(
+    team: Team,
+    read: _Read,
+    started: StartedQuery,
+    observed: _Observed | None,
+    *,
+    now: datetime,
+    reach: IngestionReach,
+) -> Decision:
+    check = read.check
     muted = _muted(check, now, team)
     if isinstance(started.error, PromQLQueryError):
         return _failed(check, str(started.error), transient=started.error.transient, now=now, muted=muted)
-    if started.result is None:
+    if observed is None:
         logger.error("Failed to evaluate a metrics alert", check_id=str(check.id), exc_info=started.error)
         return _failed(check, _UNEXPECTED_ERROR, transient=True, now=now, muted=muted)
-    steps = started.result.samples
-
-    prior = _breaching_keys(check, config.condition, steps[1:])
-    observations, unknown = _observations(check, config.condition, steps[0], prior=prior)
+    observations, unknown, prior = observed.observations, observed.unknown, observed.prior
     decision = decide_groups(
         check,
         observations,
@@ -382,7 +404,7 @@ def _decide(team: Team, started: StartedQuery[_Read, _Steps], *, now: datetime, 
         configuration_id=check.id,
         evaluation_key=_evaluation_key(check, now),
         grouping=check.grouping,
-        query_duration_ms=started.result.duration_ms,
+        query_duration_ms=observed.duration_ms,
         results_cut=False,
     )
     moves = {
