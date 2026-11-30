@@ -24,6 +24,7 @@ from posthog.models.utils import (
 
 from products.warehouse_sources.backend.models.catalog_hint import WarehouseCatalogHint
 from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
+from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
 
 MAX_HINTS_PER_CALL = 500
 MAX_DESCRIPTION_LENGTH = 500
@@ -59,14 +60,18 @@ _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(_START + r"eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"),
     # Credentials in a URL, such as `postgres://user:password@host/db` or `postgres://:password@host`.
     re.compile(r"://[^/\s:@]*:[^/\s@]+@"),
-    # A long value assigned to a secret-sounding name, such as `SECRET_KEY = ...` or `api_key: ...`. Short
-    # values stay allowed, so a description such as "token: refreshed hourly" passes.
-    re.compile(
-        r"(?i)[\w-]*(?:password|passwd|secret|token|(?:api|access|private|signing|encryption|master)[_-]?key)[\w-]*"
-        r"\s*[:=]\s*['\"]?[A-Za-z0-9+/_\-]{12,}"
-    ),
     re.compile(r"django-insecure-[A-Za-z0-9!@#$%^&*(=+)_-]{20,}"),
+    re.compile(_START + r"gl(?:pat|ptt|dt|rt)-[A-Za-z0-9_-]{20,}"),
 )
+
+# A long value assigned to a secret-sounding name, such as `SECRET_KEY = ...` or `api_key: ...`. The name is a
+# bounded run checked in a second step: one pattern that wraps the secret word in open-ended word runs
+# backtracks on long text with no `:` or `=`, and costs a request seconds of CPU. Short values stay allowed,
+# so a description such as "token: refreshed hourly" passes.
+# The value is a lookahead, so a match does not consume a value that is itself the next name, as in
+# `config: SECRET_KEY = ...`.
+_ASSIGNMENT = re.compile(r"([\w-]{1,64})\s*[:=](?=\s*['\"]?[A-Za-z0-9+/_\-]{12,})")
+_SECRET_NAME = re.compile(r"(?i)password|passwd|secret|token|(?:api|access|private|signing|encryption|master)[_-]?key")
 
 
 @frozen
@@ -142,7 +147,9 @@ def refusals(hints: Sequence[DescriptionHint], tables: Mapping[str, SourceTable]
 
 
 def _looks_like_secret(text: str) -> bool:
-    return any(pattern.search(text) for pattern in _SECRET_PATTERNS)
+    if any(pattern.search(text) for pattern in _SECRET_PATTERNS):
+        return True
+    return any(_SECRET_NAME.search(match.group(1)) for match in _ASSIGNMENT.finditer(text))
 
 
 def save_description_hints(
@@ -157,7 +164,6 @@ def save_description_hints(
     reasons = refusals(hints, tables)
     if reasons:
         raise HintsRefused(reasons)
-    _refuse_over_cap(team_id, source_id, {(tables[hint.table_name].name, hint.column_name) for hint in hints})
 
     # Reads resolve a child environment to its project, and bulk_create skips the save() that would.
     project_team_id = resolve_effective_team_id(team_id)
@@ -176,11 +182,15 @@ def save_description_hints(
         for hint in hints
     ]
     with transaction.atomic():
+        # Lock the source so that two batches cannot both pass the cap on the same count.
+        list(ExternalDataSource.objects.select_for_update().filter(id=source_id).values_list("id", flat=True))
+        _refuse_over_cap(team_id, source_id, {(tables[hint.table_name].name, hint.column_name) for hint in hints})
         WarehouseCatalogHint.objects.for_team(team_id).bulk_create(
             rows,
             update_conflicts=True,
             unique_fields=["source", "table_name", "column_name"],
-            update_fields=["description", "code_path", "code_line", "commit_sha", "created_by", "updated_at"],
+            # The first sender stays the row's creator, so a later replacement does not rewrite the history.
+            update_fields=["description", "code_path", "code_line", "commit_sha", "updated_at"],
         )
     return len(rows)
 
