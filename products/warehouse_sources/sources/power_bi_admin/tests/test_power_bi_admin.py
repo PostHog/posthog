@@ -463,21 +463,30 @@ WORKSPACES_PATH = "/v1.0/myorg/admin/workspaces/modified"
 def _scan_api(
     workspace_ids: list[str],
     results: dict[str, dict[str, Any]],
-    statuses: Optional[list[str]] = None,
+    statuses: Optional[list[dict[str, Any]]] = None,
+    rate_limited_posts: int = 0,
+    gone_scans: frozenset[str] = frozenset(),
 ) -> Callable[[RecordedRequest], ScriptedResponse]:
-    """Answer the workspace list, then each scan: `results` maps the first workspace id of a batch to its scan result."""
+    # `results` maps the first workspace id of a batch to its scan result.
     status_queue = list(statuses or [])
+    post_failures = [rate_limited_posts]
 
     def respond(request: RecordedRequest) -> ScriptedResponse:
         if request.path == WORKSPACES_PATH:
             return _body(200, [{"id": workspace_id} for workspace_id in workspace_ids])
         if request.path == SCAN_PATH:
+            if post_failures[0]:
+                post_failures[0] -= 1
+                return ScriptedResponse(status=429, json={}, headers={"Retry-After": "1"})
             batch = json.loads(request.body or b"{}")["workspaces"]
             return _body(202, {"id": f"scan-{batch[0]}", "status": "NotStarted"})
+        scan_id = request.path.rsplit("/", 1)[1]
+        if scan_id in gone_scans:
+            return _body(404, text="not found")
         if "/scanStatus/" in request.path:
-            return _body(200, {"status": status_queue.pop(0) if status_queue else "Succeeded"})
-        if "/scanResult/scan-" in request.path:
-            return _body(200, results.get(request.path.rsplit("scan-", 1)[1], {"workspaces": []}))
+            return _body(200, status_queue.pop(0) if status_queue else {"status": "Succeeded"})
+        if "/scanResult/" in request.path:
+            return _body(200, results.get(scan_id.removeprefix("scan-"), {"workspaces": []}))
         raise UnexpectedRequest(f"no answer for {request.method} {request.url}")
 
     return respond
@@ -504,6 +513,7 @@ SCAN_RESULT: dict[str, Any] = {
                     "id": "d1",
                     "users": [_user("b@example.com")],
                     "datasourceUsages": [{"datasourceInstanceId": "s1"}, {"datasourceInstanceId": "s-missing"}],
+                    "misconfiguredDatasourceUsages": [{"datasourceInstanceId": "s2"}],
                 },
                 {"id": "d2"},
             ],
@@ -514,6 +524,7 @@ SCAN_RESULT: dict[str, Any] = {
     "datasourceInstances": [
         {"datasourceId": "s1", "datasourceType": "Sql", "connectionDetails": {"server": "db.example.com"}},
     ],
+    "misconfiguredDatasourceInstances": [{"datasourceId": "s2", "datasourceType": "Web"}],
 }
 
 
@@ -553,10 +564,19 @@ class TestScanEndpoints:
                 "datasourceType": "Sql",
                 "connectionDetails": {"server": "db.example.com"},
                 "datasourceInstanceId": "s1",
+                "is_misconfigured": False,
                 "dataset_id": "d1",
                 "workspace_id": "w1",
             },
-            {"datasourceInstanceId": "s-missing", "dataset_id": "d1", "workspace_id": "w1"},
+            {"datasourceInstanceId": "s-missing", "is_misconfigured": False, "dataset_id": "d1", "workspace_id": "w1"},
+            {
+                "datasourceId": "s2",
+                "datasourceType": "Web",
+                "datasourceInstanceId": "s2",
+                "is_misconfigured": True,
+                "dataset_id": "d1",
+                "workspace_id": "w1",
+            },
         ]
         scan_request = next(r for r in result.requests if r.path == SCAN_PATH)
         assert scan_request.param("lineage") == "true"
@@ -568,7 +588,9 @@ class TestScanEndpoints:
 
         assert _scan_bodies(result) == [workspace_ids[:100], workspace_ids[100:]]
         assert result.saved_states == [
+            PowerBiAdminResumeConfig(scan_id="scan-w000", scan_batch_end="w099"),
             PowerBiAdminResumeConfig(last_workspace_id="w099"),
+            PowerBiAdminResumeConfig(last_workspace_id="w099", scan_id="scan-w100", scan_batch_end="w149"),
             PowerBiAdminResumeConfig(last_workspace_id="w149"),
         ]
         workspace_request = next(r for r in result.requests if r.path == WORKSPACES_PATH)
@@ -584,17 +606,50 @@ class TestScanEndpoints:
 
         assert _scan_bodies(result) == [["w3", "w4"]]
 
+    @parameterized.expand(
+        [
+            # The saved scan still answers, so the run reads it and does not scan its batch again.
+            ("saved_scan_is_read", frozenset(), [["w3"]], ["r1"]),
+            # The saved scan expired, so the run scans its batch again.
+            ("expired_scan_is_rescanned", frozenset({"scan-saved"}), [["w1", "w2", "w3"]], ["r1"]),
+        ]
+    )
+    def test_resume_during_a_scan(
+        self, _name: str, gone: frozenset[str], expected_scans: list[list[str]], expected_reports: list[str]
+    ) -> None:
+        result = _run(
+            "report_users",
+            _scan_api(["w1", "w2", "w3"], {"saved": SCAN_RESULT, "w1": SCAN_RESULT}, gone_scans=gone),
+            resume_state=PowerBiAdminResumeConfig(last_workspace_id="w0", scan_id="scan-saved", scan_batch_end="w2"),
+        )
+
+        assert _scan_bodies(result) == expected_scans
+        assert [row["report_id"] for row in result.rows] == expected_reports
+        assert result.saved_states[-1] == PowerBiAdminResumeConfig(last_workspace_id="w3")
+
+    def test_rate_limited_scan_request_is_retried(self) -> None:
+        result = _run("report_users", _scan_api(["w1"], {"w1": SCAN_RESULT}, rate_limited_posts=1))
+
+        assert result.raised is None
+        assert [row["report_id"] for row in result.rows] == ["r1"]
+        assert sum(r.path == SCAN_PATH for r in result.requests) == 2
+
     def test_scan_is_polled_until_it_succeeds(self) -> None:
-        result = _run("report_users", _scan_api(["w1"], {"w1": SCAN_RESULT}, statuses=["NotStarted", "Running"]))
+        result = _run(
+            "report_users",
+            _scan_api(["w1"], {"w1": SCAN_RESULT}, statuses=[{"status": "NotStarted"}, {"status": "Running"}]),
+        )
 
         assert [row["report_id"] for row in result.rows] == ["r1"]
         assert sum("/scanStatus/" in r.path for r in result.requests) == 3
 
     def test_failed_scan_fails_the_sync_before_the_cursor_moves(self) -> None:
-        result = _run("report_users", _scan_api(["w1"], {"w1": SCAN_RESULT}, statuses=["Failed"]))
+        failed = {"status": "Failed", "error": {"code": "ScanTimedOut", "message": "The scan timed out"}}
+        result = _run("report_users", _scan_api(["w1"], {"w1": SCAN_RESULT}, statuses=[failed]))
 
-        assert result.raised is not None and "scan scan-w1 failed" in str(result.raised)
-        assert result.saved_states == []
+        assert result.raised is not None
+        assert "scan scan-w1 failed (Failed: ScanTimedOut The scan timed out)" in str(result.raised)
+        assert result.saved_states == [PowerBiAdminResumeConfig(scan_id="scan-w1", scan_batch_end="w1")]
         assert not any("/scanResult/" in r.path for r in result.requests)
 
 

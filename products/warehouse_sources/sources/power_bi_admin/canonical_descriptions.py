@@ -244,6 +244,7 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "dataset_id": "Identifier of the semantic model that uses the data source.",
             "workspace_id": "Identifier of the workspace that holds the semantic model.",
             "datasourceInstanceId": "Identifier of the data source instance in the workspace scan.",
+            "is_misconfigured": "Whether Power BI reports the semantic model's use of this data source as misconfigured.",
             "datasourceType": "Type of the data source, for example Sql, AnalysisServices, or SharePointList.",
             "connectionDetails": "Connection details of the data source, such as server, database, URL, or path.",
             "datasourceId": "Identifier of the data source.",
