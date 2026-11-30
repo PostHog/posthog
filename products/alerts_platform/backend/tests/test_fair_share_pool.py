@@ -8,7 +8,7 @@ from parameterized import parameterized
 from posthog import redis
 
 from products.alerts_platform.backend.facade.fair_share_pool import FairSharePool, release_token, take_token
-from products.alerts_platform.backend.facade.parallel_queries import run_queries
+from products.alerts_platform.backend.facade.parallel_queries import StartedQuery, run_queries
 
 _KEY = "test:alerts:platform:fair-share"
 TEAM_A = 1
@@ -111,9 +111,11 @@ class TestRunQueries(SimpleTestCase):
                     running -= 1
 
         now = time.monotonic()
+        ended: list[int] = []
         run = run_queries(
             6,
             query,
+            lambda started: ended.append(started.index),
             pool=pool,
             team_id=TEAM_A,
             concurrency=3,
@@ -132,8 +134,36 @@ class TestRunQueries(SimpleTestCase):
             (5, type(None)),
         ]
         assert results == {0: 0, 1: 10, 2: 20, 3: 30, 5: 50}
+        assert sorted(ended) == [0, 1, 2, 3, 4, 5]
         assert (run.unstarted, peak) == (0, 3)
         assert [take_token(pool, TEAM_B) is not None for _ in range(10)] == [True] * 10
+
+    def test_consumes_each_result_while_later_queries_still_run(self) -> None:
+        first_consumed = threading.Event()
+
+        def query(index: int, timeout_seconds: float) -> None:
+            if index == 1 and not first_consumed.wait(timeout=5):
+                raise TimeoutError("the first result was held until the batch ended")
+
+        def on_done(started: StartedQuery) -> None:
+            if started.index == 0:
+                first_consumed.set()
+
+        now = time.monotonic()
+        run = run_queries(
+            2,
+            query,
+            on_done,
+            pool=_pool(limit=10),
+            team_id=TEAM_A,
+            concurrency=2,
+            deadline=now + 20,
+            first_token_by=now + 20,
+            max_query_seconds=10,
+            min_query_seconds=1,
+        )
+
+        assert [(started.index, started.error) for started in run.started] == [(0, None), (1, None)]
 
     @parameterized.expand([("pool_full", 20, True), ("budget_spent", 0.5, False)])
     def test_queries_without_a_token_or_time_stay_unstarted(
@@ -147,6 +177,7 @@ class TestRunQueries(SimpleTestCase):
         run = run_queries(
             2,
             lambda index, timeout_seconds: None,
+            lambda started: None,
             pool=pool,
             team_id=TEAM_A,
             concurrency=2,
