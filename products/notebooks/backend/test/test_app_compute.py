@@ -115,6 +115,23 @@ class TestAppCompute(APIBaseTest):
         assert self.notebook.variables == self.defaults
         assert not NotebookNodeRun.objects.for_team(self.team.id).filter(notebook=self.notebook).exists()
 
+    def test_kernel_dataframe_rows_must_match_the_page_dimensions(self, _flag) -> None:
+        self.release.markdown = '<PythonV2 nodeId="capacity" returnVariable="orders_df" />'
+        self.release.save(update_fields=["markdown"])
+        kernel = MagicMock()
+        page = {"columns": ["orders", "minutes"], "row_count": 1, "rows": [{"minutes": 10, "orders": 2}]}
+        with patch("products.notebooks.backend.app_compute.get_kernel_runtime", return_value=kernel):
+            kernel.execute.return_value = SimpleNamespace(status="ok", stdout=json.dumps(page), result=None)
+            result = self.client.post(self.url, self.payload, format="json")
+            assert result.status_code == 200, result.content
+            assert result.json() == {"columns": ["orders", "minutes"], "rows": [[2, 10]]}
+
+            for change in ({"row_count": 0}, {"columns": ["orders", "orders"]}, {"rows": [{"orders": 2}]}):
+                with self.subTest(change=change):
+                    kernel.execute.return_value.stdout = json.dumps({**page, **change})
+                    result = self.client.post(self.url, self.payload, format="json")
+                    assert result.status_code == 400, result.content
+
     def test_sql_only_chain_inlines_hogql_without_a_sandbox(self, _flag) -> None:
         self.release.markdown = (
             '<SQLV2 nodeId="events" code="SELECT person_id FROM events" returnVariable="people" />\n\n'

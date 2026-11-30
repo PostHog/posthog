@@ -386,18 +386,33 @@ def _kernel_frame(
         ),
         deadline,
     )
-    page = json.loads(data)
+    invalid_table = "The calculation returned an invalid table."
+    try:
+        page = json.loads(data)
+    except (ValueError, RecursionError) as error:
+        raise ValidationError(invalid_table) from error
     if page is None:
         return None
-    if page["row_count"] > MAX_ROWS:
+    if not isinstance(page, dict):
+        raise ValidationError(invalid_table)
+    columns, rows, row_count = page.get("columns"), page.get("rows"), page.get("row_count")
+    if not isinstance(columns, list) or not isinstance(rows, list) or type(row_count) is not int:
+        raise ValidationError(invalid_table)
+    if row_count > MAX_ROWS or len(rows) > MAX_ROWS:
         raise ValidationError("This calculation returns more than 500 rows. Aggregate the result or add a limit.")
-    columns = page["columns"]
-    result: dict[str, JsonValue] = {
-        "columns": columns,
-        "rows": [[row.get(col) for col in columns] for row in page["rows"]],
-    }
+    if row_count != len(rows) or not all(isinstance(column, str) for column in columns):
+        raise ValidationError(invalid_table)
+    column_names = set(columns)
+    if len(column_names) != len(columns) or any(
+        not isinstance(row, dict) or row.keys() != column_names for row in rows
+    ):
+        raise ValidationError(invalid_table)
+    result: dict[str, JsonValue] = {"columns": columns, "rows": [[row[column] for column in columns] for row in rows]}
     if include_types:
-        result["types"] = page["types"]
+        types = page.get("types")
+        if not isinstance(types, list) or len(types) != len(columns) or not all(isinstance(t, str) for t in types):
+            raise ValidationError(invalid_table)
+        result["types"] = types
     return result
 
 
