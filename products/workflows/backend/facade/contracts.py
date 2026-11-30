@@ -1552,14 +1552,3 @@ class AdventCalendarQuestionResult:
     day: AdventCalendarDay
     answer: AdventCalendarOption | None
     shares: tuple[AdventCalendarShare, ...]
-
-
-@frozen
-class AdventLinkPreview:
-    title: str
-    description: str
-    url: str
-    image_url: str
-    image_alt: str
-    image_width: int
-    image_height: int
