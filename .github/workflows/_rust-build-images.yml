@@ -267,6 +267,18 @@ jobs:
                       SCCACHE_WEBDAV_ENDPOINT=${{ steps.sccache.outputs.endpoint }}
                       SCCACHE_WEBDAV_TOKEN=${{ steps.sccache.outputs.token }}
 
+            # The job can mint OIDC tokens, so the version and the checksum of its archive are pinned.
+            # Copy the checksum from the release's SHA256SUMS when the version changes.
+            - name: Set up hog
+              id: hog
+              if: steps.export_symbols.outcome == 'success'
+              continue-on-error: true
+              timeout-minutes: 5
+              uses: PostHog/setup-hog@2ba71d7be6836a4140f4a16a3e98860c709f1986 # v1.0.0
+              with:
+                  version: 1.0.0
+                  sha256: e31e92bb57fcc0b1fc748c360e797b03e5f1fc1c15a2279f27fb5bb104cea232 # hog-linux-x64.tar.gz
+
             # They go to the internal PostHog project (HOG_PROJECT_ID=2 on US cloud), and hog logs
             # in with this job's OIDC token, through the trust policy for master pushes of the deploy
             # repo. hog finds each source file at the path DWARF records, so the sources go back to
@@ -274,25 +286,15 @@ jobs:
             # for hog, so it stamps no release: symbolication resolves by GNU build id alone, and
             # the image jobs run concurrently, so a shared lookup-then-create release would race.
             - name: Upload native debug symbols
-              if: steps.export_symbols.outcome == 'success'
+              if: steps.hog.outputs.hog-path != ''
               continue-on-error: true
               timeout-minutes: 5
               env:
                   BIN: ${{ matrix.bin || matrix.image }}
+                  HOG: ${{ steps.hog.outputs.hog-path }}
                   HOG_PROJECT_ID: '2'
-                  # Copy the checksum from the release's SHA256SUMS when HOG_VERSION changes.
-                  HOG_VERSION: 1.0.0
-                  HOG_SHA256: e31e92bb57fcc0b1fc748c360e797b03e5f1fc1c15a2279f27fb5bb104cea232
               run: |
                   set -euo pipefail
-                  hog_dir="$RUNNER_TEMP/hog"
-                  mkdir -p "$hog_dir"
-                  curl --proto '=https' --tlsv1.2 -fsSL --retry 5 --retry-all-errors --retry-max-time 60 --connect-timeout 10 \
-                      -o "$hog_dir/hog.tar.gz" \
-                      "https://github.com/PostHog/posthog/releases/download/hog%2Fv$HOG_VERSION/hog-linux-x64.tar.gz"
-                  echo "$HOG_SHA256  $hog_dir/hog.tar.gz" | sha256sum -c -
-                  # hog runs hog-worker from its own folder, so the archive is extracted whole.
-                  tar -xzf "$hog_dir/hog.tar.gz" -C "$hog_dir"
 
                   # The build produced the archive, so its members are untrusted: a dependency's build
                   # script can name any path in a dep-info file. This unpacks it unprivileged into an
@@ -334,7 +336,7 @@ jobs:
                       mkdir -p "$platform_dir/binary"
                       mv "$platform_dir/$BIN" "$platform_dir/binary/"
                       status=0
-                      env -u GITHUB_SHA "$hog_dir/hog" error-tracking upload "$platform_dir/binary" --include-source || status=$?
+                      env -u GITHUB_SHA "$HOG" error-tracking upload "$platform_dir/binary" --include-source || status=$?
                       sudo umount /app
                       if [ "$status" -ne 0 ]; then
                           exit "$status"
