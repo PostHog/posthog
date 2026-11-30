@@ -187,7 +187,7 @@ describe('weekly engineering analytics digest', () => {
                 ['└ runners', '$600', '$200', '+200.0%'],
                 ['└ Depot CI', '$1,200', '$300', '+300.0%'],
                 ['└ container builds', '$400', '$200', '+100.0%'],
-                ['$ / merged PR', '$13', '$7', '+82.0%'],
+                ['posthog CI $ / merged PR', '$13', '$7', '+82.0%'],
                 ['merged PRs', '100', '70', '+42.9%'],
                 ['ready→merge median', '1h', '2h', '-50.0%'],
             ])

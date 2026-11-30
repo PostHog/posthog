@@ -421,7 +421,7 @@ function spendRows({ lastWeek: last, priorWeek: prior }, overview) {
         compare('└ Depot CI', last.depotCi, prior.depotCi, fmtUsd),
         compare('└ container builds', last.containerBuilds, prior.containerBuilds, fmtUsd),
         compare(
-            '$ / merged PR',
+            `${GITHUB_REPOSITORY.split('/').pop()} CI $ / merged PR`,
             perPr(last, overview.merged_pr_count),
             perPr(prior, overview.merged_pr_count_prev),
             fmtUsd
