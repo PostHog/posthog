@@ -62,8 +62,11 @@ def flag(help: str, *, trusted_from_app: bool = True) -> Any:
     return dataclasses.field(default=False, metadata={_ROLE: "flag", _HELP: help, _TRUSTED_FROM_APP: trusted_from_app})
 
 
-def option(help: str, *, default: str | None = None, trusted_from_app: bool = True) -> Any:
-    """An option that takes one value. Annotate the field as `Literal[...]` to limit the values."""
+def option(help: str, *, default: str | None = None, trusted_from_app: bool = False) -> Any:
+    """An option that takes one value. Annotate the field as `Literal[...]` to limit the values.
+
+    Untrusted from apps by default, like `text()`, because a value can carry an agent's own words.
+    """
     return dataclasses.field(
         default=default, metadata={_ROLE: "value", _HELP: help, _TRUSTED_FROM_APP: trusted_from_app}
     )
