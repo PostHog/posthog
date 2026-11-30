@@ -1906,7 +1906,7 @@ class TestLiquidValidationOnSave(SimpleTestCase):
 
         assert len(api.received) == 2
 
-    def test_clamped_budget_timeout_does_not_pause_process_validation(self) -> None:
+    def test_skips_call_without_pausing_when_remaining_budget_is_below_request_timeout(self) -> None:
         before = REGISTRY.get_sample_value("cdp_liquid_validation_skipped_total", {"reason": "budget_exceeded"}) or 0.0
         shared_context: dict[str, Any] = {"get_team": lambda: SimpleNamespace(id=7)}
         with fake_liquid_validate_api() as api, fake_monotonic_clock() as clock:
@@ -1918,8 +1918,7 @@ class TestLiquidValidationOnSave(SimpleTestCase):
                 )
                 == {}
             )
-            clock.advance(4)
-            api.fail_next(requests.Timeout("budget timeout"))
+            clock.advance(3.5)
             with capture_logs() as logs:
                 assert (
                     liquid_template_errors(
@@ -1932,9 +1931,23 @@ class TestLiquidValidationOnSave(SimpleTestCase):
             assert [entry.get("reason") for entry in logs if entry.get("event") == "liquid_validation_skipped"] == [
                 "budget_exceeded"
             ]
+            assert len(api.received) == 1
             self._assert_rejected()
         after = REGISTRY.get_sample_value("cdp_liquid_validation_skipped_total", {"reason": "budget_exceeded"}) or 0.0
         assert after == before + 1.0
+
+    def test_duplicate_schema_key_uses_last_type_for_email_design_stripping(self) -> None:
+        schema: list[dict[str, Any]] = [
+            {"key": "payload", "type": "native_email"},
+            {"key": "payload", "type": "json"},
+        ]
+        inputs: dict[str, dict[str, Any]] = {
+            "payload": {"value": {"subject": "Hi", "design": {"raw": BROKEN_LIQUID}}, "templating": "liquid"}
+        }
+        with fake_liquid_validate_api() as api:
+            errors = liquid_template_errors(schema, inputs, {"get_team": lambda: SimpleNamespace(id=7)})
+        assert errors == {"payload": broken_liquid_error("design.raw")}
+        assert api.received[0].values == {"payload": {"subject": "Hi", "design": {"raw": BROKEN_LIQUID}}}
 
     @parameterized.expand(
         [

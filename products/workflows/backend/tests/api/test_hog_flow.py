@@ -459,7 +459,7 @@ class TestHogFlowAPI(APIBaseTest):
         hog_flow["status"] = "active"
 
         with fake_liquid_validate_api() as api, fake_monotonic_clock() as clock:
-            api.on_call = lambda: clock.advance(6)
+            api.on_call = lambda: clock.advance(3.5)
             with capture_logs() as logs:
                 response = self.client.post(f"/api/projects/{self.team.id}/hog_flows", hog_flow)
 
@@ -470,6 +470,20 @@ class TestHogFlowAPI(APIBaseTest):
             for entry in logs
             if entry.get("event") == "liquid_validation_skipped"
         ] == [("budget_exceeded", "action_webhook_2")]
+
+    def test_live_edit_renaming_trigger_accepts_unchanged_legacy_broken_function_liquid(self) -> None:
+        flow = self._flow_with_stored_broken_liquid(HogFlow.State.ACTIVE)
+        updated_actions = json.loads(json.dumps(flow.actions))
+        updated_actions[0]["name"] = "Renamed trigger"
+
+        with fake_liquid_validate_api() as api:
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/hog_flows/{flow.id}",
+                {"actions": updated_actions},
+            )
+
+        assert response.status_code == 200, response.json()
+        assert api.received == []
 
     @patch("products.workflows.backend.presentation.views.hog_flow.publish_resource_edited")
     def test_emits_resource_edited_on_create_and_update(self, mock_emit):

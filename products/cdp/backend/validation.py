@@ -1227,7 +1227,11 @@ def restore_masked_dictionary_entries(value: Any, stored: Any) -> tuple[Any, lis
 
 
 LIQUID_VALIDATION_PAUSE_SECONDS = 60
-LIQUID_VALIDATION_REQUEST_TIMEOUT_SECONDS = 2.0
+LIQUID_VALIDATION_CONNECT_TIMEOUT_SECONDS = 0.5
+LIQUID_VALIDATION_READ_TIMEOUT_SECONDS = 1.5
+LIQUID_VALIDATION_REQUEST_TIMEOUT_SECONDS = (
+    LIQUID_VALIDATION_CONNECT_TIMEOUT_SECONDS + LIQUID_VALIDATION_READ_TIMEOUT_SECONDS
+)
 LIQUID_VALIDATION_SAVE_BUDGET_SECONDS = 5.0
 _liquid_validation_paused_until = float("-inf")
 
@@ -1236,6 +1240,19 @@ CDP_LIQUID_VALIDATION_SKIPPED = Counter(
     "Save-time Liquid validation checks skipped by reason.",
     labelnames=["reason"],
 )
+
+
+def email_design_input_keys(inputs_schema: Any) -> set[str]:
+    if not isinstance(inputs_schema, list):
+        return set()
+    last_type_by_key: dict[str, Any] = {}
+    for schema in inputs_schema:
+        if not isinstance(schema, dict) or schema.get("key") is None:
+            continue
+        key = str(schema["key"]).strip()
+        if key:
+            last_type_by_key[key] = schema.get("type")
+    return {key for key, item_type in last_type_by_key.items() if item_type in ("email", "native_email")}
 
 
 def _liquid_value_for_validation(key: str, value: Any, email_design_keys: set[str]) -> Any:
@@ -1276,17 +1293,28 @@ def liquid_template_errors(
 ) -> dict[str, str]:
     secret_keys = {str(schema["key"]) for schema in inputs_schema if schema.get("secret")}
     if email_design_keys is None:
-        email_design_keys = {
-            str(schema["key"]) for schema in inputs_schema if schema.get("type") in ("email", "native_email")
-        }
-    values = {
-        key: _liquid_value_for_validation(key, item.get("value"), email_design_keys)
-        for schema in inputs_schema
-        if (key := str(schema["key"])) not in secret_keys
-        and isinstance((item := inputs.get(key)), dict)
-        and item.get("templating") == "liquid"
-        and item.get("value") is not None
-    }
+        email_design_keys = email_design_input_keys(inputs_schema)
+    unchanged_live = context.get("unchanged_live_liquid_inputs") or {}
+    values: dict[str, Any] = {}
+    for schema in inputs_schema:
+        key = str(schema["key"])
+        if key in secret_keys:
+            continue
+        item = inputs.get(key)
+        if not isinstance(item, dict) or item.get("templating") != "liquid" or item.get("value") is None:
+            continue
+        val = _liquid_value_for_validation(key, item.get("value"), email_design_keys)
+        live_item = unchanged_live.get(key)
+        if (
+            isinstance(live_item, dict)
+            and (
+                live_item.get("templating") == "liquid"
+                or (live_item.get("templating") is None and schema.get("templating") == "liquid")
+            )
+            and _liquid_value_for_validation(key, live_item.get("value"), email_design_keys) == val
+        ):
+            continue
+        values[key] = val
     get_team = context.get("get_team")
     if (
         not values
@@ -1304,22 +1332,18 @@ def liquid_template_errors(
         _record_liquid_validation_skip("paused", context, team_id=team_id, level="info")
         return {}
     deadline = context.setdefault("_liquid_validation_deadline", now + LIQUID_VALIDATION_SAVE_BUDGET_SECONDS)
-    remaining = deadline - now
-    if remaining <= 0:
+    if deadline - now < LIQUID_VALIDATION_REQUEST_TIMEOUT_SECONDS:
         _record_liquid_validation_skip("budget_exceeded", context, team_id=team_id)
         return {}
-    clamped = remaining < LIQUID_VALIDATION_REQUEST_TIMEOUT_SECONDS
-    request_timeout = min(LIQUID_VALIDATION_REQUEST_TIMEOUT_SECONDS, remaining)
     try:
-        response = validate_liquid_templates(team_id, values, timeout=(min(1.0, request_timeout), request_timeout))
-    except requests.Timeout as e:
-        if clamped:
-            _record_liquid_validation_skip("budget_exceeded", context, team_id=team_id, error=str(e))
-        else:
-            _pause_liquid_validation("request_failed", context, team_id=team_id, error=str(e))
-        return {}
+        response = validate_liquid_templates(
+            team_id,
+            values,
+            timeout=(LIQUID_VALIDATION_CONNECT_TIMEOUT_SECONDS, LIQUID_VALIDATION_READ_TIMEOUT_SECONDS),
+        )
     except (
         requests.ConnectionError,
+        requests.Timeout,
         requests.exceptions.ChunkedEncodingError,
         requests.exceptions.ContentDecodingError,
     ) as e:
@@ -1327,6 +1351,9 @@ def liquid_template_errors(
         return {}
     except Exception as e:
         _record_liquid_validation_skip("request_error", context, team_id=team_id, error=str(e))
+        return {}
+    if monotonic() > deadline:
+        _record_liquid_validation_skip("budget_exceeded", context, team_id=team_id)
         return {}
     if response.status_code >= 500:
         _pause_liquid_validation("server_error", context, team_id=team_id, status=response.status_code)

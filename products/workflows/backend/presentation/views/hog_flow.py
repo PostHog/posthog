@@ -2357,6 +2357,7 @@ class HogFlowActionSerializer(serializers.Serializer):
             "_liquid_validation_deadline": self.context.setdefault(
                 "_liquid_validation_deadline", monotonic() + LIQUID_VALIDATION_SAVE_BUDGET_SECONDS
             ),
+            "unchanged_live_liquid_inputs": (self.context.get("live_action_liquid_inputs") or {}).get(action_id) or {},
             "workflow_id": str(
                 getattr(self.context.get("instance") or getattr(self.root, "instance", None), "id", "") or ""
             ),
@@ -2374,16 +2375,13 @@ class HogFlowActionSerializer(serializers.Serializer):
         )
         email_input = validated.get("config", {}).get("inputs", {}).get("email")
         if isinstance(email_input, dict) and email_input.get("templating") == "liquid":
-            live_sandbox_emails = self.context.get("live_sandbox_email_inputs") or {}
-            action_id = data.get("id")
-            if live_sandbox_emails.get(action_id) != ("liquid", email_input.get("value")):
-                errors = liquid_template_errors(
-                    [{"key": "email", "type": "native_email"}],
-                    {"email": email_input},
-                    self._liquid_validation_context(action_id),
-                )
-                if errors:
-                    raise serializers.ValidationError({"inputs": errors})
+            errors = liquid_template_errors(
+                [{"key": "email", "type": "native_email"}],
+                {"email": email_input},
+                self._liquid_validation_context(data.get("id")),
+            )
+            if errors:
+                raise serializers.ValidationError({"inputs": errors})
         return validated
 
     def _sandbox_adoption_enabled(self) -> bool:
@@ -4324,17 +4322,16 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
             self.context["live_action_email_from"] = _existing_email_from_by_action(instance, include_draft=False)
             # Live "Run scout" notes, so only a new or changed note needs skill editor access.
             self.context["live_run_scout_notes"] = _live_run_scout_notes_by_action(instance)
-            if instance.status == HogFlowState.ACTIVE:
-                self.context["live_sandbox_email_inputs"] = {
-                    action["id"]: (
-                        (action.get("config") or {}).get("inputs", {}).get("email", {}).get("templating", "hog"),
-                        (action.get("config") or {}).get("inputs", {}).get("email", {}).get("value"),
-                    )
+            if (
+                instance.status == HogFlowState.ACTIVE
+                and getattr(self.context.get("view"), "action", None) != "publish"
+            ):
+                self.context["live_action_liquid_inputs"] = {
+                    action["id"]: (action.get("config") or {}).get("inputs") or {}
                     for action in (instance.actions or [])
                     if isinstance(action, dict)
                     and action.get("id")
-                    and action.get("type") == SANDBOX_EMAIL_ACTION_TYPE
-                    and isinstance((action.get("config") or {}).get("inputs", {}).get("email"), dict)
+                    and isinstance((action.get("config") or {}).get("inputs"), dict)
                 }
 
         # Warehouse-table triggers are row-scoped: step inputs may use the `{record.x}` alias for the

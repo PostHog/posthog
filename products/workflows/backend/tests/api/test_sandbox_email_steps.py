@@ -267,11 +267,13 @@ class TestSandboxEmailSteps(APIBaseTest):
         )
         renamed_trigger = _trigger()
         renamed_trigger["name"] = "Renamed trigger"
+        design_only_edit = deepcopy(broken_step)
+        design_only_edit["config"]["inputs"]["email"]["value"]["design"] = {"updated": True}
 
         with _flag(True), _runtime(True), fake_liquid_validate_api() as api:
             response = self.client.patch(
                 f"{self._url()}/{legacy_flow.id}",
-                {"actions": [renamed_trigger, broken_step]},
+                {"actions": [renamed_trigger, design_only_edit]},
                 format="json",
             )
 

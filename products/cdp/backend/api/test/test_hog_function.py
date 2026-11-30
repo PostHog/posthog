@@ -1149,6 +1149,62 @@ class TestHogFunctionAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
         assert response.json()["detail"] == broken_liquid_error("design.raw")
         assert api.received[0].values == {"custom_email": {"subject": "Hi", "design": {"raw": BROKEN_LIQUID}}}
 
+    @parameterized.expand(
+        [
+            ("missing_key", [{"type": "native_email"}]),
+            ("non_list", 123),
+        ]
+    )
+    def test_malformed_inputs_schema_returns_400_not_500_for_liquid_email_lookup(
+        self, _name: str, malformed_schema: Any
+    ) -> None:
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/hog_functions/",
+            data={
+                "type": "destination",
+                "name": "Malformed schema",
+                "hog": "return 1",
+                "enabled": False,
+                "inputs_schema": malformed_schema,
+            },
+        )
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+
+    def test_trimmed_top_level_email_schema_key_strips_design_in_mapping(self) -> None:
+        with fake_liquid_validate_api() as api:
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/hog_functions/",
+                data={
+                    "type": "destination",
+                    "name": "Trimmed email key",
+                    "hog": "return inputs.message",
+                    "enabled": True,
+                    "inputs_schema": [{"key": " message ", "type": "native_email", "required": False}],
+                    "inputs": {},
+                    "mappings": [
+                        {
+                            "name": "Mapping",
+                            "inputs_schema": [{"key": "message", "type": "native_email", "required": True}],
+                            "inputs": {
+                                "message": {
+                                    "value": {
+                                        "subject": "Hi {{ person.name }}",
+                                        "html": "<p>Hi</p>",
+                                        "text": "Hi",
+                                        "to": {"email": "a@example.com", "name": ""},
+                                        "from": {"email": "b@example.com", "name": "PH"},
+                                        "design": {"raw": BROKEN_LIQUID},
+                                    },
+                                    "templating": "liquid",
+                                }
+                            },
+                        }
+                    ],
+                },
+            )
+        assert response.status_code == status.HTTP_201_CREATED, response.json()
+        assert "design" not in api.received[0].values["message"]
+
     def test_never_sends_a_stored_secret_whose_key_the_schema_repeats(self) -> None:
         function = HogFunction.objects.create(
             team=self.team,

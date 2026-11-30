@@ -17,6 +17,8 @@ from products.cdp.backend.templates.hog_function_template import sync_template_t
 from products.cdp.backend.test.liquid_validate_fake import BROKEN_LIQUID, fake_liquid_validate_api
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 
+from common.hogvm.python.execute import execute_bytecode
+
 
 class TestRefreshHogFlows(BaseTest):
     def setUp(self):
@@ -478,4 +480,8 @@ class TestRefreshHogFlows(BaseTest):
         assert "Updated: 1" in out.getvalue()
         assert api.received == []
         flow.refresh_from_db()
-        assert "bytecode" in flow.actions[1]["config"]["inputs"]["url"]
+        refreshed_url = execute_bytecode(
+            flow.actions[1]["config"]["inputs"]["url"]["bytecode"],
+            {"event": {"event": "$pageview"}},
+        ).result
+        assert refreshed_url == "https://example.com/$pageview"

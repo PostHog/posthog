@@ -94,6 +94,7 @@ from products.cdp.backend.validation import (
     MappingsSerializer,
     added_duplicate_input_keys,
     compile_hog,
+    email_design_input_keys,
     exposes_secret_dictionary_keys,
     generate_template_bytecode,
     liquid_template_errors,
@@ -609,11 +610,7 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
 
         # Set some context variables that are used in the sub validators
         self.context["function_type"] = data["type"]
-        self.context["top_level_email_input_keys"] = {
-            str(schema["key"])
-            for schema in (data.get("inputs_schema") or [])
-            if isinstance(schema, dict) and schema.get("type") in ("email", "native_email")
-        }
+        self.context["top_level_email_input_keys"] = email_design_input_keys(data.get("inputs_schema"))
         # Uncompilable filters only block saves that leave the function enabled - disabling or
         # deleting must stay possible even when e.g. the team's test account filters have since
         # gained a cohort that real-time filters can't evaluate. Coerce via BooleanField so
@@ -739,11 +736,7 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
                 )
 
         if self.context.get("function_will_be_enabled") and "mappings" not in attrs and stored_mappings:
-            top_level_email_keys = {
-                str(schema["key"])
-                for schema in (attrs.get("inputs_schema") or [])
-                if isinstance(schema, dict) and schema.get("type") in ("email", "native_email")
-            }
+            top_level_email_keys = email_design_input_keys(attrs.get("inputs_schema"))
             mapping_errors: dict[str, dict[str, dict[str, str]]] = {}
             for index, stored_mapping in enumerate(stored_mappings):
                 errors = liquid_template_errors(
