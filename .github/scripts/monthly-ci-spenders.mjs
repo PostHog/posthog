@@ -15,7 +15,6 @@ import {
 } from './weekly-report-common.mjs'
 
 const SLACK_CHANNEL = process.env.SLACK_CHANNEL || 'dev'
-const PULL_REQUESTS_TABLE = process.env.ENG_ANALYTICS_PULL_REQUESTS_TABLE || 'eng_analyticsgithub_pull_requests'
 
 const TABLE_SIZE = 15
 const TAGGED = 3
@@ -35,7 +34,7 @@ const AUTHOR_COSTS_QUERY = `
             number,
             any(JSONExtractString(user, 'login')) AS author_login,
             any(JSONExtractString(user, 'type')) AS author_type
-        FROM ${PULL_REQUESTS_TABLE}
+        FROM eng_analyticsgithub_pull_requests
         GROUP BY number
     ) AS pr ON c.pr_number = pr.number
     WHERE c.created_at_raw >= {raw_floor}
