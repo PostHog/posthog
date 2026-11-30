@@ -562,7 +562,7 @@ class ConsoleTool:
     group: ClassVar[str]
     description: ClassVar[str] = ""
     # The RECORD_TYPES key of the one record a tool is about. The tool page sits under that record's URL, for example
-    # /admin/console/teams/7/tools/<key>/, and its breadcrumb runs through that record.
+    # /admin/console/projects/7/tools/<key>/, and its breadcrumb runs through that record.
     subject: ClassVar[str | None] = None
 
     @staticmethod

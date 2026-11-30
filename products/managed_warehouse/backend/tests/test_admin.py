@@ -435,7 +435,7 @@ class TestTrinoCompileCheckPanel(BaseTest):
         self, _name: str, data: dict[str, str], expected_status: int, expected_run: tuple[bool, int | None] | None
     ) -> None:
         with patch("products.managed_warehouse.backend.tasks.run_trino_compile_check_task.delay") as delay:
-            response = self.client.post(f"/admin/console/teams/{self.team.pk}/trino-compile-check/start/", data)
+            response = self.client.post(f"/admin/console/projects/{self.team.pk}/trino-compile-check/start/", data)
 
         assert response.status_code == expected_status
         if expected_run is None:

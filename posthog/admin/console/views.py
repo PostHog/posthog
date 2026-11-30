@@ -915,6 +915,20 @@ def run_tool_operation(
     return result
 
 
+def teams_moved(request: HttpRequest, rest: str) -> HttpResponse:
+    """Team pages moved to /admin/console/projects/, the name staff see in the app. Staff keep bookmarks to console
+    pages too, so an old link keeps working. The redirect keeps the method and the body, so an open form still posts."""
+    query = request.META.get("QUERY_STRING", "")
+    return redirect(f"/admin/console/projects/{rest}" + (f"?{query}" if query else ""), preserve_request=True)
+
+
+def relation_moved(request: HttpRequest, record: str, pk: object, relation_key: str) -> HttpResponse:
+    """A list of related records that a rename moved, such as the teams of an organization, which are its projects."""
+    query = request.META.get("QUERY_STRING", "")
+    target = reverse(_record_type(record).related_url_name, kwargs={"pk": pk, "relation_key": relation_key})
+    return redirect(target + (f"?{query}" if query else ""), preserve_request=True)
+
+
 def append_slash(request: HttpRequest, rest: str) -> HttpResponse:
     query = request.META.get("QUERY_STRING", "")
     return HttpResponseRedirect(f"/admin/console{rest}/" + (f"?{query}" if query else ""))

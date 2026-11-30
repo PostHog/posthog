@@ -31,7 +31,7 @@ class TestEmailSendingConsolePanel(BaseTest):
         self.client.force_login(self.user)
 
     def _operation_url(self, operation_key: str) -> str:
-        return f"/admin/console/teams/{self.team.pk}/email-sending/{operation_key}/"
+        return f"/admin/console/projects/{self.team.pk}/email-sending/{operation_key}/"
 
     @parameterized.expand(
         [

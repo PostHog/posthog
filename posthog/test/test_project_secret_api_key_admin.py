@@ -21,7 +21,7 @@ class TestProjectSecretAPIKeyAdmin(BaseTest):
         response = self.client.get(self.change_url)
 
         self.assertEqual(response.status_code, 200)
-        self.assertIn(f"/admin/console/teams/{self.team.pk}/#panel-secret-api-keys".encode(), response.content)
+        self.assertIn(f"/admin/console/projects/{self.team.pk}/#panel-secret-api-keys".encode(), response.content)
 
     def test_add_page_is_disabled(self):
         response = self.client.get("/admin/posthog/projectsecretapikey/add/")

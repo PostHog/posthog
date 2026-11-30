@@ -566,15 +566,15 @@ console.register_moved_action(
 console.register_moved_page(
     old_path="admin/posthog/team/<int:pk>/delete-recordings/workflows/",
     title="Recording deletion runs",
-    url=f"/admin/console/teams/{{pk}}/tools/{TOOL_KEY}/",
+    url=f"/admin/console/projects/{{pk}}/tools/{TOOL_KEY}/",
 )
 console.register_moved_page(
     old_path="admin/posthog/team/<int:pk>/delete-recordings/certificate/<str:workflow_id>/",
     title="Deletion certificate",
-    url=f"/admin/console/teams/{{pk}}/tools/{TOOL_KEY}/download/{CERTIFICATE_HTML}/?certificate={{workflow_id}}",
+    url=f"/admin/console/projects/{{pk}}/tools/{TOOL_KEY}/download/{CERTIFICATE_HTML}/?certificate={{workflow_id}}",
 )
 console.register_moved_page(
     old_path="admin/posthog/team/<int:pk>/delete-recordings/certificate/<str:workflow_id>/download/",
     title="Deletion certificate download",
-    url=f"/admin/console/teams/{{pk}}/tools/{TOOL_KEY}/download/{CERTIFICATE_JSON}/?certificate={{workflow_id}}",
+    url=f"/admin/console/projects/{{pk}}/tools/{TOOL_KEY}/download/{CERTIFICATE_JSON}/?certificate={{workflow_id}}",
 )

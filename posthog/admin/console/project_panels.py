@@ -20,19 +20,6 @@ from posthog.models.user import User
 from posthog.models.utils import UUIDT
 
 
-@console.register_panel
-class ProjectOverviewPanel(Panel):
-    record = "project"
-    key = "overview"
-    title = "Overview"
-    owner = None
-    order = 10
-
-    def facts(self, obj: Model) -> list[Fact]:
-        assert isinstance(obj, Project)
-        return [Fact(label="Created", value=obj.created_at.strftime("%b %-d, %Y"))]
-
-
 def _report_deletion(request: HttpRequest, project: Project, teams: list[Team]) -> None:
     user = cast(User, request.user)
     organization_id = cast(UUIDT, project.organization_id)
@@ -82,46 +69,47 @@ def delete_project(request: HttpRequest, obj: Model, form: forms.Form | None) ->
         start_delete_project_data_workflow,
     )
 
-    assert isinstance(obj, Project)
+    assert isinstance(obj, Team)
+    project = obj.project
     disabled = _bulk_deletes_disabled(request)
     if disabled is not None:
         return disabled
 
-    teams = list(obj.teams.only("id", "name", "organization_id").all())
-    deletion_delay = project_deletion_delay(obj)
+    teams = list(project.teams.only("id", "name", "organization_id").all())
+    deletion_delay = project_deletion_delay(project)
     deletion_scheduled_at = timezone.now() + (deletion_delay or timedelta())
     # Claim the project first, so two staff members who submit at once start one workflow, not two.
-    claimed_project = Project.objects.filter(pk=obj.pk, is_pending_deletion=False).update(
+    claimed_project = Project.objects.filter(pk=project.pk, is_pending_deletion=False).update(
         is_pending_deletion=True,
         deletion_scheduled_at=deletion_scheduled_at,
     )
     if not claimed_project:
-        messages.error(request, f"Project {obj.name} ({obj.pk}) is already pending deletion.")
+        messages.error(request, f"Project {project.name} ({project.pk}) is already pending deletion.")
         return HttpResponse(status=409)
 
     try:
         start_delete_project_data_workflow(
             team_ids=[team.pk for team in teams],
-            project_id=obj.pk,
+            project_id=project.pk,
             user_id=cast(User, request.user).id,
-            project_name=obj.name,
+            project_name=project.name,
             start_delay=(
                 max(deletion_scheduled_at - timezone.now(), timedelta()) if deletion_delay is not None else None
             ),
         )
     except WorkflowAlreadyStartedError:
-        messages.error(request, f"A deletion workflow is already running for project {obj.name} ({obj.pk}).")
+        messages.error(request, f"A deletion workflow is already running for project {project.name} ({project.pk}).")
         return HttpResponse(status=409)
     except Exception as error:
-        Project.objects.filter(pk=obj.pk, deletion_scheduled_at=deletion_scheduled_at).update(
+        Project.objects.filter(pk=project.pk, deletion_scheduled_at=deletion_scheduled_at).update(
             is_pending_deletion=False,
             deletion_scheduled_at=None,
         )
         messages.error(request, f"Failed to start deletion workflow: {error}")
         return HttpResponse(status=500)
 
-    _report_deletion(request, obj, teams)
-    messages.success(request, f"Started deletion workflow for project {obj.name} ({obj.pk}).")
+    _report_deletion(request, project, teams)
+    messages.success(request, f"Started deletion workflow for project {project.name} ({project.pk}).")
     return None
 
 
@@ -130,42 +118,43 @@ def delete_project_now(request: HttpRequest, obj: Model, form: forms.Form | None
 
     from posthog.temporal.delete_teams.dispatch import start_delete_project_data_workflow  # noqa: PLC0415
 
-    assert isinstance(obj, Project)
+    assert isinstance(obj, Team)
+    project = obj.project
     disabled = _bulk_deletes_disabled(request)
     if disabled is not None:
         return disabled
 
     now = timezone.now()
-    deletion_scheduled_at = obj.deletion_scheduled_at
+    deletion_scheduled_at = project.deletion_scheduled_at
     # Only a run that still waits can move to now. Once the scheduled time passes, the workflow already deletes.
     claimed_immediate_deletion = Project.objects.filter(
-        pk=obj.pk,
+        pk=project.pk,
         is_pending_deletion=True,
         deletion_scheduled_at=deletion_scheduled_at,
         deletion_scheduled_at__gt=now,
     ).update(deletion_scheduled_at=now)
     if not claimed_immediate_deletion:
         messages.error(
-            request, f"The deletion state for project {obj.name} ({obj.pk}) has changed. Refresh and try again."
+            request, f"The deletion state for project {project.name} ({project.pk}) has changed. Refresh and try again."
         )
         return HttpResponse(status=409)
 
     try:
         start_delete_project_data_workflow(
-            team_ids=list(obj.teams.values_list("id", flat=True)),
-            project_id=obj.pk,
+            team_ids=list(project.teams.values_list("id", flat=True)),
+            project_id=project.pk,
             user_id=cast(User, request.user).id,
-            project_name=obj.name,
+            project_name=project.name,
             start_delay=None,
             id_conflict_policy=WorkflowIDConflictPolicy.TERMINATE_EXISTING,
         )
     except Exception as error:
-        Project.objects.filter(pk=obj.pk, deletion_scheduled_at=now).update(
+        Project.objects.filter(pk=project.pk, deletion_scheduled_at=now).update(
             deletion_scheduled_at=deletion_scheduled_at,
         )
         messages.error(request, f"Could not start deletion now: {error}. The scheduled deletion is unchanged.")
         return HttpResponse(status=500)
-    messages.success(request, f"Started deletion for project {obj.name} ({obj.pk}).")
+    messages.success(request, f"Started deletion for project {project.name} ({project.pk}).")
     return None
 
 
@@ -175,7 +164,7 @@ DELETION_GATE = Gate.group(DELETION_AUTHORIZED_GROUP)
 
 @console.register_panel
 class ProjectDeletionPanel(Panel):
-    record = "project"
+    record = "team"
     key = "deletion"
     title = "Deletion"
     owner = None
@@ -183,18 +172,20 @@ class ProjectDeletionPanel(Panel):
     danger = True
 
     def facts(self, obj: Model) -> list[Fact]:
-        assert isinstance(obj, Project)
-        if not obj.is_deletion_pending():
+        assert isinstance(obj, Team)
+        project = obj.project
+        if not project.is_deletion_pending():
             return [Fact(label="Status", value="Not scheduled")]
-        if obj.can_cancel_deletion():
-            assert obj.deletion_scheduled_at is not None
-            when = obj.deletion_scheduled_at.strftime("%b %-d, %Y %H:%M UTC")
+        if project.can_cancel_deletion():
+            assert project.deletion_scheduled_at is not None
+            when = project.deletion_scheduled_at.strftime("%b %-d, %Y %H:%M UTC")
             return [Fact(label="Status", value=f"Deletes on {when}", tone=Tone.WARNING)]
         return [Fact(label="Status", value="Deleting", tone=Tone.DESTRUCTIVE)]
 
     def operations(self, obj: Model) -> list[Operation]:
-        assert isinstance(obj, Project)
-        if not obj.is_deletion_pending():
+        assert isinstance(obj, Team)
+        project = obj.project
+        if not project.is_deletion_pending():
             return [
                 Operation(
                     key="delete",
@@ -202,7 +193,7 @@ class ProjectDeletionPanel(Panel):
                     handler=delete_project,
                     danger=True,
                     description=(
-                        "Starts the workflow that deletes the project, its teams and all their data. A project "
+                        "Starts the workflow that deletes the project and all its data. A project "
                         "with ingested events waits before the delete starts. If a workflow is already running "
                         "for this project, PostHog does not start a second one."
                     ),
@@ -214,7 +205,7 @@ class ProjectDeletionPanel(Panel):
                     gate=DELETION_GATE,
                 )
             ]
-        if obj.can_cancel_deletion():
+        if project.can_cancel_deletion():
             return [
                 Operation(
                     key="delete-now",
@@ -236,5 +227,5 @@ class ProjectDeletionPanel(Panel):
 # The panel, not the form: each deletion operation is offered only in one deletion state, so its form would 404.
 for old in ("trigger-deletion", "delete-now"):
     console.register_moved_action(
-        old_path=f"admin/posthog/project/<int:pk>/{old}/", record="project", target="#panel-deletion"
+        old_path=f"admin/posthog/project/<int:pk>/{old}/", record="team", target="#panel-deletion"
     )

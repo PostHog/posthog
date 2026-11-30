@@ -57,5 +57,5 @@ class RemoteConfigCacheTool(ConsoleTool):
 console.register_moved_page(
     old_path="admin/posthog/team/<int:pk>/view-cache/",
     title="The cached config view",
-    url="/admin/console/teams/{pk}/tools/remote-config-cache/",
+    url="/admin/console/projects/{pk}/tools/remote-config-cache/",
 )

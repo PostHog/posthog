@@ -51,6 +51,17 @@ def tool_routes(prefix: str, record_type: RecordType | None) -> list[URLPattern]
 # adds the staff check, the login redirect and CSRF protection. The console needs no auth of its own.
 urlpatterns = [
     path("admin/console/", admin.site.admin_view(views.console_home), name="admin_console_home"),
+    # Old lists of teams. Before the record routes, which would read "teams" as a relation that does not exist.
+    path(
+        f"admin/console/organizations/<uuid:pk>/{RELATED_SEGMENT}/teams/",
+        admin.site.admin_view(views.relation_moved),
+        {"record": "organization", "relation_key": "projects"},
+    ),
+    path(
+        f"admin/console/projects/<int:pk>/{RELATED_SEGMENT}/teams/",
+        admin.site.admin_view(views.relation_moved),
+        {"record": "team", "relation_key": "environments"},
+    ),
     *[
         route
         for record_type in RECORD_TYPES.values()
@@ -103,6 +114,7 @@ urlpatterns = [
         name="admin_console_result",
     ),
     *moved_url_patterns(),
+    re_path(r"^admin/console/teams/(?P<rest>.*)$", admin.site.admin_view(views.teams_moved)),
     # APPEND_SLASH is off, so a console URL typed without its trailing slash would fall through to the
     # Django admin catch-all.
     re_path(

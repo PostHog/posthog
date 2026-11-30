@@ -277,7 +277,7 @@ def _runs_table(runs: list[StaffRecalculation], *, show_experiment: bool) -> Tab
     for run in runs:
         context = (
             Cell(text=str(run.experiment_id), href=_experiments_url(experiment=run.experiment_id)),
-            Cell(text=str(run.team_id), href=f"/admin/console/teams/{run.team_id}/"),
+            Cell(text=str(run.team_id), href=f"/admin/console/projects/{run.team_id}/"),
         )
         cells = (
             Cell(text=run.id, href=_recalculations_url(run=run.id), mono=True),
@@ -382,7 +382,7 @@ class ExperimentsTool(ConsoleTool):
                 Notice(
                     text=f"Experiments of team {team_id}, newest first.",
                     link_text="Back to the team",
-                    href=f"/admin/console/teams/{team_id}/",
+                    href=f"/admin/console/projects/{team_id}/",
                 ),
                 Table(
                     columns=("Experiment", "ID", "Status", "Engine", "Metric properties", "Created"),
