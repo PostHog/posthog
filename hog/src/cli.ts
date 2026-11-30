@@ -496,35 +496,6 @@ const RENAMED: Readonly<Record<string, { to: string; hint: string }>> = {
     },
 }
 
-// The word commander couldn't find a command for.
-function unknownCommandName(caught: CommanderError): string {
-    return /unknown command '([^']+)'/.exec(caught.message)?.[1] ?? ''
-}
-
-// The word comes from the command line, so only RENAMED's own keys count, never `constructor`.
-function renamedFrom(name: string): { to: string; hint: string } | undefined {
-    return Object.hasOwn(RENAMED, name) ? RENAMED[name] : undefined
-}
-
-// commander's own guess for a typo, as in "(Did you mean login?)". The message also repeats what was
-// typed, so a guess counts only when it names one of hog's commands.
-const COMMANDER_SUGGESTION = /\(Did you mean ([^?]+)\?\)/
-
-// The command hog pointed to when a run named no command. It always names one of hog's commands. The
-// word typed in its place never reaches telemetry, because no check on its shape can tell a typo from
-// a password.
-function suggestedCommand(caught: CommanderError, route: ResolvedRoute): string | null {
-    const name = unknownCommandName(caught)
-    const known = renamedFrom(name)?.to ?? nestedMatches(COMMANDS, name)[0]
-    if (known) {
-        return known
-    }
-
-    const typo = COMMANDER_SUGGESTION.exec(caught.message)?.[1]
-    const siblings = route.node?.kind === 'group' ? route.node.commands : COMMANDS
-    return typo !== undefined && findChild(siblings, typo) ? [...route.names, typo].join(' ') : null
-}
-
 function toHogError(caught: unknown): HogError {
     if (caught instanceof HogError) {
         return caught
@@ -533,8 +504,9 @@ function toHogError(caught: unknown): HogError {
         const message = caught.message.replace(/^error: /, '')
         const sentence = message.charAt(0).toUpperCase() + message.slice(1)
         if (caught.code === 'commander.unknownCommand') {
-            const name = unknownCommandName(caught)
-            const renamed = renamedFrom(name)
+            const name = /unknown command '([^']+)'/.exec(caught.message)?.[1] ?? ''
+            // The name comes from the command line, so only RENAMED's own keys count, never `constructor`.
+            const renamed = Object.hasOwn(RENAMED, name) ? RENAMED[name] : undefined
             if (renamed) {
                 return new HogError(
                     'unknown_command',
@@ -734,9 +706,6 @@ export async function run(argv: readonly string[], baseRuntime: Runtime): Promis
             return EXIT_SUCCESS
         }
         failure = toHogError(caught)
-        if (caught instanceof CommanderError && caught.code === 'commander.unknownCommand') {
-            telemetry.describeRun({ suggested_command: suggestedCommand(caught, route) })
-        }
         new Output(runtime, mode).error(failure, feedbackCommand(route, failure))
         if (UNFINISHED_CODES.has(failure.exitCode)) {
             captureFailure(telemetry, state.command, failure, caught)

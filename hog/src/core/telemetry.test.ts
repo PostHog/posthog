@@ -54,23 +54,6 @@ describe('telemetry', () => {
     })
 
     test.each([
-        ['a command that lives in a group', ['login'], 'auth login'],
-        ['a posthog-cli command hog renamed', ['symbol-sets'], 'error-tracking upload|download|extract'],
-        ['a typo commander recognizes', ['auth', 'logn'], 'auth login'],
-        ['a word hog has no suggestion for', ['nonsense'], null],
-        ['a guess that the typed text fakes', ['(Did you mean phx_SECRET_token?)'], null],
-    ])('the usage event for %s names only hog commands', async (_name, argv, suggested) => {
-        const result = await runHog(argv, { ...ON, env: AGENT, respond: () => ({ status: 200, body: {} }) })
-
-        expect(events(result)).toEqual([
-            expect.objectContaining({
-                event: 'posthog cli command run',
-                properties: expect.objectContaining({ error_code: 'unknown_command', suggested_command: suggested }),
-            }),
-        ])
-    })
-
-    test.each([
         ['a query that starts with dashes', ['query', 'run', '--secret-customer query']],
         ['a value that starts with dashes', ['et', 'release', '--release-version', '--secret-customer']],
     ])('%s never reaches telemetry', async (_name, argv) => {
