@@ -2688,6 +2688,7 @@ class TestExperimentCRUD(_HoistFlagConfigClientMixin, APILicensedTest):
                 {"description": "Bazinga", "_create_in_folder": "Special Folder/Experiments"},
                 "Can't update keys: _create_in_folder on Experiment",
             ),
+            ("null_deleted", {"deleted": None}, "This field may not be null."),
         ]
     )
     def test_invalid_update(self, _name: str, update: dict[str, Any], message: str) -> None:

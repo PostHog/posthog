@@ -801,8 +801,8 @@ export interface ExperimentBasicApi {
     excluded_variants?: string[] | null
     /** Whether the experiment is archived. */
     archived?: boolean
-    /** @nullable */
-    deleted?: boolean | null
+    /** Whether the experiment is deleted. Set it to true to delete the experiment, or to false to restore it. */
+    deleted?: boolean
     readonly created_by: UserBasicApi
     readonly created_at: string
     readonly updated_at: string
@@ -3317,8 +3317,8 @@ export interface ExperimentWriteApi {
     filters?: unknown
     /** Whether the experiment is archived. */
     archived?: boolean
-    /** @nullable */
-    deleted?: boolean | null
+    /** Whether the experiment is deleted. Set it to true to delete the experiment, or to false to restore it. */
+    deleted?: boolean
     readonly created_by: UserBasicApi
     readonly created_at: string
     readonly updated_at: string
@@ -3475,8 +3475,8 @@ export interface ExperimentApi {
     filters?: unknown
     /** Whether the experiment is archived. */
     archived?: boolean
-    /** @nullable */
-    deleted?: boolean | null
+    /** Whether the experiment is deleted. Set it to true to delete the experiment, or to false to restore it. */
+    deleted?: boolean
     readonly created_by: UserBasicApi
     readonly created_at: string
     readonly updated_at: string
@@ -3629,8 +3629,8 @@ export interface PatchedExperimentWriteApi {
     filters?: unknown
     /** Whether the experiment is archived. */
     archived?: boolean
-    /** @nullable */
-    deleted?: boolean | null
+    /** Whether the experiment is deleted. Set it to true to delete the experiment, or to false to restore it. */
+    deleted?: boolean
     readonly created_by?: UserBasicApi
     readonly created_at?: string
     readonly updated_at?: string

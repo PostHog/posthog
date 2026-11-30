@@ -52610,8 +52610,8 @@ export namespace Schemas {
       filters?: unknown;
       /** Whether the experiment is archived. */
       archived?: boolean;
-      /** @nullable */
-      deleted?: boolean | null;
+      /** Whether the experiment is deleted. Set it to true to delete the experiment, or to false to restore it. */
+      deleted?: boolean;
       readonly created_by: UserBasic;
       readonly created_at: string;
       readonly updated_at: string;
@@ -52752,8 +52752,8 @@ export namespace Schemas {
       excluded_variants?: string[] | null;
       /** Whether the experiment is archived. */
       archived?: boolean;
-      /** @nullable */
-      deleted?: boolean | null;
+      /** Whether the experiment is deleted. Set it to true to delete the experiment, or to false to restore it. */
+      deleted?: boolean;
       readonly created_by: UserBasic;
       readonly created_at: string;
       readonly updated_at: string;
@@ -55364,8 +55364,8 @@ export namespace Schemas {
       filters?: unknown;
       /** Whether the experiment is archived. */
       archived?: boolean;
-      /** @nullable */
-      deleted?: boolean | null;
+      /** Whether the experiment is deleted. Set it to true to delete the experiment, or to false to restore it. */
+      deleted?: boolean;
       readonly created_by: UserBasic;
       readonly created_at: string;
       readonly updated_at: string;
@@ -95702,8 +95702,8 @@ export namespace Schemas {
       filters?: unknown;
       /** Whether the experiment is archived. */
       archived?: boolean;
-      /** @nullable */
-      deleted?: boolean | null;
+      /** Whether the experiment is deleted. Set it to true to delete the experiment, or to false to restore it. */
+      deleted?: boolean;
       readonly created_by?: UserBasic;
       readonly created_at?: string;
       readonly updated_at?: string;
