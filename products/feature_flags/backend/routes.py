@@ -9,7 +9,7 @@ from products.feature_flags.backend.api import (
     staff_team_config,
     staff_teams,
 )
-from products.feature_flags.backend.presentation import replication_links, request_usage
+from products.feature_flags.backend.presentation import flag_windows, replication_links, request_usage
 
 
 def register_routes(routers: RouterRegistry) -> None:
@@ -51,6 +51,7 @@ def register_routes(routers: RouterRegistry) -> None:
         "project_feature_flag_replication_links",
         ["project_id"],
     )
+    routers.projects.register(r"flag_windows", flag_windows.FlagWindowViewSet, "project_flag_windows", ["project_id"])
     routers.organizations.register(
         r"feature_flags",
         organization_feature_flag.OrganizationFeatureFlagView,

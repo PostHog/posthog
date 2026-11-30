@@ -1,0 +1,13 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "limit": {
+            "default": 5,
+            "description": "The most windows to return, oldest first. Judge these, and leave the rest for a later run.",
+            "maximum": 20,
+            "minimum": 1,
+            "type": "number"
+        }
+    },
+    "type": "object"
+}

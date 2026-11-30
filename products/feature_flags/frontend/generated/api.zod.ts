@@ -1528,6 +1528,44 @@ export const FeatureFlagsUserBlastRadiusCreateBody = /* @__PURE__ */ zod.object(
 })
 
 /**
+ * Closes the suspicious window with your verdict and the reversibility of the edit.
+ * @summary Record the verdict on a suspicious flag window
+ */
+export const flagWindowsRecordVerdictCreateBodyReasonMax = 4000
+
+export const flagWindowsRecordVerdictCreateBodyReversibilityReasonMax = 4000
+
+export const flagWindowsRecordVerdictCreateBodyAnalyzedCommitMax = 64
+
+export const FlagWindowsRecordVerdictCreateBody = /* @__PURE__ */ zod.object({
+    verdict: zod
+        .enum(['report', 'dismiss'])
+        .describe('\* `report` - Report\n\* `dismiss` - Dismiss')
+        .describe(
+            '`report` when the edit explains the errors, `dismiss` when something else does or nothing does.\n\n\* `report` - Report\n\* `dismiss` - Dismiss'
+        ),
+    reason: zod
+        .string()
+        .max(flagWindowsRecordVerdictCreateBodyReasonMax)
+        .describe('The evidence for the verdict, and the other changes in the period you checked.'),
+    reversibility: zod
+        .enum(['reversible', 'irreversible', 'unknown'])
+        .describe('\* `reversible` - Reversible\n\* `irreversible` - Irreversible\n\* `unknown` - Unknown')
+        .describe(
+            'Whether turning the edit back undoes what the gated code did. `unknown` when in doubt.\n\n\* `reversible` - Reversible\n\* `irreversible` - Irreversible\n\* `unknown` - Unknown'
+        ),
+    reversibility_reason: zod
+        .string()
+        .max(flagWindowsRecordVerdictCreateBodyReversibilityReasonMax)
+        .describe('The code paths you read, and what makes a revert safe or unsafe.'),
+    analyzed_commit: zod
+        .string()
+        .max(flagWindowsRecordVerdictCreateBodyAnalyzedCommitMax)
+        .nullish()
+        .describe('The commit SHA of the code you read, or null when you read no code.'),
+})
+
+/**
  * Create, read, update and delete scheduled changes.
  */
 export const scheduledChangesCreateBodyRecordIdMax = 200

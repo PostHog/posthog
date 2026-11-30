@@ -60684,6 +60684,110 @@ export namespace Schemas {
       refreshing: boolean;
     }
 
+    export interface FlagWindowConfig {
+      /** Whether the flag was enabled. */
+      active: boolean;
+      /** The flag key. */
+      key: string;
+      /** The release conditions of the flag. */
+      filters: FeatureFlagFiltersSchema | null;
+      /**
+         * What the flag hashes to assign a value, or null for the distinct ID.
+         * @nullable
+         */
+      bucketing_identifier: string | null;
+      /**
+         * Whether a person keeps their value when they log in.
+         * @nullable
+         */
+      ensure_experience_continuity: boolean | null;
+    }
+
+    export interface FlagWindow {
+      /** The window ID, to pass to `scout-flag-window-record-verdict`. */
+      id: string;
+      /** The ID of the feature flag. */
+      flag_id: number;
+      /** The key of the feature flag. */
+      flag_key: string;
+      /** The activity log entry of the edit that the window watches. */
+      activity_log_id: string;
+      /** When the edit happened. Errors before it are not its errors. */
+      edited_at: string;
+      /** When the score found the errors suspicious. */
+      suspicious_at: string;
+      /**
+         * The score of levels 2, 4 and 5 at the latest hour, or null when level 1 alone made it suspicious.
+         * @nullable
+         */
+      score: number | null;
+      /** The flag before the edit. */
+      config_before: FlagWindowConfig;
+      /** The flag after the edit. */
+      config_after: FlagWindowConfig;
+    }
+
+    export interface FlagWindowList {
+      /** The suspicious windows, oldest first. */
+      results: FlagWindow[];
+    }
+
+    /**
+     * * `reversible` - Reversible
+     * * `irreversible` - Irreversible
+     * * `unknown` - Unknown
+     */
+    export type FlagWindowReversibilityEnum = typeof FlagWindowReversibilityEnum[keyof typeof FlagWindowReversibilityEnum];
+
+
+    export const FlagWindowReversibilityEnum = {
+      Reversible: 'reversible',
+      Irreversible: 'irreversible',
+      Unknown: 'unknown',
+    } as const;
+
+    /**
+     * * `report` - Report
+     * * `dismiss` - Dismiss
+     */
+    export type FlagWindowVerdictEnum = typeof FlagWindowVerdictEnum[keyof typeof FlagWindowVerdictEnum];
+
+
+    export const FlagWindowVerdictEnum = {
+      Report: 'report',
+      Dismiss: 'dismiss',
+    } as const;
+
+    export interface FlagWindowVerdict {
+      /** `report` when the edit explains the errors, `dismiss` when something else does or nothing does.
+       *
+       * * `report` - Report
+       * * `dismiss` - Dismiss */
+      verdict: FlagWindowVerdictEnum;
+      /**
+         * The evidence for the verdict, and the other changes in the period you checked.
+         * @maxLength 4000
+         */
+      reason: string;
+      /** Whether turning the edit back undoes what the gated code did. `unknown` when in doubt.
+       *
+       * * `reversible` - Reversible
+       * * `irreversible` - Irreversible
+       * * `unknown` - Unknown */
+      reversibility: FlagWindowReversibilityEnum;
+      /**
+         * The code paths you read, and what makes a revert safe or unsafe.
+         * @maxLength 4000
+         */
+      reversibility_reason: string;
+      /**
+         * The commit SHA of the code you read, or null when you read no code.
+         * @maxLength 64
+         * @nullable
+         */
+      analyzed_commit?: string | null;
+    }
+
     /**
      * * `all_teams` - all_teams
      * * `teams_with_flags` - teams_with_flags
@@ -154892,6 +154996,15 @@ export namespace Schemas {
      * The flag ID
      */
     key?: string;
+    };
+
+    export type FlagWindowsListParams = {
+    /**
+     * The most windows to return, oldest first. Judge these, and leave the rest for a later run.
+     * @minimum 1
+     * @maximum 20
+     */
+    limit?: number;
     };
 
     export type GroupsListParams = {

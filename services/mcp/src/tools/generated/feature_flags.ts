@@ -1052,6 +1052,68 @@ const featureFlagsUserBlastRadiusCreate = (): ToolBase<
     },
 })
 
+const FlagWindowsListSchema = () => {
+    const FlagWindowsListQueryParams = orvalSchemas.FlagWindowsListQueryParams()
+    return FlagWindowsListQueryParams
+}
+
+const flagWindowsList = (): ToolBase<ReturnType<typeof FlagWindowsListSchema>, Schemas.FlagWindowList[]> => ({
+    name: 'flag-windows-list',
+    schema: FlagWindowsListSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof FlagWindowsListSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<Schemas.FlagWindowList[]>({
+            method: 'GET',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/flag_windows/`,
+            query: {
+                limit: params.limit,
+            },
+        })
+        return result
+    },
+})
+
+const FlagWindowsRecordVerdictSchema = () => {
+    const FlagWindowsRecordVerdictCreateBody = orvalSchemas.FlagWindowsRecordVerdictCreateBody()
+    const FlagWindowsRecordVerdictCreateParams = orvalSchemas.FlagWindowsRecordVerdictCreateParams()
+    return FlagWindowsRecordVerdictCreateParams.omit({ project_id: true }).extend(
+        FlagWindowsRecordVerdictCreateBody.shape
+    )
+}
+
+const flagWindowsRecordVerdict = (): ToolBase<
+    ReturnType<typeof FlagWindowsRecordVerdictSchema>,
+    Schemas.FlagWindow
+> => ({
+    name: 'flag-windows-record-verdict',
+    schema: FlagWindowsRecordVerdictSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof FlagWindowsRecordVerdictSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.verdict !== undefined) {
+            body['verdict'] = params.verdict
+        }
+        if (params.reason !== undefined) {
+            body['reason'] = params.reason
+        }
+        if (params.reversibility !== undefined) {
+            body['reversibility'] = params.reversibility
+        }
+        if (params.reversibility_reason !== undefined) {
+            body['reversibility_reason'] = params.reversibility_reason
+        }
+        if (params.analyzed_commit !== undefined) {
+            body['analyzed_commit'] = params.analyzed_commit
+        }
+        const result = await context.api.request<Schemas.FlagWindow>({
+            method: 'POST',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/flag_windows/${encodeURIComponent(String(params.id))}/record_verdict/`,
+            body,
+        })
+        return result
+    },
+})
+
 const ScheduledChangesCreateSchema = () => {
     const ScheduledChangesCreateBody = orvalSchemas.ScheduledChangesCreateBody()
     return ScheduledChangesCreateBody
@@ -1339,6 +1401,8 @@ export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'feature-flags-status-retrieve': featureFlagsStatusRetrieve,
     'feature-flags-test-evaluation-create': featureFlagsTestEvaluationCreate,
     'feature-flags-user-blast-radius-create': featureFlagsUserBlastRadiusCreate,
+    'flag-windows-list': flagWindowsList,
+    'flag-windows-record-verdict': flagWindowsRecordVerdict,
     'scheduled-changes-create': scheduledChangesCreate,
     'scheduled-changes-delete': scheduledChangesDelete,
     'scheduled-changes-get': scheduledChangesGet,
