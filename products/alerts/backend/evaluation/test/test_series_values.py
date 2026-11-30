@@ -1,5 +1,7 @@
+import json
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager, nullcontext
+from dataclasses import asdict
 from datetime import datetime
 from typing import Any
 
@@ -23,15 +25,19 @@ from posthog.errors import CHQueryErrorQueryWasCancelled
 from products.alerts.backend.evaluation.dispatcher import check_alert_for_insight
 from products.alerts.backend.evaluation.query_slot import QuerySlotFull
 from products.alerts.backend.evaluation.series_values_shadow import (
-    SHADOW_BUILD_BUDGET_SECONDS,
     SHADOW_COMPARISON_EVENT,
-    SHADOW_READ_MAX_SECONDS,
     collecting_shadow_comparisons,
+    compare_after_check,
     compare_precomputed_values,
     compare_series_values_shadow,
     effective_trends_runner,
 )
 from products.alerts.backend.models.alert import AlertConfiguration, Threshold
+from products.alerts.backend.platform_series_values_shadow_detail import (
+    SHADOW_BUILD_BUDGET_SECONDS,
+    SHADOW_READ_MAX_SECONDS,
+    SeriesValuesShadowRequest,
+)
 from products.alerts.backend.platform_source_cycle import QUERY_ID_PREFIX
 from products.analytics_platform.backend.models.preaggregation_job import PreaggregationJob
 from products.product_analytics.backend.facade.contracts import PrecomputedSeriesValues, SeriesValuesBuildError
@@ -39,6 +45,7 @@ from products.product_analytics.backend.facade.models import Insight
 
 _NOW = "2024-01-15T12:00:00Z"
 _SHADOW = "products.alerts.backend.evaluation.series_values_shadow"
+_LIVE_DURATION_MS = 25
 
 _THRESHOLD_DETECTOR = {"type": "threshold", "upper_bound": 100.0}
 _ZSCORE_DETECTOR = {"type": "zscore", "window": 24}
@@ -69,7 +76,10 @@ def _platform_check(
     with collecting_shadow_comparisons() as comparisons:
         result = check_alert_for_insight(alert)
     for comparison in comparisons:
-        comparison.run(query_slot)
+        request = comparison.deferred(live_duration_ms=_LIVE_DURATION_MS)
+        if request is not None:
+            carried = SeriesValuesShadowRequest(**json.loads(json.dumps(asdict(request))))
+            compare_after_check(alert.team, carried, query_slot)
     return result
 
 
@@ -217,6 +227,7 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
         assert (cold_properties["outcome"], cold_properties["freshly_built"]) == ("match", True)
         assert (warm_properties["outcome"], warm_properties["freshly_built"]) == ("match", False)
         assert cold_properties["buckets_compared"] > 0
+        assert cold_properties["live_duration_ms"] == warm_properties["live_duration_ms"] == _LIVE_DURATION_MS
         assert cold_properties["alert_kind"] == ("detector" if detector else "threshold")
         assert cold_properties["insight_kind"] == "trends"
         limits = self._insert_execution_limits()
@@ -388,7 +399,7 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
             ),
         ]
     )
-    def test_a_cancelled_shadow_query_stops_the_check_only_when_its_attempt_stops(
+    def test_a_cancelled_shadow_query_stops_the_comparison_only_when_its_attempt_stops(
         self, _name: str, cancellation: Exception, attempt_stops: bool, recorded: list[tuple[str, str]]
     ) -> None:
         alert = self._alert(detector=_THRESHOLD_DETECTOR)
@@ -423,9 +434,9 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
                     InsightResult(result=live, last_refresh=None, cache_key=None, is_cached=is_cached, timezone=None),
                     alert_kind="threshold",
                 )
-            for comparison in requested:
-                comparison.run(_query_slot)
+            deferred = [comparison.deferred(live_duration_ms=_LIVE_DURATION_MS) for comparison in requested]
 
+        assert deferred == [None]
         [properties] = _shadow_events(capture)
         assert (properties["outcome"], properties["reason"]) == ("unavailable", "no_live_result")
         assert properties["live_cached"] is is_cached

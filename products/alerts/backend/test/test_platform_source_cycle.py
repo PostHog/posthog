@@ -64,6 +64,10 @@ from products.alerts.backend.platform_firing_signal import prepare_platform_firi
 from products.alerts.backend.platform_firing_signal_detail import FiringSignalRequest, requested_firing_signals
 from products.alerts.backend.platform_investigation import claim_requested_investigations
 from products.alerts.backend.platform_investigation_detail import SUPPRESSED_BY_AGENT_KEY, requested_investigation
+from products.alerts.backend.platform_series_values_shadow_detail import (
+    SeriesValuesShadowRequest,
+    without_shadow_requests,
+)
 from products.alerts.backend.platform_source_cycle import (
     CAPACITY_REJECTED,
     CHART_RENDER_INFLIGHT_KEY,
@@ -76,6 +80,7 @@ from products.alerts.backend.platform_source_cycle import (
     SHADOW_INFLIGHT_KEY,
     ChartRenderPoolFull,
     ChartRenderTimedOut,
+    compare_series_values_after_check,
     evaluate_insight_check,
     fail_insight_check,
     plan_insight_batch,
@@ -123,6 +128,29 @@ _FIRING_SIGNAL_MODULE = "products.alerts.backend.platform_firing_signal"
 _EMITTER_MODULE = "posthog.temporal.alerts.alert_firing_signal"
 # A Wednesday, so no weekend rule applies.
 CUTOFF = datetime(2026, 9, 16, 10, tzinfo=UTC)
+_SHADOW_REQUEST = SeriesValuesShadowRequest(
+    alert_id="00000000-0000-0000-0000-00000000a1e7",
+    calculation_interval="daily",
+    created_by_id=None,
+    alert_kind="threshold",
+    query={"kind": "TrendsQuery", "series": []},
+    filters_override=None,
+    live_days=("2026-09-15",),
+    live_values=(1.0,),
+    live_cached=False,
+    live_duration_ms=None,
+)
+
+
+class _DeferredComparison:
+    def __init__(self) -> None:
+        self.skipped: list[str] = []
+
+    def deferred(self, *, live_duration_ms: int | None) -> SeriesValuesShadowRequest:
+        return replace(_SHADOW_REQUEST, live_duration_ms=live_duration_ms)
+
+    def skip(self, reason: str, *, live_duration_ms: int | None) -> None:
+        self.skipped.append(reason)
 
 
 def _check_event(*, previous_state: str, state: str) -> PlatformCheckEvent:
@@ -268,6 +296,21 @@ class TestPlatformInsightEvaluation(APIBaseTest):
 
         expected = {"Chrome": "firing"} | ({"Firefox": missing_state} if missing_state else {})
         assert {group.grouping_key: group.new_state for group in resolved.groups} == expected
+
+    @parameterized.expand([("firing", 150.0, 1, []), ("nothing_open", 40.0, 0, ["outcome_without_groups"])])
+    def test_a_breakdown_check_carries_its_comparison_only_on_a_group(
+        self, _name: str, value: float, carried: int, skipped: list[str]
+    ) -> None:
+        grouping = Grouping(mode=GroupingMode.BY_RESULT_LABELS, keys=("breakdown",))
+        configuration = self._copy(self._alert(), grouping=grouping.to_stored())
+        comparison = _DeferredComparison()
+
+        with patch(f"{_MODULE}.collecting_shadow_comparisons", return_value=nullcontext([comparison])):
+            outcome = self._evaluate_per_series(configuration, {"Chrome": value})
+
+        _, shadows = without_shadow_requests(self.team.id, (outcome,))
+        assert sum(len(shadow.requests) for shadow in shadows) == carried
+        assert comparison.skipped == skipped
 
     def test_a_wide_breakdown_firing_stays_inside_what_temporal_carries(self) -> None:
         # Every firing group repeats the card fields, so a field added per group multiplies by the
@@ -592,13 +635,13 @@ class TestPlatformInsightEvaluation(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("free_pool", [], [], [{"test:1:shadow"}], 0),
+            ("free_pool", [], [], [{"test:1"}], 0),
             ("full_pool", [f"other-query-{n}" for n in range(5)], [], [], 1),
             ("shadow_share_taken", [], ["other:shadow"], [], 1),
         ]
     )
     @override_settings(ALERTS_PLATFORM_INSIGHT_MAX_INFLIGHT_EVALUATIONS=5)
-    def test_a_shadow_comparison_takes_a_query_slot_of_its_own_without_waiting(
+    def test_a_check_defers_its_comparison_which_takes_a_query_slot_of_its_own_without_waiting(
         self,
         _name: str,
         other_queries: list[str],
@@ -610,44 +653,50 @@ class TestPlatformInsightEvaluation(APIBaseTest):
         slot = slot_of(configuration.next_check_at, CUTOFF)
         expires_at = time.time() + 3600
         (admitted,) = plan_insight_batch(self.team.id, slot, CUTOFF, expires_at=expires_at)
-        others_until = time.time() + 60
         held: list[set[str]] = []
+        users: list[str | None] = []
         skips = 0
 
-        class Comparison:
-            def run(self, query_slot: Callable[[], AbstractContextManager[object]]) -> None:
-                nonlocal skips
-                try:
-                    with query_slot():
-                        held.append(inflight_alert_ids(QUERY_INFLIGHT_KEY))
-                except QuerySlotFull:
-                    skips += 1
-
-        def query(
-            *args: Any, query_slot: Callable[[], AbstractContextManager[object]], **kwargs: Any
-        ) -> AlertEvaluationResult:
-            with query_slot():
-                pass
-            admit_evaluation_slots(other_queries, limit=5, expires_at=others_until, key=QUERY_INFLIGHT_KEY)
-            admit_evaluation_slots(other_shadows, limit=1, expires_at=others_until, key=SHADOW_INFLIGHT_KEY)
-            return AlertEvaluationResult(value=1.0, breaches=[])
+        def compare(
+            team: Any, request: SeriesValuesShadowRequest, query_slot: Callable[[], AbstractContextManager[object]]
+        ) -> None:
+            nonlocal skips
+            users.append(get_query_tags().ch_user)
+            try:
+                with query_slot():
+                    held.append(inflight_alert_ids(QUERY_INFLIGHT_KEY))
+            except QuerySlotFull:
+                skips += 1
 
         with (
-            patch(f"{_MODULE}.check_alert_for_insight", side_effect=query),
-            patch(f"{_MODULE}.collecting_shadow_comparisons", return_value=nullcontext([Comparison()])),
+            patch(f"{_MODULE}.check_alert_for_insight", return_value=AlertEvaluationResult(value=1.0, breaches=[])),
+            patch(f"{_MODULE}.collecting_shadow_comparisons", return_value=nullcontext([_DeferredComparison()])),
+            patch(f"{_MODULE}.compare_after_check", side_effect=compare) as compare_after_check,
         ):
-            started = time.monotonic()
             evaluation = evaluate_insight_check(
                 self.team.id, slot, CUTOFF, admitted, held_until=expires_at, evaluation_id="test"
             )
+            assert evaluation is not None and evaluation.outcomes[0].failure is None
+            compared_during_check = compare_after_check.call_count
+            _, (shadow,) = without_shadow_requests(self.team.id, evaluation.outcomes)
+
+            others_until = time.time() + 60
+            admit_evaluation_slots(other_queries, limit=5, expires_at=others_until, key=QUERY_INFLIGHT_KEY)
+            admit_evaluation_slots(other_shadows, limit=1, expires_at=others_until, key=SHADOW_INFLIGHT_KEY)
+            started = time.monotonic()
+            compare_series_values_after_check(shadow, holder="test:1")
             waited_seconds = time.monotonic() - started
         for other in other_queries:
             release_evaluation_slot(other, held_until=others_until, key=QUERY_INFLIGHT_KEY)
         for other in other_shadows:
             release_evaluation_slot(other, held_until=others_until, key=SHADOW_INFLIGHT_KEY)
 
-        assert evaluation is not None and evaluation.outcomes[0].failure is None
+        live_duration_ms = evaluation.outcomes[0].query_duration_ms
+        assert compared_during_check == 0
+        assert live_duration_ms is not None
+        assert shadow.requests == (replace(_SHADOW_REQUEST, live_duration_ms=live_duration_ms),)
         assert (held, skips) == (held_during_comparison, skipped)
+        assert users == [ClickHouseUser.ALERTS_PLATFORM_INSIGHT]
         assert waited_seconds < 10
         assert inflight_alert_ids(QUERY_INFLIGHT_KEY) == set()
         assert inflight_alert_ids(SHADOW_INFLIGHT_KEY) == set()

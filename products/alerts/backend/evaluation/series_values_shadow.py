@@ -25,6 +25,12 @@ from posthog.models.user import User
 from products.alerts.backend.evaluation.attempt_budget import attempt_outlasts
 from products.alerts.backend.evaluation.query_slot import QuerySlotFull
 from products.alerts.backend.models.alert import AlertConfiguration
+from products.alerts.backend.platform_series_values_shadow_detail import (
+    SHADOW_ATTEMPT_MARGIN_SECONDS,
+    SHADOW_BUILD_BUDGET_SECONDS,
+    SHADOW_READ_MAX_SECONDS,
+    SeriesValuesShadowRequest,
+)
 from products.product_analytics.backend.facade.contracts import PrecomputedSeriesValues, SeriesValuesUnavailable
 from products.product_analytics.backend.facade.queries import TrendsQueryRunner, precomputed_series_values
 
@@ -32,12 +38,6 @@ logger = structlog.get_logger(__name__)
 
 SERIES_VALUES_PRECOMPUTE_FLAG = "alerts-series-values-precompute"
 SHADOW_COMPARISON_EVENT = "alert series values shadow compared"
-SHADOW_BUILD_BUDGET_SECONDS = 60
-# The shadow run reads only stored rows, after the build. The cap keeps a slow read inside the margin below.
-SHADOW_READ_MAX_SECONDS = 10
-# The build can pass its budget by the time it takes to print one INSERT, and the read follows it, so the
-# attempt needs more than the budget left.
-SHADOW_ATTEMPT_MARGIN_SECONDS = 30
 
 AlertKind = Literal["threshold", "detector"]
 ShadowOutcome = Literal["match", "mismatch", "partial", "unavailable", "error"]
@@ -136,7 +136,7 @@ def compare_precomputed_values(
 
 @frozen
 class ShadowComparisonRequest:
-    """A shadow comparison that a check asked for, to run after the check, in a query slot of its own."""
+    """A shadow comparison that a check asked for. The check sends it on to run after its record."""
 
     alert: AlertConfiguration
     query: TrendsQuery
@@ -144,67 +144,118 @@ class ShadowComparisonRequest:
     calculation_result: InsightResult
     alert_kind: AlertKind
 
-    def run(self, query_slot: Callable[[], AbstractContextManager[object]]) -> None:
-        started = time.monotonic()
-        try:
-            live = self.calculation_result.result
-            if not live:
-                comparison = ShadowComparison(outcome="unavailable", reason="no_live_result")
-            elif len(live) > 1:
-                # The comparison takes the first series of both results. An alert on a result with several
-                # may watch another one, and a match on the first would say nothing about it.
-                comparison = ShadowComparison(outcome="unavailable", reason="multiple_series")
-            elif not attempt_outlasts(SHADOW_BUILD_BUDGET_SECONDS + SHADOW_ATTEMPT_MARGIN_SECONDS):
-                # A shared build can outlive its caller. Leave enough time to record the live result.
-                comparison = ShadowComparison(outcome="unavailable", reason="attempt_out_of_time")
-            else:
-                comparison = self._compare_in(query_slot, live)
-        except CancelledError:
-            raise
-        except CHQueryErrorQueryWasCancelled:
-            # The failed-check cleanup cancels the queries of an attempt that stopped. A query cancelled while the
-            # attempt runs on was cancelled by someone else, such as an operator, and the check's live result stands.
-            if not attempt_outlasts(0):
+    def deferred(self, *, live_duration_ms: int | None) -> SeriesValuesShadowRequest | None:
+        """The comparison to run after the check, or None when the live result alone settles it.
+
+        A comparison the live result settles is recorded here, because it runs no query.
+        """
+        live = self.calculation_result.result
+        if not live:
+            self.skip("no_live_result", live_duration_ms=live_duration_ms)
+        elif len(live) > 1:
+            # The comparison takes the first series of both results. An alert on a result with several
+            # may watch another one, and a match on the first would say nothing about it.
+            self.skip("multiple_series", live_duration_ms=live_duration_ms)
+        else:
+            try:
+                return self._request(live[0], live_duration_ms)
+            except _CANCELLATION:
                 raise
-            comparison = ShadowComparison(outcome="unavailable", reason="query_cancelled")
-        except Exception as err:
-            capture_exception(
-                err,
-                {
-                    "feature": "alerts",
-                    "phase": "series_values_shadow",
-                    "team_id": self.alert.team_id,
-                    "alert_id": str(self.alert.id),
-                },
-            )
-            comparison = ShadowComparison(outcome="error", reason=type(err).__name__)
+            except Exception as err:
+                _capture(err, self.alert.team_id, str(self.alert.id))
+                self._record(ShadowComparison(outcome="error", reason=type(err).__name__), live_duration_ms)
+        return None
+
+    def skip(self, reason: str, *, live_duration_ms: int | None) -> None:
+        self._record(ShadowComparison(outcome="unavailable", reason=reason), live_duration_ms)
+
+    def _record(self, comparison: ShadowComparison, live_duration_ms: int | None) -> None:
         _record(
-            self.alert,
+            self.alert.team,
+            str(self.alert.id),
+            self.alert.calculation_interval,
             self.alert_kind,
             "trends",
             comparison,
-            duration_seconds=time.monotonic() - started,
+            duration_seconds=None,
             live_cached=self.calculation_result.is_cached,
+            live_duration_ms=live_duration_ms,
         )
 
-    def _compare_in(
-        self, query_slot: Callable[[], AbstractContextManager[object]], live: list[Any]
-    ) -> ShadowComparison:
-        try:
-            # The build and the read are ClickHouse queries, so they count against the caller's query cap.
-            with query_slot():
-                runner = effective_trends_runner(
-                    self.alert.team, self.query, self.filters_override, self.alert.created_by
-                )
-                precomputed = precomputed_series_values(runner, wait_timeout_seconds=SHADOW_BUILD_BUDGET_SECONDS)
-        except QuerySlotFull:
-            return ShadowComparison(outcome="unavailable", reason="no_query_slot")
-        return compare_precomputed_values(precomputed, live)
+    def _request(self, series: dict[str, Any], live_duration_ms: int | None) -> SeriesValuesShadowRequest:
+        return SeriesValuesShadowRequest(
+            alert_id=str(self.alert.id),
+            calculation_interval=self.alert.calculation_interval,
+            created_by_id=self.alert.created_by_id,
+            alert_kind=self.alert_kind,
+            query=self.query.model_dump(mode="json"),
+            filters_override=self.filters_override,
+            live_days=tuple(str(day) for day in series.get("days") or ()),
+            live_values=tuple(float(value) for value in series.get("data") or ()),
+            live_cached=self.calculation_result.is_cached,
+            live_duration_ms=live_duration_ms,
+        )
+
+
+def compare_after_check(
+    team: Team, request: SeriesValuesShadowRequest, query_slot: Callable[[], AbstractContextManager[object]]
+) -> None:
+    """Runs a comparison a recorded check asked for in the slot `query_slot` gives, and records how it ended."""
+    started = time.monotonic()
+    try:
+        if not attempt_outlasts(SHADOW_BUILD_BUDGET_SECONDS + SHADOW_ATTEMPT_MARGIN_SECONDS):
+            # A build that starts without its budget left can outlive the attempt, and keep its query slot after it.
+            comparison = ShadowComparison(outcome="unavailable", reason="attempt_out_of_time")
+        else:
+            comparison = _compare_in(team, request, query_slot)
+    except CancelledError:
+        raise
+    except CHQueryErrorQueryWasCancelled:
+        # A query cancelled while the attempt runs on was cancelled by someone else, such as an operator.
+        if not attempt_outlasts(0):
+            raise
+        comparison = ShadowComparison(outcome="unavailable", reason="query_cancelled")
+    except Exception as err:
+        _capture(err, team.pk, request.alert_id)
+        comparison = ShadowComparison(outcome="error", reason=type(err).__name__)
+    _record(
+        team,
+        request.alert_id,
+        request.calculation_interval,
+        request.alert_kind,
+        "trends",
+        comparison,
+        duration_seconds=time.monotonic() - started,
+        live_cached=request.live_cached,
+        live_duration_ms=request.live_duration_ms,
+    )
+
+
+def _compare_in(
+    team: Team, request: SeriesValuesShadowRequest, query_slot: Callable[[], AbstractContextManager[object]]
+) -> ShadowComparison:
+    user = User.objects.filter(pk=request.created_by_id).first() if request.created_by_id is not None else None
+    try:
+        # The build and the read are ClickHouse queries, so they count against the caller's query cap.
+        with query_slot():
+            runner = effective_trends_runner(
+                team, TrendsQuery.model_validate(request.query), request.filters_override, user
+            )
+            precomputed = precomputed_series_values(runner, wait_timeout_seconds=SHADOW_BUILD_BUDGET_SECONDS)
+    except QuerySlotFull:
+        return ShadowComparison(outcome="unavailable", reason="no_query_slot")
+    return compare_precomputed_values(precomputed, [{"days": request.live_days, "data": request.live_values}])
+
+
+def _capture(err: Exception, team_id: int, alert_id: str) -> None:
+    capture_exception(
+        err, {"feature": "alerts", "phase": "series_values_shadow", "team_id": team_id, "alert_id": alert_id}
+    )
 
 
 # The shadow comparisons that the check in progress asked for. A build can take a minute, so a caller
-# that wants them collects them during the check and runs each one afterwards, in a query slot of its
-# own. Without a collector nothing is shadowed.
+# that wants them collects them during the check and runs each one after the check is recorded, in a
+# query slot of its own. Without a collector nothing is shadowed.
 _requested: ContextVar[list[ShadowComparisonRequest] | None] = ContextVar("series_values_shadow_requests", default=None)
 
 
@@ -244,7 +295,9 @@ def record_unsupported_insight_kind(alert: AlertConfiguration, insight_kind: str
         if _requested.get() is None or not is_series_values_precompute_enabled(alert.team):
             return
         _record(
-            alert,
+            alert.team,
+            str(alert.id),
+            alert.calculation_interval,
             "detector" if alert.detector_config else "threshold",
             insight_kind,
             ShadowComparison(outcome="unavailable", reason="unsupported_insight_kind"),
@@ -257,16 +310,18 @@ def record_unsupported_insight_kind(alert: AlertConfiguration, insight_kind: str
 
 
 def _record(
-    alert: AlertConfiguration,
-    alert_kind: AlertKind,
+    team: Team,
+    alert_id: str,
+    calculation_interval: str | None,
+    alert_kind: str,
     insight_kind: str,
     comparison: ShadowComparison,
     *,
     duration_seconds: float | None,
     live_cached: bool | None = None,
+    live_duration_ms: int | None = None,
 ) -> None:
     try:
-        team = alert.team
         posthoganalytics.capture(
             event=SHADOW_COMPARISON_EVENT,
             distinct_id=str(team.uuid),
@@ -277,17 +332,18 @@ def _record(
                 "buckets_missing": comparison.buckets_missing,
                 "max_abs_difference": comparison.max_abs_difference,
                 "features": list(comparison.features),
-                "alert_id": str(alert.id),
-                "calculation_interval": alert.calculation_interval,
+                "alert_id": alert_id,
+                "calculation_interval": calculation_interval,
                 "alert_kind": alert_kind,
                 "insight_kind": insight_kind,
                 "duration_ms": None if duration_seconds is None else round(duration_seconds * 1000),
                 "freshly_built": comparison.freshly_built,
                 "live_cached": live_cached,
+                "live_duration_ms": live_duration_ms,
             },
             groups=groups(team.organization, team),
         )
     except _CANCELLATION:
         raise
     except Exception:
-        logger.exception("alert_series_values_shadow_record_failed", team_id=alert.team_id, alert_id=str(alert.id))
+        logger.exception("alert_series_values_shadow_record_failed", team_id=team.pk, alert_id=alert_id)

@@ -30,8 +30,9 @@ import structlog
 
 from posthog.clickhouse.client.connection import ClickHouseUser
 from posthog.clickhouse.client.limit import ConcurrencyLimitExceeded, RateLimit
-from posthog.clickhouse.query_tagging import Feature, Product, tag_queries
+from posthog.clickhouse.query_tagging import Feature, Product, tag_queries, tags_context
 from posthog.errors import CH_TRANSIENT_ERRORS, QueryErrorCategory, classify_query_error
+from posthog.models.team import Team
 from posthog.query_cache.single_flight import skip_query_single_flight
 from posthog.schema_enums import AlertCalculationInterval
 from posthog.tasks.alerts.schedule_restriction import is_utc_datetime_blocked
@@ -52,11 +53,9 @@ from products.alerts.backend.evaluation.contract import AlertDataUnavailableErro
 from products.alerts.backend.evaluation.dispatcher import PerSeriesEvaluation, check_alert_per_series
 from products.alerts.backend.evaluation.query_slot import QuerySlotFull
 from products.alerts.backend.evaluation.series_values_shadow import (
-    SHADOW_ATTEMPT_MARGIN_SECONDS,
-    SHADOW_BUILD_BUDGET_SECONDS,
-    SHADOW_READ_MAX_SECONDS,
     ShadowComparisonRequest,
     collecting_shadow_comparisons,
+    compare_after_check,
 )
 from products.alerts.backend.facade.contracts import INSIGHT_EVENT_IDS_BY_INCIDENT_ACTION
 from products.alerts.backend.insight_alert_state_machine import (
@@ -85,6 +84,14 @@ from products.alerts.backend.platform_insight_alert import (
     insight_row_settings,
 )
 from products.alerts.backend.platform_investigation import with_investigation
+from products.alerts.backend.platform_series_values_shadow_detail import (
+    SHADOW_ATTEMPT_MARGIN_SECONDS,
+    SHADOW_BUILD_BUDGET_SECONDS,
+    SHADOW_READ_MAX_SECONDS,
+    SeriesValuesShadowInputs,
+    SeriesValuesShadowRequest,
+    with_shadow_requests,
+)
 from products.alerts_platform.backend.facade.api import (
     destination_hears_kind,
     due_check_ids,
@@ -435,16 +442,43 @@ def _shadow_query_slot(holder: str) -> Iterator[None]:
         release_evaluation_slot(holder, held_until=held_until, key=SHADOW_INFLIGHT_KEY)
 
 
-def _run_shadow_comparisons(comparisons: Sequence[ShadowComparisonRequest], check_slot: ClickHouseQuerySlot) -> None:
-    """Runs the stored series values comparisons that a check asked for, after its query slot is free.
+def _with_shadows(
+    outcome: PlatformAlertOutcome, comparisons: Sequence[ShadowComparisonRequest]
+) -> PlatformAlertOutcome:
+    """The outcome with the stored series values comparisons the check asked for, to run once it is recorded."""
+    requests: list[SeriesValuesShadowRequest] = []
+    for comparison in comparisons:
+        request = comparison.deferred(live_duration_ms=outcome.query_duration_ms)
+        if request is None:
+            continue
+        if outcome.groups:
+            requests.append(request)
+        else:
+            comparison.skip("outcome_without_groups", live_duration_ms=outcome.query_duration_ms)
+    return with_shadow_requests(outcome, tuple(requests))
+
+
+def compare_series_values_after_check(inputs: SeriesValuesShadowInputs, *, holder: str) -> None:
+    """Runs the stored series values comparisons a recorded check asked for.
 
     Each one takes a slot of its own from the shadows' share of the query pool, so its build and read stay
     inside the ClickHouse query cap and leave the rest of the pool to checks. It does not wait for one: a
     comparison decides nothing, so it is skipped when the share or the pool is full.
     """
-    holder = f"{check_slot.holder}:shadow"
-    for comparison in comparisons:
-        comparison.run(lambda: _shadow_query_slot(holder))
+    team = Team.objects.select_related("organization").filter(pk=inputs.team_id).first()
+    if team is None:
+        return
+    for request in inputs.requests:
+        with tags_context(
+            ch_user=ClickHouseUser.ALERTS_PLATFORM_INSIGHT,
+            team_id=team.pk,
+            client_query_id=f"{QUERY_ID_PREFIX}{holder}",
+            alert_config_id=request.alert_id,
+            product=Product.PRODUCT_ANALYTICS,
+            feature=Feature.ALERTING,
+            alert_calculation_interval=request.calculation_interval,
+        ):
+            compare_after_check(team, request, lambda: _shadow_query_slot(holder))
 
 
 def _stop_query(team_id: int, configuration_id: str, query_id: str) -> None:
@@ -810,11 +844,10 @@ def _decide(
     except Exception as error:
         return _query_failed(check, snapshot, alert, error, now=now)
     duration_ms = int((time.monotonic() - started_at) * 1000) - query_slot.waited_ms
-    _run_shadow_comparisons(shadow_comparisons, query_slot)
 
     if result.skipped_reason is not None:
-        return _skipped(check, snapshot, now=now)
-    return _verdict(
+        return _with_shadows(_skipped(check, snapshot, now=now), shadow_comparisons)
+    outcome = _verdict(
         check,
         snapshot,
         CheckInput(threshold_breached=bool(result.breaches)),
@@ -825,6 +858,7 @@ def _decide(
         check_detail=detector_detail(result) if alert.detector_config else None,
         breach_details=(result.triggered_metadata or {}).get("breach_details"),
     )
+    return _with_shadows(outcome, shadow_comparisons)
 
 
 def _broken(
@@ -957,9 +991,8 @@ def _decide_grouped(
     except Exception as error:
         return _query_failed(check, snapshot, alert, error, now=now)
     duration_ms = int((time.monotonic() - started_at) * 1000) - query_slot.waited_ms
-    _run_shadow_comparisons(shadow_comparisons, query_slot)
     if not isinstance(evaluated, PerSeriesEvaluation):
-        return _skipped(check, snapshot, now=now)
+        return _with_shadows(_skipped(check, snapshot, now=now), shadow_comparisons)
 
     decision = decide_groups(
         check,
@@ -1009,13 +1042,14 @@ def _decide_grouped(
             budget.charge(detail)
             verdicts.append(replace(verdict, group=replace(verdict.group, source_detail=detail)))
         decision = replace(decision, verdicts=tuple(verdicts))
-    return decision.as_outcome(
+    outcome = decision.as_outcome(
         configuration_id=check.id,
         evaluation_key=_evaluation_key(check, now),
         grouping=check.grouping,
         query_duration_ms=duration_ms,
         results_cut=evaluated.truncated,
     )
+    return _with_shadows(outcome, shadow_comparisons)
 
 
 def _firing_detail(

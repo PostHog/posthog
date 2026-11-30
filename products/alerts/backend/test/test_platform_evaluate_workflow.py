@@ -32,6 +32,12 @@ from products.alerts.backend.platform_investigation_detail import (
     InvestigationClaims,
     MetricsInvestigationRun,
 )
+from products.alerts.backend.platform_series_values_shadow_detail import (
+    SERIES_VALUES_SHADOW_WORKFLOW,
+    SeriesValuesShadowInputs,
+    SeriesValuesShadowRequest,
+    with_shadow_requests,
+)
 from products.alerts.backend.platform_source_cycle import PLATFORM_LLM_CHECKS
 from products.alerts.backend.temporal.platform_evaluate import (
     CHART_RENDER_FAILED,
@@ -55,6 +61,7 @@ from products.alerts.backend.temporal.platform_evaluate import (
     StopInsightQueriesInputs,
     evaluate_platform_insight_llm_check_activity,
 )
+from products.alerts.backend.temporal.platform_series_values_shadow import InsightAlertSeriesValuesShadowWorkflow
 from products.alerts_platform.backend.facade.contracts import (
     RECORD_OUTCOMES_ACTIVITY,
     AlertBatchKey,
@@ -821,3 +828,75 @@ async def test_a_recorded_firing_emits_its_inbox_signal_and_a_failed_send_keeps_
             breaches=("above 100",),
         ),
     )
+
+
+async def test_a_recorded_check_starts_its_series_values_comparison_without_recording_the_request(
+    environment: WorkflowEnvironment,
+) -> None:
+    scheduled: list[str] = []
+    recorded: list[SourceOutcomeInputs] = []
+    compared: list[SeriesValuesShadowInputs] = []
+    requested = SeriesValuesShadowRequest(
+        alert_id="legacy-alert",
+        calculation_interval="daily",
+        created_by_id=3,
+        alert_kind="threshold",
+        query={"kind": "TrendsQuery", "series": [{"kind": "EventsNode", "event": "signed_up"}]},
+        filters_override=None,
+        live_days=("2026-09-15", "2026-09-16"),
+        live_values=(4.0, 5.0),
+        live_cached=False,
+        live_duration_ms=120,
+    )
+    outcome = _outcome(ADMITTED[0], AlertEventKind.CHECK, "not_firing")
+    outcome = replace(outcome, groups=(replace(outcome.groups[0], source_detail={"value": 5.0}),))
+
+    @activity.defn(name="plan_platform_insight_checks_activity")
+    async def plan(inputs: InsightBatchPlanInputs) -> list[AdmittedInsightCheck]:
+        return [] if inputs.exclude else [AdmittedInsightCheck(configuration_id=ADMITTED[0], owned_by_platform=True)]
+
+    @activity.defn(name="evaluate_platform_insight_check_activity")
+    async def evaluate(inputs: InsightCheckInputs) -> SourceBatchEvaluation | None:
+        return SourceBatchEvaluation(outcomes=(with_shadow_requests(outcome, (requested,)),), deliveries=())
+
+    @activity.defn(name=RECORD_OUTCOMES_ACTIVITY)
+    async def record(inputs: SourceOutcomeInputs) -> int:
+        scheduled.append("record")
+        recorded.append(inputs)
+        return len(inputs.outcomes)
+
+    @activity.defn(name="compare_platform_insight_series_values_activity")
+    async def compare(inputs: SeriesValuesShadowInputs) -> None:
+        scheduled.append("compare")
+        compared.append(inputs)
+
+    async with Worker(
+        environment.client,
+        task_queue=QUEUE,
+        workflows=[InsightAlertPlatformEvaluateWorkflow, InsightAlertSeriesValuesShadowWorkflow],
+        activities=[plan, evaluate, record, compare],
+        workflow_runner=UnsandboxedWorkflowRunner(),
+    ):
+        result = await environment.client.execute_workflow(
+            InsightAlertPlatformEvaluateWorkflow.run,
+            SourceEvaluationInputs(
+                source=SourceKind.INSIGHT,
+                cutoff="2026-09-16T10:00:00+00:00",
+                batch_key=AlertBatchKey(team_id=1, slot="2026-09-16T10:00:00+00:00"),
+            ),
+            id=f"test-{uuid.uuid4()}",
+            task_queue=QUEUE,
+        )
+        shadow = environment.client.get_workflow_handle(
+            f"{SERIES_VALUES_SHADOW_WORKFLOW}-{ADMITTED[0]}-{outcome.evaluation_key}"
+        )
+        await shadow.result()
+
+    assert result == 1
+    assert scheduled == ["record", "compare"]
+    assert [group.source_detail for group in recorded[0].outcomes[0].groups] == [{"value": 5.0}]
+    assert compared == [
+        SeriesValuesShadowInputs(
+            team_id=1, configuration_id=ADMITTED[0], evaluation_key=outcome.evaluation_key, requests=(requested,)
+        )
+    ]
