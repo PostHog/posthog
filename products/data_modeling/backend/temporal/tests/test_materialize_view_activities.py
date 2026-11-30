@@ -1082,6 +1082,11 @@ class TestNodeSuspension:
             "failed to execute: HTTPSConnectionPool(host='trino.example.com', port=443): Max retries exceeded with "
             "url: /v1/statement (Caused by ProxyError('Cannot connect to proxy.', OSError('Tunnel connection "
             "failed: 407 Request rejected by proxy')))",
+            "failed to execute: HTTPSConnectionPool(host='trino.example.com', port=443): Max retries exceeded with "
+            "url: /v1/statement (Caused by NewConnectionError('Failed to establish a new connection: "
+            "[Errno 111] Connection refused'))",
+            "failed to execute: HTTPSConnectionPool(host='trino.example.com', port=443): Max retries exceeded with "
+            "url: /v1/statement (Caused by ConnectTimeoutError('Connection to trino.example.com timed out.'))",
             "Managed warehouse shadow activity did not finalize: Activity cancelled",
         ],
     )
@@ -1198,6 +1203,11 @@ class TestNodeSuspension:
             "out: s3.example.com:443: While executing Remote. (NETWORK_ERROR)",
             "ClickHouseError: Code: 210. DB::Exception: Received from [host]. DB::Exception: Connection reset by peer, "
             "while reading from socket (10.0.0.3:443): While executing Remote. (NETWORK_ERROR)",
+            "failed to execute: HTTPSConnectionPool(host='trino.example.com', port=443): Read timed out. "
+            "(read timeout=300)",
+            "failed to execute: HTTPSConnectionPool(host='trino.example.com', port=443): Max retries exceeded with "
+            "url: /v1/statement (Caused by ReadTimeoutError(\"HTTPSConnectionPool(host='trino.example.com', "
+            'port=443): Read timed out. (read timeout=300)"))',
         ],
     )
     async def test_suspends_when_the_query_itself_fails(self, ateam, anode, asaved_query, adag, query_error):

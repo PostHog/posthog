@@ -135,8 +135,10 @@ TRINO_INFRA_ERROR_PATTERN = re.compile(
     r"|error 403: b'This tenant is not admitted to the pool yet"
     # gateway failures do not identify model faults, so they must not count toward suspension
     r"|error 50[234]:"
-    # the Trino client could not submit the statement, so no cluster received the query
-    r"|failed to execute: HTTPSConnectionPool\("
+    # the Trino client failed to connect while it submitted the statement, so no cluster received the
+    # query. A read timeout comes later, when the cluster may already hold the statement.
+    r"|failed to execute: HTTPSConnectionPool\([^)]*\): Max retries exceeded with url: /v1/statement "
+    r"\(Caused by (?:ProxyError|NewConnectionError|ConnectTimeoutError)\("
 )
 
 # A broken link between two ClickHouse nodes. A shard rethrows its own NETWORK_ERROR, such as an
