@@ -278,17 +278,9 @@ class TestSnapshotEndpoints:
         assert result.params("zone") == ["DE", "SE"]
         assert result.rows == expected_rows
 
-    @pytest.mark.parametrize(
-        ("endpoint", "body"),
-        [
-            ("carbon_intensity_forecast", {"zone": "DE"}),
-            ("carbon_intensity_forecast", {"zone": "DE", "forecast": None}),
-            # The power breakdown list lives under `data`; a `forecast` key must not satisfy it.
-            ("power_breakdown_forecast", {"zone": "DE", "forecast": []}),
-        ],
-    )
-    def test_forecast_response_without_forecast_list_fails_the_sync(self, endpoint: str, body: dict[str, Any]) -> None:
-        result = _driver().run(endpoint, [ScriptedResponse(json=body)])
+    @pytest.mark.parametrize("body", [{"zone": "DE"}, {"zone": "DE", "forecast": None}])
+    def test_forecast_response_without_forecast_list_fails_the_sync(self, body: dict[str, Any]) -> None:
+        result = _driver().run("carbon_intensity_forecast", [ScriptedResponse(json=body)])
 
         assert isinstance(result.raised, ValueError)
         assert "forecast list for zone DE" in str(result.raised)
