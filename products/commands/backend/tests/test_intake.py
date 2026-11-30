@@ -132,16 +132,17 @@ def test_parse_command_strips_characters_that_hide_or_reorder_text() -> None:
 
 
 @pytest.mark.parametrize(
-    "app,app_slug",
+    "body,app,app_slug",
     [
-        (None, ""),
-        ({"id": 1, "slug": "some-agent"}, "some-agent"),
+        ("@posthog qa signup flow", None, ""),
+        ("Ran the checks.\n\n@posthog qa signup flow", None, ""),
+        ("  @posthog qa signup flow\n", {"id": 1, "slug": "some-agent"}, "some-agent"),
     ],
 )
 def test_read_comment_command_copies_identifiers_and_the_command_only(
-    app: dict[str, Any] | None, app_slug: str
+    body: str, app: dict[str, Any] | None, app_slug: str
 ) -> None:
-    payload = _payload("@posthog qa signup flow", comment={"performed_via_github_app": app})
+    payload = _payload(body, comment={"performed_via_github_app": app})
 
     assert read_comment_command(payload) == CommentCommandRequest(
         installation_id="99",
@@ -166,6 +167,16 @@ def test_read_comment_command_copies_identifiers_and_the_command_only(
         (_payload(comment={"user": {"id": 1, "login": "posthog[bot]", "type": "Bot"}}), "bot_author"),
         (_payload(comment={"user": {"id": 1, "login": "helper[bot]", "type": "User"}}), "bot_author"),
         (_payload(comment={"performed_via_github_app": {"id": 1}}), "malformed"),
+        # An app's summary that mentions a command is not a request, so nothing is queued.
+        (
+            _payload("Ran the checks.\n\n@posthog stamp", comment={"performed_via_github_app": {"slug": "some-agent"}}),
+            "no_command",
+        ),
+        (
+            _payload("@posthog stamp\nThen merge it.", comment={"performed_via_github_app": {"slug": "some-agent"}}),
+            "no_command",
+        ),
+        (_payload("**@posthog stamp**", comment={"performed_via_github_app": {"slug": "some-agent"}}), "no_command"),
         (_payload(comment={"author_association": "CONTRIBUTOR"}), "untrusted_association"),
         (_payload(comment={"author_association": "NONE"}), "untrusted_association"),
         (_payload(repository={"full_name": "acme/widgets/../../orgs"}), "malformed"),

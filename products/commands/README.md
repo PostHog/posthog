@@ -193,6 +193,7 @@ So a command can only do what the requester could already do in PostHog, and a c
 - **Which projects.** Only projects whose GitHub integration uses the installation the comment came from, in the `github-commands` rollout.
 - **What the person typed.** Only a new comment counts, so an edit cannot turn a reviewed comment into a command. Comments by bots never run a command, and that covers PostHog's own replies.
 - **What an app posted.** A GitHub App, such as a coding agent, can post a comment with a person's token. The person is the requester, and every check above runs on them.
+  - The whole comment, trimmed, must be the one command line. Anything else from an app, such as a summary that mentions a command, counts as no command and gets no reply.
   - The comment runs only a command whose declaration sets `accepts_app_authored`, and only with arguments marked `trusted_from_app`. Free text is not trusted from an app by default, because the app could pass its own words to another agent or to Slack as the person's instruction. `--allow-broadcast` and `--enqueue` are not trusted either, because they reach Slack and the merge queue.
   - A refusal gets a reply that says to type the command or use the PostHog MCP, so an agent does not read silence as success.
   - A comment posted through the PostHog GitHub App or the Stamphog App never runs and gets no reply, so PostHog's own agents cannot start more PostHog work. The channel matches the app's slug. When `GITHUB_APP_SLUG` is not set, every app counts as PostHog's.

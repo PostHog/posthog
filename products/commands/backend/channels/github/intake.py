@@ -12,7 +12,7 @@ from typing import Literal
 from posthog.dataclasses import frozen
 
 from ...logic.commands import REPOSITORY_NAME_RE
-from .parsing import AmbiguousCommand, ParsedCommand, parse_command
+from .parsing import AmbiguousCommand, ParsedCommand, is_bare_command, parse_command
 
 # GitHub's `author_association` for people with a standing relationship to the repository.
 # Outside contributors never get past this filter, so they cannot spend the task queue.
@@ -69,6 +69,10 @@ def read_comment_command(payload: Mapping[str, object]) -> CommentCommandRequest
     body = comment.get("body")
     parsed = parse_command(body) if isinstance(body, str) else None
     if parsed is None:
+        return Dropped(reason="no_command")
+    if comment.get("performed_via_github_app") and not (isinstance(body, str) and is_bare_command(body)):
+        # An agent's summary can mention a command on a line of its own. Only a comment that is the
+        # command alone counts as a request, and the rest is dropped without a reply.
         return Dropped(reason="no_command")
 
     author = _mapping(comment.get("user"))
