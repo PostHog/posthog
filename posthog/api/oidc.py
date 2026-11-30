@@ -7,6 +7,7 @@ from unicodedata import category, normalize
 from urllib.parse import urlsplit
 
 from django.core.exceptions import ValidationError
+from django.http import QueryDict
 
 import jwt
 import idna
@@ -51,6 +52,7 @@ OIDC_AUTHENTICATION_TTL_SECONDS = 30 * 60
 
 
 OIDC_FETCH_TIMEOUT_SECONDS = 10
+AUTHORIZATION_RESPONSE_ISS_SUPPORTED = "authorization_response_iss_parameter_supported"
 
 
 @frozen
@@ -75,6 +77,37 @@ class MultitenantOIDCAuth(OpenIdConnectAuth):
             raise AuthFailed(self, "This sign-in took too long. Start it again.")
         self.authentication_started_at = int(time.time())
         return super().auth_complete(*args, **kwargs)
+
+    def validate_state(self) -> str | None:
+        state = super().validate_state()
+        self._validate_authorization_response_issuer()
+        return state
+
+    def process_error(self, data: dict[str, Any]) -> None:
+        if data is self.data and (data.get("error") or "denied" in data):
+            self.validate_state()
+        super().process_error(data)
+
+    def _validate_authorization_response_issuer(self) -> None:
+        discovery = self.discovery_document
+        expected_issuer = discovery["issuer"]
+        initiated_issuer = self.strategy.session_get("oidc_authorization_issuer")
+        required = discovery.get(AUTHORIZATION_RESPONSE_ISS_SUPPORTED, False) or self.strategy.session_get(
+            "oidc_authorization_iss_required", False
+        )
+        issuers = (
+            self.data.getlist("iss")
+            if isinstance(self.data, QueryDict)
+            else [self.data["iss"]]
+            if "iss" in self.data
+            else []
+        )
+        if initiated_issuer is not None and initiated_issuer != expected_issuer:
+            raise AuthFailed(self, "Your sign-in provider changed. Start the sign-in again.")
+        if not issuers and required:
+            raise AuthFailed(self, "Your sign-in provider did not identify itself. Start the sign-in again.")
+        if issuers and issuers != [expected_issuer]:
+            raise AuthFailed(self, "The sign-in response came from a different provider. Start the sign-in again.")
 
     def _normalized_authorization_code(self) -> str | None:
         """Canonicalize the replay key while preserving the provider code's existing whitespace trim."""
@@ -174,7 +207,12 @@ class MultitenantOIDCAuth(OpenIdConnectAuth):
         self.strategy.session_set("oidc_email", email)
         self.strategy.session_set("oidc_organization_id", str(configs[0].organization_id))
         self.strategy.session_set("oidc_started_at", int(time.time()))
-        return super().auth_url()
+        url = super().auth_url()
+        self.strategy.session_set("oidc_authorization_issuer", self.discovery_document["issuer"])
+        self.strategy.session_set(
+            "oidc_authorization_iss_required", self.discovery_document.get(AUTHORIZATION_RESPONSE_ISS_SUPPORTED, False)
+        )
+        return url
 
     def oidc_endpoint(self) -> str:
         return self.identity_provider_config.oidc_issuer_url.rstrip("/")
@@ -198,6 +236,10 @@ class MultitenantOIDCAuth(OpenIdConnectAuth):
         configured_issuer = self.identity_provider_config.oidc_issuer_url
         if not isinstance(issuer, str) or issuer.rstrip("/") != configured_issuer.rstrip("/"):
             raise AuthFailed(self, "The OIDC discovery issuer does not match the configured issuer.")
+        if "?" in issuer or "#" in issuer or not issuer.startswith("https://"):
+            raise AuthFailed(self, "The sign-in provider returned an invalid issuer URL.")
+        if not isinstance(document.get(AUTHORIZATION_RESPONSE_ISS_SUPPORTED, False), bool):
+            raise AuthFailed(self, "The sign-in provider returned invalid issuer support metadata.")
         for field in ("authorization_endpoint", "token_endpoint", "jwks_uri"):
             endpoint = document.get(field)
             if not isinstance(endpoint, str) or urlsplit(endpoint).scheme != "https":
