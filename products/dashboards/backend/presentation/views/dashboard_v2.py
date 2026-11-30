@@ -106,7 +106,8 @@ class QueryBatchPropertySerializer(serializers.Serializer):
         max_length=40, help_text="A PostHog property operator, such as `exact`, `is_not` or `icontains`."
     )
     value = serializers.ListField(
-        child=serializers.CharField(max_length=1000),
+        # A property value is matched exactly, so surrounding spaces and an empty string are kept as sent.
+        child=serializers.CharField(max_length=1000, trim_whitespace=False, allow_blank=True),
         required=False,
         max_length=100,
         help_text="The values the operator compares against. Left out for `is_set` and `is_not_set`.",

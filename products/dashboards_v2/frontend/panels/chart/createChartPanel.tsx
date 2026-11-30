@@ -16,6 +16,7 @@ import { chartMenuActions } from './chartMenuActions'
 import { type ChartBackgroundColor, ChartPanel, hasNoTimes, hasNoValues, shownFramesOf } from './ChartPanel'
 import { ChartSampleData } from './ChartSampleData'
 import { type ChartConfig, chartSpec } from './chartSpec'
+import { categoriesFromFrames } from './data/frameShapes'
 import { framesToCsv } from './data/framesToCsv'
 import { AreaLoading } from './viz/area/AreaLoading'
 import { areaSpec } from './viz/area/areaSpec'
@@ -92,7 +93,14 @@ const FlameGraphViz = lazyWithRetry(() =>
 export const DEFAULT_VIZ_TYPES: VizDefinition[] = [
     defineViz({ ...metricSpec, Component: MetricViz, Loading: MetricLoading }),
     defineViz({ ...lineSpec, Component: LineViz, Loading: LineLoading, isEmpty: hasNoTimes }),
-    defineViz({ ...barSpec, Component: BarViz, Loading: BarLoading, isEmpty: hasNoTimes }),
+    defineViz({
+        ...barSpec,
+        Component: BarViz,
+        Loading: BarLoading,
+        // Horizontal bars draw categories, which have no time field.
+        isEmpty: (frames, options) =>
+            options.orientation === 'horizontal' ? categoriesFromFrames(frames).length === 0 : hasNoTimes(frames),
+    }),
     defineViz({ ...areaSpec, Component: AreaViz, Loading: AreaLoading, isEmpty: hasNoTimes }),
     defineViz({ ...comboSpec, Component: ComboViz, Loading: BarLoading, isEmpty: hasNoTimes }),
     defineViz({ ...pieSpec, Component: PieViz, Loading: PieLoading }),

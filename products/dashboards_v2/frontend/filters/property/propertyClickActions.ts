@@ -1,11 +1,12 @@
 import { PropertyOperator } from '~/types'
 
 import type { MenuAction } from '../../menu/menuAction'
-import type { FilterControls } from '../filtersContext'
+import { type FilterControls, filterValue } from '../filtersContext'
 import { PROPERTY_FILTER_TYPE, type PropertyFilterConfig, type PropertyFilterValue } from './propertyFilterSpec'
 
 // PostHog's stand-in for a missing breakdown value, which no property filter can match.
 const BREAKDOWN_PLACEHOLDER_PREFIX = '$$_posthog_breakdown_'
+const HISTOGRAM_BUCKET = /^\[-?[\d.e+-]+,\s*-?[\d.e+-]+\]$/
 
 export function propertyClickAction(
     mode: 'filter-to' | 'exclude',
@@ -14,7 +15,9 @@ export function propertyClickAction(
 ): MenuAction | null {
     const key = labels?.breakdown
     const value = labels?.breakdown_value
-    if (!key || value === undefined || value.startsWith(BREAKDOWN_PLACEHOLDER_PREFIX) || !filters) {
+    // A histogram bucket such as `[10,17.5]` is a range, which an exact property match would never find.
+    const isBucket = HISTOGRAM_BUCKET.test(value ?? '')
+    if (!key || value === undefined || isBucket || value.startsWith(BREAKDOWN_PLACEHOLDER_PREFIX) || !filters) {
         return null
     }
     // Frames from older results carry no `breakdown_type`, so those match on the property name alone.
@@ -23,7 +26,7 @@ export function propertyClickAction(
         const config = candidate.config as PropertyFilterConfig
         return candidate.type === PROPERTY_FILTER_TYPE && config.key === key && (!source || config.source === source)
     })
-    const current = filter ? ((filters.values[filter.id] as PropertyFilterValue | undefined) ?? []) : []
+    const current = filter ? ((filterValue(filters.values, filter.id) as PropertyFilterValue | undefined) ?? []) : []
     const next: PropertyFilterValue =
         mode === 'filter-to'
             ? [{ operator: PropertyOperator.Exact, value: [value] }]

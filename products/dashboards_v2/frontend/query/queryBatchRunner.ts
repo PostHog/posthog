@@ -76,6 +76,10 @@ function batchTarget(request: QueryRequest, index: number): QueryBatchRequestApi
     }
 }
 
+// The query batch endpoint's limits on a property filter's values.
+const MAX_PROPERTY_VALUES = 100
+const MAX_VALUE_LENGTH = 1000
+
 const NO_VALUE_OPERATORS: string[] = [PropertyOperator.IsSet, PropertyOperator.IsNotSet]
 
 function batchProperties({
@@ -237,9 +241,10 @@ async function runBatch(
     unanswered.forEach((pending) => pending.reject(error))
 }
 
-// The server runs a query once per batch however many panels repeat it, whatever their legends.
+// The server runs a query once per batch however many panels repeat it, whatever their legends. Its filters make it a
+// different query.
 function dedupKey(request: QueryRequest): string {
-    return JSON.stringify([request.query, request.time ?? null])
+    return JSON.stringify([request.query, request.time ?? null, batchProperties(request)])
 }
 
 // The server runs PromQL and LogQL first, so these answer early.
@@ -396,6 +401,15 @@ export function createQueryBatchRunner(teamId: number, options: QueryBatchRunner
             const project = request.project ?? teamId
             if (project !== teamId && !options.allowsProject?.(project)) {
                 reject(new Error(PROJECT_NOT_ALLOWED_ERROR))
+                return
+            }
+            const tooLong = batchProperties(request).find(
+                ({ value }) =>
+                    (value?.length ?? 0) > MAX_PROPERTY_VALUES || value?.some((one) => one.length > MAX_VALUE_LENGTH)
+            )
+            if (tooLong) {
+                // The endpoint rejects the whole batch for one filter past its limits, so only this chart fails.
+                reject(new Error(`The filter on ${tooLong.key} has too many values, or one that is too long, to run.`))
                 return
             }
             const pending: Pending = {

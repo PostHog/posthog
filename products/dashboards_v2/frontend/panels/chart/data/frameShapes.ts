@@ -9,7 +9,7 @@ import type {
 } from '@posthog/quill-charts'
 
 import type { DataFrame } from '../../../query/queryTypes'
-import { fieldValues, seriesNames, timeOf, timeSeriesFromFrames } from './timeSeriesFrames'
+import { fieldValues, seriesNames, timeKey, timeOf, timeSeriesFromFrames } from './timeSeriesFrames'
 
 type FieldType = DataFrame['fields'][number]['type']
 
@@ -145,6 +145,20 @@ export function boxPlotFromFrames(frames: DataFrame[]): { labels: string[]; seri
             },
         ],
     }
+}
+
+/** Whether `slopeFromFrames` finds two ends, without building the aligned series. */
+export function hasSlopeEnds(frames: DataFrame[]): boolean {
+    const measured = new Set<string>()
+    for (const frame of frames) {
+        const values = fieldValues(frame, 'number')
+        for (const [index, time] of fieldValues(frame, 'time').entries()) {
+            if (Number.isFinite(values[index]) && measured.add(timeKey(time)).size >= 2) {
+                return true
+            }
+        }
+    }
+    return false
 }
 
 export function slopeFromFrames(frames: DataFrame[]): { labels: string[]; series: Series[] } {

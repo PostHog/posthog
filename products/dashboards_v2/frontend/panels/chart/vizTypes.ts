@@ -36,7 +36,7 @@ export type ChartStates<Options = unknown> = {
     /** Shown while the host has no real data. By default, the chart is drawn from made-up frames with a "Sample data" tag. */
     SampleData?: ComponentType<{ options: Options }>
     /** Whether a result has nothing to draw. By default, a result is empty when no frame has any values. */
-    isEmpty?: (frames: DataFrame[]) => boolean
+    isEmpty?: (frames: DataFrame[], options: Options) => boolean
 }
 
 export type VizProps<Options> = {

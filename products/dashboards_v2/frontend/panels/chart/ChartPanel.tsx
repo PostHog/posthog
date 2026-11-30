@@ -242,7 +242,7 @@ function ChartData({
         >
             <TargetFailures failures={result.failures} />
             <IgnoredOverrides count={ignoredOverrides} />
-            {isEmpty(result.frames) ? (
+            {isEmpty(result.frames, options) ? (
                 <Empty options={options} />
             ) : (
                 <FilterControlsContext.Provider value={vizControls}>
