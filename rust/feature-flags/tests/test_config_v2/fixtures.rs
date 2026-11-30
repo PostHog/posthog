@@ -458,7 +458,7 @@ fn released_schema_and_registry_match_the_parser_contract() {
     for prop_type in registry["property_types"].as_array().unwrap() {
         let mut document = config();
         document["rules"][0]["targeting"]["properties"] =
-            json!([{"key": "example", "type": prop_type}]);
+            json!([{"key": "example", "type": prop_type, "value": "example"}]);
         let flag = read(document);
         if prop_type == "person" {
             assert!(result(&flag).is_ok());
