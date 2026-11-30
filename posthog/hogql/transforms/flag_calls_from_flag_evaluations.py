@@ -239,7 +239,8 @@ def swap_flag_calls(
     The resolver runs this on the body of each saved view that it inlines, with `scope` naming that view for the
     error. The check of resolved filters skips the joins of a view's body in the enclosing query, because the swap of
     that body already checked them. A top-level query raises when it reads a view whose resolved body still reads
-    only flag calls from `events`, such as a body that filters with `matchesAction`.
+    only flag calls from `events`, such as a body that filters with `matchesAction`. It also raises when it reads an
+    expression field whose expansion names `$feature_flag_called` and reads the `event` of an `events` scan.
 
     Before any rule reads the query, each `matchesAction` call on an `events` scan becomes the condition of its
     action, as the resolver would expand it. The rules then see the events that the action names. `enclosing_ctes`
@@ -271,6 +272,15 @@ def swap_flag_calls(
         if unswapped_view is not None:
             raise flag_calls_only_in_flag_evaluations_error(
                 f"it reads the saved view {unswapped_view}, which reads them from events"
+            )
+        expression_field = (
+            expression_field_reading_flag_calls_from_events(swap.resolved)
+            if database.has_saved_expression_fields()
+            else None
+        )
+        if expression_field is not None:
+            raise flag_calls_only_in_flag_evaluations_error(
+                f"it reads the field {expression_field}, which reads them from events"
             )
     return swap
 
@@ -1724,6 +1734,70 @@ class _FlagCallViewFinder(SyntaxVisitor):
         self.view = outer
 
 
+def expression_field_reading_flag_calls_from_events(resolved: ast.AST) -> str | None:
+    """The name of an expression field whose expansion in `resolved` names `$feature_flag_called` and reads the
+    `event` of an `events` scan, or None.
+
+    The resolver expands an expression field, such as a saved `DataWarehouseExpression`, after the swap and the union
+    read the query text, so neither of them moves the scan that the expansion reads. A scan that they did move reads
+    another table and does not count. The check does not read how the expansion uses the constant: a query can negate a
+    field that excludes flag calls, and the result then selects them.
+    """
+    finder = _ExpressionFieldFlagCallFinder()
+    finder.visit(resolved)
+    return finder.found
+
+
+class _ExpressionFieldFlagCallFinder(SyntaxVisitor):
+    def __init__(self) -> None:
+        super().__init__()
+        self.found: str | None = None
+
+    def visit(self, node: ast.AST | None) -> None:
+        if self.found is None:
+            super().visit(node)
+
+    def visit_alias(self, node: ast.Alias) -> None:
+        # The resolver expands an expression field into a hidden alias named after the field. Its other hidden aliases
+        # wrap a single field, which holds no constant. A nested expansion lies inside the outer one, so the walk checks
+        # only the outermost hidden alias, and the error names the outer field.
+        if not node.hidden:
+            super().visit_alias(node)
+            return
+        reads = _ExpansionReads()
+        reads.visit(node.expr)
+        if reads.names_flag_calls and reads.reads_events_event:
+            self.found = node.alias
+
+
+class _ExpansionReads(SyntaxVisitor):
+    """Whether an expansion names `$feature_flag_called` and reads the `event` of an `events` scan. It skips the body of
+    a saved view that names `$feature_flag_called`, because the view's own swap moves that body, and the view check
+    raises when the swap cannot. The swap never reads a view body that does not name it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.names_flag_calls = False
+        self.reads_events_event = False
+
+    def visit(self, node: ast.AST | None) -> None:
+        if not (self.names_flag_calls and self.reads_events_event):
+            super().visit(node)
+
+    def visit_select_query(self, node: ast.SelectQuery) -> None:
+        if node.view_name is None or not names_flag_called_event(node):
+            super().visit_select_query(node)
+
+    def visit_constant(self, node: ast.Constant) -> None:
+        self.names_flag_calls = self.names_flag_calls or _names_flag_called_to_swap(node.value)
+
+    def visit_field(self, node: ast.Field) -> None:
+        field_type = event_field_type(node)
+        self.reads_events_event = self.reads_events_event or (
+            field_type is not None and _is_events_table_type(field_type.table_type)
+        )
+
+
 def _reads_only_flag_calls_from_events(node: ast.SelectQuery) -> bool:
     # `_reads_events_table` tells a CTE from the table by its resolved type.
     scan = EventsScan.of(node, lambda: True, frozenset())
@@ -1736,5 +1810,14 @@ def _reads_only_flag_calls_from_events(node: ast.SelectQuery) -> bool:
 
 def _reads_events_table(join: ast.JoinExpr) -> bool:
     """Whether a resolved FROM reads the events table, rather than a CTE named `events`."""
-    table_type = unwrap_table_alias_type(join.type)
+    return _is_events_table_type(join.type)
+
+
+def _is_events_table_type(table_type: ast.Type | None) -> bool:
+    table_type = unwrap_table_alias_type(table_type)
+    if isinstance(table_type, ast.LazyJoinType):
+        join_table = table_type.lazy_join.join_table
+        if isinstance(join_table, str):
+            return join_table in EVENTS_NAMES
+        return isinstance(join_table, EventsTable)
     return isinstance(table_type, ast.TableType) and isinstance(table_type.table, EventsTable)

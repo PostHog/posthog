@@ -18,12 +18,16 @@ from posthog.hogql.test.utils import json_dynamic_read_sql
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.scoping import team_scope
 
+from products.actions.backend.facade.testing import create_action
 from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
 from products.data_tools.backend.models.expression import DataWarehouseExpression
+from products.data_tools.backend.models.join import DataWarehouseJoin
 from products.data_warehouse.backend.presentation.views.expression import (
     MAX_EXPRESSION_LENGTH,
     DataWarehouseExpressionSerializer,
 )
+from products.feature_flags.backend.facade.enums import FlagEvaluationsMode
+from products.feature_flags.backend.models.organization_feature_flags_config import OrganizationFeatureFlagsConfig
 from products.warehouse_sources.backend.facade.models import DataWarehouseTable, ExternalDataSource
 
 
@@ -76,6 +80,103 @@ class TestExpressionApi(APIBaseTest):
         response = self._create(table_name=table_name, field_name=field_name, expression=expression)
         self.assertEqual(response.status_code, 400, response.content)
         self.assertEqual(DataWarehouseExpression.objects.for_team(self.team.pk).count(), 0)
+
+    @parameterized.expand(
+        [
+            ("equals", "event = '$feature_flag_called'"),
+            ("in_list", "event IN ('$pageview', '$feature_flag_called')"),
+            ("not_equals", "event != '$feature_flag_called'"),
+            ("has", "has(['$feature_flag_called'], event)"),
+            ("subquery", "(SELECT count() FROM events WHERE event = '$feature_flag_called')"),
+            ("through_an_unfiltered_view", "(SELECT count() FROM event_names WHERE event = '$feature_flag_called')"),
+            ("through_another_field", "event_name = '$feature_flag_called'"),
+            ("action", None),
+        ]
+    )
+    def test_expression_selecting_flag_calls_rejected(self, _name: str, expression: str | None) -> None:
+        self.assertEqual(self._create(field_name="event_name", expression="event").status_code, 201)
+        DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="event_names",
+            query={"kind": "HogQLQuery", "query": "SELECT event FROM events"},
+            columns={"event": {"hogql": "StringDatabaseField", "clickhouse": "String", "valid": True}},
+            created_by=self.user,
+        )
+        if expression is None:
+            action = create_action(team=self.team, name="flag calls", steps_json=[{"event": "$feature_flag_called"}])
+            expression = f"matchesAction({action.id})"
+
+        response = self._create(field_name="is_flag_call", expression=expression)
+
+        self.assertEqual(response.status_code, 400, response.content)
+        self.assertIn("posthog.flag_evaluations", response.json()["detail"])
+
+    def test_expression_that_reads_flag_calls_can_be_soft_deleted_once_they_leave_events(self) -> None:
+        OrganizationFeatureFlagsConfig.objects.update_or_create(
+            organization=self.organization,
+            defaults={"flag_evaluations_mode": FlagEvaluationsMode.FLAG_EVALUATIONS_ONLY},
+        )
+        expression = DataWarehouseExpression.objects.for_team(self.team.pk).create(
+            team=self.team, table_name="events", field_name="is_flag_call", expression="event = '$feature_flag_called'"
+        )
+
+        response = self.client.patch(
+            f"/api/environments/{self.team.id}/warehouse_expressions/{expression.id}/", {"deleted": True}
+        )
+
+        self.assertEqual(response.status_code, 200, response.content)
+
+        restore = self.client.patch(
+            f"/api/environments/{self.team.id}/warehouse_expressions/{expression.id}/", {"deleted": False}
+        )
+
+        self.assertEqual(restore.status_code, 400, restore.content)
+
+    @parameterized.expand(
+        [
+            ("through_a_saved_view", "(SELECT n FROM calls)"),
+            ("without_reading_event", "properties.$feature_flag = '$feature_flag_called'"),
+        ]
+    )
+    def test_expression_naming_flag_calls_allowed(self, _name: str, expression: str) -> None:
+        DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="calls",
+            query={
+                "kind": "HogQLQuery",
+                "query": "SELECT count() AS n FROM events WHERE event = '$feature_flag_called'",
+            },
+            columns={"n": {"hogql": "IntegerDatabaseField", "clickhouse": "Int64", "valid": True}},
+            created_by=self.user,
+        )
+
+        response = self._create(field_name="flag_call_value", expression=expression)
+
+        self.assertEqual(response.status_code, 201, response.content)
+
+    def test_expression_reading_event_through_a_join_to_another_table_allowed(self) -> None:
+        DataWarehouseTable.objects.create(
+            team=self.team,
+            name="remote_calls",
+            format="Parquet",
+            url_pattern="https://bucket.s3.amazonaws.com/remote_calls/*.parquet",
+            columns={
+                "login": {"hogql": "StringDatabaseField", "clickhouse": "String", "valid": True},
+                "event": {"hogql": "StringDatabaseField", "clickhouse": "String", "valid": True},
+            },
+        )
+        DataWarehouseJoin.objects.create(
+            team=self.team,
+            source_table_name="persons",
+            source_table_key="properties.login",
+            joining_table_name="remote_calls",
+            joining_table_key="login",
+            field_name="remote_calls",
+        )
+
+        response = self._create(table_name="persons", field_name="remote_event", expression="remote_calls.event")
+
+        self.assertEqual(response.status_code, 201, response.content)
 
     def _view(self, name: str, *, materialized: bool = False, deleted: bool = False) -> DataWarehouseSavedQuery:
         columns = {"one": {"hogql": "IntegerDatabaseField", "clickhouse": "Int64", "valid": True}}

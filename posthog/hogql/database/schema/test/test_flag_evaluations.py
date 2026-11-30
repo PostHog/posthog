@@ -105,10 +105,63 @@ def _create_flag_calls_expression(team: Team) -> str:
     DataWarehouseExpression.objects.for_team(team.pk).create(
         team=team, table_name="events", field_name="flag_calls", expression=f"({FLAG_CALLS_AFTER_A_JOIN})"
     )
-    # The transform runs only when the query text names $feature_flag_called. The expression body is not part of that
-    # text. Without this filter, the transform skips the query. The test would then pass even if record_added stopped
-    # working.
+    # This filter names $feature_flag_called in the query text, so the second pass over resolved filters runs. That pass
+    # skips the expression's subquery only because record_added marks it. Then
+    # `expression_field_reading_flag_calls_from_events` names the field in its error. Without record_added the second
+    # pass raises a different error first.
     return "SELECT flag_calls FROM events WHERE event != '$feature_flag_called' AND timestamp >= now() - INTERVAL 7 DAY"
+
+
+def _create_flag_call_filter_expression(team: Team) -> str:
+    DataWarehouseExpression.objects.for_team(team.pk).create(
+        team=team,
+        table_name="events",
+        field_name="flag_calls",
+        expression="event = '$feature_flag_called' AND properties.$feature_flag = 'probe-flag'",
+    )
+    return "SELECT count() FROM events WHERE flag_calls AND timestamp >= now() - INTERVAL 7 DAY"
+
+
+def _create_negated_exclusion_expression(team: Team) -> str:
+    DataWarehouseExpression.objects.for_team(team.pk).create(
+        team=team, table_name="events", field_name="flag_calls", expression="event != '$feature_flag_called'"
+    )
+    return "SELECT count() FROM events WHERE NOT flag_calls AND timestamp >= now() - INTERVAL 7 DAY"
+
+
+def _create_unfiltered_view_expression(team: Team) -> str:
+    # The view names no flag calls, so the view swap never reads it.
+    DataWarehouseSavedQuery.objects.create(
+        team=team,
+        name="event_names",
+        query={"kind": "HogQLQuery", "query": "SELECT event FROM events"},
+        columns={"event": "String"},
+    )
+    DataWarehouseExpression.objects.for_team(team.pk).create(
+        team=team,
+        table_name="events",
+        field_name="flag_calls",
+        expression="(SELECT count() FROM event_names WHERE event = '$feature_flag_called')",
+    )
+    return "SELECT flag_calls FROM events WHERE timestamp >= now() - INTERVAL 7 DAY"
+
+
+def _create_lazy_join_expression(team: Team) -> str:
+    DataWarehouseJoin.objects.create(
+        team=team,
+        source_table_name="persons",
+        source_table_key="properties.login",
+        joining_table_name="events",
+        joining_table_key="distinct_id",
+        field_name="calls",
+    )
+    DataWarehouseExpression.objects.for_team(team.pk).create(
+        team=team,
+        table_name="persons",
+        field_name="flag_calls",
+        expression="has(['$feature_flag_called'], calls.event)",
+    )
+    return "SELECT countIf(flag_calls) FROM persons"
 
 
 def _create_flag_calls_cohort(team: Team) -> str:
@@ -1285,20 +1338,12 @@ class TestFlagEvaluationsTable(ClickhouseTestMixin, BaseTest):
         with override_instance_config("FLAG_EVALUATIONS_UNION_DISABLED", union_disabled):
             assert self._query_events(query).clickhouse == self._query_events(query, rewrite=False).clickhouse
 
-    @parameterized.expand(
-        [
-            ("saved_expression", _create_flag_calls_expression),
-            # The inline cohort mixes flag calls with other events, so it reads the union unless the union is disabled.
-            ("inline_cohort_with_the_union_disabled", _create_flag_calls_cohort, True),
-        ]
-    )
-    def test_scan_that_the_resolver_adds_reads_events_once_events_gets_no_flag_calls(
-        self, _name: str, create_query: Callable[[Team], str], union_disabled: bool = False
-    ):
-        query = create_query(self.team)
+    def test_inline_cohort_scan_reads_events_with_the_union_disabled_once_events_gets_no_flag_calls(self):
+        query = _create_flag_calls_cohort(self.team)
         modifiers = HogQLQueryModifiers(inlineCohortCalculation=InlineCohortCalculation.ALWAYS)
 
-        with override_instance_config("FLAG_EVALUATIONS_UNION_DISABLED", union_disabled):
+        # The inline cohort mixes flag calls with other events, so it reads the union unless the union is disabled.
+        with override_instance_config("FLAG_EVALUATIONS_UNION_DISABLED", True):
             assert (
                 self._query_events(query, modifiers=modifiers).clickhouse
                 == self._query_events(query, rewrite=False, modifiers=modifiers).clickhouse
@@ -1516,6 +1561,23 @@ class TestFlagEvaluationsTable(ClickhouseTestMixin, BaseTest):
 
         with self.assertRaisesRegex(QueryError, f"the view calls can't read them there because {reason}"):
             self._query_events("SELECT distinct_id FROM calls")
+
+    @parameterized.expand(
+        [
+            ("subquery", _create_flag_calls_expression),
+            ("filter", _create_flag_call_filter_expression),
+            ("negated_exclusion", _create_negated_exclusion_expression),
+            ("unfiltered_view", _create_unfiltered_view_expression),
+            ("lazy_join", _create_lazy_join_expression),
+        ]
+    )
+    def test_expression_field_that_reads_flag_calls_from_events_raises(
+        self, _name: str, create_query: Callable[[Team], str]
+    ):
+        query = create_query(self.team)
+
+        with self.assertRaisesRegex(QueryError, "it reads the field flag_calls, which reads them from events"):
+            self._query_events(query)
 
     def test_view_that_names_flag_calls_only_through_an_action_raises(self):
         action = create_action(team=self.team, steps_json=[{"event": "$feature_flag_called"}])

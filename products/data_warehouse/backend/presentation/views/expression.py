@@ -15,6 +15,9 @@ from posthog.hogql.direct_sql import get_adapter_for_source
 from posthog.hogql.errors import BaseHogQLError, ExposedHogQLError
 from posthog.hogql.parser import parse_expr
 from posthog.hogql.printer import prepare_and_print_ast
+from posthog.hogql.resolver import resolve_types
+from posthog.hogql.transforms.flag_calls_from_flag_evaluations import expression_field_reading_flag_calls_from_events
+from posthog.hogql.visitor import clone_expr
 
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.shared import UserBasicSerializer
@@ -159,6 +162,11 @@ class DataWarehouseExpressionSerializer(serializers.ModelSerializer):
                 {"field_name": [f'An expression named "{field_name}" already exists on table "{table_name}".']}
             )
 
+        # A soft-deleted expression leaves the database, so nothing reads it. The probe below would also raise for an
+        # expression that queries can no longer read, and that must stay deletable.
+        if not self._becomes_active(attrs):
+            return attrs
+
         try:
             expr_node = parse_expr(expression)
         except ExposedHogQLError as e:
@@ -184,6 +192,17 @@ class DataWarehouseExpressionSerializer(serializers.ModelSerializer):
                 select=[ast.Field(chain=[field_name])],
                 select_from=ast.JoinExpr(table=ast.Field(chain=cast(list[str | int], table_name.split(".")))),
             )
+            if dialect == "clickhouse" and expression_field_reading_flag_calls_from_events(
+                resolve_types(clone_expr(probe_query), context, dialect)
+            ):
+                raise serializers.ValidationError(
+                    {
+                        "expression": [
+                            "Expressions can't read $feature_flag_called events from events, because those events are "
+                            "moving to posthog.flag_evaluations. Query posthog.flag_evaluations directly instead."
+                        ]
+                    }
+                )
             if dialect == "trino":
                 from posthog.hogql.transforms.trino.manifest import (
                     transpile_hogql_to_trino_with_database,  # noqa: PLC0415 -- load the pure compiler only for Trino expressions

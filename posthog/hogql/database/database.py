@@ -1085,6 +1085,10 @@ class Database(BaseModel):
         """Return any errors encountered during serialization."""
         return self._serialization_errors.copy()
 
+    def has_saved_expression_fields(self) -> bool:
+        """Whether the build added a field from a saved `DataWarehouseExpression` to any table."""
+        return bool(self._deferred_overridable_expression_field_ids)
+
     def has_table(self, table_name: str | list[str]) -> bool:
         if isinstance(table_name, str):
             table_name = table_name.split(".")
