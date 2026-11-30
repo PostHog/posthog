@@ -68,8 +68,6 @@ MAX_DRAFTS = 105
 # Only the rows the tab shows get a readable query, because layout takes about 40 ms a query.
 _SHOWN_ROWS = 70
 
-# Two people who build or open the same measure is the signal; one person's repeated query is not.
-_MIN_PEOPLE = 2
 _DRAFT_CONCURRENCY = 8
 _SCHEMA_LOOKUP = "information_schema"
 # Formatting takes about 40 ms a query, so a batch stays well inside the activity heartbeat.
@@ -389,7 +387,6 @@ class MeasureFolder:
                 priority(complexity=complexity, reach=len(group.people | group.viewers)),
             )
             for group in candidates
-            if len(group.people | group.viewers) >= _MIN_PEOPLE
         ]
         ranked.sort(
             key=lambda item: (

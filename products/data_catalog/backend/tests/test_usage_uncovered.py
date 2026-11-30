@@ -587,6 +587,14 @@ class TestBuildersAndViewers(SimpleTestCase):
         assert [group.sample_sql for group in groups][:2] == order
         assert groups[0].priority > groups[1].priority
 
+    def test_a_measure_of_one_person_stays_in_the_list(self) -> None:
+        folder = MeasureFolder()
+        folder.add_agent(_agent(REVENUE, "alice"))
+
+        groups = folder.groups(_index())
+
+        assert [(group.sample_sql, group.distinct_people) for group in groups] == [(REVENUE, 1)]
+
     def test_an_agent_retry_is_one_write_and_two_views(self) -> None:
         folder = MeasureFolder()
         folder.add_agent(_agent(REVENUE, "alice"))
