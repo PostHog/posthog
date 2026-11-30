@@ -268,7 +268,7 @@ class PostgresProducer:
         )
 
     def send_final_batch_for_resumed_run(self, run_uuid: str) -> None:
-        """Append a final-only copy of the last queued batch from an earlier attempt."""
+        """Append a final-only copy of the last queued row from an earlier attempt, one per sink when the run has sinks."""
         if self._run_sinks:
             self._send_final_batch_for_resumed_run_per_sink(run_uuid)
             return
