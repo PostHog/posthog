@@ -144,37 +144,62 @@ const getModelMatchVariants = (model: string): string[] => {
     return Array.from(variants).filter((variant) => variant.length > 0)
 }
 
+const isWordCharacter = (character: string | undefined): boolean =>
+    character !== undefined && /[a-z0-9]/.test(character)
+
+// True when `needle` occurs in `haystack` at a position that does not start inside a word.
+// For example, `o1` must not match inside `sao10k`.
+const containsAtWordStart = (haystack: string, needle: string): boolean => {
+    for (let index = haystack.indexOf(needle); index !== -1; index = haystack.indexOf(needle, index + 1)) {
+        if (!isWordCharacter(haystack[index - 1])) {
+            return true
+        }
+    }
+
+    return false
+}
+
+// Price-variant rows such as `openai/o4-mini:batch` are only considered by the fuzzy steps when the
+// input names the same variant, so standard traffic is never priced from a batch or free row.
+const isFuzzyCandidate =
+    (lowerCaseModel: string) =>
+    (entry: ModelCostRow): boolean => {
+        const separatorIndex = entry.model.lastIndexOf(':')
+
+        if (separatorIndex === -1) {
+            return true
+        }
+
+        return lowerCaseModel.includes(entry.model.slice(separatorIndex).toLowerCase())
+    }
+
 const searchModelInCosts = (model: string, costsDict: Record<string, ModelCostRow>): ModelCostRow | undefined => {
     const lowerCaseModel: string = model.toLowerCase()
 
     // 1. Exact match keeps the model as-is (for example, `gpt-4` stays `gpt-4`)
-    let cost: ModelCostRow | undefined = costsDict[lowerCaseModel]
+    const exactMatch: ModelCostRow | undefined = costsDict[lowerCaseModel]
 
-    if (cost) {
-        return cost
+    if (exactMatch) {
+        return exactMatch
     }
 
-    // 2. Longest contained name handles extra suffixes (for example, `gpt-4.1-mini-2025` matches `gpt-4.1-mini`)
-    let bestSubMatch: ModelCostRow | undefined = undefined
-
-    let longestMatchLength: number = 0
-
+    const candidates: ModelCostRow[] = Object.values(costsDict).filter(isFuzzyCandidate(lowerCaseModel))
     const modelVariants: string[] = getModelMatchVariants(model)
 
-    for (const entry of Object.values(costsDict)) {
-        const entryVariants = getModelMatchVariants(entry.model)
+    // 2. Longest contained name handles extra suffixes (for example, `gpt-4-turbo-2024-04-09` matches `gpt-4`)
+    let bestSubMatch: ModelCostRow | undefined = undefined
+    let longestMatchLength: number = 0
 
-        for (const entryVariant of entryVariants) {
-            for (const modelVariant of modelVariants) {
-                if (modelVariant.includes(entryVariant)) {
-                    if (entryVariant.length > longestMatchLength) {
-                        longestMatchLength = entryVariant.length
+    for (const entry of candidates) {
+        for (const entryVariant of getModelMatchVariants(entry.model)) {
+            const isLonger: boolean = entryVariant.length > longestMatchLength
+            const isContained: boolean = modelVariants.some((modelVariant) =>
+                containsAtWordStart(modelVariant, entryVariant)
+            )
 
-                        bestSubMatch = entry
-                    }
-
-                    break
-                }
+            if (isLonger && isContained) {
+                longestMatchLength = entryVariant.length
+                bestSubMatch = entry
             }
         }
     }
@@ -183,20 +208,18 @@ const searchModelInCosts = (model: string, costsDict: Record<string, ModelCostRo
         return bestSubMatch
     }
 
-    // 3. Model inside a known name covers shortened inputs (for example, `gpt-4` matches `gpt-4-turbo`)
-    cost = Object.values(costsDict).find((entry) => {
-        const entryVariants = getModelMatchVariants(entry.model)
-
-        return entryVariants.some((entryVariant) =>
-            modelVariants.some((modelVariant) => entryVariant.includes(modelVariant))
+    // 3. Model inside a known name covers shortened inputs (for example, `gpt-4` matches `gpt-4-turbo`).
+    // Only an unambiguous match is used: when several different rows contain the input, which one
+    // is picked would depend on file order, so no price is returned instead.
+    const shortenedMatches: ModelCostRow[] = candidates.filter((entry) =>
+        getModelMatchVariants(entry.model).some((entryVariant) =>
+            modelVariants.some((modelVariant) => containsAtWordStart(entryVariant, modelVariant))
         )
-    })
+    )
 
-    if (cost) {
-        return cost
-    }
+    const distinctModels = new Set(shortenedMatches.map((entry) => entry.model))
 
-    return undefined
+    return distinctModels.size === 1 ? shortenedMatches[0] : undefined
 }
 
 export const requireSpecialCost = (aiModel: string): boolean => {
