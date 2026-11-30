@@ -59,6 +59,10 @@ from products.error_tracking.backend.models import (
     ErrorTrackingSymbolSet,
 )
 from products.error_tracking.backend.presentation.views.issues import ErrorTrackingIssueAssignRequestSerializer
+from products.error_tracking.backend.presentation.views.stack_frames import (
+    BATCH_GET_MAX_RAW_IDS,
+    ErrorTrackingStackFrameBatchGetRequestSerializer,
+)
 from products.error_tracking.backend.presentation.views.symbol_sets import (
     BULK_CHECK_UPLOAD_MAX_SYMBOL_SETS,
     ErrorTrackingSymbolSetBulkCheckUploadSerializer,
@@ -135,6 +139,28 @@ class TestErrorTrackingSymbolSetBulkCheckUploadSerializer(SimpleTestCase):
         assert serializer.is_valid() == expected_valid
         if not expected_valid:
             assert "symbol_sets" in serializer.errors
+
+
+class TestErrorTrackingStackFrameBatchGetRequestSerializer(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("at_limit", BATCH_GET_MAX_RAW_IDS, 1, True),
+            ("over_limit", BATCH_GET_MAX_RAW_IDS + 1, 1, False),
+            ("repeated_frames_count_once", BATCH_GET_MAX_RAW_IDS, 3, True),
+        ]
+    )
+    def test_caps_the_distinct_raw_ids_per_request(
+        self, _name: str, distinct: int, repeats: int, expected_valid: bool
+    ) -> None:
+        serializer = ErrorTrackingStackFrameBatchGetRequestSerializer(
+            data={"raw_ids": [f"hash-{i}/0" for i in range(distinct)] * repeats}
+        )
+
+        assert serializer.is_valid() == expected_valid
+        if expected_valid:
+            assert len(serializer.validated_data["raw_ids"]) == distinct
+        else:
+            assert "raw_ids" in serializer.errors
 
 
 class TestErrorTracking(APIBaseTest):
@@ -1820,6 +1846,19 @@ class TestErrorTracking(APIBaseTest):
         )
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.json()["results"], [])
+
+        data = {"raw_ids": ["raw_id", "other_raw_id/0", "missing/0"]}
+        response = self.client.post(
+            f"/api/environments/{self.team.id}/error_tracking/stack_frames/batch_get", data=data
+        )
+        self.assertEqual({frame["raw_id"] for frame in response.json()["results"]}, {"raw_id/0", "other_raw_id/0"})
+
+        data = {"raw_ids": [f"hash-{i}/0" for i in range(BATCH_GET_MAX_RAW_IDS + 1)]}
+        response = self.client.post(
+            f"/api/environments/{self.team.id}/error_tracking/stack_frames/batch_get", data=data
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.json()["attr"], "raw_ids")
 
     def test_assigning_issues(self):
         issue = self.create_issue()

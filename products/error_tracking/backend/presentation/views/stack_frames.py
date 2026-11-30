@@ -1,10 +1,11 @@
-from drf_spectacular.utils import OpenApiResponse, extend_schema
+from drf_spectacular.utils import OpenApiResponse
 from rest_framework import serializers, viewsets
 from rest_framework.exceptions import NotFound
 from rest_framework.response import Response
 from rest_framework_dataclasses.serializers import DataclassSerializer
 
 from posthog.api.forbid_destroy_model import ForbidDestroyModel
+from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.pagination import FacadeLimitOffsetPagination, facade_page_response
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.utils import action
@@ -13,6 +14,8 @@ from products.error_tracking.backend.facade import (
     api as error_tracking_api,
     contracts,
 )
+
+BATCH_GET_MAX_RAW_IDS = 1000
 
 
 class ErrorTrackingStackFrameSerializer(DataclassSerializer):
@@ -23,13 +26,26 @@ class ErrorTrackingStackFrameSerializer(DataclassSerializer):
 class ErrorTrackingStackFrameBatchGetRequestSerializer(serializers.Serializer):
     raw_ids = serializers.ListField(
         child=serializers.CharField(),
-        help_text="Raw frame IDs in 'hash/part' format to resolve in a single request.",
+        required=False,
+        help_text=(
+            "Raw frame IDs in 'hash/part' format to resolve in a single request. "
+            f"Send at most {BATCH_GET_MAX_RAW_IDS} distinct IDs per request."
+        ),
     )
     symbol_set = serializers.CharField(
         required=False,
         allow_null=True,
         help_text="Optional symbol set reference to scope the lookup to a single symbol set.",
     )
+
+    def validate_raw_ids(self, value: list[str]) -> list[str]:
+        # One stack trace repeats a frame many times under recursion, so the cap counts distinct IDs.
+        distinct = list(dict.fromkeys(value))
+        if len(distinct) > BATCH_GET_MAX_RAW_IDS:
+            raise serializers.ValidationError(
+                f"Send at most {BATCH_GET_MAX_RAW_IDS} distinct raw IDs per request.", code="max_length"
+            )
+        return distinct
 
 
 class ErrorTrackingStackFrameBatchGetResponseSerializer(serializers.Serializer):
@@ -52,13 +68,13 @@ class ErrorTrackingStackFrameViewSet(TeamAndOrgViewSetMixin, ForbidDestroyModel,
             raise NotFound()
         return Response(self.get_serializer(frame).data)
 
-    @extend_schema(
-        request=ErrorTrackingStackFrameBatchGetRequestSerializer,
+    @validated_request(
+        request_serializer=ErrorTrackingStackFrameBatchGetRequestSerializer,
         responses={200: OpenApiResponse(response=ErrorTrackingStackFrameBatchGetResponseSerializer)},
     )
     @action(methods=["POST"], detail=False)
-    def batch_get(self, request, **kwargs):
-        raw_ids = request.data.get("raw_ids", [])
-        symbol_set = request.data.get("symbol_set", None)
+    def batch_get(self, request: ValidatedRequest, **kwargs):
+        raw_ids = request.validated_data.get("raw_ids", [])
+        symbol_set = request.validated_data.get("symbol_set")
         frames = error_tracking_api.batch_get_stack_frames(self.team.id, raw_ids, symbol_set)
         return Response({"results": self.get_serializer(frames, many=True).data})
