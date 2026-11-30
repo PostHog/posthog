@@ -447,6 +447,139 @@ describe('CdpCyclotronWorkerEmail on Cyclotron Postgres', () => {
         expect((await jobRow(id)).status).toBe('completed')
     })
 
+    const useFakeClock = (): void => {
+        jest.useFakeTimers({
+            doNotFake: ['nextTick', 'setImmediate', 'clearImmediate', 'queueMicrotask', 'hrtime', 'performance'],
+        })
+        const timeout = jest.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+            const controller = new AbortController()
+            setTimeout(
+                () => controller.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError')),
+                ms
+            )
+            return controller.signal
+        })
+        backToRealClock = () => {
+            timeout.mockRestore()
+            jest.useRealTimers()
+            backToRealClock = () => undefined
+        }
+    }
+
+    async function onTheFakeClock<T>(check: () => Promise<T>, before: number): Promise<T> {
+        for (;;) {
+            try {
+                return await check()
+            } catch (error) {
+                if (Date.now() + POLL_DELAY_MS >= before) {
+                    throw error
+                }
+                await jest.advanceTimersByTimeAsync(POLL_DELAY_MS)
+            }
+        }
+    }
+
+    describe('when the worker that holds an email dies before it writes the send', () => {
+        const optedOutOfHeartbeats = { CDP_CYCLOTRON_HEARTBEAT_INTERVAL_MS: 0 }
+
+        async function janitorResetsStalledJobs(ids: string[]): Promise<void> {
+            await db.query(
+                `UPDATE cyclotron_jobs SET last_heartbeat = NOW() - INTERVAL '1 minute' WHERE id = ANY($1::uuid[]) AND status = 'running'`,
+                [ids]
+            )
+            const janitor = new CyclotronV2Janitor({
+                pool: { dbUrl: hub.CYCLOTRON_NODE_DATABASE_URL! },
+                stallTimeoutMs: 30_000,
+                stallBackoffBaseMs: 0,
+                cleanupGraceMs: 60_000,
+            })
+            await janitor.runOnce()
+            await janitor.stop()
+        }
+
+        const allEnded = (ids: string[]): Promise<string[]> => Promise.all(ids.map((id) => ended(id)))
+
+        class SesThatNeverSendsTheFirstCall extends SesTransport {
+            private firstCall = true
+            private endFirstCall: () => void = () => undefined
+
+            override send(...args: Parameters<SesTransport['send']>): ReturnType<SesTransport['send']> {
+                if (this.firstCall) {
+                    this.firstCall = false
+                    return new Promise((settle) => {
+                        this.endFirstCall = () =>
+                            settle({ kind: 'not_sent', reason: 'before_connect', message: 'the worker died' })
+                    })
+                }
+                return super.send(...args)
+            }
+
+            workerDied(): void {
+                this.endFirstCall()
+            }
+        }
+
+        it.each([
+            { sends: 1, batch: 'a batch of one email' },
+            { sends: 3, batch: 'a batch of several emails' },
+        ])('the next claim sends none of $batch again after SES accepted each', async ({ sends }) => {
+            const ids = await enqueue(...Array.from({ length: sends }, () => transactionalSend(null)))
+            const lostWrites = Promise.all(ids.map((id) => cyclotron.hold(writeOf(completes, id))))
+            await startWorker(null, sesTransportFor(ses), hub.postgres, optedOutOfHeartbeats)
+            await lostWrites
+            expect(delivered()).toHaveLength(sends)
+
+            await janitorResetsStalledJobs(ids)
+            await startWorker(null)
+
+            expect(await allEnded(ids)).toEqual(ids.map(() => 'completed'))
+            expect(delivered()).toHaveLength(sends)
+        })
+
+        it('the next claim does not send an email whose earlier call may have left the worker', async () => {
+            const [id] = await enqueue(transactionalSend(null))
+            const firstCall = new SesThatNeverSendsTheFirstCall({
+                region: 'us-east-1',
+                endpoint: ses.endpoint,
+                credentials: { accessKeyId: 'fake-ses', secretAccessKey: 'fake-ses' },
+            })
+            await startWorker(null, firstCall, hub.postgres, optedOutOfHeartbeats)
+            await waitForExpect(async () => expect((await jobRow(id)).status).toBe('running'))
+
+            await janitorResetsStalledJobs([id])
+            await startWorker(null)
+
+            await ended(id)
+            firstCall.workerDied()
+            expect(delivered()).toEqual([])
+        })
+
+        it('the next claim does not send again an email SES took while a stop passed its deadline', async () => {
+            const [id] = await enqueue(transactionalSend(null))
+            ses.failWith('accept-then-hold-answer')
+            const clockStarted = Date.now()
+            useFakeClock()
+            const worker = await startWorker(null)
+            await onTheFakeClock(async () => {
+                expect((await jobRow(id)).status).toBe('running')
+                expect(delivered()).toEqual([[]])
+            }, clockStarted + 1_000)
+            let stopReturned = false
+            void worker.stop().then(() => (stopReturned = true))
+            await onTheFakeClock(
+                () => Promise.resolve(expect(stopReturned).toBe(true)),
+                Date.now() + 2 * CONSUMER_STOP_DEADLINE_MS
+            )
+            backToRealClock()
+
+            await janitorResetsStalledJobs([id])
+            await startWorker(null)
+
+            await ended(id)
+            expect(delivered()).toEqual([[]])
+        })
+    })
+
     it('a worker with one Postgres connection sends once while its first ownership check never gets an answer', async () => {
         const [id] = await enqueue(transactionalSend(null))
         const unansweredCheck = cyclotron.hold(writeOf(checksOwnership, id))
@@ -701,39 +834,6 @@ describe('CdpCyclotronWorkerEmail on Cyclotron Postgres', () => {
                     return new Promise(() => undefined)
                 },
             })
-
-        const useFakeClock = (): void => {
-            jest.useFakeTimers({
-                doNotFake: ['nextTick', 'setImmediate', 'clearImmediate', 'queueMicrotask', 'hrtime', 'performance'],
-            })
-            const timeout = jest.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
-                const controller = new AbortController()
-                setTimeout(
-                    () =>
-                        controller.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError')),
-                    ms
-                )
-                return controller.signal
-            })
-            backToRealClock = () => {
-                timeout.mockRestore()
-                jest.useRealTimers()
-                backToRealClock = () => undefined
-            }
-        }
-
-        async function onTheFakeClock<T>(check: () => Promise<T>, before: number): Promise<T> {
-            for (;;) {
-                try {
-                    return await check()
-                } catch (error) {
-                    if (Date.now() + POLL_DELAY_MS >= before) {
-                        throw error
-                    }
-                    await jest.advanceTimersByTimeAsync(POLL_DELAY_MS)
-                }
-            }
-        }
 
         it('writes its result once its deadline and the wait for its call passed, before a stop that starts while it runs returns, and keeps its room taken', async () => {
             const [stuck] = await enqueue(transactionalSend([invoice.metadata]))
