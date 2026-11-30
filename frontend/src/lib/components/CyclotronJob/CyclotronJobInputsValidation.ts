@@ -152,8 +152,17 @@ const detectInputWarning = (
     }
     const language = input.templating ?? 'hog'
 
-    if (['string', 'json', 'dictionary'].includes(inputSchema.type)) {
-        return eachStringLeaf(input.value, (leaf) => detectTemplatingMismatch(leaf, language))
+    if (['string', 'json'].includes(inputSchema.type)) {
+        return detectTemplatingMismatch(input.value, language)
+    }
+
+    if (inputSchema.type === 'dictionary' && input.value && typeof input.value === 'object') {
+        for (const val of Object.values(input.value)) {
+            const warning = detectTemplatingMismatch(val, language)
+            if (warning) {
+                return warning
+            }
+        }
     }
 }
 
