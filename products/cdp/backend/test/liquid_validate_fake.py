@@ -1,7 +1,7 @@
 import re
 import json
 import itertools
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
@@ -71,12 +71,17 @@ def _find_broken_leaf_error(value: Any, path: str = "") -> str | None:
 class FakeLiquidValidateApi:
     received: list[RecordedLiquidRequest] = field(default_factory=list)
     queued: list[Exception | requests.Response] = field(default_factory=list)
+    on_call: Callable[[], None] | None = None
 
     def fail_next(self, outcome: Exception | requests.Response) -> None:
         self.queued.append(outcome)
 
-    def __call__(self, url: str, *, json: dict, headers: dict, timeout: float) -> requests.Response:
+    def __call__(
+        self, url: str, *, json: dict, headers: dict, timeout: float | tuple[float, float]
+    ) -> requests.Response:
         self.received.append(RecordedLiquidRequest(url, json["values"], headers["Authorization"]))
+        if self.on_call is not None:
+            self.on_call()
         if self.queued:
             outcome = self.queued.pop(0)
             if isinstance(outcome, Exception):
@@ -103,17 +108,27 @@ class FakeMonotonicClock:
 
 @contextmanager
 def fake_liquid_validate_api(key_provisioned: bool = True) -> Iterator[FakeLiquidValidateApi]:
+    from products.cdp.backend import validation
+
     api = FakeLiquidValidateApi()
     secrets = [LIQUID_VALIDATE_KEY] if key_provisioned else []
-    with (
-        override_settings(CDP_LIQUID_VALIDATE_JWT_SECRETS=secrets),
-        patch("posthog.plugins.plugin_server_api.internal_requests.post", new=api),
-    ):
-        yield api
+    previous_paused_until = validation._liquid_validation_paused_until
+    validation._liquid_validation_paused_until = float("-inf")
+    try:
+        with (
+            override_settings(CDP_LIQUID_VALIDATE_JWT_SECRETS=secrets),
+            patch("posthog.plugins.plugin_server_api.internal_requests.post", new=api),
+        ):
+            yield api
+    finally:
+        validation._liquid_validation_paused_until = previous_paused_until
 
 
 @contextmanager
 def fake_monotonic_clock() -> Iterator[FakeMonotonicClock]:
     clock = FakeMonotonicClock()
-    with patch("products.cdp.backend.validation.monotonic", new=lambda: clock.now):
+    with (
+        patch("products.cdp.backend.validation.monotonic", new=lambda: clock.now),
+        patch("products.workflows.backend.presentation.views.hog_flow.monotonic", new=lambda: clock.now),
+    ):
         yield clock

@@ -609,6 +609,11 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
 
         # Set some context variables that are used in the sub validators
         self.context["function_type"] = data["type"]
+        self.context["top_level_email_input_keys"] = {
+            str(schema["key"])
+            for schema in (data.get("inputs_schema") or [])
+            if isinstance(schema, dict) and schema.get("type") in ("email", "native_email")
+        }
         # Uncompilable filters only block saves that leave the function enabled - disabling or
         # deleting must stay possible even when e.g. the team's test account filters have since
         # gained a cohort that real-time filters can't evaluate. Coerce via BooleanField so
@@ -734,12 +739,18 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
                 )
 
         if self.context.get("function_will_be_enabled") and "mappings" not in attrs and stored_mappings:
+            top_level_email_keys = {
+                str(schema["key"])
+                for schema in (attrs.get("inputs_schema") or [])
+                if isinstance(schema, dict) and schema.get("type") in ("email", "native_email")
+            }
             mapping_errors: dict[str, dict[str, dict[str, str]]] = {}
             for index, stored_mapping in enumerate(stored_mappings):
                 errors = liquid_template_errors(
                     stored_mapping.get("inputs_schema") or [],
                     stored_mapping.get("inputs") or {},
                     self.context,
+                    email_design_keys=top_level_email_keys,
                 )
                 if errors:
                     mapping_errors[str(index)] = {"inputs": errors}

@@ -42,7 +42,12 @@ from products.cdp.backend.flag_gated_templates import gated_template_enabled
 from products.cdp.backend.models.hog_functions.hog_function import HogFunction
 from products.cdp.backend.templates.fixtures import template_slack
 from products.cdp.backend.templates.hog_function_template import sync_template_to_db
-from products.cdp.backend.test.liquid_validate_fake import BROKEN_LIQUID, broken_liquid_error, fake_liquid_validate_api
+from products.cdp.backend.test.liquid_validate_fake import (
+    BROKEN_LIQUID,
+    broken_liquid_error,
+    fake_liquid_validate_api,
+    fake_monotonic_clock,
+)
 from products.cohorts.backend.models.backfill import (
     CohortBackfillChunk,
     CohortBackfillChunkStatus,
@@ -421,7 +426,7 @@ class TestHogFlowAPI(APIBaseTest):
 
     def test_status_only_activation_skip_log_includes_workflow_id(self) -> None:
         flow = self._flow_with_stored_broken_liquid(HogFlow.State.DRAFT)
-        with fake_liquid_validate_api() as api:
+        with fake_liquid_validate_api() as api, fake_monotonic_clock():
             api.fail_next(requests.Timeout("read timed out"))
             with capture_logs() as logs:
                 activated = self.client.patch(f"/api/projects/{self.team.id}/hog_flows/{flow.id}", {"status": "active"})
@@ -432,6 +437,39 @@ class TestHogFlowAPI(APIBaseTest):
             for entry in logs
             if entry.get("event") == "liquid_validation_skipped"
         ] == [("request_failed", str(flow.id), flow.actions[1]["id"])]
+
+    def test_multi_action_workflow_save_shares_per_save_liquid_budget(self) -> None:
+        hog_flow, _ = self._create_hog_flow_with_action(
+            {
+                "template_id": "template-webhook",
+                "inputs": {
+                    "url": {"value": "https://example.com/{event.event}"},
+                    "body": {"value": {"event": "{{ event.event }}"}, "templating": "liquid"},
+                },
+            }
+        )
+        second_action = json.loads(json.dumps(hog_flow["actions"][1]))
+        second_action["id"] = "action_webhook_2"
+        second_action["name"] = "Second webhook"
+        second_action["config"]["inputs"]["body"] = {"value": {"event": BROKEN_LIQUID}, "templating": "liquid"}
+        hog_flow["actions"].append(second_action)
+        hog_flow.setdefault("edges", []).append(
+            {"from": hog_flow["actions"][1]["id"], "to": "action_webhook_2", "type": "continue"}
+        )
+        hog_flow["status"] = "active"
+
+        with fake_liquid_validate_api() as api, fake_monotonic_clock() as clock:
+            api.on_call = lambda: clock.advance(6)
+            with capture_logs() as logs:
+                response = self.client.post(f"/api/projects/{self.team.id}/hog_flows", hog_flow)
+
+        assert response.status_code == 201, response.json()
+        assert len(api.received) == 1
+        assert [
+            (entry.get("reason"), entry.get("action_id"))
+            for entry in logs
+            if entry.get("event") == "liquid_validation_skipped"
+        ] == [("budget_exceeded", "action_webhook_2")]
 
     @patch("products.workflows.backend.presentation.views.hog_flow.publish_resource_edited")
     def test_emits_resource_edited_on_create_and_update(self, mock_emit):

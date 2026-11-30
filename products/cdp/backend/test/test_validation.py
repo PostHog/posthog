@@ -1906,28 +1906,33 @@ class TestLiquidValidationOnSave(SimpleTestCase):
 
         assert len(api.received) == 2
 
-    def test_skips_remaining_checks_once_per_save_budget_is_exhausted(self) -> None:
+    def test_clamped_budget_timeout_does_not_pause_process_validation(self) -> None:
         before = REGISTRY.get_sample_value("cdp_liquid_validation_skipped_total", {"reason": "budget_exceeded"}) or 0.0
         shared_context: dict[str, Any] = {"get_team": lambda: SimpleNamespace(id=7)}
         with fake_liquid_validate_api() as api, fake_monotonic_clock() as clock:
-            first_errors = liquid_template_errors(
-                self.schema,
-                {"body": {"value": {"event": {"name": "{{ event.event }}"}}, "templating": "liquid"}},
-                shared_context,
-            )
-            assert first_errors == {}
-            clock.advance(6)
-            with capture_logs() as logs:
-                after_budget_errors = liquid_template_errors(
+            assert (
+                liquid_template_errors(
                     self.schema,
-                    {"body": {"value": {"event": {"name": BROKEN_LIQUID}}, "templating": "liquid"}},
+                    {"body": {"value": {"event": {"name": "{{ event.event }}"}}, "templating": "liquid"}},
                     shared_context,
                 )
-            assert after_budget_errors == {}
+                == {}
+            )
+            clock.advance(4)
+            api.fail_next(requests.Timeout("budget timeout"))
+            with capture_logs() as logs:
+                assert (
+                    liquid_template_errors(
+                        self.schema,
+                        {"body": {"value": {"event": {"name": BROKEN_LIQUID}}, "templating": "liquid"}},
+                        shared_context,
+                    )
+                    == {}
+                )
             assert [entry.get("reason") for entry in logs if entry.get("event") == "liquid_validation_skipped"] == [
                 "budget_exceeded"
             ]
-            assert len(api.received) == 1
+            self._assert_rejected()
         after = REGISTRY.get_sample_value("cdp_liquid_validation_skipped_total", {"reason": "budget_exceeded"}) or 0.0
         assert after == before + 1.0
 

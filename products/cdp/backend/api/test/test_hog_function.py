@@ -1118,6 +1118,37 @@ class TestHogFunctionAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
         function.refresh_from_db()
         assert function.enabled is False
 
+    def test_enabling_validates_design_for_mapping_only_native_email_matching_worker(self) -> None:
+        function = HogFunction.objects.create(
+            team=self.team,
+            name="Disabled mapping email",
+            hog="return inputs.body",
+            type="destination",
+            enabled=False,
+            inputs_schema=[],
+            inputs={},
+            mappings=[
+                {
+                    "name": "Email mapping",
+                    "inputs_schema": [{"key": "custom_email", "type": "native_email", "required": True}],
+                    "inputs": {
+                        "custom_email": {
+                            "value": {"subject": "Hi", "design": {"raw": BROKEN_LIQUID}},
+                            "templating": "liquid",
+                        }
+                    },
+                }
+            ],
+        )
+        with fake_liquid_validate_api() as api:
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/hog_functions/{function.id}/", data={"enabled": True}
+            )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json()["detail"] == broken_liquid_error("design.raw")
+        assert api.received[0].values == {"custom_email": {"subject": "Hi", "design": {"raw": BROKEN_LIQUID}}}
+
     def test_never_sends_a_stored_secret_whose_key_the_schema_repeats(self) -> None:
         function = HogFunction.objects.create(
             team=self.team,

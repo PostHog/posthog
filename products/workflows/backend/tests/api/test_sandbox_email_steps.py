@@ -256,6 +256,28 @@ class TestSandboxEmailSteps(APIBaseTest):
             assert broken_liquid_error("subject") in published.json()["detail"]
             assert len(api.received) == calls_before_publish + 1
 
+    def test_live_edit_renaming_another_step_does_not_reject_unchanged_legacy_sandbox_email(self) -> None:
+        broken_step = _sandbox_step(subject=f"Hi {BROKEN_LIQUID}")
+        legacy_flow = HogFlow.objects.create(
+            team=self.team,
+            name="Legacy active sandbox flow",
+            status=HogFlow.State.ACTIVE,
+            actions=[_trigger(), broken_step],
+            edges=[{"from": "trigger_node", "to": SANDBOX_STEP_ID, "type": "continue"}],
+        )
+        renamed_trigger = _trigger()
+        renamed_trigger["name"] = "Renamed trigger"
+
+        with _flag(True), _runtime(True), fake_liquid_validate_api() as api:
+            response = self.client.patch(
+                f"{self._url()}/{legacy_flow.id}",
+                {"actions": [renamed_trigger, broken_step]},
+                format="json",
+            )
+
+        assert response.status_code == 200, response.json()
+        assert api.received == []
+
     def _try_to_run(self, path: str):
         if path == "create_active":
             return self.client.post(self._url(), _flow(_sandbox_step(), status="active"), format="json")
