@@ -111,7 +111,7 @@ describe('advent calendar styles', () => {
         })
         const container = document.createElement('div')
         container.innerHTML = renderToStaticMarkup(
-            createElement(AdventFlowSnow, { stage: createRef(), isOpening: false })
+            createElement(AdventFlowSnow, { stage: createRef<HTMLElement>(), isOpening: false })
         )
 
         const running = container.querySelectorAll(animated.join(',')).length
