@@ -25,8 +25,9 @@ AT = datetime(2026, 9, 14, 12, 0, tzinfo=UTC)
 REVENUE = "SELECT sum(properties.amount) FROM events WHERE event = 'purchase'"
 ERRORS = "SELECT count() FROM events WHERE event = '$exception'"
 SCOUT_CLIENT = "Invented scout app"
-# A generated query with a long list of literals, longer than the length limit of the reader.
-LONG = "SELECT count() FROM events WHERE event IN (" + ", ".join(f"'event_{index}'" for index in range(8000)) + ")"
+GENERATED_SQL_ABOVE_THE_LIMIT = (
+    "SELECT count() FROM events WHERE event IN (" + ", ".join(f"'event_{index}'" for index in range(8000)) + ")"
+)
 
 
 class TestFetchAgentRuns(ClickhouseTestMixin, BaseTest):
@@ -63,10 +64,8 @@ class TestFetchAgentRuns(ClickhouseTestMixin, BaseTest):
                 {"sql": REVENUE, "tags": session},
                 {"sql": REVENUE, "tags": session},
                 {"sql": ERRORS, "tags": session},
-                # Without a session id, each query is its own session.
                 {"sql": ERRORS},
                 {"sql": ERRORS},
-                # A newer client sends only a conversation id. The session id wins when a client sends both.
                 {"sql": ERRORS, "tags": {"mcp_conversation_id": "conversation-1"}},
                 {"sql": ERRORS, "tags": {"mcp_conversation_id": "conversation-1"}},
                 {"sql": REVENUE, "tags": {**session, "mcp_conversation_id": "conversation-2"}},
@@ -81,7 +80,7 @@ class TestFetchAgentRuns(ClickhouseTestMixin, BaseTest):
                 {"sql": REVENUE, "user_id": 987654, "tags": session},
                 {"sql": REVENUE, "team_id": self.team.id + 1000, "tags": session},
                 {"sql": REVENUE, "at": AT + timedelta(days=2), "tags": session},
-                {"sql": LONG, "tags": session},
+                {"sql": GENERATED_SQL_ABOVE_THE_LIMIT, "tags": session},
             ]
         )
 
