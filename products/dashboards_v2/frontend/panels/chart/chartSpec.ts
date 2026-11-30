@@ -1,5 +1,6 @@
 import { z } from 'zod'
 
+import { BREAKDOWN_FILTER_TYPE } from '../../filters/breakdown/breakdownFilterSpec'
 import type { AppliedFilter } from '../../filters/filtersContext'
 import { timeRangeSchema, type TimeRange } from '../../filters/time/timeRangeSchema'
 import { type PanelQuery, panelQuerySchema } from '../../query/querySchema'
@@ -70,7 +71,10 @@ export function chartFilters(
         config,
         value,
     }))
-    const combined = own?.replace ? owned : [...surrounding, ...owned]
+    // A query takes one breakdown, so the chart's own wins over the dashboard's.
+    const ownsBreakdown = owned.some((filter) => filter.type === BREAKDOWN_FILTER_TYPE)
+    const kept = surrounding.filter((filter) => !(ownsBreakdown && filter.type === BREAKDOWN_FILTER_TYPE))
+    const combined = own?.replace ? owned : [...kept, ...owned]
     return combined.filter((filter) => !ignoredTypes.includes(filter.type))
 }
 

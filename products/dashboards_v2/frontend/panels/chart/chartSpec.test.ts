@@ -13,4 +13,10 @@ describe('chartFilters', () => {
         const filters = chartFilters([dashboardCountry, dashboardBreakdown], { replace, values: [ownService] }, ignored)
         expect(filters.map((filter) => filter.value)).toEqual(expected)
     })
+
+    it("uses the chart's breakdown instead of the dashboard's and keeps the other dashboard filters", () => {
+        const ownBreakdown = { type: 'breakdown', config: {}, value: 'os' }
+        const filters = chartFilters([dashboardCountry, dashboardBreakdown], { values: [ownBreakdown] }, [])
+        expect(filters.map((filter) => filter.value)).toEqual(['US', 'os'])
+    })
 })
