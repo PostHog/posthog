@@ -228,8 +228,6 @@ We created a similar migration for self-hosted that copied data across.
 However at the time of writing, schemas on cloud and self-hosted were diverged, making the migrations require different strategies. Also
 we assumed in async migrations that the amount of data being migrated was less than on cloud.
 
-That said, learnings from here will help future async migrations.
-
 ### Relevant reading
 
 - https://github.com/PostHog/posthog/issues/5684
