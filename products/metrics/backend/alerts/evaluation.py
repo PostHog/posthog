@@ -113,7 +113,7 @@ POLICY: Final = PLATFORM_DEFAULT_ALERT_POLICY
 # The batch's query time, which `EVALUATE_START_TO_CLOSE` in the workflow sits above. A check the
 # budget has no room for keeps its due time for a later tick.
 BATCH_QUERY_BUDGET_SECONDS: Final = 25
-# No single query may spend the whole budget, or the first slow one holds a token the rest need.
+# No single query may spend the whole budget, or the first slow one starves the rest.
 MAX_QUERY_SECONDS: Final = 10
 # Below this there is no point starting another query.
 MIN_QUERY_SECONDS: Final = 2
@@ -172,7 +172,6 @@ class _Sample:
 
 @frozen
 class _Steps:
-    # Newest first, as `_query` returns them.
     samples: list[list[_Sample]]
     duration_ms: int
 
