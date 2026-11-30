@@ -30,6 +30,14 @@ def _page(rows: list[dict[str, Any]], next_page: str | None = None) -> ScriptedR
         ),
         ("audit_logs", "/console/v1/audit_logs", "id", "statsigapi.net/console/v1/audit_logs?page=2&limit=100"),
         ("users", "/console/v1/users", "userID", "/console/v1/users?page=2&limit=100"),
+        ("tags", "/console/v1/tags", "id", "/console/v1/tags?page=2&limit=100"),
+        (
+            "release_pipelines",
+            "/console/v1/release_pipelines",
+            "id",
+            "https://statsigapi.net/console/v1/release_pipelines?page=2&limit=100",
+        ),
+        ("unit_id_types", "/console/v1/unit_id_types", "name", "/console/v1/unit_id_types?page=2&limit=100"),
     ],
 )
 def test_endpoint_walks_to_terminal_page_and_commits_progress(schema: str, path: str, key: str, next_page: str) -> None:
