@@ -40,7 +40,6 @@ from posthog.tasks.tasks import (
     calculate_decide_usage,
     capture_task_run_state_metrics,
     capture_task_status_shadow_metrics,
-    check_async_migration_health,
     clean_stale_partials,
     clear_clickhouse_deleted_person,
     clear_expired_sessions,
@@ -716,8 +715,6 @@ def setup_periodic_tasks(sender: Celery, **kwargs: Any) -> None:
         report_upcoming_events_deletions.s(),
         name="report upcoming events deletions",
     )
-
-    sender.add_periodic_task(crontab(minute="*/15"), check_async_migration_health.s())
 
     sender.add_periodic_task(
         get_crontab(settings.CALCULATE_COHORTS_DAY_SCHEDULE),
