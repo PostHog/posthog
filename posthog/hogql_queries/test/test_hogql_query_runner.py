@@ -33,6 +33,7 @@ from posthog.schema import (
 
 from posthog.hogql import ast
 from posthog.hogql.constants import LimitContext
+from posthog.hogql.database.database import credential_denied_scopes
 from posthog.hogql.errors import ExposedHogQLError, QueryError
 from posthog.hogql.query import execute_hogql_query
 from posthog.hogql.user_query_validator import HOGQL_PERSONAL_API_KEY_OFFSET_ALLOWED_FLAG, OFFSET_NOT_ALLOWED_MESSAGE
@@ -311,6 +312,18 @@ class TestHogQLQueryRunner(ClickhouseTestMixin, APIBaseTest):
     def test_requires_fresh_calculation(self, _name: str, query: str, expected: bool):
         runner = self._create_runner(HogQLQuery(query=query))
         self.assertEqual(runner.requires_fresh_calculation(), expected)
+
+    @parameterized.expand(
+        [
+            ("reads_a_tracing_gated_table", "select definition from system.information_schema.metrics", False),
+            ("reads_no_gated_table", "select count() from events", True),
+        ]
+    )
+    def test_cache_key_partitions_on_a_scoped_keys_table_denials(self, _name: str, query: str, shares_key: bool):
+        session_key = self._create_runner(HogQLQuery(query=query)).get_cache_key()
+        with credential_denied_scopes(["tracing"]):
+            scoped_key = self._create_runner(HogQLQuery(query=query)).get_cache_key()
+        self.assertEqual(session_key == scoped_key, shares_key)
 
     def test_requires_fresh_calculation_false_for_external_connection(self):
         # External-connection queries run against an upstream source, never the ClickHouse catalog,
