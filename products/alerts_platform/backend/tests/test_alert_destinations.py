@@ -27,6 +27,7 @@ from products.alerts_platform.backend.facade.contracts import (
     AlertEventKind,
     DestinationType,
     NewAlertDestination,
+    PlatformAlertKind,
     SourceDestination,
     SourceKind,
 )
@@ -121,28 +122,38 @@ class TestAlertDestinations(BaseTest):
         assert error.value.field == field
         assert list_alert_destinations(team_id=self.team.id, configuration_id=self.configuration.id) == ()
 
-    def test_a_source_without_incident_events_refuses_pagerduty_but_accepts_a_webhook(self) -> None:
-        spec = source_configs.spec(SourceKind.LOGS)
-        assert spec is not None
+    def test_a_kind_without_incident_events_refuses_pagerduty_where_the_sources_other_kind_accepts_it(self) -> None:
+        threshold_spec = source_configs.spec(SourceKind.LOGS)
+        assert threshold_spec is not None
+        appearance = PlatformAlertConfiguration.objects.for_team(self.team.id).create(
+            team=self.team,
+            name="New patterns",
+            source_kind=SourceKind.LOGS,
+            alert_kind=PlatformAlertKind.APPEARANCE,
+            check_interval_minutes=1,
+        )
         pagerduty = NewAlertDestination(
             data={"type": DestinationType.PAGERDUTY, "pagerduty_routing_key": "fake-routing-key"},
             event_kinds=FIRING,
         )
 
-        with patch(
-            "products.alerts_platform.backend.logic.source_configs.spec",
-            return_value=replace(spec, incident_event_ids=None),
-        ):
+        def spec(source: SourceKind, alert_kind: str = PlatformAlertKind.THRESHOLD) -> Any:
+            if PlatformAlertKind(alert_kind) == PlatformAlertKind.APPEARANCE:
+                return replace(threshold_spec, incident_event_ids=None)
+            return threshold_spec
+
+        with patch("products.alerts_platform.backend.logic.source_configs.spec", side_effect=spec):
             with pytest.raises(AlertDestinationValidationError) as error:
-                self._create(pagerduty)
+                self._create(pagerduty, configuration=appearance)
 
             assert error.value.field == "type"
-            assert list_alert_destinations(team_id=self.team.id, configuration_id=self.configuration.id) == ()
+            assert list_alert_destinations(team_id=self.team.id, configuration_id=appearance.id) == ()
 
-            (created,) = self._create(NewAlertDestination(data=WEBHOOK, event_kinds=FIRING))
+            (webhook,) = self._create(NewAlertDestination(data=WEBHOOK, event_kinds=FIRING), configuration=appearance)
+            (threshold_pagerduty,) = self._create(pagerduty)
 
-        assert created.data == WEBHOOK
-        assert list_alert_destinations(team_id=self.team.id, configuration_id=self.configuration.id) == (created,)
+        assert webhook.data == WEBHOOK
+        assert threshold_pagerduty.data["type"] == DestinationType.PAGERDUTY
 
     def test_an_appearance_alert_refuses_pagerduty_where_the_sources_threshold_alerts_accept_it(self) -> None:
         # Logs threshold alerts open incidents, but logs appearance alerts never send incident events.
