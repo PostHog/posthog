@@ -7,6 +7,8 @@ from unittest.mock import MagicMock, PropertyMock, patch
 
 import psycopg
 
+from posthog.dataclasses import frozen
+
 from products.warehouse_sources.backend.sink_runs import RunSink
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import ReplaceScopeRef
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.postgres_queue.producer import (
@@ -421,19 +423,28 @@ def queue_db_url(transactional_db: None) -> str:
     return url
 
 
-def _queued_rows(url: str) -> list[tuple[int, bool, str | None, list[str], list[str] | None]]:
+@frozen
+class _QueuedRow:
+    batch_index: int
+    is_final: bool
+    sink_id: str | None
+    destination_ids: list[str]
+    external_destination_ids: list[str] | None
+
+
+def _queued_rows(url: str) -> list[_QueuedRow]:
     with psycopg.Connection.connect(url, autocommit=True) as conn:
         rows = conn.execute(
             f"SELECT batch_index, is_final_batch, metadata, destination_ids FROM {BATCH_TABLE} "
             "ORDER BY batch_index, metadata->>'sink_id', created_at"
         ).fetchall()
     return [
-        (
-            batch_index,
-            is_final,
-            _json(metadata).get("sink_id"),
-            _json(destination_ids),
-            _json(metadata).get("external_destination_ids"),
+        _QueuedRow(
+            batch_index=batch_index,
+            is_final=is_final,
+            sink_id=_json(metadata).get("sink_id"),
+            destination_ids=_json(destination_ids),
+            external_destination_ids=_json(metadata).get("external_destination_ids"),
         )
         for batch_index, is_final, metadata, destination_ids in rows
     ]
@@ -467,7 +478,10 @@ class TestPostgresProducerRunSinks:
         _finish(producer, _make_batch_result(1))
         producer.close()
 
-        assert _queued_rows(queue_db_url) == [
+        assert [
+            (row.batch_index, row.is_final, row.sink_id, row.destination_ids, row.external_destination_ids)
+            for row in _queued_rows(queue_db_url)
+        ] == [
             (0, False, "sink-postgres", ["dest-postgres"], ["dest-postgres"]),
             (0, False, "sink-warehouse", [], []),
             (1, True, "sink-postgres", ["dest-postgres"], ["dest-postgres"]),
@@ -482,7 +496,7 @@ class TestPostgresProducerRunSinks:
         _finish(producer, _make_batch_result(0))
         producer.close()
 
-        assert [(index, final, sink) for index, final, sink, _, _ in _queued_rows(queue_db_url)] == [
+        assert [(row.batch_index, row.is_final, row.sink_id) for row in _queued_rows(queue_db_url)] == [
             (0, False, "sink-postgres"),
             (0, True, "sink-postgres"),
             (0, False, "sink-warehouse"),
@@ -496,9 +510,10 @@ class TestPostgresProducerRunSinks:
         _finish(producer, _make_batch_result(0))
         producer.close()
 
-        assert _queued_rows(queue_db_url) == [
-            (0, True, None, ["dest-warehouse", "dest-postgres"], ["dest-postgres"]),
-        ]
+        assert [
+            (row.batch_index, row.is_final, row.sink_id, row.destination_ids, row.external_destination_ids)
+            for row in _queued_rows(queue_db_url)
+        ] == [(0, True, None, ["dest-warehouse", "dest-postgres"], ["dest-postgres"])]
 
     @pytest.mark.parametrize(
         ("earlier_sinks", "expected_finals"),
@@ -521,5 +536,5 @@ class TestPostgresProducerRunSinks:
         resumed.send_final_batch_for_resumed_run("run-1")
         resumed.close()
 
-        finals = [(index, sink) for index, final, sink, _, _ in _queued_rows(queue_db_url) if final]
+        finals = [(row.batch_index, row.sink_id) for row in _queued_rows(queue_db_url) if row.is_final]
         assert finals == [(1, sink) for sink in expected_finals]
