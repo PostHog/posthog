@@ -1145,15 +1145,39 @@ def test_auto_approve_job_registered_in_clickhouse_location():
     assert any(schedule.name == "auto_approve_deletion_requests_schedule" for schedule in defs.schedules or [])
 
 
-def test_auto_approve_schedule_launches_a_run_on_tick():
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "candidate, launches",
+    [
+        pytest.param(None, False, id="no_candidate"),
+        pytest.param({"stats_calculated_at": None}, True, id="never_measured"),
+        pytest.param({"stats_calculated_at": timedelta(minutes=1)}, False, id="measured_this_tick"),
+        pytest.param({"stats_calculated_at": timedelta(minutes=29)}, True, id="measured_last_tick"),
+        pytest.param({"stats_calculated_at": None, "requires_approval": True}, False, id="opted_out"),
+    ],
+)
+def test_auto_approve_schedule_launches_a_run_only_when_a_candidate_is_due(candidate, launches):
     # A schedule function that returns nothing is registered and cronned exactly like a working one,
     # but Dagster skips every tick ("Schedule function returned an empty result") and the sweep never
     # runs. Nothing else here would notice.
+    if candidate is not None:
+        measured_ago = candidate.pop("stats_calculated_at")
+        DataDeletionRequest.objects.create(
+            team_id=TEAM_ID,
+            request_type=RequestType.EVENT_REMOVAL,
+            events=["$pageview"],
+            start_time=timezone.now() - timedelta(days=7),
+            end_time=timezone.now() - timedelta(days=1),
+            status=RequestStatus.PENDING,
+            stats_calculated_at=None if measured_ago is None else timezone.now() - measured_ago,
+            requires_approval=candidate.get("requires_approval", False),
+        )
+
     with dagster.build_schedule_context(scheduled_execution_time=None) as context:
         result = auto_approve_deletion_requests_schedule.evaluate_tick(context)
 
-    assert len(result.run_requests or []) == 1
-    assert result.skip_message is None
+    assert len(result.run_requests or []) == (1 if launches else 0)
+    assert (result.skip_message is None) == launches
 
 
 # ---------------------------------------------------------------------------

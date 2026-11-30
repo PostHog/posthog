@@ -55,6 +55,7 @@ from posthog.models.data_deletion_request import (
     compile_hogql_predicate,
     event_match_sql_fragment,
     event_removal_where,
+    has_auto_approve_candidates_due,
     jsonhas_expr,
     portable_event_removal_where,
     queued_requests_to_verify,
@@ -2803,8 +2804,11 @@ def auto_approve_deletion_requests_schedule():
     """Sweep for auto-approvable pending requests.
 
     Stopped by default like the rest of this feature's schedules and sensors — an operator turns it on
-    in the Dagster UI, and nothing is auto-approved until they do.
+    in the Dagster UI, and nothing is auto-approved until they do. A tick with nothing to measure
+    launches no run, because Dagster+ bills every op execution and most ticks find no candidates.
     """
+    if not has_auto_approve_candidates_due():
+        return dagster.SkipReason("No pending deletion request is due for an auto-approve check.")
     return dagster.RunRequest()
 
 
