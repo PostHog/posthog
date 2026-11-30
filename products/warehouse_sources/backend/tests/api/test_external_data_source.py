@@ -7470,6 +7470,7 @@ class TestExternalDataSource(APIBaseTest):
             rows_synced=100,
             workflow_run_id="test_run_id",
             pipeline_version=ExternalDataJob.PipelineVersion.V1,
+            latest_error="could not connect to postgres://admin:hunter2secret@db.example.com",
         )
 
         with patch(
@@ -7490,6 +7491,7 @@ class TestExternalDataSource(APIBaseTest):
         assert data[0]["schema"]["id"] == str(schema.pk)
         assert data[0]["workflow_run_id"] is not None
         assert data[0]["billable"] is True
+        assert data[0]["latest_error"] == "could not connect to postgres://admin:***@db.example.com"
 
     def test_source_jobs_includes_non_billable(self):
         # Non-billable jobs (system-initiated runs the customer isn't charged for) must show up

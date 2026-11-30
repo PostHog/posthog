@@ -19,7 +19,7 @@ exception is ``soft_delete_tables``: consumers may not iterate the model to call
 """
 
 from collections import defaultdict
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING
 from uuid import UUID
@@ -96,6 +96,7 @@ __all__ = [
     "get_source",
     "list_sources",
     "list_source_health",
+    "mask_source_errors",
     "list_revenue_sources",
     "list_revenue_source_settings",
     "get_schema",
@@ -324,11 +325,6 @@ def list_source_health(team_id: int) -> list[contracts.ExternalDataSourceHealth]
     One correlated probe per source for each of the two lookups, so the cost tracks the number
     of sources rather than the length of the team's job history.
     """
-    from products.warehouse_sources.backend.logic.source_secrets import (  # noqa: PLC0415
-        redact_error_message,
-        source_secret_values_by_source,
-    )
-
     # Newest schema-level error across the source's non-deleted schemas. Ordered by most
     # recently updated so a consumer sees the freshest failure.
     latest_error = Subquery(
@@ -353,10 +349,7 @@ def list_source_health(team_id: int) -> list[contracts.ExternalDataSourceHealth]
     ):
         active_schemas_by_source[schema.source_id].append(schema)
     source_rows = list(rows)
-    failing_source_ids = {row["id"] for row in source_rows if row["latest_error"]}
-    secrets = source_secret_values_by_source(
-        _ExternalDataSource.objects.filter(team_id=team_id, id__in=failing_source_ids)
-    )
+    errors = mask_source_errors(team_id, [(row["id"], row["latest_error"]) for row in source_rows])
     return [
         contracts.ExternalDataSourceHealth(
             source_type=row["source_type"],
@@ -364,13 +357,29 @@ def list_source_health(team_id: int) -> list[contracts.ExternalDataSourceHealth]
             prefix=row["prefix"],
             created_at=row["created_at"],
             last_run_at=row["last_run_at"],
-            latest_error=(
-                redact_error_message(row["latest_error"], secrets[row["id"]])
-                if row["id"] in secrets
-                else row["latest_error"] and UNMASKABLE_SOURCE_ERROR
-            ),
+            latest_error=error,
         )
-        for row in source_rows
+        for row, error in zip(source_rows, errors)
+    ]
+
+
+def mask_source_errors(team_id: int, errors: Sequence[tuple[UUID, str | None]]) -> list[str | None]:
+    """Each `(source_id, error)` error with its source's stored secrets and common credential patterns masked.
+
+    An error whose source's inputs can't be read becomes `UNMASKABLE_SOURCE_ERROR`, since its secrets are unknown.
+    """
+    from products.warehouse_sources.backend.logic.source_secrets import (  # noqa: PLC0415
+        redact_error_message,
+        source_secret_values_by_source,
+    )
+
+    failing_source_ids = {source_id for source_id, error in errors if error}
+    secrets = source_secret_values_by_source(
+        _ExternalDataSource.objects.filter(team_id=team_id, id__in=failing_source_ids)
+    )
+    return [
+        redact_error_message(error, secrets[source_id]) if source_id in secrets else error and UNMASKABLE_SOURCE_ERROR
+        for source_id, error in errors
     ]
 
 

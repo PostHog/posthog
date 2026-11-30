@@ -16,6 +16,7 @@ from rest_framework.response import Response
 
 from posthog.api.utils import action
 
+from products.warehouse_sources.backend.facade.api import mask_source_errors
 from products.warehouse_sources.backend.facade.models import ExternalDataJob, ExternalDataSource
 from products.warehouse_sources.backend.facade.source_config import SourceConfigMapResponse
 from products.warehouse_sources.backend.presentation.views.external_data_schema import (
@@ -206,12 +207,11 @@ class ExternalDataSourceJobRunsMixin(base.ExternalDataSourceViewSetBase):
 
         jobs = jobs[:limit]
 
-        return Response(
-            status=status.HTTP_200_OK,
-            data=ExternalDataJobSerializers(
-                jobs, many=True, read_only=True, context=self.get_serializer_context()
-            ).data,
-        )
+        data = ExternalDataJobSerializers(jobs, many=True, read_only=True, context=self.get_serializer_context()).data
+        errors = mask_source_errors(self.team_id, [(instance.id, job["latest_error"]) for job in data])
+        for job, error in zip(data, errors):
+            job["latest_error"] = error
+        return Response(status=status.HTTP_200_OK, data=data)
 
     @extend_schema(
         parameters=[

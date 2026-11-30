@@ -332,7 +332,7 @@ class TestDataWarehouseAPI(APIBaseTest):
             source=source,
             should_sync=True,
             status=schema_status,
-            latest_error="it broke",
+            latest_error="could not connect to postgres://app:hunter22@db.example.com",
         )
 
         results = self.client.get(endpoint).json()["results"]
@@ -341,7 +341,7 @@ class TestDataWarehouseAPI(APIBaseTest):
         self.assertEqual(len(syncs), 1)
         self.assertEqual(syncs[0]["status"], expected_status)
         self.assertEqual(syncs[0]["name"], "charges")
-        self.assertEqual(syncs[0]["error"], "it broke")
+        self.assertEqual(syncs[0]["error"], "could not connect to postgres://app:***@db.example.com")
         # The source scene keys on a prefixed id, so a bare UUID renders a broken page.
         self.assertEqual(syncs[0]["url"], f"/data-warehouse/sources/managed-{source.id}")
 
@@ -427,6 +427,35 @@ class TestDataWarehouseAPI(APIBaseTest):
 
         self.assertEqual(len(results), 1)
         self.assertEqual(results[0]["source_id"], str(source.id))
+
+    @parameterized.expand(
+        [
+            ("completed", "completed_activity?outcome=failed", "Failed"),
+            ("running", "running_activity", "Running"),
+        ]
+    )
+    def test_activity_masks_source_credentials_in_errors(self, _name: str, path: str, job_status: str) -> None:
+        source = ExternalDataSource.objects.create(
+            source_id="mask-id",
+            connection_id="conn-id",
+            destination_id="dest-id",
+            team=self.team,
+            source_type="Stripe",
+        )
+        schema = ExternalDataSchema.objects.create(name="charges", team=self.team, source=source)
+        ExternalDataJob.objects.create(
+            pipeline_id=source.pk,
+            schema=schema,
+            team=self.team,
+            status=job_status,
+            latest_error="GET https://api.example.com/v1/charges?api_key=sk_test_1234 failed",
+        )
+
+        results = self.client.get(f"/api/projects/{self.team.id}/data_warehouse/{path}").json()["results"]
+
+        self.assertEqual(
+            [row["latest_error"] for row in results], ["GET https://api.example.com/v1/charges?api_key=*** failed"]
+        )
 
     def test_completed_activity_rejects_an_unknown_kind(self) -> None:
         endpoint = f"/api/projects/{self.team.id}/data_warehouse/completed_activity"
