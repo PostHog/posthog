@@ -694,7 +694,9 @@ class TestPlatformOwnedInsightAlert(ClickhouseTestMixin, APIBaseTest):
             for alert in threshold["alerts"]
         ) == (expected if hidden is None else [])
         if action == "retrieve":
-            assert self.client.get(f"{url}{self.alert.threshold_id}/").status_code == status.HTTP_404_NOT_FOUND
+            by_row_id = self.client.get(f"{url}{self.alert.threshold_id}/")
+            assert by_row_id.status_code == status.HTTP_200_OK, by_row_id.json()
+            assert by_row_id.json()["id"] == str(self.alert.id)
 
     @parameterized.expand(
         [

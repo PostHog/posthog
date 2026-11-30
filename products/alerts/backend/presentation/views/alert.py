@@ -3358,10 +3358,21 @@ class ThresholdViewSet(TeamAndOrgViewSetMixin, viewsets.ReadOnlyModelViewSet):
         try:
             return super().retrieve(request, *args, **kwargs)
         except Http404:
-            held = next((t for t in self._platform_only_thresholds() if str(t.id) == str(kwargs.get("pk"))), None)
+            ids = {str(kwargs.get("pk")), *self._alert_ids_by_row_threshold(str(kwargs.get("pk")))}
+            held = next((t for t in self._platform_only_thresholds() if str(t.id) in ids), None)
             if held is None:
                 raise
             return Response(self.get_serializer(held).data)
+
+    def _alert_ids_by_row_threshold(self, pk: str) -> builtins.list[str]:
+        """The platform-owned alerts whose row still names this threshold row. The alert API shows that row's
+        id until the row is deleted, so it keeps finding the alert's threshold here."""
+        try:
+            threshold_id = uuid.UUID(pk)
+        except ValueError:
+            return []
+        alerts = self._readable_alerts().filter(owner=PlatformAlertOwner.PLATFORM, threshold_id=threshold_id)
+        return [str(alert_id) for alert_id in alerts.values_list("id", flat=True)]
 
     def _platform_only_thresholds(self) -> builtins.list[Threshold]:
         """The thresholds of this insight's alerts that the platform owns, read from their copies, with or
