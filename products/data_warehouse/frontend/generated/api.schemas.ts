@@ -37,6 +37,17 @@ export const DataModelingJobRunModeEnumApi = {
     Incremental: 'incremental',
 } as const
 
+export type MaterializationRunTriggerEnumApi =
+    (typeof MaterializationRunTriggerEnumApi)[keyof typeof MaterializationRunTriggerEnumApi]
+
+export const MaterializationRunTriggerEnumApi = {
+    Manual: 'manual',
+    Scheduled: 'scheduled',
+    Endpoint: 'endpoint',
+    PropertySync: 'property_sync',
+    Unknown: 'unknown',
+} as const
+
 export interface DataModelingJobApi {
     readonly id: string
     /** @nullable */
@@ -64,6 +75,8 @@ export interface DataModelingJobApi {
      * @nullable
      */
     readonly full_refresh_reason: string | null
+    /** What started this run: scheduled for a run from the model's refresh schedule, manual for a run a person started. Null when neither applies, for example a run another product started. */
+    readonly trigger: MaterializationRunTriggerEnumApi | null
     readonly rows_materialized: number
     /** @nullable */
     readonly error: string | null

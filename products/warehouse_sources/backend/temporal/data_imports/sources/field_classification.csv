@@ -951,7 +951,7 @@ Partnerize,application_key user_api_key publisher_id,,,,,partnerize
 Patreon,,,,,,patreon
 Pax8,,,,,,pax8
 PayFit,api_key,,,,,pay-fit
-PayPal,,,,,,pay-pal
+PayPal,environment client_id client_secret,,,,,pay-pal
 Paychex,,,,,,paychex
 Paylocity,,,,,,paylocity
 Paymob,,,,,,paymob
