@@ -44,7 +44,7 @@ CHAT_AGENT_ACTIVITY_RETRY_MAX_ATTEMPTS = 3
 CHAT_AGENT_ACTIVITY_HEARTBEAT_TIMEOUT = 5 * 60  # 5 minutes
 
 
-@dataclass
+@dataclass(frozen=False)
 class AssistantConversationRunnerWorkflowInputs:
     """LEGACY: DO NOT USE THIS WORKFLOW. Use ChatAgentWorkflowInputs instead."""
 
@@ -116,7 +116,7 @@ class ChatAgentActivityResult:
     mirror_enabled: bool = False
 
 
-@dataclass
+@dataclass(frozen=False)
 class ChatAgentWorkflowInputs:
     """Inputs for the chat agent workflow."""
 
