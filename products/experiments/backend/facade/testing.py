@@ -54,6 +54,7 @@ def create_experiment(
     archived: bool = False,
     deleted: bool | None = False,
     updated_at: datetime | None = None,
+    feature_flag_rule_id: str | None = None,
 ) -> int:
     """Create an experiment on an existing feature flag, and return its id.
 
@@ -79,6 +80,7 @@ def create_experiment(
         excluded_variants=excluded_variants,
         archived=archived,
         deleted=deleted,
+        feature_flag_rule_id=feature_flag_rule_id,
         **{field: value for field, value in json_fields.items() if value is not None},
     )
     if updated_at is not None:
