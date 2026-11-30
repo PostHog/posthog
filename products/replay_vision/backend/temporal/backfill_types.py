@@ -57,6 +57,8 @@ class FindBackfillCandidatesOutput(BaseModel, frozen=True):
     # The balanced per-variant rates this tick's candidates were sampled at (experiment scanners
     # with balancing on; None otherwise).
     variant_sampling_rates: dict[str, float] | None = None
+    # A schedule's input can carry the project's main environment, but children must run on the scanner's team.
+    scanner_team_id: int | None = None
 
 
 class AdvanceBackfillCursorInputs(BaseModel, frozen=True):

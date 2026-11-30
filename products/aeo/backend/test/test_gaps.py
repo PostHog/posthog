@@ -3,6 +3,7 @@ import datetime as dt
 
 import time_machine
 from posthog.test.base import BaseTest
+from unittest.mock import patch
 
 from django.utils import timezone
 
@@ -126,6 +127,22 @@ class TestListCitationGaps(BaseTest):
         gaps = list_citation_gaps(self.team.id, since=timezone.now() - dt.timedelta(days=14))
 
         assert gaps[0].mentioned_checks == mentioned_checks
+
+    def test_only_the_worst_cited_gaps_carry_their_answers(self) -> None:
+        create_own_brand(self.team, "example.com")
+        never_cited = self._prompt("best session replay tool")
+        self._check(never_cited, "claude-web-search", cited_urls=[], answer_text="Rival records sessions.")
+        sometimes_cited = self._prompt("best funnel tool")
+        self._check(sometimes_cited, "claude-web-search", cited_urls=[], answer_text="Rival builds funnels.")
+        self._check(sometimes_cited, "openai-web-search", cited_urls=["https://example.com/funnels"])
+
+        with patch("products.aeo.backend.gaps.MAX_GAPS_WITH_ANSWERS", 1):
+            gaps = list_citation_gaps(self.team.id, since=timezone.now() - dt.timedelta(days=14))
+
+        assert [(gap.prompt_text, [a.answer_text for a in gap.latest_answers]) for gap in gaps] == [
+            ("best session replay tool", ["Rival records sessions."]),
+            ("best funnel tool", []),
+        ]
 
     def test_ignores_checks_before_the_window(self) -> None:
         prompt = self._prompt("old gap")
