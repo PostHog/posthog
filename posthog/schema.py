@@ -33295,7 +33295,7 @@ class ExperimentExposureHealthCheck(BaseModel):
             " that the answer counts, or the time of the check for a check that reads"
             " only settings. Precomputed exposures of the current day end at the time"
             " of their last build. A cached answer keeps the time of its calculation."
-            " Missing on an answer cached before the field existed."
+            " Null on an answer cached before the field existed."
         ),
     )
     description: str | None = Field(
