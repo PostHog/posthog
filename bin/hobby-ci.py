@@ -552,7 +552,7 @@ runcmd:
         else:
             return False, f"Preflight never reported healthy within {timeout_seconds}s ({last_preflight_detail})"
 
-        services_error = self.check_required_services()
+        services_error = self.check_required_services(timeout_seconds, poll_interval)
         if services_error:
             return False, services_error
 
@@ -911,22 +911,29 @@ runcmd:
 
         return False, f"Trace did not appear within {timeout_seconds}s ({attempt} polls)"
 
-    def check_required_services(self) -> str | None:
-        """Return an error naming each required service without a running container, or None."""
+    def check_required_services(self, timeout_seconds: int, poll_interval: int) -> str | None:
+        """Return an error naming each required service without a running container at the deadline, or None."""
         print("🐳 Checking required services are running...", flush=True)
-        result = self.run_ssh_command("docker ps --filter status=running --format '{{.Names}}'", timeout=30)
-        if result["exit_code"] != 0:
-            return f"Could not list running containers: {result['stderr'][:200]}"
-        running = {
-            match.group(1)
-            for name in result["stdout"].split()
-            if (match := re.match(r"^hobby-(.+)-\d+$", name.strip()))
-        }
-        missing = [service for service in HOBBY_REQUIRED_SERVICES if service not in running]
-        if missing:
-            return f"Required services are not running: {', '.join(missing)}"
-        print(f"✅ All {len(HOBBY_REQUIRED_SERVICES)} required services running", flush=True)
-        return None
+        deadline = time.time() + timeout_seconds
+        while True:
+            result = self.run_ssh_command("docker ps --filter status=running --format '{{.Names}}'", timeout=30)
+            if result["exit_code"] != 0:
+                problem = f"Could not list running containers: {result['stderr'][:200]}"
+            else:
+                running = {
+                    match.group(1)
+                    for name in result["stdout"].split()
+                    if (match := re.match(r"^hobby-(.+)-\d+$", name.strip()))
+                }
+                missing = [service for service in HOBBY_REQUIRED_SERVICES if service not in running]
+                if not missing:
+                    print(f"✅ All {len(HOBBY_REQUIRED_SERVICES)} required services running", flush=True)
+                    return None
+                problem = f"Required services are not running: {', '.join(missing)}"
+            if time.time() >= deadline:
+                return f"{problem} (after {timeout_seconds}s)"
+            print(f"   {problem}", flush=True)
+            time.sleep(poll_interval)
 
     def check_mmdb_loads(self) -> str | None:
         """Return an error naming each GeoIP service that cannot open the MMDB, or None."""

@@ -392,7 +392,7 @@ services:
             PERSONHOG_ENABLED: 'true'
         # The GeoIP transformation reads the MMDB that deploy-hobby downloads to ./share.
         volumes:
-            - ./share:/share
+            - ./share:/share:ro
         depends_on:
             db:
                 condition: service_started
@@ -477,7 +477,7 @@ services:
             PERSONHOG_ENABLED: 'true'
         # The GeoIP transformation reads the MMDB that deploy-hobby downloads to ./share.
         volumes:
-            - ./share:/share
+            - ./share:/share:ro
         depends_on:
             db:
                 condition: service_started
