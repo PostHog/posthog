@@ -5,6 +5,7 @@ import { LemonDropdown } from 'lib/lemon-ui/LemonDropdown'
 import { Link } from 'lib/lemon-ui/Link'
 import { urls } from 'scenes/urls'
 
+import { MessageWithInlineCode } from '~/queries/nodes/DataNode/MessageWithInlineCode'
 import { WarehouseSyncWarningList } from '~/queries/nodes/DataNode/WarehouseSyncWarningList'
 import { trimRedundantTail, warehouseSyncWarnings } from '~/queries/nodes/DataNode/warehouseSyncWarnings'
 import {
@@ -37,9 +38,9 @@ export function QueryTrustNotice({ warnings }: { warnings?: HogQLQueryResponse['
             <IconWarning className="text-warning text-sm shrink-0" />
             <div className="flex flex-col gap-0.5 min-w-0">
                 {firstSyncWarning && (
-                    <div className="flex gap-1 min-w-0" data-attr="sql-editor-output-pane-sync-warnings">
+                    <div className="flex gap-2 min-w-0" data-attr="sql-editor-output-pane-sync-warnings">
                         <span className="line-clamp-2" title={firstSyncWarning.message}>
-                            {syncWarningText(firstSyncWarning)}
+                            <MessageWithInlineCode message={syncWarningText(firstSyncWarning)} />
                         </span>
                         {firstSyncWarning.source_id && (
                             <Link
