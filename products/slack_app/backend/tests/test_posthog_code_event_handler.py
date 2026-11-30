@@ -2,7 +2,7 @@ import json
 import time
 from typing import Any, cast
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, PropertyMock, patch
 
 from django.core.cache import cache
 from django.db import OperationalError
@@ -18,7 +18,7 @@ from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.team.team import Team
 from posthog.models.user import User
 
-from products.slack_app.backend.api import _app_mention_ignore_reason
+from products.slack_app.backend.api import SLACK_MENTION_DROPPED_EVENT, _app_mention_ignore_reason
 from products.slack_app.backend.models import SlackSettings, SlackUserProfileCache
 from products.slack_app.backend.tests.helpers import sign_slack_request
 
@@ -1393,7 +1393,8 @@ class TestRoutePostHogCodeEventToRelevantRegion(TestCase):
             ("followup_with_partial_scopes", "channels:read,chat:write", True),
         ]
     )
-    @patch("products.slack_app.backend.api._post_slack_user_feedback")
+    @patch("products.slack_app.backend.api.posthoganalytics.capture")
+    @patch.object(SlackIntegration, "client", new_callable=PropertyMock)
     @patch("products.slack_app.backend.api.asyncio.run")
     @patch("products.slack_app.backend.api.sync_connect")
     @override_settings(DEBUG=False, CLOUD_DEPLOYMENT="US")
@@ -1404,7 +1405,8 @@ class TestRoutePostHogCodeEventToRelevantRegion(TestCase):
         seed_pending_picker: bool,
         mock_sync_connect,
         mock_asyncio_run,
-        mock_post_feedback,
+        mock_slack_client,
+        mock_capture,
     ):
         if scope_value is None:
             self.posthog_code_integration.config = {}
@@ -1446,10 +1448,20 @@ class TestRoutePostHogCodeEventToRelevantRegion(TestCase):
         mock_sync_connect.assert_not_called()
         mock_sync_connect.return_value.get_workflow_handle.assert_not_called()
         mock_asyncio_run.assert_not_called()
-        mock_post_feedback.assert_called_once()
+        mock_slack_client.return_value.chat_postMessage.assert_called_once()
 
-        feedback_text = mock_post_feedback.call_args.args[4]
+        feedback_text = mock_slack_client.return_value.chat_postMessage.call_args.kwargs["text"]
         assert "missing" in feedback_text.lower() and "reconnect" in feedback_text.lower()
+        dropped = next(
+            c.kwargs["properties"]
+            for c in mock_capture.call_args_list
+            if c.kwargs["event"] == SLACK_MENTION_DROPPED_EVENT
+        )
+        assert (dropped["drop_reason"], dropped["replied"], dropped["reply_surface"]) == (
+            "missing_scopes",
+            True,
+            "thread",
+        )
         # The message enumerates scopes that are actually missing (e.g. app_mentions:read is
         # never in a pre-2026-05-04 install). Scopes the install already has must not appear.
         assert "app_mentions:read" in feedback_text
@@ -1947,6 +1959,58 @@ class TestUntaggedFollowupPrompt(SimpleTestCase):
                 {"type": "mrkdwn", "text": f"In the {expected_label} you can set what happens in threads you start."}
             ],
         }
+
+
+class TestNotifyMissingSlackScopes(SimpleTestCase):
+    def setUp(self):
+        cache.clear()
+
+    @parameterized.expand(
+        [
+            # Slack can leave a top-level mention posted a moment ago out of conversations.history,
+            # which skips the thread reply as if the mention had been deleted.
+            ("mention_not_in_history", [], set(), "ephemeral", [("ephemeral", "C001", None)]),
+            (
+                "channel_refuses_posts",
+                [{"ts": "1234.5678"}],
+                {"thread", "ephemeral"},
+                "dm",
+                [("message", "U123", None)],
+            ),
+            ("no_surface_works", [{"ts": "1234.5678"}], {"thread", "ephemeral", "dm"}, None, []),
+        ]
+    )
+    def test_top_level_mention_notice_reaches_a_surface_that_takes_it(
+        self, _name, history, refusing, expected_surface, expected_delivered
+    ):
+        from products.slack_app.backend.api import _notify_missing_slack_scopes
+
+        delivered: list[tuple[str, str, str | None]] = []
+
+        def post_message(*, channel, text, thread_ts=None):
+            if ("dm" if channel == "U123" else "thread") in refusing:
+                raise Exception("not_in_channel")
+            delivered.append(("message", channel, thread_ts))
+
+        def post_ephemeral(*, channel, user, thread_ts, text):
+            if "ephemeral" in refusing:
+                raise Exception("not_in_channel")
+            delivered.append(("ephemeral", channel, thread_ts))
+
+        slack = MagicMock()
+        slack.integration = MagicMock(id=1, team_id=2)
+        slack.client.conversations_history.return_value = {"messages": history}
+        slack.client.chat_postMessage.side_effect = post_message
+        slack.client.chat_postEphemeral.side_effect = post_ephemeral
+        event = {"type": "app_mention", "channel": "C001", "user": "U123", "ts": "1234.5678", "text": "<@U0BOT> hi"}
+
+        with capture_logs() as logs:
+            surface = _notify_missing_slack_scopes(slack, event, frozenset({"channels:history"}))
+
+        assert surface == expected_surface
+        assert delivered == expected_delivered
+        undelivered = any(log["event"] == "slack_app_missing_scopes_notice_undelivered" for log in logs)
+        assert undelivered is (expected_surface is None)
 
 
 class TestPostSlackUserEphemeral(SimpleTestCase):
