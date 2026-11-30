@@ -14,7 +14,9 @@ use crate::{
         symbol_sets::{SymbolSetUpload, MAX_FILE_SIZE},
     },
     invocation_context::context,
-    jvm::sources::{bundle_sources, collect_sources, MAP_ID_PROPERTY, META_PROPERTIES_FILE},
+    jvm::sources::{
+        bundle_sources, collect_sources, MAP_ID_PROPERTY, META_PROPERTIES_FILE, RELEASE_ID_PROPERTY,
+    },
     sourcemaps::{
         args::{ReleaseArgs, UploadConflictArgs},
         inject::resolve_release_builder,
@@ -30,9 +32,10 @@ pub struct Args {
     #[arg(short, long = "source", required = true)]
     pub sources: Vec<PathBuf>,
 
-    /// After the upload, write `posthog-meta.properties` with the id of the uploaded sources into
-    /// this directory. Package it on the application's classpath, so the PostHog SDK sends the id
-    /// with each exception and PostHog can find the sources.
+    /// After the upload, write `posthog-meta.properties` into this directory, with the id of the
+    /// uploaded sources and the id of the build's release. Package it on the application's
+    /// classpath, so the PostHog server SDK sends both with each exception: PostHog finds the
+    /// sources by the first, and reports the second as the exception's release.
     #[arg(long, value_name = "DIR")]
     pub meta_out: Option<PathBuf>,
 
@@ -98,18 +101,18 @@ pub fn upload(args: &Args) -> Result<()> {
     }
 
     let resolved_release = release.resolve_info_plist()?;
-    let skip_release_on_fail = resolved_release.skip_release_on_fail;
 
     let directory = roots[0]
         .canonicalize()
         .map_err(|e| anyhow!("Path {} canonicalization failed: {}", roots[0].display(), e))?;
-    // Bind the sources to the release this build resolved, so that frames resolved with them
-    // carry its git metadata and their events resolve to this release.
+    // The sources are uploaded without this release, so that unchanged sources in a new release
+    // reuse the stored symbol set. Its id goes into posthog-meta.properties instead, and the
+    // server SDK sends it as `$release_id` with each exception.
     let release = resolve_release_builder(&directory, resolved_release)?
         .map(ReleaseBuilder::fetch_or_create)
         .transpose()?;
 
-    let bundle = bundle_sources(sources, release.as_ref().map(|r| r.hash_id.as_str()))?;
+    let bundle = bundle_sources(sources)?;
     info!("Bundled {file_count} source files as {}", bundle.id);
 
     let data = write_symbol_data(bundle.bundle)?;
@@ -118,7 +121,7 @@ pub fn upload(args: &Args) -> Result<()> {
     let total_bytes = data.len();
     let to_upload = SymbolSetUpload {
         chunk_id: bundle.id.clone(),
-        release_id: release.map(|r| r.id.to_string()),
+        release_id: None,
         data,
         content_hash: Some(bundle.content_hash),
     };
@@ -126,7 +129,8 @@ pub fn upload(args: &Args) -> Result<()> {
     let (summary, upload_result) = api::symbol_sets::upload_with_retry(
         vec![to_upload],
         *batch_size,
-        skip_release_on_fail,
+        // The upload carries no release, so the server never rejects it over one.
+        false,
         conflict.force,
         conflict.skip_on_conflict,
     );
@@ -148,8 +152,12 @@ pub fn upload(args: &Args) -> Result<()> {
     if let Some(dir) = meta_out {
         fs::create_dir_all(dir).with_context(|| format!("Failed to create {}", dir.display()))?;
         let path = dir.join(META_PROPERTIES_FILE);
-        fs::write(&path, format!("{MAP_ID_PROPERTY}={}\n", bundle.id))
-            .with_context(|| format!("Failed to write {}", path.display()))?;
+        let mut meta = format!("{MAP_ID_PROPERTY}={}\n", bundle.id);
+        // A build without a release writes only the map id, so its exceptions report no release.
+        if let Some(release) = &release {
+            meta.push_str(&format!("{RELEASE_ID_PROPERTY}={}\n", release.id));
+        }
+        fs::write(&path, meta).with_context(|| format!("Failed to write {}", path.display()))?;
         info!("Wrote {}", path.display());
     }
 

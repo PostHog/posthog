@@ -12,13 +12,15 @@ use walkdir::WalkDir;
 
 use crate::utils::files::content_hash;
 
-/// The file the PostHog JVM SDKs read from the classpath, and the key that holds the id they
-/// send as `map_id` on each stack frame. posthog-android uses the same file and key.
+/// The file the PostHog JVM SDKs read from the classpath. It holds the id they send as `map_id` on
+/// each stack frame, and the id of the build's release, which the server SDK sends as
+/// `$release_id` on each exception. posthog-android uses the same file and map id key.
 pub const META_PROPERTIES_FILE: &str = "posthog-meta.properties";
 pub const MAP_ID_PROPERTY: &str = "io.posthog.proguard.mapid";
+pub const RELEASE_ID_PROPERTY: &str = "io.posthog.release.id";
 
-// Fixed namespace for the bundle id (UUIDv5). The same sources in the same release give the same id
-// on every machine and in every build, so a re-upload is skipped instead of conflicting with the
+// Fixed namespace for the bundle id (UUIDv5). The same sources give the same id on every machine,
+// in every build and in every release, so a re-upload is skipped instead of conflicting with the
 // symbol set already stored under that id.
 const BUNDLE_ID_NAMESPACE: Uuid = Uuid::from_u128(0x096b_bc25_8f67_4bc9_8edc_cb21_b94f_0169);
 
@@ -120,31 +122,21 @@ pub fn collect_sources(roots: &[PathBuf]) -> Result<BTreeMap<String, String>> {
     Ok(sources)
 }
 
-/// Builds the bundle and its id. The id is derived from the bundle bytes and the hash id of the
-/// release the bundle is uploaded to. The bundle bytes hold only the lookup keys and file
-/// contents, never a local path, so a checkout in any directory gives the same id.
+/// Builds the bundle and its id. The id is derived from the bundle bytes alone, which hold only the
+/// lookup keys and file contents, never a local path, so a checkout in any directory gives the same
+/// id.
 ///
-/// The release is part of the id because a symbol set belongs to one release, and cymbal takes
-/// the release of an event from the symbol sets its frames resolved with. Unchanged sources in a
-/// new release get a new symbol set, so the events of that release resolve to it, not to the
-/// release that first uploaded the sources.
-pub fn bundle_sources(
-    sources: BTreeMap<String, String>,
-    release_hash_id: Option<&str>,
-) -> Result<SourceBundle> {
+/// Unchanged sources in a new release give the same id, so they reuse the symbol set already
+/// stored. The symbol set is uploaded without a release. Each exception still reports its own
+/// release, because the server SDK sends the release id from `posthog-meta.properties` with it.
+pub fn bundle_sources(sources: BTreeMap<String, String>) -> Result<SourceBundle> {
     let bundle = JvmBundle {
         mapping: None,
         sources,
     };
     let canonical = write_symbol_data_uncompressed(bundle.clone())?;
-    // The encoded bundle determines its own length, so the bytes appended after it cannot make
-    // two different bundle and release pairs give the same input.
-    let mut identity = canonical.clone();
-    if let Some(release_hash_id) = release_hash_id {
-        identity.extend_from_slice(release_hash_id.as_bytes());
-    }
     Ok(SourceBundle {
-        id: Uuid::new_v5(&BUNDLE_ID_NAMESPACE, &identity).to_string(),
+        id: Uuid::new_v5(&BUNDLE_ID_NAMESPACE, &canonical).to_string(),
         // The upload compresses the bundle, and compressed bytes can differ between zstd
         // versions. Hashing the uncompressed bytes keeps the server's identical-content check
         // stable across CLI releases.
@@ -415,7 +407,7 @@ mod tests {
         }
 
         let id = |root: &Path| {
-            bundle_sources(collect_sources(&[root.to_path_buf()]).unwrap(), None)
+            bundle_sources(collect_sources(&[root.to_path_buf()]).unwrap())
                 .unwrap()
                 .id
         };
@@ -427,18 +419,5 @@ mod tests {
             "package com.acme;\nclass Foo { }\n",
         );
         assert_ne!(id(first.path()), id(second.path()));
-    }
-
-    #[test]
-    fn unchanged_sources_get_a_new_id_in_a_new_release() {
-        let sources = BTreeMap::from([(
-            "com/acme/Foo.java".to_string(),
-            "package com.acme;\nclass Foo {}\n".to_string(),
-        )]);
-        let id = |release: Option<&str>| bundle_sources(sources.clone(), release).unwrap().id;
-
-        assert_eq!(id(Some("release-1")), id(Some("release-1")));
-        assert_ne!(id(Some("release-1")), id(Some("release-2")));
-        assert_ne!(id(None), id(Some("release-1")));
     }
 }
