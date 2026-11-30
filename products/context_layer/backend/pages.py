@@ -21,7 +21,7 @@ from posthog.models.team.team import Team
 from posthog.utils import get_safe_cache, safe_cache_set
 
 from products.context_layer.backend import repo_lint, store
-from products.context_layer.backend.enablement import _unique_channel_path
+from products.context_layer.backend.enablement import _split_frontmatter, _unique_channel_path
 from products.tasks.backend.facade import api as tasks_facade
 
 # Entries are keyed by head sha and therefore immutable; the TTL only bounds
@@ -209,7 +209,7 @@ def rank_pages(pages: dict[str, str], query: str, *, limit: int) -> list[WikiSea
         return []
     scored: list[tuple[int, WikiSearchHit]] = []
     for path, content in pages.items():
-        body = _without_frontmatter(content)
+        body = _split_frontmatter(content)[1]
         lowered_body = body.lower()
         matched = [term for term in terms if term in lowered_body]
         if not matched:
@@ -238,15 +238,6 @@ def _page_title(body: str) -> str | None:
         if line.startswith("#") and line[1:2].isspace() and line[1:].strip():
             return line[1:].strip()
     return None
-
-
-def _without_frontmatter(content: str) -> str:
-    lines = content.splitlines()
-    if lines and lines[0].strip() == "---":
-        for index, line in enumerate(lines[1:], start=1):
-            if line.strip() == "---":
-                return "\n".join(lines[index + 1 :])
-    return content
 
 
 def get_health_report(organization_id: uuid.UUID | str) -> WikiHealthReport:
