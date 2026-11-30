@@ -140,6 +140,10 @@ def _raise(_ctx: HealthContext) -> Any:
     raise ValueError("malformed")
 
 
+def _copy_context(ctx: HealthContext) -> None:
+    replace(ctx)
+
+
 UNSERVED_CONTROL_FLAG = replace(
     UNEVEN_FLAG,
     variants=(FlagVariant(key="control", rollout_percentage=0), FlagVariant(key="test", rollout_percentage=100)),
@@ -1188,3 +1192,11 @@ class TestEvaluate(TestCase):
         )
         self.assertEqual(health.checks[0].status, Status.NOT_CHECKED)
         capture.assert_called_once()
+
+    def test_a_check_that_copies_its_context_outside_copying_context_fails(self) -> None:
+        copying_check = HealthCheck(key=Key.SRM, name="Copying", description="Copies.", run=_copy_context)
+
+        with patch.object(registry, "capture_exception"):
+            health = evaluate(RUNNING_UNEVEN_SPLIT, (copying_check,))
+
+        self.assertEqual(health.checks[0].status, Status.NOT_CHECKED)
