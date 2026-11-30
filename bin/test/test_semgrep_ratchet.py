@@ -54,15 +54,25 @@ class TestSemgrepRatchet(unittest.TestCase):
 
     @parameterized.expand(
         [
-            # A file outside the scan keeps its baseline line without reading as a migration.
-            ("untouched_baseline_file", Counter({"a.py": 2}), {"a.py": 2, "b.py": 1}, frozenset({"a.py"}), {}, {}),
-            # The scanned file still has to match.
+            (
+                "untouched_baseline_file_outside_the_scan",
+                Counter({"a.py": 2}),
+                {"a.py": 2, "b.py": 1},
+                frozenset({"a.py"}),
+                {},
+                {},
+            ),
             ("scanned_file_new_finding", Counter({"a.py": 3}), {"a.py": 2}, frozenset({"a.py"}), {"a.py": (3, 2)}, {}),
             ("scanned_file_migrated", Counter({"a.py": 1}), {"a.py": 2}, frozenset({"a.py"}), {}, {"a.py": (1, 2)}),
-            # A deleted file is in the list with no findings, so its baseline line has to go.
             ("deleted_baseline_file", Counter(), {"a.py": 2}, frozenset({"a.py"}), {}, {"a.py": (0, 2)}),
-            # A scan that reaches beyond what it declared still fails instead of dropping the finding.
-            ("finding_outside_the_list", Counter({"b.py": 1}), {"a.py": 1}, frozenset(), {"b.py": (1, 0)}, {}),
+            (
+                "finding_outside_the_scan_still_fails",
+                Counter({"b.py": 1}),
+                {"a.py": 1},
+                frozenset(),
+                {"b.py": (1, 0)},
+                {},
+            ),
             ("nothing_scanned", Counter(), {"a.py": 2}, frozenset(), {}, {}),
         ]
     )
