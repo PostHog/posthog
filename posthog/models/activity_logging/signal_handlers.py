@@ -676,16 +676,16 @@ RELATED_OBJECT_ACTIVITY_LOGGERS: dict[str, RelatedObjectActivityLogger] = {
 
 @mutable_receiver(model_activity_signal, sender=TaggedItem)
 def handle_tagged_item_change(
-    sender,
-    scope,
-    before_update,
-    after_update,
-    activity,
-    user,
-    was_impersonated=False,
+    sender: type[TaggedItem],
+    scope: ActivityScope,
+    before_update: TaggedItem | None,
+    after_update: TaggedItem | None,
+    activity: str,
+    user: User | None,
+    was_impersonated: bool = False,
     log_entries: list[LogActivityEntry] | None = None,
-    **kwargs,
-):
+    **kwargs: object,
+) -> None:
     def record_activity(**entry: Unpack[LogActivityEntry]) -> None:
         if log_entries is not None:
             log_entries.append(entry)
