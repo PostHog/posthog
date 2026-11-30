@@ -13,7 +13,12 @@ from posthog.sync import database_sync_to_async_pool
 from posthog.temporal.common.client import async_connect
 
 from products.data_modeling.backend.facade.api import clamp_dag_targets_to_plan_floor
-from products.data_modeling.backend.facade.models import DataModelingJob, DataModelingJobEngine, DataModelingJobStatus
+from products.data_modeling.backend.facade.models import (
+    DataModelingJob,
+    DataModelingJobEngine,
+    DataModelingJobStatus,
+    Node,
+)
 
 LOGGER = get_logger(__name__)
 
@@ -28,6 +33,11 @@ class PreemptDAGRunInputs:
     node_ids: list[str] | None = None
     # Defaulted so inputs serialized before this field existed still decode.
     engine: str = DataModelingJobEngine.CLICKHOUSE
+
+
+def single_node_workflow_id(node_id: str) -> str:
+    """The workflow id of a run that materializes one node on its own, outside any DAG run."""
+    return f"materialize-view-{node_id}"
 
 
 def _node_id_from_workflow_id(workflow_id: str, dag_id: str) -> str | None:
@@ -55,6 +65,28 @@ def _get_running_jobs_for_dag(team_id: int, dag_id: str, engine: str) -> list[Da
             status=DataModelingJobStatus.RUNNING,
             engine=engine,
             workflow_id__startswith=f"materialize-view-{dag_id}-",
+        )
+    )
+
+
+@database_sync_to_async_pool
+def _get_running_single_node_jobs(team_id: int, dag_id: str, node_ids: list[str] | None) -> list[DataModelingJob]:
+    """Every RUNNING ClickHouse job of a single-node run of the nodes this DAG run owns.
+
+    A single-node run writes the same table as a DAG child of that node, but its workflow id has
+    no DAG prefix, so the lookup above cannot find it.
+    """
+    owned = node_ids or [
+        str(node_id) for node_id in Node.objects.filter(team_id=team_id, dag_id=dag_id).values_list("id", flat=True)
+    ]
+    if not owned:
+        return []
+    return list(
+        DataModelingJob.objects.filter(
+            team_id=team_id,
+            status=DataModelingJobStatus.RUNNING,
+            engine=DataModelingJobEngine.CLICKHOUSE,
+            workflow_id__in=[single_node_workflow_id(node_id) for node_id in owned],
         )
     )
 
@@ -139,8 +171,9 @@ def _clamp_to_plan_floor(team_id: int, dag_id: str) -> None:
 
 @activity.defn
 async def preempt_dag_run_activity(inputs: PreemptDAGRunInputs) -> None:
-    """Preempt in-flight materializations of the nodes this run is about to materialize, and
-    reap rows anywhere in the DAG whose workflow died without closing them.
+    """Preempt in-flight materializations of the nodes this run is about to materialize, from an
+    earlier DAG run or a single-node run, and reap rows anywhere in the DAG whose workflow died
+    without closing them.
 
     Cancels each owned node's own MaterializeViewWorkflow rather than the parent
     ExecuteDAGWorkflow: parent cancellation cascades to every sibling child via
@@ -164,6 +197,10 @@ async def preempt_dag_run_activity(inputs: PreemptDAGRunInputs) -> None:
 
     running_jobs = await _get_running_jobs_for_dag(inputs.team_id, inputs.dag_id, inputs.engine)
     partitioned = partition_running_jobs(running_jobs, inputs.dag_id, inputs.node_ids)
+    if inputs.engine == DataModelingJobEngine.CLICKHOUSE:
+        # Two full refreshes of one table delete each other's files, so the writes of both runs fail.
+        single_node_jobs = await _get_running_single_node_jobs(inputs.team_id, inputs.dag_id, inputs.node_ids)
+        partitioned = PartitionedJobs(owned=partitioned.owned + single_node_jobs, others=partitioned.others)
     if inputs.engine == DataModelingJobEngine.MANAGED_WAREHOUSE:
         # The Trino client cannot kill a running statement. The fixed Trino child id stops a second build instead.
         partitioned = PartitionedJobs(owned=[], others=partitioned.owned + partitioned.others)

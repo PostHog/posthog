@@ -12,12 +12,20 @@ from temporalio.testing import ActivityEnvironment
 
 from posthog.sync import database_sync_to_async
 
-from products.data_modeling.backend.facade.models import DataModelingJob, DataModelingJobEngine, DataModelingJobStatus
+from products.data_modeling.backend.facade.models import (
+    DAG,
+    DataModelingJob,
+    DataModelingJobEngine,
+    DataModelingJobStatus,
+    Node,
+    NodeType,
+)
 from products.data_modeling.backend.temporal.activities.preempt_dag_run import (
     ABANDONED_ERROR,
     PREEMPTED_ERROR,
     PreemptDAGRunInputs,
     preempt_dag_run_activity,
+    single_node_workflow_id,
 )
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.django_db]
@@ -70,6 +78,7 @@ async def _run_activity(
     node_ids: list[str] | None,
     workflow_status: dict[str, WorkflowExecutionStatus | Exception] | None = None,
     engine: DataModelingJobEngine | None = None,
+    dag_id: str = DAG_ID,
 ) -> list[str]:
     """Run the activity against a stubbed Temporal client, returning the workflows it cancelled.
 
@@ -111,7 +120,7 @@ async def _run_activity(
             preempt_dag_run_activity,
             PreemptDAGRunInputs(
                 team_id=team_id,
-                dag_id=DAG_ID,
+                dag_id=dag_id,
                 node_ids=node_ids,
                 **({"engine": engine} if engine is not None else {}),
             ),
@@ -151,6 +160,65 @@ async def test_preempt_only_touches_the_runs_own_engine(
         await database_sync_to_async(job.refresh_from_db)()
     assert jobs[preempting_engine].status == DataModelingJobStatus.FAILED
     assert jobs[spared_engine].status == DataModelingJobStatus.RUNNING
+
+
+@pytest.mark.parametrize(
+    "owned,engine,expected_preempted",
+    [
+        pytest.param(
+            ["built"], DataModelingJobEngine.CLICKHOUSE, ["built"], id="owned_node_preempts_its_single_node_run"
+        ),
+        pytest.param(
+            None, DataModelingJobEngine.CLICKHOUSE, ["built", "sibling"], id="whole_dag_run_preempts_every_node"
+        ),
+        pytest.param(
+            [], DataModelingJobEngine.CLICKHOUSE, ["built", "sibling"], id="empty_node_ids_preempts_every_node"
+        ),
+        # A Trino run preempts nothing, and single-node runs only write the ClickHouse table.
+        pytest.param(["built"], DataModelingJobEngine.MANAGED_WAREHOUSE, [], id="trino_run_spares_single_node_runs"),
+    ],
+)
+async def test_a_dag_run_preempts_single_node_runs_of_its_nodes(
+    owned: list[str] | None,
+    engine: DataModelingJobEngine,
+    expected_preempted: list[str],
+    ateam,
+) -> None:
+    async def make_node(dag: DAG, name: str) -> Node:
+        return await database_sync_to_async(Node.objects.create)(team=ateam, dag=dag, name=name, type=NodeType.TABLE)
+
+    dag = await database_sync_to_async(DAG.objects.create)(team=ateam, name="preempt-dag")
+    other_dag = await database_sync_to_async(DAG.objects.create)(team=ateam, name="other-dag")
+    nodes = {
+        "built": await make_node(dag, "built"),
+        "sibling": await make_node(dag, "sibling"),
+        "other_dag": await make_node(other_dag, "other_dag"),
+    }
+    jobs = {
+        name: await database_sync_to_async(DataModelingJob.objects.create)(
+            team=ateam,
+            status=DataModelingJobStatus.RUNNING,
+            workflow_id=single_node_workflow_id(str(node.id)),
+        )
+        for name, node in nodes.items()
+    }
+
+    cancelled = await _run_activity(
+        ateam.pk,
+        None if owned is None else [str(nodes[name].id) for name in owned],
+        engine=engine,
+        dag_id=str(dag.id),
+    )
+
+    for name, job in jobs.items():
+        await database_sync_to_async(job.refresh_from_db)()
+        expected = (
+            (DataModelingJobStatus.FAILED, PREEMPTED_ERROR)
+            if name in expected_preempted
+            else (DataModelingJobStatus.RUNNING, None)
+        )
+        assert (job.status, job.error) == expected, name
+    assert sorted(cancelled) == sorted(single_node_workflow_id(str(nodes[name].id)) for name in expected_preempted)
 
 
 @pytest.mark.parametrize(
