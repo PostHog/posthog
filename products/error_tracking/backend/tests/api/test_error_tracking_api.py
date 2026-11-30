@@ -175,6 +175,20 @@ class TestErrorTrackingStackFrameBatchGetRequestSerializer(SimpleTestCase):
         else:
             assert "raw_ids" in serializer.errors
 
+    @parameterized.expand(
+        [
+            ("no_filter", {}, False),
+            ("empty_raw_ids", {"raw_ids": []}, False),
+            ("null_symbol_set", {"symbol_set": None}, False),
+            ("raw_ids_only", {"raw_ids": ["hash/0"]}, True),
+            ("symbol_set_only", {"symbol_set": "symbol-set-id"}, True),
+        ]
+    )
+    def test_requires_a_filter(self, _name: str, data: dict, expected_valid: bool) -> None:
+        serializer = ErrorTrackingStackFrameBatchGetRequestSerializer(data=data)
+
+        assert serializer.is_valid() == expected_valid
+
 
 class TestSummarizeErrors(SimpleTestCase):
     @parameterized.expand(
@@ -2030,11 +2044,11 @@ class TestErrorTracking(APIBaseTest):
         self.assertEqual([page["count"] for page in pages], [2, 2])
         self.assertEqual({page["results"][0]["raw_id"] for page in pages}, {"raw_id/0", "other_raw_id/0"})
 
-        # it only fetches stack traces for the specified team
+        # a lookup without a filter is rejected
         response = self.client.post(f"/api/environments/{self.team.id}/error_tracking/stack_frames/batch_get")
-        self.assertEqual(len(response.json()["results"]), 2)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
-        # fetching can be filtered by raw_ids
+        # fetching can be filtered by raw_ids, and only returns the team's frames
         data = {"raw_ids": ["raw_id"]}
         response = self.client.post(
             f"/api/environments/{self.team.id}/error_tracking/stack_frames/batch_get", data=data

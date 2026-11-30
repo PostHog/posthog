@@ -29,13 +29,16 @@ class ErrorTrackingStackFrameBatchGetRequestSerializer(serializers.Serializer):
         required=False,
         help_text=(
             "Raw frame IDs in 'hash/part' format to resolve in a single request. "
-            f"Send at most {BATCH_GET_MAX_RAW_IDS} distinct IDs per request."
+            f"Send at most {BATCH_GET_MAX_RAW_IDS} distinct IDs per request. "
+            "Required when symbol_set is not set."
         ),
     )
     symbol_set = serializers.CharField(
         required=False,
         allow_null=True,
-        help_text="Optional symbol set reference to scope the lookup to a single symbol set.",
+        help_text=(
+            "Symbol set reference to scope the lookup to a single symbol set. Required when raw_ids is not set."
+        ),
     )
 
     def validate_raw_ids(self, value: list[str]) -> list[str]:
@@ -46,6 +49,11 @@ class ErrorTrackingStackFrameBatchGetRequestSerializer(serializers.Serializer):
                 f"Send at most {BATCH_GET_MAX_RAW_IDS} distinct raw IDs per request.", code="max_length"
             )
         return distinct
+
+    def validate(self, attrs: dict) -> dict:
+        if not attrs.get("raw_ids") and not attrs.get("symbol_set"):
+            raise serializers.ValidationError("Provide raw_ids or symbol_set.", code="required")
+        return attrs
 
 
 class ErrorTrackingStackFrameBatchGetResponseSerializer(serializers.Serializer):
@@ -73,7 +81,7 @@ class ErrorTrackingStackFrameViewSet(TeamAndOrgViewSetMixin, ForbidDestroyModel,
         responses={200: OpenApiResponse(response=ErrorTrackingStackFrameBatchGetResponseSerializer)},
     )
     @action(methods=["POST"], detail=False)
-    def batch_get(self, request: ValidatedRequest, **kwargs):
+    def batch_get(self, request: ValidatedRequest, **kwargs) -> Response:
         raw_ids = request.validated_data.get("raw_ids", [])
         symbol_set = request.validated_data.get("symbol_set")
         frames = error_tracking_api.batch_get_stack_frames(self.team.id, raw_ids, symbol_set)
