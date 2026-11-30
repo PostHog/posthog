@@ -588,6 +588,7 @@ class TestHogFunctionDrafts(DraftTestCase):
             ("mock_by_default", {}, status.HTTP_400_BAD_REQUEST),
             ("mocked", {"mock_async_functions": True}, status.HTTP_400_BAD_REQUEST),
             ("real", {"mock_async_functions": False}, status.HTTP_200_OK),
+            ("real_as_string", {"mock_async_functions": "false"}, status.HTTP_200_OK),
         ]
     )
     def test_invocations_without_a_configuration_of_an_unmocked_destination(
@@ -609,6 +610,8 @@ class TestHogFunctionDrafts(DraftTestCase):
         response, _ = self._test_invoke(function_id, {"globals": {"event": {"event": "signed_up"}}, **mock_flag})
 
         assert response.status_code == expected, response.json()
+        if expected == status.HTTP_400_BAD_REQUEST:
+            assert response.json()["attr"] == "mock_async_functions"
 
     def test_invalid_invocation_configuration_names_the_field(self):
         function_id = self._create()
