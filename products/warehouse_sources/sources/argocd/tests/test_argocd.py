@@ -634,8 +634,8 @@ class TestFanOut:
         assert result.raised is None
         assert result.paths[1].endswith("/syncwindows")
         assert len(result.rows) == 1
-        assert result.rows[0]["application_namespace"] == APPLICATION["metadata"]["namespace"]
-        assert result.rows[0]["application_name"] == APPLICATION["metadata"]["name"]
+        assert result.rows[0]["application_namespace"] == "argocd"
+        assert result.rows[0]["application_name"] == "guestbook"
         assert result.rows[0]["can_sync"] is False
         assert result.rows[0]["active_windows"] == [window]
         assert result.rows[0]["assigned_windows"] == assigned_windows
