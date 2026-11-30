@@ -1,4 +1,5 @@
 {% extends "admin_console/base.html" %}
+{% load admin_console %}
 {% block title %}{{ record_title }} · PostHog Admin{% endblock %}
 {% block content %}
     <nav class="text-xs text-muted-foreground" aria-label="Breadcrumb">
@@ -22,7 +23,8 @@
             {% for link in record_links %}
                 <a class="quill-button quill-button--variant-outline quill-button--size-default group/button inline-flex shrink-0 items-center justify-center whitespace-nowrap"
                    href="{{ link.href }}"
-                   {% if link.title %}title="{{ link.title }}"{% endif %}>{{ link.label }}</a>
+                   {% if link.href|opens_django_admin %} target="_blank" rel="noopener"{% endif %}
+                   {% if link.title %}title="{{ link.title }}"{% endif %}>{{ link.label }}{% if link.href|opens_django_admin %}{% include "admin_console/_django_admin_mark.html" %}{% endif %}</a>
             {% endfor %}
         </div>
     </div>
