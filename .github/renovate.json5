@@ -215,7 +215,8 @@
       matchPackageNames: ['@connectrpc/connect', '@connectrpc/connect-node'],
       groupName: 'npm connectrpc non-major',
     },
-    // A Python or package manager version changes the toolchain of every install, so it waits for approval
+    // Toolchain versions wait for approval, because Dockerfiles and workflows repeat them and Renovate does not update those copies.
+    // This rule covers the Python and package manager versions. `.node-version` and `.nvmrc` updates wait by default
     {
       matchDepTypes: ['requires-python', 'packageManager'],
       groupName: null,
@@ -249,14 +250,6 @@
       dependencyDashboardApproval: false,
       schedule: ['at any time'],
       groupName: 'sandbox nodejs',
-    },
-    // A stale Node pin keeps known vulnerabilities in CI, so `.node-version` and `.nvmrc`
-    // updates skip the dashboard approval and the weekly schedule. A major bump still waits for approval
-    {
-      matchManagers: ['nodenv', 'nvm'],
-      matchUpdateTypes: ['minor', 'patch'],
-      dependencyDashboardApproval: false,
-      schedule: ['at any time'],
     },
     // When `[tool.uv.sources]` routes a package to a PyTorch wheel index, Renovate looks it up there.
     // That index lists local versions like `+cpu`, and Renovate cannot write those into a `~=` specifier.
