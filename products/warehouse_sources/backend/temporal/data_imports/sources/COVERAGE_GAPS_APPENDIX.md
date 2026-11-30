@@ -13339,7 +13339,7 @@ Note (2026-11-19): Used the ServiceNow docs content API (khub) and confirmed eac
 
 ## sevDesk (sevDesk GmbH) — gaps
 
-Today (12): `CheckAccount`, `CheckAccountTransaction`, `Contact`, `CreditNote`, `CreditNotePos`, `Invoice`, `InvoicePos`, `Order`, `OrderPos`, `Part`, `Voucher`, `VoucherPos`
+Today (17): `AccountingContact`, `CheckAccount`, `CheckAccountTransaction`, `CommunicationWay`, `Contact`, `ContactAddress`, `ContactCustomField`, `ContactCustomFieldSetting`, `CreditNote`, `CreditNotePos`, `Invoice`, `InvoicePos`, `Order`, `OrderPos`, `Part`, `Voucher`, `VoucherPos`
 
 Diffed against: <https://api.sevdesk.de/openapi.yaml>
 
