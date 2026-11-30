@@ -236,8 +236,7 @@ const validateInput = (input: CyclotronJobInputType, inputSchema: CyclotronJobIn
     }
 
     if (language === 'liquid' && ['string', 'json', 'dictionary'].includes(inputSchema.type)) {
-        const sentValue = inputSchema.type === 'json' && typeof value === 'string' ? tryJsonParse(value, value) : value
-        return eachStringLeaf(sentValue, getTemplatingError)
+        return eachStringLeaf(value, getTemplatingError)
     }
 }
 export const MISSING_INTEGRATION_ERROR =
