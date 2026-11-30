@@ -20,6 +20,9 @@ const GLOBAL_ROOTS = 'event|person|groups|inputs|source|project'
 // literal JSON key that happens to be named after a global (`{"event": "pageview"}`).
 const GLOBAL_REFERENCE = `\\b(${GLOBAL_ROOTS})\\s*[.\\[]`
 
+// `{{'plan': person.properties.plan}}` in a Hog field is a dictionary literal inside a Hog expression, not Liquid output.
+const HOG_DICT_LITERAL = /^\{\{\s*(['"])[^'"]*\1\s*:/
+
 export const TEMPLATING_MISMATCH_WARNINGS = {
     // Hog single-brace expression authored in a Liquid field — rendered literally.
     hogSyntaxInLiquidField:
@@ -67,8 +70,9 @@ const detectTemplatingMismatch = (value: unknown, language: 'hog' | 'liquid'): s
     // Hog field. Beyond `{{ global.… }}`, a pipe filter inside double braces (`{{ x | upcase }}`)
     // or a `{% … %}` tag is unambiguously Liquid regardless of what it references — Hog has no
     // single-pipe operator and no percent tags, so these fail Hog compilation at activation.
+    const liquidOutputs = value.match(new RegExp(`\\{\\{[^}]*${GLOBAL_REFERENCE}[^}]*\\}\\}`, 'g')) ?? []
     if (
-        new RegExp(`\\{\\{[^}]*${GLOBAL_REFERENCE}[^}]*\\}\\}`).test(value) ||
+        liquidOutputs.some((output) => !HOG_DICT_LITERAL.test(output)) ||
         /\{\{[^{}]*\|[^{}]*\}\}/.test(value) ||
         /\{%[\s\S]*?%\}/.test(value)
     ) {
@@ -106,9 +110,16 @@ const eachStringLeaf = (
     visit: (leaf: string, getPath: () => string) => string | undefined
 ): string | undefined => {
     const stack: Array<{ value: unknown; path: PathNode | null }> = [{ value: root, path: null }]
+    const visited = new WeakSet<object>()
 
     while (stack.length > 0) {
         const { value, path } = stack.pop()!
+        if (value !== null && typeof value === 'object') {
+            if (visited.has(value)) {
+                continue
+            }
+            visited.add(value)
+        }
         if (typeof value === 'string') {
             const result = visit(value, () => formatPath(path))
             if (result) {
@@ -128,6 +139,40 @@ const eachStringLeaf = (
     }
 }
 
+const objectScanCache = new WeakMap<object, Map<string, string | undefined>>()
+const stringScanCache = new Map<string, string | undefined>()
+const STRING_SCAN_CACHE_LIMIT = 100
+
+// Validation reruns on every form change, so an input that did not change keeps its last result.
+const scanStringLeaves = (
+    root: unknown,
+    scanKey: string,
+    visit: (leaf: string, getPath: () => string) => string | undefined
+): string | undefined => {
+    if (root !== null && typeof root === 'object') {
+        let results = objectScanCache.get(root)
+        if (!results) {
+            results = new Map()
+            objectScanCache.set(root, results)
+        }
+        if (!results.has(scanKey)) {
+            results.set(scanKey, eachStringLeaf(root, visit))
+        }
+        return results.get(scanKey)
+    }
+    if (typeof root !== 'string') {
+        return eachStringLeaf(root, visit)
+    }
+    const cacheKey = `${scanKey}\u0000${root}`
+    if (!stringScanCache.has(cacheKey)) {
+        if (stringScanCache.size >= STRING_SCAN_CACHE_LIMIT) {
+            stringScanCache.clear()
+        }
+        stringScanCache.set(cacheKey, eachStringLeaf(root, visit))
+    }
+    return stringScanCache.get(cacheKey)
+}
+
 const detectInputWarning = (
     input: CyclotronJobInputType,
     inputSchema: CyclotronJobInputSchemaType
@@ -141,7 +186,7 @@ const detectInputWarning = (
     const language = input.templating ?? 'hog'
 
     if (['string', 'json', 'dictionary'].includes(inputSchema.type)) {
-        return eachStringLeaf(input.value, (leaf) => detectTemplatingMismatch(leaf, language))
+        return scanStringLeaves(input.value, `warning:${language}`, (leaf) => detectTemplatingMismatch(leaf, language))
     }
 }
 
@@ -236,7 +281,7 @@ const validateInput = (input: CyclotronJobInputType, inputSchema: CyclotronJobIn
     }
 
     if (language === 'liquid' && ['string', 'json', 'dictionary'].includes(inputSchema.type)) {
-        return eachStringLeaf(value, getTemplatingError)
+        return scanStringLeaves(value, 'liquid', getTemplatingError)
     }
 }
 export const MISSING_INTEGRATION_ERROR =

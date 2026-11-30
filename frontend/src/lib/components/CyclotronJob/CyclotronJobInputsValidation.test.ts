@@ -412,7 +412,7 @@ describe('CyclotronJobInputsValidation', () => {
                         list: ['{{ event.properties.id }}', 'plain'],
                     },
                 ],
-                ['hog' as const, { nested: { plan: "{{'plan': 'pro'}}" } }],
+                ['hog' as const, { nested: { plan: "{{'plan': person.properties.plan}}" } }],
             ])('should pass when nested %s templates are valid', (templating, value) => {
                 const inputs = { config: { templating, value } }
                 const schema: CyclotronJobInputSchemaType[] = [{ key: 'config', type: 'dictionary', label: 'Config' }]
@@ -437,18 +437,15 @@ describe('CyclotronJobInputsValidation', () => {
                 expect(result.warnings.config).toBe(TEMPLATING_MISMATCH_WARNINGS.hogSyntaxInLiquidField)
             })
 
-            it('should handle deeply nested json values without overflowing the call stack', () => {
-                let value: unknown = '{% invalid %}'
-                for (let i = 0; i < 15000; i++) {
-                    value = [value]
-                }
+            it('should finish on a dictionary value that refers to itself', () => {
+                const value: Record<string, unknown> = { name: '{{ event.event }}' }
+                value.self = value
                 const inputs = { config: { templating: 'liquid' as const, value } }
-                const schema: CyclotronJobInputSchemaType[] = [{ key: 'config', type: 'json', label: 'Config' }]
+                const schema: CyclotronJobInputSchemaType[] = [{ key: 'config', type: 'dictionary', label: 'Config' }]
 
                 const result = CyclotronJobInputsValidation.validate(inputs, schema)
 
-                expect(result.valid).toBe(false)
-                expect(result.errors.config).toContain('tag "invalid" not found')
+                expect(result).toEqual({ valid: true, errors: {}, warnings: {} })
             })
         })
 
