@@ -1,9 +1,8 @@
-import { getExperimentVariants } from 'scenes/experiments/utils'
-
 import { NodeKind, type RecordingsQuery } from '~/queries/schema/schema-general'
 import { Experiment } from '~/types'
 
 import { resolveFilterTestAccounts } from 'products/experiments/frontend/exposureContract'
+import { getExperimentVariants } from 'products/experiments/frontend/utils'
 import type { ScannerExperimentTargetingApi } from 'products/replay_vision/frontend/generated/api.schemas'
 
 import type { ExperimentScannerConfig, ReplayScanner } from './types'
