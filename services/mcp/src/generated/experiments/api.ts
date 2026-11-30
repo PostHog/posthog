@@ -1248,7 +1248,12 @@ export const ExperimentsCreateBody = () => zod
             .boolean()
             .default(experimentsCreateBodyArchivedDefault)
             .describe('Whether the experiment is archived.'),
-        deleted: zod.boolean().nullish(),
+        deleted: zod
+            .boolean()
+            .optional()
+            .describe(
+                'Whether the experiment is deleted. Set it to true to delete the experiment, or to false to restore it.'
+            ),
         type: zod
             .union([zod.enum(['web', 'product']).describe('\* `web` - web\n\* `product` - product'), zod.null()])
             .optional()
@@ -7537,7 +7542,12 @@ export const ExperimentsPartialUpdateBody = () => zod
             ),
         filters: zod.unknown().optional(),
         archived: zod.boolean().optional().describe('Whether the experiment is archived.'),
-        deleted: zod.boolean().nullish(),
+        deleted: zod
+            .boolean()
+            .optional()
+            .describe(
+                'Whether the experiment is deleted. Set it to true to delete the experiment, or to false to restore it.'
+            ),
         type: zod
             .union([zod.enum(['web', 'product']).describe('\* `web` - web\n\* `product` - product'), zod.null()])
             .optional()
@@ -13805,7 +13815,12 @@ export const ExperimentsDuplicateCreateBody = () => zod
             .boolean()
             .default(experimentsDuplicateCreateBodyArchivedDefault)
             .describe('Whether the experiment is archived.'),
-        deleted: zod.boolean().nullish(),
+        deleted: zod
+            .boolean()
+            .optional()
+            .describe(
+                'Whether the experiment is deleted. Set it to true to delete the experiment, or to false to restore it.'
+            ),
         type: zod
             .union([zod.enum(['web', 'product']).describe('\* `web` - web\n\* `product` - product'), zod.null()])
             .optional()
