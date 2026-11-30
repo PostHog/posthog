@@ -1,6 +1,6 @@
 import json
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin, QueryMatchingTest
@@ -1843,13 +1843,13 @@ def _cdp_response(status_code: int, body: dict) -> requests.Response:
 
 @override_settings(CDP_LIQUID_VALIDATE_JWT_SECRETS=["test-liquid-key"])
 class TestLiquidValidationOnSave(SimpleTestCase):
-    schema = [
+    schema: list[dict[str, Any]] = [
         {"key": "body", "type": "json", "required": True, "templating": "liquid"},
         {"key": "headers", "type": "dictionary", "required": False, "templating": "liquid"},
         {"key": "subject", "type": "string", "required": False},
         {"key": "token", "type": "string", "required": False, "secret": True, "templating": "liquid"},
     ]
-    inputs = {
+    inputs: dict[str, dict[str, Any]] = {
         "body": {"value": {"event": {"name": "{% invalid %}"}}},
         "headers": {"value": {"X-Name": "{{ person.properties.name }}"}},
         "subject": {"value": "{{'plan': 'pro'}}", "templating": "hog"},
@@ -1873,7 +1873,7 @@ class TestLiquidValidationOnSave(SimpleTestCase):
             with pytest.raises(ValidationError) as ctx:
                 self._validate()
 
-        assert ctx.value.detail["inputs"] == {"body": error}
+        assert cast(dict, ctx.value.detail)["inputs"] == {"body": error}
         assert post.call_args.args[0].endswith("/api/projects/7/liquid/validate")
         assert post.call_args.kwargs["json"] == {
             "values": {"body": self.inputs["body"]["value"], "headers": self.inputs["headers"]["value"]}
