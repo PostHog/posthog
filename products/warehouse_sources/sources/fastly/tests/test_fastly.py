@@ -12,7 +12,7 @@ from products.warehouse_sources.sources.fastly import fastly
 from products.warehouse_sources.sources.fastly._config import FastlySourceConfig
 from products.warehouse_sources.sources.fastly.fastly import (
     FASTLY_BASE_URL,
-    ORIGIN_INSPECTOR_PAGE_LIMIT,
+    INSPECTOR_PAGE_LIMIT,
     PLATFORM_METRICS_METRIC_SETS,
     PLATFORM_METRICS_PAGE_LIMIT,
     FastlyPaginationError,
@@ -23,7 +23,7 @@ from products.warehouse_sources.sources.fastly.fastly import (
     _bucket_timeline,
     _build_url,
     _ensure_service_id,
-    _flatten_origin_inspector,
+    _flatten_inspector,
     _flatten_usage_metrics,
     _next_cursor,
     _usage_metrics_window,
@@ -559,6 +559,84 @@ class TestGetRowsJsonApiList:
         assert result.requests == []
 
 
+class TestGetRowsEvents:
+    def _url(self, page: int, since: str | None = None) -> str:
+        params: dict[str, Any] = {"sort": "created_at", "page[size]": 100}
+        if since is not None:
+            params["filter[created_at][gte]"] = since
+        params["page[number]"] = page
+        return unquote(_build_url(f"{FASTLY_BASE_URL}/events", params))
+
+    @parameterized.expand(
+        [
+            ("full_refresh", False, None),
+            ("incremental", True, "2023-11-14T22:13:20Z"),
+        ]
+    )
+    def test_walks_pages_keeping_the_filter_and_sort(self, _name: str, incremental: bool, since: str | None) -> None:
+        # `links.next` is only read as a "more pages" signal; the next URL keeps the filter and sort
+        # even when the link Fastly returns does not.
+        pages = {
+            self._url(1, since): {
+                "data": [
+                    {
+                        "id": "E1",
+                        "type": "event",
+                        "attributes": {"event_type": "version.activate", "created_at": "2026-09-01T10:00:00Z"},
+                    }
+                ],
+                "links": {"next": "/events?page[number]=2"},
+            },
+            self._url(2, since): {
+                "data": [{"id": "E2", "type": "event", "attributes": {"event_type": "user.login"}}],
+                "links": {},
+            },
+        }
+        result = _drive(
+            "events",
+            pages,
+            should_use_incremental_field=incremental,
+            incremental_field="created_at",
+            db_incremental_field_last_value=datetime(2023, 11, 14, 22, 13, 20, tzinfo=UTC),
+        )
+        assert result.raised is None
+        assert [(row["id"], row["event_type"]) for row in result.rows] == [
+            ("E1", "version.activate"),
+            ("E2", "user.login"),
+        ]
+        assert result.params("filter[created_at][gte]") == [since, since]
+        assert result.params("sort") == ["created_at", "created_at"]
+        assert [unquote(state.next_url or "") for state in result.saved_states] == [self._url(2, since)]
+
+    def test_resumes_from_the_saved_page_and_counts_on_from_it(self) -> None:
+        pages = {
+            self._url(3): {"data": [{"id": "E3", "type": "event"}], "links": {"next": "/events?page[number]=4"}},
+            self._url(4): {"data": [], "links": {"next": "/events?page[number]=5"}},
+        }
+        result = _drive("events", pages, resume_state=FastlyResumeConfig(next_url=self._url(3)))
+        assert result.raised is None
+        assert [row["id"] for row in result.rows] == ["E3"]
+        assert result.params("page[number]") == ["3", "4"]
+
+
+class TestGetRowsCustomerUsers:
+    @parameterized.expand(
+        [
+            ("customer_found", {"id": "U0", "customer_id": "C1"}, [{"id": "U1"}, {"id": "U2"}]),
+            ("no_customer_id", {"id": "U0"}, []),
+        ]
+    )
+    def test_lists_the_users_of_the_tokens_customer(self, _name: str, current_user: dict, expected: list[dict]) -> None:
+        pages = {
+            f"{FASTLY_BASE_URL}/current_user": current_user,
+            f"{FASTLY_BASE_URL}/customer/C1/users": [{"id": "U1"}, {"id": "U2"}],
+        }
+        result = _drive("users", pages)
+        assert result.raised is None
+        assert result.rows == expected
+        assert result.paths == ["/current_user", "/customer/C1/users"][: 1 + bool(expected)]
+
+
 class TestGetRowsStatsList:
     def test_incremental_run_sends_the_watermark_as_from(self) -> None:
         pages = {
@@ -659,21 +737,28 @@ class TestFlattenOriginInspector:
         ]
     )
     def test_unusable_payloads_yield_no_rows(self, _name: str, payload: dict) -> None:
-        assert _flatten_origin_inspector(payload, "S1") == []
+        assert _flatten_inspector(payload, "S1") == []
 
 
 class TestGetRowsOriginInspector:
-    def _url(self, service_id: str, cursor: str | None = None, start: int | None = None) -> str:
+    def _url(
+        self,
+        service_id: str,
+        cursor: str | None = None,
+        start: int | None = None,
+        family: str = "origins",
+        group_by: str = "host",
+    ) -> str:
         params: dict[str, Any] = {
             "downsample": "day",
-            "group_by": "host",
-            "limit": ORIGIN_INSPECTOR_PAGE_LIMIT,
+            "group_by": group_by,
+            "limit": INSPECTOR_PAGE_LIMIT,
         }
         if start is not None:
             params["start"] = start
         if cursor is not None:
             params["cursor"] = cursor
-        return _build_url(f"{FASTLY_BASE_URL}/metrics/origins/services/{service_id}", params)
+        return _build_url(f"{FASTLY_BASE_URL}/metrics/{family}/services/{service_id}", params)
 
     @parameterized.expand([("forbidden", 403), ("not_found", 404)])
     def test_service_without_the_origin_inspector_upgrade_is_skipped(self, _name: str, status_code: int) -> None:
@@ -699,22 +784,32 @@ class TestGetRowsOriginInspector:
         result = _drive("origin_inspector", pages)
         assert isinstance(result.raised, requests.HTTPError)
 
-    def test_incremental_run_sends_the_watermark_as_start(self) -> None:
+    @parameterized.expand(
+        [
+            ("origin", "origin_inspector", "origins", "host"),
+            ("domain", "domain_inspector", "domains", "domain"),
+        ]
+    )
+    def test_incremental_run_sends_the_watermark_as_start(
+        self, _name: str, endpoint: str, family: str, group_by: str
+    ) -> None:
         pages = {
             f"{FASTLY_BASE_URL}/service?per_page=100": ([{"id": "S1"}], None),
-            self._url("S1", start=1_700_000_000): {
+            self._url("S1", start=1_700_000_000, family=family, group_by=group_by): {
                 "meta": {"start": "2026-09-01T00:00:00Z", "downsample": "day"},
-                "data": [{"dimensions": {"host": "a"}, "values": [{"responses": 1}]}],
+                "data": [{"dimensions": {group_by: "a"}, "values": [{"responses": 1}]}],
             },
         }
         result = _drive(
-            "origin_inspector",
+            endpoint,
             pages,
             incremental_field="start_time",
             db_incremental_field_last_value=1_700_000_000,
         )
         assert result.raised is None
-        assert [row["host"] for row in result.rows] == ["a"]
+        assert [(row["service_id"], row[group_by], row["start_time"]) for row in result.rows] == [
+            ("S1", "a", 1_788_220_800)
+        ]
         assert result.params("start")[-1] == "1700000000"
 
     def test_repeated_cursor_stops_instead_of_looping(self) -> None:
