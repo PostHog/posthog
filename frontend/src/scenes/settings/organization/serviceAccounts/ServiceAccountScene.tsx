@@ -12,12 +12,11 @@ import { QuillServiceAccountPage } from './QuillServiceAccountPage'
 import { serviceAccountLogic } from './serviceAccountLogic'
 import { ServiceAccountPage } from './ServiceAccountPage'
 
-export const scene: SceneExport<{ accountId: string }> = {
+export const scene: SceneExport<{ id: string }> = {
     component: ServiceAccountScene,
-    paramsToProps: ({ params }) => ({ accountId: params.id }),
 }
 
-export function ServiceAccountScene({ accountId }: { accountId: string }): JSX.Element {
+export function ServiceAccountScene({ id: accountId }: { id: string }): JSX.Element {
     const { currentOrganization, isAdminOrOwner } = useValues(organizationLogic)
     const { receivedFeatureFlags } = useValues(featureFlagLogic)
     const enabled = useFeatureFlag('SERVICE_ACCOUNTS')
