@@ -6,9 +6,7 @@ const HASH_SALT = crypto.createHash('sha256').update('posthog_mcp_salt').digest(
 const MAX_REMEMBERED_HASHES = 10_000
 const rememberedHashes = new Map<string, string>()
 
-// Every request hashes its token, and PBKDF2 blocks the event loop on purpose, so each pod
-// remembers recent results. The map key is a plain SHA-256 so that no raw token stays in memory.
-// Redis keys each user's saved context by the PBKDF2 output, so that output must never change.
+// PBKDF2 blocks the event loop, so each pod remembers it per token. Redis keys user state by the output.
 export function hash(data: string): string {
     const key = crypto.createHash('sha256').update(data).digest('hex')
     const remembered = rememberedHashes.get(key)

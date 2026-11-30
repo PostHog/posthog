@@ -524,7 +524,7 @@ describe('utils', () => {
     })
 
     describe('hash', () => {
-        // Redis keys every user's saved context by these digests, so a change orphans it.
+        // A changed digest orphans every user's Redis state.
         it.each([
             ['phx_test_token_a', 'ae2d8d552007c7602bfb7f6bb01a2fe5521b87da9e3af4cf4370fd6b212b39d6'],
             ['pha_test_token_b', 'e224d7ecef63daf78a510fe57c551523dc9e6eda2de13168efa4bae3cdfd5ef3'],
