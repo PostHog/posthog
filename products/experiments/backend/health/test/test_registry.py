@@ -3,12 +3,13 @@ from datetime import UTC, date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
+import time_machine
 from unittest import TestCase
 from unittest.mock import patch
 
 from parameterized import parameterized
 
-from posthog.schema import MultipleVariantHandling, PropertyOperator
+from posthog.schema import ExperimentWarehouseNativeRowsLeftOut, MultipleVariantHandling, PropertyOperator
 
 from products.experiments.backend.facade.contracts import (
     ExperimentHealthCheckKey,
@@ -41,6 +42,7 @@ from products.experiments.backend.health.registry import (
     HealthCheck,
     evaluate,
 )
+from products.experiments.backend.health.skips import RUNS_AFTER_LAUNCH
 from products.experiments.backend.health.test.factories import (
     DRAFT,
     EVENTS_LIMITED,
@@ -78,7 +80,10 @@ RUNNING_UNEVEN_SPLIT = replace(RUNNING_CONTEXT, flag=UNEVEN_FLAG, exposures=UNEV
 
 NO_EXPOSURES = replace(UNEVEN_SPLIT_TOTALS, total_exposures={"control": 0, "test": 0})
 ENDED: dict[str, Any] = {"is_running": False, "has_ended": True}
+MATURED_USERS_OFF = 'Runs when "Require completed conversion or retention window" is on'
 LAUNCHED_AT = datetime(2026, 10, 1, tzinfo=UTC)
+CHECKED_AT = datetime(2026, 10, 8, 12, tzinfo=UTC)
+SCANNED_AT = datetime(2026, 10, 7, 20, tzinfo=UTC)
 KEY_CHANGE = BucketingChange(
     changed_at=datetime(2026, 10, 3, tzinfo=UTC), setting=BucketingSetting.KEY, before="old-key", after="flag"
 )
@@ -133,6 +138,10 @@ def _filtered_totals(counted: int, exposed_without_filter: int | None) -> Exposu
 
 def _raise(_ctx: HealthContext) -> Any:
     raise ValueError("malformed")
+
+
+def _copy_context(ctx: HealthContext) -> None:
+    replace(ctx)
 
 
 UNSERVED_CONTROL_FLAG = replace(
@@ -350,6 +359,11 @@ class TestEvaluate(TestCase):
                 {Key.BIAS_RISK_MULTIPLE_EXCLUDED: Status.NOT_APPLICABLE},
             ),
             (
+                "event_exposures_have_no_rows_left_out",
+                {},
+                {Key.EXPOSURE_ROWS_LEFT_OUT: Status.NOT_APPLICABLE},
+            ),
+            (
                 "bias_risk_does_not_apply_when_the_split_assigns_nobody",
                 {
                     "flag": replace(
@@ -388,6 +402,46 @@ class TestEvaluate(TestCase):
                 and check.key not in READS_NOTHING_YET
             ],
             [],
+        )
+
+    @parameterized.expand(
+        [
+            ("no_metric_waits_for_the_launch", 0, False, Status.NOT_APPLICABLE, RUNS_AFTER_LAUNCH),
+            ("no_metric_at_launch", 0, True, Status.FINDING, MATURED_USERS_OFF),
+            ("a_metric_passes_at_launch", 1, True, Status.PASSED, MATURED_USERS_OFF),
+        ]
+    )
+    def test_a_draft_at_launch_runs_the_checks_after_launch(
+        self, _name: str, metric_count: int, at_launch: bool, no_metric: Status, not_matured_reason: str
+    ) -> None:
+        draft = replace(
+            RUNNING_UNEVEN_SPLIT,
+            **DRAFT,
+            flag=replace(UNEVEN_FLAG, active=False),
+            exposures=None,
+            hours_since_launch=None,
+            hours_since_start=None,
+            primary_metric_count=metric_count,
+        )
+        launched = replace(draft, is_launched=True, is_running=True, hours_since_launch=0.0, hours_since_start=0.0)
+
+        health = evaluate(draft, EXPERIMENT_HEALTH_CHECKS, launched=launched if at_launch else None)
+
+        checks = {check.key: check for check in health.checks}
+        self.assertEqual(checks[Key.NO_METRIC].status, no_metric)
+        self.assertEqual(
+            [finding.check for finding in health.findings], [Key.NO_METRIC] if no_metric == Status.FINDING else []
+        )
+        self.assertEqual(
+            {
+                key: (checks[key].status, checks[key].reason)
+                for key in (Key.SPLIT_CHANGED_MID_RUN, Key.METRIC_CALCULATION_FAILED, Key.METRICS_NOT_MATURED)
+            },
+            {
+                Key.SPLIT_CHANGED_MID_RUN: (Status.NOT_APPLICABLE, RUNS_AFTER_LAUNCH),
+                Key.METRIC_CALCULATION_FAILED: (Status.NOT_APPLICABLE, RUNS_AFTER_LAUNCH),
+                Key.METRICS_NOT_MATURED: (Status.NOT_APPLICABLE, not_matured_reason),
+            },
         )
 
     @parameterized.expand(
@@ -903,6 +957,70 @@ class TestEvaluate(TestCase):
 
     @parameterized.expand(
         [
+            (
+                "a_zero_rollout_reads_the_scan_of_the_flag_calls",
+                Key.FLAG_STATE,
+                {
+                    "flag": replace(
+                        UNEVEN_FLAG, release_groups=(FlagReleaseGroup(rollout_percentage=0, property_count=0),)
+                    )
+                },
+                SCANNED_AT,
+            ),
+            ("a_rolled_out_flag_reads_no_scan", Key.FLAG_STATE, {}, CHECKED_AT),
+            ("a_flag_without_pins_reads_no_scan", Key.FORCED_VARIANT_RELEASE_CONDITION, {}, CHECKED_AT),
+            (
+                "a_copy_of_the_context_reads_no_scan",
+                Key.SRM,
+                {**ENDED, "exposures": replace(UNEVEN_SPLIT_TOTALS, sample_ratio_mismatch_p_value=0.0009)},
+                CHECKED_AT,
+            ),
+            (
+                "the_latest_calculation_reads_to_the_end_of_its_data",
+                Key.METRIC_CALCULATION_FAILED,
+                {
+                    "latest_calculation": LatestCalculation(
+                        metric_count=1,
+                        finished_at=datetime(2026, 10, 7, 2, 30, tzinfo=UTC),
+                        failures=(),
+                        completed_count=1,
+                        completed_exposures_paths=frozenset(),
+                        data_until=datetime(2026, 10, 7, 2, tzinfo=UTC),
+                    )
+                },
+                datetime(2026, 10, 7, 2, tzinfo=UTC),
+            ),
+            (
+                "the_exposures_read_to_the_end_of_their_window",
+                Key.SRM,
+                {"exposures": replace(UNEVEN_SPLIT_TOTALS, data_until=datetime(2026, 10, 6, tzinfo=UTC))},
+                datetime(2026, 10, 6, tzinfo=UTC),
+            ),
+        ]
+    )
+    @time_machine.travel(CHECKED_AT, tick=False)
+    def test_as_of_is_the_end_of_the_data_that_the_check_read(
+        self, _name: str, key: Key, changes: dict[str, Any], as_of: datetime
+    ) -> None:
+        traffic = ConditionSetTraffic(
+            since=LAUNCHED_AT,
+            until=SCANNED_AT,
+            team_timezone="UTC",
+            people_by_set={},
+            calls=40,
+            remotely_evaluated_calls=0,
+            people_assigned_outside=12,
+        )
+        health = evaluate(
+            replace(RUNNING_UNEVEN_SPLIT, condition_set_traffic=traffic, **changes),
+            (*EXPERIMENT_HEALTH_CHECKS, *EXPOSURE_HEALTH_CHECKS),
+        )
+
+        check = next(check for check in health.checks if check.key == key)
+        self.assertEqual(check.as_of, as_of)
+
+    @parameterized.expand(
+        [
             (Key.SRM, {"exposures": replace(UNEVEN_SPLIT_TOTALS, sample_ratio_mismatch_p_value=0.71)}),
             (Key.BIAS_RISK_MULTIPLE_EXCLUDED, {"exposures": _totals_with_multiple(30, 1000)}),
             (Key.MULTIPLE_VARIANTS_SHARE, {"exposures": _totals_with_multiple(30, 1000)}),
@@ -910,6 +1028,15 @@ class TestEvaluate(TestCase):
             (Key.ZERO_EXPOSURES, {}),
             (Key.UNSERVED_VARIANT_EXPOSURES, {"flag": UNSERVED_CONTROL_FLAG}),
             (Key.STALE_EXPERIMENT, {}),
+            (
+                Key.EXPOSURE_ROWS_LEFT_OUT,
+                {
+                    "warehouse_native_exposures": True,
+                    "exposures": replace(
+                        UNEVEN_SPLIT_TOTALS, rows_left_out=ExperimentWarehouseNativeRowsLeftOut(empty_id=0)
+                    ),
+                },
+            ),
         ]
     )
     def test_a_rule_names_values_that_its_check_reads(self, key: Key, changes: dict[str, Any]) -> None:
@@ -1065,3 +1192,11 @@ class TestEvaluate(TestCase):
         )
         self.assertEqual(health.checks[0].status, Status.NOT_CHECKED)
         capture.assert_called_once()
+
+    def test_a_check_that_copies_its_context_outside_copying_context_fails(self) -> None:
+        copying_check = HealthCheck(key=Key.SRM, name="Copying", description="Copies.", run=_copy_context)
+
+        with patch.object(registry, "capture_exception"):
+            health = evaluate(RUNNING_UNEVEN_SPLIT, (copying_check,))
+
+        self.assertEqual(health.checks[0].status, Status.NOT_CHECKED)

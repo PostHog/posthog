@@ -40,6 +40,7 @@ import type {
     ExperimentTimeseriesResultsApi,
     ExperimentWriteApi,
     ExperimentsActivityRetrieveParams,
+    ExperimentsHealthRetrieveParams,
     ExperimentsListParams,
     ExperimentsMatchingIdsRetrieveParams,
     ExperimentsPromptTemplatesRetrieve200Item,
@@ -695,8 +696,24 @@ export const experimentsFreezeExposureCreate = async (
     })
 }
 
-export const getExperimentsHealthRetrieveUrl = (projectId: string, id: number) => {
-    return `/api/projects/${projectId}/experiments/${id}/health/`
+export const getExperimentsHealthRetrieveUrl = (
+    projectId: string,
+    id: number,
+    params?: ExperimentsHealthRetrieveParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/experiments/${id}/health/?${stringifiedParams}`
+        : `/api/projects/${projectId}/experiments/${id}/health/`
 }
 
 /**
@@ -704,6 +721,15 @@ export const getExperimentsHealthRetrieveUrl = (projectId: string, id: number) =
  * that keep it from producing trustworthy results, each with a fix. `checks` gives the result of
  * each check, so a check that found no problem can be told from one that did not apply or could
  * not read an input.
+ *
+ * Each check's `as_of` is the end of the data it read. `metric_calculation_failed` and
+ * `metric_all_zero` read the latest calculation. `early_significance` and `result_ready` read
+ * the primary metric's current result, and `split_changed_mid_run` reads the people that this
+ * result counts when the split changed. The `as_of` of these checks can be a day or more before
+ * the request when the results are out of date. A check that reads the flag's calls by release
+ * condition reads a scan that is cached for up to a day. A check that reads only settings gives
+ * the time of the request. A check here or in the exposure query whose `as_of` is earlier than
+ * `stale_before` is out of date.
  *
  * The checks here read the experiment, its flag, its linked metrics, the project's event and
  * property definitions, the cohorts of the exposure criteria, and the changes of the flag's
@@ -798,6 +824,13 @@ export const getExperimentsHealthRetrieveUrl = (projectId: string, id: number) =
  * for a cause that a setting fixes, because the calculation after the fix reads the events up
  * to the end. It is info otherwise.
  *
+ * `metric_uses_feature_flag_called` names each metric that reads `$feature_flag_called`
+ * events, in the `evidence` keys `metric_N` and `metric_N_role`. PostHog is reducing how long
+ * it keeps these events, so the fix is to read `$experiment_exposure` instead. It is a warning
+ * when a primary metric reads them and info otherwise. It runs only on PostHog Cloud, and not
+ * after the end or on an archived experiment. A metric that matches the event through an
+ * action step isn't found.
+ *
  * A launched experiment that has not ended gets the info `stale_experiment` more than 60 days
  * after its start date, when the daily calculation leaves it out, with `days_running` from the
  * start date in `evidence`.
@@ -856,16 +889,31 @@ export const getExperimentsHealthRetrieveUrl = (projectId: string, id: number) =
  * effect. It reads the metric's current stored result, the one the results page shows
  * after its last calculation, and the running time calculator's formula.
  *
+ * A running experiment gets the info `result_ready` when its first primary metric has an
+ * answer, with `end_experiment`. Subcode `stayed_significant`: every stored result for 3 days
+ * or more shows a variant as significant, named in `evidence` with `significant_since` and
+ * `days_significant`. The results count from the earliest result in that unbroken run up to
+ * the current one, both daily points and recalculations, so an edit of the metric starts
+ * over. Subcode `target_reached_not_significant`: the current result counts at least the
+ * sample that the running time estimate plans for, and shows every variant as not
+ * significant. Neither fires while `early_significance` reports the experiment.
+ *
  * A running experiment with `only_count_matured_users` on gets the info
  * `metrics_not_matured` while it is younger than the conversion or retention window of
  * every primary metric, because no user can count for those metrics until a window passes.
+ *
+ * With `at_launch=true`, a draft is checked as it will be when its launch succeeds: a check
+ * that runs only after launch, such as `no_metric`, also runs as if the experiment launched
+ * now. A check that needs exposures, a calculation or a flag change keeps the reason
+ * "Runs after launch".
  */
 export const experimentsHealthRetrieve = async (
     projectId: string,
     id: number,
+    params?: ExperimentsHealthRetrieveParams,
     options?: RequestInit
 ): Promise<ExperimentHealthApi> => {
-    return apiMutator<ExperimentHealthApi>(getExperimentsHealthRetrieveUrl(projectId, id), {
+    return apiMutator<ExperimentHealthApi>(getExperimentsHealthRetrieveUrl(projectId, id, params), {
         ...options,
         method: 'GET',
     })
@@ -928,7 +976,8 @@ export const getExperimentsMetricsRecalculationCreateUrl = (projectId: string, i
  * already pending or in progress for this experiment. An experiment that started too long ago gets 201 with
  * a run that is already failed: every metric carries the `recalculation_window_too_long` error in
  * `metric_errors`, no workflow starts, and a retry gets the same answer. A manual trigger within five
- * minutes after the latest completed run finished returns 429 with a Retry-After header. The response payload intentionally does not
+ * minutes after the latest completed run finished returns 429 with a Retry-After header. While recalculations are
+ * paused for the instance, a request with no active run returns 503 with a Retry-After header. The response payload intentionally does not
  * include the `results` array — at POST time the workflow has just been queued and no per-metric
  * results exist yet. Clients should poll `GET metrics_recalculation/{id}/` for results as the workflow
  * progresses.
