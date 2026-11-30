@@ -736,7 +736,7 @@ export namespace Schemas {
       /** Checks that day where the engine did not answer. */
       failed: number;
       /**
-         * Mean 1-based rank of the first target-domain URL among the cited URLs, over the checks that cited one. Lower is better. Null when no check cited a target domain.
+         * Citation position: mean 1-based rank of the first target-domain URL among the cited URLs, over the checks that cited one. Lower is better. Null when no check cited a target domain. For the order in which the answer text names brands, see 'avg_mention_place' on the overview.
          * @nullable
          */
       avg_position: number | null;
@@ -788,7 +788,7 @@ export namespace Schemas {
       /** Checks where the engine did not answer. */
       failed: number;
       /**
-         * Mean 1-based rank of the first target-domain URL among the cited URLs, over the checks that cited one. Lower is better. Null when no check cited a target domain.
+         * Citation position: mean 1-based rank of the first target-domain URL among the cited URLs, over the checks that cited one. Lower is better. Null when no check cited a target domain. For the order in which the answer text names brands, see 'avg_mention_place' on the overview.
          * @nullable
          */
       avg_position: number | null;
@@ -861,7 +861,7 @@ export namespace Schemas {
       /** Distinct prompts cited at least once in the window. 'prompts' minus this is how many prompts were never cited. */
       prompts_cited: number;
       /**
-         * Mean 1-based rank of the first target-domain URL among the cited URLs, over the checks that cited one. Lower is better. Null when no check cited a target domain.
+         * Citation position: mean 1-based rank of the first target-domain URL among the cited URLs, over the checks that cited one. Lower is better. Null when no check cited a target domain. For the order in which the answer text names brands, see 'avg_mention_place' on the overview.
          * @nullable
          */
       avg_position: number | null;
@@ -902,7 +902,7 @@ export namespace Schemas {
       /** Distinct prompts cited at least once in the window. 'prompts' minus this is how many prompts were never cited. */
       prompts_cited: number;
       /**
-         * Mean 1-based rank of the first target-domain URL among the cited URLs, over the checks that cited one. Lower is better. Null when no check cited a target domain.
+         * Citation position: mean 1-based rank of the first target-domain URL among the cited URLs, over the checks that cited one. Lower is better. Null when no check cited a target domain. For the order in which the answer text names brands, see 'avg_mention_place' on the overview.
          * @nullable
          */
       avg_position: number | null;
@@ -1000,7 +1000,7 @@ export namespace Schemas {
       /** Distinct prompts cited at least once in the window. 'prompts' minus this is how many prompts were never cited. */
       prompts_cited: number;
       /**
-         * Mean 1-based rank of the first target-domain URL among the cited URLs, over the checks that cited one. Lower is better. Null when no check cited a target domain.
+         * Citation position: mean 1-based rank of the first target-domain URL among the cited URLs, over the checks that cited one. Lower is better. Null when no check cited a target domain. For the order in which the answer text names brands, see 'avg_mention_place' on the overview.
          * @nullable
          */
       avg_position: number | null;
@@ -1081,6 +1081,13 @@ export namespace Schemas {
       branded_answers: number;
       /** Answered checks in the current window whose prompt did not name the brand, whatever 'branded' selects. The sample size behind the non-branded numbers. */
       non_branded_answers: number;
+      /**
+         * The project's average place among the tracked brands an answer's text names, by first mention, over the answers in the current window whose text names it. The tracked brands are the own brands and the competitors in the catalog that are not ignored, and the own brands count as one. 1 means it was named before every tracked competitor. Lower is better. Null when no answer names it in its text. Unlike 'avg_position', which ranks cited links, this ranks names in the answer text.
+         * @nullable
+         */
+      avg_mention_place: number | null;
+      /** Competitors in the catalog that are not ignored, which 'avg_mention_place' ranks the project against. With none, every answer that names the project is at place 1. */
+      tracked_competitors: number;
     }
 
     export interface AEORankedBrand {
@@ -67724,6 +67731,16 @@ export namespace Schemas {
       warnings_omitted: number;
       /** How many more objects there were than `items` holds. In the list of runs, this counts every object. */
       items_omitted: number;
+      /**
+         * While the step runs, about how many records it reads in all, when an earlier step of the run read the same records. Null otherwise.
+         * @nullable
+         */
+      total: number | null;
+      /**
+         * While the step runs, an estimate of the seconds it needs to read the rest of `total`, from its pace so far. Null until the step has a pace and a total.
+         * @nullable
+         */
+      seconds_left: number | null;
       /** True when the step completed without reading anything, because the key can't read it. `warnings` says why. */
       skipped: boolean;
     }
@@ -123110,6 +123127,14 @@ export namespace Schemas {
       EmailTemplate: 'email-template',
       FirstWorkflow: 'first-workflow',
     } as const;
+
+    export interface SetupTestTicket {
+      /**
+         * First customer message of the test ticket. Defaults to a short sample message.
+         * @maxLength 5000
+         */
+      message?: string;
+    }
 
     /**
      * * `covered` - Covered
