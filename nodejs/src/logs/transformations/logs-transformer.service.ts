@@ -306,7 +306,13 @@ export class LogsTransformerService {
         for (const fn of functions) {
             const agg = this.getAggregates(ctx.aggregates, fn.id)
 
-            if (!logTransformationFilterMatches(fn.filters, record)) {
+            // Filters read sender-controlled content, so matching counts toward the budgets like VM time.
+            const filterStart = performance.now()
+            const matches = logTransformationFilterMatches(fn.filters, record)
+            const filterMs = performance.now() - filterStart
+            ctx.addVmMs(filterMs)
+            agg.totalDurationMs += filterMs
+            if (!matches) {
                 agg.filtered++
                 transformationRecordsCounter.inc({ result: 'filtered' })
                 continue

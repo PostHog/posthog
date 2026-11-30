@@ -309,6 +309,28 @@ describe('LogsTransformerService', () => {
         expect(secondMessage[0].attributes!['posthog.transformations_skipped']).toBe('"budget"')
     })
 
+    it('charges filter matching to the batch budget even when no record matches', async () => {
+        const leaves = Array.from({ length: 200 }, (_, i) => ({
+            key: 'message',
+            operator: 'icontains',
+            value: `x${i}y`,
+        }))
+        setFunctions([
+            await createFunction('return record', {
+                filters: { filter_group: { type: 'AND', values: [{ type: 'OR', values: leaves }] } },
+            }),
+        ])
+        const budget = new TransformationBatchBudget(0.0001)
+        const body = 'a'.repeat(100_000)
+
+        await service.transformRecords(TEAM_ID, [createRecord({ body })], budget)
+        expect(budget.usedMs).toBeGreaterThan(0)
+
+        const secondMessage = [createRecord({ body })]
+        await service.transformRecords(TEAM_ID, secondMessage, budget)
+        expect(secondMessage[0].attributes!['posthog.transformations_skipped']).toBe('"budget"')
+    })
+
     it('resolves static input templates once and applies them', async () => {
         setFunctions([
             await createFunction(
