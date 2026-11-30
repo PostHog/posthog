@@ -47,9 +47,9 @@ function writeThroughSelection(value: string): boolean {
         textArea.value = value
         document.body.appendChild(textArea)
         textArea.select()
-        document.execCommand('copy')
+        const copied = document.execCommand('copy')
         document.body.removeChild(textArea)
-        return true
+        return copied
     } catch {
         return false
     }

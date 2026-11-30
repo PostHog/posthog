@@ -21,29 +21,39 @@ describe('writeToClipboard', () => {
     // exist at all, and inside embedded contexts where writeText rejects. Both fall through to the
     // selection route, so dropping it would leave every copy control in the toolbar doing nothing.
     it.each([
-        ['the Clipboard API writes', { writeText: jest.fn(() => Promise.resolve()) }, true, 'copied', 0],
-        ['the Clipboard API is absent', undefined, true, 'copied', 1],
+        ['the Clipboard API writes', { writeText: jest.fn(() => Promise.resolve()) }, 'works', 'copied', 0],
+        ['the Clipboard API is absent', undefined, 'works', 'copied', 1],
         [
             'the Clipboard API rejects',
             { writeText: jest.fn(() => Promise.reject(new Error('denied'))) },
-            true,
+            'works',
             'copied',
             1,
         ],
-        ['the Clipboard API is absent and the fallback fails', undefined, false, 'unavailable', 1],
+        ['the Clipboard API is absent and the fallback throws', undefined, 'throws', 'unavailable', 1],
+        ['the Clipboard API is absent and the browser refuses the fallback', undefined, 'refuses', 'unavailable', 1],
         [
-            'the Clipboard API rejects and the fallback fails',
+            'the Clipboard API rejects and the fallback throws',
             { writeText: jest.fn(() => Promise.reject(new Error('denied'))) },
-            false,
+            'throws',
             'failed',
             1,
         ],
-    ])('returns %s -> %s', async (_description, clipboard, fallbackWorks, expected, expectedFallbackCalls) => {
+        [
+            'the Clipboard API rejects and the browser refuses the fallback',
+            { writeText: jest.fn(() => Promise.reject(new Error('denied'))) },
+            'refuses',
+            'failed',
+            1,
+        ],
+    ])('returns %s -> %s', async (_description, clipboard, fallback, expected, expectedFallbackCalls) => {
         setClipboard(clipboard)
-        if (!fallbackWorks) {
+        if (fallback === 'throws') {
             execCommand.mockImplementation(() => {
                 throw new Error('not allowed')
             })
+        } else if (fallback === 'refuses') {
+            execCommand.mockImplementation(() => false)
         }
 
         await expect(writeToClipboard('some text')).resolves.toBe(expected)
