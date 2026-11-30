@@ -41,6 +41,10 @@ TLS_CERTIFICATE_ERROR = (
 )
 
 CREDENTIALS_REQUIRED_ERROR = "WordPress revisions and patterns require a username and application password"
+CANNOT_EDIT_ERROR = (
+    "WordPress only shows patterns to users who can edit posts. "
+    "Use an application password for a user with the Contributor role or higher."
+)
 
 # Parent rows only carry their id, so a fan-out reads parents in the largest page WordPress allows.
 PARENT_PAGE_SIZE = 100
@@ -322,6 +326,30 @@ def validate_credentials(
         f"WordPress returned an unexpected response (HTTP {response.status_code}). "
         "Check the site URL is correct and that the REST API is enabled and reachable, then try again."
     )
+
+
+def edit_access_error(
+    site_url: str | None, username: str | None, application_password: str | None, path: str, team_id: int
+) -> str | None:
+    """Probe `path` with `context=edit` and return a reason when the user can't edit it.
+
+    Only a 403 is a missing capability. Throttles, server errors and network failures are left to
+    the sync, so they never hide a table."""
+    if not _has_credentials(username, application_password) or _scheme(site_url) != "https":
+        return None
+    host_ok, _ = _is_host_safe(_host_only(site_url), team_id)
+    if not host_ok:
+        return None
+    try:
+        response = make_tracked_session().get(
+            f"{_base_url(site_url)}{path}?{urlencode(EDIT_CONTEXT_PROBE_PARAMS)}",
+            headers=_get_headers(username, application_password),
+            timeout=10,
+            allow_redirects=False,
+        )
+    except requests.exceptions.RequestException:
+        return None
+    return CANNOT_EDIT_ERROR if response.status_code == 403 else None
 
 
 def _parse_retry_after(response: requests.Response) -> float | None:

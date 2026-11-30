@@ -44,8 +44,8 @@ class WordpressEndpointConfig:
 
 
 # Core REST API (wp/v2) collections the canonical WordPress connectors (Airbyte/Fivetran) expose.
-# Incremental support is only declared where a server-side timestamp filter actually drops rows
-# (verified against the live API with a future-date cutoff).
+# Incremental support is only declared where a server-side timestamp filter drops rows. Each filter
+# was verified against the live API with a future-date cutoff, except /blocks (see its entry).
 WORDPRESS_ENDPOINTS: dict[str, WordpressEndpointConfig] = {
     "posts": WordpressEndpointConfig(
         name="posts",

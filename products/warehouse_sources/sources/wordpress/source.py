@@ -26,6 +26,7 @@ from products.warehouse_sources.sources.wordpress.wordpress import (
     TLS_CERTIFICATE_ERROR,
     WordpressResumeConfig,
     _has_credentials,
+    edit_access_error,
     validate_credentials as validate_wordpress_credentials,
     wordpress_source,
 )
@@ -186,10 +187,23 @@ To sync private content or authenticate, create an [Application Password](https:
     def get_endpoint_permissions(
         self, config: WordpressSourceConfig, team_id: int, endpoints: list[str], api_version: str | None = None
     ) -> dict[str, str | None]:
-        return {
-            endpoint: CREDENTIALS_REQUIRED_ERROR if _lacks_required_credentials(config, endpoint) else None
-            for endpoint in endpoints
-        }
+        permissions: dict[str, str | None] = {}
+        probed: dict[str, str | None] = {}
+        for endpoint in endpoints:
+            endpoint_config = WORDPRESS_ENDPOINTS.get(endpoint)
+            if _lacks_required_credentials(config, endpoint):
+                permissions[endpoint] = CREDENTIALS_REQUIRED_ERROR
+            elif endpoint_config is not None and endpoint_config.edit_context:
+                # A fan-out child probes its parent listing, so blocks and block_revisions share one request.
+                path = endpoint_config.parent_path or endpoint_config.path
+                if path not in probed:
+                    probed[path] = edit_access_error(
+                        config.site_url, config.username, config.application_password, path, team_id
+                    )
+                permissions[endpoint] = probed[path]
+            else:
+                permissions[endpoint] = None
+        return permissions
 
     def validate_credentials(
         self,

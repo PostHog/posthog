@@ -1,9 +1,10 @@
 import pytest
 from unittest import mock
 
+from products.warehouse_sources.sources.sdk.testing import RecordedRequest, ScriptedResponse, scripted_network
 from products.warehouse_sources.sources.wordpress._config import WordpressSourceConfig
 from products.warehouse_sources.sources.wordpress.source import WordpressSource
-from products.warehouse_sources.sources.wordpress.wordpress import CREDENTIALS_REQUIRED_ERROR
+from products.warehouse_sources.sources.wordpress.wordpress import CANNOT_EDIT_ERROR, CREDENTIALS_REQUIRED_ERROR
 
 
 class TestWordpressSource:
@@ -16,26 +17,46 @@ class TestWordpressSource:
         self.config.application_password = "app pass word"
 
     @pytest.mark.parametrize(
-        "username, application_password, expected_blocked",
+        "username, application_password, edit_status, expected_reasons, expected_requests",
         [
-            (None, None, {"blocks", "block_revisions", "post_revisions"}),
-            ("admin", "app pass word", set()),
+            (
+                None,
+                None,
+                200,
+                dict.fromkeys(["blocks", "block_revisions", "post_revisions"], CREDENTIALS_REQUIRED_ERROR),
+                0,
+            ),
+            ("admin", "app pass word", 200, {}, 1),
+            # A user below Contributor gets an empty view-context list, but a 403 under context=edit.
+            ("admin", "app pass word", 403, dict.fromkeys(["blocks", "block_revisions"], CANNOT_EDIT_ERROR), 1),
         ],
     )
-    def test_credential_only_tables_start_switched_off(self, username, application_password, expected_blocked):
+    def test_endpoint_permissions(
+        self, username, application_password, edit_status, expected_reasons, expected_requests
+    ):
         config = WordpressSourceConfig(
             site_url="https://example.com", username=username, application_password=application_password
         )
         endpoints = ["posts", "statuses", "blocks", "block_revisions", "post_revisions"]
 
-        permissions = self.source.get_endpoint_permissions(config, self.team_id, endpoints)
+        def fake_wordpress(request: RecordedRequest) -> ScriptedResponse:
+            assert request.path == "/wp-json/wp/v2/blocks"
+            if request.param("context") == "edit":
+                return ScriptedResponse(
+                    status=edit_status, json=[] if edit_status == 200 else {"code": "rest_forbidden_context"}
+                )
+            return ScriptedResponse(status=200, json=[])
 
-        assert permissions == {
-            endpoint: CREDENTIALS_REQUIRED_ERROR if endpoint in expected_blocked else None for endpoint in endpoints
-        }
+        with scripted_network(fake_wordpress) as network:
+            permissions = self.source.get_endpoint_permissions(config, self.team_id, endpoints)
+
+        assert permissions == {endpoint: expected_reasons.get(endpoint) for endpoint in endpoints}
+        assert network.requests == expected_requests
         # Auto-enabling new tables on an existing source reads should_sync_default only.
         schemas = self.source.get_schemas(config, self.team_id, names=endpoints)
-        assert {schema.name for schema in schemas if not schema.should_sync_default} == expected_blocked
+        assert {schema.name for schema in schemas if not schema.should_sync_default} == {
+            endpoint for endpoint, reason in expected_reasons.items() if reason == CREDENTIALS_REQUIRED_ERROR
+        }
 
     def test_connection_host_fields(self):
         assert self.source.connection_host_fields == ["site_url"]
