@@ -5262,7 +5262,7 @@ Re-audited 2026-11-19 against <https://raw.githubusercontent.com/elastic/elastic
 
 ## Electricity Maps — gaps
 
-Today (6): `carbon_intensity`, `carbon_intensity_forecast`, `locational_marginal_price_day_ahead`, `power_breakdown`, `price_day_ahead`, `zones`
+Today (8): `carbon_intensity`, `carbon_intensity_forecast`, `carbon_intensity_fossil_only`, `locational_marginal_price_day_ahead`, `power_breakdown`, `power_breakdown_forecast`, `price_day_ahead`, `zones`
 
 Diffed against: <https://api.electricitymap.org/v3/openapi.json>
 
