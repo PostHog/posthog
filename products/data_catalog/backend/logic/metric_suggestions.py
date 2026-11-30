@@ -26,7 +26,7 @@ from .agent_query_log import fetch_agent_runs, scout_client_names
 from .metric_fingerprint import CatalogIndex
 from .proposed_metrics_gate import team_may_compute
 from .query_format import readable_sql
-from .usage_proposed_metrics import proposal_rank
+from .usage_proposed_metrics import environment_team_ids, proposal_rank
 from .usage_snapshots import UsageWindow
 from .usage_uncovered import (
     DRAFT_MODEL,
@@ -134,15 +134,6 @@ def suggested_metrics(team_id: int) -> list[ProposedMetric]:
         MetricSuggestion.objects.for_team(team_id).filter(proposal__isnull=False).values_list("proposal", flat=True)
     )
     return sorted((_PROPOSAL_ADAPTER.validate_python(payload) for payload in payloads), key=proposal_rank)
-
-
-def environment_team_ids(team: Team) -> tuple[int, ...]:
-    """The project's team and the team of each of its environments.
-
-    The environments share the project's catalog and suggestions, so the list counts the usage of each of them.
-    """
-    children = Team.objects.filter(parent_team_id=team.id).order_by("id").values_list("id", flat=True)
-    return (team.id, *children)
 
 
 def _fold_agents(
