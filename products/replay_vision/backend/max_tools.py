@@ -44,12 +44,12 @@ from products.replay_vision.backend.models.replay_observation_request import (
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerType
 from products.replay_vision.backend.observation_formatting import format_line, plain_snippet, read_output
 from products.replay_vision.backend.observation_requests import (
-    OBSERVED_OUTCOMES,
     InlineScanSpec,
     RequestSessionState,
     create_observation_request,
     request_progress,
     start_scans,
+    stored_scans,
 )
 from products.replay_vision.backend.observation_stats import compute_observation_stats
 from products.replay_vision.backend.queries.scanner_volume_estimate import (
@@ -59,6 +59,7 @@ from products.replay_vision.backend.queries.scanner_volume_estimate import (
     project_monthly_observations,
 )
 from products.replay_vision.backend.quota import BillingSyncPending, compute_quota_snapshot, quota_state
+from products.replay_vision.backend.scan_outcomes import OBSERVED_OUTCOMES, ScanOutcome, SessionScan
 from products.replay_vision.backend.scanner_access import (
     accessible_observations,
     can_read_targeted_experiment,
@@ -696,10 +697,10 @@ def _unanswered_line(observation: ReplayObservation) -> str:
     )
 
 
-def _unanswered_reused(scanner: ReplayScanner, results: list[dict[str, str]]) -> list[ReplayObservation]:
+def _unanswered_reused(scanner: ReplayScanner, results: list[SessionScan]) -> list[ReplayObservation]:
     """Reused observations that settled as failed or ineligible. They count as `already_scanned`, but they
     hold no answer to reuse."""
-    reused = [result["session_id"] for result in results if result["scan_outcome"] == "already_scanned"]
+    reused = [result.session_id for result in results if result.scan_outcome is ScanOutcome.ALREADY_SCANNED]
     if not reused:
         return []
     return list(
@@ -726,14 +727,14 @@ def _no_recording_sentence(count: int) -> str:
     )
 
 
-def _scan_summary(started: int, results: list[dict[str, str]], unanswered: list[ReplayObservation]) -> str:
-    counts: dict[str, int] = {}
-    for result in results:
-        counts[result["scan_outcome"]] = counts.get(result["scan_outcome"], 0) + 1
+def _scan_summary(
+    started: int, results: list[SessionScan], missing_recordings: int, unanswered: list[ReplayObservation]
+) -> str:
+    counts = Counter(result.scan_outcome for result in results)
     parts = [f"Started {started} scan(s)."]
-    if counts.get("no_recording"):
-        parts.append(_no_recording_sentence(counts["no_recording"]))
-    answered = counts.get("already_scanned", 0) - len(unanswered)
+    if missing_recordings:
+        parts.append(_no_recording_sentence(missing_recordings))
+    answered = counts[ScanOutcome.ALREADY_SCANNED] - len(unanswered)
     if answered:
         parts.append(f"{answered} already had an answer, reused at no charge.")
     if unanswered:
@@ -741,19 +742,19 @@ def _scan_summary(started: int, results: list[dict[str, str]], unanswered: list[
             f"{len(unanswered)} were scanned before and got no answer, so they were not scanned again. "
             "Tell the user why. retry_replay_vision_observation can scan a failed or ineligible one again."
         )
-    if counts.get("already_running"):
-        parts.append(f"{counts['already_running']} were already being scanned.")
-    if counts.get("skipped_quota"):
-        parts.append(f"{counts['skipped_quota']} were skipped: the monthly credit budget is used up.")
-    if counts.get("skipped_scanner_limit"):
+    if counts[ScanOutcome.ALREADY_RUNNING]:
+        parts.append(f"{counts[ScanOutcome.ALREADY_RUNNING]} were already being scanned.")
+    if counts[ScanOutcome.SKIPPED_QUOTA]:
+        parts.append(f"{counts[ScanOutcome.SKIPPED_QUOTA]} were skipped: the monthly credit budget is used up.")
+    if counts[ScanOutcome.SKIPPED_SCANNER_LIMIT]:
         parts.append(
-            f"{counts['skipped_scanner_limit']} were skipped: this scanner reached its own credit limit. "
+            f"{counts[ScanOutcome.SKIPPED_SCANNER_LIMIT]} were skipped: this scanner reached its own credit limit. "
             "Scanning resumes when its billing period resets."
         )
-    if counts.get("skipped_limit"):
-        parts.append(f"{counts['skipped_limit']} were skipped: too many scans already running.")
-    if counts.get("failed"):
-        parts.append(f"{counts['failed']} failed to start.")
+    if counts[ScanOutcome.SKIPPED_LIMIT]:
+        parts.append(f"{counts[ScanOutcome.SKIPPED_LIMIT]} were skipped: too many scans already running.")
+    if counts[ScanOutcome.FAILED]:
+        parts.append(f"{counts[ScanOutcome.FAILED]} failed to start.")
     if started:
         parts.append(
             "Each recording takes a few minutes. Results appear on the recordings when they finish. "
@@ -923,14 +924,17 @@ class ScanReplayVisionSessionsTool(ReplayVisionGatesMixin, MaxTool):
         except BillingSyncPending:
             return _billing_sync_pending("Nothing started")
         scanner, scanned = start.scanner, start.outcomes
-        results = scanned + missing_results
+        results = [scan.as_stored() for scan in scanned] + missing_results
         if scanner is None:
             # No scanner is minted when nothing fits, which the in-flight cap causes as well as the quota.
-            return _scan_summary(0, results, []), {"error": "nothing_started", "results": results}
-        if any(result["scan_outcome"] == "skipped_scanner_limit" for result in scanned):
+            return _scan_summary(0, scanned, len(missing_results), []), {
+                "error": "nothing_started",
+                "results": results,
+            }
+        if any(result.scan_outcome is ScanOutcome.SKIPPED_SCANNER_LIMIT for result in scanned):
             record_scanner_limit_reached("max_tool")
-        started = sum(result["scan_outcome"] == "started" for result in scanned)
-        summary = _scan_summary(started, results, _unanswered_reused(scanner, scanned))
+        started = sum(result.scan_outcome is ScanOutcome.STARTED for result in scanned)
+        summary = _scan_summary(started, scanned, len(missing_results), _unanswered_reused(scanner, scanned))
         return f"scan_id={start.scan_id}\n{summary}", {
             "scan_id": str(start.scan_id),
             "scanner_id": str(scanner.id),
@@ -956,22 +960,23 @@ class ScanReplayVisionSessionsTool(ReplayVisionGatesMixin, MaxTool):
             idempotency_key=None,
             reference="",
         )
-        if any(result["scan_outcome"] in OBSERVED_OUTCOMES for result in request.start_outcomes):
-            return _ScanStart(scanner=request.scanner, outcomes=request.start_outcomes, scan_id=str(request.id))
+        scans = stored_scans(request)
+        if any(scan.scan_outcome in OBSERVED_OUTCOMES for scan in scans):
+            return _ScanStart(scanner=request.scanner, outcomes=scans, scan_id=str(request.id))
         # A request with nothing to read back would only keep the prompt and queue sweep work.
         request.delete()
-        return _ScanStart.by_scanner(request.scanner, request.start_outcomes)
+        return _ScanStart.by_scanner(request.scanner, scans)
 
 
 @frozen
 class _ScanStart:
     scanner: ReplayScanner | None
-    outcomes: list[dict[str, str]]
+    outcomes: list[SessionScan]
     # What the results tool reads the scans back by: a request id, or a scanner id when no request is kept.
     scan_id: str | None
 
     @classmethod
-    def by_scanner(cls, scanner: ReplayScanner | None, outcomes: list[dict[str, str]]) -> "_ScanStart":
+    def by_scanner(cls, scanner: ReplayScanner | None, outcomes: list[SessionScan]) -> "_ScanStart":
         return cls(scanner=scanner, outcomes=outcomes, scan_id=str(scanner.id) if scanner is not None else None)
 
 
