@@ -147,8 +147,6 @@ def filter_group_error(filter_group: Any) -> str | None:
 # and `SupportedPropertyOperator` in `property-filter-match.ts`.
 LOG_RECORD_LEAF_TYPES = frozenset({"log", "log_attribute", "log_resource_attribute"})
 
-_RE2_QUIET = re2.Options()
-_RE2_QUIET.log_errors = False
 LOG_RECORD_OPERATORS = frozenset(
     {
         "exact",
@@ -172,6 +170,13 @@ LOG_RECORD_OPERATORS = frozenset(
     }
 )
 
+_SUBSTRING_OPERATORS = frozenset(
+    {"icontains", "not_icontains", "starts_with", "not_starts_with", "ends_with", "not_ends_with"}
+)
+
+_RE2_QUIET = re2.Options()
+_RE2_QUIET.log_errors = False
+
 
 def log_record_filter_group_error(node: Any) -> str | None:
     """Rejects leaves the log record matcher can't evaluate. Call after `filter_group_error` bounds the tree."""
@@ -189,6 +194,13 @@ def log_record_filter_group_error(node: Any) -> str | None:
     operator = node.get("operator")
     if operator is not None and operator not in LOG_RECORD_OPERATORS:
         return f"Operator '{operator}' is not supported on log records."
+    value = node.get("value")
+    if operator not in ("is_set", "is_not_set") and (value is None or value == []):
+        # The matcher never matches a missing value, and an empty list matches every record.
+        return f"Filter on '{node.get('key')}' needs a value."
+    if operator in _SUBSTRING_OPERATORS and isinstance(value, list) and len(value) > 1:
+        # The matcher stringifies a list, so ["a", "b"] would match "a,b" rather than either value.
+        return f"Operator '{operator}' takes a single value."
     if operator in ("regex", "not_regex"):
         # The ingestion matcher compiles with RE2 and treats a pattern it rejects as never matching.
         pattern = node.get("value")

@@ -4550,6 +4550,60 @@ class TestLogTransformationAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTe
                 None,
             ),
             (
+                "missing_value_rejected",
+                {
+                    "filter_group": {
+                        "type": "AND",
+                        "values": [
+                            {"type": "AND", "values": [{"key": "env", "operator": "exact", "type": "log_attribute"}]}
+                        ],
+                    }
+                },
+                status.HTTP_400_BAD_REQUEST,
+                None,
+            ),
+            (
+                "empty_list_value_rejected",
+                {
+                    "filter_group": {
+                        "type": "AND",
+                        "values": [
+                            {
+                                "type": "AND",
+                                "values": [
+                                    {"key": "env", "operator": "icontains", "value": [], "type": "log_attribute"}
+                                ],
+                            }
+                        ],
+                    }
+                },
+                status.HTTP_400_BAD_REQUEST,
+                None,
+            ),
+            (
+                "multi_value_substring_rejected",
+                {
+                    "filter_group": {
+                        "type": "AND",
+                        "values": [
+                            {
+                                "type": "AND",
+                                "values": [
+                                    {
+                                        "key": "env",
+                                        "operator": "icontains",
+                                        "value": ["a", "b"],
+                                        "type": "log_attribute",
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                },
+                status.HTTP_400_BAD_REQUEST,
+                None,
+            ),
+            (
                 "re2_incompatible_regex_rejected",
                 {
                     "filter_group": {
