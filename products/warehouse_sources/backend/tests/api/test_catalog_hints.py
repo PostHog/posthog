@@ -6,11 +6,14 @@ import pytest
 from posthog.test.base import APIBaseTest
 from unittest.mock import MagicMock, patch
 
+from parameterized import parameterized
 from rest_framework import status
 from rest_framework.views import APIView
 
 from posthog.constants import AvailableFeature
 from posthog.models import OrganizationMembership, Team, User
+from posthog.models.personal_api_key import PersonalAPIKey, hash_key_value
+from posthog.models.utils import generate_random_token_personal
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.warehouse_sources.backend.logic.catalog_hints import (
@@ -91,6 +94,7 @@ FAKE_SECRETS = [
         pytest.param(
             _hint(table_name="public.events_raw", column_name=FAKE_SECRETS[0]), True, id="secret as a column name"
         ),
+        pytest.param(_hint(table_name="public.events_raw", column_name=" \t"), True, id="blank column name"),
     ],
 )
 def test_refusals(hint: DescriptionHint, refused: bool) -> None:
@@ -218,6 +222,26 @@ class TestCatalogHintsEndpoint(APIBaseTest):
         )
 
         assert WarehouseCatalogHint.objects.for_team(environment.pk).filter(source=source).count() == 1
+
+    @parameterized.expand(
+        [
+            ("source scope only", ["external_data_source:write"], status.HTTP_403_FORBIDDEN),
+            ("source and table scopes", ["external_data_source:write", "warehouse_table:write"], status.HTTP_200_OK),
+        ]
+    )
+    def test_a_key_needs_the_table_write_scope(self, _name: str, scopes: list[str], expected: int) -> None:
+        key = generate_random_token_personal()
+        PersonalAPIKey.objects.create(user=self.user, label="hints", secure_value=hash_key_value(key), scopes=scopes)
+        self.client.force_authenticate(None)
+
+        response = self.client.post(
+            f"/api/projects/{self.team.pk}/external_data_sources/{self.source.pk}/catalog_hints/",
+            {"descriptions": [{"table_name": "public.orders", "description": "Orders.", "code_path": "a.py"}]},
+            format="json",
+            headers={"authorization": f"Bearer {key}"},
+        )
+
+        assert response.status_code == expected, response.content
 
 
 def test_throttle_buckets_ignore_id_spelling_and_belong_to_the_project() -> None:

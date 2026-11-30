@@ -420,6 +420,7 @@ tools:
         enabled: true
         scopes:
             - external_data_source:write
+            - warehouse_table:write
         annotations:
             readOnly: false
             destructive: false

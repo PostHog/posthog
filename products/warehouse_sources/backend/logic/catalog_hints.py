@@ -120,6 +120,11 @@ def refusals(hints: Sequence[DescriptionHint], tables: Mapping[str, SourceTable]
                 f"Table '{hint.table_name}' is not in this source. Use a table name from the source's table list."
             )
             continue
+        if hint.column_name and not hint.column_name.strip():
+            reasons[index] = (
+                "A column name needs a character that is not a space. Leave it empty to describe the table."
+            )
+            continue
         if hint.column_name and table.columns is not None and hint.column_name not in table.columns:
             reasons[index] = f"Column '{hint.column_name}' is not in table '{hint.table_name}'."
             continue
