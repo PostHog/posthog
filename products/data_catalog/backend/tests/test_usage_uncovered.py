@@ -230,8 +230,10 @@ class TestProposalDrafts(SimpleTestCase):
         self, _name: str, replies: list[str], expected: ProposalDraft | None
     ) -> None:
         answers = iter(replies)
+        events: list[str] = []
 
         async def create(**_: Any) -> SimpleNamespace:
+            events.append("model call")
             return SimpleNamespace(content=[SimpleNamespace(type="text", text=next(answers))])
 
         client = SimpleNamespace(messages=SimpleNamespace(create=create))
@@ -247,11 +249,15 @@ class TestProposalDrafts(SimpleTestCase):
             draft_description=None,
         )
 
+        def draft() -> ProposalDraft | None:
+            return asyncio.run(draft_proposal(client, group, heartbeat=lambda: events.append("heartbeat")))  # type: ignore[arg-type]
+
         if expected is None:
             with self.assertRaises(DraftFailed):
-                asyncio.run(draft_proposal(client, group))  # type: ignore[arg-type]
+                draft()
         else:
-            assert asyncio.run(draft_proposal(client, group)) == expected  # type: ignore[arg-type]
+            assert draft() == expected
+        assert events == ["model call", "heartbeat", "model call"]
 
     def test_noise_drops_and_groups_share_a_draft_only_when_the_merge_check_confirms(self) -> None:
         folder = MeasureFolder()
@@ -383,7 +389,7 @@ class TestDraftConsent(SimpleTestCase):
         ]
         draft = ProposalDraft(name="revenue", description="d", definition="SELECT 1", merge_key="revenue")
 
-        async def draft_or_fail(_client: object, group: UncoveredGroup) -> ProposalDraft:
+        async def draft_or_fail(_client: object, group: UncoveredGroup, **_: Any) -> ProposalDraft:
             if group.fingerprint_digest != "drafted":
                 raise DraftFailed("The draft call failed.")
             return draft

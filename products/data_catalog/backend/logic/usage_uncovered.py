@@ -522,10 +522,14 @@ async def _ask_drafter(client: AsyncAnthropic, prompt: str) -> str:
     return "".join(block.text for block in response.content if block.type == "text")
 
 
-async def draft_proposal(client: AsyncAnthropic, group: UncoveredGroup) -> ProposalDraft | None:
+async def draft_proposal(
+    client: AsyncAnthropic, group: UncoveredGroup, *, heartbeat: Callable[[], None]
+) -> ProposalDraft | None:
     """A draft metric for the group, or None when the drafter calls it noise.
 
-    Raises DraftFailed when the call or the reply fails, so the caller keeps the group without a draft.
+    Raises DraftFailed when the call or the reply fails, so the caller keeps the group without a draft. After an
+    unreadable reply, the drafter gets one more call, and ``heartbeat`` runs before it, because two slow calls in a
+    row can outlast the activity's heartbeat timeout.
     """
     prompt = (
         f"Measure: {group.measure}\n"
@@ -537,6 +541,7 @@ async def draft_proposal(client: AsyncAnthropic, group: UncoveredGroup) -> Propo
     except DraftReplyUnreadable:
         # A malformed reply is rare and random, so a second call usually gives a readable one. The SDK already
         # retries a failed request, so a failed call gets no second ask here.
+        heartbeat()
         return parse_draft_reply(await _ask_drafter(client, prompt))
 
 
@@ -761,7 +766,7 @@ async def draft_and_merge(
     async def draft(group: UncoveredGroup) -> None:
         async with semaphore:
             try:
-                drafts[group.fingerprint_digest] = await draft_proposal(client, group)
+                drafts[group.fingerprint_digest] = await draft_proposal(client, group, heartbeat=heartbeat)
             except DraftFailed as error:
                 failed.append(group.fingerprint_digest)
                 # A validation error repeats the rejected values, which can hold the drafted SQL.
