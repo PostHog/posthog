@@ -194,21 +194,42 @@ class TestTopicScouts(APIBaseTest):
             ("No data", "posthog-scout")
         ]
 
-    def test_agent_saves_a_goal_a_fact_and_a_rule_once_each(self):
+    def test_agent_saves_a_goal_a_fact_a_rule_and_a_source_once_each(self):
         bodies = [
-            {"kind": "goal", "text": "Weekly rage clicks under 200", "current": 270, "target": 200, "unit": "per week"},
-            {"kind": "fact", "text": "Events stopped on Nov 6"},
-            {"kind": "rule", "text": "Ask before changing a flag", "effect": "ask", "action": "feature-flag-change"},
+            (
+                "context/",
+                {
+                    "kind": "goal",
+                    "text": "Weekly rage clicks under 200",
+                    "current": 270,
+                    "target": 200,
+                    "unit": "per week",
+                },
+            ),
+            ("context/", {"kind": "fact", "text": "Events stopped on Nov 6"}),
+            (
+                "context/",
+                {
+                    "kind": "rule",
+                    "text": "Ask before changing a flag",
+                    "effect": "ask",
+                    "action": "feature-flag-change",
+                },
+            ),
+            ("sources/", {"connection": "notion", "kind": "page", "key": "a1b2", "label": "Upload runbook"}),
         ]
-        for body in bodies:
+        for path, body in bodies:
             for _ in range(2):
-                response = self.agent.post(self.url + "context/", body, format="json")
+                response = self.agent.post(self.url + path, body, format="json")
                 assert response.status_code == 200, response.content
         self.topic.refresh_from_db()
         topic = self.topic.state["topic"]
         assert [g["text"] for g in topic["goals"]] == ["Weekly rage clicks under 200"]
         assert [f["text"] for f in topic["facts"]] == ["Events stopped on Nov 6"]
         assert [r["text"] for r in topic["rules"]] == ["Ask before changing a flag"]
+        assert [(w["connection"], w["kind"], w["key"], w["label"]) for w in topic["context_sources"]] == [
+            ("notion", "page", "a1b2", "Upload runbook")
+        ]
 
     def test_topic_lists_and_reads_files_its_board_tasks_saved(self):
         item_id, run_id = uuid4(), uuid4()

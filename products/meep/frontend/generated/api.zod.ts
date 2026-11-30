@@ -93,6 +93,35 @@ export const MeepTopicsCreateScoutBody = /* @__PURE__ */ zod.object({
         .describe("Optional five-field schedule in the project's timezone. Defaults to the native scout cadence."),
 })
 
+export const meepTopicsAddSourceBodyConnectionRegExp = new RegExp('^[a-z0-9][a-z0-9_-]{0,63}$')
+export const meepTopicsAddSourceBodyKindRegExp = new RegExp('^[a-z0-9][a-z0-9_-]{0,39}$')
+export const meepTopicsAddSourceBodyKeyMax = 300
+
+export const meepTopicsAddSourceBodyLabelMax = 200
+
+export const MeepTopicsAddSourceBody = /* @__PURE__ */ zod.object({
+    connection: zod
+        .string()
+        .regex(meepTopicsAddSourceBodyConnectionRegExp)
+        .describe(
+            "The service that holds the source, in lowercase: 'posthog', 'github', 'slack', 'linear', 'jira', 'gitlab', or the MCP server name, such as 'notion' or 'sentry'."
+        ),
+    kind: zod
+        .string()
+        .regex(meepTopicsAddSourceBodyKindRegExp)
+        .describe(
+            "What the source is, in lowercase: 'dashboard', 'insight', 'flag', 'channel', 'repository', 'project', 'page', 'database' or another short noun."
+        ),
+    key: zod
+        .string()
+        .max(meepTopicsAddSourceBodyKeyMax)
+        .describe('The ID the service uses for it, such as a channel ID, a project key or a page ID.'),
+    label: zod
+        .string()
+        .max(meepTopicsAddSourceBodyLabelMax)
+        .describe("The name a person sees, such as '#growth' or 'Pricing'."),
+})
+
 export const meepTopicsAnswerTaskBodyAnswerMax = 16000
 
 export const MeepTopicsAnswerTaskBody = /* @__PURE__ */ zod.object({

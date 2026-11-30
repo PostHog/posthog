@@ -23,8 +23,24 @@ from products.meep.backend.service import (
     view_source,
     views,
 )
+from products.meep.backend.sources import (
+    add_topic_source,
+    posthog_candidates,
+    posthog_search_entities,
+    provider_candidates,
+    search_server,
+    source_providers,
+    source_servers,
+)
 
 __all__ = [
+    "posthog_search_entities",
+    "add_topic_source",
+    "posthog_candidates",
+    "provider_candidates",
+    "source_providers",
+    "search_server",
+    "source_servers",
     "acknowledge",
     "answer_child",
     "bind_conversation",

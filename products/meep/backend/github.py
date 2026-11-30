@@ -30,17 +30,15 @@ def mission_repository(text: str) -> str | None:
     return repositories.pop() if len(repositories) == 1 else None
 
 
-def selected_repository(state: dict[str, Any]) -> str | None:
+def selected_repositories(state: dict[str, Any]) -> list[str]:
     names = [
         watch["key"]
         for watch in state.get("topic", {}).get("context_sources", [])
         if watch["connection"] == "github" and watch["kind"] == "repository"
     ]
-    if len(names) > 1:
-        raise ValidationError("Choose one GitHub repository for this topic.")
-    if names and (not REPOSITORY.fullmatch(names[0]) or names[0].split("/")[1] in {".", ".."}):
+    if any(not REPOSITORY.fullmatch(name) or name.split("/")[1] in {".", ".."} for name in names):
         raise ValidationError("Choose a valid GitHub repository.")
-    return names[0] if names else None
+    return names
 
 
 def repository_catalog(owner_id: int) -> dict[str, Any]:
@@ -72,8 +70,8 @@ GITHUB_INSTRUCTIONS = (
     "When GitHub context would help, read the current account and repositories with meep-topic-get. Connections can change between turns. "
     "If several match, ask which one. To inspect a repository, start a board task using meep-task-start "
     "with exactly one canonical https://github.com/owner/repo URL in its brief and wait for its findings. "
-    "Use the saved repository when it fits the question. Reading does not save a link. "
-    "If saving or replacing a repository would help future questions, explain why in reply and return its "
+    "Use the saved repositories when they fit the question. Reading does not save a link. "
+    "If saving another repository would help future questions, explain why in reply and return its "
     "full name in suggested_repository. Otherwise return null. The person approves the change in Meep."
 )
 
@@ -81,23 +79,11 @@ GITHUB_INSTRUCTIONS = (
 def repository_suggestion(candidate: object, state: dict) -> str | dict:
     if not isinstance(candidate, str) or not REPOSITORY.fullmatch(candidate) or candidate.split("/")[1] in {".", ".."}:
         return "Handled"
-    current = next(
-        (
-            w
-            for w in state["topic"].get("context_sources", [])
-            if w["connection"] == "github" and w["kind"] == "repository"
-        ),
-        None,
-    )
-    if current and current["key"].lower() == candidate.lower():
+    if any(name.lower() == candidate.lower() for name in selected_repositories(state)):
         return "Handled"
-    reason = f"Replace {current['key']} with {candidate}?" if current else f"Link {candidate} to this topic?"
     return {
         "NeedsYou": {
-            "reason": reason,
-            "suggestions": [
-                {"LinkRepository": {"repository": candidate, "previous": current["id"] if current else None}},
-                "Leave",
-            ],
+            "reason": f"Link {candidate} to this topic?",
+            "suggestions": [{"LinkRepository": {"repository": candidate, "previous": None}}, "Leave"],
         }
     }

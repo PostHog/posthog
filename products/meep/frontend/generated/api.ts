@@ -17,6 +17,8 @@ import type {
     MeepScoutApi,
     MeepScoutCreateApi,
     MeepScoutStatusApi,
+    MeepSourceAddApi,
+    MeepSourceApi,
     MeepTaskAnswerApi,
     MeepTaskStartApi,
     MeepTaskStartResultApi,
@@ -205,6 +207,24 @@ export const meepTopicsCreateScout = async (
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(meepScoutCreateApi),
+    })
+}
+
+export const getMeepTopicsAddSourceUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/meep/topics/${id}/sources/`
+}
+
+export const meepTopicsAddSource = async (
+    projectId: string,
+    id: string,
+    meepSourceAddApi: MeepSourceAddApi,
+    options?: RequestInit
+): Promise<MeepSourceApi> => {
+    return apiMutator<MeepSourceApi>(getMeepTopicsAddSourceUrl(projectId, id), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(meepSourceAddApi),
     })
 }
 

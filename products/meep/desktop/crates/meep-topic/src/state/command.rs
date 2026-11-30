@@ -275,10 +275,13 @@ pub enum Command {
     AddContextSource {
         /// Reference available to topic tasks and routines.
         source: Watch,
+        /// The topic agent linked it, not the person.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        by_agent: bool,
     },
-    /// Compare the previous source identity so an offline choice cannot replace a newer attachment.
+    /// Link a GitHub repository. With `previous`, replace that repository; a stale `previous` changes nothing.
     SelectGithubRepository {
-        /// The repository source visible to the person when the picker opened.
+        /// The repository source to replace, or `None` to add one more.
         previous: Option<WatchId>,
         /// Stable across retries of this selection.
         id: WatchId,
@@ -862,7 +865,9 @@ impl TopicState {
             Command::RemoveRule { rule } => self.remove_rule(rule, now),
             Command::SetTopicWatches { watches } => self.set_topic_watches(watches, now),
             Command::SetContextSources { sources } => self.set_context_sources(sources, now),
-            Command::AddContextSource { source } => self.add_context_source(source, now),
+            Command::AddContextSource { source, by_agent } => {
+                self.add_context_source(source, by_agent, now)
+            }
             Command::SelectGithubRepository {
                 previous,
                 id,

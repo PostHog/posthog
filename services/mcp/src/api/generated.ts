@@ -76810,6 +76810,40 @@ export namespace Schemas {
       enabled: boolean;
     }
 
+    export interface MeepSource {
+      /** The service that holds the source. */
+      connection: string;
+      /** What the source is. */
+      kind: string;
+      /** The ID the service uses for it. */
+      key: string;
+      /** The name a person sees. */
+      label: string;
+    }
+
+    export interface MeepSourceAdd {
+      /**
+         * The service that holds the source, in lowercase: 'posthog', 'github', 'slack', 'linear', 'jira', 'gitlab', or the MCP server name, such as 'notion' or 'sentry'.
+         * @pattern ^[a-z0-9][a-z0-9_-]{0,63}$
+         */
+      connection: string;
+      /**
+         * What the source is, in lowercase: 'dashboard', 'insight', 'flag', 'channel', 'repository', 'project', 'page', 'database' or another short noun.
+         * @pattern ^[a-z0-9][a-z0-9_-]{0,39}$
+         */
+      kind: string;
+      /**
+         * The ID the service uses for it, such as a channel ID, a project key or a page ID.
+         * @maxLength 300
+         */
+      key: string;
+      /**
+         * The name a person sees, such as '#growth' or 'Pricing'.
+         * @maxLength 200
+         */
+      label: string;
+    }
+
     export interface MeepTaskAnswer {
       /** A stable ID for this answer, reused when retrying. */
       request_id: string;

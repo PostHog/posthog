@@ -12826,6 +12826,21 @@
             "readOnlyHint": false
         }
     },
+    "meep-topic-add-source": {
+        "description": "Link a dashboard, insight, channel, project, page or another resource to the topic, so later work can read it. Find the resource first with the tools of its service and pass the ID that service uses. Use the MCP server name as the connection for a service outside PostHog. Linking the same resource twice changes nothing.",
+        "category": "Meep",
+        "feature": "meep",
+        "summary": "Link a source to this topic",
+        "title": "Link a source to this topic",
+        "required_scopes": ["meep_scout:write"],
+        "api_operations": ["POST /api/projects/{project_id}/meep/topics/{id}/sources/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        }
+    },
     "meep-topic-get": {
         "description": "Read the mission and linked PostHog task for one topic.",
         "category": "Meep",

@@ -10,15 +10,23 @@ impl TopicState {
         now: DateTime<Utc>,
     ) -> Transition {
         let mut sources = self.topic.context_sources.clone();
-        let current = sources
+        let is_repository = |s: &Watch| s.connection == "github" && s.kind == "repository";
+        if sources
             .iter()
-            .position(|s| s.connection == "github" && s.kind == "repository");
-        if current.map(|i| sources[i].id) != previous {
+            .any(|s| is_repository(s) && s.key.eq_ignore_ascii_case(&repository))
+        {
             return Ok(vec![]);
         }
-        if let Some(i) = current {
+        if let Some(previous) = previous {
+            let Some(i) = sources
+                .iter()
+                .position(|s| is_repository(s) && s.id == previous)
+            else {
+                return Ok(vec![]);
+            };
             sources.remove(i);
         }
+        let text = format!("Linked “{repository}”.");
         sources.push(Watch {
             id,
             connection: "github".into(),
@@ -26,7 +34,7 @@ impl TopicState {
             label: repository.clone(),
             key: repository,
         });
-        self.set_context_sources(sources, now)
+        self.replace_context_sources(sources, Actor::User, text, now)
     }
 
     /// IDs named by active or queued human fact reviews, including withdrawn evidence.
@@ -407,31 +415,57 @@ impl TopicState {
 
     /// Replace passive context references without changing subscriptions.
     pub fn set_context_sources(&mut self, sources: Vec<Watch>, now: DateTime<Utc>) -> Transition {
+        self.replace_context_sources(
+            sources,
+            Actor::User,
+            "Updated the topic’s context sources.".into(),
+            now,
+        )
+    }
+
+    fn replace_context_sources(
+        &mut self,
+        sources: Vec<Watch>,
+        actor: Actor,
+        text: String,
+        now: DateTime<Utc>,
+    ) -> Transition {
         validate_watches(&sources)?;
         self.topic.context_sources = sources;
         Ok(self.record(
             now,
-            Actor::User,
+            actor,
             Ref::Topic,
-            "Updated the topic’s context sources.".into(),
+            text,
             [ChangeKind::TopicUpdated(self.topic.id)],
         ))
     }
 
     /// Add a passive reference, preserving other references.
-    pub fn add_context_source(&mut self, source: Watch, now: DateTime<Utc>) -> Transition {
+    pub fn add_context_source(
+        &mut self,
+        source: Watch,
+        by_agent: bool,
+        now: DateTime<Utc>,
+    ) -> Transition {
         if self.topic.context_sources.iter().any(|w| {
             w.connection == source.connection && w.kind == source.kind && w.key == source.key
         }) {
             return Ok(vec![]);
         }
+        let text = format!("Linked “{}”.", source.label);
         let mut sources = self.topic.context_sources.clone();
         sources.push(source);
-        self.set_context_sources(sources, now)
+        let actor = if by_agent { Actor::Agent } else { Actor::User };
+        self.replace_context_sources(sources, actor, text, now)
     }
 
     /// Remove a passive reference without changing any routine subscription.
     pub fn remove_context_source(&mut self, source: WatchId, now: DateTime<Utc>) -> Transition {
+        let Some(removed) = self.topic.context_sources.iter().find(|w| w.id == source) else {
+            return Ok(vec![]);
+        };
+        let text = format!("Unlinked “{}”.", removed.label);
         let sources = self
             .topic
             .context_sources
@@ -439,7 +473,7 @@ impl TopicState {
             .filter(|w| w.id != source)
             .cloned()
             .collect();
-        self.set_context_sources(sources, now)
+        self.replace_context_sources(sources, Actor::User, text, now)
     }
 
     /// Replace a binding's subscriptions, atomically moving matching IDs from other owners.

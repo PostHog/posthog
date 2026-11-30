@@ -915,6 +915,7 @@ async fn passive_context_and_subsequent_edits_sync_after_reopening() -> Result<(
         topic,
         Command::AddContextSource {
             source: source.clone(),
+            by_agent: false,
         },
     )?;
     add(&client, topic, "After source")?;

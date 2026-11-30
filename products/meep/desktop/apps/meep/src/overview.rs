@@ -715,6 +715,31 @@ impl Desktop {
     }
 
     /// A context source as its own page.
+    fn source_url(&self, watch: &Watch) -> Option<String> {
+        if watch.connection == "github" {
+            return Some(format!("https://github.com/{}", watch.key));
+        }
+        if watch.connection != "posthog" {
+            return None;
+        }
+        let path: &[&str] = match watch.kind.as_str() {
+            "dashboard" => &["dashboard"],
+            "insight" => &["insights"],
+            "flag" => &["feature_flags"],
+            "experiment" => &["experiments"],
+            "cohort" => &["cohorts"],
+            "survey" => &["surveys"],
+            "notebook" => &["notebooks"],
+            "action" => &["data-management", "actions"],
+            "event" => &["data-management", "events"],
+            _ => return None,
+        };
+        let identity = self.identity.as_ref()?;
+        let mut parts = path.to_vec();
+        parts.push(&watch.key);
+        Some(identity.project_url(&parts).to_string())
+    }
+
     pub(super) fn source_page(&self, state: &TopicState, key: &str, cx: &Context<Self>) -> Div {
         use super::topic_pages::{chevron, empty_group, nav_row};
         use meep_shell::settings as set;
@@ -727,19 +752,38 @@ impl Desktop {
             ));
         };
         let source = watch.id;
-        let service = self.connection_label(&watch.connection);
+        let service = self.service_name(&watch.connection);
         let facts: Vec<_> = state
             .topic
             .facts
             .iter()
             .filter(|f| f.is_current() && f.provenance.via.contains(&watch.label))
             .collect();
-        let unlink = control("unlink-source", "Unlink", false, cx, move |s, w, cx| {
-            if s.issue(id, Command::RemoveContextSource { source }) {
-                s.go(Page::Topic(id, Tab::Sources, None), w, cx)
-            }
-        })
-        .into_any_element();
+        let open = self.source_url(watch).map(|url| {
+            control(
+                "open-source",
+                format!("Open in {service}"),
+                false,
+                cx,
+                move |_, _, cx| cx.open_url(&url),
+            )
+            .icon(Glyph::ExternalLink)
+        });
+        let unlink = ui::row()
+            .gap(px(8.))
+            .children(open)
+            .child(control(
+                "unlink-source",
+                "Unlink",
+                false,
+                cx,
+                move |s, w, cx| {
+                    if s.issue(id, Command::RemoveContextSource { source }) {
+                        s.go(Page::Topic(id, Tab::Sources, None), w, cx)
+                    }
+                },
+            ))
+            .into_any_element();
         let body = if facts.is_empty() {
             empty_group(
                 "No facts from it yet",
@@ -891,11 +935,19 @@ pub(super) fn source_glyph(kind: &str) -> Glyph {
         "insight" | "event" => Glyph::ChartColumn,
         "channel" => Glyph::Hash,
         "dashboard" => Glyph::LayoutDashboard,
+        "experiment" => Glyph::FlaskConical,
+        "cohort" => Glyph::Users,
+        "survey" => Glyph::MessageSquare,
+        "notebook" => Glyph::NotebookText,
+        "action" => Glyph::MousePointerClick,
+        "team" => Glyph::UsersRound,
+        "project" => Glyph::FolderKanban,
+        "repository" | "repo" => Glyph::FolderGit2,
         _ => Glyph::Plug,
     }
 }
 
-pub(super) fn source_kind(kind: &str) -> &str {
+pub(super) fn source_kind(kind: &str) -> String {
     match kind {
         "topic" => "Topic",
         "flag" => "Feature flag",
@@ -903,10 +955,24 @@ pub(super) fn source_kind(kind: &str) -> &str {
         "event" => "Event",
         "channel" => "Channel",
         "dashboard" => "Dashboard",
+        "experiment" => "Experiment",
+        "cohort" => "Cohort",
+        "survey" => "Survey",
+        "notebook" => "Notebook",
+        "action" => "Action",
+        "team" => "Team",
+        "project" => "Project",
         "repository" | "repo" => "Repository",
         "service" => "Service",
-        other => other,
+        other => {
+            let mut chars = other.chars();
+            return chars
+                .next()
+                .map(|c| c.to_uppercase().chain(chars).collect())
+                .unwrap_or_default();
+        }
     }
+    .to_owned()
 }
 
 /// Allow, Ask, Deny or Skip as a small coloured label.

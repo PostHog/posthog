@@ -14,10 +14,17 @@ from rest_framework.response import Response
 from rest_framework_dataclasses.serializers import DataclassSerializer
 
 from posthog.api.routing import TeamAndOrgViewSetMixin
+from posthog.api.search import ENTITY_MAP, search_entities
 from posthog.oauth_provenance import is_sandbox_oauth_request
 
 from products.meep.backend.facade import api
-from products.meep.backend.facade.contracts import RoutineDetails
+from products.meep.backend.facade.contracts import (
+    RoutineDetails,
+    ServerSearch,
+    SourceCandidate,
+    SourceProvider,
+    SourceServer,
+)
 from products.meep.backend.presentation.scout_access import show_scouts
 
 
@@ -59,6 +66,29 @@ class EnvelopeSerializer(serializers.Serializer):
 class TaskMessageSerializer(serializers.Serializer):
     text = serializers.CharField(max_length=32000)
     model = serializers.CharField(max_length=255, required=False, allow_null=True)
+
+
+SOURCE_SEARCH_LIMIT = 40
+
+
+class SourceCandidateSerializer(DataclassSerializer):
+    class Meta:
+        dataclass = SourceCandidate
+
+
+class SourceProviderSerializer(DataclassSerializer):
+    class Meta:
+        dataclass = SourceProvider
+
+
+class SourceServerSerializer(DataclassSerializer):
+    class Meta:
+        dataclass = SourceServer
+
+
+class ServerSearchSerializer(DataclassSerializer):
+    class Meta:
+        dataclass = ServerSearch
 
 
 @extend_schema(exclude=True)
@@ -277,6 +307,55 @@ class ReplicaViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         raise serializers.ValidationError(
             "Ask the topic chat to turn this routine on. It checks the delivery setup first."
         )
+
+    @action(detail=False, methods=["get"], url_path="sources/posthog", required_scopes=["meep:read", "insight:read"])
+    def posthog_sources(self, request: Request, **kwargs: Any) -> Response:
+        query = serializers.CharField(max_length=200, allow_blank=True).run_validation(
+            request.query_params.get("q", "")
+        )
+        kinds = [kind for kind in request.query_params.get("kinds", "").split(",") if kind]
+        if not query.strip() and not kinds:
+            return Response([])
+        results, _, _ = search_entities(
+            set(api.posthog_search_entities(kinds)),
+            query.strip() or None,
+            self.team.project_id,
+            self,
+            ENTITY_MAP,
+            limit=SOURCE_SEARCH_LIMIT,
+            include_counts=False,
+        )
+        return Response(SourceCandidateSerializer(api.posthog_candidates(results), many=True).data)
+
+    @action(detail=False, methods=["get"], url_path="sources/providers", required_scopes=["meep:read", "project:read"])
+    def source_providers(self, request: Request, **kwargs: Any) -> Response:
+        return Response(SourceProviderSerializer(api.source_providers(self.team_id), many=True).data)
+
+    @action(detail=False, methods=["get"], url_path="sources/servers", required_scopes=["meep:read", "project:read"])
+    def source_servers(self, request: Request, **kwargs: Any) -> Response:
+        return Response(SourceServerSerializer(api.source_servers(self.team_id, request.user.pk), many=True).data)
+
+    @action(
+        detail=False,
+        methods=["get"],
+        url_path=r"sources/servers/(?P<host>[a-z0-9.-]{1,253})",
+        required_scopes=["meep:read", "project:read"],
+    )
+    def server_sources(self, request: Request, host: str, **kwargs: Any) -> Response:
+        query = serializers.CharField(max_length=200, allow_blank=True).run_validation(
+            request.query_params.get("q", "")
+        )
+        return Response(ServerSearchSerializer(api.search_server(self.team_id, request.user.pk, host, query)).data)
+
+    @action(
+        detail=False,
+        methods=["get"],
+        url_path=r"sources/providers/(?P<integration_id>[0-9]+)",
+        required_scopes=["meep:read", "project:read"],
+    )
+    def provider_sources(self, request: Request, integration_id: str, **kwargs: Any) -> Response:
+        candidates = api.provider_candidates(self.team_id, int(integration_id))
+        return Response(SourceCandidateSerializer(candidates, many=True).data)
 
     @action(
         detail=False,

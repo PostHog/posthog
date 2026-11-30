@@ -38,3 +38,36 @@ class RoutineDetails:
     trigger: str
     steps: list[str]
     graph: list[RoutineStep]
+
+
+@frozen
+class SourceCandidate:
+    connection: str
+    kind: str
+    key: str
+    label: str
+    detail: str = ""
+
+
+@frozen
+class SourceProvider:
+    id: int
+    provider: str
+    name: str
+
+
+@frozen
+class SourceServer:
+    host: str
+    name: str
+    connection: str
+    installation_id: str
+    tool: str | None
+
+
+@frozen
+class ServerSearch:
+    status: str
+    detail: str
+    tool: str | None
+    items: list[SourceCandidate]

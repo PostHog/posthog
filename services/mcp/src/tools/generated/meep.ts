@@ -270,6 +270,39 @@ const meepTopicAddContext = (): ToolBase<ReturnType<typeof MeepTopicAddContextSc
     },
 })
 
+const MeepTopicAddSourceSchema = () => {
+    const MeepTopicsAddSourceBody = orvalSchemas.MeepTopicsAddSourceBody()
+    const MeepTopicsAddSourceParams = orvalSchemas.MeepTopicsAddSourceParams()
+    return MeepTopicsAddSourceParams.omit({ project_id: true }).extend(MeepTopicsAddSourceBody.shape)
+}
+
+const meepTopicAddSource = (): ToolBase<ReturnType<typeof MeepTopicAddSourceSchema>, Schemas.MeepSource> => ({
+    name: 'meep-topic-add-source',
+    schema: MeepTopicAddSourceSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof MeepTopicAddSourceSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.connection !== undefined) {
+            body['connection'] = params.connection
+        }
+        if (params.kind !== undefined) {
+            body['kind'] = params.kind
+        }
+        if (params.key !== undefined) {
+            body['key'] = params.key
+        }
+        if (params.label !== undefined) {
+            body['label'] = params.label
+        }
+        const result = await context.api.request<Schemas.MeepSource>({
+            method: 'POST',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/meep/topics/${encodeURIComponent(String(params.id))}/sources/`,
+            body,
+        })
+        return result
+    },
+})
+
 export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'meep-task-start': meepTaskStart,
     'meep-task-wait': meepTaskWait,
@@ -280,4 +313,5 @@ export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'meep-scout-set-enabled': meepScoutSetEnabled,
     'meep-routine-bind': meepRoutineBind,
     'meep-topic-add-context': meepTopicAddContext,
+    'meep-topic-add-source': meepTopicAddSource,
 }

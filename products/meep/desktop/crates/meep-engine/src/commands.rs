@@ -81,7 +81,7 @@ impl Engine {
         let slot = self.slot(topic)?;
         let watches: &[Watch] = match &envelope.command {
             Command::SetContextSources { sources } => sources,
-            Command::AddContextSource { source } => std::slice::from_ref(source),
+            Command::AddContextSource { source, .. } => std::slice::from_ref(source),
             Command::SetWatch { watches }
             | Command::SetTopicWatches { watches }
             | Command::SetRoutineWatches { watches, .. } => watches,

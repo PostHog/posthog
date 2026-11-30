@@ -108,6 +108,35 @@ class MeepContextSerializer(serializers.Serializer):
     text = serializers.CharField()
 
 
+class MeepSourceAddSerializer(serializers.Serializer):
+    connection = serializers.RegexField(
+        r"^[a-z0-9][a-z0-9_-]{0,63}$",
+        help_text=(
+            "The service that holds the source, in lowercase: 'posthog', 'github', 'slack', 'linear', 'jira', "
+            "'gitlab', or the MCP server name, such as 'notion' or 'sentry'."
+        ),
+    )
+    kind = serializers.RegexField(
+        r"^[a-z0-9][a-z0-9_-]{0,39}$",
+        help_text=(
+            "What the source is, in lowercase: 'dashboard', 'insight', 'flag', 'channel', 'repository', 'project', "
+            "'page', 'database' or another short noun."
+        ),
+    )
+    key = serializers.CharField(
+        max_length=300,
+        help_text="The ID the service uses for it, such as a channel ID, a project key or a page ID.",
+    )
+    label = serializers.CharField(max_length=200, help_text="The name a person sees, such as '#growth' or 'Pricing'.")
+
+
+class MeepSourceSerializer(serializers.Serializer):
+    connection = serializers.CharField(help_text="The service that holds the source.")
+    kind = serializers.CharField(help_text="What the source is.")
+    key = serializers.CharField(help_text="The ID the service uses for it.")
+    label = serializers.CharField(help_text="The name a person sees.")
+
+
 class MeepRoutineSerializer(serializers.Serializer):
     id = serializers.CharField(help_text="The topic-local routine key.")
     name = serializers.CharField()
@@ -392,6 +421,21 @@ class TopicViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             trigger=payload.validated_data["trigger"],
         )
         return Response(MeepRoutineSerializer(routine).data)
+
+    @extend_schema(
+        operation_id="meep_topics_add_source", request=MeepSourceAddSerializer, responses=MeepSourceSerializer
+    )
+    @action(methods=["post"], detail=True, url_path="sources", required_scopes=["meep_scout:write"])
+    def add_source(self, request: Request, pk: UUID, **kwargs: Any) -> Response:
+        task_id = self._conversation(request)
+        if task_id is None:
+            raise PermissionDenied("Add this from its Meep topic.")
+        payload = MeepSourceAddSerializer(data=request.data)
+        payload.is_valid(raise_exception=True)
+        source = api.add_topic_source(
+            team=self.team, user=request.user, task_id=task_id, topic_id=pk, **payload.validated_data
+        )
+        return Response(MeepSourceSerializer(source).data)
 
     @extend_schema(
         operation_id="meep_topics_add_context", request=MeepContextAddSerializer, responses=MeepContextSerializer

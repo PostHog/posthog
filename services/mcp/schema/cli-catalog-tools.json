@@ -38840,6 +38840,55 @@
             "validators": []
         }
     },
+    "meep-topic-add-source": {
+        "name": "meep-topic-add-source",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "POST",
+            "path": "/api/projects/{project_id}/meep/topics/{id}/sources/",
+            "pathParams": ["id"],
+            "fallbacks": [],
+            "query": null,
+            "body": [
+                {
+                    "param": "connection",
+                    "key": "connection"
+                },
+                {
+                    "param": "kind",
+                    "key": "kind"
+                },
+                {
+                    "param": "key",
+                    "key": "key"
+                },
+                {
+                    "param": "label",
+                    "key": "label"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
     "meep-topic-get": {
         "name": "meep-topic-get",
         "kind": "http",

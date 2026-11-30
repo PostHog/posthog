@@ -1264,6 +1264,26 @@ impl Desktop {
                 .into_any_element(),
             );
         }
+        if tab == Tab::Sources && detail.is_none() {
+            let picking = self.source_picker.topic == Some(id);
+            tools.push(
+                if picking {
+                    control("sources-done", "Done", false, cx, |s, _, cx| {
+                        s.source_picker.topic = None;
+                        s.github.picker = None;
+                        s.content_scroll.set_offset(Point::default());
+                        cx.notify()
+                    })
+                } else {
+                    control("sources-add", "Add source", false, cx, move |s, w, cx| {
+                        s.open_source_picker(id, w, cx)
+                    })
+                    .icon(Glyph::Plus)
+                }
+                .self_center()
+                .into_any_element(),
+            );
+        }
         tools.extend(self.show_overview_button(w, cx));
         let tab_in = ui::motion::arrival(
             ElementId::from(SharedString::from(match tab {

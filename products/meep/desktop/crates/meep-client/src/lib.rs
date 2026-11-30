@@ -286,6 +286,30 @@ impl Client {
     ) -> Result<meep_wire::TaskConversation> {
         self.observe(self.0.transport.task_conversation(topic, task).await)
     }
+    /// PostHog objects of `kinds` (comma separated, empty for all) that match `query`.
+    pub async fn posthog_sources(
+        &self,
+        query: &str,
+        kinds: &str,
+    ) -> Result<Vec<meep_wire::SourceCandidate>> {
+        self.observe(self.0.transport.posthog_sources(query, kinds).await)
+    }
+    /// Connected services that can list sources.
+    pub async fn source_providers(&self) -> Result<Vec<meep_wire::SourceProvider>> {
+        self.observe(self.0.transport.source_providers().await)
+    }
+    /// Connected MCP servers the source picker can search.
+    pub async fn source_servers(&self) -> Result<Vec<meep_wire::SourceServer>> {
+        self.observe(self.0.transport.source_servers().await)
+    }
+    /// Search one connected MCP server for sources.
+    pub async fn server_sources(&self, host: &str, query: &str) -> Result<meep_wire::ServerSearch> {
+        self.observe(self.0.transport.server_sources(host, query).await)
+    }
+    /// Everything one connected service offers as a source.
+    pub async fn provider_sources(&self, provider: i64) -> Result<Vec<meep_wire::SourceCandidate>> {
+        self.observe(self.0.transport.provider_sources(provider).await)
+    }
     /// What the topic's task runs produced, listed live. Nothing here is synced.
     pub async fn task_artifacts(&self, topic: TopicId) -> Result<Vec<meep_wire::TaskArtifact>> {
         self.observe(self.0.transport.task_artifacts(topic).await)

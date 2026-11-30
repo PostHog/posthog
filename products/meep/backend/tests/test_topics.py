@@ -128,16 +128,32 @@ class TestTopics(APIBaseTest):
         topic.refresh_from_db()
         assert topic.state["topic"]["context_sources"] == [source]
         assert topic.conversation_id is not None
-        apply_command(
-            self.team.id, self.user, uuid4(), topic_id, {**add, "previous": None, "repository": "example/stale"}
-        )
+        with patch("products.meep.backend.replication.personal_repository_available", return_value=True):
+            apply_command(
+                self.team.id,
+                self.user,
+                uuid4(),
+                topic_id,
+                {**add, "previous": str(uuid4()), "repository": "example/stale"},
+            )
+            topic.refresh_from_db()
+            assert topic.state["topic"]["context_sources"] == [source]
+            second = {**add, "id": str(uuid4()), "repository": "example/third"}
+            apply_command(self.team.id, self.user, uuid4(), topic_id, second)
+            apply_command(
+                self.team.id,
+                self.user,
+                uuid4(),
+                topic_id,
+                {**second, "id": str(uuid4()), "repository": "Example/Third"},
+            )
         topic.refresh_from_db()
-        assert topic.state["topic"]["context_sources"] == [source]
+        assert [s["key"] for s in topic.state["topic"]["context_sources"]] == ["example/second", "example/third"]
         apply_command(
             self.team.id, self.user, uuid4(), topic_id, {"kind": "RemoveContextSource", "source": source["id"]}
         )
         topic.refresh_from_db()
-        assert topic.state["topic"]["context_sources"] == []
+        assert [s["key"] for s in topic.state["topic"]["context_sources"]] == ["example/third"]
 
     def test_mission_repository_requires_owner_approval(self) -> None:
         topic_id = uuid4()

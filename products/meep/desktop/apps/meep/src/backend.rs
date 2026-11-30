@@ -88,6 +88,14 @@ impl Identity {
             self.project
         )
     }
+    pub(super) fn project_url(&self, path: &[&str]) -> Url {
+        let mut url = Url::parse(self.region.origin()).expect("region is an HTTP origin");
+        url.path_segments_mut()
+            .expect("region has a hierarchical URL")
+            .extend(["project", &self.project.to_string()])
+            .extend(path);
+        url
+    }
     pub(super) fn inbox_url(&self, section: &str, item: &str) -> Url {
         let mut url = Url::parse(self.region.origin()).expect("region is an HTTP origin");
         url.path_segments_mut()

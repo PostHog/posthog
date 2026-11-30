@@ -256,6 +256,61 @@ pub struct TaskConversation {
     /// Chronological transcript including tool calls.
     pub messages: Vec<meep_protocol::sessions::AgentMessage>,
 }
+/// Something a topic can link as a source: a PostHog object or an item from a connected service.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct SourceCandidate {
+    /// Service that holds it, such as `posthog` or `slack`.
+    pub connection: String,
+    /// What it is, such as `dashboard` or `channel`.
+    pub kind: String,
+    /// The ID the service uses for it.
+    pub key: String,
+    /// The name a person sees.
+    pub label: String,
+    /// A short second line, empty when there is nothing to add.
+    #[serde(default)]
+    pub detail: String,
+}
+
+/// A connected service that can list sources.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct SourceProvider {
+    /// The connection's ID in PostHog.
+    pub id: i64,
+    /// Service kind, such as `slack` or `linear`.
+    pub provider: String,
+    /// Display name.
+    pub name: String,
+}
+
+/// A connected MCP server the source picker can search.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct SourceServer {
+    /// Server host, such as `mcp.notion.com`.
+    pub host: String,
+    /// Display name.
+    pub name: String,
+    /// Connection name a linked source records.
+    pub connection: String,
+    /// The person's installation of the server.
+    pub installation_id: String,
+    /// The tool the picker searches with, when the server has one.
+    pub tool: Option<String>,
+}
+
+/// One search on a connected MCP server.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ServerSearch {
+    /// `ok`, `needs_approval`, `no_search`, `unreadable` or a call failure.
+    pub status: String,
+    /// Why the search did not run, when it did not.
+    pub detail: String,
+    /// The search tool.
+    pub tool: Option<String>,
+    /// What it found.
+    pub items: Vec<SourceCandidate>,
+}
+
 /// A file one of a topic's task runs produced in PostHog. Listed live, never synced.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TaskArtifact {

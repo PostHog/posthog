@@ -205,6 +205,7 @@ pub(super) struct Desktop {
     pub chat_visuals: super::mcp_app::ReplyVisuals,
     pub views: super::views::ViewWorkspace,
     pub github: super::github::Github,
+    pub source_picker: super::sources::SourcePicker,
     pub mcp: super::mcp_settings::McpSettings,
     pub alerts: super::preferences::Alerts,
     pub clear_confirm: bool,
@@ -636,6 +637,7 @@ impl Desktop {
             sheet: None,
             menu: false,
             github: Default::default(),
+            source_picker: super::sources::SourcePicker::new(w, cx),
             mcp: super::mcp_settings::McpSettings::new(w, cx),
             alerts: Default::default(),
             clear_confirm: false,
@@ -914,7 +916,8 @@ impl Desktop {
     pub(super) fn ask_in_chat(&mut self, start: &str, w: &mut Window, cx: &mut Context<Self>) {
         self.open_chat(w, cx);
         self.composer.update(cx, |e, cx| {
-            e.set_value(start, w, cx);
+            e.set_value("", w, cx);
+            e.insert(start.to_owned(), w, cx);
             e.focus(w, cx)
         });
         cx.notify()

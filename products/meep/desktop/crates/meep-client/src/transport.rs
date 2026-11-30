@@ -117,6 +117,30 @@ pub trait Transport: Send + Sync {
     async fn task_artifacts(&self, _topic: TopicId) -> Result<Vec<meep_wire::TaskArtifact>> {
         Err(protocol("Task artifacts are unavailable"))
     }
+    /// Search PostHog objects a topic can link.
+    async fn posthog_sources(
+        &self,
+        _query: &str,
+        _kinds: &str,
+    ) -> Result<Vec<meep_wire::SourceCandidate>> {
+        Err(protocol("Sources are unavailable"))
+    }
+    /// Connected services that can list sources.
+    async fn source_providers(&self) -> Result<Vec<meep_wire::SourceProvider>> {
+        Err(protocol("Sources are unavailable"))
+    }
+    /// Connected MCP servers the source picker can search.
+    async fn source_servers(&self) -> Result<Vec<meep_wire::SourceServer>> {
+        Err(protocol("Sources are unavailable"))
+    }
+    /// Search one connected MCP server.
+    async fn server_sources(&self, _host: &str, _query: &str) -> Result<meep_wire::ServerSearch> {
+        Err(protocol("Sources are unavailable"))
+    }
+    /// Everything one connected service offers as a source.
+    async fn provider_sources(&self, _provider: i64) -> Result<Vec<meep_wire::SourceCandidate>> {
+        Err(protocol("Sources are unavailable"))
+    }
     /// Read one task artifact version.
     async fn task_artifact(
         &self,
@@ -722,6 +746,42 @@ impl Transport for HttpTransport {
         json(
             self.request(Method::GET, &["topics", &topic.to_string(), "artifacts"])
                 .await?,
+        )
+        .await
+    }
+    async fn posthog_sources(
+        &self,
+        query: &str,
+        kinds: &str,
+    ) -> Result<Vec<meep_wire::SourceCandidate>> {
+        json(
+            self.request(Method::GET, &["sources", "posthog"])
+                .await?
+                .query(&[("q", query), ("kinds", kinds)]),
+        )
+        .await
+    }
+    async fn source_providers(&self) -> Result<Vec<meep_wire::SourceProvider>> {
+        json(self.request(Method::GET, &["sources", "providers"]).await?).await
+    }
+    async fn source_servers(&self) -> Result<Vec<meep_wire::SourceServer>> {
+        json(self.request(Method::GET, &["sources", "servers"]).await?).await
+    }
+    async fn server_sources(&self, host: &str, query: &str) -> Result<meep_wire::ServerSearch> {
+        json(
+            self.request(Method::GET, &["sources", "servers", host])
+                .await?
+                .query(&[("q", query)]),
+        )
+        .await
+    }
+    async fn provider_sources(&self, provider: i64) -> Result<Vec<meep_wire::SourceCandidate>> {
+        json(
+            self.request(
+                Method::GET,
+                &["sources", "providers", &provider.to_string()],
+            )
+            .await?,
         )
         .await
     }
