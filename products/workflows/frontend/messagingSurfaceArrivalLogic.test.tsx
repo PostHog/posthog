@@ -21,6 +21,7 @@ jest.mock('posthog-js')
 
 let workflowsSuspends: Promise<void> | null = null
 let transactionalLoads: Promise<void> = Promise.resolve()
+let insightsLoads: Promise<void> = Promise.resolve()
 
 function BroadcastsScene(): JSX.Element {
     useMountedLogic(messagingSurfaceArrivalLogic)
@@ -44,12 +45,17 @@ function DashboardsScene(): JSX.Element {
     return <h1>Dashboards</h1>
 }
 
+function InsightsScene(): JSX.Element {
+    return <h1>Insights</h1>
+}
+
 const sceneModule = (component: () => JSX.Element): any => ({ scene: { component, logic: null } })
 const scenes: any = {
     [Scene.Broadcasts]: () => sceneModule(BroadcastsScene),
     [Scene.Workflows]: () => sceneModule(WorkflowsScene),
     [Scene.Transactional]: () => transactionalLoads.then(() => sceneModule(TransactionalScene)),
     [Scene.Dashboards]: () => sceneModule(DashboardsScene),
+    [Scene.SavedInsights]: () => insightsLoads.then(() => sceneModule(InsightsScene)),
 }
 
 function ActiveScene(): JSX.Element {
@@ -108,6 +114,7 @@ describe('messagingSurfaceArrivalLogic', () => {
         jest.mocked(posthog.capture).mockClear()
         workflowsSuspends = null
         transactionalLoads = Promise.resolve()
+        insightsLoads = Promise.resolve()
         initKeaTests()
         sceneLogic({ scenes }).mount()
         render(<ActiveScene />)
@@ -159,8 +166,8 @@ describe('messagingSurfaceArrivalLogic', () => {
         ],
         [
             'leaving for a non-messaging scene resets it',
-            [{ push: urls.broadcasts() }, { push: urls.dashboards() }, { push: urls.broadcasts() }],
-            ['broadcasts', 'broadcasts'],
+            [{ push: urls.workflows('calendar') }, { push: urls.dashboards() }, { push: urls.workflows('calendar') }],
+            ['calendar', 'calendar'],
         ],
         [
             'the list of every workflow is not a messaging surface',
@@ -243,13 +250,32 @@ describe('messagingSurfaceArrivalLogic', () => {
         expect(arrivals()).toEqual(expected)
     })
 
-    it('waits for flags before it records an arrival', async () => {
+    it('records an arrival on persisted flags before fresh flags arrive', async () => {
         await navigate({ push: urls.broadcasts() })
-        expect(arrivals()).toEqual([])
 
-        setFlags([FEATURE_FLAGS.EMAIL_MESSAGING_HOME])
+        expect(arrivals()).toEqual([{ surface: 'broadcasts', via: 'legacy', flag_enabled: false }])
+    })
 
-        expect(arrivals()).toEqual([{ surface: 'broadcasts', via: 'legacy', flag_enabled: true }])
+    it('keeps the surface when flags change while the next scene loads', async () => {
+        setFlags([])
+        await navigate({ push: urls.workflows('calendar') })
+        let finishLoading = (): void => {}
+        insightsLoads = new Promise((resolve) => {
+            finishLoading = resolve
+        })
+        jest.useFakeTimers()
+
+        act(() => router.actions.push(urls.savedInsights()))
+        setFlags([])
+        act(() => router.actions.push(urls.workflows('calendar')))
+        jest.useRealTimers()
+
+        await act(async () => {
+            finishLoading()
+            await expectLogic(sceneLogic).toFinishAllListeners()
+        })
+        expect(screen.getByText('Workflows')).toBeInTheDocument()
+        expect(arrivedSurfaces()).toEqual(['calendar'])
     })
 
     it('records transactional once its flag arrives after the scene opened', async () => {
