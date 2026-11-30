@@ -1,0 +1,263 @@
+import '@testing-library/jest-dom'
+
+import { act, cleanup, render, screen } from '@testing-library/react'
+import { useMountedLogic, useValues } from 'kea'
+import { router } from 'kea-router'
+import { expectLogic } from 'kea-test-utils'
+import posthog from 'posthog-js'
+import { Suspense } from 'react'
+
+import { FEATURE_FLAGS } from 'lib/constants'
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { sceneLogic } from 'scenes/sceneLogic'
+import { Scene } from 'scenes/sceneTypes'
+import { urls } from 'scenes/urls'
+
+import { initKeaTests } from '~/test/init'
+
+import { messagingSurfaceArrivalLogic } from './messagingSurfaceArrivalLogic'
+
+jest.mock('posthog-js')
+
+let workflowsSuspends: Promise<void> | null = null
+let transactionalLoads: Promise<void> = Promise.resolve()
+
+function BroadcastsScene(): JSX.Element {
+    useMountedLogic(messagingSurfaceArrivalLogic)
+    return <h1>Broadcasts</h1>
+}
+
+function WorkflowsScene(): JSX.Element {
+    if (workflowsSuspends) {
+        throw workflowsSuspends
+    }
+    useMountedLogic(messagingSurfaceArrivalLogic)
+    return <h1>Workflows</h1>
+}
+
+function TransactionalScene(): JSX.Element {
+    useMountedLogic(messagingSurfaceArrivalLogic)
+    return <h1>Transactional</h1>
+}
+
+function DashboardsScene(): JSX.Element {
+    return <h1>Dashboards</h1>
+}
+
+const sceneModule = (component: () => JSX.Element): any => ({ scene: { component, logic: null } })
+const scenes: any = {
+    [Scene.Broadcasts]: () => sceneModule(BroadcastsScene),
+    [Scene.Workflows]: () => sceneModule(WorkflowsScene),
+    [Scene.Transactional]: () => transactionalLoads.then(() => sceneModule(TransactionalScene)),
+    [Scene.Dashboards]: () => sceneModule(DashboardsScene),
+}
+
+function ActiveScene(): JSX.Element {
+    const { activeExportedScene, activeSceneId } = useValues(sceneLogic)
+    const SceneComponent = activeExportedScene?.component
+    return SceneComponent ? (
+        <Suspense key={activeSceneId} fallback={<p>Loading</p>}>
+            <SceneComponent />
+        </Suspense>
+    ) : (
+        <p>Loading</p>
+    )
+}
+
+type Step = { push: string } | { replace: string; search: Record<string, string> }
+
+async function navigate(step: Step): Promise<void> {
+    await act(async () => {
+        if ('push' in step) {
+            router.actions.push(step.push)
+        } else {
+            router.actions.replace(step.replace, step.search)
+        }
+        await expectLogic(sceneLogic).toFinishAllListeners()
+    })
+}
+
+function arrivals(): Record<string, unknown>[] {
+    return jest
+        .mocked(posthog.capture)
+        .mock.calls.filter(([event]) => event === 'messaging surface viewed')
+        .map(([, properties]) => properties as Record<string, unknown>)
+}
+
+function arrivedSurfaces(): unknown[] {
+    return arrivals().map(({ surface }) => surface)
+}
+
+function homeFlagExposures(): unknown[] {
+    return jest
+        .mocked(posthog.capture)
+        .mock.calls.filter(
+            ([event, properties]) =>
+                event === '$feature_flag_called' && properties?.$feature_flag === FEATURE_FLAGS.EMAIL_MESSAGING_HOME
+        )
+}
+
+describe('messagingSurfaceArrivalLogic', () => {
+    const setFlags = (flags: string[]): void => {
+        act(() => {
+            featureFlagLogic.actions.setFeatureFlags(flags, Object.fromEntries(flags.map((flag) => [flag, true])))
+        })
+    }
+
+    beforeEach(async () => {
+        jest.mocked(posthog.capture).mockClear()
+        workflowsSuspends = null
+        transactionalLoads = Promise.resolve()
+        initKeaTests()
+        sceneLogic({ scenes }).mount()
+        render(<ActiveScene />)
+        await navigate({ push: urls.dashboards() })
+    })
+
+    afterEach(() => {
+        cleanup()
+        jest.useRealTimers()
+    })
+
+    it.each<[string, Step[], string[]]>([
+        [
+            'filter changes, URL replaces and self-navigation stay on the surface',
+            [
+                { push: urls.broadcasts() },
+                { push: `${urls.broadcasts()}?search=welcome` },
+                { replace: urls.broadcasts(), search: { search: 'promo' } },
+                { push: urls.broadcasts() },
+            ],
+            ['broadcasts'],
+        ],
+        [
+            'tabs inside setup and inside transactional are one surface',
+            [
+                { push: urls.broadcasts('channels') },
+                { push: urls.broadcasts('opt-outs') },
+                { push: urls.transactional() },
+                { push: urls.transactional('channels') },
+                { push: urls.transactional('webhooks') },
+            ],
+            ['setup', 'transactional'],
+        ],
+        [
+            'each tab of another kind is its own surface',
+            [
+                { push: urls.broadcasts() },
+                { push: urls.broadcasts('calendar') },
+                { push: urls.workflows('library') },
+                { push: urls.workflows('templates') },
+                { push: urls.workflows('settings') },
+            ],
+            ['broadcasts', 'calendar', 'templates', 'setup'],
+        ],
+        [
+            'a Broadcasts path the scene does not know as a tab opens the list',
+            [{ push: `${urls.broadcasts()}/%63alendar` }],
+            ['broadcasts'],
+        ],
+        [
+            'leaving for a non-messaging scene resets it',
+            [{ push: urls.broadcasts() }, { push: urls.dashboards() }, { push: urls.broadcasts() }],
+            ['broadcasts', 'broadcasts'],
+        ],
+        [
+            'the list of every workflow is not a messaging surface',
+            [
+                { push: urls.workflows() },
+                { push: `${urls.workflows('workflows')}?type=messaging` },
+                { push: urls.workflows('calendar') },
+                { push: urls.workflows() },
+                { push: urls.workflows('calendar') },
+            ],
+            ['calendar', 'calendar'],
+        ],
+    ])('%s', async (_, steps, surfaces) => {
+        setFlags([FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API])
+        for (const step of steps) {
+            await navigate(step)
+        }
+
+        expect(arrivedSurfaces()).toEqual(surfaces)
+        expect(homeFlagExposures()).toEqual([])
+    })
+
+    it.each<[string, string | null, string[]]>([
+        ['records one arrival when the next scene loads behind a spinner', null, ['broadcasts', 'transactional']],
+        ['records no arrival for a scene left while its spinner shows', urls.dashboards(), ['broadcasts']],
+    ])('%s', async (_, urlDuringSpinner, surfaces) => {
+        setFlags([FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API])
+        await navigate({ push: urls.broadcasts() })
+        let finishLoading = (): void => {}
+        transactionalLoads = new Promise((resolve) => {
+            finishLoading = resolve
+        })
+        jest.useFakeTimers()
+
+        act(() => router.actions.push(urls.transactional()))
+        act(() => jest.advanceTimersByTime(500))
+        expect(screen.getByText('Loading')).toBeInTheDocument()
+        jest.useRealTimers()
+        if (urlDuringSpinner) {
+            act(() => router.actions.push(urlDuringSpinner))
+        }
+
+        await act(async () => {
+            finishLoading()
+            await expectLogic(sceneLogic).toFinishAllListeners()
+        })
+        expect(arrivedSurfaces()).toEqual(surfaces)
+    })
+
+    it('records one arrival when the next scene suspends before it mounts', async () => {
+        setFlags([])
+        await navigate({ push: urls.broadcasts() })
+        let finishSuspending = (): void => {}
+        workflowsSuspends = new Promise((resolve) => {
+            finishSuspending = resolve
+        })
+
+        await navigate({ push: urls.workflows('calendar') })
+        expect(screen.getByText('Loading')).toBeInTheDocument()
+        await act(async () => {
+            workflowsSuspends = null
+            finishSuspending()
+        })
+
+        expect(screen.getByText('Workflows')).toBeInTheDocument()
+        expect(arrivedSurfaces()).toEqual(['broadcasts', 'calendar'])
+    })
+
+    it.each<[string, string[], Record<string, unknown>[]]>([
+        [
+            'reports the home flag',
+            [FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API, FEATURE_FLAGS.EMAIL_MESSAGING_HOME],
+            [{ surface: 'transactional', via: 'legacy', flag_enabled: true }],
+        ],
+        ['skips transactional when its scene is not found', [], []],
+    ])('%s', async (_, flags, expected) => {
+        setFlags(flags)
+        await navigate({ push: urls.transactional() })
+
+        expect(arrivals()).toEqual(expected)
+    })
+
+    it('waits for flags before it records an arrival', async () => {
+        await navigate({ push: urls.broadcasts() })
+        expect(arrivals()).toEqual([])
+
+        setFlags([FEATURE_FLAGS.EMAIL_MESSAGING_HOME])
+
+        expect(arrivals()).toEqual([{ surface: 'broadcasts', via: 'legacy', flag_enabled: true }])
+    })
+
+    it('records transactional once its flag arrives after the scene opened', async () => {
+        setFlags([])
+        await navigate({ push: urls.transactional() })
+
+        setFlags([FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API])
+
+        expect(arrivals()).toEqual([{ surface: 'transactional', via: 'legacy', flag_enabled: false }])
+    })
+})
