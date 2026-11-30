@@ -38199,6 +38199,17 @@ export namespace Schemas {
       Incremental: 'incremental',
     } as const;
 
+    export type MaterializationRunTriggerEnum = typeof MaterializationRunTriggerEnum[keyof typeof MaterializationRunTriggerEnum];
+
+
+    export const MaterializationRunTriggerEnum = {
+      Manual: 'manual',
+      Scheduled: 'scheduled',
+      Endpoint: 'endpoint',
+      PropertySync: 'property_sync',
+      Unknown: 'unknown',
+    } as const;
+
     export interface DataModelingJob {
       readonly id: string;
       /** @nullable */
@@ -38226,6 +38237,8 @@ export namespace Schemas {
          * @nullable
          */
       readonly full_refresh_reason: string | null;
+      /** What started this run: scheduled for a run from the model's refresh schedule, manual for a run a person started. Null when neither applies, for example a run another product started. */
+      readonly trigger: MaterializationRunTriggerEnum | null;
       readonly rows_materialized: number;
       /** @nullable */
       readonly error: string | null;
@@ -52781,8 +52794,8 @@ export namespace Schemas {
       filters?: unknown;
       /** Whether the experiment is archived. */
       archived?: boolean;
-      /** @nullable */
-      deleted?: boolean | null;
+      /** Whether the experiment is deleted. Set it to true to delete the experiment, or to false to restore it. */
+      deleted?: boolean;
       readonly created_by: UserBasic;
       readonly created_at: string;
       readonly updated_at: string;
@@ -52923,8 +52936,8 @@ export namespace Schemas {
       excluded_variants?: string[] | null;
       /** Whether the experiment is archived. */
       archived?: boolean;
-      /** @nullable */
-      deleted?: boolean | null;
+      /** Whether the experiment is deleted. Set it to true to delete the experiment, or to false to restore it. */
+      deleted?: boolean;
       readonly created_by: UserBasic;
       readonly created_at: string;
       readonly updated_at: string;
@@ -55535,8 +55548,8 @@ export namespace Schemas {
       filters?: unknown;
       /** Whether the experiment is archived. */
       archived?: boolean;
-      /** @nullable */
-      deleted?: boolean | null;
+      /** Whether the experiment is deleted. Set it to true to delete the experiment, or to false to restore it. */
+      deleted?: boolean;
       readonly created_by: UserBasic;
       readonly created_at: string;
       readonly updated_at: string;
@@ -57072,6 +57085,11 @@ export namespace Schemas {
       name: string;
       /** Whether the experiment is currently running (started and not yet stopped). A running experiment blocks deletion of the linked flag. */
       is_running: boolean;
+      /**
+         * The experiment rule of the flag that this experiment runs on, for a flag with rules. A rule runs one experiment.
+         * @nullable
+         */
+      feature_flag_rule_id: string | null;
     }
 
     /**
@@ -57170,7 +57188,7 @@ export namespace Schemas {
       _create_in_folder?: string;
       /** Check if any team gates session recording on this flag, by linked flag or trigger group. */
       readonly is_used_in_replay_settings: boolean;
-      /** Whether this flag can back an experiment: multivariate with 2 to 20 variants. */
+      /** Whether this flag can back an experiment: multivariate with 2 to 20 variants, or, for a flag with rules, an experiment rule with 2 to 20 variants. */
       readonly is_eligible_for_experiment: boolean;
     }
 
@@ -63397,7 +63415,7 @@ export namespace Schemas {
     export type HogFunctionInvocationClickhouseEvent = { [key: string]: unknown };
 
     export interface HogFunctionInvocation {
-      /** Full function configuration to test. Omit when use_draft is true. */
+      /** Function configuration to test. Omit it to test the saved function, or set use_draft to test its staged draft. */
       configuration?: HogFunction;
       /** Test the function's staged draft instead of passing a configuration. Staged secret inputs are used; secrets the draft doesn't change fall back to the live values. 400 when nothing is staged. */
       use_draft?: boolean;
@@ -71922,6 +71940,30 @@ export namespace Schemas {
     export interface LLMSkillMarketplaceIssue {
       /** Roll the existing marketplace credential to issue a fresh token, replacing the old one (this invalidates any setup using the previous token). Ignored when no credential exists yet — the first call always mints one. Only affects this user's own credential. */
       rotate?: boolean;
+    }
+
+    export interface LLMSkillNamedLookupRequest {
+      /**
+         * Candidate skill names to look up by exact name. Names that match no readable ordinary skill are ignored, so callers may pass every word of a request.
+         * @minItems 1
+         * @maxItems 1000
+         * @items.maxLength 64
+         */
+      names: string[];
+    }
+
+    export interface LLMSkillNamedLookupResult {
+      /** Unique skill name. */
+      name: string;
+      /** What this skill does and when to use it. */
+      description: string;
+    }
+
+    export interface LLMSkillNamedLookupResponse {
+      /** Number of skills found. */
+      count: number;
+      /** The latest version of each readable ordinary skill whose name was passed, by name. */
+      results: LLMSkillNamedLookupResult[];
     }
 
     export interface LLMSkillPublishConflict {
@@ -95924,8 +95966,8 @@ export namespace Schemas {
       filters?: unknown;
       /** Whether the experiment is archived. */
       archived?: boolean;
-      /** @nullable */
-      deleted?: boolean | null;
+      /** Whether the experiment is deleted. Set it to true to delete the experiment, or to false to restore it. */
+      deleted?: boolean;
       readonly created_by?: UserBasic;
       readonly created_at?: string;
       readonly updated_at?: string;
@@ -118887,6 +118929,72 @@ export namespace Schemas {
        * * `7day` - 7day
        * * `30day` - 30day */
       sync_frequency?: MaterializeSyncFrequencyEnum;
+    }
+
+    export interface SavedQueryRenameBlocked {
+      /** Id of the model whose query cannot be updated. */
+      id: string;
+      /** Name of that model. */
+      name: string;
+      /** Why its query cannot be updated, as a sentence to show the user: the SQL is not valid HogQL, or the updated SQL could not be proven equivalent to the original. */
+      reason: string;
+    }
+
+    export interface SavedQueryRenameJoin {
+      /** Id of the saved join the rename updates. */
+      id: string;
+      /** Name of the join field on the source table. */
+      field_name: string;
+      /** The join's source table now. */
+      source_table_name_before: string;
+      /** The join's source table after the rename. */
+      source_table_name_after: string;
+      /** The table the join joins now. */
+      joining_table_name_before: string;
+      /** The table the join joins after the rename. */
+      joining_table_name_after: string;
+    }
+
+    export interface SavedQueryRenameRewrite {
+      /** Id of the model whose query the rename updates. */
+      id: string;
+      /** Name of that model. */
+      name: string;
+      /** The model's SQL now. */
+      before: string;
+      /** The model's SQL after the rename. Only the references change. */
+      after: string;
+    }
+
+    export interface SavedQueryRenamePlan {
+      /** The name the model is stored under after the rename. */
+      name: string;
+      /** The models that read this model, with their SQL before and after. */
+      dependents: SavedQueryRenameRewrite[];
+      /** The models that read this model and whose SQL cannot be updated. The rename is refused while any model is blocked. */
+      blocked: SavedQueryRenameBlocked[];
+      /** The saved joins that name this model as their source or joining table. The rename changes that name to the new one. */
+      joins: SavedQueryRenameJoin[];
+      /** Send this back to the `rename` action to apply this plan. */
+      plan_token: string;
+    }
+
+    /**
+     * Body of the `rename_plan` action.
+     */
+    export interface SavedQueryRenamePlanRequest {
+      /** The model's new name. */
+      name: string;
+    }
+
+    /**
+     * Body of the `rename` action.
+     */
+    export interface SavedQueryRenameRequest {
+      /** The model's new name. */
+      name: string;
+      /** The plan_token of the rename plan you reviewed for this name. The rename is refused with a 409 when the models that read this model changed after that plan was made. */
+      plan_token: string;
     }
 
     export interface SavedQueryResume {
@@ -149850,7 +149958,7 @@ export namespace Schemas {
      */
     deleted?: FeatureFlagsListDeleted;
     /**
-     * When 'true', only return flags that can back an experiment: multivariate with 2-20 variants. Any other value is ignored.
+     * When 'true', only return flags that can back an experiment: multivariate with 2-20 variants, or, for a flag with rules, an experiment rule with 2-20 variants. Any other value is ignored.
      */
     eligible_for_experiment?: FeatureFlagsListEligibleForExperiment;
     /**
