@@ -1,3 +1,4 @@
+import json
 import urllib.parse
 from collections.abc import Callable, Iterable, Sequence
 from datetime import UTC, datetime
@@ -453,6 +454,148 @@ class TestInventoryEndpoints:
 
     def test_empty_response_yields_nothing(self) -> None:
         assert _run("groups", [_body(200, {"value": []})]).items == []
+
+
+SCAN_PATH = "/v1.0/myorg/admin/workspaces/getInfo"
+WORKSPACES_PATH = "/v1.0/myorg/admin/workspaces/modified"
+
+
+def _scan_api(
+    workspace_ids: list[str],
+    results: dict[str, dict[str, Any]],
+    statuses: Optional[list[str]] = None,
+) -> Callable[[RecordedRequest], ScriptedResponse]:
+    """Answer the workspace list, then each scan: `results` maps the first workspace id of a batch to its scan result."""
+    status_queue = list(statuses or [])
+
+    def respond(request: RecordedRequest) -> ScriptedResponse:
+        if request.path == WORKSPACES_PATH:
+            return _body(200, [{"id": workspace_id} for workspace_id in workspace_ids])
+        if request.path == SCAN_PATH:
+            batch = json.loads(request.body or b"{}")["workspaces"]
+            return _body(202, {"id": f"scan-{batch[0]}", "status": "NotStarted"})
+        if "/scanStatus/" in request.path:
+            return _body(200, {"status": status_queue.pop(0) if status_queue else "Succeeded"})
+        if "/scanResult/scan-" in request.path:
+            return _body(200, results.get(request.path.rsplit("scan-", 1)[1], {"workspaces": []}))
+        raise UnexpectedRequest(f"no answer for {request.method} {request.url}")
+
+    return respond
+
+
+def _scan_bodies(result: DriveResult) -> list[list[str]]:
+    return [json.loads(r.body or b"{}")["workspaces"] for r in result.requests if r.path == SCAN_PATH]
+
+
+def _user(identifier: str, profile_id: Optional[str] = None) -> dict[str, Any]:
+    user: dict[str, Any] = {"identifier": identifier, "principalType": "App" if profile_id else "User"}
+    if profile_id:
+        user["profile"] = {"id": profile_id, "displayName": f"Profile {profile_id}"}
+    return user
+
+
+SCAN_RESULT: dict[str, Any] = {
+    "workspaces": [
+        {
+            "id": "w1",
+            "users": [_user("a@example.com"), _user("app-1", "p1"), _user("app-1", "p2")],
+            "datasets": [
+                {
+                    "id": "d1",
+                    "users": [_user("b@example.com")],
+                    "datasourceUsages": [{"datasourceInstanceId": "s1"}, {"datasourceInstanceId": "s-missing"}],
+                },
+                {"id": "d2"},
+            ],
+            "reports": [{"id": "r1", "users": [_user("c@example.com")]}, {"id": "r2", "users": []}],
+        },
+        {"id": "w2"},
+    ],
+    "datasourceInstances": [
+        {"datasourceId": "s1", "datasourceType": "Sql", "connectionDetails": {"server": "db.example.com"}},
+    ],
+}
+
+
+class TestScanEndpoints:
+    @parameterized.expand(
+        [
+            (
+                "workspace_users",
+                {"getArtifactUsers": "true"},
+                [
+                    ("w1", "a@example.com", ""),
+                    ("w1", "app-1", "p1"),
+                    ("w1", "app-1", "p2"),
+                ],
+            ),
+            ("dataset_users", {"getArtifactUsers": "true"}, [("d1", "b@example.com", "")]),
+            ("report_users", {"getArtifactUsers": "true"}, [("r1", "c@example.com", "")]),
+        ]
+    )
+    def test_user_rows_carry_their_item_and_profile(
+        self, endpoint: str, scan_params: dict[str, str], expected: list[tuple[str, str, str]]
+    ) -> None:
+        result = _run(endpoint, _scan_api(["w1", "w2"], {"w1": SCAN_RESULT}))
+
+        keys = POWER_BI_ADMIN_ENDPOINTS[endpoint].primary_keys
+        assert [tuple(row[key] for key in keys) for row in result.rows] == expected
+        assert all(row["workspace_id"] == "w1" for row in result.rows)
+        scan_request = next(r for r in result.requests if r.path == SCAN_PATH)
+        assert {name: values[0] for name, values in scan_request.query.items()} == scan_params
+
+    def test_dataset_data_sources_join_the_scan_instances(self) -> None:
+        result = _run("dataset_datasources", _scan_api(["w1"], {"w1": SCAN_RESULT}))
+
+        assert result.rows == [
+            {
+                "datasourceId": "s1",
+                "datasourceType": "Sql",
+                "connectionDetails": {"server": "db.example.com"},
+                "datasourceInstanceId": "s1",
+                "dataset_id": "d1",
+                "workspace_id": "w1",
+            },
+            {"datasourceInstanceId": "s-missing", "dataset_id": "d1", "workspace_id": "w1"},
+        ]
+        scan_request = next(r for r in result.requests if r.path == SCAN_PATH)
+        assert scan_request.param("lineage") == "true"
+        assert scan_request.param("datasourceDetails") == "true"
+
+    def test_workspaces_are_scanned_in_sorted_batches_of_100_and_the_cursor_is_the_last_id(self) -> None:
+        workspace_ids = [f"w{i:03d}" for i in range(150)]
+        result = _run("workspace_users", _scan_api(list(reversed(workspace_ids)), {}))
+
+        assert _scan_bodies(result) == [workspace_ids[:100], workspace_ids[100:]]
+        assert result.saved_states == [
+            PowerBiAdminResumeConfig(last_workspace_id="w099"),
+            PowerBiAdminResumeConfig(last_workspace_id="w149"),
+        ]
+        workspace_request = next(r for r in result.requests if r.path == WORKSPACES_PATH)
+        assert workspace_request.param("excludeInActiveWorkspaces") == "true"
+
+    def test_resume_scans_only_workspaces_after_the_saved_id(self) -> None:
+        # w2 was deleted and w0 created since the saved attempt: neither may shift the walk.
+        result = _run(
+            "workspace_users",
+            _scan_api(["w0", "w1", "w3", "w4"], {}),
+            resume_state=PowerBiAdminResumeConfig(last_workspace_id="w2"),
+        )
+
+        assert _scan_bodies(result) == [["w3", "w4"]]
+
+    def test_scan_is_polled_until_it_succeeds(self) -> None:
+        result = _run("report_users", _scan_api(["w1"], {"w1": SCAN_RESULT}, statuses=["NotStarted", "Running"]))
+
+        assert [row["report_id"] for row in result.rows] == ["r1"]
+        assert sum("/scanStatus/" in r.path for r in result.requests) == 3
+
+    def test_failed_scan_fails_the_sync_before_the_cursor_moves(self) -> None:
+        result = _run("report_users", _scan_api(["w1"], {"w1": SCAN_RESULT}, statuses=["Failed"]))
+
+        assert result.raised is not None and "scan scan-w1 failed" in str(result.raised)
+        assert result.saved_states == []
+        assert not any("/scanResult/" in r.path for r in result.requests)
 
 
 class TestSourceResponse:
