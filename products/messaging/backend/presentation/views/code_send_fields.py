@@ -297,7 +297,7 @@ class _NamedStringsField(serializers.Field):
     def get_value(self, dictionary: Any) -> Any:
         # A form sends names as dotted keys, such as `headers.X-Note`, which this field refuses instead of dropping.
         if html.is_html_input(dictionary) and any(str(key).startswith(f"{self.field_name}.") for key in dictionary):
-            return dictionary
+            return f"{self.field_name} as form keys"
         return super().get_value(dictionary)
 
 
