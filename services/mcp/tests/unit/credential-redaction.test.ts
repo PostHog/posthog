@@ -202,6 +202,11 @@ describe('credential redaction', () => {
             input: `token:${'{token:'.repeat(32_000)}${OTHER_SECRET}${'}'.repeat(32_000)}`,
             expected: 'token:[REDACTED]',
         },
+        {
+            name: 'a URL after a long scheme-like run',
+            input: `${'a.'.repeat(160_000)} https://user:${OTHER_SECRET}@example.com`,
+            expected: `${'a.'.repeat(160_000)} https://user:[REDACTED]@example.com`,
+        },
         { name: 'repeated = values', input: '(key='.repeat(80_000), expected: '(key=[REDACTED]' },
         { name: 'repeated : values', input: 'token: '.repeat(80_000), expected: 'token: [REDACTED] ' },
     ])('masks $name in linear time', ({ input, expected }) => {

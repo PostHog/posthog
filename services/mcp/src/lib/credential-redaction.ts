@@ -18,7 +18,8 @@ const EQUALS_VALUE_PATTERN = /(?:\\(?!["'])|[^&;\s"'\\#<>])+/y
 const COLON_VALUE_PATTERN = /[^\r\n,}\]]+/y
 // `\` escapes any character except these, matching `.` in a regex without the `s` flag.
 const LINE_TERMINATORS = new Set(['\n', '\r', '\u2028', '\u2029'])
-const URL_PASSWORD_PATTERN = /\b[a-z][a-z\d+.-]*:\/\/[^\s/"'<>\\]*@/gi
+const URL_SCHEME_CHAR_PATTERN = /[a-z\d+.-]/i
+const URL_USER_INFO_PATTERN = /[^\s/"'<>\\]*/y
 // Project tokens (phc_) are public; these prefixes identify private tokens in posthog/models/utils.py.
 const POSTHOG_TOKEN_PATTERN = /\b(?:phx|phs|pha|phr)_([A-Za-z0-9_-]{16,})/g
 const BEARER_PATTERN = /\bBearer\s+([^\s"'\\,;}]+)/gi
@@ -203,11 +204,36 @@ function* findAssignments(text: string, stringEnd: StringEnd): Generator<Assignm
     }
 }
 
+// Same matches as `/\b[a-z][a-z\d+.-]*:\/\/[^\s/"'<>\\]*@/gi`, which retries the scheme at every word boundary of a run
+// like `a.a.a` and is quadratic. Each run is walked once here, from the `://` that ends it.
+function* findUrlUserInfo(text: string): Generator<{ userInfoStart: number; end: number }> {
+    let previousEnd = 0
+    for (let colon = text.indexOf('://'); colon >= 0; colon = text.indexOf('://', colon + 1)) {
+        const userInfoStart = colon + 3
+        URL_USER_INFO_PATTERN.lastIndex = userInfoStart
+        const end = userInfoStart + URL_USER_INFO_PATTERN.exec(text)![0].lastIndexOf('@')
+        if (end < userInfoStart) {
+            continue
+        }
+        let schemeStart = colon
+        while (schemeStart > previousEnd && URL_SCHEME_CHAR_PATTERN.test(text[schemeStart - 1]!)) {
+            schemeStart--
+        }
+        for (let start = schemeStart; start < colon; start++) {
+            if (/[a-z]/i.test(text[start]!) && (start === 0 || !/\w/.test(text[start - 1]!))) {
+                yield { userInfoStart, end }
+                previousEnd = end + 1
+                break
+            }
+        }
+    }
+}
+
 function findCredentialRanges(text: string, rule: CredentialNameRule): RedactionRange[] {
     const ranges: RedactionRange[] = []
     const stringEnd = stringEnds(text)
     const containerEnd = containerEnds(text, stringEnd)
-    // A value that starts inside the last scanned value for its operator ends where that one ends, so it is already masked.
+    // A value starting inside the last scanned value for its operator ends where that one does, so it is masked.
     const scannedTo: Record<string, number> = { '=': 0, ':': 0 }
     for (const { name, operator, valueStart: start } of findAssignments(text, stringEnd)) {
         if (!isCredentialName(name, rule)) {
@@ -230,10 +256,8 @@ function findCredentialRanges(text: string, rule: CredentialNameRule): Redaction
             }
         }
     }
-    for (const match of text.matchAll(URL_PASSWORD_PATTERN)) {
-        const userInfoStart = match.index + match[0].indexOf('://') + 3
+    for (const { userInfoStart, end } of findUrlUserInfo(text)) {
         const passwordStart = text.indexOf(':', userInfoStart)
-        const end = match.index + match[0].length - 1
         if (passwordStart >= userInfoStart && passwordStart < end) {
             ranges.push({ start: passwordStart + 1, end })
         }
