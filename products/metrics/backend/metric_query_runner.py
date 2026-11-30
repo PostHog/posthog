@@ -1436,7 +1436,7 @@ class MetricQueryRunner:
                         p.metric_name = {bucket_name} AS is_bucket,
                         if(is_bucket, 'histogram', p.metric_type) AS point_type,
                         p.histogram_bounds AS point_bounds,
-                        arrayMap(x -> toFloat(x), p.histogram_counts) AS point_counts,
+                        arrayMap(x -> assumeNotNull(toFloat(x)), p.histogram_counts) AS point_counts,
                         ifNull(k.label_key, 0) != 0
                             AND point_type = 'histogram'
                             AND point_temporality = 'cumulative'
