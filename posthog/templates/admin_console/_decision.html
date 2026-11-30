@@ -11,7 +11,7 @@
          data-slot="card-content">
         <p class="m-0 whitespace-pre-line">{{ decision.text }}</p>
         <form method="post"
-              action="{% url 'admin_console_tool_operation' tool_key=tool.key operation_key=decision.operation_key %}{% if decision.query %}?{{ decision.query }}{% endif %}"
+              action="{{ tool_path }}{{ decision.operation_key }}/{% if decision.query %}?{{ decision.query }}{% endif %}"
               class="flex flex-col gap-3">
             {% csrf_token %}
             {% for name, value in decision.values.items %}
