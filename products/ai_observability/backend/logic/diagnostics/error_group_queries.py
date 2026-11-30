@@ -12,7 +12,7 @@ from posthog.paging import PageRequest
 
 from ...facade.diagnostics_contracts import ErrorOrder
 from ..traces.lookback import lookback_selection
-from ..traces.trace_expression_queries import EVENTS_COLUMNS, error_message, event_anonymous, event_errored
+from ..traces.trace_expression_queries import EVENTS_COLUMNS, error_message, event_errored
 from ..traces.trace_metrics import BucketSize, bucket_size_for, bucket_starts, has_no_previous_window, previous_window
 from ..traces.trace_metrics_queries import last_moment, period_bucket
 from ..traces.trace_selection import TraceSelection, TraceWindow
@@ -109,15 +109,12 @@ def _counted_rows(
             properties.$ai_trace_id AS trace_id,
             {message} AS message,
             timestamp,
-            ifNull(properties.$ai_model, '') AS model,
-            person_id,
-            {anonymous} AS anonymous
+            ifNull(properties.$ai_model, '') AS model
         FROM events
         WHERE {counted} AND {errored}
         """,
         placeholders={
             "message": _message(),
-            "anonymous": event_anonymous(EVENTS_COLUMNS),
             "counted": counted_events(team, selection),
             "errored": _errored_matching(match),
         },
@@ -125,11 +122,10 @@ def _counted_rows(
     assert isinstance(current, ast.SelectQuery)
     if previous is None:
         return current
-    # A row before the current read can only count for the previous window, which needs no model, person or anonymity.
+    # A row before the current read can only count for the previous window, which needs no model.
     earlier = parse_select(
         """
-        SELECT properties.$ai_trace_id AS trace_id, {message} AS message, timestamp, '' AS model, NULL AS person_id,
-            false AS anonymous
+        SELECT properties.$ai_trace_id AS trace_id, {message} AS message, timestamp, '' AS model
         FROM events
         WHERE {counted} AND timestamp < {current_read_start} AND {errored}
         """,
@@ -145,10 +141,11 @@ def _counted_rows(
 
 
 def _errored_events(
-    team: Team, selection: TraceSelection, previous: TraceWindow | None, match: ast.Expr
+    team: Team, selection: TraceSelection, previous: TraceWindow | None, match: ast.Expr, *, with_persons: bool = False
 ) -> ast.SelectQuery:
     # A row counts for the window whose traces hold it under the traces list's per-trace rules over all their events.
-    # A trace in both windows counts only for the current one.
+    # A trace in both windows counts only for the current one. `with_persons` adds the identified persons in each row's
+    # trace, the persons the person scope holds it for.
     query = parse_select(
         """
         SELECT
@@ -156,9 +153,7 @@ def _errored_events(
             traces.in_current AS in_current,
             occurrence.message AS message,
             occurrence.timestamp AS timestamp,
-            occurrence.model AS model,
-            occurrence.person_id AS person_id,
-            occurrence.anonymous AS anonymous
+            occurrence.model AS model
         FROM {rows} AS occurrence
         INNER JOIN {traces} AS traces ON occurrence.trace_id = traces.trace_id
         WHERE (traces.in_current AND occurrence.timestamp >= {current_read_start})
@@ -166,12 +161,16 @@ def _errored_events(
         """,
         placeholders={
             "rows": _counted_rows(team, selection, previous, match),
-            "traces": period_membership(team, selection, previous, holding=_errored_matching(match)),
+            "traces": period_membership(
+                team, selection, previous, holding=_errored_matching(match), with_persons=with_persons
+            ),
             "current_read_start": ast.Constant(value=selection.window.read_bounds().start),
             "previous_read_end": ast.Constant(value=(previous or selection.window).read_bounds().end),
         },
     )
     assert isinstance(query, ast.SelectQuery)
+    if with_persons:
+        query.select.append(ast.Alias(alias="persons", expr=ast.Field(chain=["traces", "persons"])))
     return query
 
 
@@ -234,7 +233,7 @@ def _groups(
             countIf(in_current) AS occurrences,
             countIf(NOT in_current) AS previous_occurrences,
             uniqIf(trace_id, in_current) AS traces,
-            uniqIf(person_id, in_current AND NOT anonymous) AS users,
+            length(groupUniqArrayArrayIf(persons, in_current)) AS users,
             sumMapIf([model], [1], in_current AND model != '') AS model_counts,
             arrayMap(x -> x.1, arraySlice(arraySort(x -> (-x.2, x.1), arrayZip(model_counts.1, model_counts.2)), 1, 3)) AS models,
             maxIf(timestamp, in_current) AS last_seen,
@@ -253,7 +252,7 @@ def _groups(
             ),
             "in_view": in_view,
             "bucket": _bucket(size, selection.window, previous),
-            "events": _errored_events(team, selection, previous, match),
+            "events": _errored_events(team, selection, previous, match, with_persons=True),
         },
     )
     assert isinstance(query, ast.SelectQuery)

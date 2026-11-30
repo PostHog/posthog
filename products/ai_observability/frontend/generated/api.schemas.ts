@@ -250,7 +250,7 @@ export interface ErrorListItemApi {
     trend: ErrorTrendApi
     /** How many traces raised the error in the date range. */
     traces: number
-    /** How many identified users raised the error in the date range. */
+    /** How many identified people have an event in the traces that count for the error, as the person scope of the traces list finds them. */
     users: number
     /** Up to three models that raised the error most often. */
     models: string[]

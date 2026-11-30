@@ -129,9 +129,9 @@ class TestErrorGroupQueries(ClickhouseTestMixin, BaseTest):
                         (110, "rate-3", PERSON_A, "gpt-d"),
                     ]
                 ),
-                _flagged(rate_limit, 30, "rate-1", properties={"$ai_is_error": False}),
-                _flagged(None, 31, "rate-1"),
-                _flagged("Model overloaded", 60, "rate-2"),
+                _flagged(rate_limit, 30, "rate-1", person_id=PERSON_A, properties={"$ai_is_error": False}),
+                _flagged(None, 31, "rate-1", person_id=PERSON_A),
+                _flagged("Model overloaded", 60, "rate-2", person_id=PERSON_B),
                 *_occurrences(rate_limit, range(-60, -40, 10), prefix="rate-before", traces=1),
             ],
         )
@@ -152,6 +152,25 @@ class TestErrorGroupQueries(ClickhouseTestMixin, BaseTest):
         assert [row.message for row in read.rows] == [rate_limit, "Model overloaded"]
         assert read.count == 2
         assert read.bucket_starts == tuple(bucket_starts(self._selection().window, BucketSize.HOUR))
+
+    def test_users_are_the_identified_people_in_the_traces_of_the_error(self) -> None:
+        seed(
+            self.team,
+            [
+                {
+                    "event": "$ai_trace",
+                    "trace_id": "root-by-a",
+                    "minutes": 9,
+                    "distinct_id": "user-a",
+                    "person_id": PERSON_A,
+                },
+                _flagged(TIMED_OUT, 10, "root-by-a", distinct_id="root-by-a", person_id=PERSON_B),
+            ],
+        )
+
+        [row] = self._page().rows
+
+        assert row.users == 1
 
     def test_users_leave_out_anonymous_distinct_ids_and_keep_otel_ids(self) -> None:
         message = "Tool call failed"
@@ -249,7 +268,7 @@ class TestErrorGroupQueries(ClickhouseTestMixin, BaseTest):
         assert read.count == len(expected)
         assert {row.trend for row in read.rows} == {trend}
 
-    def test_the_support_rule_drops_impersonated_rows_but_their_events_still_place_the_trace(self) -> None:
+    def test_the_support_rule_drops_impersonated_events_before_they_place_a_trace(self) -> None:
         impersonated = {"ai_support_impersonated": True}
         seed(
             self.team,
@@ -260,9 +279,7 @@ class TestErrorGroupQueries(ClickhouseTestMixin, BaseTest):
             ],
         )
 
-        [row] = self._page().rows
-
-        assert (row.occurrences, row.previous_occurrences, row.traces, row.last_seen) == (1, 0, 1, at(-5))
+        assert self._page().rows == ()
 
     @parameterized.expand(
         [
