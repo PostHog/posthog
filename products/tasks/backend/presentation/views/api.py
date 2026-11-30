@@ -3034,7 +3034,7 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         required_scopes=["task:read"],
         throttle_classes=[TaskRunComputeUsageThrottle],
     )
-    def compute_usage(self, request, pk=None, **kwargs):
+    def compute_usage(self, request: Request, pk: str | None = None, **kwargs: Any) -> Response:
         run = self._get_run_or_404(pk)
         compute = get_task_compute_cost(team_id=self.team_id, task_id=run.task, run_id=run.id)
         return Response(

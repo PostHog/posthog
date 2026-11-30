@@ -116,12 +116,14 @@ class TestTaskUsage(ClickhouseTestMixin, APIBaseTest):
         )
 
     def test_token_cost_only_includes_generations_for_the_task_and_product(self) -> None:
-        for team_id, task_id, product, cost in (
-            (self.team.id, str(self.task.id), "posthog_code", 2.5),
-            (self.team.id, str(self.task.id), "slack_app", 1.25),
-            (self.team.id, str(self.task.id), "background_agents", 10),
-            (self.team.id, "00000000-0000-0000-0000-000000000001", "posthog_code", 20),
-            (self.team.id + 1, str(self.task.id), "posthog_code", 40),
+        for team_id, task_id, product, cost, verified in (
+            (self.team.id, str(self.task.id), "posthog_code", 2.5, True),
+            (self.team.id, str(self.task.id), "slack_app", 1.25, True),
+            (self.team.id, str(self.task.id), "background_agents", 10, True),
+            (self.team.id, "00000000-0000-0000-0000-000000000001", "posthog_code", 20, True),
+            (self.team.id + 1, str(self.task.id), "posthog_code", 40, True),
+            # Sent with the project token, not by the gateway: capture strips the verified marker.
+            (self.team.id, str(self.task.id), "posthog_code", 999, False),
         ):
             _create_event(
                 event="$ai_generation",
@@ -133,6 +135,7 @@ class TestTaskUsage(ClickhouseTestMixin, APIBaseTest):
                     "task_id": task_id,
                     "ai_product": product,
                     "$ai_total_cost_usd": cost,
+                    **({"$ai_gateway_verified": True} if verified else {}),
                 },
             )
         flush_persons_and_events()
@@ -156,12 +159,14 @@ class TestTaskUsage(ClickhouseTestMixin, APIBaseTest):
         priced_run = "11111111-1111-1111-1111-111111111111"
         second_run = "22222222-2222-2222-2222-222222222222"
         unattributed_run = "33333333-3333-3333-3333-333333333333"
-        for team_id, task_run_id, origin_product, cost in (
-            (self.team.id, priced_run, "signals_scout", 2.5),
-            (self.team.id, priced_run, "signals_scout", 1),
-            (self.team.id, second_run, "signals_scout", 4),
-            (self.team.id, priced_run, "user_created", 10),
-            (self.team.id + 1, priced_run, "signals_scout", 40),
+        for team_id, task_run_id, origin_product, cost, verified in (
+            (self.team.id, priced_run, "signals_scout", 2.5, True),
+            (self.team.id, priced_run, "signals_scout", 1, True),
+            (self.team.id, second_run, "signals_scout", 4, True),
+            (self.team.id, priced_run, "user_created", 10, True),
+            (self.team.id + 1, priced_run, "signals_scout", 40, True),
+            # Sent with the project token, not by the gateway: capture strips the verified marker.
+            (self.team.id, priced_run, "signals_scout", 999, False),
         ):
             _create_event(
                 event="$ai_generation",
@@ -173,6 +178,7 @@ class TestTaskUsage(ClickhouseTestMixin, APIBaseTest):
                     "task_run_id": task_run_id,
                     "task_origin_product": origin_product,
                     "$ai_total_cost_usd": cost,
+                    **({"$ai_gateway_verified": True} if verified else {}),
                 },
             )
         flush_persons_and_events()
@@ -217,6 +223,7 @@ class TestTaskUsage(ClickhouseTestMixin, APIBaseTest):
                     "task_run_id": task_run_id,
                     "task_origin_product": origin_product,
                     "$ai_total_cost_usd": 1,
+                    "$ai_gateway_verified": True,
                 },
             )
         flush_persons_and_events()
@@ -246,6 +253,7 @@ class TestTaskUsage(ClickhouseTestMixin, APIBaseTest):
                     "task_run_id": str(run_id),
                     "task_origin_product": "signals_scout",
                     "$ai_total_cost_usd": 1,
+                    "$ai_gateway_verified": True,
                 },
             )
         flush_persons_and_events()
@@ -272,6 +280,7 @@ class TestTaskUsage(ClickhouseTestMixin, APIBaseTest):
                 "team_id": self.team.id,
                 "task_run_id": task_run_id,
                 "task_origin_product": "signals_scout",
+                "$ai_gateway_verified": True,
             }
             if cost is not None:
                 properties["$ai_total_cost_usd"] = cost

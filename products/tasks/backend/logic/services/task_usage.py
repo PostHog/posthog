@@ -145,11 +145,15 @@ TASK_AGENT_AI_PRODUCTS = ("posthog_code", "slack_app")
 
 
 def get_local_task_token_cost(*, team_id: int, task_id: UUID, task_created_at: datetime) -> Decimal:
+    # Only generations the AI gateway sent count, as in billing. Capture strips the `$ai_gateway*`
+    # namespace from client events, so anyone with the project token can send `$ai_generation`
+    # with any `$ai_total_cost_usd`, but cannot set the verified marker.
     query = parse_select(
         """
         SELECT round(sum(toFloat(properties.$ai_total_cost_usd)), 6)
         FROM events
         WHERE equals(event, '$ai_generation')
+            AND in(toString(properties.$ai_gateway_verified), ('true', '1'))
             AND greaterOrEquals(timestamp, {task_created_at})
             AND in(properties.ai_product, {ai_products})
             AND equals(toString(properties.team_id), {team_id})
@@ -232,6 +236,7 @@ def get_local_task_run_token_costs(
             count() OVER () AS total_run_count
         FROM events
         WHERE equals(event, '$ai_generation')
+            AND in(toString(properties.$ai_gateway_verified), ('true', '1'))
             AND greaterOrEquals(timestamp, {generated_after})
             AND equals(properties.task_origin_product, {origin_product})
             AND equals(toString(properties.team_id), {team_id})
