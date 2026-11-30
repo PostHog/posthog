@@ -267,11 +267,15 @@ class Command(BaseCommand):
                 f"{name}: live_batches={status.live_batches} open_runs={status.open_runs} last_insert={last_insert}"
             )
             if name == "draining":
-                self.stdout.write(
-                    "draining queue is empty: the migration can finish"
-                    if status.drained
-                    else "draining queue still holds work: keep its loaders running"
-                )
+                if not status.drained:
+                    self.stdout.write("draining queue still holds work: keep its loaders running")
+                elif not status.quiet:
+                    self.stdout.write(
+                        "draining queue is empty, but a batch arrived in the last hour: "
+                        "a producer may still write to it, so check again later"
+                    )
+                else:
+                    self.stdout.write("draining queue is empty: the migration can finish")
 
     # -- targeting --------------------------------------------------------------
 

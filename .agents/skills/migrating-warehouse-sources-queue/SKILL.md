@@ -79,11 +79,13 @@ The loader logs show `holds_draining_queue_leases=True` on the active fleet and 
 
 ### 4. Wait until the old queue is empty
 
-`migration-status` prints `draining queue is empty: the migration can finish` when both numbers are zero:
+`migration-status` prints `draining queue is empty: the migration can finish` when both numbers are zero and no batch arrived for one hour:
 
 - `live_batches`: batches that wait or load.
 - `open_runs`: runs that inserted in the last 24 hours and have no final batch. Their producers stay on the old queue until the run ends, so they can still insert.
 
+A producer inserts a run's batches when its extraction ends, so a pod that still runs the old configuration can insert after both numbers read zero.
+That is why the command also waits for a quiet hour.
 Wait for that line on two checks at least one hour apart, with `last_insert` not moving between them.
 An extraction activity can hold one run open for days.
 If `open_runs` stays above zero, find the runs with `manage_warehouse_queue --queue draining status` and decide with the user whether to wait or to fail them with `manage_warehouse_queue --queue draining fail-run`.

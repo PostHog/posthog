@@ -21,10 +21,17 @@ from typing import Any
 from django.conf import settings
 
 import psycopg
+import structlog
 
 from products.warehouse_sources_queue.backend.core.queue_migration import queue_has_run
 
+logger = structlog.get_logger(__name__)
+
 _consuming_queue_url: str | None = None
+
+
+class DrainingQueueUnavailableError(Exception):
+    """The draining queue could not be read, so the queue of a run is unknown."""
 
 
 def active_queue_url() -> str:
@@ -65,8 +72,14 @@ def queue_url_for_run(*run_uuids: str | None) -> str:
     known = [run_uuid for run_uuid in run_uuids if run_uuid]
     if draining is None or not known:
         return active_queue_url()
-    with psycopg.Connection.connect(draining, autocommit=True, connect_timeout=10) as conn:
-        return draining if queue_has_run(conn, run_uuids=known) else active_queue_url()
+    try:
+        with psycopg.Connection.connect(draining, autocommit=True, connect_timeout=10) as conn:
+            return draining if queue_has_run(conn, run_uuids=known) else active_queue_url()
+    except psycopg.Error as e:
+        logger.warning("draining_queue_run_lookup_failed", error=str(e))
+        # The driver text is left out on purpose: sources match error text to decide that a
+        # customer's database refused the sync, and this failure is the queue's.
+        raise DrainingQueueUnavailableError("The draining warehouse sources queue could not be read") from None
 
 
 @contextmanager

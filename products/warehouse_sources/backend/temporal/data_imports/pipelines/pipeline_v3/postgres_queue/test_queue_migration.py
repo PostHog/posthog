@@ -229,6 +229,16 @@ class TestProducerRouting:
 
         assert queues.queue_url_for_run(*run_uuids) == {"active": active_url, "draining": draining_url}[expected]
 
+    def test_unreadable_draining_queue_raises_without_the_driver_text(self, settings):
+        # Sources match error text to blame a customer's database, so the driver's words must not leak.
+        settings.WAREHOUSE_SOURCES_DRAINING_DATABASE_URL = "postgres://nobody:wrong@127.0.0.1:1/missing"
+
+        with pytest.raises(queues.DrainingQueueUnavailableError) as raised:
+            queues.queue_url_for_run("run-new")
+
+        assert str(raised.value) == "The draining warehouse sources queue could not be read"
+        assert raised.value.__cause__ is None
+
     async def test_new_run_supersedes_an_older_attempt_left_in_the_draining_queue(self, draining, active_url):
         old_batch = await _insert(draining, job_id="job-1", run_uuid="run-old")
         producer = PostgresProducer(
@@ -274,3 +284,5 @@ class TestDrainStatus:
             status = get_drain_status(conn)
 
         assert (status.live_batches, status.open_runs, status.drained) == (live_batches, open_runs, drained)
+        # The batch arrived just now, so a producer may still write to this queue.
+        assert status.quiet is False

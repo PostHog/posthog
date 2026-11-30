@@ -43,6 +43,10 @@ _LIVE_STATES = "('pending', 'waiting', 'waiting_retry', 'executing')"
 # A run that inserted a batch this recently and has no final batch may still insert more.
 OPEN_RUN_WINDOW = "24 hours"
 
+# A producer inserts a run's batches when its extraction ends, so a run that has not inserted yet is
+# invisible here. A queue that still receives batches therefore still has producers.
+DRAIN_QUIET_SECONDS = 60 * 60
+
 
 def _group_arrays(groups: Iterable[GroupKey]) -> tuple[list[int], list[str]]:
     # Ascending (team_id, schema_id) is the fleet-wide lease lock order (see jobs_db).
@@ -161,6 +165,11 @@ class DrainStatus:
     def drained(self) -> bool:
         """No batch waits or loads, and no recent run is still expected to insert one."""
         return self.live_batches == 0 and self.open_runs == 0
+
+    @property
+    def quiet(self) -> bool:
+        """No batch arrived for ``DRAIN_QUIET_SECONDS``, so no producer still writes here."""
+        return self.seconds_since_last_insert is None or self.seconds_since_last_insert >= DRAIN_QUIET_SECONDS
 
 
 def get_drain_status(conn: psycopg.Connection[Any]) -> DrainStatus:
