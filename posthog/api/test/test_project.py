@@ -325,20 +325,32 @@ class TestProjectAPI(team_api_test_factory()):  # type: ignore
             "You have reached the maximum limit of allowed projects for your current plan. Upgrade your plan to be able to create and manage more projects.",
         )
 
-    def test_project_creation_without_feature(self):
+    @parameterized.expand(
+        [
+            (
+                "cloud",
+                True,
+                "You have reached the maximum limit of allowed projects for your current plan. Upgrade your plan to be able to create and manage more projects.",
+            ),
+            (
+                "self_hosted",
+                False,
+                "Self-hosted PostHog includes one project per organization. Move to PostHog Cloud to use more projects.",
+            ),
+        ]
+    )
+    def test_project_creation_without_feature(self, _name, cloud, expected_detail):
         # Organization without the ORGANIZATIONS_PROJECTS feature (has 1 project already)
         self.organization.available_product_features = []
         self.organization.save()
         self.organization_membership.level = OrganizationMembership.Level.ADMIN
         self.organization_membership.save()
 
-        response = self.client.post("/api/projects/", {"name": "New Project"})
+        with self.is_cloud(cloud):
+            response = self.client.post("/api/projects/", {"name": "New Project"})
 
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
-        self.assertEqual(
-            response.json()["detail"],
-            "You have reached the maximum limit of allowed projects for your current plan. Upgrade your plan to be able to create and manage more projects.",
-        )
+        self.assertEqual(response.json()["detail"], expected_detail)
 
     def test_project_creation_with_limited_feature(self):
         # Set project limit to 2
@@ -358,7 +370,8 @@ class TestProjectAPI(team_api_test_factory()):  # type: ignore
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
 
         # Cannot create third project
-        response = self.client.post("/api/projects/", {"name": "Third Project"})
+        with self.is_cloud(True):
+            response = self.client.post("/api/projects/", {"name": "Third Project"})
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
         self.assertEqual(
             response.json()["detail"],

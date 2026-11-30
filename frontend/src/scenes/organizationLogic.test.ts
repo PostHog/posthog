@@ -3,13 +3,15 @@ import { MOCK_DEFAULT_ORGANIZATION } from 'lib/api.mock'
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 
+import { OrganizationMembershipLevel } from 'lib/constants'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
+import { preflightLogic } from 'lib/logic/preflightLogic'
 
 import { globalModalsLogic } from '~/layout/globalModalsLogic'
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 
-import { AppContext, OrganizationType } from '../types'
+import { AppContext, AvailableFeature, OrganizationType, PreflightStatus } from '../types'
 import { organizationLogic } from './organizationLogic'
 
 describe('organizationLogic', () => {
@@ -83,6 +85,61 @@ describe('organizationLogic', () => {
             logic.mount()
             await expectLogic(logic).toDispatchActions(['loadCurrentOrganizationSuccess'])
             expect(logic.values.currentOrganizationProjectCount).toBe(expected)
+        })
+    })
+
+    describe('projectCreationForbiddenReason', () => {
+        const ADMIN_ONLY = 'You need to be an organization admin or above to create new projects.'
+        const SELF_HOSTED =
+            'Self-hosted PostHog includes one project per organization. Move to PostHog Cloud to use more projects.'
+
+        test.each([
+            [
+                'self-hosted at the one-project limit',
+                'self-hosted',
+                OrganizationMembershipLevel.Admin,
+                1,
+                null,
+                SELF_HOSTED,
+            ],
+            ['self-hosted with no projects yet', 'self-hosted', OrganizationMembershipLevel.Admin, 0, null, null],
+            ['self-hosted with a projects licence', 'self-hosted', OrganizationMembershipLevel.Admin, 3, 6, null],
+            ['self-hosted at a licensed limit', 'self-hosted', OrganizationMembershipLevel.Admin, 6, 6, SELF_HOSTED],
+            ['self-hosted member at the limit', 'self-hosted', OrganizationMembershipLevel.Member, 1, null, ADMIN_ONLY],
+            [
+                'cloud at the plan limit, left to the upgrade modal',
+                'cloud',
+                OrganizationMembershipLevel.Admin,
+                1,
+                null,
+                null,
+            ],
+            ['local dev at the plan limit', 'dev', OrganizationMembershipLevel.Admin, 1, null, null],
+        ])('%s', async (_name, instance, membershipLevel, projectCount, projectsLimit, expected) => {
+            const organization = {
+                ...MOCK_DEFAULT_ORGANIZATION,
+                membership_level: membershipLevel,
+                teams: Array.from({ length: projectCount }, (_, index) => ({
+                    id: index + 1,
+                    project_id: index + 1,
+                    is_demo: false,
+                })),
+                available_product_features:
+                    projectsLimit === null
+                        ? []
+                        : [{ key: AvailableFeature.ORGANIZATIONS_PROJECTS, name: 'Projects', limit: projectsLimit }],
+            } as unknown as OrganizationType
+            initKeaTests(true, undefined, undefined, organization)
+            logic = organizationLogic()
+            logic.mount()
+            await expectLogic(logic).toDispatchActions(['loadCurrentOrganizationSuccess'])
+            preflightLogic.actions.loadPreflightSuccess({
+                cloud: instance === 'cloud',
+                is_debug: instance === 'dev',
+                is_test: false,
+            } as PreflightStatus)
+
+            expect(logic.values.projectCreationForbiddenReason).toBe(expected)
         })
     })
 

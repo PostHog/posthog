@@ -82,7 +82,7 @@ from posthog.api.team.viewsets import (
 from posthog.api.utils import validate_authorized_url_wildcards
 from posthog.auth import SessionAuthentication
 from posthog.caching.organization_serializer_cache import _bump_org_serializer_cache_version
-from posthog.cloud_utils import get_cached_instance_license, is_cloud
+from posthog.cloud_utils import get_cached_instance_license, is_cloud, is_hobby
 from posthog.constants import AvailableFeature
 from posthog.decorators import disallow_if_impersonated
 from posthog.event_usage import report_user_action
@@ -130,6 +130,7 @@ from posthog.permissions import (
 from posthog.project_creation_limits import (
     ORGANIZATION_PROJECT_LIMIT_MESSAGE,
     PLAN_PROJECT_LIMIT_MESSAGE,
+    SELF_HOSTED_PROJECT_LIMIT_MESSAGE,
     ProjectLimit,
     organization_project_limit_reached,
 )
@@ -2426,5 +2427,7 @@ class PremiumMultiProjectPermission(BasePermission):
             if view.action != "create":
                 return True
             self.message = ORGANIZATION_PROJECT_LIMIT_MESSAGE
+        elif is_hobby():
+            self.message = SELF_HOSTED_PROJECT_LIMIT_MESSAGE
 
         return False

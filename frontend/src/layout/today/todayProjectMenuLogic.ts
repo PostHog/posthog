@@ -3,7 +3,6 @@ import { router } from 'kea-router'
 
 import { newAccountMenuLogic } from 'lib/components/Account/newAccountMenuLogic'
 import { upgradeModalLogic } from 'lib/components/UpgradeModal/upgradeModalLogic'
-import { preflightLogic } from 'lib/logic/preflightLogic'
 import { getProjectSwitchTargetUrl } from 'lib/utils/kea-router'
 import { organizationLogic } from 'scenes/organizationLogic'
 import { sectionTabPaths } from 'scenes/scenes'
@@ -14,7 +13,7 @@ import { globalModalsLogic } from '~/layout/globalModalsLogic'
 import { AvailableFeature } from '~/types'
 
 import type { GuardAvailableFeatureFn } from '../../lib/components/UpgradeModal/upgradeModalLogic'
-import type { PreflightStatus, TeamPublicType, TeamType } from '../../types'
+import type { TeamPublicType, TeamType } from '../../types'
 
 export type ProjectMenuActionKey = 'project-settings' | 'new-project'
 
@@ -27,7 +26,6 @@ export interface ProjectMenuAction {
 export interface todayProjectMenuLogicValues {
     currentOrganizationProjectCount: number // organizationLogic
     projectCreationForbiddenReason: string | null // organizationLogic
-    preflight: PreflightStatus | null // preflightLogic
     currentTeam: TeamPublicType | TeamType | null // teamLogic
     guardAvailableFeature: GuardAvailableFeatureFn // upgradeModalLogic
     projectMenuActions: ProjectMenuAction[]
@@ -58,7 +56,6 @@ export interface todayProjectMenuLogicMeta {
     __keaTypeGenInternalSelectorTypes: {
         projectMenuActions: (
             currentTeam: TeamPublicType | TeamType | null,
-            preflight: PreflightStatus | null,
             projectCreationForbiddenReason: string | null
         ) => ProjectMenuAction[]
     }
@@ -80,8 +77,6 @@ export const todayProjectMenuLogic = kea<todayProjectMenuLogicType>([
             ['currentTeam'],
             organizationLogic,
             ['currentOrganizationProjectCount', 'projectCreationForbiddenReason'],
-            preflightLogic,
-            ['preflight'],
             upgradeModalLogic,
             ['guardAvailableFeature'],
         ],
@@ -93,21 +88,13 @@ export const todayProjectMenuLogic = kea<todayProjectMenuLogicType>([
     }),
     selectors({
         projectMenuActions: [
-            (s) => [s.currentTeam, s.preflight, s.projectCreationForbiddenReason],
+            (s) => [s.currentTeam, s.projectCreationForbiddenReason],
             (
                 currentTeam: TeamPublicType | TeamType | null,
-                preflight: PreflightStatus | null,
                 projectCreationForbiddenReason: string | null
             ): ProjectMenuAction[] => [
                 ...(currentTeam ? [{ key: 'project-settings' as const, disabledReason: null }] : []),
-                ...(preflight?.can_create_org
-                    ? [
-                          {
-                              key: 'new-project' as const,
-                              disabledReason: projectCreationForbiddenReason || null,
-                          },
-                      ]
-                    : []),
+                { key: 'new-project' as const, disabledReason: projectCreationForbiddenReason || null },
             ],
         ],
     }),

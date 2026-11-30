@@ -24,6 +24,10 @@ PLAN_PROJECT_LIMIT_MESSAGE = (
     "You have reached the maximum limit of allowed projects for your current plan. "
     "Upgrade your plan to be able to create and manage more projects."
 )
+# Self-hosted instances cannot buy the organizations_projects feature, so pointing at an upgrade would be a dead end.
+SELF_HOSTED_PROJECT_LIMIT_MESSAGE = (
+    "Self-hosted PostHog includes one project per organization. Move to PostHog Cloud to use more projects."
+)
 ORGANIZATION_PROJECT_LIMIT_MESSAGE = (
     f"You have reached the maximum limit of {MAX_ALLOWED_PROJECTS_PER_ORG} projects per organization. "
     "Contact support if you'd like access to more projects."
