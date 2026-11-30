@@ -216,6 +216,11 @@ class GoogleAnalyticsSource(ResumableSource[GoogleAnalyticsSourceConfig, GoogleA
             # `session.post()` before any HTTP status is available to match on, so match Google's
             # stable OAuth error code instead.
             "invalid_grant": "Your Google Analytics connection has expired or been revoked. Please reconnect your account.",
+            # google.auth.exceptions.RefreshError raised when the user's Google Workspace admin has
+            # restricted third-party API access for this app (org policy / app not approved).
+            # Retrying cannot recover — an admin must grant access before the user reconnects. Same
+            # error code and non-retryable classification as the `google_ads` source.
+            "access_not_configured": "Your Google Workspace administrator has restricted API access for this app. Ask your admin to approve it, then reconnect your Google Analytics account.",
             # A custom report was removed or renamed in the source settings while its table was still
             # enabled. Schema discovery disables that table only on its next run, so until then every
             # sync of it fails identically.

@@ -284,6 +284,22 @@ def test_retryable_errors_cover_connection_drops(error_msg):
     assert error_message_matches(error_msg, patterns)
 
 
+def test_access_not_configured_is_non_retryable():
+    # A Google Workspace admin who hasn't approved this app for third-party API access raises a
+    # bare RefreshError mid-sync, before any HTTP status exists to match on (see
+    # `_is_transient_refresh_error`). Only the admin can fix it, so this must stop the sync instead
+    # of retrying forever and paging error tracking — same error code and classification as the
+    # `google_ads` source. Text is the real RefreshError `str()` observed in production.
+    error_msg = (
+        "('access_not_configured: You can't access this app until an admin at your institution "
+        "reviews and configures access for it. If you need access to this app,', "
+        "{'error': 'access_not_configured', 'error_description': \"You can't access this app ...\"})"
+    )
+    source = GoogleAnalyticsSource()
+    assert error_message_matches(error_msg, source.get_non_retryable_errors())
+    assert not error_message_matches(error_msg, source.get_retryable_errors())
+
+
 @pytest.mark.parametrize(
     "custom_reports",
     [
