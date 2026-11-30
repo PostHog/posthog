@@ -5,6 +5,7 @@ import { WebPageDirectoryQuery } from '~/queries/schema/schema-general'
 import { initKeaTests } from '~/test/init'
 
 import { pageReportDetailLogic } from './pageReportDetailLogic'
+import { pageReportSiteLogic } from './pageReportSiteLogic'
 
 jest.mock('~/queries/query', () => ({
     performQuery: jest.fn(),
@@ -33,5 +34,27 @@ describe('pageReportDetailLogic', () => {
 
         expect(logic.values.pageMetrics).toEqual({ page: PAGE, visitors: { current: 0 } })
         expect(logic.values.healthCards.map((card) => card.status)).toEqual(['no_data', 'not_set_up', 'no_data'])
+    })
+
+    it('reuses the site-wide numbers when a second page opens with the same filters', async () => {
+        mockPerformQuery.mockImplementation(async () => ({ results: [], siteTotals: { visitors: { current: 5000 } } }))
+        const siteQueries = (): number =>
+            mockPerformQuery.mock.calls.filter(([query]) => (query as WebPageDirectoryQuery).pageKeys?.length === 0)
+                .length
+        pageReportSiteLogic.mount()
+
+        const first = pageReportDetailLogic({ pageKey: PAGE, pageUrl: `https://${PAGE}` })
+        first.mount()
+        await expectLogic(first).toFinishAllListeners()
+        const queriesAfterFirstPage = siteQueries()
+        first.unmount()
+
+        const second = pageReportDetailLogic({ pageKey: 'example.com/docs', pageUrl: 'https://example.com/docs' })
+        second.mount()
+        await expectLogic(second).toFinishAllListeners()
+
+        expect(queriesAfterFirstPage).toEqual(3)
+        expect(siteQueries()).toEqual(3)
+        expect(second.values.siteTotals).toEqual(expect.objectContaining({ visitors: { current: 5000 } }))
     })
 })
