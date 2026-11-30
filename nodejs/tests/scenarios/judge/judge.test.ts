@@ -14,7 +14,7 @@ import { ProviderEdge, TruthRecord, UNIT_EMAIL_DOMAIN, startProviderEdge } from 
 import { TRUTH_PAGE_LIMIT, Truth } from '../provider-edge/truth'
 import { atLeastOnce } from './invariants'
 import { FollowUpAnswer, JournalEntry, Judge, RunEvidence, createJudge } from './judge'
-import { TruthSource, edgeTruth } from './truth'
+import { TruthRead, TruthSource, edgeTruth } from './truth'
 
 const TRACKING_KEYS = 'scenario-tracking-key'
 const UNIT = 'run-a-1'
@@ -35,8 +35,12 @@ describe('judge', () => {
     let truthLoses: number | undefined
     let duringProbe: (() => Promise<unknown>) | undefined
     let duringFinalPage: (() => Promise<unknown>) | undefined
+    let duringPage: (() => Promise<unknown>) | undefined
+    let duringHead: ((read: TruthRead | undefined, feedbackInFlight: number) => Promise<unknown> | void) | undefined
+    let drainsFeedback: boolean
     let polls: number
     let probeAnswers: number
+    let finalMs: number | undefined
     let judge: Judge
     let caDir: string
 
@@ -48,13 +52,20 @@ describe('judge', () => {
         rmSync(caDir, { recursive: true, force: true })
     })
 
-    const judgeOf = (): Judge =>
-        createJudge({
+    const judgeOf = (): Judge => {
+        const source = edgeTruth(edge.url, { finalMs })
+        return createJudge({
             truth: {
-                head: (read) => edgeTruth(edge.url).head(read),
+                head: async (read) => {
+                    await duringHead?.(read, source.feedbackInFlight?.() ?? 0)
+                    return source.head(read)
+                },
+                feedbackInFlight: () => source.feedbackInFlight?.() ?? 0,
                 after: async (cursor, read) => {
                     if (read?.final) {
                         await duringFinalPage?.()
+                    } else {
+                        await duringPage?.()
                     }
                     if (truthFails === undefined) {
                         return edgeTruth(edge.url)
@@ -83,7 +94,9 @@ describe('judge', () => {
             finalRead: { attempts: 2, backoffMs: 0 },
             pollMs: 10,
             now: () => clockMs,
+            drainsFeedback,
         })
+    }
 
     beforeEach(async () => {
         edgeRecords = new Truth()
@@ -108,8 +121,12 @@ describe('judge', () => {
         truthLoses = undefined
         duringProbe = undefined
         duringFinalPage = undefined
+        duringPage = undefined
+        duringHead = undefined
+        drainsFeedback = false
         polls = 0
         probeAnswers = Infinity
+        finalMs = undefined
         judge = judgeOf()
         await judge.open(SEED)
     })
@@ -119,10 +136,18 @@ describe('judge', () => {
         await edge.close()
     })
 
-    const deliver = (unitId: string, actionId = 'email', flowId = 'flow-1', cc: string[] = []): Promise<unknown> =>
+    const deliver = (
+        unitId: string,
+        actionId = 'email',
+        flowId = 'flow-1',
+        cc: string[] = [],
+        invocationId = `invocation-${unitId}`,
+        configurationSet?: string
+    ): Promise<unknown> =>
         ses
             .send(
                 new SendEmailCommand({
+                    ConfigurationSetName: configurationSet,
                     FromEmailAddress: 'flows@www.example.com',
                     Destination: { ToAddresses: [`${unitId}@${UNIT_EMAIL_DOMAIN}`], CcAddresses: cc },
                     Content: {
@@ -134,7 +159,7 @@ describe('judge', () => {
                                     Name: 'X-PostHog-Tracking-Code',
                                     Value: new EmailTrackingCodeSigner(TRACKING_KEYS, '').generate({
                                         functionId: flowId,
-                                        id: `invocation-${unitId}`,
+                                        id: invocationId,
                                         teamId: 7,
                                         state: { actionId },
                                     }),
@@ -501,7 +526,7 @@ describe('judge', () => {
             {
                 passed: false,
                 observed: 1,
-                violation: `${UNIT} email to ${ADDRESS} from flow-1: accepted 2 times, expected 1`,
+                violation: `${UNIT} email to ${ADDRESS} from flow-1: accepted 2 times, expected 1 (one invocation id sent it each time: a lease reclaim, a retry inside the job, or a new job under the same id)`,
                 missing: [],
                 extra: [UNIT],
             },
@@ -547,7 +572,7 @@ describe('judge', () => {
             {
                 passed: false,
                 observed: 2,
-                violation: `${UNIT} email to ${ADDRESS}: accepted from 1 flow by the recovery horizon, expected 2; ${UNIT} email to ${ADDRESS} from flow-1: accepted 2 times, expected 1`,
+                violation: `${UNIT} email to ${ADDRESS}: accepted from 1 flow by the recovery horizon, expected 2; ${UNIT} email to ${ADDRESS} from flow-1: accepted 2 times, expected 1 (one invocation id sent it each time: a lease reclaim, a retry inside the job, or a new job under the same id)`,
                 missing: [UNIT],
                 extra: [UNIT],
             },
@@ -668,6 +693,91 @@ describe('judge', () => {
         expect(result).toMatchObject({ name: 'no_loss', ...expected })
     })
 
+    const sendsFrom =
+        (...sends: Array<[flowId: string, invocationId: string]>) =>
+        async (): Promise<void> => {
+            for (const [flowId, invocationId] of sends) {
+                await deliver(UNIT, 'email', flowId, [], invocationId)
+            }
+        }
+
+    it.each<[string, JournalEntry, () => Promise<unknown>, string]>([
+        [
+            'by one job',
+            offered(),
+            sendsFrom(['flow-1', 'invocation-a'], ['flow-1', 'invocation-a']),
+            `${UNIT} email to ${ADDRESS} from flow-1: accepted 2 times, expected 1 (one invocation id sent it each time: a lease reclaim, a retry inside the job, or a new job under the same id)`,
+        ],
+        [
+            'by two jobs',
+            offered(),
+            sendsFrom(['flow-1', 'invocation-a'], ['flow-1', 'invocation-b']),
+            `${UNIT} email to ${ADDRESS} from flow-1: accepted 2 times, expected 1 (2 invocation ids sent it: a replay before the queue)`,
+        ],
+        [
+            'by two jobs, one of them twice',
+            offered(),
+            sendsFrom(['flow-1', 'invocation-a'], ['flow-1', 'invocation-a'], ['flow-1', 'invocation-b']),
+            `${UNIT} email to ${ADDRESS} from flow-1: accepted 3 times, expected 1 (2 invocation ids sent it, one of them more than once: a replay before the queue, and a lease reclaim, a retry inside the job, or a new job under the same id)`,
+        ],
+        [
+            'by two jobs, both twice',
+            offered(),
+            sendsFrom(
+                ['flow-1', 'invocation-a'],
+                ['flow-1', 'invocation-a'],
+                ['flow-1', 'invocation-b'],
+                ['flow-1', 'invocation-b']
+            ),
+            `${UNIT} email to ${ADDRESS} from flow-1: accepted 4 times, expected 1 (2 invocation ids sent it, 2 of them more than once: a replay before the queue, and a lease reclaim, a retry inside the job, or a new job under the same id)`,
+        ],
+        [
+            'from the flow that resent, not the flow whose one request copies the recipient',
+            offered({ accepted: false, transportError: 'socket hang up' }),
+            async () => {
+                await deliver(UNIT, 'email', 'flow-1', [ADDRESS], 'invocation-a')
+                await sendsFrom(['flow-2', 'invocation-b'], ['flow-2', 'invocation-c'])()
+            },
+            `${UNIT} email to ${ADDRESS} from flow-2: accepted 2 times, expected 1 (2 invocation ids sent it: a replay before the queue)`,
+        ],
+        [
+            'never, when one request copies the recipient',
+            offered(),
+            () => deliver(UNIT, 'email', 'flow-1', [ADDRESS]),
+            `${UNIT} email to ${ADDRESS} from flow-1: accepted 2 times, expected 1`,
+        ],
+        [
+            'never, when two flows send once each',
+            offered({ accepted: false, transportError: 'socket hang up' }),
+            sendsFrom(['flow-1', 'invocation-a'], ['flow-2', 'invocation-b']),
+            `${UNIT} email to ${ADDRESS}: accepted 2 times, expected 1`,
+        ],
+    ])('no_loss names the path that resent a unit %s', async (_story, entry, act, violation) => {
+        judge.record(entry)
+        await act()
+        await judge.converge(20, NEVER_ABORTED)
+
+        const [result] = await judge.check([{ name: 'no_loss', params: {} }], {}, { ...NO_RESETS, janitorResets: 1 })
+
+        expect(result.violation).toBe(violation)
+    })
+
+    it('no_loss shows an extra effect whose path it names before one it cannot', async () => {
+        const resentUnit = 'run-a-2'
+        judge.record(offered())
+        judge.record({ ...offered(), unitId: resentUnit })
+        await deliver(UNIT, 'email', 'flow-1', [ADDRESS])
+        await deliver(resentUnit, 'email', 'flow-1', [], 'invocation-a')
+        await deliver(resentUnit, 'email', 'flow-1', [], 'invocation-b')
+        await judge.converge(20, NEVER_ABORTED)
+
+        const [result] = await judge.check([{ name: 'no_loss', params: {} }], {}, NO_RESETS)
+
+        expect(result.violation).toBe(
+            `${resentUnit} email to ${resentUnit}@${UNIT_EMAIL_DOMAIN} from flow-1: accepted 2 times, expected 1 (2 invocation ids sent it: a replay before the queue)`
+        )
+    })
+
     const onFinalPages =
         (...sends: Array<() => Promise<unknown>>) =>
         async (): Promise<void> => {
@@ -704,7 +814,7 @@ describe('judge', () => {
             {
                 passed: false,
                 observed: 1,
-                violation: `${UNIT} email to ${ADDRESS} from flow-1: accepted 2 times, expected 1`,
+                violation: `${UNIT} email to ${ADDRESS} from flow-1: accepted 2 times, expected 1 (one invocation id sent it each time: a lease reclaim, a retry inside the job, or a new job under the same id)`,
                 missing: [],
                 extra: [UNIT],
             },
@@ -854,6 +964,37 @@ describe('judge', () => {
         const [result] = await judge.check([{ name: 'no_loss', params: {} }], {}, run)
 
         expect(result).toMatchObject({ name: 'no_loss', passed: false, unjudged })
+    })
+
+    it("judges no_loss when only this run's SES feedback kept landing through every final read", async () => {
+        judge.record(offered())
+        await deliver(UNIT)
+        await judge.converge(20, NEVER_ABORTED)
+        await deliver('run-b-1')
+        duringFinalPage = () =>
+            Promise.resolve(
+                edgeRecords.append({
+                    kind: 'ses.feedback',
+                    status: 200,
+                    unitId: UNIT,
+                    detail: {
+                        feedback: {
+                            eventType: 'Delivery',
+                            snsMessageId: 'sns-1',
+                            sesMessageId: 'ses-1',
+                            postedAt: new Date(0).toISOString(),
+                            durationMs: 1,
+                        },
+                    },
+                })
+            )
+
+        const [result] = await judge.check([{ name: 'no_loss', params: {} }], {}, NO_RESETS)
+
+        expect({ result, unsettled: judge.evidence().unsettled }).toEqual({
+            result: { name: 'no_loss', passed: true, observed: 0, missing: [], extra: [], unitIds: [] },
+            unsettled: undefined,
+        })
     })
 
     const TEAM = 2_100_000_000
@@ -1115,6 +1256,98 @@ describe('judge', () => {
         }
     )
 
+    const withHeldWebhook = async (drains: boolean, test: (release: () => void) => Promise<void>): Promise<void> => {
+        let release = (): void => undefined
+        const answered = new Promise<void>((resolve) => {
+            release = resolve
+        })
+        const webhook = http.createServer((_req, res) => void answered.then(() => res.end('queued')))
+        await new Promise<void>((resolve) => webhook.listen(0, '127.0.0.1', resolve))
+        try {
+            ses.destroy()
+            await edge.close()
+            edgeRecords = new Truth()
+            edge = await startProviderEdge({
+                port: 0,
+                trackingKeys: TRACKING_KEYS,
+                caDir,
+                feedbackUrl: `http://127.0.0.1:${(webhook.address() as AddressInfo).port}/public/m/ses_webhook`,
+                truth: edgeRecords,
+            })
+            ses = new SESv2Client({
+                endpoint: edge.url,
+                region: 'us-east-1',
+                credentials: { accessKeyId: 'edge', secretAccessKey: 'edge' },
+                maxAttempts: 1,
+            })
+            drainsFeedback = drains
+            judge = judgeOf()
+            await judge.open(SEED)
+            await internalFetch(`${edge.url}/_feedback`, {
+                method: 'PUT',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ delivery: 1 }),
+            })
+            await test(release)
+        } finally {
+            release()
+            await new Promise((resolve) => webhook.close(resolve))
+        }
+    }
+
+    const DRAIN_HEADS_PER_CONVERGENCE_PASS = 2
+
+    const convergesOnlyOnceTheWebhookAnswers = async (release: () => void): Promise<void> => {
+        let drainsSeeingThePostPending = 0
+        duringHead = (read, feedbackInFlight) => {
+            if (read?.waitMs !== undefined && feedbackInFlight > 0) {
+                drainsSeeingThePostPending += 1
+            }
+            if (drainsSeeingThePostPending === DRAIN_HEADS_PER_CONVERGENCE_PASS) {
+                release()
+            }
+        }
+
+        expect(await judge.converge(100, NEVER_ABORTED)).toMatchObject({ converged: true })
+        expect(judge.evidence().truth.map(({ kind, status }) => [kind, status])).toEqual([
+            ['ses.send', 200],
+            ['ses.feedback', 200],
+        ])
+    }
+
+    it('a profile with feedback shares converges only once the webhook answers the feedback post it holds', () =>
+        withHeldWebhook(true, async (release) => {
+            judge.record(offered())
+            await deliver(UNIT, 'email', 'flow-1', [], `invocation-${UNIT}`, 'scenario-tracked')
+
+            await convergesOnlyOnceTheWebhookAnswers(release)
+        }))
+
+    it('a profile without feedback shares converges while the webhook still holds its feedback post', () =>
+        withHeldWebhook(false, async () => {
+            judge.record(offered())
+            await deliver(UNIT, 'email', 'flow-1', [], `invocation-${UNIT}`, 'scenario-tracked')
+
+            expect(await judge.converge(10_000, NEVER_ABORTED)).toMatchObject({ converged: true })
+            const { truth, horizonSeq } = judge.evidence()
+            expect(truth.map(({ kind, status }) => [kind, status])).toEqual([['ses.send', 200]])
+            expect(horizonSeq).toBe(truth.at(-1)?.seq)
+        }))
+
+    it('waits out the SES feedback of a send that landed while the judge read its truth', () =>
+        withHeldWebhook(true, async (release) => {
+            judge.record(offered())
+            let pages = 0
+            duringPage = async () => {
+                pages += 1
+                if (pages === 1) {
+                    await deliver(UNIT, 'email', 'flow-1', [], `invocation-${UNIT}`, 'scenario-tracked')
+                }
+            }
+
+            await convergesOnlyOnceTheWebhookAnswers(release)
+        }))
+
     it('ends at its deadline with the truth it read and the read that failed, rather than throwing', async () => {
         judge.record(offered())
         await deliver(UNIT)
@@ -1186,6 +1419,56 @@ describe('judge', () => {
             result: expect.objectContaining({ passed: true }),
             unread: 'the truth read hit a harness limit at record 1 of 2: 2 of 2 attempts failed, the last with The operation was aborted due to timeout',
         })
+    })
+
+    it('names the sends whose SES feedback was still in flight when its final truth read reached its deadline', async () => {
+        const hanging = http.createServer(() => undefined)
+        await new Promise<void>((resolve) => hanging.listen(0, '127.0.0.1', resolve))
+        await edge.close()
+        edge = await startProviderEdge({
+            port: 0,
+            trackingKeys: TRACKING_KEYS,
+            caDir,
+            feedbackUrl: `http://127.0.0.1:${(hanging.address() as AddressInfo).port}/public/m/ses_webhook`,
+        })
+        try {
+            await internalFetch(`${edge.url}/_feedback`, {
+                method: 'PUT',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ delivery: 1 }),
+            })
+            finalMs = 0
+            judge = judgeOf()
+            await judge.open(SEED)
+            judge.record(offered())
+            ses.destroy()
+            ses = new SESv2Client({
+                endpoint: edge.url,
+                region: 'us-east-1',
+                credentials: { accessKeyId: 'edge', secretAccessKey: 'edge' },
+                maxAttempts: 1,
+            })
+            await ses.send(
+                new SendEmailCommand({
+                    FromEmailAddress: 'flows@www.example.com',
+                    Destination: { ToAddresses: [`${UNIT}@${UNIT_EMAIL_DOMAIN}`] },
+                    Content: { Simple: { Subject: { Data: 'Scenario' }, Body: { Text: { Data: 'Scenario' } } } },
+                    ConfigurationSetName: 'scenario-tracking',
+                })
+            )
+            await judge.converge(20, NEVER_ABORTED)
+
+            const [result] = await judge.check([{ name: 'no_loss', params: {} }], {}, NO_RESETS)
+
+            const reason = 'feedback in flight at the final read: the edge was still posting the feedback of 1 send'
+            expect({ result, evidence: judge.evidence() }).toMatchObject({
+                result: { name: 'no_loss', passed: false, unjudged: reason },
+                evidence: { feedbackInFlight: 1, unsettled: reason },
+            })
+        } finally {
+            hanging.closeAllConnections()
+            await new Promise<void>((resolve) => hanging.close(() => resolve()))
+        }
     })
 
     describe('reading a large truth', () => {

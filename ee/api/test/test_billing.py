@@ -337,6 +337,23 @@ class TestUnlicensedBillingAPI(APIBaseTest):
 
 
 class TestBillingAPI(APILicensedTest):
+    @parameterized.expand([("/api/billing/get_invoices",), ("/api/billing/usage/team_options/",)])
+    @patch("ee.billing.billing_manager.http_session.get")
+    def test_published_billing_401_does_not_challenge_the_caller(self, path: str, mock_get: MagicMock) -> None:
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
+        mock_get.return_value = MagicMock(
+            status_code=401,
+            json=MagicMock(return_value={"extra": {"public_message": "Reconnect your billing account."}}),
+        )
+
+        response = self.client.get(path)
+
+        self.assertEqual(response.status_code, status.HTTP_502_BAD_GATEWAY)
+        self.assertEqual(response.json()["code"], "billing_service_error")
+        self.assertEqual(response.json()["detail"], "Billing could not answer this request. Try again in a moment.")
+        self.assertNotIn("WWW-Authenticate", response.headers)
+
     def test_billing_fails_for_old_license_type(self):
         self.license.key = "test_key"
         self.license.save()
@@ -978,6 +995,114 @@ class TestBillingAPI(APILicensedTest):
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         mock_get_billing.assert_not_called()
 
+    @parameterized.expand(
+        [
+            (
+                {"logs_retention_custom": 0},
+                "custom_limits_usd__logs_retention_custom",
+                "billing_limit_not_supported",
+                "billing_limit_not_supported",
+                "Remove logs_retention_custom from custom_limits_usd and retry.",
+            ),
+            (
+                {"logs": 50001},
+                "custom_limits_usd__logs",
+                "max_value",
+                "max_value",
+                "Enter a spending limit of $50,000 or less.",
+            ),
+            (
+                {"logs": 10},
+                "custom_limits_usd__logs",
+                "limit_below_current_spend",
+                "invalid_billing_limit",
+                "Choose a limit above this month's spend.",
+            ),
+        ]
+    )
+    @patch("ee.billing.billing_manager.http_session.patch")
+    def test_patch_returns_limit_validation_detail(
+        self,
+        limits: dict[str, int],
+        field: str,
+        upstream_code: str,
+        expected_code: str,
+        detail: str,
+        mock_patch: MagicMock,
+    ) -> None:
+        self.organization_membership.level = OrganizationMembership.Level.OWNER
+        self.organization_membership.save()
+        refusal = {
+            "type": "validation_error",
+            "code": upstream_code,
+            "attr": field,
+            "detail": "Internal diagnostic",
+            "extra": {"public_message": detail},
+        }
+        mock_patch.return_value = MagicMock(status_code=400, json=MagicMock(return_value=refusal))
+
+        response = self.client.patch(
+            "/api/billing/",
+            data={"custom_limits_usd": limits},
+            content_type="application/json",
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert response.json() == {"type": "validation_error", "code": expected_code, "detail": detail, "attr": field}
+
+    @parameterized.expand(
+        [
+            ("legacy_response", "custom_limits_usd", {}),
+            ("legacy_reset", "reset_limit_next_period", {}),
+            ("blank_message", "custom_limits_usd__logs", {"extra": {"public_message": " "}}),
+            ("invalid_metadata", "custom_limits_usd__logs", {"extra": "diagnostic"}),
+            ("unsubmitted_field", "custom_limits_usd__private", {"extra": {"public_message": "Private guidance"}}),
+        ]
+    )
+    @patch("ee.billing.billing_manager.http_session.patch")
+    def test_patch_masks_unpublished_limit_errors(
+        self, _name: str, field: str, metadata: dict[str, Any], mock_patch: MagicMock
+    ) -> None:
+        self.organization_membership.level = OrganizationMembership.Level.OWNER
+        self.organization_membership.save()
+        refusal = {"type": "validation_error", "attr": field, "code": "internal_code", "detail": "Internal diagnostic"}
+        mock_patch.return_value = MagicMock(status_code=400, json=MagicMock(return_value={**refusal, **metadata}))
+
+        root = field.partition("__")[0]
+        value = "logs" if root == "reset_limit_next_period" else {"logs": 1}
+        response = self.client.patch("/api/billing/", {root: value}, content_type="application/json")
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert response.json() == {
+            "type": "validation_error",
+            "code": "invalid_billing_limit",
+            "detail": "Check the product key and any spending limit amount, then retry.",
+            "attr": root,
+        }
+
+    @parameterized.expand([(503, "custom_limits_usd"), (400, "todays_usage_by_usage_key")])
+    @patch("ee.billing.billing_manager.http_session.patch")
+    def test_patch_preserves_unexpected_billing_errors(
+        self, upstream_status: int, field: str, mock_patch: MagicMock
+    ) -> None:
+        self.organization_membership.level = OrganizationMembership.Level.OWNER
+        self.organization_membership.save()
+        refusal = {
+            "type": "validation_error",
+            "attr": field,
+            "code": "internal",
+            "extra": {"public_message": "Private"},
+        }
+        mock_patch.return_value = MagicMock(status_code=upstream_status, json=MagicMock(return_value=refusal))
+
+        response = self.client.patch(
+            "/api/billing/", {"custom_limits_usd": {"logs": 1}}, content_type="application/json"
+        )
+
+        assert response.status_code == upstream_status
+        assert response.json()["type"] == "server_error"
+        assert "Private" not in response.content.decode()
+
     @patch("ee.billing.billing_manager.BillingManager.get_billing")
     @patch("ee.billing.billing_manager.BillingManager.update_billing")
     @patch("ee.billing.grants.posthog_feature_flag_enabled")
@@ -1052,10 +1177,16 @@ class TestPortalBillingAPI(APILicensedTest):
         self.assertEqual(response.status_code, status.HTTP_302_FOUND)
         self.assertIn("https://billing.stripe.com/p/session/test_1234", cast(Any, response).url)
 
+    @parameterized.expand([(None,), ("Open invoices in Vercel.",)])
     @patch("ee.billing.billing_manager.http_session.get")
-    def test_portal_sends_a_vercel_billed_organization_to_its_vercel_invoices(self, mock_request):
+    def test_portal_sends_a_vercel_billed_organization_to_its_vercel_invoices(
+        self, public_message: str | None, mock_request: MagicMock
+    ) -> None:
         mock_request.return_value.status_code = 400
-        mock_request.return_value.json.return_value = VERCEL_BILLING_REFUSAL
+        body: dict[str, Any] = dict(VERCEL_BILLING_REFUSAL)
+        if public_message:
+            body["extra"] = {"public_message": public_message}
+        mock_request.return_value.json.return_value = body
 
         without_invoices_page = self.client.get("/api/billing/portal")
         OrganizationIntegration.objects.create(
@@ -1067,7 +1198,10 @@ class TestPortalBillingAPI(APILicensedTest):
         with_invoices_page = self.client.get("/api/billing/portal")
 
         assert without_invoices_page.status_code == status.HTTP_400_BAD_REQUEST
-        assert without_invoices_page.json() == VERCEL_BILLING_REFUSAL_RESPONSE
+        assert without_invoices_page.json() == {
+            **VERCEL_BILLING_REFUSAL_RESPONSE,
+            "detail": public_message or VERCEL_BILLING_REFUSAL_RESPONSE["detail"],
+        }
         assert with_invoices_page.status_code == status.HTTP_302_FOUND
         assert (
             cast(Any, with_invoices_page).url
@@ -1758,7 +1892,7 @@ class TestPartnerBillingLockCoverage(SimpleTestCase):
     UNLOCKED_WRITE_ACTIONS = {
         "deactivate",
         "cancel_trial",
-        "patch",
+        "update_limits",
         "license",
         "authorize_status",
         "apply_startup_program",
@@ -2532,16 +2666,25 @@ class TestBillingUsageAndSpendAPI(APILicensedTest):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         mock_get_usage_data.assert_called_once()
 
+    @parameterized.expand(
+        [
+            ("limits_route", "/api/billing//", status.HTTP_403_FORBIDDEN),
+            ("list_route", "/api/billing/", status.HTTP_403_FORBIDDEN),
+            ("read_only_route", "/api/billing/period/", status.HTTP_405_METHOD_NOT_ALLOWED),
+        ]
+    )
     @patch("ee.billing.billing_manager.BillingManager.update_billing")
     @patch("ee.billing.grants.posthog_feature_flag_enabled", return_value=True)
-    def test_owner_only_billing_rejects_admin_limit_update(self, _mock_feature_enabled, mock_update_billing):
+    def test_owner_only_billing_rejects_admin_limit_update(
+        self, _name: str, url: str, expected_status: int, _mock_feature_enabled, mock_update_billing
+    ):
         response = self.client.patch(
-            "/api/billing//",
+            url,
             data={"custom_limits_usd": {"events": 10}},
             content_type="application/json",
         )
 
-        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(response.status_code, expected_status)
         mock_update_billing.assert_not_called()
 
     def test_mutating_action_rejects_wildcard_personal_api_key(self):
@@ -2915,6 +3058,20 @@ class TestBillingUsageAndSpendAPI(APILicensedTest):
             self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN, path)
         mock_get_usage_csv.assert_not_called()
 
+    @patch("ee.billing.billing_manager.http_session.get")
+    def test_team_options_keep_published_errors_and_fall_back_on_unmarked_errors(self, mock_get):
+        upstream = MagicMock(status_code=403)
+        mock_get.return_value = upstream
+        upstream.json.return_value = {"extra": {"public_message": "Request billing access."}}
+        response = self.client.get("/api/billing/usage/team_options/")
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(response.json()["detail"], "Request billing access.")
+
+        upstream.json.return_value = {"detail": "Internal diagnostic"}
+        response = self.client.get("/api/billing/usage/team_options/")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.json(), {"team_id_options": []})
+
     @patch("ee.billing.billing_manager.BillingManager.get_usage_team_options")
     @patch("ee.billing.grants.posthog_feature_flag_enabled")
     def test_member_team_options_are_scoped(self, mock_flag_eval: MagicMock, mock_get_team_options: MagicMock):
@@ -3037,6 +3194,20 @@ class TestBillingRateLimitedAPI(APILicensedTest):
     def test_billing_invoices_returns_429(self, _mock_get):
         self._assert_rate_limited(self.client.get("/api/billing/get_invoices"))
 
+    def test_published_429_keeps_its_retry_after(self, mock_get):
+        upstream = _billing_rate_limited_response()
+        upstream._content = json.dumps(
+            {"detail": "internal", "extra": {"public_message": "Pause invoice polling."}}
+        ).encode()
+        mock_get.side_effect = None
+        mock_get.return_value = upstream
+
+        response = self.client.get("/api/billing/get_invoices")
+
+        self._assert_rate_limited(response)
+        self.assertEqual(response.json()["detail"], "Pause invoice polling.")
+        self.assertNotIn("internal", response.content.decode())
+
     def test_billing_429_is_not_captured(self, _mock_get):
         with patch("posthog.exceptions.capture_exception", return_value=None) as mock_capture_exception:
             response = self.client.get("/api/billing/")
@@ -3101,7 +3272,7 @@ class TestBillingPermissionDeniedForMembers(APILicensedTest):
         [
             ("activate", "post", "/api/billing/activate", {"products": "all_products:"}, BILLING_ACCESS_DENIED_MESSAGE),
             ("deactivate", "post", "/api/billing/deactivate", {"products": "product_1"}, BILLING_ACCESS_DENIED_MESSAGE),
-            ("patch", "patch", "/api/billing//", {"custom_limits_usd": {}}, BILLING_ACCESS_DENIED_MESSAGE),
+            ("update_limits", "patch", "/api/billing//", {"custom_limits_usd": {}}, BILLING_ACCESS_DENIED_MESSAGE),
             (
                 "subscription_switch_plan",
                 "post",
@@ -3183,6 +3354,20 @@ class TestBillingGetInvoicesAccess(APILicensedTest):
     def _set_level(self, level: OrganizationMembership.Level) -> None:
         self.organization_membership.level = level
         self.organization_membership.save()
+
+    def test_invoices_preserve_a_published_conflict(self, mock_get):
+        message = "Wait for the current invoice to finish processing."
+        self._set_level(OrganizationMembership.Level.ADMIN)
+        mock_get.return_value = MagicMock(
+            status_code=409,
+            json=MagicMock(return_value={"detail": "Internal diagnostic", "extra": {"public_message": message}}),
+        )
+
+        response = self.client.get("/api/billing/get_invoices")
+
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(response.json()["detail"], message)
+        self.assertNotIn("Internal diagnostic", response.content.decode())
 
     def _get_invoices(self, mock_get: MagicMock, owner_only_billing: bool) -> Any:
         mock_get.return_value.status_code = 200

@@ -219,6 +219,134 @@ export interface _ErrorResponseApi {
     detail: string
 }
 
+export type TraceMetricChangeToneApi = (typeof TraceMetricChangeToneApi)[keyof typeof TraceMetricChangeToneApi]
+
+export const TraceMetricChangeToneApi = {
+    Good: 'good',
+    Bad: 'bad',
+    Neutral: 'neutral',
+} as const
+
+export type ErrorTrendApi = (typeof ErrorTrendApi)[keyof typeof ErrorTrendApi]
+
+export const ErrorTrendApi = {
+    Increasing: 'increasing',
+    Decreasing: 'decreasing',
+    Steady: 'steady',
+} as const
+
+export interface ErrorListItemApi {
+    /** The error's id, to read it on its own or ask when it was first seen. */
+    key: string
+    /** The normalized error message every occurrence in the group shares. */
+    message: string
+    /** How many events raised the error in the date range. */
+    occurrences: number
+    /** How far occurrences moved from the period of the same length before the date range, such as `+40%` or `was 0`. Null when the range has no previous period. */
+    changeLabel: string | null
+    /** `bad` when the error is increasing, `good` when it is decreasing, `neutral` otherwise. */
+    changeTone: TraceMetricChangeToneApi
+    /** `increasing` or `decreasing` when occurrences moved past the trend thresholds against the previous period, `steady` otherwise. */
+    trend: ErrorTrendApi
+    /** How many traces raised the error in the date range. */
+    traces: number
+    /** How many identified people have an event in the traces that count for the error, as the person scope of the traces list finds them. */
+    users: number
+    /** Up to three models that raised the error most often. */
+    models: string[]
+    /** The latest occurrence in the date range. */
+    lastSeen: string
+    /** The occurrences in each bucket of `bucketStarts`. */
+    series: number[]
+}
+
+export interface ErrorListCountsApi {
+    /** How many errors the selection holds, ignoring the view. */
+    total: number
+    /** How many of them are increasing. */
+    increasing: number
+    /** How many of them are decreasing. */
+    decreasing: number
+    /** The most occurrences of any one error in the selection, ignoring the view, so every page can scale its rows against the same largest error. 0 when the selection holds none. */
+    maxOccurrences: number
+}
+
+export type ErrorOrderApi = (typeof ErrorOrderApi)[keyof typeof ErrorOrderApi]
+
+export const ErrorOrderApi = {
+    Occurrences: 'occurrences',
+    Change: 'change',
+    Traces: 'traces',
+    Users: 'users',
+    LastSeen: 'last_seen',
+} as const
+
+export interface ErrorListApi {
+    /** How many errors the view holds. */
+    count: number
+    /** The URL of the next page, or null on the last one. */
+    next: string | null
+    /** The URL of the previous page, or null on the first one. */
+    previous: string | null
+    /** A page of errors. */
+    results: ErrorListItemApi[]
+    /** How many errors the selection holds, and how many of them are increasing or decreasing. */
+    counts: ErrorListCountsApi
+    /** The start of each hour or day of the date range in the project's time zone, oldest first. */
+    bucketStarts: string[]
+    /** Whether the project captured no error from 30 days before the date range to its end. Sent on the first page only, and false on the others. */
+    nothingCaptured: boolean
+    /** The order the errors are sorted by: the one the request asked for, or occurrences when it asked for none. */
+    order: ErrorOrderApi
+}
+
+export interface TraceMetricsRangeTooLongApi {
+    /** What went wrong, for a person. */
+    detail: string
+    /** A stable code to branch on. */
+    code: 'range_too_long'
+}
+
+export interface ErrorGroupDetailApi {
+    /** The error as the errors list shows it. */
+    item: ErrorListItemApi
+    /** The start of each hour or day of the date range in the project's time zone, oldest first. */
+    bucketStarts: string[]
+    /** The occurrences in each bucket of the period of the same length before the date range, one per bucket of `bucketStarts` in the same position. When the period's bounds give it a bucket more, its last bucket is left out. Empty when the range has no previous period. */
+    previousSeries: number[]
+}
+
+export interface ErrorFirstSeenRequestApi {
+    /**
+     * Up to 100 error keys, as the errors list hands them out.
+     * @minItems 1
+     * @maxItems 100
+     * @items.maxLength 65536
+     */
+    keys: string[]
+}
+
+export interface ErrorFirstSeenApi {
+    /** The error's id, as requested. */
+    key: string
+    /** The time of the error's earliest occurrence from the checked date to the end of the range, whatever day it falls on. Null when it has none there. */
+    firstSeen: string | null
+    /** Whether the error is new to the range: it occurred in the range and not in the 30 days before it. */
+    isNew: boolean
+}
+
+export interface ErrorFirstSeenListApi {
+    /** One item per requested key, once each, in the order first requested. */
+    items: ErrorFirstSeenApi[]
+    /** The lookback bound: the date 30 days before the range starts. Nothing before it was read, so an error first seen on it may have occurred earlier. */
+    checkedFrom: string
+}
+
+export interface ErrorNewCountApi {
+    /** How many errors of the selection are new to the range: they occurred in the range and not in the 30 days before it. */
+    count: number
+}
+
 /**
  * * `sessions` - sessions
  * * `tool_calls` - tool_calls
@@ -308,6 +436,227 @@ export interface InstrumentationCheckActionApi {
 }
 
 /**
+ * * `ok` - Ok
+ * * `mixed_versions` - Mixed Versions
+ * * `missing_input` - Missing Input
+ * * `no_successful_items` - No Successful Items
+ * * `unavailable_statistic` - Unavailable Statistic
+ * * `overlapping_items` - Overlapping Items
+ * * `formula_error` - Formula Error
+ * * `pending` - Pending
+ * * `failed` - Failed
+ */
+export type ExperimentScoreStatusEnumApi =
+    (typeof ExperimentScoreStatusEnumApi)[keyof typeof ExperimentScoreStatusEnumApi]
+
+export const ExperimentScoreStatusEnumApi = {
+    Ok: 'ok',
+    MixedVersions: 'mixed_versions',
+    MissingInput: 'missing_input',
+    NoSuccessfulItems: 'no_successful_items',
+    UnavailableStatistic: 'unavailable_statistic',
+    OverlappingItems: 'overlapping_items',
+    FormulaError: 'formula_error',
+    Pending: 'pending',
+    Failed: 'failed',
+} as const
+
+/**
+ * * `categorical` - categorical
+ * * `numeric` - numeric
+ * * `boolean` - boolean
+ */
+export type ScoreDefinitionKindEnumApi = (typeof ScoreDefinitionKindEnumApi)[keyof typeof ScoreDefinitionKindEnumApi]
+
+export const ScoreDefinitionKindEnumApi = {
+    Categorical: 'categorical',
+    Numeric: 'numeric',
+    Boolean: 'boolean',
+} as const
+
+export interface CategoricalScoreOptionApi {
+    /**
+     * Stable option key. Use lowercase letters, numbers, underscores, or hyphens.
+     * @maxLength 128
+     */
+    key: string
+    /**
+     * Human-readable option label.
+     * @maxLength 256
+     */
+    label: string
+}
+
+/**
+ * * `single` - single
+ * * `multiple` - multiple
+ */
+export type SelectionModeEnumApi = (typeof SelectionModeEnumApi)[keyof typeof SelectionModeEnumApi]
+
+export const SelectionModeEnumApi = {
+    Single: 'single',
+    Multiple: 'multiple',
+} as const
+
+export interface CategoricalScorePassingRuleApi {
+    /**
+     * Passing category keys. Every returned category must be included. An empty list makes all accepted offline results fail.
+     * @items.maxLength 128
+     */
+    categories: string[]
+}
+
+export interface CategoricalScoreDefinitionConfigApi {
+    /** Ordered categorical options available to the scorer. */
+    options: CategoricalScoreOptionApi[]
+    /** Whether reviewers can select one option or multiple options. Defaults to `single`.
+     *
+     * * `single` - single
+     * * `multiple` - multiple */
+    selection_mode?: SelectionModeEnumApi
+    /**
+     * Optional minimum number of options that can be selected when `selection_mode` is `multiple`.
+     * @minimum 1
+     * @nullable
+     */
+    min_selections?: number | null
+    /**
+     * Optional maximum number of options that can be selected when `selection_mode` is `multiple`.
+     * @minimum 1
+     * @nullable
+     */
+    max_selections?: number | null
+    /** Optional passing categories. Omit or set null for neutral scores. Each scorer version keeps its own rule. */
+    passing_rule?: CategoricalScorePassingRuleApi | null
+}
+
+/**
+ * * `gte` - At or above
+ * * `lte` - At or below
+ */
+export type NumericScorePassingRuleSerializerOperatorEnumApi =
+    (typeof NumericScorePassingRuleSerializerOperatorEnumApi)[keyof typeof NumericScorePassingRuleSerializerOperatorEnumApi]
+
+export const NumericScorePassingRuleSerializerOperatorEnumApi = {
+    Gte: 'gte',
+    Lte: 'lte',
+} as const
+
+export interface NumericScorePassingRuleApi {
+    /** Pass at or above (gte), or at or below (lte), the threshold.
+     *
+     * * `gte` - At or above
+     * * `lte` - At or below */
+    operator: NumericScorePassingRuleSerializerOperatorEnumApi
+    /** Finite passing threshold within any configured score bounds. */
+    threshold: number
+}
+
+export interface NumericScoreDefinitionConfigApi {
+    /**
+     * Optional inclusive minimum score.
+     * @nullable
+     */
+    min?: number | null
+    /**
+     * Optional inclusive maximum score.
+     * @nullable
+     */
+    max?: number | null
+    /**
+     * Optional increment step for numeric input, for example 1 or 0.5.
+     * @nullable
+     */
+    step?: number | null
+    /** Optional passing rule. Omit or set null for neutral scores. Each scorer version keeps its own rule. */
+    passing_rule?: NumericScorePassingRuleApi | null
+}
+
+export interface BooleanScoreDefinitionConfigApi {
+    /**
+     * Whether true means failure. False, omitted, or null means true passes in offline evaluations.
+     * @nullable
+     */
+    true_is_failure?: boolean | null
+    /** Optional label for a true value. */
+    true_label?: string
+    /** Optional label for a false value. */
+    false_label?: string
+}
+
+export type ScoreDefinitionConfigApi =
+    | CategoricalScoreDefinitionConfigApi
+    | NumericScoreDefinitionConfigApi
+    | BooleanScoreDefinitionConfigApi
+
+/**
+ * * `pass_rate` - pass_rate
+ * * `mean` - mean
+ * * `true_rate` - true_rate
+ * * `category_rate` - category_rate
+ */
+export type ExperimentScoreStatisticEnumApi =
+    (typeof ExperimentScoreStatisticEnumApi)[keyof typeof ExperimentScoreStatisticEnumApi]
+
+export const ExperimentScoreStatisticEnumApi = {
+    PassRate: 'pass_rate',
+    Mean: 'mean',
+    TrueRate: 'true_rate',
+    CategoryRate: 'category_rate',
+} as const
+
+/**
+ * * `run` - run
+ * * `exact` - exact
+ * * `combine` - combine
+ */
+export type ExperimentScoreVersionPolicyEnumApi =
+    (typeof ExperimentScoreVersionPolicyEnumApi)[keyof typeof ExperimentScoreVersionPolicyEnumApi]
+
+export const ExperimentScoreVersionPolicyEnumApi = {
+    Run: 'run',
+    Exact: 'exact',
+    Combine: 'combine',
+} as const
+
+export interface ExperimentScoreSourceApi {
+    version_id: string
+    version: number
+    successful_items: number
+    /** @nullable */
+    value: number | null
+}
+
+export interface ExperimentScoreInputApi {
+    alias: string
+    statistic: ExperimentScoreStatisticEnumApi
+    version_policy: ExperimentScoreVersionPolicyEnumApi
+    status: ExperimentScoreStatusEnumApi
+    /** @nullable */
+    value: number | null
+    sources: ExperimentScoreSourceApi[]
+}
+
+export interface ExperimentScoreApi {
+    status: ExperimentScoreStatusEnumApi
+    kind: ScoreDefinitionKindEnumApi
+    /** Output configuration used to interpret the result. */
+    config: ScoreDefinitionConfigApi
+    /**
+     * Passing verdict, or null without a value or passing rule.
+     * @nullable
+     */
+    passed: boolean | null
+    value: number | boolean | string[] | null
+    inputs: ExperimentScoreInputApi[]
+    /** Definition of the experiment scorer pinned to this run. */
+    definition_id: string
+    scorer_version_id: string
+    version: number
+    name: string
+}
+
+/**
  * * `engineering` - Engineering
  * * `data` - Data
  * * `product` - Product Management
@@ -393,6 +742,13 @@ export const OfflineExperimentStatusEnumApi = {
 } as const
 
 export interface OfflineExperimentReadApi {
+    /**
+     * Whether this suite has a visible default for future runs. Checked on experiment detail.
+     * @nullable
+     */
+    suite_has_score?: boolean | null
+    /** Overall score from the run's pinned experiment formula, when visible. */
+    experiment_score?: ExperimentScoreApi | null
     /**
      * Most recent item, result, or payload change.
      * @nullable
@@ -606,6 +962,11 @@ export interface ExperimentSubmissionApi {
      * @nullable
      */
     suite_key?: string | null
+    /**
+     * Exact experiment scorer version. Omit to use the suite default.
+     * @nullable
+     */
+    experiment_scorer_version_id?: string | null
     /**
      * Source of an external dataset. Hosted dataset provenance is derived from its revision.
      * @maxLength 255
@@ -870,8 +1231,12 @@ export interface CompositeInputApi {
      * @pattern ^[a-z][a-z0-9_]{0,31}$
      */
     alias: string
-    /** Exact immutable version of an ordinary input scorer. */
+    /** Version of the input item scorer. Experiment formulas use its definition to find the run's results unless the version policy is exact. */
     scorer_version_id: string
+    statistic?: ExperimentScoreStatisticEnumApi
+    version_policy?: ExperimentScoreVersionPolicyEnumApi
+    /** @maxLength 128 */
+    category?: string
 }
 
 export interface CompositeConfigApi {
@@ -880,137 +1245,9 @@ export interface CompositeConfigApi {
      * @maxLength 1024
      */
     expression: string
-    /** Named, version-pinned input scorers for the same item. Nested composites are not supported. */
+    /** Named inputs. Item formulas use reported results from exact versions. Experiment formulas use statistics from item scorers. */
     inputs: CompositeInputApi[]
 }
-
-/**
- * * `categorical` - categorical
- * * `numeric` - numeric
- * * `boolean` - boolean
- */
-export type ScoreDefinitionKindEnumApi = (typeof ScoreDefinitionKindEnumApi)[keyof typeof ScoreDefinitionKindEnumApi]
-
-export const ScoreDefinitionKindEnumApi = {
-    Categorical: 'categorical',
-    Numeric: 'numeric',
-    Boolean: 'boolean',
-} as const
-
-export interface CategoricalScoreOptionApi {
-    /**
-     * Stable option key. Use lowercase letters, numbers, underscores, or hyphens.
-     * @maxLength 128
-     */
-    key: string
-    /**
-     * Human-readable option label.
-     * @maxLength 256
-     */
-    label: string
-}
-
-/**
- * * `single` - single
- * * `multiple` - multiple
- */
-export type SelectionModeEnumApi = (typeof SelectionModeEnumApi)[keyof typeof SelectionModeEnumApi]
-
-export const SelectionModeEnumApi = {
-    Single: 'single',
-    Multiple: 'multiple',
-} as const
-
-export interface CategoricalScorePassingRuleApi {
-    /**
-     * Passing category keys. Every returned category must be included. An empty list makes all accepted offline results fail.
-     * @items.maxLength 128
-     */
-    categories: string[]
-}
-
-export interface CategoricalScoreDefinitionConfigApi {
-    /** Ordered categorical options available to the scorer. */
-    options: CategoricalScoreOptionApi[]
-    /** Whether reviewers can select one option or multiple options. Defaults to `single`.
-     *
-     * * `single` - single
-     * * `multiple` - multiple */
-    selection_mode?: SelectionModeEnumApi
-    /**
-     * Optional minimum number of options that can be selected when `selection_mode` is `multiple`.
-     * @minimum 1
-     * @nullable
-     */
-    min_selections?: number | null
-    /**
-     * Optional maximum number of options that can be selected when `selection_mode` is `multiple`.
-     * @minimum 1
-     * @nullable
-     */
-    max_selections?: number | null
-    /** Optional passing categories. Omit or set null for neutral scores. Each scorer version keeps its own rule. */
-    passing_rule?: CategoricalScorePassingRuleApi | null
-}
-
-/**
- * * `gte` - At or above
- * * `lte` - At or below
- */
-export type NumericScorePassingRuleSerializerOperatorEnumApi =
-    (typeof NumericScorePassingRuleSerializerOperatorEnumApi)[keyof typeof NumericScorePassingRuleSerializerOperatorEnumApi]
-
-export const NumericScorePassingRuleSerializerOperatorEnumApi = {
-    Gte: 'gte',
-    Lte: 'lte',
-} as const
-
-export interface NumericScorePassingRuleApi {
-    /** Pass at or above (gte), or at or below (lte), the threshold.
-     *
-     * * `gte` - At or above
-     * * `lte` - At or below */
-    operator: NumericScorePassingRuleSerializerOperatorEnumApi
-    /** Finite passing threshold within any configured score bounds. */
-    threshold: number
-}
-
-export interface NumericScoreDefinitionConfigApi {
-    /**
-     * Optional inclusive minimum score.
-     * @nullable
-     */
-    min?: number | null
-    /**
-     * Optional inclusive maximum score.
-     * @nullable
-     */
-    max?: number | null
-    /**
-     * Optional increment step for numeric input, for example 1 or 0.5.
-     * @nullable
-     */
-    step?: number | null
-    /** Optional passing rule. Omit or set null for neutral scores. Each scorer version keeps its own rule. */
-    passing_rule?: NumericScorePassingRuleApi | null
-}
-
-export interface BooleanScoreDefinitionConfigApi {
-    /**
-     * Whether true means failure. False, omitted, or null means true passes in offline evaluations.
-     * @nullable
-     */
-    true_is_failure?: boolean | null
-    /** Optional label for a true value. */
-    true_label?: string
-    /** Optional label for a false value. */
-    false_label?: string
-}
-
-export type ScoreDefinitionConfigApi =
-    | CategoricalScoreDefinitionConfigApi
-    | NumericScoreDefinitionConfigApi
-    | BooleanScoreDefinitionConfigApi
 
 export interface OfflineScorerVersionReadApi {
     /** Reported or computed from other item scores.
@@ -1354,6 +1591,45 @@ export interface PatchedOfflineResultPayloadUpdateApi {
     payload: OfflineEvaluationResultPayloadInputApi
 }
 
+/**
+ * * `item` - Item
+ * * `experiment` - Experiment
+ */
+export type ScoreDefinitionScopeEnumApi = (typeof ScoreDefinitionScopeEnumApi)[keyof typeof ScoreDefinitionScopeEnumApi]
+
+export const ScoreDefinitionScopeEnumApi = {
+    Item: 'item',
+    Experiment: 'experiment',
+} as const
+
+export interface CompositeValidationApi {
+    scope?: ScoreDefinitionScopeEnumApi
+    /** Expected formula output kind.
+     *
+     * * `categorical` - categorical
+     * * `numeric` - numeric
+     * * `boolean` - boolean */
+    kind: ScoreDefinitionKindEnumApi
+    /** Formula and pinned input versions to validate without saving. */
+    composition: CompositeConfigApi
+    /** Output configuration to check literal categories and composite scoring rules. */
+    config?: ScoreDefinitionConfigApi
+}
+
+export interface ExperimentScorePreviewApi {
+    status: ExperimentScoreStatusEnumApi
+    kind: ScoreDefinitionKindEnumApi
+    /** Output configuration used to interpret the result. */
+    config: ScoreDefinitionConfigApi
+    /**
+     * Passing verdict, or null without a value or passing rule.
+     * @nullable
+     */
+    passed: boolean | null
+    value: number | boolean | string[] | null
+    inputs: ExperimentScoreInputApi[]
+}
+
 export interface OfflineStatusCountsApi {
     /** Successful results. */
     ok: number
@@ -1519,7 +1795,7 @@ export interface ResultSubmissionApi {
     item_id: string
     /** Exact UUID of an existing scorer version in this project. */
     scorer_version_id: string
-    /** Set true only for composite scorers to calculate this item's result from the saved formula. Supply only item_id, scorer_version_id, and calculate. Include all pinned input results in this request, or use credentials with evaluation:read and llm_analytics:read to reuse stored inputs. Project secret keys must include all inputs in the request. For reported scorers, omit this flag or set false and supply the result. */
+    /** Set true only for composite scorers to calculate this item's result from the saved formula. Supply only item_id, scorer_version_id, and calculate. Include every pinned input result, or reuse stored inputs with evaluation:read and llm_analytics:read. For reported scorers, omit this flag or set false and supply the result. */
     calculate?: boolean
     /** Outcome of this scorer execution.
      *
@@ -1614,8 +1890,8 @@ export interface OfflineHistoryPointApi {
     breakdown_value?: string | null
     /** Experiment execution and cohort context. */
     experiment: OfflineExperimentReadApi
-    /** Complete summary for one experiment and scorer version. */
-    summary: OfflineScorerSummaryApi
+    /** Item score summary. For an experiment scorer, this is null and experiment.experiment_score holds the run's result. */
+    summary: OfflineScorerSummaryApi | null
 }
 
 /**
@@ -1805,6 +2081,144 @@ export interface SessionPreviewApi {
 export interface SessionPreviewListApi {
     /** One title per requested session, in the order requested. A session that is not found has a null title. */
     items: SessionPreviewApi[]
+}
+
+export type ToolFailureStateApi = (typeof ToolFailureStateApi)[keyof typeof ToolFailureStateApi]
+
+export const ToolFailureStateApi = {
+    Captured: 'captured',
+    NotCaptured: 'not_captured',
+} as const
+
+export interface ToolListItemApi {
+    /** The tool's id, to read it on its own. */
+    key: string
+    /** The tool's name, as generations call it. */
+    name: string
+    /** How many times generations called the tool in the date range. */
+    calls: number
+    /** How far calls moved from the period of the same length before the date range, such as `+40%` or `was 0`. Null when the range has no previous period. */
+    changeLabel: string | null
+    /** Always `neutral`, as more calls are neither good nor bad. */
+    changeTone: TraceMetricChangeToneApi
+    /** How many traces called the tool in the date range. */
+    traces: number
+    /** The share of the tool's captured results that failed, from 0 to 1. Null when no result of the tool was captured in the date range. */
+    failureRate: number | null
+    /** How many of the tool's captured results failed in the date range. Null when no result of the tool was captured. */
+    failures: number | null
+    /** `captured` when results of the tool were captured in the date range, so failures can be counted, `not_captured` otherwise. */
+    failureState: ToolFailureStateApi
+    /** Whether enough of the tool's captured results failed to pass the failing thresholds. */
+    isFailing: boolean
+    /** The share of calls from generations that made exactly one tool call, from 0 to 1. */
+    onlyToolShare: number
+    /** The latest call in the date range. */
+    lastSeen: string
+    /** The calls in each bucket of `bucketStarts`. */
+    series: number[]
+}
+
+export interface ToolListCountsApi {
+    /** How many tools the selection holds, ignoring the view. */
+    total: number
+    /** How many of them are failing. */
+    failing: number
+    /** The most calls of any one tool in the selection, ignoring the view, so every page can scale its rows against the same busiest tool. 0 when the selection holds none. */
+    maxCalls: number
+}
+
+export type ToolOrderApi = (typeof ToolOrderApi)[keyof typeof ToolOrderApi]
+
+export const ToolOrderApi = {
+    Calls: 'calls',
+    Change: 'change',
+    Traces: 'traces',
+    FailureRate: 'failure_rate',
+    LastSeen: 'last_seen',
+} as const
+
+export interface ToolListApi {
+    /** How many tools the view holds. */
+    count: number
+    /** The URL of the next page, or null on the last one. */
+    next: string | null
+    /** The URL of the previous page, or null on the first one. */
+    previous: string | null
+    /** A page of tools. */
+    results: ToolListItemApi[]
+    /** How many tools the selection holds, and how many of them are failing. */
+    counts: ToolListCountsApi
+    /** The start of each hour or day of the date range in the project's time zone, oldest first. */
+    bucketStarts: string[]
+    /** Whether no generation called a tool from 30 days before the date range to its end. Sent on the first page only, and false on the others. */
+    nothingCaptured: boolean
+    /** The order the tools are sorted by: the one the request asked for, or calls when it asked for none. */
+    order: ToolOrderApi
+}
+
+export interface ToolGroupDetailApi {
+    /** The tool as the tools list shows it. */
+    item: ToolListItemApi
+    /** The start of each hour or day of the date range in the project's time zone, oldest first. */
+    bucketStarts: string[]
+    /** The calls in each bucket of the period of the same length before the date range, one per bucket of `bucketStarts` in the same position. When the period's bounds give it a bucket more, its last bucket is left out. Empty when the range has no previous period. */
+    previousSeries: number[]
+}
+
+export interface ToolTraceCallsRequestApi {
+    /**
+     * The tool's key, as the tools list hands it out.
+     * @maxLength 65536
+     */
+    key: string
+    /**
+     * Up to 100 trace ids, as the traces list hands them out.
+     * @minItems 1
+     * @maxItems 100
+     * @items.maxLength 65536
+     */
+    trace_ids: string[]
+}
+
+export interface ToolTraceCallsApi {
+    /** The trace's id, as requested. */
+    traceId: string
+    /** How many times the trace's generations in the date range called the tool. */
+    calls: number
+    /** The latest of those calls, null without one. */
+    lastCallAt: string | null
+    /** How many of the tool's results in the trace in the date range failed. */
+    failures: number
+    /** The latest of those failures, null without one. */
+    lastFailureAt: string | null
+}
+
+export interface ToolTraceCallListApi {
+    /** One item per requested trace id, once each, in the order first requested. */
+    items: ToolTraceCallsApi[]
+}
+
+export interface ToolTraceSharesRequestApi {
+    /**
+     * Up to 100 tool keys, as the tools list hands them out.
+     * @minItems 1
+     * @maxItems 100
+     * @items.maxLength 65536
+     */
+    keys: string[]
+}
+
+export interface ToolTraceShareApi {
+    /** The tool's id, as requested. */
+    key: string
+    /** The share of the date range's traces that called the tool, from 0 to 1. 0 when the range has no trace or no trace called the tool. The range's trace count can be a few minutes old. */
+    traceShare: number
+}
+
+export interface ToolTraceShareListApi {
+    /** One item per requested key, once each, in the order first requested. */
+    items: ToolTraceShareApi[]
 }
 
 export interface TraceListItemApi {
@@ -2511,14 +2925,6 @@ export const TraceMetricChangeUnitApi = {
     Seconds: 'seconds',
 } as const
 
-export type TraceMetricChangeToneApi = (typeof TraceMetricChangeToneApi)[keyof typeof TraceMetricChangeToneApi]
-
-export const TraceMetricChangeToneApi = {
-    Good: 'good',
-    Bad: 'bad',
-    Neutral: 'neutral',
-} as const
-
 export type TraceMetricStatusApi = (typeof TraceMetricStatusApi)[keyof typeof TraceMetricStatusApi]
 
 export const TraceMetricStatusApi = {
@@ -2579,13 +2985,6 @@ export interface TraceMetricsApi {
     bucketStarts: string[]
     /** One tile for each metric. */
     tiles: TraceMetricTileApi[]
-}
-
-export interface TraceMetricsRangeTooLongApi {
-    /** What went wrong, for a person. */
-    detail: string
-    /** A stable code to branch on. */
-    code: 'range_too_long'
 }
 
 export interface TracePageWithBoundsRequestApi {
@@ -2745,9 +3144,13 @@ export interface DatasetItemReadApi {
      */
     readonly updated_at: string | null
     readonly created_by: UserBasicApi | null
+    /** @nullable */
+    readonly created_by_project_key_id: string | null
     /** When this immutable version was created. */
     readonly version_created_at: string
     readonly version_created_by: UserBasicApi | null
+    /** @nullable */
+    readonly version_created_by_project_key_id: string | null
     /** Project that owns the item. */
     readonly team_id: number
 }
@@ -2935,6 +3338,8 @@ export interface DatasetReadApi {
     /** @nullable */
     readonly updated_at: string | null
     readonly created_by: UserBasicApi | null
+    /** @nullable */
+    readonly created_by_project_key_id: string | null
     /** Project that owns the dataset. */
     readonly team_id: number
     /**
@@ -3072,6 +3477,8 @@ export interface DatasetRevisionReadApi {
     readonly revision: number
     readonly created_at: string
     readonly created_by: UserBasicApi | null
+    /** @nullable */
+    readonly created_by_project_key_id: string | null
     /** Project that owns the revision. */
     readonly team_id: number
     /**
@@ -6021,12 +6428,17 @@ export interface ScoreDefinitionApi {
     /** Project tag names assigned to this resource. */
     readonly tags: readonly string[]
     readonly kind: ScoreDefinitionKindEnumApi
-    /** Whether results are reported by the caller or calculated from other item scores.
+    readonly scope: ScoreDefinitionScopeEnumApi
+    /** Suites that currently use this exact version for new experiments. */
+    readonly suite_keys: readonly string[]
+    /** Suite defaults across all visible versions. Included on retrieve. */
+    assigned_suite_keys?: string[]
+    /** Whether results are reported by the caller or calculated with a formula.
      *
      * * `reported` - Reported
      * * `composite` - Composite */
     readonly calculation: ScoreDefinitionCalculationEnumApi
-    /** Formula and exact input versions for a composite scorer. */
+    /** Formula and input selections for an item or experiment scorer. */
     readonly composition: CompositeConfigApi | null
     /** Pinned inputs and their latest versions. Empty for reported scorers. */
     readonly input_scorers: readonly CompositeInputReadApi[]
@@ -6044,11 +6456,15 @@ export interface ScoreDefinitionApi {
     readonly config: ScoreDefinitionConfigApi
     /** User who created the scorer. */
     readonly created_by: UserBasicApi | null
+    /** @nullable */
+    readonly created_by_project_key_id: string | null
     readonly created_at: string
     /** @nullable */
     readonly updated_at: string | null
     /** User who last updated the scorer or created a version. */
     readonly updated_by: UserBasicApi | null
+    /** @nullable */
+    readonly updated_by_project_key_id: string | null
     readonly team: number
 }
 
@@ -6068,6 +6484,13 @@ export interface ScoreDefinitionCreateApi {
      * @items.maxLength 255
      */
     tags?: string[]
+    /**
+     * Apply this version to these suites for future runs. Omit to preserve existing assignments.
+     * @maxItems 100
+     * @items.maxLength 255
+     */
+    apply_to_suite_keys?: string[]
+    scope?: ScoreDefinitionScopeEnumApi
     /** Reported or composite. This cannot be changed after creation.
      *
      * * `reported` - Reported
@@ -6110,6 +6533,14 @@ export interface PatchedScoreDefinitionMetadataApi {
      */
     tags?: string[]
     /**
+     * Apply this version to these suites for future runs. Omit to preserve existing assignments.
+     * @maxItems 100
+     * @items.maxLength 255
+     */
+    apply_to_suite_keys?: string[]
+    /** Exact version to assign to the selected suites. Defaults to the current version. */
+    suite_version_id?: string
+    /**
      * Updated scorer name.
      * @maxLength 255
      */
@@ -6129,6 +6560,12 @@ export interface PatchedScoreDefinitionMetadataApi {
 }
 
 export interface ScoreDefinitionNewVersionApi {
+    /**
+     * Apply this version to these suites for future runs. Omit to preserve existing assignments.
+     * @maxItems 100
+     * @items.maxLength 255
+     */
+    apply_to_suite_keys?: string[]
     /** Required for a composite scorer. Creates a new immutable formula and input selection. */
     composition?: CompositeConfigApi | null
     /**
@@ -6162,12 +6599,15 @@ export interface ScoreDefinitionVersionApi {
     readonly definition_id: string
     /** Immutable version number within this scorer. */
     readonly version: number
+    /** Suites currently assigned to this exact version. */
+    readonly suite_keys: readonly string[]
     /** Scorer value kind.
      *
      * * `categorical` - categorical
      * * `numeric` - numeric
      * * `boolean` - boolean */
     readonly kind: ScoreDefinitionKindEnumApi
+    readonly scope: ScoreDefinitionScopeEnumApi
     /** How this scorer's results are produced.
      *
      * * `reported` - Reported
@@ -6181,6 +6621,8 @@ export interface ScoreDefinitionVersionApi {
     readonly created_at: string
     /** User who created this version. */
     readonly created_by: UserBasicApi | null
+    /** @nullable */
+    readonly created_by_project_key_id: string | null
 }
 
 /**
@@ -6206,19 +6648,6 @@ export interface ScoreDefinitionVersionPageApi {
     next_cursor: string | null
     /** Versions on this page, newest first. */
     results: ScoreDefinitionVersionApi[]
-}
-
-export interface CompositeValidationApi {
-    /** Expected formula output kind.
-     *
-     * * `categorical` - categorical
-     * * `numeric` - numeric
-     * * `boolean` - boolean */
-    kind: ScoreDefinitionKindEnumApi
-    /** Formula and pinned input versions to validate without saving. */
-    composition: CompositeConfigApi
-    /** Output configuration to check literal categories and composite scoring rules. */
-    config?: ScoreDefinitionConfigApi
 }
 
 export interface CompositeValidationResponseApi {
@@ -6460,9 +6889,14 @@ export interface TraceReviewApi {
     readonly created_at: string
     /** @nullable */
     readonly updated_at: string | null
-    readonly created_by: UserBasicApi
+    readonly created_by: UserBasicApi | null
     /** User who last saved this review. */
-    readonly reviewed_by: UserBasicApi
+    readonly reviewed_by: UserBasicApi | null
+    /**
+     * Public ID of the project key that last saved this review.
+     * @nullable
+     */
+    readonly reviewed_by_project_key_id: string | null
     /** Saved scorer values for this review. */
     readonly scores: readonly TraceReviewScoreApi[]
     readonly team: number
@@ -6873,6 +7307,188 @@ export const LlmAnalyticsPersonalSpendListBucketMinutes = {
     Number60: 60,
 } as const
 
+export type AiObservabilityErrorsListParams = {
+    /**
+     * Start of the date range, as an ISO 8601 date or datetime, a relative date such as -24h or -7d, or all for the past year. Defaults to seven days ago.
+     * @minLength 1
+     */
+    date_from?: string
+    /**
+     * End of the date range, as an ISO 8601 date or datetime or a relative date. A date without a time includes that whole day. Defaults to now.
+     * @minLength 1
+     */
+    date_to?: string
+    /**
+     * Whether to leave out events from the project's test accounts. Defaults to the project's own setting for filtering test accounts.
+     * @nullable
+     */
+    filter_test_accounts?: boolean | null
+    /**
+     * Lists only errors from traces whose events belong to the group with this key. Send it with group_type_index.
+     * @minLength 1
+     * @maxLength 65536
+     */
+    group_key?: string
+    /**
+     * The index of the group type that group_key belongs to, from 0 to 4. Send it with group_key.
+     * @minimum 0
+     * @maximum 4
+     */
+    group_type_index?: number
+    /**
+     * How many errors a page holds, from 1 to 100. Defaults to 50.
+     * @minimum 1
+     * @maximum 100
+     */
+    limit?: number
+    /**
+     * How many errors to skip before the page starts, from 0 to 16777115. Defaults to 0.
+     * @minimum 0
+     * @maximum 16777115
+     */
+    offset?: number
+    /**
+     * Sorts the errors, largest first, by occurrences, by change from the previous period, by traces, by users, or by the latest occurrence. Defaults to occurrences.
+     *
+     * * `occurrences` - Occurrences
+     * * `change` - Change
+     * * `traces` - Traces
+     * * `users` - Users
+     * * `last_seen` - Last seen
+     * @minLength 1
+     */
+    order?: AiObservabilityErrorsListOrder
+    /**
+     * Up to 50 property filters as a JSON-encoded list. Errors are read from the traces where one event matches every filter. Supported types are event, event_metadata, person, session, group, cohort and element, plus hogql, data_warehouse and data_warehouse_person_property, which need the query:read scope.
+     */
+    properties?: string
+    /**
+     * Text to look for in the error message, ignoring case. It narrows the counts too. Leading and trailing spaces are ignored, and a blank value searches nothing.
+     * @maxLength 1000
+     */
+    search?: string
+    /**
+     * Lists only the increasing, the decreasing or the new errors. The counts ignore it.
+     *
+     * * `increasing` - Increasing
+     * * `decreasing` - Decreasing
+     * * `new` - New
+     * @minLength 1
+     */
+    view?: AiObservabilityErrorsListView
+}
+
+export type AiObservabilityErrorsListOrder =
+    (typeof AiObservabilityErrorsListOrder)[keyof typeof AiObservabilityErrorsListOrder]
+
+export const AiObservabilityErrorsListOrder = {
+    Occurrences: 'occurrences',
+    Change: 'change',
+    Traces: 'traces',
+    Users: 'users',
+    LastSeen: 'last_seen',
+} as const
+
+export type AiObservabilityErrorsListView =
+    (typeof AiObservabilityErrorsListView)[keyof typeof AiObservabilityErrorsListView]
+
+export const AiObservabilityErrorsListView = {
+    Increasing: 'increasing',
+    Decreasing: 'decreasing',
+    New: 'new',
+} as const
+
+export type AiObservabilityErrorsRetrieveParams = {
+    /**
+     * Start of the date range, as an ISO 8601 date or datetime, a relative date such as -24h or -7d, or all for the past year. Defaults to seven days ago.
+     * @minLength 1
+     */
+    date_from?: string
+    /**
+     * End of the date range, as an ISO 8601 date or datetime or a relative date. A date without a time includes that whole day. Defaults to now.
+     * @minLength 1
+     */
+    date_to?: string
+    /**
+     * Whether to leave out events from the project's test accounts. Defaults to the project's own setting for filtering test accounts.
+     * @nullable
+     */
+    filter_test_accounts?: boolean | null
+    /**
+     * Lists only errors from traces whose events belong to the group with this key. Send it with group_type_index.
+     * @minLength 1
+     * @maxLength 65536
+     */
+    group_key?: string
+    /**
+     * The index of the group type that group_key belongs to, from 0 to 4. Send it with group_key.
+     * @minimum 0
+     * @maximum 4
+     */
+    group_type_index?: number
+    /**
+     * Up to 50 property filters as a JSON-encoded list. Errors are read from the traces where one event matches every filter. Supported types are event, event_metadata, person, session, group, cohort and element, plus hogql, data_warehouse and data_warehouse_person_property, which need the query:read scope.
+     */
+    properties?: string
+}
+
+export type AiObservabilityErrorsFirstSeenCreateParams = {
+    /**
+     * Start of the date range, as an ISO 8601 date or datetime, a relative date such as -24h or -7d, or all for the past year. Defaults to seven days ago.
+     * @minLength 1
+     */
+    date_from?: string
+    /**
+     * End of the date range, as an ISO 8601 date or datetime or a relative date. A date without a time includes that whole day. Defaults to now.
+     * @minLength 1
+     */
+    date_to?: string
+    /**
+     * Whether to leave out events from the project's test accounts. Defaults to the project's own setting for filtering test accounts.
+     * @nullable
+     */
+    filter_test_accounts?: boolean | null
+}
+
+export type AiObservabilityErrorsNewCountRetrieveParams = {
+    /**
+     * Start of the date range, as an ISO 8601 date or datetime, a relative date such as -24h or -7d, or all for the past year. Defaults to seven days ago.
+     * @minLength 1
+     */
+    date_from?: string
+    /**
+     * End of the date range, as an ISO 8601 date or datetime or a relative date. A date without a time includes that whole day. Defaults to now.
+     * @minLength 1
+     */
+    date_to?: string
+    /**
+     * Whether to leave out events from the project's test accounts. Defaults to the project's own setting for filtering test accounts.
+     * @nullable
+     */
+    filter_test_accounts?: boolean | null
+    /**
+     * Lists only errors from traces whose events belong to the group with this key. Send it with group_type_index.
+     * @minLength 1
+     * @maxLength 65536
+     */
+    group_key?: string
+    /**
+     * The index of the group type that group_key belongs to, from 0 to 4. Send it with group_key.
+     * @minimum 0
+     * @maximum 4
+     */
+    group_type_index?: number
+    /**
+     * Up to 50 property filters as a JSON-encoded list. Errors are read from the traces where one event matches every filter. Supported types are event, event_metadata, person, session, group, cohort and element, plus hogql, data_warehouse and data_warehouse_person_property, which need the query:read scope.
+     */
+    properties?: string
+    /**
+     * Text to look for in the error message, ignoring case. It narrows the counts too. Leading and trailing spaces are ignored, and a blank value searches nothing.
+     * @maxLength 1000
+     */
+    search?: string
+}
+
 export type AiObservabilityInstrumentationChecklistRetrieveParams = {
     /**
      * Grade the checks against a fresh read instead of a recent cached one. Use it after changing instrumentation, when a cached verdict would still describe the old code.
@@ -7128,7 +7744,7 @@ export type AiObservabilityOfflineScorersHistoryListParams = {
      */
     application_version?: string
     /**
-     * Split history by this property. Model uses each item's model, falling back to the experiment's model.
+     * Split history by this property. Model uses the run's model for experiment scores. For item scores it uses the item's model, falling back to the run's model.
      *
      * * `model_version` - Model
      * * `prompt_version` - Prompt version
@@ -7284,6 +7900,7 @@ export type AiObservabilitySessionsListParams = {
     /**
      * Lists only sessions with a trace whose events belong to the group with this key. Send it with group_type_index.
      * @minLength 1
+     * @maxLength 65536
      */
     group_key?: string
     /**
@@ -7299,7 +7916,7 @@ export type AiObservabilitySessionsListParams = {
      */
     limit?: number
     /**
-     * Lists only sessions with a trace whose events belong to the person with this UUID.
+     * Lists only sessions with a trace where any event belongs to the person with this UUID. A listed trace keeps the events of other people.
      */
     person_id?: string
     /**
@@ -7349,6 +7966,195 @@ export type AiObservabilitySessionsRetrieveParams = {
     timestamp_hint?: string
 }
 
+export type AiObservabilityToolsListParams = {
+    /**
+     * Start of the date range, as an ISO 8601 date or datetime, a relative date such as -24h or -7d, or all for the past year. Defaults to seven days ago.
+     * @minLength 1
+     */
+    date_from?: string
+    /**
+     * End of the date range, as an ISO 8601 date or datetime or a relative date. A date without a time includes that whole day. Defaults to now.
+     * @minLength 1
+     */
+    date_to?: string
+    /**
+     * Whether to leave out events from the project's test accounts. Defaults to the project's own setting for filtering test accounts.
+     * @nullable
+     */
+    filter_test_accounts?: boolean | null
+    /**
+     * Lists only tools from traces whose events belong to the group with this key. Send it with group_type_index.
+     * @minLength 1
+     * @maxLength 65536
+     */
+    group_key?: string
+    /**
+     * The index of the group type that group_key belongs to, from 0 to 4. Send it with group_key.
+     * @minimum 0
+     * @maximum 4
+     */
+    group_type_index?: number
+    /**
+     * How many tools a page holds, from 1 to 100. Defaults to 50.
+     * @minimum 1
+     * @maximum 100
+     */
+    limit?: number
+    /**
+     * How many tools to skip before the page starts, from 0 to 16777115. Defaults to 0.
+     * @minimum 0
+     * @maximum 16777115
+     */
+    offset?: number
+    /**
+     * Sorts the tools, largest first, by calls, by change from the previous period, by traces, by failure rate, or by the latest call. Tools with no captured result sort last by failure rate. Defaults to calls.
+     *
+     * * `calls` - Calls
+     * * `change` - Change
+     * * `traces` - Traces
+     * * `failure_rate` - Failure rate
+     * * `last_seen` - Last seen
+     * @minLength 1
+     */
+    order?: AiObservabilityToolsListOrder
+    /**
+     * Up to 50 property filters as a JSON-encoded list. Tools are read from the traces where one event matches every filter. Supported types are event, event_metadata, person, session, group, cohort and element, plus hogql, data_warehouse and data_warehouse_person_property, which need the query:read scope.
+     */
+    properties?: string
+    /**
+     * Text to look for in the tool name, ignoring case. It narrows the counts too. Leading and trailing spaces are ignored, and a blank value searches nothing.
+     * @maxLength 1000
+     */
+    search?: string
+    /**
+     * Lists only the failing tools. The counts ignore it.
+     *
+     * * `failing` - Failing
+     * @minLength 1
+     */
+    view?: AiObservabilityToolsListView
+}
+
+export type AiObservabilityToolsListOrder =
+    (typeof AiObservabilityToolsListOrder)[keyof typeof AiObservabilityToolsListOrder]
+
+export const AiObservabilityToolsListOrder = {
+    Calls: 'calls',
+    Change: 'change',
+    Traces: 'traces',
+    FailureRate: 'failure_rate',
+    LastSeen: 'last_seen',
+} as const
+
+export type AiObservabilityToolsListView =
+    (typeof AiObservabilityToolsListView)[keyof typeof AiObservabilityToolsListView]
+
+export const AiObservabilityToolsListView = {
+    Failing: 'failing',
+} as const
+
+export type AiObservabilityToolsRetrieveParams = {
+    /**
+     * Start of the date range, as an ISO 8601 date or datetime, a relative date such as -24h or -7d, or all for the past year. Defaults to seven days ago.
+     * @minLength 1
+     */
+    date_from?: string
+    /**
+     * End of the date range, as an ISO 8601 date or datetime or a relative date. A date without a time includes that whole day. Defaults to now.
+     * @minLength 1
+     */
+    date_to?: string
+    /**
+     * Whether to leave out events from the project's test accounts. Defaults to the project's own setting for filtering test accounts.
+     * @nullable
+     */
+    filter_test_accounts?: boolean | null
+    /**
+     * Lists only tools from traces whose events belong to the group with this key. Send it with group_type_index.
+     * @minLength 1
+     * @maxLength 65536
+     */
+    group_key?: string
+    /**
+     * The index of the group type that group_key belongs to, from 0 to 4. Send it with group_key.
+     * @minimum 0
+     * @maximum 4
+     */
+    group_type_index?: number
+    /**
+     * Up to 50 property filters as a JSON-encoded list. Tools are read from the traces where one event matches every filter. Supported types are event, event_metadata, person, session, group, cohort and element, plus hogql, data_warehouse and data_warehouse_person_property, which need the query:read scope.
+     */
+    properties?: string
+}
+
+export type AiObservabilityToolsTraceCallsCreateParams = {
+    /**
+     * Start of the date range, as an ISO 8601 date or datetime, a relative date such as -24h or -7d, or all for the past year. Defaults to seven days ago.
+     * @minLength 1
+     */
+    date_from?: string
+    /**
+     * End of the date range, as an ISO 8601 date or datetime or a relative date. A date without a time includes that whole day. Defaults to now.
+     * @minLength 1
+     */
+    date_to?: string
+    /**
+     * Whether to leave out events from the project's test accounts. Defaults to the project's own setting for filtering test accounts.
+     * @nullable
+     */
+    filter_test_accounts?: boolean | null
+    /**
+     * Lists only tools from traces whose events belong to the group with this key. Send it with group_type_index.
+     * @minLength 1
+     * @maxLength 65536
+     */
+    group_key?: string
+    /**
+     * The index of the group type that group_key belongs to, from 0 to 4. Send it with group_key.
+     * @minimum 0
+     * @maximum 4
+     */
+    group_type_index?: number
+    /**
+     * Up to 50 property filters as a JSON-encoded list. Tools are read from the traces where one event matches every filter. Supported types are event, event_metadata, person, session, group, cohort and element, plus hogql, data_warehouse and data_warehouse_person_property, which need the query:read scope.
+     */
+    properties?: string
+}
+
+export type AiObservabilityToolsTraceSharesCreateParams = {
+    /**
+     * Start of the date range, as an ISO 8601 date or datetime, a relative date such as -24h or -7d, or all for the past year. Defaults to seven days ago.
+     * @minLength 1
+     */
+    date_from?: string
+    /**
+     * End of the date range, as an ISO 8601 date or datetime or a relative date. A date without a time includes that whole day. Defaults to now.
+     * @minLength 1
+     */
+    date_to?: string
+    /**
+     * Whether to leave out events from the project's test accounts. Defaults to the project's own setting for filtering test accounts.
+     * @nullable
+     */
+    filter_test_accounts?: boolean | null
+    /**
+     * Lists only tools from traces whose events belong to the group with this key. Send it with group_type_index.
+     * @minLength 1
+     * @maxLength 65536
+     */
+    group_key?: string
+    /**
+     * The index of the group type that group_key belongs to, from 0 to 4. Send it with group_key.
+     * @minimum 0
+     * @maximum 4
+     */
+    group_type_index?: number
+    /**
+     * Up to 50 property filters as a JSON-encoded list. Tools are read from the traces where one event matches every filter. Supported types are event, event_metadata, person, session, group, cohort and element, plus hogql, data_warehouse and data_warehouse_person_property, which need the query:read scope.
+     */
+    properties?: string
+}
+
 export type AiObservabilityTracesListParams = {
     /**
      * The nextCursor of the previous page, to read the page after it. Leave it out for the first page.
@@ -7366,6 +8172,16 @@ export type AiObservabilityTracesListParams = {
      */
     date_to?: string
     /**
+     * Lists only traces where any event has this normalized error message, as the errors list shows it. A listed trace keeps its other events.
+     * @maxLength 65536
+     */
+    error?: string
+    /**
+     * Lists only traces where a call to the tool with this name failed. A listed trace keeps its other events.
+     * @maxLength 65536
+     */
+    failed_tool?: string
+    /**
      * Whether to leave out events from the project's test accounts. Defaults to the project's own setting for filtering test accounts.
      * @nullable
      */
@@ -7373,6 +8189,7 @@ export type AiObservabilityTracesListParams = {
     /**
      * Lists only traces whose events belong to the group with this key. Send it with group_type_index.
      * @minLength 1
+     * @maxLength 65536
      */
     group_key?: string
     /**
@@ -7388,7 +8205,7 @@ export type AiObservabilityTracesListParams = {
      */
     limit?: number
     /**
-     * Lists only traces whose events belong to the person with this UUID.
+     * Lists only traces where any event belongs to the person with this UUID. A listed trace keeps the events of other people.
      */
     person_id?: string
     /**
@@ -7400,6 +8217,11 @@ export type AiObservabilityTracesListParams = {
      * @maxLength 1000
      */
     search?: string
+    /**
+     * Lists only traces where any event called the tool with this name. A listed trace keeps its other events.
+     * @maxLength 65536
+     */
+    tool?: string
     /**
      * Lists only traces with an error, or only traces with user feedback. The counts ignore it.
      *
@@ -8026,6 +8848,11 @@ export type LlmAnalyticsScoreDefinitionsListParams = {
      */
     order_by?: string
     /**
+     * * `item` - Item
+     * * `experiment` - Experiment
+     */
+    scope?: LlmAnalyticsScoreDefinitionsListScope
+    /**
      * Search scorers by name, short name, or description.
      */
     search?: string
@@ -8049,6 +8876,14 @@ export type LlmAnalyticsScoreDefinitionsListCalculation =
 export const LlmAnalyticsScoreDefinitionsListCalculation = {
     Composite: 'composite',
     Reported: 'reported',
+} as const
+
+export type LlmAnalyticsScoreDefinitionsListScope =
+    (typeof LlmAnalyticsScoreDefinitionsListScope)[keyof typeof LlmAnalyticsScoreDefinitionsListScope]
+
+export const LlmAnalyticsScoreDefinitionsListScope = {
+    Experiment: 'experiment',
+    Item: 'item',
 } as const
 
 export type LlmAnalyticsScoreDefinitionsListTagMatch =

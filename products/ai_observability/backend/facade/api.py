@@ -1,6 +1,5 @@
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
-from dataclasses import replace
 from datetime import date, datetime, timedelta
 from functools import partial
 from itertools import batched
@@ -81,7 +80,11 @@ from ..logic.traces.person import person_label
 from ..logic.traces.preview_queries import load_preview_sources
 from ..logic.traces.previews import page_turn_messages, page_turns
 from ..logic.traces.review import HumanReview, QueueAssignment, TraceReviewState
-from ..logic.traces.review_queries import load_trace_review_state, load_trace_review_states
+from ..logic.traces.review_queries import (
+    load_project_trace_review_state,
+    load_trace_review_state,
+    load_trace_review_states,
+)
 from ..logic.traces.sentiment_queries import TraceSentimentRow, load_sentiments
 from ..logic.traces.session_first_trace_queries import (
     SESSION_PEOPLE_QUERY_NAME,
@@ -142,6 +145,7 @@ from ..logic.traces.trace_metrics import (
     has_too_many_buckets,
     previous_window,
     tiles_of,
+    zoned_selection,
 )
 from ..logic.traces.trace_metrics_queries import (
     TraceMetricsRows,
@@ -196,6 +200,11 @@ from ..logic.traces.turn import Turn, TurnSide, TurnSides, missing_reason, previ
 from ..logic.traces.turn_queries import load_turn_sources
 from ..logic.traces.turn_sides import page_turn_sides
 from ..logic.traces.turn_timing import TurnTiming, turn_verdicts
+from ..logic.traces.url_segments import (
+    MalformedUrlSegmentError as MalformedUrlSegmentError,
+    decode_url_segment as decode_url_segment,
+    encode_url_segment as encode_url_segment,
+)
 from ..logic.traces.usage import Usage
 from ..temporal.trace_summary_client import start_trace_summary
 from . import contracts
@@ -558,11 +567,7 @@ def load_trace_metrics(team: Team, user: User, selection: TraceSelection) -> Cal
     caller that holds a query concurrency slot for the load can release the slot before it runs the step.
     """
     # Buckets start at midnight in the project's zone, so every step works on the window in that zone.
-    zone = team.timezone_info
-    zoned = replace(
-        selection,
-        window=TraceWindow(start=selection.window.start.astimezone(zone), end=selection.window.end.astimezone(zone)),
-    )
+    zoned = zoned_selection(selection, team.timezone_info)
     size = bucket_size_for(zoned.window)
     if has_too_many_buckets(zoned.window, size) or has_no_previous_window(zoned.window):
         raise TraceMetricsTooHeavyError()
@@ -1149,6 +1154,10 @@ def get_trace_review_status(team: Team, user: User, trace_id: str) -> contracts.
     """The trace's human review and the review queue it waits in, as far as the user may see them. An unknown trace
     has neither."""
     return _to_review_status(load_trace_review_state(team, user, trace_id))
+
+
+def get_project_trace_review_status(team: Team, trace_id: str) -> contracts.TraceReviewStatus:
+    return _to_review_status(load_project_trace_review_state(team, trace_id))
 
 
 def _to_review_status(state: TraceReviewState) -> contracts.TraceReviewStatus:
