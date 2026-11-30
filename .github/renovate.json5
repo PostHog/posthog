@@ -2,6 +2,7 @@
   $schema: 'https://docs.renovatebot.com/renovate-schema.json',
   extends: [
     'config:best-practices',
+    ':dependencyDashboardApproval',
   ],
   // Wednesdays from 10:00 to 13:59 UTC, so that the week's PRs are complete before DevEx starts to review them.
   // The hosted Renovate app chooses its own run times, so the window spans several hours
@@ -14,9 +15,6 @@
   // Renovate opens groups in a fixed order, so a limit below the number of groups holds back the same groups every week.
   // A PR approved on the dashboard also counts toward the limit
   prConcurrentLimit: 40,
-  lockFileMaintenance: {
-    dependencyDashboardApproval: true,
-  },
   enabledManagers: [
     'pep621',
     'npm',
@@ -101,11 +99,12 @@
     },
   },
   packageRules: [
-    // Majors, replacements and pins can need code changes, and a digest update follows a commit
-    // that has no release, so each waits for approval on the dashboard
+    // Only these updates open on the schedule. Every other update waits for approval on the dashboard,
+    // so a new manager or update type does not open PRs until a rule here allows it
     {
-      matchUpdateTypes: ['major', 'replacement', 'pin', 'pinDigest', 'digest'],
-      dependencyDashboardApproval: true,
+      matchManagers: ['npm', 'pep621', 'cargo', 'gomod'],
+      matchUpdateTypes: ['minor', 'patch'],
+      dependencyDashboardApproval: false,
     },
     // Matches the cooldowns in pnpm-workspace.yaml and pyproject.toml.
     // Go modules have no package manager cooldown, so this is their only one
@@ -175,13 +174,19 @@
       matchUpdateTypes: ['minor', 'patch'],
       groupName: 'go non-major',
     },
-    // Directories outside the root workspace with their own npm lock file. Each has few updates, so they share one PR.
+    // Directories outside the root workspace with their own lock file. Each has few updates, so they share one PR per manager.
     // `matchFileNames` also tests the lock file of each package file, and these patterns do not match a lock file at the root
     {
       matchManagers: ['npm'],
       matchUpdateTypes: ['minor', 'patch'],
       matchFileNames: ['*/**/pnpm-lock.yaml', '*/**/package-lock.json'],
       groupName: 'npm standalone packages non-major',
+    },
+    {
+      matchManagers: ['pep621'],
+      matchUpdateTypes: ['minor', 'patch'],
+      matchFileNames: ['*/**/uv.lock'],
+      groupName: 'python standalone packages non-major',
     },
     // Products with their own pnpm workspace and lock file. These rules come after the rule above so that their groupName wins
     {
@@ -208,18 +213,30 @@
       matchFileNames: ['products/canvas/packages/canvas_builder/**'],
       groupName: 'canvas builder non-major',
     },
-    {
-      matchManagers: ['pep621'],
-      matchUpdateTypes: ['minor', 'patch'],
-      matchFileNames: ['services/llm-gateway/**', 'services/stripe-mock/**'],
-      groupName: 'python services non-major',
-    },
     // A 0.x minor can break its API, so these get one PR per manager, apart from the safer updates of each area
     {
-      matchManagers: ['npm', 'pep621', 'cargo', 'gomod'],
+      matchManagers: ['npm'],
       matchUpdateTypes: ['minor'],
       matchCurrentVersion: '/^v?0\\./',
-      groupName: '{{manager}} 0.x minor',
+      groupName: 'npm 0.x minor',
+    },
+    {
+      matchManagers: ['pep621'],
+      matchUpdateTypes: ['minor'],
+      matchCurrentVersion: '/^v?0\\./',
+      groupName: 'python 0.x minor',
+    },
+    {
+      matchManagers: ['cargo'],
+      matchUpdateTypes: ['minor'],
+      matchCurrentVersion: '/^v?0\\./',
+      groupName: 'cargo 0.x minor',
+    },
+    {
+      matchManagers: ['gomod'],
+      matchUpdateTypes: ['minor'],
+      matchCurrentVersion: '/^v?0\\./',
+      groupName: 'go 0.x minor',
     },
     // Families that release many packages at once get their own PR, so that one release
     // does not fill the PR of its area. These rules come after the area and 0.x rules so that their groupName wins
@@ -248,10 +265,15 @@
     },
     // Each of these packages has a patch that pnpm applies to one exact version. A bump leaves the patch unused,
     // and `pnpm install` then fails for every package in the same PR. A person ports the patch with the bump.
-    // Keep in sync with patchedDependencies in each pnpm-workspace.yaml
+    // Keep in sync with the versioned patchedDependencies in each pnpm-workspace.yaml.
+    // `orval` is here because it requires the exact `@orval/core` that the patch names
     {
       matchManagers: ['npm'],
       matchPackageNames: [
+        '@orval/core',
+        'orval',
+        'fast-zlib',
+        'ultimate-express',
         'avsc',
         'react-draggable',
         'react-grid-layout',
@@ -279,9 +301,11 @@
       matchPackageNames: ['@connectrpc/connect', '@connectrpc/connect-node'],
       groupName: 'npm connectrpc non-major',
     },
+    // A Python or package manager version changes the toolchain of every install, so it waits for approval
     {
       matchDepTypes: ['requires-python', 'packageManager'],
       groupName: null,
+      dependencyDashboardApproval: true,
     },
     {
       matchDepNames: ['chrome-headless-shell'],
@@ -295,7 +319,6 @@
     {
       matchManagers: ['github-actions'],
       groupName: 'github-actions',
-      dependencyDashboardApproval: true,
     },
     // Renovate cannot regenerate `.github/workflows/actions.lock`, so an action bump in a locked workflow fails Lint workflows.
     // Action bumps are manual. Image digests in `container:` and `services:` still update
@@ -314,10 +337,11 @@
       groupName: 'sandbox nodejs',
     },
     // A stale Node pin keeps known vulnerabilities in CI, so `.node-version` and `.nvmrc`
-    // updates skip the weekly schedule. A major bump still waits for approval
+    // updates skip the dashboard approval and the weekly schedule. A major bump still waits for approval
     {
       matchManagers: ['nodenv', 'nvm'],
       matchUpdateTypes: ['minor', 'patch'],
+      dependencyDashboardApproval: false,
       schedule: ['at any time'],
     },
     // When `[tool.uv.sources]` routes a package to a PyTorch wheel index, Renovate looks it up there.
