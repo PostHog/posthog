@@ -1,4 +1,4 @@
-import type { HogFlowAction } from './hogflows/types'
+import type { HogFlow, HogFlowAction } from './hogflows/types'
 import type { WorkflowTypeFilter } from './workflowsLogic'
 
 // Keep in sync with products/workflows/backend/services/workflow_classification.py, which the list
@@ -19,8 +19,22 @@ function sendsMessage(action: ClassifiedAction): boolean {
     return MESSAGING_ACTION_TYPES.includes(action.type)
 }
 
-export function hasMessagingAction(actions: ClassifiedAction[]): boolean {
+function hasMessagingAction(actions: ClassifiedAction[]): boolean {
     return actions.some(sendsMessage)
+}
+
+export type WorkflowListTag = 'loop' | 'messaging' | 'automation'
+
+export function workflowListTag(workflow: Pick<HogFlow, 'kind' | 'origin_product' | 'actions'>): WorkflowListTag {
+    // An API pod still on the previous release sends no `kind` during a rolling deploy.
+    const kind =
+        workflow.kind ??
+        (workflow.origin_product === 'loops'
+            ? 'loop'
+            : hasMessagingAction(workflow.actions)
+              ? 'messaging'
+              : 'automation')
+    return kind === 'loop' || kind === 'messaging' ? kind : 'automation'
 }
 
 export function matchesTemplateType(actions: ClassifiedAction[], typeFilter: WorkflowTemplateTypeFilter): boolean {

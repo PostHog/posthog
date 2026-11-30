@@ -62151,10 +62151,6 @@ export namespace Schemas {
        * * `transactional_email_keys` - Transactional email keys
        * * `transactional_push` - Transactional push notifications */
       origin_product?: HogFlowOriginProductEnum | null;
-      /** What the workflow is: the surface that owns it (loop, broadcast, transactional email or push), else messaging when a live step sends email, SMS or push, else automation. */
-      readonly kind: WorkflowKindEnum;
-      /** Channels the live steps send on: email, sms or push. Empty when no step sends a message. */
-      readonly channels: readonly MessageChannelEnum[];
       /**
          * The record another product's entry point started this workflow from, as '<kind>:<id>'. Set only when creating a workflow. Filter the list with `?source_record=`.
          * @maxLength 255

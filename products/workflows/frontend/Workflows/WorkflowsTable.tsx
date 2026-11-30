@@ -47,6 +47,7 @@ import {
 } from './workflowsLogic'
 import { WorkflowStepMatches } from './WorkflowStepMatches'
 import { WorkflowTagsCell } from './WorkflowTagsCell'
+import { workflowListTag } from './workflowTypeFilters'
 
 const STATUS_CONFIG: Record<string, { label: string; type: 'success' | 'default' | 'muted' }> = {
     active: { label: 'Active', type: 'success' },
@@ -55,14 +56,15 @@ const STATUS_CONFIG: Record<string, { label: string; type: 'success' | 'default'
 }
 
 function WorkflowTypeTag({ workflow }: { workflow: HogFlow }): JSX.Element {
-    if (workflow.kind === 'loop') {
+    const tag = workflowListTag(workflow)
+    if (tag === 'loop') {
         return (
             <Link to={urls.codeLoopLink(workflow.id)}>
                 <LemonTag type="highlight">Loop</LemonTag>
             </Link>
         )
     }
-    if (workflow.kind === 'messaging') {
+    if (tag === 'messaging') {
         return <LemonTag type="completion">Messaging</LemonTag>
     }
     return <LemonTag type="default">Automation</LemonTag>

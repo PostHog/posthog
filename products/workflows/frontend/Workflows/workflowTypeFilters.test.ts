@@ -1,6 +1,36 @@
-import { WorkflowTemplateTypeFilter, matchesTemplateType, templateTypeForListType } from './workflowTypeFilters'
+import {
+    WorkflowListTag,
+    WorkflowTemplateTypeFilter,
+    matchesTemplateType,
+    templateTypeForListType,
+    workflowListTag,
+} from './workflowTypeFilters'
 
 describe('workflowTypeFilters', () => {
+    test.each<[string, Record<string, unknown>, WorkflowListTag]>([
+        ['the row kind decides', { kind: 'messaging', actions: [{ type: 'function' }] }, 'messaging'],
+        ['a loop kind is a loop', { kind: 'loop', origin_product: 'loops', actions: [] }, 'loop'],
+        [
+            'an owned kind off this page is automation',
+            { kind: 'broadcast', actions: [{ type: 'function_email' }] },
+            'automation',
+        ],
+        [
+            'without kind, a loops origin is a loop',
+            { origin_product: 'loops', actions: [{ type: 'function_email' }] },
+            'loop',
+        ],
+        ['without kind, an email step is messaging', { actions: [{ type: 'function_email' }] }, 'messaging'],
+        [
+            'without kind, a generic step on the email template is messaging',
+            { actions: [{ type: 'function', config: { template_id: 'template-email' } }] },
+            'messaging',
+        ],
+        ['without kind, a webhook is automation', { actions: [{ type: 'function', config: {} }] }, 'automation'],
+    ])('list tag: %s', (_, workflow, expected) => {
+        expect(workflowListTag(workflow as any)).toBe(expected)
+    })
+
     test.each<[string, string[], WorkflowTemplateTypeFilter, boolean]>([
         ['email is messaging', ['trigger', 'function_email'], 'messaging', true],
         ['sms is messaging', ['trigger', 'function_sms'], 'messaging', true],

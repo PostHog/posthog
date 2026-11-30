@@ -18,6 +18,9 @@ MESSAGING_ACTION_TYPES: Final[list[str]] = list(STEP_TYPE_CHANNELS)
 
 GENERIC_STEP_TYPE: Final = "function"
 
+# The literal template_id each fixed-template node type requires. A saved library template
+# (from workflows-list-email-templates) is referenced via config.template_uuid, never here -
+# putting its UUID in template_id is the dominant authoring mistake on these nodes.
 STEP_TYPE_TEMPLATE_IDS: Final[Mapping[str, str]] = {
     "function_email": "template-email",
     "function_sms": "template-twilio",
