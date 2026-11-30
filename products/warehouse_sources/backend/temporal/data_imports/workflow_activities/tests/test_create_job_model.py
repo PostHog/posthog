@@ -22,6 +22,7 @@ from products.warehouse_sources.backend.models.external_data_destination import 
 )
 from products.warehouse_sources.backend.models.external_data_job import ExternalDataJob
 from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
+from products.warehouse_sources.backend.models.external_data_sink import ExternalDataSinkRun
 from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
 from products.warehouse_sources.backend.models.table import DataWarehouseTable
 from products.warehouse_sources.backend.temporal.data_imports.destinations.enablement import (
@@ -372,10 +373,12 @@ class TestCreateJobActivityAfterTimeout:
     @patch(f"{MODULE}.close_old_connections")
     @patch(f"{MODULE}._verify_v3_lock_still_held")
     @patch(f"{MODULE}._start_to_close_deadline_passed", side_effect=[False, True])
+    @patch(f"{MODULE}.is_sinks_enabled", return_value=True)
     @patch(f"{MODULE}.activity")
     def test_a_timeout_during_the_insert_closes_the_new_job(
         self,
         mock_activity: MagicMock,
+        _mock_sinks_flag: MagicMock,
         _mock_deadline: MagicMock,
         _mock_verify_lock: MagicMock,
         _mock_close_connections: MagicMock,
@@ -393,6 +396,7 @@ class TestCreateJobActivityAfterTimeout:
         assert job.status == ExternalDataJob.Status.FAILED
         assert job.latest_error == JOB_CREATION_TIMED_OUT_MESSAGE
         assert job.finished_at is not None
+        assert not ExternalDataSinkRun.objects.for_team(schema.team_id).filter(job_id=job.id).exists()
         schema.refresh_from_db()
         assert schema.status == ExternalDataSchema.Status.COMPLETED
 
@@ -517,6 +521,72 @@ class TestCreateJobActivityStatusOrdering:
 
         assert str(exc_info.value.cause) == NO_ACTIVE_DESTINATIONS_MESSAGE
         assert not ExternalDataJob.objects.filter(schema_id=schema.id).exists()
+
+
+@pytest.mark.django_db
+class TestCreateJobActivitySinks:
+    def _run(self, schema: ExternalDataSchema, *, sinks_enabled: bool, multi_destination: bool) -> ExternalDataJob:
+        with (
+            patch(f"{MODULE}.close_old_connections"),
+            patch(f"{MODULE}._verify_v3_lock_still_held"),
+            patch(f"{MODULE}.activity") as mock_activity,
+            patch(f"{MODULE}.is_sinks_enabled", return_value=sinks_enabled),
+            patch(f"{MODULE}.is_multi_destination_enabled", return_value=multi_destination),
+            patch(f"{MODULE}.delete_external_data_schedule") as mock_delete_schedule,
+        ):
+            mock_activity.info.return_value.workflow_id = "wf-1"
+            mock_activity.info.return_value.workflow_run_id = "run-1"
+            mock_activity.info.return_value.start_to_close_timeout = None
+            create_external_data_job_model_activity(
+                CreateExternalDataJobModelActivityInputs(
+                    team_id=schema.team_id, schema_id=schema.id, source_id=schema.source_id, billable=True
+                )
+            )
+        mock_delete_schedule.assert_not_called()
+        return ExternalDataJob.objects.get(schema_id=schema.id)
+
+    def _sink_destinations(self, job: ExternalDataJob) -> list[str]:
+        return sorted(
+            str(destination_id)
+            for destination_id in ExternalDataSinkRun.objects.for_team(job.team_id)
+            .filter(job_id=job.id)
+            .values_list("sink__destination_id", flat=True)
+        )
+
+    @parameterized.expand(
+        [
+            ("flag_off", False, True, 0),
+            ("one_per_destination", True, True, 2),
+            ("warehouse_only_run", True, False, 1),
+        ]
+    )
+    def test_records_one_sink_run_per_destination(
+        self, _name: str, sinks_enabled: bool, multi_destination: bool, expected: int
+    ) -> None:
+        team = _team()
+        schema = _schema(team, None)
+        for destination_type in (ExternalDataDestination.Type.POSTHOG_WAREHOUSE, ExternalDataDestination.Type.POSTGRES):
+            destination = ExternalDataDestination.objects.for_team(team.id).create(
+                team_id=team.id, type=destination_type, name=destination_type
+            )
+            ExternalDataSourceDestination.objects.for_team(team.id).create(
+                team_id=team.id, source=schema.source, destination=destination
+            )
+
+        job = self._run(schema, sinks_enabled=sinks_enabled, multi_destination=multi_destination)
+
+        assert len(self._sink_destinations(job)) == expected
+        if multi_destination and sinks_enabled:
+            assert self._sink_destinations(job) == sorted(job.destination_ids)
+
+    def test_a_failure_to_record_the_sinks_leaves_the_run_without_them(self) -> None:
+        schema = _schema(_team(), None)
+
+        with patch(f"{MODULE}.create_sink_runs", side_effect=IntegrityError("duplicate key")):
+            job = self._run(schema, sinks_enabled=True, multi_destination=False)
+
+        assert job.status == ExternalDataJob.Status.RUNNING
+        assert self._sink_destinations(job) == []
 
 
 @pytest.mark.django_db

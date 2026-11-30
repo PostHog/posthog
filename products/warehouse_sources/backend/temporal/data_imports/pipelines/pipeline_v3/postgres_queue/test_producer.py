@@ -7,12 +7,19 @@ from unittest.mock import MagicMock, PropertyMock, patch
 
 import psycopg
 
+from products.warehouse_sources.backend.sink_runs import RunSink
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import ReplaceScopeRef
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.postgres_queue.producer import (
     PostgresProducer,
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.s3 import BatchWriteResult
 from products.warehouse_sources.backend.temporal.data_imports.util import PostHogInternalDatabaseError
+from products.warehouse_sources_queue.backend.core.jobs_db import BATCH_TABLE
+from products.warehouse_sources_queue.backend.testing import (
+    ensure_queue_tables,
+    get_test_database_url,
+    truncate_queue_tables,
+)
 
 
 def _default_kwargs(**kwargs: Any) -> dict[str, Any]:
@@ -399,3 +406,120 @@ class TestPostgresProducerHeldBatch:
             producer._conn, job_id="job-1", current_run_uuid="run-1", spare_runs_with_progress=False
         )
         assert _inserted_rows(producer) == []
+
+
+_WAREHOUSE_SINK = RunSink(sink_id="sink-warehouse", external_destination_id=None)
+_POSTGRES_SINK = RunSink(sink_id="sink-postgres", external_destination_id="dest-postgres")
+
+
+@pytest.fixture
+def queue_db_url(transactional_db: None) -> str:
+    url = get_test_database_url()
+    with psycopg.Connection.connect(url, autocommit=True) as conn:
+        ensure_queue_tables(conn)
+        truncate_queue_tables(conn)
+    return url
+
+
+def _queued_rows(url: str) -> list[tuple[int, bool, str | None, list[str], list[str] | None]]:
+    with psycopg.Connection.connect(url, autocommit=True) as conn:
+        rows = conn.execute(
+            f"SELECT batch_index, is_final_batch, metadata, destination_ids FROM {BATCH_TABLE} "
+            "ORDER BY batch_index, metadata->>'sink_id', created_at"
+        ).fetchall()
+    return [
+        (
+            batch_index,
+            is_final,
+            _json(metadata).get("sink_id"),
+            _json(destination_ids),
+            _json(metadata).get("external_destination_ids"),
+        )
+        for batch_index, is_final, metadata, destination_ids in rows
+    ]
+
+
+def _json(value: Any) -> Any:
+    return json.loads(value) if isinstance(value, str) else value
+
+
+def _real_producer(url: str, **kwargs: Any) -> PostgresProducer:
+    return PostgresProducer(
+        **_default_kwargs(
+            database_url=url,
+            destination_ids=["dest-warehouse", "dest-postgres"],
+            external_destination_ids=["dest-postgres"],
+            **kwargs,
+        )
+    )
+
+
+def _finish(producer: PostgresProducer, last_batch: BatchWriteResult) -> None:
+    producer.send_final_batch(last_batch, total_batches=2, total_rows=200, data_folder="folder", schema_path=None)
+
+
+class TestPostgresProducerRunSinks:
+    def test_each_sink_gets_its_own_row_of_every_batch(self, queue_db_url: str) -> None:
+        producer = _real_producer(queue_db_url, run_sinks=[_WAREHOUSE_SINK, _POSTGRES_SINK])
+
+        producer.hold_batch(_make_batch_result(0), cumulative_row_count=100)
+        producer.hold_batch(_make_batch_result(1), cumulative_row_count=200)
+        _finish(producer, _make_batch_result(1))
+        producer.close()
+
+        assert _queued_rows(queue_db_url) == [
+            (0, False, "sink-postgres", ["dest-postgres"], ["dest-postgres"]),
+            (0, False, "sink-warehouse", [], []),
+            (1, True, "sink-postgres", ["dest-postgres"], ["dest-postgres"]),
+            (1, True, "sink-warehouse", [], []),
+        ]
+
+    def test_a_released_batch_leaves_a_final_marker_per_sink(self, queue_db_url: str) -> None:
+        producer = _real_producer(queue_db_url, run_sinks=[_WAREHOUSE_SINK, _POSTGRES_SINK])
+
+        producer.hold_batch(_make_batch_result(0), cumulative_row_count=100)
+        producer.release_held_batch()
+        _finish(producer, _make_batch_result(0))
+        producer.close()
+
+        assert [(index, final, sink) for index, final, sink, _, _ in _queued_rows(queue_db_url)] == [
+            (0, False, "sink-postgres"),
+            (0, True, "sink-postgres"),
+            (0, False, "sink-warehouse"),
+            (0, True, "sink-warehouse"),
+        ]
+
+    def test_without_sinks_a_batch_keeps_one_row_for_every_destination(self, queue_db_url: str) -> None:
+        producer = _real_producer(queue_db_url)
+
+        producer.hold_batch(_make_batch_result(0), cumulative_row_count=100)
+        _finish(producer, _make_batch_result(0))
+        producer.close()
+
+        assert _queued_rows(queue_db_url) == [
+            (0, True, None, ["dest-warehouse", "dest-postgres"], ["dest-postgres"]),
+        ]
+
+    @pytest.mark.parametrize(
+        ("earlier_sinks", "expected_finals"),
+        [
+            pytest.param([_WAREHOUSE_SINK, _POSTGRES_SINK], ["sink-postgres", "sink-warehouse"], id="sink_rows"),
+            # A worker that predates sinks queued the earlier attempt. Its copy completes every sink.
+            pytest.param([], [None], id="rows_without_sinks"),
+        ],
+    )
+    def test_a_resumed_run_with_no_new_rows_finishes_every_sink(
+        self, queue_db_url: str, earlier_sinks: list[RunSink], expected_finals: list[str | None]
+    ) -> None:
+        earlier = _real_producer(queue_db_url, run_sinks=earlier_sinks)
+        earlier.hold_batch(_make_batch_result(0), cumulative_row_count=100)
+        earlier.hold_batch(_make_batch_result(1), cumulative_row_count=200)
+        earlier.release_held_batch()
+        earlier.close()
+
+        resumed = _real_producer(queue_db_url, run_sinks=[_WAREHOUSE_SINK, _POSTGRES_SINK], is_resume=True)
+        resumed.send_final_batch_for_resumed_run("run-1")
+        resumed.close()
+
+        finals = [(index, sink) for index, final, sink, _, _ in _queued_rows(queue_db_url) if final]
+        assert finals == [(1, sink) for sink in expected_finals]

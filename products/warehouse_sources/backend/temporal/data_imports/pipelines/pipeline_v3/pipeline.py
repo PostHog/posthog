@@ -30,6 +30,7 @@ from products.warehouse_sources.backend.models.external_data_schema import (
     update_sync_type_config_keys,
 )
 from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
+from products.warehouse_sources.backend.sink_runs import RunSink
 from products.warehouse_sources.backend.temporal.data_imports.cdc.load_resolution import SCD2_APPEND_MODE
 from products.warehouse_sources.backend.temporal.data_imports.import_attempt import (
     current_import_attempt,
@@ -398,6 +399,8 @@ class PipelineV3(Generic[ResumableData]):
         # Resolved in `_get_models`, not here: the pipeline is built inside an async activity,
         # so the query that tells the warehouse from an external destination cannot run here.
         self._external_destination_ids: list[str] = list(models.external_destination_ids)
+        # Named apart from `_sinks`, the chunk sinks. Empty for a run without sink runs.
+        self._run_sinks: list[RunSink] = list(models.run_sinks)
 
         self._producer_kwargs: dict[str, Any] = {
             "sync_type": sync_type,
@@ -511,6 +514,7 @@ class PipelineV3(Generic[ResumableData]):
             # destinations, and every run of a team the flag is off for.
             "destination_ids": list(self._job.destination_ids or []),
             "external_destination_ids": list(self._external_destination_ids),
+            "run_sinks": list(self._run_sinks),
             **self._producer_kwargs,
         }
 

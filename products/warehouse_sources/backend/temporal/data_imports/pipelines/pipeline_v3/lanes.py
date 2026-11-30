@@ -223,6 +223,8 @@ class LanedPipelineV3(PipelineV3[ResumableData]):
                 # for coalescing when they have no destinations to deliver to.
                 "destination_ids": [],
                 "external_destination_ids": [],
+                # A companion job has no sink runs, and its history batches must not fan out.
+                "run_sinks": [],
             }
         )
         writer = _LaneWriter(lane, s3_batch_writer, producer, job=job)

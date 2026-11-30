@@ -13,6 +13,7 @@ import redis
 from structlog.contextvars import bind_contextvars
 from temporalio import activity
 
+from posthog.exceptions_capture import capture_exception
 from posthog.models.team.team import Team
 from posthog.temporal.common.errors import NonReportableError
 from posthog.temporal.common.logger import get_logger
@@ -27,10 +28,12 @@ from products.warehouse_sources.backend.models.external_data_schema import (
 )
 from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
 from products.warehouse_sources.backend.models.table import DataWarehouseTable
+from products.warehouse_sources.backend.sink_runs import create_sink_runs
 from products.warehouse_sources.backend.temporal.data_imports.destinations.enablement import (
     NoActiveDestinationsError,
     destination_ids_for_run,
     is_multi_destination_enabled,
+    is_sinks_enabled,
 )
 from products.warehouse_sources.backend.temporal.data_imports.external_product_hooks import (
     data_quality_checks_needed_for,
@@ -230,6 +233,22 @@ def _build_schema_snapshot(schema: ExternalDataSchema) -> dict[str, Any]:
         "last_synced_at": schema.last_synced_at.isoformat() if schema.last_synced_at else None,
         "initial_sync_complete": schema.initial_sync_complete,
     }
+
+
+def _create_sink_runs_without_failing(job: ExternalDataJob, source_type: str, logger: Any) -> None:
+    """Record the run's sinks when the flag is on. A run left without them loads as it did before sinks."""
+    try:
+        if not is_sinks_enabled(job.team_id, source_type):
+            return
+        create_sink_runs(
+            job_id=str(job.id),
+            team_id=job.team_id,
+            schema_id=str(job.schema_id),
+            destination_ids=list(job.destination_ids or []),
+        )
+    except Exception as e:
+        logger.warning("Could not record the sinks of this run, it loads without them", exc_info=True)
+        capture_exception(e)
 
 
 @retry_on_operational_error
@@ -472,6 +491,7 @@ def create_external_data_job_model_activity(
                 updated_at=timezone.now(),
             )
             raise JobCreationTimedOutError("The activity timed out while it created the job")
+        _create_sink_runs_without_failing(job, source.source_type, logger)
         # Persist the Running status only after the job row exists: a Running schema with no job
         # behind it can never be finalized, so it would stay stuck on Running forever. With the job
         # committed first, the workflow's finalizer can always resolve it and repaint the schema.

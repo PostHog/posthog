@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
 
 WAREHOUSE_MULTI_DESTINATION_FLAG = "warehouse-multi-destination"
+WAREHOUSE_SINKS_FLAG = "warehouse-sinks"
 
 # Destination types a team can only create while the type's own flag is on, on top of the
 # feature's flag. A type stays here until its writer has run against the real service.
@@ -47,6 +48,18 @@ def is_multi_destination_enabled(team_id: int, source_type: str) -> bool:
     Evaluated in an activity and carried into the workflow as recorded history — a workflow must
     never read a flag directly.
     """
+    return _source_flag_enabled(WAREHOUSE_MULTI_DESTINATION_FLAG, team_id, source_type)
+
+
+def is_sinks_enabled(team_id: int, source_type: str) -> bool:
+    """Whether this team's runs of this source type route each batch to one queue row per sink.
+
+    Read only in the activity that starts the run, which records the run's sinks before any batch.
+    """
+    return _source_flag_enabled(WAREHOUSE_SINKS_FLAG, team_id, source_type)
+
+
+def _source_flag_enabled(flag: str, team_id: int, source_type: str) -> bool:
     try:
         team = Team.objects.only("uuid", "organization_id").get(id=team_id)
     except Team.DoesNotExist:
@@ -55,7 +68,7 @@ def is_multi_destination_enabled(team_id: int, source_type: str) -> bool:
     try:
         return bool(
             posthoganalytics.feature_enabled(
-                WAREHOUSE_MULTI_DESTINATION_FLAG,
+                flag,
                 str(team.uuid),
                 groups={
                     "organization": str(team.organization_id),

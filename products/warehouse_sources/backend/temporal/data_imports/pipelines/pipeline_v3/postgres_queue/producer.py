@@ -20,6 +20,7 @@ import psycopg
 import structlog
 from structlog.types import FilteringBoundLogger
 
+from products.warehouse_sources.backend.sink_runs import RunSink
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import (
     ReplaceScopeRef,
     SyncTypeLiteral,
@@ -43,6 +44,28 @@ logger = structlog.get_logger(__name__)
 # usually a one-off blip.
 _CONNECT_MAX_ATTEMPTS = 3
 _CONNECT_RETRY_BACKOFF_SECONDS = 0.5
+
+_INSERT_COLUMNS = (
+    "team_id",
+    "schema_id",
+    "source_id",
+    "job_id",
+    "run_uuid",
+    "batch_index",
+    "s3_path",
+    "row_count",
+    "byte_size",
+    "is_final_batch",
+    "total_batches",
+    "total_rows",
+    "sync_type",
+    "cumulative_row_count",
+    "resource_name",
+    "is_resume",
+    "is_first_ever_sync",
+    "metadata",
+    "destination_ids",
+)
 
 
 def _connect_with_retry(database_url: str) -> psycopg.Connection:
@@ -108,6 +131,7 @@ class PostgresProducer:
         destination_ids: list[str] | None = None,
         external_destination_ids: list[str] | None = None,
         continued_job_ids: list[str] | None = None,
+        run_sinks: list[RunSink] | None = None,
     ) -> None:
         self._team_id = team_id
         self._job_id = job_id
@@ -139,6 +163,8 @@ class PostgresProducer:
 
         self._replace_scope: ReplaceScopeRef | None = None
         self._continued_job_ids: list[str] = list(continued_job_ids or [])
+        # One queue row per sink for each batch. Empty for a run without sink runs, which keeps one row.
+        self._run_sinks: list[RunSink] = list(run_sinks or [])
 
         with _queue_db_errors():
             self._conn = _connect_with_retry(database_url)
@@ -243,6 +269,9 @@ class PostgresProducer:
 
     def send_final_batch_for_resumed_run(self, run_uuid: str) -> None:
         """Append a final-only copy of the last queued batch from an earlier attempt."""
+        if self._run_sinks:
+            self._send_final_batch_for_resumed_run_per_sink(run_uuid)
+            return
         with _queue_db_errors():
             cursor = self._conn.execute(
                 f"""
@@ -268,6 +297,36 @@ class PostgresProducer:
             raise RuntimeError(f"Could not finalize resumed queue run {run_uuid}")
         self._batches_sent += 1
         self._logger.info("resumed_run_final_batch_inserted", run_uuid=run_uuid)
+
+    def _send_final_batch_for_resumed_run_per_sink(self, run_uuid: str) -> None:
+        """Copy the last queued row of each sink as its final row.
+
+        The earlier attempt may have queued rows with no sink id, from a worker that predates sinks.
+        Those count as one more group, and their copy completes every sink of the job.
+        """
+        columns = ", ".join(_INSERT_COLUMNS)
+        with _queue_db_errors():
+            cursor = self._conn.execute(
+                f"""
+        INSERT INTO {BATCH_TABLE} ({columns}, created_at)
+        SELECT
+            team_id, schema_id, source_id, job_id, run_uuid,
+            batch_index, s3_path, row_count, byte_size, TRUE,
+            batch_index + 1, cumulative_row_count, sync_type, cumulative_row_count,
+            resource_name, is_resume, is_first_ever_sync, metadata, destination_ids, now()
+        FROM (
+            SELECT DISTINCT ON (metadata->>'sink_id') *
+            FROM {BATCH_TABLE}
+            WHERE job_id = %(job_id)s AND run_uuid = %(run_uuid)s
+            ORDER BY metadata->>'sink_id', batch_index DESC, created_at DESC
+        ) last_rows
+                """,
+                {"job_id": self._job_id, "run_uuid": run_uuid},
+            )
+        if cursor.rowcount < 1:
+            raise RuntimeError(f"Could not finalize resumed queue run {run_uuid}")
+        self._batches_sent += 1
+        self._logger.info("resumed_run_final_batch_inserted", run_uuid=run_uuid, rows=cursor.rowcount)
 
     def send_batch_notification(
         self,
@@ -372,9 +431,33 @@ class PostgresProducer:
         if self._continued_job_ids:
             metadata["continued_job_ids"] = self._continued_job_ids
 
-        with _queue_db_errors():
-            self._conn.execute(
-                f"""
+        params: dict[str, Any] = {
+            "team_id": self._team_id,
+            "schema_id": self._schema_id,
+            "source_id": self._source_id,
+            "job_id": self._job_id,
+            "run_uuid": self._run_uuid,
+            "batch_index": batch_result.batch_index,
+            "s3_path": batch_result.s3_path,
+            "row_count": batch_result.row_count,
+            "byte_size": batch_result.byte_size,
+            "is_final_batch": is_final_batch,
+            "total_batches": total_batches,
+            "total_rows": total_rows,
+            "sync_type": self._sync_type,
+            "cumulative_row_count": cumulative_row_count,
+            "resource_name": self._resource_name,
+            "is_resume": self._is_resume,
+            "is_first_ever_sync": self._is_first_ever_sync,
+            "metadata": json.dumps(metadata),
+            "destination_ids": json.dumps(self._destination_ids),
+        }
+        if self._run_sinks:
+            self._insert_for_each_sink(params, metadata)
+        else:
+            with _queue_db_errors():
+                self._conn.execute(
+                    f"""
         INSERT INTO {BATCH_TABLE} (
             team_id, schema_id, source_id, job_id, run_uuid,
             batch_index, s3_path, row_count, byte_size, is_final_batch,
@@ -387,28 +470,8 @@ class PostgresProducer:
             %(resource_name)s, %(is_resume)s, %(is_first_ever_sync)s, %(metadata)s, %(destination_ids)s, now()
         )
                 """,
-                {
-                    "team_id": self._team_id,
-                    "schema_id": self._schema_id,
-                    "source_id": self._source_id,
-                    "job_id": self._job_id,
-                    "run_uuid": self._run_uuid,
-                    "batch_index": batch_result.batch_index,
-                    "s3_path": batch_result.s3_path,
-                    "row_count": batch_result.row_count,
-                    "byte_size": batch_result.byte_size,
-                    "is_final_batch": is_final_batch,
-                    "total_batches": total_batches,
-                    "total_rows": total_rows,
-                    "sync_type": self._sync_type,
-                    "cumulative_row_count": cumulative_row_count,
-                    "resource_name": self._resource_name,
-                    "is_resume": self._is_resume,
-                    "is_first_ever_sync": self._is_first_ever_sync,
-                    "metadata": json.dumps(metadata),
-                    "destination_ids": json.dumps(self._destination_ids),
-                },
-            )
+                    params,
+                )
 
         self._batches_sent += 1
         if is_final_batch:
@@ -424,6 +487,32 @@ class PostgresProducer:
                 "batch_inserted_to_postgres_queue",
                 batch_index=batch_result.batch_index,
                 is_final_batch=False,
+            )
+
+    def _insert_for_each_sink(self, params: dict[str, Any], metadata: dict[str, Any]) -> None:
+        """Queue the batch once per sink, in one statement, so no sink can miss a batch another one got.
+
+        The warehouse sink's row names no destination, which the loader reads as the warehouse write.
+        An external sink's row names only its own destination, which the loader reads as a delivery.
+        """
+        rows: list[dict[str, Any]] = []
+        for sink in self._run_sinks:
+            destination_ids = [sink.external_destination_id] if sink.external_destination_id else []
+            rows.append(
+                {
+                    **params,
+                    "metadata": json.dumps(
+                        {**metadata, "external_destination_ids": destination_ids, "sink_id": sink.sink_id}
+                    ),
+                    "destination_ids": json.dumps(destination_ids),
+                }
+            )
+        row_placeholder = "(" + ", ".join(["%s"] * len(_INSERT_COLUMNS)) + ", now())"
+        with _queue_db_errors():
+            self._conn.execute(
+                f"INSERT INTO {BATCH_TABLE} ({', '.join(_INSERT_COLUMNS)}, created_at) "
+                f"VALUES {', '.join([row_placeholder] * len(rows))}",
+                [row[column] for row in rows for column in _INSERT_COLUMNS],
             )
 
     def flush(self, timeout: Optional[float] = None) -> int:

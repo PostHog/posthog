@@ -23,6 +23,7 @@ from posthog.temporal.common.shutdown import ShutdownMonitor, WorkerShuttingDown
 
 from products.warehouse_sources.backend.models import external_data_schema as schema_models
 from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
+from products.warehouse_sources.backend.sink_runs import RunSink
 from products.warehouse_sources.backend.temporal.data_imports.cdc.source_manager import CONSOLIDATED_WRITE_MODE
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.common.extract import (
     finalize_desc_sort_incremental_value,
@@ -1422,6 +1423,18 @@ class TestCompanionJob:
         assert created.create.call_args.kwargs["destination_ids"] == []
         assert producer.call_args.kwargs["destination_ids"] == []
 
+    def test_the_companion_queues_one_row_per_batch(self) -> None:
+        # A companion job has no sink runs, so a batch routed to the parent's sinks would load history
+        # rows into the consolidated table's sinks.
+        pipeline = self._laned(self._both())
+        pipeline._run_sinks = [RunSink(sink_id="sink-1", external_destination_id=None)]
+        created = MagicMock()
+        created.create.return_value = MagicMock(id="companion-job")
+
+        producer = self._open(pipeline, pipeline._output_lanes[1], created)
+
+        assert producer.call_args.kwargs["run_sinks"] == []
+
 
 class TestSingleTableRunIsUntouched:
     """The base class is every non-lane source. Its staging path must not depend on lanes at all."""
@@ -2653,6 +2666,7 @@ class TestLoadedPrefixCursor:
         table_exists: bool = True,
         resumed_value: Any = None,
         external_destination_ids: list[str] | None = None,
+        run_sinks: list[RunSink] | None = None,
     ) -> PipelineV3:
         schema = ExternalDataSchema(
             name="users",
@@ -2704,11 +2718,20 @@ class TestLoadedPrefixCursor:
                     source=MagicMock(source_type="Postgres"),
                     table=None,
                     external_destination_ids=external_destination_ids or [],
+                    run_sinks=run_sinks or [],
                 ),
                 source_cursor_manager=MagicMock() if own_cursor else None,
                 incremental_checkpoints_allowed=checkpoints_allowed,
                 resumed_incremental_value=resumed_value,
             )
+
+    def test_the_producer_routes_to_the_runs_sinks(self) -> None:
+        sinks = [RunSink(sink_id="sink-1", external_destination_id=None)]
+        pipeline = self._pipeline(run_sinks=sinks)
+
+        args = pipeline._producer_args(MagicMock(), resource_name="users", cdc_write_mode=None)
+
+        assert args["run_sinks"] == sinks
 
     @staticmethod
     async def _held_cursors(pipeline: PipelineV3, batches: list[list[int]]) -> list[Any]:

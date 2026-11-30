@@ -54,6 +54,7 @@ from products.warehouse_sources.backend.models.external_data_source import Exter
 from products.warehouse_sources.backend.models.ssh_tunnel import SSHGatewayClosedBeforeBannerError
 from products.warehouse_sources.backend.models.table import DataWarehouseTable
 from products.warehouse_sources.backend.self_managed_access import AdoptionAccessError, adoption_access_error
+from products.warehouse_sources.backend.sink_runs import RunSink, run_sinks_for_job
 from products.warehouse_sources.backend.temporal.data_imports.destinations.enablement import (
     external_destination_ids_for,
 )
@@ -1032,6 +1033,8 @@ class ImportJobModels:
     # run's one async-safe ORM fetch: the pipeline is built inside an async activity, where
     # the same query raises `SynchronousOnlyOperation`.
     external_destination_ids: list[str] = dataclasses.field(default_factory=list)
+    # Where the producer sends each batch. Empty for a run without sink runs, which queues one row per batch.
+    run_sinks: list[RunSink] = dataclasses.field(default_factory=list)
 
 
 @database_sync_to_async_pool
@@ -1058,6 +1061,7 @@ def _get_models(
         source=source,
         table=table,
         external_destination_ids=external_destination_ids_for(job.team_id, list(job.destination_ids or [])),
+        run_sinks=run_sinks_for_job(job_id=str(job.id), team_id=job.team_id),
     )
 
 

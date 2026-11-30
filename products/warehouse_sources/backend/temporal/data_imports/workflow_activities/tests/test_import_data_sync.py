@@ -44,6 +44,7 @@ from products.warehouse_sources.backend.models.ssh_tunnel import (
 )
 from products.warehouse_sources.backend.models.table import DataWarehouseTable
 from products.warehouse_sources.backend.self_managed_access import ADOPTION_ACCESS_ERROR
+from products.warehouse_sources.backend.sink_runs import create_sink_runs, run_sinks_for_job
 from products.warehouse_sources.backend.temporal.data_imports.external_data_job import (
     IMPORT_NON_RETRYABLE_ERROR_TYPES,
     NEW_TABLE_NOT_READY_MESSAGE,
@@ -209,6 +210,21 @@ class TestGetModelsPrefetchesSource(BaseTest):
 
         with self.assertNumQueries(0):
             models.job.folder_path()
+
+    def test_carries_the_runs_sinks(self) -> None:
+        source = ExternalDataSource.objects.create(
+            source_id=str(uuid.uuid4()), connection_id=str(uuid.uuid4()), team=self.team, source_type="Stripe"
+        )
+        schema = ExternalDataSchema.objects.create(name="Invoice", team=self.team, source=source, sync_type_config={})
+        job = ExternalDataJob.objects.create(
+            team=self.team, pipeline=source, schema=schema, status=ExternalDataJob.Status.RUNNING
+        )
+        create_sink_runs(job_id=str(job.id), team_id=self.team.pk, schema_id=str(schema.id), destination_ids=[])
+
+        models = cast(Any, module._get_models).func(str(job.id))
+
+        assert models.run_sinks == run_sinks_for_job(job_id=str(job.id), team_id=self.team.pk)
+        assert [sink.external_destination_id for sink in models.run_sinks] == [None]
 
 
 _INCREMENTAL = ExternalDataSchema.SyncType.INCREMENTAL
