@@ -76,7 +76,7 @@ describe('AdventFlowStage', () => {
     })
 
     it.each([
-        [2, 'advent-hog-2', 'Door 2, open: Tim Glaser', ['Tim Glaser', 'Tim'], '2', 1],
+        [2, 'advent-hog-2', 'Door 2, open: Tim Glaser', ['Tim or James?', 'Tim'], '2', 1],
         [3, 'advent-door-3', 'Door 3, ready', ['Today'], '3Thu', 0],
         [4, 'advent-door-4', 'Door 4, opens December 4', [], '4Fri', 0],
         [21, 'advent-door-21', 'Door 21, opens December 21', ['Coffee or tea?'], '212 paths', 0],

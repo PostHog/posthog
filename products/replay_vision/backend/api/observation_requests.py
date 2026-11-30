@@ -26,7 +26,7 @@ from posthog.rate_limit import PersonalOrProjectSecretApiKeyRateThrottle, Projec
 from products.replay_vision.backend.api.cloud_only import ReplayVisionCloudOnly
 from products.replay_vision.backend.api.errors import ReplayVisionErrorSerializer
 from products.replay_vision.backend.api.observations import ScannerResultSerializer
-from products.replay_vision.backend.api.scanners import (
+from products.replay_vision.backend.api.scanners.action_schemas import (
     BulkObserveResultSerializer,
     InlineScanConfigSerializer,
     ScanOutcome,

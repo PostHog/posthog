@@ -300,6 +300,15 @@ export interface PatchedKnowledgeLibraryUpdateApi {
     is_default?: boolean
 }
 
+export interface KnowledgeLibraryAddSourcesApi {
+    /**
+     * Sources to add to this library. Sources already in it, and every other source in it, stay.
+     * @minItems 1
+     * @maxItems 1000
+     */
+    source_ids: string[]
+}
+
 export interface PlaygroundChatListApi {
     /** Playground chat id. */
     id: string

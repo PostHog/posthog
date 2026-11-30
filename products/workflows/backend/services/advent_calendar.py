@@ -1,6 +1,7 @@
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 
+from django.conf import settings
 from django.db import transaction
 from django.db.models import Count, Q
 
@@ -10,6 +11,7 @@ from products.workflows.backend.facade.contracts import (
     AdventCalendarDoorOpenResult,
     AdventCalendarQuestionResult,
     AdventCalendarShare,
+    AdventLinkPreview,
 )
 from products.workflows.backend.facade.enums import AdventCalendarDay, AdventCalendarOption
 from products.workflows.backend.models.advent_calendar_answer import AdventCalendarAnswer
@@ -27,6 +29,21 @@ ADVENT_CALENDAR_QUESTIONS: Mapping[AdventCalendarDay, tuple[AdventCalendarOption
 }
 
 
+def advent_link_preview() -> AdventLinkPreview:
+    return AdventLinkPreview(
+        title="A very merry PostHog",
+        description=(
+            "The Workflows advent calendar. Open each door on its day until December 24 "
+            "to collect a raffle ticket. Some doors ask a question."
+        ),
+        url="https://app.posthog.com/workflows/advent",
+        image_url=f"{settings.SITE_URL}/static/workflows/advent-link-preview.png",
+        image_alt="The closed doors of the Workflows advent calendar under the title A very merry PostHog",
+        image_width=1200,
+        image_height=630,
+    )
+
+
 def answer_advent_calendar(
     user_id: int, day: AdventCalendarDay, option: AdventCalendarOption
 ) -> list[AdventCalendarQuestionResult]:
@@ -42,11 +59,15 @@ def open_advent_calendar_door(
     with transaction.atomic():
         if not User.objects.select_for_update(no_key=True).filter(pk=user_id).exists():
             return None
-        door_open, _ = AdventCalendarDoorOpen.objects.get_or_create(
+        door_open, created = AdventCalendarDoorOpen.objects.get_or_create(
             user_id=user_id, day=day, defaults={"hoggy": hoggy, "utc_offset_minutes": utc_offset_minutes}
         )
+    ticket_days = advent_calendar_ticket_days(user_id)
     return AdventCalendarDoorOpenResult(
-        day=door_open.day, opened_at=door_open.opened_at, ticket_days=advent_calendar_ticket_days(user_id)
+        day=door_open.day,
+        opened_at=door_open.opened_at,
+        ticket_days=ticket_days,
+        ticket_earned=created and door_open.day in ticket_days,
     )
 
 

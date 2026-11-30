@@ -10,7 +10,7 @@ import { removeWorkflowRunTag } from './link-tags'
 import { carriesPreferencesToken } from './preferences-token-link'
 import { SesBounce, SesEventRecord, sanitizeSesField } from './ses-events'
 import { SnsEnvelope, SnsEnvelopeVerifier } from './sns-envelope'
-import { unquoteMailbox } from './suppressed-recipients'
+import { quoteMailbox, unquoteMailbox } from './suppressed-recipients'
 import {
     EmailTrackingCodeSigner,
     MESSAGE_CREATED_HEADER_NAME,
@@ -141,6 +141,40 @@ const toHeaderAddresses = (rec: SesEventRecord): Set<string> => mailboxAddresses
 const reachesToRecipient = (to: Set<string>, addresses: string[]): boolean =>
     addresses.some((address) => to.has(normalizeAddress(address)))
 
+const MAX_REPORTED_RECIPIENT_LENGTH = 512
+
+const decodedMailbox = (address: string): string | null => {
+    const decoded = unquoteMailbox(address)
+    return decoded && decoded === decoded.trimStart() ? decoded : null
+}
+
+const singleMailbox = (entry: string): string | null => {
+    const trimmed = entry.trimEnd()
+    if (!trimmed.endsWith('>')) {
+        return decodedMailbox(entry)
+    }
+    const parsed = addressparser(entry, { flatten: true })
+    if (parsed.length !== 1) {
+        return null
+    }
+    const { address } = parsed[0]
+    if (!trimmed.endsWith(`<${address}>`) || quoteMailbox(unquoteMailbox(address)) !== address) {
+        return null
+    }
+    return decodedMailbox(address)
+}
+
+const reportedMailbox = (entry: string): string | null =>
+    entry.length > MAX_REPORTED_RECIPIENT_LENGTH ? null : singleMailbox(entry)
+
+const singleMailboxes = (entries: string[]): Set<string> =>
+    new Set(entries.flatMap((entry) => singleMailbox(entry)?.toLowerCase() ?? []))
+
+const reportsToRecipient = (rec: SesEventRecord, entries: string[]): boolean => {
+    const to = singleMailboxes(rec.mail.commonHeaders?.to ?? [])
+    return entries.some((entry) => to.has(reportedMailbox(entry)?.toLowerCase() ?? ''))
+}
+
 const sesDeliveriesNotToRecipientCounter = new Counter({
     name: 'email_tracking_deliveries_not_to_recipient_total',
     help: 'SES Delivery records left out of email_delivered because they reached only cc or bcc recipients',
@@ -167,8 +201,11 @@ const sesRecipientsNotSentToCounter = new Counter({
 // SES reports a bounce or complaint recipient from the receiving server's report, which can name any address.
 // Only an address this send went to may change suppression state.
 export const sentToRecipients = <T extends { emailAddress: string }>(rec: SesEventRecord, recipients: T[]): T[] => {
-    const sentTo = mailboxAddresses(rec.mail.destination)
-    const kept = recipients.filter((r) => sentTo.has(normalizeAddress(r.emailAddress)))
+    const sentTo = singleMailboxes(rec.mail.destination)
+    const kept = recipients.flatMap((r) => {
+        const address = reportedMailbox(r.emailAddress)
+        return address !== null && sentTo.has(address.toLowerCase()) ? [{ ...r, emailAddress: address }] : []
+    })
     if (kept.length < recipients.length) {
         sesRecipientsNotSentToCounter.inc({ event_type: rec.eventType }, recipients.length - kept.length)
     }
@@ -185,15 +222,14 @@ export const sentToRecipients = <T extends { emailAddress: string }>(rec: SesEve
 const resolveEmailStatusUpdate = (
     rec: SesEventRecord
 ): Pick<SesEmailStatusUpdate, 'status' | 'reason' | 'timestamp'> | null => {
-    const to = toHeaderAddresses(rec)
     switch (rec.eventType) {
         case 'Delivery':
-            return reachesToRecipient(to, rec.delivery.recipients ?? [])
+            return reachesToRecipient(toHeaderAddresses(rec), rec.delivery.recipients ?? [])
                 ? { status: 'delivered', timestamp: rec.delivery.timestamp }
                 : null
         case 'Bounce':
-            return reachesToRecipient(
-                to,
+            return reportsToRecipient(
+                rec,
                 rec.bounce.bouncedRecipients.map((r) => r.emailAddress)
             )
                 ? {
@@ -205,8 +241,8 @@ const resolveEmailStatusUpdate = (
         case 'Complaint':
             // A "not-spam" feedback type corrects an earlier spam report, so it is not a complaint.
             return rec.complaint.complaintFeedbackType?.toLowerCase() !== 'not-spam' &&
-                reachesToRecipient(
-                    to,
+                reportsToRecipient(
+                    rec,
                     rec.complaint.complainedRecipients.map((r) => r.emailAddress)
                 )
                 ? { status: 'complained', timestamp: rec.complaint.timestamp }
@@ -829,7 +865,7 @@ export class SesWebhookHandler extends SnsEnvelopeVerifier {
             // last-recorded bounce (checked at the SQL layer), so an out-of-order delivery from an
             // older send can't erase a fresh bounce.
             if (suppressionAllowed && rec.eventType === 'Delivery') {
-                const emails = rec.delivery.recipients ?? rec.mail.destination ?? []
+                const emails = (rec.delivery.recipients ?? []).flatMap((entry) => reportedMailbox(entry) ?? [])
                 if (emails.length > 0) {
                     deliveredRecipients.push({
                         teamId,

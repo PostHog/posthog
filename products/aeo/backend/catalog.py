@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import time
 import uuid
+import hashlib
 import datetime as dt
+from typing import Any
 from urllib.parse import urlparse
 
+from django.core.cache import caches
 from django.db import connection
 from django.db.models import QuerySet
 from django.utils import timezone
@@ -15,6 +19,7 @@ import tldextract
 from posthog.dataclasses import frozen
 from posthog.models.scoping.manager import resolve_effective_team_id
 
+from products.aeo.backend import jev, shadow
 from products.aeo.backend.brand import SEGMENT_SQL, brand_names, branded_filter, names_brand, segment_sql_params
 from products.aeo.backend.engines import is_target_url, own_domains_key, target_position
 from products.aeo.backend.facade.contracts import (
@@ -31,6 +36,7 @@ from products.aeo.backend.facade.contracts import (
 )
 from products.aeo.backend.models import AEOBrand, AEOCheckCitation, AEOCitationCheck
 from products.aeo.backend.stored_results import bump_data_version_on_commit
+from products.ml_inference.backend.facade.contracts import DEFAULT_DECISION_MODEL
 
 # Community, review and media sites that engines cite for every topic. They are sources, not companies we compete with.
 PUBLISHER_DOMAINS = frozenset(
@@ -376,7 +382,12 @@ def competitor_candidates(team_id: int, *, limit: int) -> list[CompetitorCandida
             -max(row[1], row[2]),
             brands[row[0]].domain,
         ),
-    )[:limit]
+    )
+    decision_mode = jev.mode(team_id) if own else None
+    if decision_mode is not None:
+        ranked = _confirm_with_jev(
+            team_id, own, [(row, brands[row[0]]) for row in ranked], live=decision_mode == "live"
+        )
     return [
         CompetitorCandidate(
             brand_id=str(brand_id),
@@ -385,5 +396,69 @@ def competitor_candidates(team_id: int, *, limit: int) -> list[CompetitorCandida
             answers_naming=naming,
             answers_citing=citing,
         )
-        for brand_id, naming, citing in ranked
+        for brand_id, naming, citing in ranked[:limit]
     ]
+
+
+# Asking about more brands than this per read costs more model time than the page saves a person.
+MAX_BRANDS_TO_CONFIRM = 48
+LIVE_DEADLINE_SECONDS = 8
+LIVE_VERDICT_TTL_SECONDS = 24 * 60 * 60
+LIVE_FAILURE_COOLDOWN_SECONDS = 5 * 60
+
+
+def _confirm_with_jev(team_id: int, own: list[str], rows: list[tuple[Any, AEOBrand]], *, live: bool) -> list[Any]:
+    """The rows Jev calls competitors when `live`, else every row, and a shadow run queued over the brands asked."""
+    asked = rows[:MAX_BRANDS_TO_CONFIRM]
+    brands = [jev.BrandInput(name=brand.name, domain=brand.domain) for _, brand in asked]
+    own_name = AEOBrand.objects.for_team(team_id).filter(domain=own[0]).values_list("name", flat=True).first()
+    site = {"site": own[0][:200], "brand": (own_name or "unknown")[:200]}
+    verdicts = {brand.domain: True for brand in brands}
+    live_model = shadow.HEURISTIC
+    if live and brands:
+        probabilities = jev.with_fallback(
+            lambda: _live_probabilities(team_id, site, brands),
+            lambda: None,
+            team_id=team_id,
+            feature=jev.COMPETITOR_FEATURE,
+        )
+        if probabilities is not None:
+            live_model = DEFAULT_DECISION_MODEL
+            verdicts = {domain: p >= jev.COMPETITOR_PROBABILITY for domain, p in probabilities.items()}
+            rows = [(row, brand) for row, brand in asked if verdicts[brand.domain]]
+    shadow.queue(team_id, site, brands, live_model, verdicts)
+    return [row for row, _ in rows]
+
+
+def _live_probabilities(team_id: int, site: dict[str, str], brands: list[jev.BrandInput]) -> dict[str, float]:
+    """Jev's probability per domain. A verdict is reused for a day and the read gives the model a few seconds, so
+    the page never waits long on it. One read per team asks at a time, and a failed ask holds the others off for a
+    while; a read that does not ask shows the heuristic list."""
+    cache = caches[shadow.SUGGESTION_CACHE_ALIAS]
+    # A verdict is about this site: a project that changes its own brand is asked again.
+    site_key = hashlib.sha256(f"{site['site']}\n{site['brand']}".encode()).hexdigest()[:16]
+    keys = {brand.domain: f"aeo_jev_competitor:{team_id}:{site_key}:{brand.domain}" for brand in brands}
+    cached = cache.get_many(list(keys.values()))
+    known = {domain: cached[key] for domain, key in keys.items() if key in cached}
+    asked = [brand for brand in brands if brand.domain not in known]
+    if not asked:
+        return known
+    in_flight_key, cooldown_key = f"aeo_jev_live_asking:{team_id}", f"aeo_jev_live_cooldown:{team_id}"
+    if cache.get(cooldown_key) or not cache.add(in_flight_key, 1, timeout=LIVE_DEADLINE_SECONDS + 5):
+        raise LiveDecisionBusy
+    try:
+        deadline = time.monotonic() + LIVE_DEADLINE_SECONDS
+        found = jev.competitor_probabilities(team_id, site, asked, role="live", deadline=deadline)
+    except Exception:
+        cache.set(cooldown_key, 1, timeout=LIVE_FAILURE_COOLDOWN_SECONDS)
+        raise
+    finally:
+        cache.delete(in_flight_key)
+    fresh = {brand.domain: probability for brand, probability in zip(asked, found)}
+    cache.set_many({keys[domain]: p for domain, p in fresh.items()}, timeout=LIVE_VERDICT_TTL_SECONDS)
+    known.update(fresh)
+    return known
+
+
+class LiveDecisionBusy(Exception):
+    """Another read of the team is asking the model, or a recent ask failed."""
