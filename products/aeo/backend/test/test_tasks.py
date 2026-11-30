@@ -238,6 +238,24 @@ def test_pending_pass_sweep_stores_no_view_when_nothing_changed(team: Team) -> N
     assert [q["sql"] for q in queries.captured_queries if "posthog_aeo_citation_check" in q["sql"]] != []
 
 
+@pytest.mark.parametrize("state", ["enabled", "flag_off", "ai_not_approved", "org_deactivated"])
+def test_a_queued_pending_pass_starts_only_while_the_team_still_passes_the_gate(team: Team, state: str) -> None:
+    create_citation_check(team, "example")
+    AEOCitationCheck.objects.for_team(team.id).update(prompt_branded=None)
+    if state == "ai_not_approved":
+        Organization.objects.filter(id=team.organization_id).update(is_ai_data_processing_approved=False)
+    elif state == "org_deactivated":
+        Organization.objects.filter(id=team.organization_id).update(is_active=False)
+
+    with (
+        patch.object(tasks, "feature_enabled_or_false", return_value=state != "flag_off"),
+        patch.object(tasks.recompute_aeo_own_citations_task, "delay") as reconcile,
+    ):
+        tasks.start_pending_aeo_passes_for_team_task(team.id)
+
+    assert [call.args for call in reconcile.call_args_list] == ([(team.id,)] if state == "enabled" else [])
+
+
 def test_lease_renewal_survives_a_redis_blip_and_stops_the_run_once_the_lease_is_lost(monkeypatch) -> None:
     monkeypatch.setattr(tasks, "RUN_LEASE_RENEW_SECONDS", 0.001)
     lease = Mock()

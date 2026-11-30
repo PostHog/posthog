@@ -148,7 +148,13 @@ def start_pending_aeo_passes_task() -> None:
 @shared_task(ignore_result=True, queue=CeleryQueue.LONG_RUNNING.value)
 @skip_team_scope_audit  # Team is the tenant; the reads go through AEOCitationCheck.objects.for_team
 def start_pending_aeo_passes_for_team_task(team_id: int) -> None:
-    _start_pending_pass(team_id)
+    try:
+        team = Team.objects.select_related("organization").get(id=team_id)
+    except Team.DoesNotExist:
+        return
+    # The task can wait in the queue behind long runs, so the gate may have closed since the beat checked it.
+    if citation_tracking_enabled(team):
+        _start_pending_pass(team.id)
 
 
 @shared_task(ignore_result=True, queue=CeleryQueue.LONG_RUNNING.value)
