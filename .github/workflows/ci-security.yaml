@@ -625,8 +625,8 @@ jobs:
             # A pull request scans only the files it changes. The rule is intrafile and its counts are
             # per file, so a file the diff leaves alone cannot move its own count, and the scan is
             # the whole 4-tree walk on every devex pull request otherwise. The target list is
-            # intersected with `semgrep --x-ls` so the rule's own `paths:` exclusions still decide
-            # what it looks at: a file named on semgrep's command line bypasses them. A pull request
+            # intersected with `semgrep --x-ls` to ensure changed targets are git-tracked, while
+            # the rule's own `paths:` filters are evaluated by semgrep during the scan. A pull request
             # that edits a rule keeps the whole-tree scan, because an edited rule can match code the
             # pull request does not touch.
             - name: Integration model ratchet (blocking)
@@ -664,9 +664,9 @@ jobs:
                           else
                               grep -E '\.py$' "$diff_all" > "$changed" || true
                               ls_targets="$RUNNER_TEMP/ratchet-ls"
-                              # `--x-ls` lists what the rule's own `paths:` filters let through. A
-                              # file named on semgrep's command line bypasses them, so the changed
-                              # files are cut down to this list rather than handed over as they are.
+                              # `--x-ls` lists git-tracked targets before rule-specific filtering.
+                              # The changed files are intersected with this list to confirm they
+                              # exist in git, while the rule's own `paths:` filters run during scan.
                               if docker run --rm -v "${{ github.workspace }}:/src" -w /src \
                                     -e SEMGREP_ENABLE_VERSION_CHECK=false \
                                     ${{ env.SEMGREP_IMAGE }} \
