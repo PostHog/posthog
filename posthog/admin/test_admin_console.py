@@ -1,4 +1,5 @@
 import re
+import json
 from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import replace
@@ -65,6 +66,7 @@ from posthog.admin.console.results import (
     CACHE_ALIAS as RESULTS_CACHE_ALIAS,
     KEY_COOKIE,
     KEY_PREFIX as RESULTS_KEY_PREFIX,
+    OperationResult,
     ResultCodec,
 )
 from posthog.admin.console.tools import (
@@ -91,10 +93,12 @@ from posthog.admin.console.tools import (
     TableSelect,
     ToolOperation,
     ToolPlace,
+    paginate,
+    paginate_facade,
 )
 from posthog.admin.console.urls import moved_url_patterns
 from posthog.admin.console.user_panels import is_acting_as
-from posthog.admin.console.views import _offered_operations
+from posthog.admin.console.views import OperationTarget, _offered_operations
 from posthog.csp_middleware import CSPMiddleware
 from posthog.helpers.impersonation import Impersonation
 from posthog.middleware import IMPERSONATION_READ_ONLY_SESSION_KEY, IMPERSONATION_REASON_SESSION_KEY
@@ -112,6 +116,10 @@ from posthog.models.team.team import Team
 from posthog.models.tophog.queries import TopHogFilterOptions
 from posthog.models.user import User, UserType
 from posthog.models.utils import generate_random_token_personal, hash_key_value, mask_key_value
+from posthog.paging import (
+    Page as FacadePage,
+    PageRequest,
+)
 from posthog.session.models import Session
 from posthog.session_recordings.models.session_recording_event import SessionRecordingViewed
 from posthog.test.api_keys import create_project_secret_api_key
@@ -789,6 +797,68 @@ class TestAdminConsoleLongFacts(SimpleTestCase):
 
         assert ("Show all" in html) == collapsed
         assert fact.value in html
+
+
+class TestAdminConsolePaging(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("first_page", "", [0, 1], 1, None, "?status=open&status=draft&page=2"),
+            ("past_the_end", "&page=99", [4], 3, "?status=open&status=draft&page=2", None),
+            ("not_a_number", "&page=x", [0, 1], 1, None, "?status=open&status=draft&page=2"),
+        ]
+    )
+    def test_a_page_keeps_its_filters_and_never_shows_rows_of_another_page(
+        self, _name: str, page_query: str, rows: list[int], number: int, previous_url: str | None, next_url: str | None
+    ) -> None:
+        request = RequestFactory().get(f"/admin/console/tools/report/?status=open&status=draft{page_query}")
+
+        paged = paginate(request, range(5), noun="team", per_page=2)
+
+        assert paged.rows == rows
+        assert paged.paging == Paging(
+            number=number, num_pages=3, summary="5 teams", previous_url=previous_url, next_url=next_url
+        )
+
+    @parameterized.expand(
+        [
+            ("first_page", "", [0, 1], 1),
+            ("past_the_end", "?page=99", [4], 3),
+            ("past_any_offset", "?page=99999999999999999999", [4], 3),
+        ]
+    )
+    def test_a_facade_page_past_the_end_shows_the_last_page(
+        self, _name: str, query: str, rows: list[int], number: int
+    ) -> None:
+        def fetch(page: PageRequest) -> FacadePage[int]:
+            assert page.offset < 2**63, "the offset would overflow a Postgres bigint"
+            return FacadePage(results=list(range(5))[page.offset : page.offset + page.limit], count=5)
+
+        paged = paginate_facade(RequestFactory().get(f"/{query}"), fetch, noun="team", per_page=2)
+
+        assert paged.rows == rows
+        assert paged.paging is not None and paged.paging.number == number
+
+    def test_an_empty_list_has_no_pager(self) -> None:
+        assert paginate(RequestFactory().get("/"), [], noun="team").paging is None
+
+
+class TestAdminConsoleResultCodec(SimpleTestCase):
+    def test_a_result_stored_by_a_newer_pod_opens_without_the_fields_this_pod_lacks(self) -> None:
+        target = OperationTarget(
+            kicker="This runs on",
+            title="Hedgebox",
+            badge="Team",
+            subtitle="",
+            back_url="/",
+            breadcrumbs=(),
+            is_record=True,
+        )
+        page = Page(blocks=(Notice(text="Rolled 2 keys."),))
+        result = OperationResult(actor_id=1, operation_label="Roll keys", target=target, page=page)
+        stored = json.loads(ResultCodec.dumps(result))
+        stored["page"]["blocks"][0]["added_in_a_later_release"] = "ignored"
+
+        assert ResultCodec.loads(json.dumps(stored).encode()) == result
 
 
 class TestAdminConsoleFormField(SimpleTestCase):
