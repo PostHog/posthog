@@ -240,7 +240,7 @@ jobs:
                       # Consumed as a file list (react_doctor_files) by the React Doctor check.
                       # Deleted files are left out because oxlint fails on a path that is gone.
                       react_doctor:
-                          - added|modified|renamed: ['frontend/src/**/*.tsx', 'products/*/frontend/**/*.tsx']
+                          - added|modified|renamed: ['frontend/src/**/*.{ts,tsx}', 'products/*/frontend/**/*.{ts,tsx}']
                       react_doctor_config:
                           - '.oxlintrc.react-doctor.json'
                       frontend:
@@ -613,7 +613,9 @@ jobs:
             # slower per file. The repository-wide oxlint step above stays without it.
             # Every rule it enables reads one file and passes on the whole tree, so checking the
             # files a pull request changes is enough, unless the rule list itself changes.
-            - name: Check changed TSX files with React Doctor
+            # Test and story files are excluded in the config, so a list holding only those is
+            # not an error.
+            - name: Check changed frontend files with React Doctor
               if: github.event_name == 'pull_request' && (needs.changes.outputs.react_doctor_files != '' || needs.changes.outputs.react_doctor_config == 'true')
               env:
                   CHANGED_FILES: ${{ needs.changes.outputs.react_doctor_files }}
@@ -621,11 +623,12 @@ jobs:
               run: |
                   config=.oxlintrc.react-doctor.json
                   if [ "$CONFIG_CHANGED" = "true" ]; then
-                      git ls-files -z -- ':(glob)frontend/src/**/*.tsx' ':(glob)products/*/frontend/**/*.tsx' \
-                          | xargs -0 -r pnpm exec oxlint -c "$config"
+                      git ls-files -z -- ':(glob)frontend/src/**/*.ts' ':(glob)frontend/src/**/*.tsx' \
+                          ':(glob)products/*/frontend/**/*.ts' ':(glob)products/*/frontend/**/*.tsx' \
+                          | xargs -0 -r pnpm exec oxlint -c "$config" --no-error-on-unmatched-pattern
                   else
                       # xargs re-parses paths-filter's escape format, keeping escaped paths whole.
-                      printf '%s' "$CHANGED_FILES" | xargs -r pnpm exec oxlint -c "$config"
+                      printf '%s' "$CHANGED_FILES" | xargs -r pnpm exec oxlint -c "$config" --no-error-on-unmatched-pattern
                   fi
 
             # Oxlint has no cyclomatic complexity rule. Warn-only while the backlog

@@ -15,11 +15,11 @@ Hence the explicit separation between the data and view layers.
 
 #### Performance lint
 
-Changed `.tsx` files under `frontend/src` and `products/*/frontend` are checked with [React Doctor](https://react.doctor)'s performance rules on commit and in frontend CI. The rules live in `.oxlintrc.react-doctor.json`, separate from `.oxlintrc.json`, because loading the plugin makes oxlint several times slower per file.
+Changed `.ts` and `.tsx` files under `frontend/src` and `products/*/frontend` are checked with [React Doctor](https://react.doctor)'s performance rules on commit and in frontend CI. The rules live in `.oxlintrc.react-doctor.json`, separate from `.oxlintrc.json`, because loading the plugin makes oxlint several times slower per file.
 
 To check files yourself, run `pnpm exec oxlint -c .oxlintrc.react-doctor.json <files>`.
 
-Only rules that pass on the whole codebase are enabled. Before you enable another rule, fix or suppress its existing findings. A change to the config makes CI check every frontend `.tsx` file.
+Only rules that pass on the whole codebase are enabled. Before you enable another rule, fix or suppress its existing findings. A change to the config makes CI check every frontend file. Test and story files are excluded.
 
 #### General tips
 

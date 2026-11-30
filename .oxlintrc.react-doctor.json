@@ -4,6 +4,7 @@
     "categories": {
         "correctness": "off"
     },
+    "ignorePatterns": ["**/*.test.ts", "**/*.test.tsx", "**/*.stories.ts", "**/*.stories.tsx"],
     "jsPlugins": [
         {
             "name": "react-doctor",
