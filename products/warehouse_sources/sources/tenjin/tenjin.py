@@ -6,18 +6,26 @@ from urllib.parse import urlencode
 import requests
 
 from products.warehouse_sources.sources.sdk import (
+    ClientConfig,
     JSONResponsePaginator,
     Resource,
     RESTAPIConfig,
     ResumableSourceManager,
     SourceResponse,
     SyncWindow,
+    flatten_jsonapi,
     frozen,
     make_tracked_session,
     redact_literal_values,
     rest_api_resource,
 )
-from products.warehouse_sources.sources.tenjin.settings import DEFAULT_LOOKBACK_DAYS, TENJIN_REPORTS, TenjinReportConfig
+from products.warehouse_sources.sources.tenjin.settings import (
+    CAMPAIGNS,
+    CAMPAIGNS_PATH,
+    DEFAULT_LOOKBACK_DAYS,
+    TENJIN_REPORTS,
+    TenjinReportConfig,
+)
 
 TENJIN_BASE_URL = "https://api.tenjin.com/v2"
 # First sync backfill depth. Attribution platforms rarely keep report data useful beyond this.
@@ -105,6 +113,24 @@ def rejected_request_message(response: requests.Response, api_key: str) -> str:
     return f"{REJECTED_REQUEST_MESSAGE}: {redact_literal_values(detail, (api_key,)).strip()[:ERROR_DETAIL_LIMIT]}"
 
 
+def _client_config(api_key: str) -> ClientConfig:
+    return {
+        "base_url": TENJIN_BASE_URL,
+        "auth": {
+            "type": "bearer",
+            "token": api_key,
+        },
+        "paginator": JSONResponsePaginator(next_url_path="links.next"),
+        # `links.next` is response-controlled; pin every paginated/resumed request to the
+        # Tenjin API host and refuse redirects, so a tampered next link can't carry the
+        # bearer token off-host.
+        "allowed_hosts": [],
+        "allow_redirects": False,
+        # The client ignores Tenjin's X-Retry-After, so the backoff must outlast its one-minute limit.
+        "max_retries": 7,
+    }
+
+
 def _report_config(
     api_key: str,
     endpoint: str,
@@ -113,21 +139,7 @@ def _report_config(
     should_use_incremental_field: bool,
 ) -> RESTAPIConfig:
     return {
-        "client": {
-            "base_url": TENJIN_BASE_URL,
-            "auth": {
-                "type": "bearer",
-                "token": api_key,
-            },
-            "paginator": JSONResponsePaginator(next_url_path="links.next"),
-            # `links.next` is response-controlled; pin every paginated/resumed request to the
-            # Tenjin API host and refuse redirects, so a tampered next link can't carry the
-            # bearer token off-host.
-            "allowed_hosts": [],
-            "allow_redirects": False,
-            # The client ignores Tenjin's X-Retry-After, so the backoff must outlast its one-minute limit.
-            "max_retries": 7,
-        },
+        "client": _client_config(api_key),
         "resource_defaults": {
             "write_disposition": {
                 "disposition": "merge",
@@ -161,6 +173,55 @@ def _report_config(
     }
 
 
+def _campaigns_config(api_key: str) -> RESTAPIConfig:
+    return {
+        "client": _client_config(api_key),
+        "resource_defaults": {"write_disposition": "replace"},
+        "resources": [
+            {
+                "name": CAMPAIGNS,
+                "table_name": CAMPAIGNS,
+                "endpoint": {
+                    "data_selector": "data",
+                    "path": CAMPAIGNS_PATH,
+                    "params": {"per_page": PER_PAGE},
+                },
+                "data_map": flatten_jsonapi,
+                "table_format": "delta",
+            }
+        ],
+    }
+
+
+def campaigns_source(
+    api_key: str,
+    team_id: int,
+    job_id: str,
+    resumable_source_manager: ResumableSourceManager[TenjinResumeConfig],
+) -> SourceResponse:
+    resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
+    next_url = resume.next_url if resume is not None else None
+
+    def save_checkpoint(state: Optional[dict[str, Any]]) -> None:
+        if state and state.get("next_url"):
+            resumable_source_manager.save_state(TenjinResumeConfig(next_url=str(state["next_url"])))
+
+    resource = rest_api_resource(
+        _campaigns_config(api_key),
+        team_id,
+        job_id,
+        None,
+        resume_hook=save_checkpoint,
+        initial_paginator_state={"next_url": next_url} if next_url else None,
+    )
+
+    return SourceResponse(
+        name=CAMPAIGNS,
+        items=lambda: resource,
+        primary_keys=["id"],
+    )
+
+
 def tenjin_source(
     api_key: str,
     endpoint: str,
@@ -170,6 +231,9 @@ def tenjin_source(
     db_incremental_field_last_value: Optional[Any],
     should_use_incremental_field: bool = False,
 ) -> SourceResponse:
+    if endpoint == CAMPAIGNS:
+        return campaigns_source(api_key, team_id, job_id, resumable_source_manager)
+
     report = TENJIN_REPORTS.get(endpoint)
     if report is None:
         raise ValueError(f"Unknown Tenjin report: {endpoint}")

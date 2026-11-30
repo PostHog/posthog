@@ -200,6 +200,67 @@ class TestPaginationAndResume:
         assert str(result.raised) == expected
 
 
+def _campaigns_page(campaign_ids: list[str], next_url: str | None = None) -> ScriptedResponse:
+    links: dict[str, str] = {"self": f"{TENJIN_BASE_URL}/campaigns"}
+    if next_url:
+        links["next"] = next_url
+    return ScriptedResponse(
+        json={
+            "data": [
+                {
+                    "id": campaign_id,
+                    "type": "campaign",
+                    "attributes": {"channel_id": 3, "name": f"Campaign {campaign_id}", "hidden": False},
+                }
+                for campaign_id in campaign_ids
+            ],
+            "links": links,
+            "meta": {"count": len(campaign_ids), "per_page": 1000},
+        }
+    )
+
+
+class TestCampaigns:
+    def test_walks_every_page_and_lifts_attributes_into_the_row(self) -> None:
+        next_url = f"{TENJIN_BASE_URL}/campaigns?page=2&per_page=1000"
+        result = _drive(
+            [_campaigns_page(["c-1", "c-2"], next_url=next_url), _campaigns_page(["c-3"])],
+            endpoint="campaigns",
+        )
+
+        assert result.raised is None
+        assert [row["id"] for row in result.rows] == ["c-1", "c-2", "c-3"]
+        assert result.rows[0]["name"] == "Campaign c-1"
+        assert result.rows[0]["channel_id"] == 3
+        assert "attributes" not in result.rows[0]
+        assert result.requests[0].path.endswith("/v2/campaigns")
+        assert result.requests[0].param("per_page") == "1000"
+        assert result.requests[0].param("start_date") is None
+        assert result.requests[1].param("page") == "2"
+        response = result.response
+        assert response is not None
+        assert response.primary_keys == ["id"]
+
+    def test_failed_page_leaves_a_resume_point_at_that_page(self) -> None:
+        next_url = f"{TENJIN_BASE_URL}/campaigns?page=2&per_page=1000"
+        result = _drive(
+            [_campaigns_page(["c-1"], next_url=next_url), ScriptedResponse(status=400, json={"error": "Invalid"})],
+            endpoint="campaigns",
+        )
+
+        assert result.final_state == TenjinResumeConfig(next_url=next_url)
+
+    def test_resume_starts_at_the_saved_page(self) -> None:
+        saved_url = f"{TENJIN_BASE_URL}/campaigns?page=4&per_page=1000"
+
+        result = _drive(
+            [_campaigns_page(["c-9"])], endpoint="campaigns", resume_state=TenjinResumeConfig(next_url=saved_url)
+        )
+
+        assert result.params("page") == ["4"]
+        assert [row["id"] for row in result.rows] == ["c-9"]
+
+
 class TestTenjinSourceResponse:
     def test_unknown_report_raises(self) -> None:
         result = _drive([], endpoint="nope")

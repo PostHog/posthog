@@ -59,7 +59,7 @@ class TenjinSource(ResumableSource[TenjinSourceConfig, TenjinResumeConfig]):
     def get_non_retryable_errors(self) -> dict[str, str | None]:
         return {
             "401 Client Error: Unauthorized for url: https://api.tenjin.com": "Tenjin rejected your access token. Generate a new token under Automate > API Access Tokens in the Tenjin dashboard and reconnect.",
-            "403 Client Error: Forbidden for url: https://api.tenjin.com": "Tenjin denied access. Check that your access token is valid and has the Reporting Metrics API permission.",
+            "403 Client Error: Forbidden for url: https://api.tenjin.com": "Tenjin denied access. Check that your access token is valid and has the Reporting Metrics API permission. The campaigns table also needs the Campaign Management API permission.",
             # A 400 means the report request itself is invalid (unknown metric or group_by). The
             # request shape is fixed per table, so retrying it identically can never succeed.
             REJECTED_REQUEST_MESSAGE: None,
@@ -131,9 +131,9 @@ class TenjinSource(ResumableSource[TenjinSourceConfig, TenjinResumeConfig]):
             label="Tenjin",
             caption="""Enter your Tenjin API access token to pull daily user-acquisition spend, ad revenue, and SKAdNetwork reports into the PostHog Data warehouse.
 
-Generate a token in the Tenjin dashboard under Automate > API Access Tokens. The token must have the Reporting Metrics API permission.
+Generate a token in the Tenjin dashboard under Automate > API Access Tokens. The token must have the Reporting Metrics API permission. The campaigns table also needs the Campaign Management API permission.
 
-Tenjin's Reporting Metrics API returns metrics aggregated per day, so these tables are daily time series rather than user-level events.""",
+Tenjin's Reporting Metrics API returns metrics aggregated per day, so the report tables are daily time series rather than user-level events.""",
             iconPath="/static/services/tenjin.png",
             docsUrl="https://posthog.com/docs/cdp/sources/tenjin",
             releaseStatus=ReleaseStatus.GA,
