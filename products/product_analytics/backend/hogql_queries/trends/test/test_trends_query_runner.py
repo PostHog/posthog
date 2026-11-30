@@ -96,7 +96,7 @@ from products.feature_flags.backend.facade.enums import FlagEvaluationsMode
 from products.feature_flags.backend.models.organization_feature_flags_config import OrganizationFeatureFlagsConfig
 from products.product_analytics.backend.hogql_queries.trends.trends_query_runner import (
     TrendsQueryRunner,
-    pick_in_cohort_via,
+    is_multi_cohort_breakdown,
 )
 
 
@@ -1595,7 +1595,7 @@ class TestTrendsQueryRunner(ClickhouseTestMixin, APIBaseTest):
     )
     def test_multiple_cohort_breakdown_cohort_mode_with_not_in_cohort_filter(
         self, filter_location: str, expected_mode: InCohortVia
-    ):
+    ) -> None:
         cohort_a, cohort_b, not_in_cohort = self._create_not_in_cohort_breakdown_cohorts(calculate=False)
         if filter_location == "test_account_filters":
             self.team.test_account_filters = [not_in_cohort]
@@ -1628,7 +1628,7 @@ class TestTrendsQueryRunner(ClickhouseTestMixin, APIBaseTest):
     @parameterized.expand([("no_formula", None, 1), ("formula", "A+B", 2)])
     def test_multiple_cohort_breakdown_with_not_in_cohort_filter(
         self, _name: str, formula: str | None, multiplier: int
-    ):
+    ) -> None:
         self._create_test_events()
         cohort_a, cohort_b, not_in_cohort = self._create_not_in_cohort_breakdown_cohorts(calculate=True)
 
@@ -8607,46 +8607,18 @@ class TestTrendsQueryRunnerParallelExecution(ClickhouseTestMixin, APIBaseTest):
         self.assertEqual(response.results, [])
 
 
-class TestPickInCohortVia(SimpleTestCase):
+class TestIsMultiCohortBreakdown(SimpleTestCase):
     @parameterized.expand(
         [
-            ("no_breakdown", None, [], InCohortVia.AUTO),
-            (
-                "event_breakdown",
-                BreakdownFilter(breakdown_type=BreakdownType.EVENT, breakdown="$browser"),
-                [],
-                InCohortVia.AUTO,
-            ),
-            ("one_cohort", BreakdownFilter(breakdown_type=BreakdownType.COHORT, breakdown=[1]), [], InCohortVia.AUTO),
-            (
-                "all_users_cohort",
-                BreakdownFilter(breakdown_type=BreakdownType.COHORT, breakdown=[1, "all"]),
-                [],
-                InCohortVia.AUTO,
-            ),
-            (
-                "two_cohorts",
-                BreakdownFilter(breakdown_type=BreakdownType.COHORT, breakdown=[1, 2]),
-                [[{"type": "cohort", "value": 3, "operator": "in"}]],
-                InCohortVia.LEFTJOIN_CONJOINED,
-            ),
-            (
-                "two_cohorts_with_not_in_cohort",
-                BreakdownFilter(breakdown_type=BreakdownType.COHORT, breakdown=[1, 2]),
-                [[], [{"type": "cohort", "value": 3, "operator": "not_in"}]],
-                InCohortVia.AUTO,
-            ),
+            ("no_breakdown", None, False),
+            ("event_breakdown", BreakdownFilter(breakdown_type=BreakdownType.EVENT, breakdown="$browser"), False),
+            ("single_cohort", BreakdownFilter(breakdown_type=BreakdownType.COHORT, breakdown=1), False),
+            ("one_cohort_in_list", BreakdownFilter(breakdown_type=BreakdownType.COHORT, breakdown=[1]), False),
+            ("all_users_cohort", BreakdownFilter(breakdown_type=BreakdownType.COHORT, breakdown=[1, "all"]), False),
+            ("two_cohorts", BreakdownFilter(breakdown_type=BreakdownType.COHORT, breakdown=[1, 2]), True),
         ]
     )
-    def test_pick_in_cohort_via(
-        self, _name: str, breakdown_filter: BreakdownFilter | None, cohort_filters: list, expected: InCohortVia
+    def test_is_multi_cohort_breakdown(
+        self, _name: str, breakdown_filter: BreakdownFilter | None, expected: bool
     ) -> None:
-        assert pick_in_cohort_via(breakdown_filter, cohort_filters) == expected
-
-    def test_reads_no_filter_source_after_a_not_in_cohort(self) -> None:
-        def cohort_filters():
-            yield [{"type": "cohort", "value": 3, "operator": "not_in"}]
-            raise AssertionError("read a source after the decision was known")
-
-        breakdown_filter = BreakdownFilter(breakdown_type=BreakdownType.COHORT, breakdown=[1, 2])
-        assert pick_in_cohort_via(breakdown_filter, cohort_filters()) == InCohortVia.AUTO
+        assert is_multi_cohort_breakdown(breakdown_filter) is expected
