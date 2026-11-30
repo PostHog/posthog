@@ -274,8 +274,18 @@ def _recommendation_key(row: dict[str, Any]) -> str:
         column: value
         for column, value in row.items()
         if column
-        in ("service", "account_scope", "lookback_period_in_days", "term_in_years", "payment_option", "account_id")
-        or column.startswith(("service_specification_", "instance_details_", "reserved_capacity_details_"))
+        in (
+            "service",
+            "savings_plans_type",
+            "account_scope",
+            "lookback_period_in_days",
+            "term_in_years",
+            "payment_option",
+            "account_id",
+        )
+        or column.startswith(
+            ("service_specification_", "instance_details_", "reserved_capacity_details_", "savings_plans_details_")
+        )
     }
     return hashlib.sha256(json.dumps(identity, sort_keys=True, default=str).encode()).hexdigest()
 
@@ -285,8 +295,11 @@ def _record_rows(
 ) -> list[dict[str, Any]]:
     base = _slice_column(endpoint_config, slice_key)
     base.update(flatten_nested(body.get("Metadata") or {}, prefix="metadata"))
+    records = body.get(endpoint_config.result_key) or []
+    if isinstance(records, dict):
+        records = [records]
     rows: list[dict[str, Any]] = []
-    for record in body.get(endpoint_config.result_key) or []:
+    for record in records:
         if endpoint_config.detail_member is None:
             rows.append({**base, **flatten_nested(record)})
             continue
@@ -298,7 +311,7 @@ def _record_rows(
                     key: value
                     for key, value in record.items()
                     # The summary totals the details, which are already rows of their own.
-                    if key not in (endpoint_config.detail_member, "RecommendationSummary")
+                    if key not in (endpoint_config.detail_member, endpoint_config.summary_member)
                 },
             ),
         }
@@ -432,7 +445,7 @@ VALIDATION_ERROR_MESSAGES: dict[str, str] = {
     "InvalidSignatureException": "AWS rejected the request signature. If you are using temporary credentials, the session token has expired.",
     "IncompleteSignatureException": "AWS rejected the request signature. The access key ID or secret access key may have extra whitespace, such as a copied trailing space or newline. Please re-enter the credentials.",
     "ExpiredTokenException": "The AWS session token has expired. Please reconnect with fresh credentials.",
-    "AccessDeniedException": "These AWS credentials are missing Cost Explorer permissions. Grant ce:GetCostAndUsage, ce:GetCostAndUsageWithResources, ce:GetDimensionValues, ce:GetReservationUtilization, ce:GetReservationCoverage, ce:GetSavingsPlansUtilization, ce:GetSavingsPlansUtilizationDetails, ce:GetSavingsPlansCoverage, ce:GetCostForecast, ce:GetRightsizingRecommendation and ce:GetReservationPurchaseRecommendation to the IAM user or role. Rightsizing recommendations also need to be turned on in Cost Explorer preferences.",
+    "AccessDeniedException": "These AWS credentials are missing Cost Explorer permissions. Grant ce:GetCostAndUsage, ce:GetCostAndUsageWithResources, ce:GetDimensionValues, ce:GetReservationUtilization, ce:GetReservationCoverage, ce:GetSavingsPlansUtilization, ce:GetSavingsPlansUtilizationDetails, ce:GetSavingsPlansCoverage, ce:GetCostForecast, ce:GetRightsizingRecommendation, ce:GetReservationPurchaseRecommendation and ce:GetSavingsPlansPurchaseRecommendation to the IAM user or role. Rightsizing recommendations also need to be turned on in Cost Explorer preferences.",
     "DataUnavailableException": "AWS has no Cost Explorer data for the requested dates. Cost Explorer has to be enabled on the account, and it can take up to 24 hours to prepare data.",
     "BillExpirationException": "The requested dates are older than the data AWS keeps. Move the start date forward and try again.",
 }

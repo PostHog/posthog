@@ -1486,7 +1486,7 @@ Re-audited 2026-11-19 against <https://raw.githubusercontent.com/boto/botocore/d
 
 ## AWS Cost Explorer — **thin**
 
-Today (12): `cost_and_usage_daily`, `cost_and_usage_monthly`, `cost_and_usage_with_resources_daily`, `cost_forecast_daily`, `dimension_values`, `reservation_coverage_daily`, `reservation_purchase_recommendations`, `reservation_utilization_daily`, `rightsizing_recommendations`, `savings_plans_coverage_daily`, `savings_plans_utilization_daily`, `savings_plans_utilization_details_daily`
+Today (13): `cost_and_usage_daily`, `cost_and_usage_monthly`, `cost_and_usage_with_resources_daily`, `cost_forecast_daily`, `dimension_values`, `reservation_coverage_daily`, `reservation_purchase_recommendations`, `reservation_utilization_daily`, `rightsizing_recommendations`, `savings_plans_coverage_daily`, `savings_plans_purchase_recommendations`, `savings_plans_utilization_daily`, `savings_plans_utilization_details_daily`
 
 Diffed against: <https://raw.githubusercontent.com/boto/botocore/develop/botocore/data/ce/2017-10-25/service-2.json>
 
@@ -1498,7 +1498,7 @@ Diffed against: <https://raw.githubusercontent.com/boto/botocore/develop/botocor
 - [x] `Cost forecast (GetCostForecast, POST /)` — supports budget planning with predicted spend and confidence intervals (medium)
 - [x] `Rightsizing recommendations (GetRightsizingRecommendation, POST /)` — identifies idle or oversized EC2 instances and estimates savings (medium)
 - [x] `Reservation purchase recommendations (GetReservationPurchaseRecommendation, POST /)` — quantifies potential savings and recommended Reserved Instance purchases by service (medium)
-- [ ] `Savings Plans purchase recommendations (GetSavingsPlansPurchaseRecommendation, POST /)` — quantifies recommended commitments and potential savings for future Savings Plans purchases (medium)
+- [x] `Savings Plans purchase recommendations (GetSavingsPlansPurchaseRecommendation, POST /)` — quantifies recommended commitments and potential savings for future Savings Plans purchases (medium) → `savings_plans_purchase_recommendations` (full refresh, one request series per Savings Plans type)
 
 Note: Compared the official botocore operation model with the static table map and extraction code. JSON RPC reads use POST / with X-Amz-Target; current tables group costs by service and account. Resource costs need opt-in and expose a short history; Savings Plans recommendations require prior generation. Tag administration was excluded; current utilization tables contain totals rather than individual plan performance.
 

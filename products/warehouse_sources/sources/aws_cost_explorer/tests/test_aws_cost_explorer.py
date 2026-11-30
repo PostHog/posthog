@@ -31,6 +31,7 @@ from products.warehouse_sources.sources.aws_cost_explorer.settings import (
     AWS_COST_EXPLORER_ENDPOINTS,
     FORECAST_METRICS,
     RESERVATION_SERVICES,
+    SAVINGS_PLANS_TYPES,
 )
 from products.warehouse_sources.sources.aws_cost_explorer.source import AwsCostExplorerSource
 from products.warehouse_sources.sources.sdk import ResumableSourceManager
@@ -728,5 +729,70 @@ class TestGetRows:
             [recommendations("m5.large", "40"), empty, empty, empty],
             FakeResumeManager(),
             endpoint="reservation_purchase_recommendations",
+        )
+        assert later[0][0]["recommendation_key"] == rows[0]["recommendation_key"]
+
+    def test_savings_plans_purchase_recommendations_yield_a_row_per_detail_per_plan_type(self) -> None:
+        def recommendation(offering_id: str, monthly_savings: str) -> dict[str, Any]:
+            return {
+                "Metadata": {"RecommendationId": "rec-1", "GenerationTimestamp": "2024-03-03T01:00:00Z"},
+                "SavingsPlansPurchaseRecommendation": {
+                    "AccountScope": "PAYER",
+                    "SavingsPlansType": "COMPUTE_SP",
+                    "TermInYears": "ONE_YEAR",
+                    "PaymentOption": "NO_UPFRONT",
+                    "LookbackPeriodInDays": "THIRTY_DAYS",
+                    "SavingsPlansPurchaseRecommendationSummary": {"EstimatedMonthlySavingsAmount": "99"},
+                    "SavingsPlansPurchaseRecommendationDetails": [
+                        {
+                            "SavingsPlansDetails": {"OfferingId": offering_id},
+                            "AccountId": "012345678901",
+                            "HourlyCommitmentToPurchase": "0.50",
+                            "EstimatedROI": "25",
+                            "EstimatedSPCost": "360",
+                            "EstimatedMonthlySavingsAmount": monthly_savings,
+                            "RecommendationDetailId": f"detail-{monthly_savings}",
+                        },
+                        {
+                            "SavingsPlansDetails": {"OfferingId": "offering-b"},
+                            "AccountId": "012345678901",
+                            "EstimatedMonthlySavingsAmount": "1",
+                        },
+                    ],
+                },
+            }
+
+        # A plan type with no recommendation comes back with an empty recommendation object.
+        empty: dict[str, Any] = {"Metadata": {}, "SavingsPlansPurchaseRecommendation": {}}
+        batches, send = self._run(
+            [recommendation("offering-a", "12.5"), empty, empty],
+            FakeResumeManager(),
+            endpoint="savings_plans_purchase_recommendations",
+        )
+
+        payloads = [call[0][3] for call in send.call_args_list]
+        assert [payload["SavingsPlansType"] for payload in payloads] == list(SAVINGS_PLANS_TYPES)
+        assert all(
+            "TimePeriod" not in payload and payload["LookbackPeriodInDays"] == "THIRTY_DAYS" for payload in payloads
+        )
+
+        assert len(batches) == 1
+        rows = batches[0]
+        assert [row["savings_plans_details_offering_id"] for row in rows] == ["offering-a", "offering-b"]
+        assert rows[0]["savings_plans_type"] == "COMPUTE_SP"
+        assert rows[0]["account_id"] == "012345678901"
+        assert rows[0]["hourly_commitment_to_purchase"] == "0.50"
+        assert rows[0]["estimated_roi"] == "25"
+        assert rows[0]["estimated_sp_cost"] == "360"
+        assert rows[0]["recommendation_detail_id"] == "detail-12.5"
+        assert rows[0]["metadata_recommendation_id"] == "rec-1"
+        assert not any("summary" in column for column in rows[0])
+        assert rows[0]["recommendation_key"] != rows[1]["recommendation_key"]
+
+        # New estimates for the same plan on the next sync must keep the same key.
+        later, _ = self._run(
+            [recommendation("offering-a", "40"), empty, empty],
+            FakeResumeManager(),
+            endpoint="savings_plans_purchase_recommendations",
         )
         assert later[0][0]["recommendation_key"] == rows[0]["recommendation_key"]
