@@ -115648,6 +115648,28 @@ export namespace Schemas {
       integration_id: number;
     }
 
+    /**
+     * * `public` - Public
+     * * `private` - Private
+     */
+    export type RepositoryVisibilityEnum = typeof RepositoryVisibilityEnum[keyof typeof RepositoryVisibilityEnum];
+
+
+    export const RepositoryVisibilityEnum = {
+      Public: 'public',
+      Private: 'private',
+    } as const;
+
+    export interface RepositoryVisibility {
+      /** Lowercased owner/repo name of a selected repository. */
+      full_name: string;
+      /** Whether GitHub reports the repository as public or private.
+       *
+       * * `public` - Public
+       * * `private` - Private */
+      visibility: RepositoryVisibilityEnum;
+    }
+
     export interface RepositoryConnection {
       /** True when a GitHub installation is connected for this environment. */
       connected: boolean;
@@ -115660,6 +115682,8 @@ export namespace Schemas {
       integration_name: string;
       /** Lowercased owner/repo names business knowledge is allowed to read. */
       repos: string[];
+      /** Visibility of each selected repository. A repository is missing when its visibility is not known yet. */
+      repo_visibility: RepositoryVisibility[];
     }
 
     export interface RepositoryFile {
