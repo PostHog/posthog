@@ -18,7 +18,7 @@ Choices the build contract left open, with the reason for each.
   up to the repo root, which excludes `products/mobile`.
 - **Typed routes off.** They need `expo start` to generate types before `tsc` passes. Expo removed
   the generated-type entries from `tsconfig.json#include` on first start for the same reason.
-- **EAS** uses Node 24.13.0, the repo's version.
+- **EAS** pins Node in `eas.json`. Keep it equal to `.node-version`; Renovate bumps `.node-version` but not `eas.json`.
 - **Charts.** `victory-native` 42.0.1 on `@shopify/react-native-skia` 2.14.0, the Skia version Expo SDK 58 pins.
   It is the only candidate with line and bar charts and scrubbing on the UI thread (`useChartPressState`).
   The runner-up, `react-native-gifted-charts`, was rejected because it scrubs on the JS thread.
