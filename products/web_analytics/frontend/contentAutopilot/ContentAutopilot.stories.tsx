@@ -70,11 +70,33 @@ const queryResponse = async ({ request }: { request: Request }): Promise<[number
 
 const workspaceHandlers = ({
     keywords = EXAMPLE_KEYWORDS,
+    sendsData = true,
 }: {
     keywords?: AEOKeywordApi[]
+    sendsData?: boolean
 } = {}): ReturnType<typeof mswDecorator> =>
     mswDecorator({
         get: {
+            '/api/projects/:team_id/event_definitions/': () => [
+                200,
+                {
+                    count: sendsData ? 1 : 0,
+                    next: null,
+                    previous: null,
+                    results: sendsData
+                        ? [{ id: 'pageview', name: '$pageview', last_seen_at: '2026-09-29T10:00:00Z' }]
+                        : [],
+                },
+            ],
+            '/api/projects/:team_id/external_data_sources/': () => [
+                200,
+                {
+                    count: sendsData ? 1 : 0,
+                    next: null,
+                    previous: null,
+                    results: sendsData ? [{ id: 'gsc', source_type: 'GoogleSearchConsole' }] : [],
+                },
+            ],
             '/api/projects/:team_id/aeo_prompts/': () => [
                 200,
                 { count: EXAMPLE_PROMPTS.length, next: null, previous: null, results: EXAMPLE_PROMPTS },
@@ -194,6 +216,11 @@ export const OverviewTab: StoryFn<typeof ContentAutopilot> = () => <WorkspaceTab
 OverviewTab.decorators = [workspaceHandlers()]
 // The visibility chart animates as it draws, so the overview tab stays out of the snapshots.
 OverviewTab.parameters = { testOptions: { snapshotBrowsers: [] } }
+
+// A project that sends no pageviews, has no Search Console source and has not set up logs.
+export const OverviewTabMissingData: StoryFn<typeof ContentAutopilot> = () => <WorkspaceTabStory tab="overview" />
+OverviewTabMissingData.decorators = [workspaceHandlers({ sendsData: false })]
+OverviewTabMissingData.parameters = OverviewTab.parameters
 
 // A shared link carries the filters in the URL.
 export const OverviewTabFiltered: StoryFn<typeof ContentAutopilot> = () => <WorkspaceTabStory tab="overview" />

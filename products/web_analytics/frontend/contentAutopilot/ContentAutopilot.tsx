@@ -1,6 +1,7 @@
 import { useActions, useValues } from 'kea'
 
 import { AiVisibilityBanner } from './AiVisibilityBanner'
+import { AiVisibilityDataCtas } from './AiVisibilityDataCtas'
 import { AI_VISIBILITY_TAB_FILTERS, type AiVisibilityFilterTab } from './aiVisibilityFilters'
 import { ContentAutopilotBrandDetail } from './ContentAutopilotBrandDetail'
 import { contentAutopilotBrandDetailLogic } from './contentAutopilotBrandDetailLogic'
@@ -50,7 +51,10 @@ export const ContentAutopilot = (): JSX.Element => {
             label: 'Overview',
             content: (
                 <FilteredTab tab="overview">
-                    <ContentAutopilotPromptsOverview />
+                    <>
+                        <AiVisibilityDataCtas />
+                        <ContentAutopilotPromptsOverview />
+                    </>
                 </FilteredTab>
             ),
         },
