@@ -5,6 +5,7 @@ import builtins
 import functools
 from collections import defaultdict
 from collections.abc import Sequence
+from contextlib import nullcontext
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal, Optional, cast
 
@@ -92,6 +93,7 @@ from products.access_control.backend.facade.user_access_control import UserAcces
 from products.event_definitions.backend.facade.api import (
     batch_definition_metadata_copies,
     copy_definition_metadata_on_commit,
+    lock_definition_for_delete,
 )
 from products.event_definitions.backend.models import EventDefinition, EventDefinitionMetadata
 from products.event_definitions.backend.models.property_definition import effective_project_id_expr
@@ -947,6 +949,10 @@ class EventDefinitionViewSet(
             non_enterprise_event = EventDefinition.objects.alias(effective_project_id=effective_project_id_expr()).get(
                 **filters
             )
+            if self.action == "destroy":
+                # The delete cascades to an ee row anyway. Creating one first only adds a save and a
+                # metadata copy, which race the deletes of concurrent requests.
+                return non_enterprise_event
             return self._promote_to_enterprise(non_enterprise_event)
 
         return EventDefinition.objects.alias(effective_project_id=effective_project_id_expr()).get(**filters)
@@ -1447,7 +1453,9 @@ class EventDefinitionViewSet(
     def destroy(self, request: request.Request, *args: Any, **kwargs: Any) -> response.Response:
         instance: EventDefinition = self.get_object()
         instance_id: str = str(instance.id)
-        self.perform_destroy(instance)
+        # Without ee there are no ee rows and no metadata copies to wait for
+        with lock_definition_for_delete("event", instance.id) if EE_AVAILABLE else nullcontext():
+            self.perform_destroy(instance)
         report_user_action(
             request.user,
             "event definition deleted",
