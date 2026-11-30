@@ -1,7 +1,7 @@
 import './Spinner.scss'
 
 import posthog from 'posthog-js'
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { twJoin, twMerge } from 'tailwind-merge'
 
 import { IconPencil } from '@posthog/icons'
@@ -9,8 +9,8 @@ import { IconPencil } from '@posthog/icons'
 import { useCancelAnimationsOnUnmount } from 'lib/hooks/useCancelAnimationsOnUnmount'
 
 function useTimingCapture(captureTime: boolean): void {
-    // oxlint-disable-next-line react-doctor/rerender-lazy-ref-init
-    const mountTimeRef = useRef<number>(performance.now())
+    const [initialMountTime] = useState(() => performance.now())
+    const mountTimeRef = useRef<number>(initialMountTime)
 
     useEffect(() => {
         if (!captureTime) {

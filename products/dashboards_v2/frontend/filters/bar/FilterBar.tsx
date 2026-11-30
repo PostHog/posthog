@@ -58,8 +58,8 @@ export function FilterBar({
     // suffix afterwards, so picking a value doesn't remount and close the menu mid-choice.
     const [openedId, setOpenedId] = useState<string | null>(null)
     const addedHere = useRef(false)
-    // oxlint-disable-next-line react-doctor/rerender-lazy-ref-init
-    const knownIds = useRef(new Set(filters.map((filter) => filter.id)))
+    const [initialIds] = useState(() => new Set(filters.map((filter) => filter.id)))
+    const knownIds = useRef(initialIds)
     useLayoutEffect(() => {
         if (addedHere.current) {
             const added = filters.find((filter) => !knownIds.current.has(filter.id))

@@ -11,8 +11,8 @@ export function useKeyboardNavigation<R extends HTMLElement = HTMLElement, I ext
 } {
     const [focusedItemIndex, setFocusedItemIndex] = useState(-1)
     const referenceRef = useRef<R>(null)
-    // oxlint-disable-next-line react-doctor/rerender-lazy-ref-init
-    const itemsRef = useRef(Array.from({ length: itemCount }, () => createRef<I>()))
+    const [initialItems] = useState(() => Array.from({ length: itemCount }, () => createRef<I>()))
+    const itemsRef = useRef(initialItems)
 
     useEffect(() => {
         setFocusedItemIndex(defaultFocusedItemIndex)

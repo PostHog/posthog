@@ -12,7 +12,7 @@ import {
 import { arrayMove } from '@dnd-kit/sortable'
 import { useActions, useValues } from 'kea'
 import { Form } from 'kea-forms'
-import { useCallback, useMemo, useRef, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 
 import { LemonBanner, LemonButton, LemonDivider, LemonLabel, LemonModal, LemonSegmentedButton } from '@posthog/lemon-ui'
 
@@ -41,8 +41,7 @@ export function EventFilterScene(): JSX.Element {
     const { setFilterFormValue, submitFilterForm, updateTreeNode } = useActions(eventFilterLogic)
     const [activeId, setActiveId] = useState<string | null>(null)
     const [showExpression, setShowExpression] = useState(false)
-    // oxlint-disable-next-line react-doctor/rerender-lazy-ref-init
-    const nodeIds = useRef(new NodeIdMap()).current
+    const [nodeIds] = useState(() => new NodeIdMap())
 
     // Build nid → path index on every render (also assigns IDs to new nodes)
     useMemo(() => nodeIds.buildIndex(filterForm.filter_tree), [filterForm.filter_tree, nodeIds])

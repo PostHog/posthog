@@ -1,4 +1,4 @@
-import { FocusEventHandler, KeyboardEvent, KeyboardEventHandler, createRef, useRef } from 'react'
+import { FocusEventHandler, KeyboardEvent, KeyboardEventHandler, createRef, useRef, useState } from 'react'
 
 export function useKeyboardNavigation<I extends HTMLElement = HTMLElement>(
     itemCount: number,
@@ -13,8 +13,8 @@ export function useKeyboardNavigation<I extends HTMLElement = HTMLElement>(
 } {
     const referenceRef = useRef<HTMLElement>(null)
     const focusedTriggerRef = useRef<HTMLElement | null>(null)
-    // oxlint-disable-next-line react-doctor/rerender-lazy-ref-init
-    const itemsRef = useRef(Array.from({ length: itemCount }, () => createRef<I>()))
+    const [initialItems] = useState(() => Array.from({ length: itemCount }, () => createRef<I>()))
+    const itemsRef = useRef(initialItems)
     // A menu can gain items after its first render, for example when its data loads.
     while (itemsRef.current.length < itemCount) {
         itemsRef.current.push(createRef<I>())
