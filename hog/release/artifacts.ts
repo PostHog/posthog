@@ -77,9 +77,23 @@ export function wrapperPackageJson(version: string): PackageJson {
     return {
         name: 'hog',
         version,
-        description: 'hog, the PostHog command line',
+        description:
+            'The PostHog command line: add PostHog to your app, query your data, call the PostHog API and upload source maps, for people and coding agents',
         ...NPM_COMMON,
-        keywords: ['posthog', 'cli', 'analytics'],
+        // posthog.com's CLI docs still describe posthog-cli, so the package links to hog's own README.
+        homepage: 'https://github.com/PostHog/posthog/tree/master/hog#readme',
+        keywords: [
+            'posthog',
+            'cli',
+            'analytics',
+            'product-analytics',
+            'feature-flags',
+            'error-tracking',
+            'sourcemaps',
+            'hogql',
+            'mcp',
+            'ai-agents',
+        ],
         bin: { hog: 'bin/hog.cjs' },
         files: ['bin/hog.cjs'],
         engines: { node: '>=18' },
