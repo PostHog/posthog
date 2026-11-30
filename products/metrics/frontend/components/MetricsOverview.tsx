@@ -149,6 +149,18 @@ export const MetricsOverview = (): JSX.Element => {
         <div className="flex flex-col gap-4">
             {freshOverview ? (
                 <IngestionStatus lastSeen={overview.last_seen} />
+            ) : overviewLoadFailed ? (
+                <LemonBanner
+                    type="error"
+                    action={{
+                        children: 'Try again',
+                        onClick: () => loadOverview(),
+                        loading: overviewLoading,
+                        'data-attr': 'metrics-overview-retry',
+                    }}
+                >
+                    Couldn't refresh the metrics overview. It shows the data from your last visit.
+                </LemonBanner>
             ) : (
                 // The last visit's overview is on screen. Its datapoint time is old, so a stale warning would be wrong.
                 <div className="flex items-center gap-2 px-3 py-1.5 border rounded self-start">

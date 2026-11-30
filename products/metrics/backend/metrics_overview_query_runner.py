@@ -44,6 +44,10 @@ _QUERY_SETTINGS = HogQLGlobalSettings(
 
 MAX_SERVICES = 500
 
+# The newest-sample read returns the most recent services first. A listed service past this bound keeps its series
+# `last_seen`, which is a lower bound of its newest sample.
+MAX_NEWEST_SAMPLE_SERVICES = 10 * MAX_SERVICES
+
 DEFAULT_LOOKBACK = dt.timedelta(days=1)
 
 # The overview page polls every 30 seconds. With the same TTL, all open tabs and viewers of a team share one read.
@@ -140,8 +144,10 @@ class MetricsOverviewQueryRunner:
                     FROM posthog.metric_samples
                     WHERE time_bucket >= toStartOfHour(toTimeZone({since}, 'UTC'))
                     GROUP BY service_name
+                    ORDER BY newest_sample_at DESC
+                    LIMIT {limit}
                 """,
-                placeholders={"since": since},
+                placeholders={"since": since, "limit": ast.Constant(value=MAX_NEWEST_SAMPLE_SERVICES)},
             )
             assert isinstance(query, ast.SelectQuery)
 
@@ -155,7 +161,7 @@ class MetricsOverviewQueryRunner:
             )
             _set_query_timing_attributes(span, response)
             return _NewestSamples(
-                overall=max((row[1] for row in response.results), default=None),
+                overall=response.results[0][1] if response.results else None,
                 by_service={row[0]: row[1] for row in response.results},
             )
 

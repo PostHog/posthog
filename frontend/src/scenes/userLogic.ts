@@ -10,6 +10,7 @@ import { DashboardCompatibleScenes } from 'lib/components/SceneDashboardChoice/s
 // eslint-disable-next-line import/no-cycle
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { getAppContext } from 'lib/utils/getAppContext'
+import { clearLogoutScopedStorage } from 'lib/utils/logoutScopedStorage'
 import { clearSession, isOAuthMode, setOAuthContextIds } from 'lib/utils/oauthClient'
 import { identifyUserInPostHog } from 'lib/utils/posthogIdentity'
 import { clearPendingVerificationEmail } from 'scenes/authentication/shared/verificationCode'
@@ -704,6 +705,7 @@ export const userLogic = kea<userLogicType>([
             clearPendingVerificationEmail()
             clearSQLEditorDrafts()
             clearPendingAiPrompt()
+            clearLogoutScopedStorage()
 
             // OAuth mode: there's no local Django session to end — just drop the stored cloud
             // token and return to the local login. (A cross-origin /logout POST would do nothing.)

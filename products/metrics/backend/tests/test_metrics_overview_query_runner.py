@@ -181,6 +181,28 @@ class TestMetricsOverviewQueryRunner(ClickhouseTestMixin, APIBaseTest):
             [(name, newest - dt.timedelta(minutes=minutes)) for name, minutes in expected_services],
         )
 
+    def test_overall_last_seen_survives_the_newest_sample_row_bound(self):
+        newest = timezone.now().replace(microsecond=0) - dt.timedelta(minutes=5)
+        for service_name, minutes_before_newest, has_labels in [
+            ("api", 30, True),
+            ("worker", 30, True),
+            ("worker", 0, False),
+            ("cron", 20, True),
+        ]:
+            seed_metric(
+                team_id=self.team.id,
+                metric_name="http.duration",
+                points=[(newest - dt.timedelta(minutes=minutes_before_newest), 1.0)],
+                service_name=service_name,
+                has_labels=has_labels,
+            )
+
+        with patch.object(metrics_overview_query_runner, "MAX_NEWEST_SAMPLE_SERVICES", 1):
+            overview = MetricsOverviewQueryRunner(team=self.team).run()
+
+        assert overview.last_seen is not None
+        self.assertEqual(dt.datetime.fromisoformat(overview.last_seen), newest)
+
     @parameterized.expand(
         [("services", "MetricsOverviewServicesQuery"), ("newest_sample", "MetricsOverviewNewestSampleQuery")]
     )

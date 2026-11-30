@@ -1,6 +1,7 @@
 import { MakeLogicType, actions, afterMount, connect, kea, listeners, path, reducers, selectors } from 'kea'
 import { loaders } from 'kea-loaders'
 
+import { readLogoutScoped, writeLogoutScoped } from 'lib/utils/logoutScopedStorage'
 import { teamLogic } from 'scenes/teamLogic'
 
 import { FilterLogicalOperator, PropertyFilterType, PropertyOperator, UniversalFiltersGroup } from '~/types'
@@ -70,6 +71,8 @@ export interface LastOverview {
     overview: _MetricsOverviewResponseApi
 }
 
+const storedOverviewKey = (teamId: number): string => `metrics-overview:${teamId}`
+
 export type metricsOverviewLogicType = MakeLogicType<metricsOverviewLogicValues, metricsOverviewLogicActions>
 
 const serviceFilterGroup = (serviceName: string): UniversalFiltersGroup => {
@@ -127,7 +130,6 @@ export const metricsOverviewLogic = kea<metricsOverviewLogicType>([
         ],
         lastOverview: [
             null as LastOverview | null,
-            { persist: true },
             {
                 rememberOverview: (_, { teamId, overview }) => ({ teamId, overview }),
             },
@@ -150,6 +152,7 @@ export const metricsOverviewLogic = kea<metricsOverviewLogicType>([
     listeners(({ actions, values }) => ({
         loadOverviewSuccess: ({ overview }) => {
             if (overview && values.currentTeamId !== null) {
+                writeLogoutScoped(storedOverviewKey(values.currentTeamId), overview)
                 actions.rememberOverview(values.currentTeamId, overview)
             }
         },
@@ -160,7 +163,12 @@ export const metricsOverviewLogic = kea<metricsOverviewLogicType>([
             actions.setActiveTab('viewer')
         },
     })),
-    afterMount(({ actions, cache }) => {
+    afterMount(({ actions, values, cache }) => {
+        const teamId = values.currentTeamId
+        const stored = teamId !== null ? readLogoutScoped<_MetricsOverviewResponseApi>(storedOverviewKey(teamId)) : null
+        if (teamId !== null && stored) {
+            actions.rememberOverview(teamId, stored)
+        }
         actions.loadOverview()
         cache.disposables.add(() => {
             const pollTimer = window.setInterval(() => actions.loadOverview(), OVERVIEW_REFRESH_MS)
