@@ -300,7 +300,7 @@ function isoDay(date) {
 }
 
 function contractSummary(contract, weeklySpend, weekEnd) {
-    const used = `Depot contract: ${fmtUsd(contract.used)} of ${fmtUsd(DEPOT_CONTRACT_USD)} used through ${isoDay(new Date(weekEnd.getTime() - DAY_MS))}, not counting this month's cache storage.`
+    const used = `Depot contract: ${fmtUsd(contract.used)} of ${fmtUsd(DEPOT_CONTRACT_USD)} of list-price credit used through ${isoDay(new Date(weekEnd.getTime() - DAY_MS))}, not counting this month's cache storage.`
     const remaining = DEPOT_CONTRACT_USD - contract.used
     if (remaining <= 0) {
         return `${used} The contract is used up.`
@@ -416,12 +416,12 @@ function compare(metric, current, previous, format) {
 function spendRows({ lastWeek: last, priorWeek: prior }, overview) {
     const perPr = (week, merges) => (merges ? (week.repoRunners + week.repoDepotCi) / merges : null)
     return [
-        compare('Depot spend', last.total, prior.total, fmtUsd),
+        compare('Depot spend, list price', last.total, prior.total, fmtUsd),
         compare('└ runners', last.runners, prior.runners, fmtUsd),
         compare('└ Depot CI', last.depotCi, prior.depotCi, fmtUsd),
         compare('└ container builds', last.containerBuilds, prior.containerBuilds, fmtUsd),
         compare(
-            '$ / merged PR',
+            'posthog CI $ / merged PR',
             perPr(last, overview.merged_pr_count),
             perPr(prior, overview.merged_pr_count_prev),
             fmtUsd
