@@ -14270,7 +14270,7 @@ Note: The swagger.json is public at https://api.stackoverflowteams.com/v3/swagge
 
 ## Statsig — gaps
 
-Today (12): `audit_logs`, `autotunes`, `dynamic_configs`, `experiments`, `gates`, `holdouts`, `layers`, `metrics`, `param_stores`, `segments`, `teams`, `users`
+Today (15): `audit_logs`, `autotunes`, `dynamic_configs`, `experiments`, `gates`, `holdouts`, `layers`, `metrics`, `param_stores`, `release_pipelines`, `segments`, `tags`, `teams`, `unit_id_types`, `users`
 
 Diffed against: <https://api.statsig.com/openapi/20240601.json>
 
