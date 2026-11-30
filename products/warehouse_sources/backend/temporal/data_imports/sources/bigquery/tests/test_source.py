@@ -1229,6 +1229,20 @@ def test_non_retryable_errors_match_no_reservation_or_slots_configured():
     assert any(key in observed_error for key in non_retryable_errors)
 
 
+def test_non_retryable_errors_match_project_not_found():
+    """A query job against a GCP project that doesn't exist (deleted, or a wrong project id in the
+    service account key file or dataset-project override) fails identically on every retry — the
+    user must fix the project reference, not wait it out."""
+    observed_error = str(
+        NotFound(
+            "Not found: Project my-project; reason: notFound, message: Not found: Project "
+            "my-project\n\nLocation: EU\nJob ID: job-id"
+        )
+    )
+    non_retryable_errors = BigQuerySource().get_non_retryable_errors()
+    assert any(key in observed_error for key in non_retryable_errors)
+
+
 def test_non_retryable_errors_match_too_many_values_in_line():
     """A CSV file backing a BigQuery external table with a line that has more columns than the
     table's schema expects fails every read of that file identically — retrying can't recover it,

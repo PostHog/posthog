@@ -446,6 +446,15 @@ class BigQuerySource(SQLSource[BigQuerySourceConfig]):
             # carrying this exact wording (so the create/validate path shows it instead of the raw
             # 404). Match it here too so the discovery activity treats it as non-retryable.
             BIGQUERY_DATASET_NOT_FOUND_ERROR: BIGQUERY_DATASET_NOT_FOUND_ERROR,
+            # Raised as a `NotFound` from `_wait_for_job` (`job.result()` in `bigquery.py`) when the
+            # project a query job runs against doesn't exist in BigQuery, e.g. "Not found: Project
+            # <id>; reason: notFound, message: Not found: Project <id>". This is the query-job-path
+            # twin of "Make sure it references valid GCP project" (the direct REST `get_table` 404):
+            # a wrong or deleted project id in the service account key file or the dataset-project
+            # override. Deterministic config error — the same project reference fails identically on
+            # every retry. Matched on the stable "Not found: Project" wording rather than the
+            # volatile project id.
+            "Not found: Project": "BigQuery couldn't find the Google Cloud project this source references — it may have been deleted, or the Project ID in your service account key file (or the configured dataset project) may be incorrect. Verify the project exists in Google Cloud and correct the project details in your source configuration, then reconnect the source.",
             # `bq_client.get_table(...)` in `_build_source_response` (see `bigquery.py`) issues a
             # direct REST GET rather than a query job, so a dataset deleted or renamed after schema
             # discovery surfaces as "GET .../tables/<table>?prettyPrint=false: Not found: Dataset
