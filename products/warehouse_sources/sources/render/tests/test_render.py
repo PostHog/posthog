@@ -326,6 +326,33 @@ class TestFanOut:
 
         assert isinstance(result.raised, requests.HTTPError)
 
+    def test_excludes_cron_jobs_and_still_skips_other_rejected_services(self) -> None:
+        # Cron jobs run as discrete job executions, not instances, and Render 400s this endpoint
+        # for them: the parent's own `type` filters them out before any request is made for it.
+        # A service of a different, unconfirmed type that still 400s falls back to
+        # `skip_parent_on_bad_request`, so neither cause can fail the rest of the table.
+        services_page = [
+            {"service": {"id": "srv-1", "type": "cron_job", "createdAt": "2024-01-01T00:00:00Z"}},
+            {"service": {"id": "srv-2", "type": "static_site", "createdAt": "2024-02-01T00:00:00Z"}},
+            {"service": {"id": "srv-3", "type": "web_service", "createdAt": "2024-03-01T00:00:00Z"}},
+        ]
+        result = _run(
+            "instances",
+            [
+                *_pages(services_page),
+                ScriptedResponse(status=400, json={"message": "rejected"}),
+                *_pages([{"id": "ins-1", "createdAt": "2026-01-01T00:00:00Z"}]),
+            ],
+        )
+
+        assert result.raised is None
+        instance_requests = [request for request in result.requests if "/instances" in request.path]
+        assert [request.path for request in instance_requests] == [
+            "/v1/services/srv-2/instances",
+            "/v1/services/srv-3/instances",
+        ]
+        assert result.rows == [{"serviceId": "srv-3", "id": "ins-1", "createdAt": "2026-01-01T00:00:00Z"}]
+
     @parameterized.expand(
         [
             ("instances", "services", "/v1/services/srv-1/instances", "serviceId", "srv-1"),
