@@ -24,6 +24,7 @@ from posthog.exceptions_capture import capture_exception
 from posthog.helpers.impersonation import is_impersonated
 from posthog.models import Team, User
 from posthog.models.activity_logging.activity_log import Change, Detail, changes_between, log_activity
+from posthog.models.activity_logging.model_activity import owner_logs_tag_changes
 from posthog.types import InsightQueryNode
 
 from products.data_modeling.backend.facade.api import (
@@ -53,7 +54,8 @@ def apply_tags(endpoint: Endpoint, tags: list[str] | None) -> Change | None:
     before = sorted(current_tag_names(endpoint))
     # `prefetched_tags` is a dynamic attribute populated by the TaggedItem prefetch / replace_tags_on_object;
     # it's not declared on the Endpoint model.
-    endpoint.prefetched_tags = replace_tags_on_object(tags, endpoint)  # type: ignore[attr-defined]
+    with owner_logs_tag_changes():
+        endpoint.prefetched_tags = replace_tags_on_object(tags, endpoint)  # type: ignore[attr-defined]
     after = sorted(tagged_item.tag.name for tagged_item in endpoint.prefetched_tags)  # type: ignore[attr-defined]
     if before == after:
         return None

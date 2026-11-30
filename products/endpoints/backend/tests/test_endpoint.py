@@ -1415,6 +1415,24 @@ class TestEndpointTags(ClickhouseTestMixin, APIBaseTest):
             [("tags", ["alpha", "beta"], ["gamma"])],
         )
 
+    def test_tag_merge_is_logged_on_the_endpoint(self):
+        from posthog.models import Tag
+        from posthog.tag_management import merge_tags
+
+        endpoint_id = self._create("ep_merge", tags=["alpha"])["id"]
+        target = Tag.objects.create(team=self.team, name="beta")
+        source = Tag.objects.get(team=self.team, name="alpha")
+        ActivityLog.objects.all().delete()
+
+        with self.captureOnCommitCallbacks(execute=True):
+            merge_tags(self.team.id, source.id, target.id, self.user)
+
+        changes = []
+        for log in ActivityLog.objects.filter(scope="Endpoint", item_id=endpoint_id):
+            assert log.detail is not None
+            changes.extend((c["field"], c["before"], c["after"]) for c in log.detail["changes"])
+        self.assertCountEqual(changes, [("tag", "alpha", None), ("tag", None, "beta")])
+
     def test_patch_with_empty_list_clears_tags(self):
         from posthog.models import Tag
 
