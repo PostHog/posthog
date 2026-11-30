@@ -42,6 +42,6 @@
         "tsx": "^4.23.15",
         "typescript": "catalog:",
         "vite-tsconfig-paths": "^5.1.4",
-        "vitest": "^4.1.0"
+        "vitest": "catalog:"
     }
 }

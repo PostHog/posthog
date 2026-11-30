@@ -229,6 +229,7 @@ catalog:
     '@vitejs/plugin-react': ^6.2.1
     # Testing
     jest: ^29.7.0
+    vitest: ^4.1.12
     jest-junit: ^16.0.0
     '@types/jest': ^29.5.12
     '@types/node': ^26.6.6
