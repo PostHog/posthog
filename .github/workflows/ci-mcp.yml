@@ -855,7 +855,7 @@ jobs:
               id: ch-cache
               # A scheduled master run supplies the artifact; PR runs cannot publish into that run.
               # The scheduled run itself migrates from scratch to refresh the snapshot.
-              if: false
+              if: github.event_name == 'never'
               timeout-minutes: 4
               continue-on-error: true
               env:
