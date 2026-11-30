@@ -537,6 +537,8 @@ export const EXAMPLE_PROMPT_SET_OVERVIEW: AEOPromptSetOverviewApi = {
         mentioned,
         mention_rate: mentioned / answers,
     })),
+    avg_mention_place: 1.8,
+    tracked_competitors: 3,
     top_domains: [
         { domain: 'analytics-review.example.com', answers: 1180, share_of_answers: 0.48, is_target: false },
         { domain: 'example.com', answers: 984, share_of_answers: 0.4, is_target: true },
