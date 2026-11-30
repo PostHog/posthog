@@ -336,11 +336,11 @@ export interface contentAutopilotPromptDetailLogicMeta {
             latestChecks: Record<string, AEOPromptCheckApi>
         ) => AEOPromptCheckApi | null
         answerBrands: (stats: AEOPromptStatsApi | null, competitorBrands: AEOBrandApi[] | null) => AnswerBrand[]
-        shownAnswerText: (shownCheck: AEOPromptCheckApi | null, fullAnswers: any) => string | null
+        shownAnswerText: (shownCheck: AEOPromptCheckApi | null, fullAnswers: Record<string, string>) => string | null
         shownAnswerState: (
             shownCheck: AEOPromptCheckApi | null,
             shownAnswerText: string | null,
-            fullAnswerStatus: any
+            fullAnswerStatus: Record<string, 'failed' | 'loading'>
         ) => MentionSourceState
         shownAnswerBody: (
             shownCheck: AEOPromptCheckApi | null,
