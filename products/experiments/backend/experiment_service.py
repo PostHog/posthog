@@ -131,6 +131,7 @@ from products.experiments.backend.models.experiment import (
 from products.experiments.backend.models.team_experiments_config import TeamExperimentsConfig
 from products.experiments.backend.presentation.list_filters import parse_tag_names
 from products.experiments.backend.result_serialization import strip_step_sessions
+from products.experiments.backend.running_time_target import valid_minimum_detectable_effect
 from products.experiments.backend.task_profiles import CLEANUP
 from products.experiments.backend.warehouse_access_control import validate_warehouse_metrics
 from products.experiments.backend.warehouse_native_sources import (
@@ -1321,15 +1322,13 @@ class ExperimentService:
             only_count_matured_users = False
 
         # A duplicate or a copy keeps the source's value, including "none", so it stays like its source.
-        if (
-            creation_mode == "new"
-            and running_time_calculation.get("minimum_detectable_effect") is None
-            and team_config.default_minimum_detectable_effect is not None
-        ):
-            running_time_calculation = {
-                **running_time_calculation,
-                "minimum_detectable_effect": team_config.default_minimum_detectable_effect,
-            }
+        # The effect from `parameters` wins over the team default, which the target would otherwise read first.
+        if creation_mode == "new" and running_time_calculation.get("minimum_detectable_effect") is None:
+            effect = valid_minimum_detectable_effect((parameters or {}).get("minimum_detectable_effect"))
+            if effect is None:
+                effect = team_config.default_minimum_detectable_effect
+            if effect is not None:
+                running_time_calculation = {**running_time_calculation, "minimum_detectable_effect": effect}
 
         calculation_settings = ExperimentCalculationSettings.from_configuration(
             team=self.team,

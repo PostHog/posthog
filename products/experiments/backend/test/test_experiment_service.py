@@ -359,8 +359,24 @@ class TestExperimentService(APIBaseTest):
 
         assert experiment.running_time_calculation == {"minimum_detectable_effect": 10}
 
-    def test_minimum_detectable_effect_keeps_provided_value(self):
-        self._set_default_minimum_detectable_effect(10)
+    @parameterized.expand(
+        [
+            ("running_time_calculation", 10, {"minimum_detectable_effect": 5}, None, 5),
+            ("running_time_calculation_before_parameters", 10, {"minimum_detectable_effect": 5}, 7, 5),
+            ("parameters_before_team_default", 10, None, 7, 7),
+            ("parameters_without_team_default", None, None, 7, 7),
+            ("team_default_when_parameters_not_positive", 10, None, 0, 10),
+        ]
+    )
+    def test_minimum_detectable_effect_keeps_provided_value(
+        self,
+        _name: str,
+        team_effect: int | None,
+        running_time_calculation: dict[str, Any] | None,
+        parameters_effect: int | None,
+        expected: float,
+    ):
+        self._set_default_minimum_detectable_effect(team_effect)
 
         self._create_flag(key="mde-provided")
         service = self._service()
@@ -368,10 +384,11 @@ class TestExperimentService(APIBaseTest):
         experiment = service.create_experiment(
             name="MDE Provided",
             feature_flag_key="mde-provided",
-            running_time_calculation={"minimum_detectable_effect": 5},
+            parameters=None if parameters_effect is None else {"minimum_detectable_effect": parameters_effect},
+            running_time_calculation=running_time_calculation,
         )
 
-        assert experiment.running_time_calculation == {"minimum_detectable_effect": 5}
+        assert experiment.running_time_calculation == {"minimum_detectable_effect": expected}
 
     def test_minimum_detectable_effect_not_stored_without_team_default(self):
         self._set_default_minimum_detectable_effect(None)

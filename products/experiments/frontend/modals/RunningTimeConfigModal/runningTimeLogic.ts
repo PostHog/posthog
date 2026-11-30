@@ -421,8 +421,6 @@ export const runningTimeLogic = kea<runningTimeLogicType>([
                 const exposureEstimateConfig = experiment?.running_time_calculation?.exposure_estimate_config
                 return {
                     mode: isPreLaunch || isManualMode ? 'manual' : 'automatic',
-                    // The order of `planned_minimum_detectable_effect` in running_time_target.py, so that saving
-                    // the settings keeps the effect that the target is sized for.
                     mde:
                         experiment?.running_time_calculation?.minimum_detectable_effect ??
                         experiment?.parameters?.minimum_detectable_effect ??

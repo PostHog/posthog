@@ -353,13 +353,19 @@ def _confidence_level(calculation_config: MetricCalculationConfig) -> float:
 
 
 def planned_minimum_detectable_effect(experiment: Experiment, team_config: TeamExperimentsConfig) -> float:
-    # `parameters` held the effect before `running_time_calculation` did, and the API still accepts it there. The
-    # running time settings of the page read the same keys in the same order (`runningTimeLogic.ts`).
+    # The API still accepts the effect in `parameters`. `initialConfig` in `runningTimeLogic.ts` reads the same keys in
+    # the same order, so that saving the running time settings keeps the effect this target is sized for.
     for source in (_running_time_calculation(experiment), _parameters(experiment)):
-        planned = source.get("minimum_detectable_effect")
-        if isinstance(planned, int | float) and not isinstance(planned, bool) and planned > 0:
-            return float(planned)
+        planned = valid_minimum_detectable_effect(source.get("minimum_detectable_effect"))
+        if planned is not None:
+            return planned
     return float(team_config.default_minimum_detectable_effect or PRODUCT_DEFAULT_MINIMUM_DETECTABLE_EFFECT)
+
+
+def valid_minimum_detectable_effect(value: object) -> float | None:
+    if isinstance(value, int | float) and not isinstance(value, bool) and value > 0:
+        return float(value)
+    return None
 
 
 def is_manual_running_time(experiment: Experiment) -> bool:
