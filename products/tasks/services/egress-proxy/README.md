@@ -446,8 +446,9 @@ Both default to system certificate validation. Smokescreen is required; denied o
 The grant client connects directly to its configured regional endpoint, refuses redirects and fetches a current grant for each Git request.
 Reload builds new clients and swaps them only after all material validates; a failed reload retains the previous configuration.
 
-Upload-pack requests accept plain or gzip bodies, with a 1 MiB limit on both wire
-and decoded sizes. The adapter buffers this bounded negotiation before forwarding
+Upload-pack requests accept plain or gzip bodies, with a 4 MiB limit on both wire
+and decoded sizes. Partial-clone checkouts can request tens of thousands of blobs
+at once. The adapter buffers this bounded negotiation before forwarding
 it uncompressed. Pack responses stream without whole-response buffering.
 Transfer deadlines cannot exceed either
 registration lease, credential expiry, the caller deadline or the configured timeout.
