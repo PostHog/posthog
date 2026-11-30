@@ -28,6 +28,7 @@ from products.cdp.backend.validation import (
     build_html_wrap_design,
     compile_hog,
     generate_template_bytecode,
+    liquid_template_errors,
     reject_new_non_email_senders,
     reserved_functions_used,
 )
@@ -1855,6 +1856,11 @@ class TestLiquidValidationOnSave(SimpleTestCase):
         "token": {"value": "{{ secret }}"},
     }
 
+    def setUp(self) -> None:
+        patcher = patch("products.cdp.backend.validation._liquid_validation_paused_until", 0.0)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def _validate(self) -> dict:
         return validate_inputs(self.schema, self.inputs, context_extra={"get_team": lambda: SimpleNamespace(id=7)})
 
@@ -1895,6 +1901,27 @@ class TestLiquidValidationOnSave(SimpleTestCase):
             validated = self._validate()
 
         assert validated["body"]["value"] == self.inputs["body"]["value"]
+
+    def test_never_sends_a_key_that_any_schema_entry_marks_secret(self) -> None:
+        schema = [*self.schema, {"key": "token", "type": "string", "required": False}]
+        inputs = {key: {**value, "templating": "liquid"} for key, value in self.inputs.items()}
+        with patch(
+            "posthog.plugins.plugin_server_api.internal_requests.post",
+            return_value=_cdp_response(200, {"errors": {}}),
+        ) as post:
+            liquid_template_errors(schema, inputs, {"get_team": lambda: SimpleNamespace(id=7)})
+
+        assert "token" not in post.call_args.kwargs["json"]["values"]
+
+    def test_pauses_the_check_after_a_failed_call(self) -> None:
+        with patch(
+            "posthog.plugins.plugin_server_api.internal_requests.post",
+            side_effect=requests.Timeout("read timed out"),
+        ) as post:
+            self._validate()
+            self._validate()
+
+        assert post.call_count == 1
 
     @override_settings(CDP_LIQUID_VALIDATE_JWT_SECRETS=[])
     def test_makes_no_call_until_the_key_is_provisioned(self) -> None:

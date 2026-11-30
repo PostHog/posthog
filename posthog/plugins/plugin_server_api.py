@@ -298,7 +298,7 @@ def validate_liquid_templates(team_id: int, values: dict[str, Any]) -> requests.
         CDP_API_URL + f"/api/projects/{team_id}/liquid/validate",
         json={"values": values},
         headers={"Authorization": f"Bearer {CDP_LIQUID_VALIDATE_JWT_PURPOSE.mint({'team_id': team_id})}"},
-        timeout=5,
+        timeout=2,
     )
 
 

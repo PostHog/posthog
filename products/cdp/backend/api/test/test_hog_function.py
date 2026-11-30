@@ -1002,6 +1002,27 @@ class TestHogFunctionAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
         assert post.call_args.args[0].endswith(f"/api/projects/{self.team.id}/liquid/validate")
         assert not HogFunction.objects.filter(team=self.team, name="Broken liquid").exists()
 
+    @override_settings(CDP_LIQUID_VALIDATE_JWT_SECRETS=["test-liquid-key"])
+    def test_disabling_a_function_with_stored_broken_liquid_is_allowed(self) -> None:
+        function = HogFunction.objects.create(
+            team=self.team,
+            name="Stored broken liquid",
+            hog="return inputs.body",
+            type="destination",
+            enabled=True,
+            inputs_schema=[{"key": "body", "type": "json", "required": True}],
+            inputs={"body": {"value": {"event": "{% invalid %}"}, "templating": "liquid"}},
+        )
+        with patch("posthog.plugins.plugin_server_api.internal_requests.post") as post:
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/hog_functions/{function.id}/", data={"enabled": False}
+            )
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        post.assert_not_called()
+        function.refresh_from_db()
+        assert function.enabled is False
+
     @parameterized.expand(
         [
             # A function built from the template that legitimately calls the reserved function keeps

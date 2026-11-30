@@ -1,5 +1,6 @@
 import re
 import json
+import time
 import logging
 import contextlib
 from collections.abc import Iterable
@@ -1223,31 +1224,54 @@ def restore_masked_dictionary_entries(value: Any, stored: Any) -> tuple[Any, lis
 
 
 LIQUID_VALIDATED_INPUT_TYPES = ("string", "json", "dictionary")
+# A failed call pauses the check for this process, so a slow plugin server delays one save, not every action
+# of a workflow or every save that follows.
+LIQUID_VALIDATION_PAUSE_SECONDS = 60
+_liquid_validation_paused_until = 0.0
 
 
-def liquid_template_errors(inputs_schema: list[dict], inputs: dict[str, dict], context: dict) -> dict[str, str]:
+def _save_turns_function_off(data: Any) -> bool:
+    if not isinstance(data, dict):
+        return False
+    to_bool = serializers.BooleanField().to_internal_value
+    try:
+        return ("deleted" in data and to_bool(data["deleted"])) or ("enabled" in data and not to_bool(data["enabled"]))
+    except ValidationError:
+        return False
+
+
+def liquid_template_errors(
+    inputs_schema: list[dict], inputs: dict[str, dict], context: dict, root_data: Any = None
+) -> dict[str, str]:
     """Map each Liquid input the plugin server cannot parse to its error. Django cannot run LiquidJS, so
     the plugin server parses the values. A save never waits on that check: when the key is unset or the
-    call fails, the save goes through and only the log records it."""
+    call fails, the save goes through and only the log records it. Disabling or deleting a function
+    skips the check, so a template stored before it existed cannot keep the function running."""
+    global _liquid_validation_paused_until
+    secret_keys = {str(schema["key"]) for schema in inputs_schema if schema.get("secret")}
     values = {
         key: inputs[key]["value"]
         for schema in inputs_schema
         if schema.get("type") in LIQUID_VALIDATED_INPUT_TYPES
-        and not schema.get("secret")
-        and (key := str(schema["key"])) in inputs
+        and (key := str(schema["key"])) not in secret_keys
+        and key in inputs
         and inputs[key].get("templating") == "liquid"
     }
     get_team = context.get("get_team")
-    if not values or get_team is None:
+    if not values or get_team is None or _save_turns_function_off(root_data):
         return {}
     if not CDP_LIQUID_VALIDATE_JWT_PURPOSE.enabled():
         logger.info("liquid_validation_skipped", extra={"reason": "key_unset"})
+        return {}
+    if time.monotonic() < _liquid_validation_paused_until:
+        logger.info("liquid_validation_skipped", extra={"reason": "paused"})
         return {}
     try:
         response = validate_liquid_templates(get_team().id, values)
         response.raise_for_status()
         errors = response.json().get("errors")
     except Exception as e:
+        _liquid_validation_paused_until = time.monotonic() + LIQUID_VALIDATION_PAUSE_SECONDS
         logger.warning("liquid_validation_skipped", extra={"reason": "request_failed", "error": str(e)})
         return {}
     if not isinstance(errors, dict):
@@ -1346,7 +1370,9 @@ class InputsSerializer(serializers.DictField):
                 else:
                     errors[key] = e.detail
 
-        errors.update(liquid_template_errors(inputs_schema, result, self.context))
+        errors.update(
+            liquid_template_errors(inputs_schema, result, self.context, getattr(self.root, "initial_data", None))
+        )
 
         if errors:
             raise ValidationError(errors)
