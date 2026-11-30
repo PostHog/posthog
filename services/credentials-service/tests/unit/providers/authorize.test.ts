@@ -34,7 +34,7 @@ const GOLDEN: Record<string, string> = {
     'google-ads': `https://accounts.google.com/o/oauth2/v2/auth?${standard(
         'google-ads',
         'https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fadwords+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.email'
-    )}&access_type=offline&prompt=consent`,
+    )}&access_type=offline&prompt=consent+select_account`,
     'google-sheets': `https://accounts.google.com/o/oauth2/v2/auth?${standard(
         'google-sheets',
         'https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fspreadsheets+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.email'
