@@ -1,47 +1,39 @@
 import './ContentTile.css'
 
 import clsx from 'clsx'
-import { type CSSProperties, useMemo } from 'react'
+import { type CSSProperties, useMemo, useState } from 'react'
 
-import { IconInfo } from '@posthog/icons'
-import {
-    Card,
-    CardContent,
-    CardFooter,
-    CardHeader,
-    CardTitle,
-    Tooltip,
-    TooltipContent,
-    TooltipTrigger,
-} from '@posthog/quill'
+import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@posthog/quill'
 
-import type { SavedPanel } from '../../dashboard/document/dashboardTypes'
 import type { MenuAction } from '../../menu/menuAction'
 import { type PanelType, panelSlots } from '../../panels/core/panelDefinition'
 import { PanelErrorBoundary } from '../../panels/core/PanelErrorBoundary'
+import { type SavedPanel, shownDescription } from '../../panels/core/panelSchema'
 import { type TileCustomization, findPanel } from '../../panels/core/panelSpec'
 import { PanelView } from '../../panels/core/PanelView'
+import { TileBackgroundContext } from '../../panels/core/tileBackground'
+import { DESCRIPTION_IMAGE_ONLY_CLASS, DescriptionIcon } from './DescriptionIcon'
 import { TileActions } from './TileActions'
-import { NO_BACKGROUND, showsBorder, tileBackgroundColor } from './tileAppearance'
+import { NO_BACKGROUND, showsBorder, tileBackgroundColor, tileBackgroundStyle } from './tileAppearance'
 import { TileContextMenu, hasTileMenu } from './TileContextMenu'
 import { isPartShown } from './tileParts'
+
+export const INTERACTIVE_ONLY_CLASS = 'dash-ContentTile--interactive-only'
 
 const NO_ACTIONS: MenuAction[] = []
 
 function cardLook(
     panel: SavedPanel,
-    customizations: TileCustomization[]
+    customizations: TileCustomization[],
+    fromPanel: string | null
 ): { className: string; style: CSSProperties | undefined } {
-    const color = tileBackgroundColor(panel, customizations)
-    const tint = color === NO_BACKGROUND ? null : color
+    const color = fromPanel ?? tileBackgroundColor(panel, customizations)
     return {
         className: clsx(
             color === NO_BACKGROUND && 'dash-ContentTile--no-background',
-            !showsBorder(panel) && 'dash-ContentTile--no-border',
-            tint && 'dash-ContentTile--tinted'
+            !showsBorder(panel) && 'dash-ContentTile--no-border'
         ),
-        // A saved color can be any CSS color, so no class can carry it.
-        style: tint ? ({ '--dv2-tile-background-color': tint } as CSSProperties) : undefined,
+        style: tileBackgroundStyle(color),
     }
 }
 
@@ -72,7 +64,9 @@ export function ContentTile({
     const slots = panelSlots(definition)
     const showHeader = isPartShown(panel, 'header', slots)
     const showFooter = isPartShown(panel, 'footer', slots)
-    const look = cardLook(panel, definition?.allowedCustomizations ?? [])
+    const [backgroundFromPanel, setBackgroundFromPanel] = useState<string | null>(null)
+    const look = cardLook(panel, definition?.allowedCustomizations ?? [], backgroundFromPanel)
+    const { mode: descriptionMode, text: description } = shownDescription(panel)
     const HeaderExtra = definition?.HeaderExtra
     const Footer = definition?.Footer
     // Placement goes first so the slideshow stays above the image download in the shared view group.
@@ -84,30 +78,31 @@ export function ContentTile({
             <Card
                 size="sm"
                 // A tile without a header has no title bar, so the whole tile is what it is dragged by.
-                className={clsx('dash-ContentTile', look.className, editable && !showHeader && 'TileGrid__handle')}
+                className={clsx(
+                    'dash-ContentTile',
+                    look.className,
+                    editable && !showHeader && 'TileGrid__handle',
+                    definition?.showOnInteractiveOnly(panel) && INTERACTIVE_ONLY_CLASS
+                )}
                 style={look.style}
             >
                 {showHeader && (
                     <CardHeader className={clsx(editable && 'TileGrid__handle')}>
                         <CardTitle className="flex items-center gap-1 min-w-0">
                             <span className="TileGrid__text truncate">{panel.title}</span>
-                            {panel.description && (
-                                <Tooltip>
-                                    <TooltipTrigger
-                                        render={
-                                            <span
-                                                tabIndex={0}
-                                                className="inline-flex shrink-0 text-muted-foreground"
-                                                aria-label={panel.description}
-                                            />
-                                        }
-                                    >
-                                        <IconInfo />
-                                    </TooltipTrigger>
-                                    <TooltipContent className="max-w-80">{panel.description}</TooltipContent>
-                                </Tooltip>
-                            )}
+                            {description && descriptionMode === 'icon' && <DescriptionIcon description={description} />}
                         </CardTitle>
+                        {description && (
+                            <CardDescription
+                                className={clsx(
+                                    'dash-ContentTile__description TileGrid__text',
+                                    descriptionMode === 'icon' && DESCRIPTION_IMAGE_ONLY_CLASS
+                                )}
+                                title={description}
+                            >
+                                {description}
+                            </CardDescription>
+                        )}
                         {(HeaderExtra || hasMenu) && (
                             <TileActions menu={hasMenu}>
                                 {HeaderExtra && (
@@ -121,7 +116,9 @@ export function ContentTile({
                 )}
                 {!showHeader && hasMenu && <TileActions menu className="dash-ContentTile__float-toolbar" />}
                 <CardContent className="flex flex-col flex-1 min-h-0 overflow-hidden">
-                    <PanelView panel={panel} definition={definition} setConfig={setConfig} />
+                    <TileBackgroundContext.Provider value={setBackgroundFromPanel}>
+                        <PanelView panel={panel} definition={definition} setConfig={setConfig} />
+                    </TileBackgroundContext.Provider>
                 </CardContent>
                 {showFooter && (
                     // The grid's drag cancel selector lists this class, so a tile dragged by its body never starts a drag here.
