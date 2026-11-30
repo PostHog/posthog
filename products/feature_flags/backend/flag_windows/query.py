@@ -699,6 +699,7 @@ class _BucketQuery:
     query_type: str
     event: str | None
     joins: tuple[ast.JoinExpr, ...]
+    sample_one_in: int
 
     def run(self, with_properties: bool) -> dict[str, EditCounts]:
         # Each run builds its own tree, because resolving a query can change the nodes in it.
@@ -736,7 +737,9 @@ class _BucketQuery:
                 ast.Alias(alias="bucket", expr=self.bucket_range.bucket_of(ast.Field(chain=["timestamp"]))),
                 *[state for states in states_by_edit.values() for state in states],
             ],
-            select_from=ast.JoinExpr(table=ast.Field(chain=["events"]), next_join=_chain(joins)),
+            select_from=ast.JoinExpr(
+                table=ast.Field(chain=["events"]), sample=_sample(self.sample_one_in), next_join=_chain(joins)
+            ),
             where=where,
             group_by=[ast.Field(chain=["bucket"])],
         )
@@ -745,6 +748,12 @@ class _BucketQuery:
             edit_id: EditCounts(matches=tuple(read.in_condition), buckets=buckets[edit_id])
             for edit_id, read in reads.items()
         }
+
+
+def _sample(one_in: int) -> ast.SampleExpr | None:
+    if one_in == 1:
+        return None
+    return ast.SampleExpr(sample_value=ast.RatioExpr(left=ast.Constant(value=1), right=ast.Constant(value=one_in)))
 
 
 def check_edit_ids(edits: Sequence[WatchedEdit]) -> None:
@@ -762,10 +771,15 @@ def counts_by_bucket(
     query_type: str,
     event: str | None = None,
     joins: Sequence[ast.JoinExpr] = (),
+    sample_one_in: int = 1,
 ) -> dict[str, EditCounts]:
     """For each edit, the people (or groups) that each of its `counts` holds for after the edit, in each bucket of
     `[start, end)` that has events, oldest bucket first. `query_type` names the query in the query log. `event` limits
-    the scan to one event name. `joins` join tables to the events, so that the counts of every edit can read them."""
+    the scan to one event name. `joins` join tables to the events, so that the counts of every edit can read them.
+    `sample_one_in` reads only the events of one in that many distinct ids, so the counts hold about that share of the
+    people."""
+    if sample_one_in < 1:
+        raise ValueError(f"A sample holds one in at least 1 distinct id, got {sample_one_in}")
     bucket_range = BucketRange(start=start, end=end, bucket=bucket)
     check_edit_ids(edits)
     if not edits:
@@ -779,6 +793,7 @@ def counts_by_bucket(
         query_type=query_type,
         event=event,
         joins=tuple(joins),
+        sample_one_in=sample_one_in,
     )
     try:
         return query.run(with_properties=True)

@@ -510,3 +510,9 @@ class TestFetchData(ClickhouseTestMixin, BaseTest):
 
         assert again.windows["entry-1"].last_values is not None
         assert again.actor(None).hours[EDITED_AT + HOUR].with_errors == 1
+
+    def test_data_read_with_another_sample_is_refused(self) -> None:
+        earlier = BacktestData(team_id=self.team.pk, windows={}, actors=(), until=EDITED_AT, sample_one_in=16)
+
+        with self.assertRaisesRegex(ValueError, "one in 16"):
+            fetch_data(self.team, [_window()], DEFAULT_PARAMETERS, now=EDITED_AT, earlier=earlier)

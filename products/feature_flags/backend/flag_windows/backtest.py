@@ -325,6 +325,8 @@ class BacktestData:
     actors: tuple[ActorHours, ...]
     # The data holds nothing from this time on.
     until: datetime
+    # The exposure counts hold the people of one in this many distinct ids.
+    sample_one_in: int = 1
 
     def actor(self, group_type_index: int | None) -> ActorHours:
         for actor in self.actors:
@@ -352,11 +354,22 @@ def fetch_data(
     now: datetime,
     earlier: BacktestData | None = None,
     checkpoint: Callable[[BacktestData], None] | None = None,
+    sample_one_in: int = 1,
 ) -> BacktestData:
     """Reads what the windows need, with one set of queries per day of edits. It skips what `earlier` holds, and
-    passes what it has read so far to `checkpoint` after each day, so that a failed query doesn't lose the run."""
+    passes what it has read so far to `checkpoint` after each day, so that a failed query doesn't lose the run.
+
+    `sample_one_in` counts the exposure of only one in that many distinct ids, so that a team too large for a full
+    scan fits in the time limit. A sampled run reads no counts by last value, because the flag calls can come from
+    `flag_evaluations`, which can't sample the same distinct ids as the events. The score then reads the curve from the
+    exposure counts."""
     if earlier is not None and earlier.team_id != team.pk:
         raise ValueError(f"The data of team {earlier.team_id} can't serve team {team.pk}")
+    if earlier is not None and earlier.sample_one_in != sample_one_in:
+        raise ValueError(
+            f"The data read one in {earlier.sample_one_in} distinct ids, and can't serve a run of one in {sample_one_in}"
+        )
+    sampled = sample_one_in > 1
     until = earlier.until if earlier is not None else _hour(now)
     span = max(parameters.window.max_duration, parameters.rollback_within + parameters.label_span) + HOUR
     known = {actor.group_type_index: actor for actor in earlier.actors} if earlier is not None else {}
@@ -371,13 +384,13 @@ def fetch_data(
             ActorHours(group_type_index=kind, hours=hours[kind], baseline=baseline[kind], days=frozenset(days[kind]))
             for kind in kinds
         )
-        return BacktestData(team_id=team.pk, windows=data, actors=actors, until=until)
+        return BacktestData(team_id=team.pk, windows=data, actors=actors, until=until, sample_one_in=sample_one_in)
 
     by_day: dict[datetime, list[WatchedEdit]] = {}
     for window in windows:
         cached = data.get(window.edit.id)
         # The query of the counts by last value can run out of time on one run and fit on the next.
-        if cached is None or cached.last_values is None:
+        if cached is None or (cached.last_values is None and not sampled):
             by_day.setdefault(_day(window.edit.edited_at), []).append(window.edit)
     with query_limits(BACKTEST_LIMITS):
         for day, edits in sorted(by_day.items()):
@@ -385,9 +398,9 @@ def fetch_data(
             if end <= day:
                 continue
             for chunk in _chunks(edits, EDITS_PER_QUERY):
-                exposure = exposure_by_bucket(team, chunk, day, end, HOUR)
+                exposure = exposure_by_bucket(team, chunk, day, end, HOUR, sample_one_in=sample_one_in)
                 errors = errors_by_bucket(team, chunk, day, end, HOUR)
-                last_values = last_values_by_bucket(team, chunk, day, end, HOUR)
+                last_values = {} if sampled else last_values_by_bucket(team, chunk, day, end, HOUR)
                 for edit in chunk:
                     values = last_values.get(edit.id)
                     data[edit.id] = WindowData(

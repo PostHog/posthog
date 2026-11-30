@@ -42,6 +42,12 @@ class Command(BaseCommand):
         parser.add_argument("--output", type=Path, required=True, help="Path of the JSON report")
         parser.add_argument("--count-only", action="store_true", help="Count windows and rollbacks, no ClickHouse")
         parser.add_argument("--data", type=Path, help="JSON file to store the query results in, or to read them from")
+        parser.add_argument(
+            "--sample",
+            type=int,
+            default=1,
+            help="Count the exposure of one in this many distinct ids, for a team too large for a full scan",
+        )
 
     def handle(self, *args: Any, **options: Any) -> None:
         team = Team.objects.filter(pk=options["team_id"]).first()
@@ -75,16 +81,19 @@ class Command(BaseCommand):
                 "history_mismatches": sum(history.mismatches for history in histories.values()),
             }
         else:
-            data = self._data(team, candidates, options["data"])
+            if options["sample"] < 1:
+                raise CommandError("--sample must be at least 1")
+            data = self._data(team, candidates, options["data"], options["sample"])
             results = run_backtest(candidates, histories, data, parameters)
             report = {
+                "sample_one_in": data.sample_one_in,
                 "summary": summarize(results, candidates, start, end),
                 "windows": [_row(result) for result in results],
             }
         options["output"].write_text(json.dumps(report, indent=2, default=str))
         self.stdout.write(f"Report written to {options['output']}")
 
-    def _data(self, team: Team, candidates: Candidates, path: Path | None) -> BacktestData:
+    def _data(self, team: Team, candidates: Candidates, path: Path | None, sample_one_in: int) -> BacktestData:
         earlier = None
         if path is not None and path.exists():
             try:
@@ -93,6 +102,8 @@ class Command(BaseCommand):
                 raise CommandError(f"{path} doesn't hold backtest data: {error}") from error
             if earlier.team_id != team.pk:
                 raise CommandError(f"{path} holds the backtest data of team {earlier.team_id}, not of team {team.pk}")
+            if earlier.sample_one_in != sample_one_in:
+                raise CommandError(f"{path} holds data read with --sample {earlier.sample_one_in}, not {sample_one_in}")
 
         def checkpoint(data: BacktestData) -> None:
             if path is not None:
@@ -102,7 +113,13 @@ class Command(BaseCommand):
                 partial.replace(path)
 
         return fetch_data(
-            team, candidates.windows, DEFAULT_PARAMETERS, timezone.now(), earlier=earlier, checkpoint=checkpoint
+            team,
+            candidates.windows,
+            DEFAULT_PARAMETERS,
+            timezone.now(),
+            earlier=earlier,
+            checkpoint=checkpoint,
+            sample_one_in=sample_one_in,
         )
 
 
