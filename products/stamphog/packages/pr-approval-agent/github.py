@@ -55,9 +55,8 @@ class PRData:
     # reviewer, review_kind, findings_count, published, head_sha, base_ref, base_sha and skipped_paths. Trusted
     # metadata, never PR text. Empty for the Action, which has no such source.
     review_evidence: list[dict] = field(default_factory=list)
-    # Changed paths the base commit's .gitattributes mark linguist-generated. They do not count
-    # toward the size ceiling. Always empty in a hosted run (review_local.py): the server's pre-check
-    # and attestation have no checkout to read them from, and the sandbox must budget size as they do.
+    # Changed paths a trusted root .gitattributes marks linguist-generated, which the size ceiling
+    # skips: the merge base's copy in a CLI run, the server's default-branch copy in a hosted run.
     generated_paths: frozenset[str] = frozenset()
 
     def pending_review_evidence(self) -> list[dict]:
@@ -605,52 +604,44 @@ def git_touched_paths(base_sha: str, head_sha: str, repo_root: Path, merge_base_
     return [path for path in result.stdout.split("\0") if path]
 
 
-def _attribute_source(base_sha: str, head_sha: str, repo_root: Path, merge_base_sha: str) -> str:
-    """The commit whose .gitattributes decide what is generated: the base side of the PR diff."""
-    if merge_base_sha:
-        return merge_base_sha
-    result = subprocess.run(
-        ["git", "merge-base", base_sha, head_sha], capture_output=True, text=True, timeout=30, cwd=repo_root
-    )
-    if result.returncode != 0:
-        return ""
-    return result.stdout.strip()
+GITATTRIBUTES_PATH = ".gitattributes"
 
 
-def _warn_no_generated_paths(reason: str) -> frozenset[str]:
-    print(f"warning: {reason}; no file counts as generated", file=sys.stderr)  # noqa: T201
-    return frozenset()
+def linguist_generated_paths(paths: list[str], gitattributes: str) -> frozenset[str]:
+    """The paths that the ``gitattributes`` text marks ``linguist-generated``.
 
-
-def linguist_generated_paths(
-    paths: list[str], base_sha: str, head_sha: str, repo_root: Path, merge_base_sha: str = ""
-) -> frozenset[str]:
-    """The paths that `.gitattributes` mark `linguist-generated` at the base side of the PR diff.
-
-    The attributes come from the base commit, so a PR cannot mark its own files as generated.
-    Fails closed: when git cannot answer, no path counts as generated.
+    Only the repository's root .gitattributes counts. Nested .gitattributes files are never read, so
+    a hosted run and a CLI run judge a path by the same single file. git evaluates the text in a
+    scratch repository with no user or system config, so its pattern rules apply exactly and
+    nothing outside the text adds an attribute. Raises RuntimeError when git fails.
     """
-    if not paths:
+    if not paths or not gitattributes.strip():
         return frozenset()
-    source = _attribute_source(base_sha, head_sha, repo_root, merge_base_sha)
-    if not source:
-        return _warn_no_generated_paths("no merge base to read .gitattributes at")
-    try:
-        result = subprocess.run(
-            ["git", "check-attr", "--source", source, "-z", "--stdin", "linguist-generated"],
-            input="\0".join(paths),
-            capture_output=True,
-            text=True,
-            timeout=30,
-            cwd=repo_root,
-            # The engine's git has no credential, so a lazy fetch of a missing .gitattributes blob
-            # fails on a private repository. Without lazy fetches it fails at once and never hangs.
-            env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        return _warn_no_generated_paths(f"git check-attr failed ({exc})")
-    if result.returncode != 0:
-        return _warn_no_generated_paths(f"git check-attr failed ({result.stderr.strip()})")
+    with tempfile.TemporaryDirectory(prefix="stamphog-attributes-") as scratch:
+        root = Path(scratch)
+        env = {
+            "PATH": os.environ.get("PATH", ""),
+            # A HOME without git config keeps ~/.config/git/attributes out of the answer.
+            "HOME": scratch,
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CEILING_DIRECTORIES": str(root.parent),
+        }
+        try:
+            subprocess.run(["git", "init", "-q", scratch], env=env, capture_output=True, timeout=30, check=True)
+            (root / GITATTRIBUTES_PATH).write_text(gitattributes, encoding="utf-8")
+            result = subprocess.run(
+                ["git", "check-attr", "-z", "--stdin", "linguist-generated"],
+                input="\0".join(paths),
+                capture_output=True,
+                text=True,
+                timeout=30,
+                cwd=root,
+                env=env,
+                check=True,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise RuntimeError(f"git check-attr failed: {exc}") from exc
     # -z output is a flat run of (path, attribute, value) fields.
     fields = result.stdout.split("\0")
     generated = set()
@@ -659,6 +650,43 @@ def linguist_generated_paths(
         if value in ("set", "true"):
             generated.add(path)
     return frozenset(generated)
+
+
+def _merge_base_gitattributes(base_sha: str, head_sha: str, repo_root: Path) -> str:
+    """The root .gitattributes at the merge base, or "" when it has none or git cannot read it."""
+
+    def git(*args: str) -> subprocess.CompletedProcess[str]:
+        # A lazy fetch of a missing blob carries no credential, so on a private repository it can
+        # only fail. Without lazy fetches it fails at once.
+        env = {**os.environ, "GIT_NO_LAZY_FETCH": "1"}
+        return subprocess.run(["git", *args], capture_output=True, text=True, timeout=30, cwd=repo_root, env=env)
+
+    merge_base = git("merge-base", base_sha, head_sha)
+    if merge_base.returncode != 0:
+        print("warning: no merge base to read .gitattributes at; no file counts as generated", file=sys.stderr)  # noqa: T201
+        return ""
+    commit = merge_base.stdout.strip()
+    listed = git("ls-tree", "--name-only", commit, "--", GITATTRIBUTES_PATH)
+    if listed.returncode == 0 and not listed.stdout.strip():
+        return ""
+    shown = git("show", f"{commit}:{GITATTRIBUTES_PATH}")
+    if shown.returncode != 0:
+        print(f"warning: cannot read .gitattributes at {commit}; no file counts as generated", file=sys.stderr)  # noqa: T201
+        return ""
+    return shown.stdout
+
+
+def merge_base_generated_paths(paths: list[str], base_sha: str, head_sha: str, repo_root: Path) -> frozenset[str]:
+    """The CLI's generated paths: the merge base's root .gitattributes, so a PR cannot mark its own files.
+
+    Fails closed: when git cannot answer, no path counts as generated.
+    """
+    gitattributes = _merge_base_gitattributes(base_sha, head_sha, repo_root)
+    try:
+        return linguist_generated_paths(paths, gitattributes)
+    except RuntimeError as exc:
+        print(f"warning: {exc}; no file counts as generated", file=sys.stderr)  # noqa: T201
+        return frozenset()
 
 
 def new_diff_file(directory: Path) -> Path:
@@ -847,7 +875,7 @@ def fetch_pr(pr_number: int, repo: str, repo_root: Path | None = None) -> PRData
     ensure_commits(pr_number, head_sha, base_ref, base_sha, git_root)
     files = _git_diff_files(base_sha, head_sha, git_root)
     touched_paths = git_touched_paths(base_sha, head_sha, git_root)
-    generated_paths = linguist_generated_paths([f["filename"] for f in files], base_sha, head_sha, git_root)
+    generated_paths = merge_base_generated_paths([f["filename"] for f in files], base_sha, head_sha, git_root)
 
     review_comments, pr_reactions = _fetch_threads_and_reactions(repo, pr_number, pr["user"]["login"])
 

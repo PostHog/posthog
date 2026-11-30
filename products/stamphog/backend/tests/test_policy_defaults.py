@@ -196,6 +196,8 @@ def test_review_payload_command_wipes_optional_paths_from_pr_head() -> None:
     wipe, _, extract = command.partition("tar -xzf")
     assert ".stamphog/steering.md" in wipe
     assert ".stamphog/policy.yml" in wipe
+    # A PR head's .gitattributes could mark its own files linguist-generated and shrink its size count.
+    assert ".gitattributes" in wipe.partition("rm -f")[2]
     # A manifest the default branch lacks must not leave the PR head's copy for the engine to trust.
     assert _ISSUER in wipe.partition("rm -f")[2]
     assert "rm -rf tools/pr-approval-agent tools/owners" in wipe

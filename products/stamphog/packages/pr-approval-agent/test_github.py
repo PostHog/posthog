@@ -19,10 +19,13 @@ from github import (
     git_touched_paths,
     is_bot_author,
     linguist_generated_paths,
+    merge_base_generated_paths,
     parse_provenance_trailers,
     write_pr_diff,
 )
 from policy import DenyException
+
+ALL_PATHS = ("gen/api.ts", "gen/deep/types.ts", "rpc/svc.pb.go", "src/app.py")
 
 
 def test_normalize_reviews_marks_current_head_and_preserves_stale_reviews() -> None:
@@ -228,7 +231,40 @@ def test_shallow_checkout_diffs_from_the_given_merge_base(tmp_path: Path) -> Non
     assert shallow_diff.read_text() == full_diff.read_text()
 
 
-def test_generated_paths_come_from_the_merge_base_gitattributes(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "gitattributes, expected",
+    [
+        pytest.param("gen/** linguist-generated\n", {"gen/api.ts", "gen/deep/types.ts"}, id="directory-glob"),
+        pytest.param("*.pb.go linguist-generated=true\n", {"rpc/svc.pb.go"}, id="value-true"),
+        pytest.param("gen/** linguist-generated=false\n", set(), id="value-false"),
+        pytest.param(
+            "* linguist-generated\nsrc/app.py -linguist-generated\n",
+            set(ALL_PATHS) - {"src/app.py"},
+            id="unset-wins-later",
+        ),
+        pytest.param("api.ts linguist-generated\n", {"gen/api.ts"}, id="bare-name-matches-any-depth"),
+        # A symlinked .gitattributes on GitHub reads as its link text, which names no attribute.
+        pytest.param("../shared/gitattributes", set(), id="symlink-link-text"),
+        pytest.param("", set(), id="absent"),
+    ],
+)
+def test_linguist_generated_paths_follow_git_pattern_rules(gitattributes: str, expected: set[str]) -> None:
+    assert linguist_generated_paths(list(ALL_PATHS), gitattributes) == expected
+
+
+def test_linguist_generated_paths_ignore_the_callers_git_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attributes = tmp_path / "global-attributes"
+    attributes.write_text("* linguist-generated\n")
+    config = tmp_path / "gitconfig"
+    config.write_text(f"[core]\n    attributesFile = {attributes}\n")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+
+    assert linguist_generated_paths(["src/app.py"], "gen/** linguist-generated\n") == frozenset()
+
+
+def test_cli_generated_paths_come_from_the_merge_base_gitattributes(tmp_path: Path) -> None:
     origin = tmp_path / "origin"
     _git(tmp_path, "init", "--quiet", "-b", "main", str(origin))
     _git(origin, "config", "user.name", "t")
@@ -237,7 +273,6 @@ def test_generated_paths_come_from_the_merge_base_gitattributes(tmp_path: Path) 
     (origin / "gen.ts").write_text("old\n")
     _git(origin, "add", ".")
     _git(origin, "commit", "--quiet", "-m", "root")
-    merge_base = _git(origin, "rev-parse", "HEAD")
     _git(origin, "checkout", "--quiet", "-b", "feature")
     (origin / ".gitattributes").write_text("gen.ts linguist-generated\nown.ts linguist-generated=true\n")
     (origin / "gen.ts").write_text("new\n")
@@ -252,9 +287,8 @@ def test_generated_paths_come_from_the_merge_base_gitattributes(tmp_path: Path) 
     base_tip = _git(origin, "rev-parse", "HEAD")
     paths = ["gen.ts", "own.ts", "late.ts"]
 
-    assert linguist_generated_paths(paths, base_tip, head, origin) == {"gen.ts"}
-    assert linguist_generated_paths(paths, base_tip, head, origin, merge_base) == {"gen.ts"}
-    assert linguist_generated_paths(paths, base_tip, "0" * 40, origin) == frozenset()
+    assert merge_base_generated_paths(paths, base_tip, head, origin) == {"gen.ts"}
+    assert merge_base_generated_paths(paths, base_tip, "0" * 40, origin) == frozenset()
 
 
 @pytest.mark.parametrize(

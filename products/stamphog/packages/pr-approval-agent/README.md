@@ -102,16 +102,18 @@ Size ceiling (hard gate)
     don't classify as tests), Django migrations (`migrations/NNNN_*.py`; the
     deny-list and attestations handle migration risk), generated/ artifacts
     (regenerated-artifact extensions only: .ts/.tsx/.js/.jsx/.json/.md/.snap/.pyi/.txt),
-    `.gen.`/`.generated.` files, files the base commit's `.gitattributes` mark
-    `linguist-generated` (read at the merge base, so a PR cannot mark its own files;
-    if git cannot read them, nothing is exempt), and Drizzle Kit schema snapshots
+    `.gen.`/`.generated.` files, files a trusted root `.gitattributes` marks
+    `linguist-generated` (see below), and Drizzle Kit schema snapshots
     (`migrations/meta/NNNN_snapshot.json`; the migrator reads only the SQL and
     `_journal.json`, which still count) don't count toward the ceiling, because they
     inflate diffs without adding review surface. All files still count toward tier
     classification and still appear in the diff the LLM reads.
-  - Hosted reviews read no `.gitattributes`, so there a `linguist-generated` file
-    counts toward the ceiling: the server's pre-check and attestation have no
-    checkout, and the sandbox must reach the same size verdict as they do.
+  - Only the repository's root `.gitattributes` counts, never a nested one. A PR
+    cannot mark its own files: a hosted review reads the default branch's copy,
+    which the server places in the checkout over the PR head's copy, and a CLI run
+    reads the merge base's copy. git evaluates the text in a scratch repository. A
+    CLI run that cannot read it exempts nothing; a hosted run that cannot evaluate
+    it fails, which takes the safe path (full review, no approval, or escalation).
   │
   ▼
 Tier classification
