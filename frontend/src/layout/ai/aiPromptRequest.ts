@@ -18,6 +18,7 @@ export interface AiPromptRequest {
     mode?: AgentMode | null
     uiContext?: Partial<MaxUIContext>
     contextItems?: AttachedContextItem[]
+    files?: File[]
 }
 
 export const AI_PROMPT_HANDOFF_KEY = 'posthog.pending_in_app_ai_prompt'

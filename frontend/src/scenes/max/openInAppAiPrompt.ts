@@ -17,7 +17,7 @@ import { maxContextLogic } from './maxContextLogic'
 
 function buildAiPromptRequest(prompt: string, options: OpenAiPromptOptions): AiPromptRequest {
     return {
-        id: uuid(),
+        id: options.requestId ?? uuid(),
         createdAt: Date.now(),
         projectId: getCurrentTeamId(),
         userId: getCurrentUserIdOrNone(),
@@ -28,12 +28,13 @@ function buildAiPromptRequest(prompt: string, options: OpenAiPromptOptions): AiP
         contextItems:
             options.contextItems ??
             (options.uiContext ? undefined : attachedContextLogic.findMounted()?.values.contextItems),
+        files: options.files,
     }
 }
 
 function handOffToNewTab(request: AiPromptRequest, popup: Window): boolean {
     try {
-        popup.sessionStorage.setItem(AI_PROMPT_HANDOFF_KEY, JSON.stringify(request))
+        popup.sessionStorage.setItem(AI_PROMPT_HANDOFF_KEY, JSON.stringify({ ...request, files: undefined }))
         popup.location.href = urls.absolute(urls.currentProject(urls.ai()))
         return true
     } catch {
@@ -64,7 +65,7 @@ export function openInAppAiPrompt(prompt: string, options: OpenAiPromptOptions, 
     const target = options.target === 'scene' || options.target === 'new-tab' ? 'scene' : 'sidepanel'
     showAiPromptTarget(target)
     try {
-        sessionStorage.setItem(AI_PROMPT_HANDOFF_KEY, JSON.stringify({ ...request, target }))
+        sessionStorage.setItem(AI_PROMPT_HANDOFF_KEY, JSON.stringify({ ...request, files: undefined, target }))
     } catch {}
     aiPromptLogic.actions.requestPrompt(target, request)
 }

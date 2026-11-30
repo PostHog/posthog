@@ -8,10 +8,11 @@ import { retryImport } from 'lib/utils/retryImport'
 import type { AiPromptRequest } from '~/layout/ai/aiPromptRequest'
 
 export interface OpenAiPromptOptions extends Partial<
-    Pick<AiPromptRequest, 'autoSubmit' | 'mode' | 'uiContext' | 'contextItems'>
+    Pick<AiPromptRequest, 'autoSubmit' | 'mode' | 'uiContext' | 'contextItems' | 'files'>
 > {
     target?: 'scene' | 'sidepanel' | 'new-tab'
     isCancelled?: () => boolean
+    requestId?: string
 }
 
 type LaunchResult = 'opened' | 'cancelled' | 'failed'
