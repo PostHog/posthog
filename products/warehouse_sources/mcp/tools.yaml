@@ -122,12 +122,12 @@ tools:
         description: >
             Load the history the source can backfill into an existing incremental table, without deleting the rows it
             already holds. Records the earliest report date the table holds, clears the stored incremental cursor and
-            starts a sync; the next run loads only the history from before that date, so no date already in the table
-            is loaded twice. A table backfills its history once. Only works on schemas whose history_backfill_available
-            is true, refuses when the source's credentials can't obtain the history (App Store Connect needs an Admin
-            key), and refuses while a sync of the table is running. For App Store Connect analytics tables, Apple can take 1-2 days to
-            prepare the history, and the table gets no new rows until then. To delete the table and import it again
-            instead, use 'external-data-schemas-resync'.
+            starts a sync; the next run loads only the history from before that date, so no date already in the table is
+            loaded twice. A table backfills its history once. Only works on schemas whose history_backfill_available is
+            true, refuses when the source's credentials can't obtain the history (App Store Connect needs an Admin key),
+            and refuses while a sync of the table is running. For App Store Connect analytics tables, Apple can take 1-2
+            days to prepare the history, and the table gets no new rows until then. To delete the table and import it
+            again instead, use 'external-data-schemas-resync'.
         param_overrides:
             id:
                 aliases:
