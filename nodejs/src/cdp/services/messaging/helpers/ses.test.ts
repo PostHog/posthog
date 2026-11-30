@@ -806,17 +806,21 @@ describe('SesWebhookHandler', () => {
         const body = [
             {
                 eventType: 'Delivery',
-                mail: baseMail,
+                mail: { ...baseMail, destination: ['"Recipient Name" <to@example.com>', '"\\"jo\\""@example.com'] },
                 delivery: {
                     timestamp: '2025-10-03T12:04:00Z',
-                    recipients: ['to@example.com'],
+                    recipients: ['"Recipient Name" <to@example.com>', '"\\"jo\\""@example.com'],
                 },
             },
         ]
         const result = await handler.handleWebhook({ body, headers: {} })
         expect(result.status).toBe(200)
         expect(result.deliveredRecipients).toEqual([
-            { teamId: '1', emailAddresses: ['to@example.com'], timestamp: '2025-10-03T12:04:00Z' },
+            {
+                teamId: '1',
+                emailAddresses: ['to@example.com', '"jo"@example.com'],
+                timestamp: '2025-10-03T12:04:00Z',
+            },
         ])
         expect(result.transientBounceRecipients).toEqual([])
     })
@@ -916,10 +920,34 @@ describe('SesWebhookHandler', () => {
         ],
     ])('keeps only sent-to recipients of a %s for suppression', async (_label, arrayKey, buildEvent) => {
         // The send passes a display name with the address, so the destination entry can carry it too.
-        const mail = { ...baseMail, destination: ['"Recipient Name" <to@example.com>'] }
+        const mail = {
+            ...baseMail,
+            destination: [
+                '"Recipient Name" <to@example.com>',
+                'jo@example.com',
+                '"Hidden" <"x<victim@example.net>"@example.org>',
+                '"Recipient" <"a>b"@example.com>',
+                '"Padded" <" pad"@example.com>',
+                '"Cut" <"x<cut"@example.com>',
+            ],
+        }
         const body = [
-            { mail, ...buildEvent(['TO@example.com', 'not-sent-to@example.org']) },
-            { mail, ...buildEvent(['not-sent-to@example.org']) },
+            { mail, ...buildEvent(['"Recipient Name" <TO@example.com>', 'not-sent-to@example.org']) },
+            {
+                mail,
+                ...buildEvent([
+                    'not-sent-to@example.org',
+                    'to@example.com, not-sent-to@example.org',
+                    '"\\"jo\\""@example.com',
+                    `"${'x'.repeat(1100)}" <to@example.com>`,
+                    'victim@example.net',
+                    '"Hidden" <"x<victim@example.net>"@example.org>',
+                    '"Recipient" <"a>b"@example.com>',
+                    '"Padded" <" pad"@example.com>',
+                    '" pad"@example.com',
+                    '"Cut" <"x<cut"@example.com>',
+                ]),
+            },
         ]
         // Other tests in the process add to the counter, so read it as a delta.
         const notSentToCount = async (): Promise<number> => {
@@ -931,7 +959,67 @@ describe('SesWebhookHandler', () => {
         const result = await handler.handleWebhook({ body, headers: {} })
 
         expect(result[arrayKey]).toEqual([expect.objectContaining({ teamId: '1', emailAddresses: ['TO@example.com'] })])
-        expect((await notSentToCount()) - countBefore).toBe(2)
+        expect((await notSentToCount()) - countBefore).toBe(11)
+    })
+
+    it('keeps a bare bounce report for a sent-to entry with a long display name', async () => {
+        const body = [
+            {
+                eventType: 'Bounce',
+                mail: { ...baseMail, destination: [`"${'\u4e2d'.repeat(600)}" <to@example.com>`] },
+                bounce: {
+                    bounceType: 'Permanent',
+                    bouncedRecipients: [{ emailAddress: 'to@example.com', status: '5.1.1' }],
+                    timestamp: '2025-10-03T12:04:00Z',
+                },
+            },
+        ]
+
+        const result = await handler.handleWebhook({ body, headers: {} })
+
+        expect(result.hardBounceRecipients).toEqual([
+            expect.objectContaining({ teamId: '1', emailAddresses: ['to@example.com'] }),
+        ])
+    })
+
+    it.each([
+        ['bare', '"t "@example.com'],
+        ['named', '"Trail" <"t "@example.com>'],
+    ])(
+        'keeps a %s bounce report for a sent-to mailbox whose quoted local part ends in a space',
+        async (_desc, entry) => {
+            const body = [
+                {
+                    eventType: 'Bounce',
+                    mail: { ...baseMail, destination: ['"Trail" <"t "@example.com>'] },
+                    bounce: {
+                        bounceType: 'Permanent',
+                        bouncedRecipients: [{ emailAddress: entry, status: '5.1.1' }],
+                        timestamp: '2025-10-03T12:04:00Z',
+                    },
+                },
+            ]
+
+            const result = await handler.handleWebhook({ body, headers: {} })
+
+            expect(result.hardBounceRecipients).toEqual([
+                expect.objectContaining({ teamId: '1', emailAddresses: ['t @example.com'] }),
+            ])
+        }
+    )
+
+    it('resets no suppression for a Delivery that names no recipients', async () => {
+        const body = [
+            {
+                eventType: 'Delivery',
+                mail: { ...baseMail, destination: ['to@example.com', '"Other" <other@example.com>'] },
+                delivery: { timestamp: '2025-10-03T12:04:00Z' },
+            },
+        ]
+
+        const result = await handler.handleWebhook({ body, headers: {} })
+
+        expect(result.deliveredRecipients).toEqual([])
     })
 
     it('returns 200, no metrics and no logged payload if tracking code is missing from both carriers', async () => {
@@ -1473,6 +1561,12 @@ describe('SesWebhookHandler', () => {
                 update('delivered', '2025-10-03T12:01:00Z'),
             ],
             ['a hard bounce', {}, bounce('Permanent'), update('bounced', '2025-10-03T12:02:00Z', 'hard')],
+            [
+                'a hard bounce reported with the display name',
+                {},
+                bounce('Permanent', '"Jane Doe" <To@Example.com>'),
+                update('bounced', '2025-10-03T12:02:00Z', 'hard'),
+            ],
             ['a soft bounce', {}, bounce('Transient'), update('bounced', '2025-10-03T12:02:00Z', 'soft')],
             [
                 'an undetermined bounce',
@@ -1481,6 +1575,12 @@ describe('SesWebhookHandler', () => {
                 update('bounced', '2025-10-03T12:02:00Z', 'unknown'),
             ],
             ['a complaint', {}, complaint(), update('complained', '2025-10-03T12:03:00Z')],
+            [
+                'a complaint reported with the display name',
+                {},
+                complaint('"Jane Doe" <To@Example.com>'),
+                update('complained', '2025-10-03T12:03:00Z'),
+            ],
             ['a not-spam correction', {}, complaint('to@example.com', 'Not-Spam'), []],
             [
                 'a rejection after SES accepted the send',
@@ -1508,7 +1608,35 @@ describe('SesWebhookHandler', () => {
             ],
             ['a delivery of an untagged email', { tags: baseMail.tags }, delivery(['to@example.com']), []],
             ['a delivery to the cc recipient only', {}, delivery(['cc@example.com']), []],
+            [
+                'a delivery to a To recipient whose local part is quoted',
+                {
+                    destination: ['"Jo" <"\\"jo\\""@example.com>'],
+                    commonHeaders: { subject: 'Hi', to: ['"Jo" <"\\"jo\\""@example.com>'] },
+                },
+                delivery(['"\\"jo\\""@example.com']),
+                update('delivered', '2025-10-03T12:01:00Z'),
+            ],
+            [
+                'a delivery to a cc mailbox that differs from To only by quotes',
+                {
+                    destination: ['jo@example.com', '"\\"jo\\""@example.com'],
+                    commonHeaders: { subject: 'Hi', to: ['jo@example.com'] },
+                },
+                delivery(['"\\"jo\\""@example.com']),
+                [],
+            ],
             ['a bounce of the cc recipient', {}, bounce('Permanent', 'cc@example.com'), []],
+            ['a bounce entry that names two addresses', {}, bounce('Permanent', 'to@example.com, cc@example.com'), []],
+            [
+                'a named bounce of a cc mailbox that differs from To only by quotes',
+                {
+                    destination: ['"\\"jo\\""@example.com', '"Jo" <jo@example.com>'],
+                    commonHeaders: { subject: 'Hi', to: ['"\\"jo\\""@example.com'] },
+                },
+                bounce('Permanent', '"Jo" <jo@example.com>'),
+                [],
+            ],
             ['a complaint from a bcc recipient', {}, complaint('bcc@example.com'), []],
             [
                 'a bounce of a test send',
@@ -1607,6 +1735,49 @@ describe('SesWebhookHandler', () => {
                 })
                 expect(bounce.hardBounceRecipients?.[0].nonexistentAddresses).toEqual(expected)
                 expect(delivery.deliveredRecipients?.[0].clearsGlobalHardBounces).toEqual(expected ? true : undefined)
+            }
+        )
+
+        it.each([
+            [
+                'a named recipient',
+                '"Recipient Name" <to@example.com>',
+                '"Recipient Name" <TO@example.com>',
+                ['TO@example.com'],
+            ],
+            [
+                'a mailbox hidden in a quoted local part',
+                '"Hidden" <"x<victim@example.net>"@example.org>',
+                '"Hidden" <"x<victim@example.net>"@example.org>',
+                undefined,
+            ],
+            [
+                'a bare report of a mailbox hidden in the sent-to entry',
+                '"Hidden" <"x<victim@example.net>"@example.org>',
+                'victim@example.net',
+                undefined,
+            ],
+        ])(
+            'writes the global hard-bounce list for %s only when the report names the sent-to mailbox',
+            async (_label, destination, reported, expected) => {
+                const restricted = new SesWebhookHandler(signer, ['arn:aws:sns:us-east-1:123456789012:allowed-topic'])
+                const record = {
+                    ...globalBounce,
+                    mail: { ...baseMail, destination: [destination] },
+                    bounce: {
+                        ...globalBounce.bounce,
+                        bouncedRecipients: [{ emailAddress: reported, status: '5.1.1' }],
+                    },
+                }
+
+                const result = await restricted.handleWebhook({
+                    body: buildEnvelope('arn:aws:sns:us-east-1:123456789012:allowed-topic', record),
+                    headers: {},
+                    verifySignature: false,
+                })
+
+                expect(result.hardBounceRecipients?.[0]?.nonexistentAddresses).toEqual(expected)
+                expect(result.hardBounceRecipients?.[0]?.emailAddresses).toEqual(expected)
             }
         )
 
