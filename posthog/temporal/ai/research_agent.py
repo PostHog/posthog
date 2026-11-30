@@ -1,6 +1,6 @@
 import json
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any, Optional
 from uuid import UUID
@@ -47,6 +47,9 @@ class ResearchAgentWorkflowInputs:
     is_agent_billable: bool = True
     is_impersonated: bool = False
     resume_payload: Optional[dict[str, Any]] = None
+    # Product tables the requesting credential, such as a personal API key without `tracing:read`, may not read.
+    # The activity runs with no request, so they travel here. Empty for turns started before this field.
+    credential_denied_scopes: list[str] = field(default_factory=list)
 
 
 @workflow.defn(name="research-agent")
@@ -78,6 +81,14 @@ class ResearchAgentWorkflow(AgentBaseWorkflow):
 
 @activity.defn
 async def process_research_agent_activity(inputs: ResearchAgentWorkflowInputs) -> None:
+    # Deferred: keeps the hogql database module off this module's import path.
+    from posthog.hogql.database.database import credential_denied_scopes  # noqa: PLC0415
+
+    with credential_denied_scopes(inputs.credential_denied_scopes):
+        return await _process_research_agent_activity(inputs)
+
+
+async def _process_research_agent_activity(inputs: ResearchAgentWorkflowInputs) -> None:
     """Process a research agent task and stream results to Redis.
 
     Args:
