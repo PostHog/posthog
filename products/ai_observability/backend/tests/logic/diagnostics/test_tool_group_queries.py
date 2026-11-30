@@ -240,7 +240,7 @@ class TestToolGroupQueries(ClickhouseTestMixin, BaseTest):
         assert [row.name for row in read.rows] == expected
         assert read.counts.total == len(expected)
 
-    def test_the_support_rule_drops_impersonated_generations_but_their_events_still_place_the_trace(self) -> None:
+    def test_the_support_rule_drops_impersonated_events_before_they_place_a_trace(self) -> None:
         impersonated = {"ai_support_impersonated": True}
         support = _generation(20, "support-session", called=LOOKUP)
         seed(
@@ -252,11 +252,9 @@ class TestToolGroupQueries(ClickhouseTestMixin, BaseTest):
             ],
         )
 
-        [row] = self._page().rows
+        assert self._page().rows == ()
 
-        assert (row.calls, row.previous_calls, row.traces, row.last_seen) == (1, 0, 1, at(-5))
-
-    def test_the_test_account_filters_drop_test_account_generations_but_their_events_still_place_the_trace(
+    def test_the_test_account_filters_drop_test_account_events_before_they_place_a_trace(
         self,
     ) -> None:
         self.team.test_account_filters = [
@@ -274,7 +272,7 @@ class TestToolGroupQueries(ClickhouseTestMixin, BaseTest):
             ],
         )
 
-        [row] = load_tool_page(
+        read = load_tool_page(
             self.team,
             self.user,
             self._selection(filter_test_accounts=True),
@@ -282,9 +280,9 @@ class TestToolGroupQueries(ClickhouseTestMixin, BaseTest):
             view=None,
             order=ToolOrder.CALLS,
             page=PageRequest(limit=50),
-        ).rows
+        )
 
-        assert (row.calls, row.previous_calls, row.traces, row.last_seen) == (1, 0, 1, at(-5))
+        assert read.rows == ()
 
     def test_tool_traces_count_the_ranges_traces_calling_each_named_tool(self) -> None:
         self._seed_tools()
