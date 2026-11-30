@@ -1129,7 +1129,9 @@ class TestDeniedTableError(BaseTest):
         )
         # Created well before both builds, so only the upstream copy's own age can mark this one stale.
         DataWarehouseSavedQuery.objects.filter(id=upstream.id).update(created_at=built_at - timedelta(minutes=40))
-        DataWarehouseTable.objects.filter(id=upstream.table_id).update(created_at=built_at - timedelta(minutes=40))
+        DataWarehouseTable.objects.filter(team=self.team, name="spans_src_backing").update(
+            created_at=built_at - timedelta(minutes=40)
+        )
         # (started, finished) minutes from this copy's build.
         jobs = {
             _Upstream.REBUILT_AFTER: [(-20, -20), (2, 2)],
