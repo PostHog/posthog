@@ -183,6 +183,6 @@ def apply_design_operations(design: dict, operations: list[dict]) -> dict:
                 _fail(f"remove_row: row '{op['id']}' not found")
             body["rows"] = [r for r in rows if r.get("id") != op["id"]]
 
-    # The new email editor's document describes the design from before these edits, and would reopen that email.
+    # The new editor's document shows the email from before these edits, and the editor would reopen that one.
     design.pop("emailDocument", None)
     return design

@@ -162,24 +162,29 @@ EMAIL_DOCUMENT_DESIGN_KEY = "emailDocument"
 
 
 def without_stale_email_document(email: dict[str, Any], previous_email: Any) -> dict[str, Any]:
-    """The email with the new editor's document dropped once the design changed without it, such as an agent's edit.
+    """Drops the new editor's document when it no longer describes the email, and the html when it wasn't rendered again.
 
-    The new editor stores its document next to the design it renders. An edit made to the design alone leaves that
-    document describing the old email, and the editor would reopen the old email from it. When the html sent along is
-    the stored one, it was rendered from the old design too, so it's dropped to be rendered again from the new one."""
+    The new editor reopens an email from its document. An agent edits only the design, so the stored document would
+    reopen the email as it was before the edit. If the agent also sent back the stored html, that html shows the old
+    email too, so it's dropped and rendered again from the edited design. A document sent without html can't be
+    checked against it, so it's dropped as well."""
     design = email.get("design")
-    if not isinstance(design, dict) or EMAIL_DOCUMENT_DESIGN_KEY not in design:
+    if not isinstance(design, dict):
         return email
     previous: dict[str, Any] = previous_email if isinstance(previous_email, dict) else {}
     stored_design = previous.get("design")
     previous_design: dict[str, Any] = stored_design if isinstance(stored_design, dict) else {}
-    design_edited_without_document = previous_design.get(EMAIL_DOCUMENT_DESIGN_KEY) == design[
-        EMAIL_DOCUMENT_DESIGN_KEY
-    ] and _without_document(previous_design) != _without_document(design)
-    if email.get("html") and not design_edited_without_document:
+    stored_document = previous_design.get(EMAIL_DOCUMENT_DESIGN_KEY)
+    document = design.get(EMAIL_DOCUMENT_DESIGN_KEY)
+    edited_without_document = (
+        stored_document is not None
+        and document in (None, stored_document)
+        and _without_document(previous_design) != _without_document(design)
+    )
+    if not edited_without_document and (document is None or email.get("html")):
         return email
     email = {**email, "design": _without_document(design)}
-    if design_edited_without_document and email.get("html") == previous.get("html"):
+    if edited_without_document and email.get("html") == previous.get("html"):
         email.pop("html", None)
     return email
 

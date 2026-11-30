@@ -22,6 +22,17 @@ MINIMAL_DESIGN: dict[str, Any] = {
     "body": {"id": "b", "rows": [{"id": "r", "cells": [1], "columns": [], "values": {}}], "values": {}},
 }
 
+STORED_HTML = "<p>Stored html</p>"
+EDITOR_HTML = "<p>New editor html</p>"
+OLD_EDITOR_HTML = "<p>Old editor export</p>"
+RENDERED = "<p>Rendered from the edited design</p>"
+STORED_DOCUMENT = {"version": 2, "doc": {"type": "doc", "content": []}, "html": STORED_HTML}
+EDITOR_DOCUMENT = {**STORED_DOCUMENT, "html": EDITOR_HTML}
+EDITED_DESIGN: dict[str, Any] = {
+    **MINIMAL_DESIGN,
+    "body": {**MINIMAL_DESIGN["body"], "values": {"backgroundColor": "#000"}},
+}
+
 
 class TestMessageTemplatesAPI(APIBaseTest):
     def setUp(self):
@@ -594,33 +605,39 @@ class TestMessageTemplatesAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("agent_edits_design_and_resends_stored_html", "edited", "same", "stored", True),
-            ("agent_edits_design_without_html", "edited", "same", None, True),
-            ("new_editor_saves_its_own_edit", "edited", "new", "new", False),
-            ("resave_without_changes", "stored", "same", "stored", False),
+            ("agent_edits_design_and_resends_stored_html", EDITED_DESIGN, STORED_DOCUMENT, STORED_HTML, RENDERED, None),
+            ("agent_edits_design_without_html", EDITED_DESIGN, STORED_DOCUMENT, None, RENDERED, None),
+            ("agent_strips_document_and_resends_stored_html", EDITED_DESIGN, None, STORED_HTML, RENDERED, None),
+            (
+                "new_editor_saves_its_own_edit",
+                EDITED_DESIGN,
+                EDITOR_DOCUMENT,
+                EDITOR_HTML,
+                EDITOR_HTML,
+                EDITOR_DOCUMENT,
+            ),
+            ("old_editor_saves_over_it", EDITED_DESIGN, None, OLD_EDITOR_HTML, OLD_EDITOR_HTML, None),
+            ("resave_without_changes", MINIMAL_DESIGN, STORED_DOCUMENT, STORED_HTML, STORED_HTML, STORED_DOCUMENT),
         ]
     )
     @patch("products.messaging.backend.presentation.views.message_templates.render_design_html")
-    def test_update_of_new_editor_email(self, _name, design, document, html, edited_outside_editor, mock_render):
-        mock_render.return_value = "<p>Rendered from the edited design</p>"
-        htmls = {"stored": "<p>Stored html</p>", "new": "<p>New editor html</p>"}
-        stored_document = {"version": 2, "doc": {"type": "doc", "content": []}, "html": htmls["stored"]}
-        documents = {"same": stored_document, "new": {**stored_document, "html": htmls["new"]}}
-        designs = {
-            "stored": MINIMAL_DESIGN,
-            "edited": {**MINIMAL_DESIGN, "body": {**MINIMAL_DESIGN["body"], "values": {"backgroundColor": "#000"}}},
-        }
+    def test_update_of_new_editor_email(
+        self, _name, sent_design, sent_document, sent_html, expected_html, expected_document, mock_render
+    ):
+        mock_render.return_value = RENDERED
         self.message_template.content = {
             "email": {
                 "subject": "Hi",
-                "html": htmls["stored"],
-                "design": {**MINIMAL_DESIGN, "emailDocument": stored_document},
+                "html": STORED_HTML,
+                "design": {**MINIMAL_DESIGN, "emailDocument": STORED_DOCUMENT},
             }
         }
         self.message_template.save()
-        sent: dict[str, Any] = {"subject": "Hi", "design": {**designs[design], "emailDocument": documents[document]}}
-        if html:
-            sent["html"] = htmls[html]
+        sent: dict[str, Any] = {"subject": "Hi", "design": dict(sent_design)}
+        if sent_document:
+            sent["design"]["emailDocument"] = sent_document
+        if sent_html:
+            sent["html"] = sent_html
 
         response = self.client.patch(
             f"/api/projects/{self.team.id}/messaging_templates/{self.message_template.id}/",
@@ -630,13 +647,10 @@ class TestMessageTemplatesAPI(APIBaseTest):
 
         assert response.status_code == status.HTTP_200_OK, response.json()
         email = MessageTemplate.objects.get(id=self.message_template.id).content["email"]
-        if edited_outside_editor:
-            assert email["html"] == "<p>Rendered from the edited design</p>"
-            assert email["design"] == designs[design]
-        else:
-            mock_render.assert_not_called()
-            assert email["html"] == htmls[html]
-            assert email["design"] == {**designs[design], "emailDocument": documents[document]}
+        assert email["html"] == expected_html
+        assert email["design"] == (
+            {**sent_design, "emailDocument": expected_document} if expected_document else sent_design
+        )
 
     def test_cannot_bind_template_to_other_teams_message_category_via_patch(self):
         """Regression: PATCH must not accept a MessageCategory pk owned by a different team."""
