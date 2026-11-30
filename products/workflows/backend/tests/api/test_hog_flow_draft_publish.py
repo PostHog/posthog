@@ -627,7 +627,8 @@ class TestHogFlowDraftPublish(APIBaseTest):
         ]
         assert impact["position_unknown"] == 2
 
-    def test_publish_with_confirm_promotes_draft_and_clears_it(self):
+    @patch("products.workflows.backend.presentation.views.hog_flow.report_user_action")
+    def test_publish_with_confirm_promotes_draft_and_clears_it(self, mock_report):
         flow_id = self._create_active_flow()
         flow = self._stage_draft(flow_id)
         confirm_token = self._publish_preview(flow_id).json()["confirm_token"]
@@ -637,6 +638,11 @@ class TestHogFlowDraftPublish(APIBaseTest):
             {"confirm": True, "confirm_token": confirm_token},
         )
         assert response.status_code == 200, response.json()
+        published = [c.args[2] for c in mock_report.call_args_list if c.args[1] == "hog_flow_draft_published"]
+        assert [
+            {key: event.get(key) for key in ("has_messaging_step", "channels", "kind", "trigger_type")}
+            for event in published
+        ] == [{"has_messaging_step": False, "channels": [], "kind": "automation", "trigger_type": "event"}]
 
         flow.refresh_from_db()
         live_urls = [a["config"]["inputs"]["url"]["value"] for a in flow.actions if a["type"] == "function"]

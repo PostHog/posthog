@@ -7,7 +7,7 @@ from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
 from datetime import datetime, timedelta
 from time import monotonic
-from typing import Any, NamedTuple, Optional, TypeVar, cast
+from typing import Any, Final, NamedTuple, Optional, TypeVar, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.conf import settings
@@ -359,6 +359,7 @@ from products.workflows.backend.facade.validation import (
     realtime_audience_cohort,
     realtime_cohort_cant_finish_error,
 )
+from products.workflows.backend.facade.workflow_classification import lifecycle_event_properties
 from products.workflows.backend.facade.workflows import (
     ADD_TO_STATIC_COHORT_TEMPLATE_ID,
     ALL_MARKETING_CATEGORY_ID,
@@ -870,6 +871,17 @@ def _looks_like_uuid(value: str) -> bool:
         return True
     except (ValueError, AttributeError, TypeError):
         return False
+
+
+CLASSIFIED_WORKFLOW_EVENTS: Final = frozenset({"hog_flow_created", "hog_flow_activated", "hog_flow_draft_published"})
+
+
+def _classification_properties(
+    event: str, instance: "Workflow | WorkflowRef | WorkflowEditState | _DeletedWorkflow"
+) -> Mapping[str, object]:
+    if event not in CLASSIFIED_WORKFLOW_EVENTS or not isinstance(instance, Workflow):
+        return {}
+    return lifecycle_event_properties(instance.origin_product, instance.actions, instance.trigger)
 
 
 def _entry_attempt_id(result: WorkflowWriteResult) -> Optional[str]:
@@ -6516,13 +6528,14 @@ class HogFlowViewSet(
                     "origin_product": getattr(instance, "origin_product", None),
                     "team_id": str(self.team_id),
                     "organization_id": str(self.organization.id),
+                    **_classification_properties(event, instance),
                     **(extra_properties or {}),
                 },
                 team=self.team,
                 request=self.request,
             )
         except Exception as e:
-            logger.warning("Failed to capture workflow usage event", event=event, error=str(e))
+            logger.warning("Failed to capture workflow usage event", workflow_event=event, error=str(e))
 
     def perform_create(self, serializer):
         if self._is_mcp_request(self.request) and serializer.validated_data.get("status") == HogFlowState.ACTIVE:

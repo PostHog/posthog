@@ -129,6 +129,21 @@ class HogFlowOriginProduct(LabeledStrEnum):
     TRANSACTIONAL_PUSH = "transactional_push", "Transactional push notifications"
 
 
+class MessageChannel(LabeledStrEnum):
+    EMAIL = "email", "Email"
+    SMS = "sms", "SMS"
+    PUSH = "push", "Push"
+
+
+class WorkflowKind(LabeledStrEnum):
+    MESSAGING = "messaging", "Messaging workflow"
+    AUTOMATION = "automation", "Automation"
+    LOOP = "loop", "Loop"
+    BROADCAST = "broadcast", "Broadcast"
+    TRANSACTIONAL_EMAIL = "transactional_email", "Transactional email"
+    TRANSACTIONAL_PUSH = "transactional_push", "Transactional push notification"
+
+
 class HogFlowEmailSendingPausedBy(LabeledStrEnum):
     AUTO = "auto", "auto"
     STAFF = "staff", "staff"

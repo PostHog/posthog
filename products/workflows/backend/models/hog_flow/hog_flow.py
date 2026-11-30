@@ -24,6 +24,10 @@ from products.workflows.backend.facade.enums import (
     HogFlowOriginProduct,
     HogFlowState,
 )
+from products.workflows.backend.services.workflow_classification import (
+    MESSAGING_ACTION_TYPES as MESSAGING_ACTION_TYPES,
+    SANDBOX_EMAIL_ACTION_TYPE,
+)
 
 if TYPE_CHECKING:
     pass
@@ -36,8 +40,6 @@ logger = structlog.get_logger(__name__)
 # A type absent here has no handler, so the run dies on reaching it with "Action type 'x' not
 # supported" - and unless that step sets on_error: continue, everything downstream never happens.
 # Ordered longest-lived first so the generated API/MCP enum reads in a sensible order.
-SANDBOX_EMAIL_ACTION_TYPE: Final = "email_sandbox"
-
 SUPPORTED_ACTION_TYPES: Final[list[str]] = [
     "trigger",
     "function",
@@ -100,17 +102,6 @@ BILLABLE_ACTION_TYPES: Final[set[str]] = {
     "function_sms",  # SMS sending actions
     "function_push",  # Push notification actions
 }
-
-# Action types that send a message to a person. A workflow containing at least one of these is a
-# "messaging" workflow; everything else is an "automation". Keep in sync with the frontend's
-# MESSAGING_ACTION_TYPES (products/workflows/frontend/Workflows/workflowTypeFilters.ts), which the list's
-# type tag and the template type filter use, and the list API's `type` filter, which queries on it.
-MESSAGING_ACTION_TYPES: Final[list[str]] = [
-    "function_email",
-    "function_sms",
-    "function_push",
-    SANDBOX_EMAIL_ACTION_TYPE,
-]
 
 # Action types that read person data and therefore cannot be used in person-less ("row-scoped")
 # workflows such as those triggered by a data warehouse table row sync. Keep in sync with the

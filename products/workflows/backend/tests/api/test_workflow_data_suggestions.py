@@ -1214,6 +1214,10 @@ class TestWorkflowDataSuggestions(ClickhouseTestMixin, APIBaseTest):
         events = {call.kwargs.get("event"): call.kwargs.get("properties", {}) for call in capture.call_args_list}
         assert events["workflows data suggestion built"]["source"] == EventSource.API.value
         assert events["hog_flow_created"]["workflow_id"] == saved["workflow_id"]
+        assert {
+            key: events["hog_flow_created"].get(key)
+            for key in ("has_messaging_step", "channels", "kind", "trigger_type")
+        } == {"has_messaging_step": True, "channels": ["email"], "kind": "messaging", "trigger_type": "event"}
 
     @patch(f"{SERVICE}.plan_steps")
     @patch(f"{SERVICE}.suggest_ideas")
