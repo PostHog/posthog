@@ -24,6 +24,7 @@ from products.warehouse_sources.backend.facade.source_config import (
     SourceFieldSwitchGroupConfig,
     SuggestedTable,
 )
+from products.warehouse_sources.backend.temporal.data_imports.schema_flags import is_team_flag_enabled
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.base import (
     ExternalWebhookInfo,
     FieldType,
@@ -53,6 +54,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.stripe.con
     RESOURCE_TO_STRIPE_WEBHOOK_EVENT,
     STRIPE_API_VERSION_ACACIA,
     STRIPE_API_VERSION_ENDIVE,
+    STRIPE_HAS_PAYMENT_METHOD_FLAG,
     STRIPE_V2_MONEY_MANAGEMENT_VERSIONS,
     SUBSCRIPTION_RESOURCE_NAME,
 )
@@ -435,6 +437,11 @@ If automatic creation failed with a permissions error, the fix depends on how yo
             # Publishable keys can't authenticate any of the read endpoints we sync, so every retry
             # fails identically — match Stripe's stable rejection text (the request id varies).
             "This API call cannot be made with a publishable API key": "Your Stripe API key is a publishable key, which cannot be used to sync data. Please use a secret or restricted key instead, then reconnect.",
+            # Stripe's API v2 endpoints (the money management tables in V2_LIST_PATHS) refuse a full
+            # access secret key (sk_...), while the v1 tables accept it. Every retry sends the same key,
+            # so it fails identically. The message `str(stripe.PermissionError)` gives inside the
+            # activity has no class name, so the "PermissionError" catch-all below does not match it.
+            "Full access secret keys aren't allowed for this API": "Stripe's Money Management tables (OutboundPayment, PayoutIntent, ReceivedCredit, and InboundTransfer) don't accept a full access secret key, so syncing for this table was turned off. To sync it, reconnect the source with a restricted API key, then turn syncing back on.",
             # The customer pasted an Organization API key, which Stripe scopes to no single account —
             # every request needs a target account via a Stripe-Context header, which we never send.
             # Every endpoint we sync fails identically, so retrying can't help; Stripe's own text is
@@ -790,6 +797,7 @@ If automatic creation failed with a permissions error, the fix depends on how yo
             include_zero_balance_customers=bool(
                 config.balance_history_all_customers and config.balance_history_all_customers.enabled
             ),
+            parent_gated_expand_enabled=lambda: is_team_flag_enabled(inputs.team_id, STRIPE_HAS_PAYMENT_METHOD_FLAG),
         )
 
     def get_required_parent_schemas(self, schema_name: str) -> list[str]:

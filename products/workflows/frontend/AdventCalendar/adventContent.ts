@@ -1,3 +1,7 @@
+import * as coffeeRunPng from '@posthog/brand/hoggies/png/coffee-run'
+import * as hourglassPng from '@posthog/brand/hoggies/png/hourglass'
+import * as rocketPng from '@posthog/brand/hoggies/png/rocket'
+
 import type { HoggiePngModule } from 'lib/brand/hoggies'
 
 import { ADVENT_FOUNDERS } from './adventFounders'
@@ -13,12 +17,22 @@ export interface AdventReward {
     isPortrait?: boolean
 }
 
+export type AdventMark = { kind: 'emoji'; emoji: string } | { kind: 'hog' | 'portrait'; image: HoggiePngModule }
+
 export interface AdventOption {
     id: string
     label: string
     reply: string
     reward?: AdventReward
+    mark: AdventMark
 }
+
+const emoji = (value: string): AdventMark => ({ kind: 'emoji', emoji: value })
+const hog = (image: HoggiePngModule): AdventMark => ({ kind: 'hog', image })
+const founderPick = (founder: AdventReward): Pick<AdventOption, 'reward' | 'mark'> => ({
+    reward: founder,
+    mark: { kind: 'portrait', image: founder.image },
+})
 
 export interface AdventQuestion {
     topic: string
@@ -36,51 +50,71 @@ export interface AdventTip {
 
 export const ADVENT_QUESTIONS: Record<number, AdventQuestion> = {
     2: {
-        topic: 'Favorite founder',
-        prompt: 'Who is your favorite founder?',
+        topic: 'Tim or James',
+        prompt: 'Tim or James?',
         options: [
-            { id: 'james', label: 'James', reply: 'Noted. Tim will hear about this.', reward: ADVENT_FOUNDERS.james },
-            { id: 'tim', label: 'Tim', reply: 'Noted. James will hear about this.', reward: ADVENT_FOUNDERS.tim },
+            {
+                id: 'james',
+                label: 'James',
+                reply: 'Noted. Tim will hear about this.',
+                ...founderPick(ADVENT_FOUNDERS.james),
+            },
+            {
+                id: 'tim',
+                label: 'Tim',
+                reply: 'Noted. James will hear about this.',
+                ...founderPick(ADVENT_FOUNDERS.tim),
+            },
         ],
     },
     5: {
         topic: 'Pineapple on pizza',
         prompt: 'Pineapple on pizza?',
         options: [
-            { id: 'yes', label: 'Yes', reply: 'A brave choice. The chef has been told.' },
-            { id: 'no', label: 'No', reply: 'A safe choice. You still get a hedgehog.' },
+            { id: 'yes', label: 'Yes', reply: 'A brave choice. The chef has been told.', mark: emoji('🍍') },
+            { id: 'no', label: 'No', reply: 'A safe choice. You still get a hedgehog.', mark: emoji('🍕') },
         ],
     },
     10: {
         topic: 'Tabs or spaces',
         prompt: 'Tabs or spaces?',
         options: [
-            { id: 'tabs', label: 'Tabs', reply: 'A strong opinion. The formatter will decide anyway.' },
-            { id: 'spaces', label: 'Spaces', reply: 'A strong opinion. The formatter will decide anyway.' },
+            {
+                id: 'tabs',
+                label: 'Tabs',
+                reply: 'A strong opinion. The formatter will decide anyway.',
+                mark: emoji('⌨️'),
+            },
+            {
+                id: 'spaces',
+                label: 'Spaces',
+                reply: 'A strong opinion. The formatter will decide anyway.',
+                mark: emoji('⌨️'),
+            },
         ],
     },
     13: {
         topic: 'Dark or light mode',
         prompt: 'Dark mode or light mode?',
         options: [
-            { id: 'dark', label: 'Dark mode', reply: 'Hedgehogs are nocturnal too.' },
-            { id: 'light', label: 'Light mode', reply: 'Bright and early.' },
+            { id: 'dark', label: 'Dark mode', reply: 'Hedgehogs are nocturnal too.', mark: emoji('🌙') },
+            { id: 'light', label: 'Light mode', reply: 'Bright and early.', mark: emoji('☀️') },
         ],
     },
     18: {
         topic: 'Ship on a Friday',
         prompt: 'It is Friday. Do you ship?',
         options: [
-            { id: 'yes', label: 'Ship it', reply: 'Brave. The hedgehog is with you.' },
-            { id: 'no', label: 'Wait for Monday', reply: 'Sensible. The hedgehog approves.' },
+            { id: 'yes', label: 'Ship it', reply: 'Brave. The hedgehog is with you.', mark: hog(rocketPng) },
+            { id: 'no', label: 'Wait for Monday', reply: 'Sensible. The hedgehog approves.', mark: hog(hourglassPng) },
         ],
     },
     21: {
         topic: 'Coffee or tea',
         prompt: 'Coffee or tea?',
         options: [
-            { id: 'coffee', label: 'Coffee', reply: 'Brewing. The deploy can wait one cup.' },
-            { id: 'tea', label: 'Tea', reply: 'Kettle is on. Take your time.' },
+            { id: 'coffee', label: 'Coffee', reply: 'Brewing. The deploy can wait one cup.', mark: hog(coffeeRunPng) },
+            { id: 'tea', label: 'Tea', reply: 'Kettle is on. Take your time.', mark: emoji('🍵') },
         ],
     },
 }
@@ -132,8 +166,12 @@ export const ADVENT_TIPS: Record<number, AdventTip> = {
         link: { label: 'Open the handbook', url: 'https://posthog.com/handbook' },
     },
     9: {
-        kind: 'Just for fun',
-        text: 'Hedgehogs are mostly active at night. They look for insects and other small prey after dark.',
+        kind: 'Workflows tip',
+        text: 'You can send transactional emails from your code with PostHog. PostHog records sends, deliveries, and bounces, and you choose whether to track opens and clicks.',
+        link: {
+            label: 'Transactional emails docs',
+            url: 'https://posthog.com/docs/workflows/transactional-emails',
+        },
     },
     10: { kind: 'Just for fun', text: 'Whatever you picked, the formatter has the last word.' },
     11: {
