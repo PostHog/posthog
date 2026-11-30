@@ -2,4 +2,4 @@
 npm/hog: patch
 ---
 
-feat(data-warehouse): add an aws role integration kind for warehouse sources
+`hog api call integrations-list` knows the AWS role integration for data warehouse sources.

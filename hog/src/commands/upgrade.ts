@@ -27,7 +27,7 @@ const VersionOption = z
     .string()
     .trim()
     .transform((text) => text.replace(/^v/, ''))
-    .refine((text) => parseVersion(text) !== undefined, { error: 'Pass a version like 0.1.2.' })
+    .refine((text) => parseVersion(text) !== undefined, { error: 'Pass a version like 1.0.2.' })
 
 const ChannelOption = z.enum(CHANNELS, { error: 'Pass stable or beta.' })
 
@@ -202,7 +202,7 @@ export default defineCommand({
         'A copy that Homebrew, npm, pnpm or bun installed updates through that package manager: at a terminal hog asks, then runs its command. Agents get the command to run.',
         'hog follows stable releases unless you pass --channel beta, which it remembers for every later upgrade and update check. Homebrew gets only stable releases.',
     ].join('\n'),
-    examples: ['hog upgrade', 'hog upgrade --check', 'hog upgrade --version 0.1.2', 'hog upgrade --channel beta'],
+    examples: ['hog upgrade', 'hog upgrade --check', 'hog upgrade --version 1.0.2', 'hog upgrade --channel beta'],
 
     async run({ options, ctx }): Promise<UpgradeResult> {
         const { runtime } = ctx

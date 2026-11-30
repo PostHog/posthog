@@ -222,7 +222,10 @@ def _configure_source_mock_versioning(mock_get_source) -> None:
     (see `AppleSearchAdsSource.serialize_config`). A bare MagicMock's `serialize_config` otherwise
     returns an unconfigured MagicMock, which Django's ORM then tries to treat as a query expression
     and rejects. Delegate it to the parsed config's own `to_dict()`, matching the base class's
-    default implementation, so a test that only sets up `parse_config` keeps working."""
+    default implementation, so a test that only sets up `parse_config` keeps working.
+
+    Both paths also ask `validate_sync_config` for an error before they save. A bare MagicMock
+    returns a truthy MagicMock there, so stub it to the base class's `None`."""
     _mock_source_without_oauth_fields(mock_get_source)
     mock_get_source.return_value.default_version = "v1"
     mock_get_source.return_value.get_version_deprecation.return_value = None
@@ -234,6 +237,7 @@ def _configure_source_mock_versioning(mock_get_source) -> None:
     mock_get_source.return_value.has_preserved_row_backed_credentials.return_value = False
     mock_get_source.return_value.serialize_config.side_effect = lambda config: config.to_dict()
     mock_get_source.return_value.uploaded_file_name.return_value = None
+    mock_get_source.return_value.validate_sync_config.return_value = None
 
 
 @config.config
@@ -16550,6 +16554,55 @@ class TestFanoutParentCreation(APIBaseTest):
             ).should_sync
             is True
         )
+
+
+class TestAlphaVantageTranscriptSetup(APIBaseTest):
+    @patch(
+        "products.warehouse_sources.sources.alpha_vantage.source.validate_alpha_vantage_credentials",
+        return_value=True,
+    )
+    def test_create_rejects_transcript_sync_without_quarter(self, _mock_validate):
+        response = self.client.post(
+            f"/api/environments/{self.team.pk}/external_data_sources/",
+            {
+                "source_type": "AlphaVantage",
+                "payload": {
+                    "api_key": "test-key",
+                    "symbols": "ACME",
+                    "schemas": [{"name": "earnings_call_transcript", "should_sync": True, "sync_type": "full_refresh"}],
+                },
+            },
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json()["code"] == "invalid_config"
+        assert "Enter an earnings call quarter" in response.json()["message"]
+        assert not ExternalDataSource.objects.filter(team=self.team, source_type="AlphaVantage").exists()
+
+    def test_update_rejects_enabling_transcript_sync_without_quarter(self):
+        source = SourceInputsStore.create(
+            team=self.team, source_type="AlphaVantage", inputs={"api_key": "test-key", "symbols": "ACME"}
+        )
+        schema = ExternalDataSchema.objects.create(
+            team=self.team,
+            source=source,
+            name="earnings_call_transcript",
+            should_sync=False,
+            sync_type=ExternalDataSchema.SyncType.FULL_REFRESH,
+            sync_frequency_interval=timedelta(days=1),
+        )
+
+        response = self.client.patch(
+            f"/api/environments/{self.team.pk}/external_data_schemas/{schema.id}/",
+            {"should_sync": True},
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert "Enter an earnings call quarter" in response.json()["detail"]
+        schema.refresh_from_db()
+        assert not schema.should_sync
 
 
 class TestRefreshSchemasErrorClassification(SimpleTestCase):
