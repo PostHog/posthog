@@ -875,12 +875,19 @@ class TestLLMSkillAPI(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK
         assert [result["name"] for result in response.json()["results"]] == ["current-skill"]
 
+        names = ["current-skill", "scout-skill", "deleted-skill", "versioned-skill", "other-team-skill", "missing"]
+        response = self.client.post(self._url("by_names"), {"names": names}, format="json")
+
+        assert response.status_code == status.HTTP_200_OK
+        assert [result["name"] for result in response.json()["results"]] == ["current-skill", "versioned-skill"]
+
     @parameterized.expand(
         [
-            (f"{endpoint}_{auth_method}_{label}", path, auth_method, scopes, expected_status)
-            for endpoint, path in [
-                ("search", "search?query=scope"),
-                ("skill_md", "name/scope-search-skill/skill-md"),
+            (f"{endpoint}_{auth_method}_{label}", method, path, body, auth_method, scopes, expected_status)
+            for endpoint, method, path, body in [
+                ("search", "get", "search?query=scope", None),
+                ("skill_md", "get", "name/scope-search-skill/skill-md", None),
+                ("by_names", "post", "by_names", {"names": ["scope-search-skill"]}),
             ]
             for auth_method in ["personal_key", "oauth"]
             for label, scopes, expected_status in [
@@ -889,7 +896,7 @@ class TestLLMSkillAPI(APIBaseTest):
             ]
         ]
     )
-    def test_skill_read_scope_end_to_end(self, _label, path, auth_method, scopes, expected_status):
+    def test_skill_read_scope_end_to_end(self, _label, method, path, body, auth_method, scopes, expected_status):
         self.create_skill(name="scope-search-skill")
         if auth_method == "personal_key":
             token = self.create_personal_api_key_with_scopes(scopes)
@@ -914,7 +921,7 @@ class TestLLMSkillAPI(APIBaseTest):
         self.client.logout()
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
 
-        response = self.client.get(self._url(path))
+        response = getattr(self.client, method)(self._url(path), body, format="json")
 
         assert response.status_code == expected_status
 
@@ -2871,6 +2878,15 @@ class TestSkillAccessControlRBAC(APIBaseTest):
                     ],
                 }
             ],
+        }
+
+        names = [self.skill.name, *(f"search-marker-{index}" for index in range(10))]
+        response = self.client.post(self._url("by_names"), {"names": names}, format="json")
+
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json() == {
+            "count": 1,
+            "results": [{"name": self.skill.name, "description": self.skill.description}],
         }
 
     def test_not_found_suggestions_omit_skills_the_member_cannot_read(self):

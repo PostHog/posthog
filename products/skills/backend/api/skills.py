@@ -24,6 +24,7 @@ from rest_framework.response import Response
 from rest_framework.serializers import BaseSerializer
 from rest_framework.throttling import BaseThrottle
 
+from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.monitoring import monitor
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.dataclasses import frozen
@@ -38,7 +39,7 @@ from products.skills.backend.api.metrics import skills_track_latency
 
 from ..models.skills import LLMSkill, LLMSkillFile
 from .skill_analytics import record_skill_event, skill_analytics_props
-from .skill_catalog import list_queryset
+from .skill_catalog import list_queryset, skills_named
 from .skill_manifest import build_skill_manifests
 from .skill_permissions import CommunityPublishFeatureFlagPermission, CommunityPublishOwnerPermission
 from .skill_search import SkillSearchTimeout, search_skills
@@ -48,6 +49,8 @@ from .skill_serializers import (
     LLMSkillListSerializer,
     LLMSkillManifestListQuerySerializer,
     LLMSkillManifestSerializer,
+    LLMSkillNamedLookupRequestSerializer,
+    LLMSkillNamedLookupResponseSerializer,
     LLMSkillSearchErrorSerializer,
     LLMSkillSearchQuerySerializer,
     LLMSkillSearchResponseSerializer,
@@ -61,6 +64,8 @@ from .skill_throttles import (
     SkillBundleSustainedThrottle,
     SkillListBurstThrottle,
     SkillListSustainedThrottle,
+    SkillNamedLookupBurstThrottle,
+    SkillNamedLookupSustainedThrottle,
     SkillSearchBurstThrottle,
     SkillSearchSustainedThrottle,
 )
@@ -116,6 +121,8 @@ class LLMSkillViewSet(
             return [SkillBundleBurstThrottle(), SkillBundleSustainedThrottle()]
         if self.action == "search":
             return [SkillSearchBurstThrottle(), SkillSearchSustainedThrottle()]
+        if self.action == "by_names":
+            return [SkillNamedLookupBurstThrottle(), SkillNamedLookupSustainedThrottle()]
         if self.action in ["list", "manifests"]:
             return [SkillListBurstThrottle(), SkillListSustainedThrottle()]
         if self.action in ["update_by_name", "get_by_name", "resolve_by_name", "manifest"]:
@@ -190,6 +197,24 @@ class LLMSkillViewSet(
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
 
+        return Response({"count": len(results), "results": results})
+
+    @validated_request(
+        LLMSkillNamedLookupRequestSerializer,
+        responses={200: OpenApiResponse(response=LLMSkillNamedLookupResponseSerializer)},
+        summary="Look up skills by exact name",
+    )
+    @action(
+        methods=["POST"],
+        detail=False,
+        url_path="by_names",
+        required_scopes=["llm_skill:read"],
+        pagination_class=None,
+    )
+    @skills_track_latency("llma_skills_by_names")
+    @monitor(feature=None, endpoint="llma_skills_by_names", method="POST")
+    def by_names(self, request: ValidatedRequest, *args: Any, **kwargs: Any) -> Response:
+        results = skills_named(self.team, self.user_access_control, request.validated_data["names"])
         return Response({"count": len(results), "results": results})
 
     def get_serializer_class(self):

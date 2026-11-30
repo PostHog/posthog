@@ -44,6 +44,7 @@ from products.context_layer.backend.selection import (
     SelectionInput,
     SelectionUnavailable,
     bounded_request,
+    mentioned_names,
     prepare_context_selection,
     selection_flag,
 )
@@ -100,6 +101,7 @@ class TestSelection(SimpleTestCase):
         self.model.decide.side_effect = self.decide
         self.skill: dict[str, object] = {"name": "activation-guide", "description": "Activation definition"}
         self.rows: dict[str, list[dict[str, object]]] = {"llm_skills/search/": [self.skill]}
+        self.skills_by_name: list[dict[str, object]] = [self.skill]
         self.status = 200
         self.states: list[dict[str, Any]] = []
         self.requests: list[httpx.Request] = []
@@ -122,6 +124,9 @@ class TestSelection(SimpleTestCase):
         path = request.url.path.split("/42/")[1]
         status = 200 if path == "llm_skills/search/" else self.status
         rows = self.rows.get(path, [])
+        if path == "llm_skills/by_names/":
+            names = json.loads(request.content)["names"]
+            rows = [skill for skill in self.skills_by_name if skill["name"] in names]
         return httpx.Response(
             status,
             headers={"Location": "https://other.example.com/"} if status == 302 else {},
@@ -215,7 +220,7 @@ class TestSelection(SimpleTestCase):
             if long_source == "certification":
                 self.rows[path][0]["proposed_status"] = "deprecated"
         result = self.selector.prepare(time.monotonic() + 60)
-        self.assertEqual(len(self.requests), 5)
+        self.assertEqual(len(self.requests), 6)
         self.assertEqual(result.context.count('"reference":'), 5)
         self.assertIn(f"skill_name={self.skill['name']}", result.context)
         self.assertNotIn("version=", result.context)
@@ -250,6 +255,9 @@ class TestSelection(SimpleTestCase):
             self.assertEqual(request.headers["Authorization"], "Bearer fake-sandbox-token")
             self.assertTrue(request.url.path.startswith("/api/projects/42/"))
             self.assertEqual(request.url.host, "posthog.example.com")
+            if request.url.path.endswith("/llm_skills/by_names/"):
+                self.assertEqual(json.loads(request.content)["names"], sorted(mentioned_names(prompt)))
+                continue
             parameter = "query" if "search/" in request.url.path else "search"
             query = request.url.params[parameter]
             self.assertLessEqual(len(query), 200)
@@ -284,6 +292,9 @@ class TestSelection(SimpleTestCase):
         )
         self.selector.prepare(time.monotonic() + 60)
         for sent in self.requests:
+            if sent.url.path.endswith("/llm_skills/by_names/"):
+                self.assertEqual("reply" in json.loads(sent.content)["names"], origin != Task.OriginProduct.SLACK)
+                continue
             query = sent.url.params["query" if "search/" in sent.url.path else "search"]
             self.assertEqual("Reply in this thread" in query, origin != Task.OriginProduct.SLACK)
         self.assertEqual(self.states[0]["user_request"], request)
@@ -294,12 +305,15 @@ class TestSelection(SimpleTestCase):
             ("named", "see /phs activation-guide", True, False),
             ("named_in_a_list", "use activation-guide,retention-guide", True, False),
             ("named_and_the_rerank_fails", "see /phs activation-guide", True, True),
+            ("named_outside_the_search_results", "see /phs activation-guide", True, False, False),
             ("not_named", "how is activation defined?", False, False),
         ]
     )
     def test_a_skill_named_in_the_request_is_injected_without_the_rerank(
-        self, name: str, prompt: str, named: bool, rerank_fails: bool
+        self, name: str, prompt: str, named: bool, rerank_fails: bool, searched: bool = True
     ) -> None:
+        if not searched:
+            self.rows["llm_skills/search/"] = []
         if rerank_fails:
             self.rows["llm_skills/search/"] = [self.skill, {**self.skill, "name": "slow-guide"}]
         self.selector = ContextSelector(
@@ -372,7 +386,7 @@ class TestSelection(SimpleTestCase):
         result = self.selector.prepare(time.monotonic() + 60)
         self.assertIn("Activation definition", result.context)
         self.assertEqual(result.reason, "selected")
-        self.assertEqual(len(self.requests), 5)
+        self.assertEqual(len(self.requests), 6)
 
     @parameterized.expand(
         [

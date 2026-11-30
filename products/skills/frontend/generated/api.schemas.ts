@@ -591,6 +591,29 @@ export interface LLMSkillCreateApi {
     readonly first_version_created_at: string
 }
 
+export interface LLMSkillNamedLookupRequestApi {
+    /**
+     * Candidate skill names to look up by exact name. Names that match no readable ordinary skill are ignored, so callers may pass every word of a request.
+     * @minItems 1
+     * @maxItems 1000
+     */
+    names: string[]
+}
+
+export interface LLMSkillNamedLookupResultApi {
+    /** Unique skill name. */
+    name: string
+    /** What this skill does and when to use it. */
+    description: string
+}
+
+export interface LLMSkillNamedLookupResponseApi {
+    /** Number of skills found. */
+    count: number
+    /** The latest version of each readable ordinary skill whose name was passed, by name. */
+    results: LLMSkillNamedLookupResultApi[]
+}
+
 export interface LLMSkillImportApi {
     /** A spec-compliant skill .zip (a SKILL.md plus optional bundled files under scripts/, references/, assets/). */
     file: string

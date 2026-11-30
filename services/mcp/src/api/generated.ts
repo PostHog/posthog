@@ -71743,6 +71743,29 @@ export namespace Schemas {
       rotate?: boolean;
     }
 
+    export interface LLMSkillNamedLookupRequest {
+      /**
+         * Candidate skill names to look up by exact name. Names that match no readable ordinary skill are ignored, so callers may pass every word of a request.
+         * @minItems 1
+         * @maxItems 1000
+         */
+      names: string[];
+    }
+
+    export interface LLMSkillNamedLookupResult {
+      /** Unique skill name. */
+      name: string;
+      /** What this skill does and when to use it. */
+      description: string;
+    }
+
+    export interface LLMSkillNamedLookupResponse {
+      /** Number of skills found. */
+      count: number;
+      /** The latest version of each readable ordinary skill whose name was passed, by name. */
+      results: LLMSkillNamedLookupResult[];
+    }
+
     export interface LLMSkillPublishConflict {
       /** Reason that the reviewed skill version can no longer be published. */
       detail: string;

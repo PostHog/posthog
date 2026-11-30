@@ -59,3 +59,13 @@ def list_queryset(
     order_by = query_params.get("order_by", "-created_at")
     queryset = queryset.order_by(order_by if order_by in ALLOWED_LIST_ORDERINGS else "-created_at", "-id")
     return queryset
+
+
+def readable_ordinary_skills(team: Team, user_access_control: UserAccessControl) -> QuerySet[LLMSkill]:
+    queryset = LLMSkill.objects.filter(team=team, deleted=False, is_latest=True, category="")
+    return user_access_control.filter_queryset_by_access_level(queryset, resource="llm_skill")
+
+
+def skills_named(team: Team, user_access_control: UserAccessControl, names: list[str]) -> list[dict[str, str]]:
+    queryset = readable_ordinary_skills(team, user_access_control).filter(name__in=names)
+    return list(queryset.order_by("name").values("name", "description"))

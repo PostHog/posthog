@@ -27,6 +27,8 @@ import type {
     LLMSkillMarkdownApi,
     LLMSkillMarketplaceCommandApi,
     LLMSkillMarketplaceIssueApi,
+    LLMSkillNamedLookupRequestApi,
+    LLMSkillNamedLookupResponseApi,
     LLMSkillPublishToCommunityApi,
     LLMSkillRenameApi,
     LLMSkillResolveResponseApi,
@@ -235,6 +237,26 @@ export const llmSkillsBundleRetrieve = async (
     return apiMutator<Blob>(getLlmSkillsBundleRetrieveUrl(projectId, params), {
         ...options,
         method: 'GET',
+    })
+}
+
+export const getLlmSkillsByNamesCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/llm_skills/by_names/`
+}
+
+/**
+ * @summary Look up skills by exact name
+ */
+export const llmSkillsByNamesCreate = async (
+    projectId: string,
+    lLMSkillNamedLookupRequestApi: LLMSkillNamedLookupRequestApi,
+    options?: RequestInit
+): Promise<LLMSkillNamedLookupResponseApi> => {
+    return apiMutator<LLMSkillNamedLookupResponseApi>(getLlmSkillsByNamesCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(lLMSkillNamedLookupRequestApi),
     })
 }
 
