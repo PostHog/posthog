@@ -65,6 +65,17 @@ DATAHUB_ENDPOINTS: dict[str, DatahubEndpointConfig] = {
     # Only fields that have been materialized as their own entity appear here. The full column list
     # of a dataset stays in its schemaMetadata aspect on the `datasets` table.
     "schema_fields": DatahubEndpointConfig(name="schema_fields", entity_type="schemaField"),
+    "incidents": DatahubEndpointConfig(name="incidents", entity_type="incident"),
+    "queries": DatahubEndpointConfig(name="queries", entity_type="query"),
+    "ml_models": DatahubEndpointConfig(name="ml_models", entity_type="mlModel"),
+    "ml_model_groups": DatahubEndpointConfig(name="ml_model_groups", entity_type="mlModelGroup"),
+    "ml_features": DatahubEndpointConfig(name="ml_features", entity_type="mlFeature"),
+    "ml_feature_tables": DatahubEndpointConfig(name="ml_feature_tables", entity_type="mlFeatureTable"),
+    "ml_primary_keys": DatahubEndpointConfig(name="ml_primary_keys", entity_type="mlPrimaryKey"),
+    "ml_model_deployments": DatahubEndpointConfig(name="ml_model_deployments", entity_type="mlModelDeployment"),
+    "data_platform_instances": DatahubEndpointConfig(
+        name="data_platform_instances", entity_type="dataPlatformInstance"
+    ),
     "data_process_instance_run_events": _timeseries_endpoint(
         "data_process_instance_run_events", "dataProcessInstance", "dataProcessInstanceRunEvent"
     ),

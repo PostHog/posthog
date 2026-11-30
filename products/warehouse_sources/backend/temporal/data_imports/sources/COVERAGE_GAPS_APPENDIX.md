@@ -1078,7 +1078,7 @@ Note (2026-11-19): Listed all 14 insight types in the Insights API page and the 
 
 ## Argocd — gaps
 
-Today (13): `application_events`, `applications`, `applicationsets`, `chart_details`, `clusters`, `deployment_history`, `managed_resources`, `project_events`, `projects`, `repositories`, `repository_refs`, `resource_tree`, `revision_metadata`
+Today (15): `application_events`, `application_sync_windows`, `applications`, `applicationset_events`, `applicationsets`, `chart_details`, `clusters`, `deployment_history`, `managed_resources`, `project_events`, `projects`, `repositories`, `repository_refs`, `resource_tree`, `revision_metadata`
 
 Diffed against: <https://raw.githubusercontent.com/argoproj/argo-cd/master/assets/swagger.json>
 
@@ -1095,9 +1095,9 @@ Note: Diffed against the upstream swagger spec (82 paths). PostHog's deployment_
 
 Re-audited 2026-11-19 against: <https://raw.githubusercontent.com/argoproj/argo-cd/master/assets/swagger.json>
 
-- [ ] `ApplicationSet events (GET /api/v1/applicationsets/{name}/events)` — Kubernetes events for each ApplicationSet, showing generator errors and app creation; fan-out like project_events (medium)
-- [ ] `Repository apps (GET /api/v1/repositories/{repo}/apps)` — applications discovered in each repository path, with type; fan-out like repository_refs (low)
-- [ ] `Application sync windows (GET /api/v1/applications/{name}/syncwindows)` — whether sync is currently allowed per app and the windows that apply (low)
+- [x] `ApplicationSet events (GET /api/v1/applicationsets/{name}/events)` — Kubernetes events for each ApplicationSet, showing generator errors and app creation; fan-out like project_events (medium)
+- [ ] `Repository apps (GET /api/v1/repositories/{repo}/apps)` — deferred because Argo CD requires permission to create or update applications (low)
+- [x] `Application sync windows (GET /api/v1/applications/{name}/syncwindows)` — whether the windows allow a manual sync for each app, and which windows apply (low)
 
 Note (2026-11-19): Listed all GET routes in the current swagger (about 60) and diffed against the 13 tables. Existing appendix items are all built. Remaining routes are account, certificates, gpgkeys, repocreds, notifications, settings, session, logs and streams, which are config or ephemeral, so excluded. applicationsets/{name}/resource-tree and links routes were left out as low value.
 
@@ -1395,11 +1395,11 @@ Note (2026-11-19): Parsed all List/Describe/Get operations in the botocore model
 
 ## AWS Budgets — gaps
 
-Today (3): `budget_performance_history`, `budgets`, `notifications`
+Today (4): `budget_action_histories`, `budget_performance_history`, `budgets`, `notifications`
 
 Diffed against: <https://raw.githubusercontent.com/boto/botocore/develop/botocore/data/budgets/2016-10-20/service-2.json>
 
-- [ ] `Budget action histories (DescribeBudgetActionHistories, POST /)` — tracks cost control actions, approvals, reversals, and failures after budget thresholds are crossed (medium)
+- [x] `Budget action histories (DescribeBudgetActionHistories, POST /)` — tracks cost control actions, approvals, reversals, and failures after budget thresholds are crossed (medium) → `budget_action_histories` (full refresh, fan-out over `DescribeBudgetActionsForAccount`)
 
 Note: Compared every Describe and List operation in the official botocore service model with the three existing tables. Reads use POST /, with the operation selected by X-Amz-Target. History needs action discovery through DescribeBudgetActionsForAccount, followed by requests for each budget and action ID. Excluded action configuration, notification subscribers, tags, and duplicate account notification listings.
 
@@ -4505,10 +4505,10 @@ Diffed against: <https://docs.datahub.com/docs/generated/metamodel/entities/char
 - [x] `assertion (and its assertionRunEvent results)` — data quality assertions and their pass/fail run history per dataset (high)
 - [x] `schemaField` — column-level entity — lookup resolving dataset fields for column-level lineage, tags and glossary term assignment (high)
 - [x] `dataset timeseries aspects: datasetProfile, datasetUsageStatistics, operation` — row counts, null/distinct column stats, query and user usage counts, and last-modified operations for the datasets we already sync (high)
-- [ ] `incident` — data incidents raised against datasets and jobs, with state transitions (medium)
-- [ ] `query` — SQL queries associated with datasets, the source of column-level lineage and usage (medium)
-- [ ] `mlModel, mlModelGroup, mlFeature, mlFeatureTable, mlPrimaryKey, mlModelDeployment` — ML metadata entities, entirely absent while their analytics counterparts are synced (medium)
-- [ ] `dataPlatformInstance` — lookup resolving the platform-instance URNs carried on datasets, charts and dashboards (medium)
+- [x] `incident` — data incidents raised against datasets and jobs, with state transitions (medium)
+- [x] `query` — SQL queries associated with datasets, the source of column-level lineage and usage (medium)
+- [x] `mlModel, mlModelGroup, mlFeature, mlFeatureTable, mlPrimaryKey, mlModelDeployment` — ML metadata entities, entirely absent while their analytics counterparts are synced (medium)
+- [x] `dataPlatformInstance` — lookup resolving the platform-instance URNs carried on datasets, charts and dashboards (medium)
 - [ ] `structuredProperty and businessAttribute` — lookup resolving custom structured property definitions applied across entities (medium)
 - [ ] `dataContract` — contract definitions and their assertion bindings per dataset (medium)
 - [ ] `application, service, api, semanticModel, metric` — newer catalog entity types not covered by the current set (low)
