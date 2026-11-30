@@ -87,10 +87,6 @@
     border-color: var(--advent-door-color);
 }
 
-.AdventFlowStep__door--locked {
-    color: var(--color-text-tertiary);
-}
-
 // The glow is painted once on a layer of its own, and only its opacity and scale move, so the pulse runs on
 // the compositor and repaints nothing while the stage sits idle.
 .AdventFlowStep__tile--today::after {

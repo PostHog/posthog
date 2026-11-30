@@ -75,28 +75,21 @@ describe('AdventFlowStage', () => {
         jest.useRealTimers()
     })
 
-    const doorLook = (element: HTMLElement | null | undefined, lockedClass: string): [string, boolean] => [
-        element?.style.getPropertyValue('--advent-door-color') ?? '',
-        !!element?.classList.contains(lockedClass),
-    ]
+    const doorColor = (element: HTMLElement | null | undefined): string =>
+        element?.style.getPropertyValue('--advent-door-color') ?? ''
+
+    const LOCKED = 'var(--color-text-tertiary)'
 
     it.each([
-        [2, 'advent-hog-2', 'Door 2, open: Tim Glaser', ['Tim or James?', 'Tim'], '2', 1, ['var(--success)', false]],
-        [3, 'advent-door-3', 'Door 3, ready', ['Today'], '3Thu', 0, ['var(--warning)', false]],
-        [4, 'advent-door-4', 'Door 4, opens December 4', [], '4Fri', 0, ['var(--border-bold)', true]],
-        [
-            21,
-            'advent-door-21',
-            'Door 21, opens December 21',
-            ['Coffee or tea?'],
-            '212 paths',
-            0,
-            ['var(--border-bold)', true],
-        ],
+        [2, [1, 2], 'advent-hog-2', 'Door 2, open: Tim Glaser', ['Tim or James?', 'Tim'], '2', 1, 'var(--success)'],
+        [3, [1, 2], 'advent-door-3', 'Door 3, ready', ['Today'], '3Thu', 0, 'var(--warning)'],
+        [3, [1], 'advent-door-3', 'Door 3, locked', [], '3Thu', 0, LOCKED],
+        [4, [1, 2], 'advent-door-4', 'Door 4, opens December 4', [], '4Fri', 0, LOCKED],
+        [21, [1, 2], 'advent-door-21', 'Door 21, opens December 21', ['Coffee or tea?'], '212 paths', 0, LOCKED],
     ])(
-        'shows door %s as %s named "%s" with the caption lines %j, the text %j, %s hoggies, no lock icon, and the door color and locked look %j',
-        (day, dataAttr, name, caption, text, hoggies, look) => {
-            seed([1, 2], { 2: 'tim' })
+        'shows door %s with doors %j opened as %s named "%s" with the caption lines %j, the text %j, %s hoggies, no lock icon and the color %s',
+        (day, opened, dataAttr, name, caption, text, hoggies, color) => {
+            seed(opened, { 2: 'tim' })
             renderStage({ width: 1200, height: 830 })
 
             expect([
@@ -107,7 +100,7 @@ describe('AdventFlowStage', () => {
             expect(captionOf(day)).toEqual(caption)
             expect([door(day)?.textContent, door(day)?.querySelectorAll('img').length]).toEqual([text, hoggies])
             expect(door(day)?.querySelectorAll('svg')).toHaveLength(0)
-            expect(doorLook(door(day), 'AdventFlowStep__door--locked')).toEqual(look)
+            expect(doorColor(door(day))).toEqual(color)
         }
     )
 
@@ -121,13 +114,13 @@ describe('AdventFlowStage', () => {
             card()?.textContent,
             face?.querySelector('svg'),
             card()?.getAttribute('role'),
-            doorLook(face, 'AdventCard__door--locked'),
-        ]).toEqual([expect.stringContaining('Opens December 4.'), null, null, ['var(--border-bold)', true]])
+            doorColor(face),
+        ]).toEqual([expect.stringContaining('Opens December 4.'), null, null, LOCKED])
         act(() => fireEvent.mouseLeave(door(4) as HTMLElement))
         waitForTheCardToClose()
         act(() => fireEvent.mouseEnter(door(3) as HTMLElement))
         const readyFace = card()?.querySelector<HTMLElement>('.AdventCard__door')
-        expect(doorLook(readyFace, 'AdventCard__door--locked')).toEqual(['var(--warning)', false])
+        expect(doorColor(readyFace)).toEqual('var(--warning)')
         act(() => fireEvent.mouseLeave(door(3) as HTMLElement))
         waitForTheCardToClose()
         act(() => fireEvent.mouseEnter(door(2) as HTMLElement))

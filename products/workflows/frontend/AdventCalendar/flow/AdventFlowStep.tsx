@@ -136,7 +136,6 @@ function EndTile({
 function doorTileClass(door: AdventDoor, today: number, isSelected: boolean): string {
     return cn(
         'AdventFlowStep__tile AdventFlowStep__door absolute rounded-xl p-0',
-        door.status === 'locked' && 'AdventFlowStep__door--locked',
         door.status === 'open'
             ? 'AdventFlowStep__tile--open'
             : 'flex items-center justify-center border-2 text-2xl font-bold',

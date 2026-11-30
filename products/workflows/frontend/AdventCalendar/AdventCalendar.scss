@@ -45,10 +45,6 @@
     border-radius: 0.75rem;
 }
 
-.AdventCard__door--locked {
-    color: var(--color-text-tertiary);
-}
-
 .AdventCard__fade {
     opacity: 0;
     transition: opacity 140ms ease-out;

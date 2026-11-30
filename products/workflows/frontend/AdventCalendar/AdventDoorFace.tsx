@@ -1,7 +1,5 @@
 import { CSSProperties } from 'react'
 
-import { cn } from 'lib/utils/css-classes'
-
 import { ADVENT_LAST_DAY } from './adventContent'
 import { ADVENT_DOOR_SIZE, AdventDoor, adventDoorColorStyle } from './adventGraph'
 import { AdventPresent } from './AdventPresent'
@@ -32,7 +30,7 @@ export function AdventDoorFace({ door, size, zoom, style, tabIndex, onClick }: A
                 <AdventPresent className="size-full" />
             ) : (
                 <span
-                    className={cn('AdventCard__door', door.status === 'locked' && 'AdventCard__door--locked')}
+                    className="AdventCard__door"
                     style={{
                         width: ADVENT_DOOR_SIZE,
                         height: ADVENT_DOOR_SIZE,

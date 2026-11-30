@@ -68,7 +68,7 @@ export function adventDayColor(day: number): string {
 }
 
 export function adventDoorColor(door: AdventDoor): string {
-    return door.status === 'locked' ? 'var(--border-bold)' : adventDayColor(door.day)
+    return door.status === 'locked' ? 'var(--color-text-tertiary)' : adventDayColor(door.day)
 }
 
 export function adventDoorColorStyle(door: AdventDoor): Record<'--advent-door-color', string> {
