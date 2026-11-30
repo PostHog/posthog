@@ -1,6 +1,5 @@
-import { LemonTable, LemonTableColumn, Link } from '@posthog/lemon-ui'
+import type { LemonTableColumn } from '@posthog/lemon-ui'
 
-import { percentage } from 'lib/utils/numbers'
 import { pluralize } from 'lib/utils/strings'
 
 import type {
@@ -8,21 +7,26 @@ import type {
     BrandedSegmentEnumApi,
 } from 'products/web_analytics/frontend/generated/api.schemas'
 
+import { AiVisibilityTable } from './AiVisibilityTable'
 import { ContentAutopilotCitationsLink } from './ContentAutopilotCitationsLink'
 import { ContentAutopilotEngineMarks } from './ContentAutopilotEngineMarks'
+import { ContentAutopilotRateBar } from './ContentAutopilotRateBar'
+import { ContentAutopilotSearchDetail } from './ContentAutopilotSearchDetail'
 
 type SearchRow = AEOPromptSetSearchApi
 type SearchColumn = LemonTableColumn<SearchRow, keyof SearchRow | undefined>
 
 const citedShare = (row: SearchRow): number => (row.answers ? row.cited / row.answers : 0)
 
-/** One row per web search the engines ran. A search opens the answers that ran it, and expanding a row lists the
- *  prompts that ran it most. */
+/** One row per web search the engines ran. A search opens the answers that ran it, and expanding a row shows the
+ *  sites those answers cite, the searches that come with it and the prompts that ran it. */
 export const ContentAutopilotPromptsSearchTable = ({
     rows,
     dateFrom,
     dateTo,
     branded,
+    engine,
+    topic,
     onOpenPrompt,
 }: {
     rows: SearchRow[]
@@ -30,17 +34,22 @@ export const ContentAutopilotPromptsSearchTable = ({
     dateFrom: string
     dateTo: string
     branded: BrandedSegmentEnumApi
+    /** The engine and topic filters of the report, so an expanded row counts the same answers. */
+    engine: string | null
+    topic: string | null
     onOpenPrompt: (promptId: string) => void
 }): JSX.Element => {
     const columns: SearchColumn[] = [
         {
             title: 'Search',
             key: 'query',
+            // The search takes the spare width and truncates, so the numbers never leave the card.
+            className: 'w-full max-w-0',
             render: (_, row) => (
                 <ContentAutopilotCitationsLink
                     lookup={{ kind: 'search', value: row.query, dateFrom, dateTo, branded }}
                     source="overview-searches"
-                    className="block max-w-120 truncate font-semibold"
+                    className="font-semibold"
                     title={row.query}
                 >
                     {row.query}
@@ -50,6 +59,8 @@ export const ContentAutopilotPromptsSearchTable = ({
         {
             title: 'Prompts',
             key: 'prompts',
+            // A narrow card has no room for it next to the engine marks, and the expanded row lists the prompts.
+            className: 'hidden @lg/searches:table-cell',
             align: 'right',
             tooltip: 'Different prompts whose answers ran this search.',
             sorter: (a, b) => a.prompts - b.prompts,
@@ -62,9 +73,10 @@ export const ContentAutopilotPromptsSearchTable = ({
             tooltip: 'How often the answers that ran this search linked to your site.',
             sorter: (a, b) => citedShare(a) - citedShare(b),
             render: (_, row) => (
-                <span className="tabular-nums">
-                    {percentage(citedShare(row), 0)} <span className="text-muted">of {row.answers}</span>
-                </span>
+                <ContentAutopilotRateBar
+                    rate={row.answers ? citedShare(row) : null}
+                    tooltip={`Out of ${pluralize(row.answers, 'answer')} that ran this search`}
+                />
             ),
         },
         {
@@ -74,37 +86,29 @@ export const ContentAutopilotPromptsSearchTable = ({
         },
     ]
     return (
-        <LemonTable
-            size="small"
-            embedded
-            dataSource={rows}
-            rowKey="query"
-            columns={columns}
-            expandable={{
-                noIndent: true,
-                expandedRowRender: (row) => (
-                    <div className="px-3 py-2" data-attr="content-autopilot-prompts-overview-search-prompts">
-                        <div className="text-xs text-muted mb-1">
-                            {row.prompts > row.top_prompts.length
-                                ? `Top ${row.top_prompts.length} of ${pluralize(row.prompts, 'prompt')} that ran this search`
-                                : 'Prompts that ran this search'}
-                        </div>
-                        <ul className="m-0 flex flex-col gap-1">
-                            {row.top_prompts.map((prompt) => (
-                                <li key={prompt.id}>
-                                    <Link
-                                        onClick={() => onOpenPrompt(prompt.id)}
-                                        data-attr="content-autopilot-prompts-overview-search-prompt"
-                                    >
-                                        {prompt.text}
-                                    </Link>
-                                </li>
-                            ))}
-                        </ul>
-                    </div>
-                ),
-            }}
-            emptyState="No web searches in this date range. Only some engines report the searches they run."
-        />
+        <div className="@container/searches">
+            <AiVisibilityTable
+                size="small"
+                embedded
+                dataSource={rows}
+                rowKey="query"
+                columns={columns}
+                expandable={{
+                    noIndent: true,
+                    expandedRowRender: (row) => (
+                        <ContentAutopilotSearchDetail
+                            query={row.query}
+                            dateFrom={dateFrom}
+                            dateTo={dateTo}
+                            branded={branded}
+                            engine={engine}
+                            topic={topic}
+                            onOpenPrompt={onOpenPrompt}
+                        />
+                    ),
+                }}
+                emptyState="No web searches in this date range. Only some engines report the searches they run."
+            />
+        </div>
     )
 }

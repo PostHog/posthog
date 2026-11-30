@@ -5,7 +5,6 @@ sanitized (control chars stripped, backticks replaced, whitespace collapsed, len
 before it is stored.
 """
 
-import re
 from collections import Counter
 from collections.abc import Mapping
 from functools import cache
@@ -16,6 +15,7 @@ from posthog.models import Team
 from posthog.settings import EE_AVAILABLE
 
 from products.event_definitions.backend.models import effective_project_id_expr
+from products.replay_vision.backend.core.prompt_text import sanitize_prompt_text
 
 # CoreMemory.text is model-capped at 10k chars; cap lower since the preamble is resent on every scan step.
 _MAX_PRODUCT_CONTEXT_LEN = 4000
@@ -23,9 +23,6 @@ _MAX_EVENT_DESCRIPTIONS = 50
 _MAX_EVENT_DESCRIPTION_LEN = 500
 # Bound the name list sent to Postgres when a session emits a pathological number of distinct events.
 _MAX_LOOKUP_NAMES = 300
-
-# \x0a (newline) is excluded so `keep_newlines` callers can preserve line structure.
-_CONTROL_CHARS_RE = re.compile(r"[\x00-\x09\x0b-\x1f\x7f-\x9f]")
 
 
 @cache
@@ -35,19 +32,6 @@ def _core_event_names() -> frozenset[str]:
     from posthog.taxonomy.taxonomy import CORE_FILTER_DEFINITIONS_BY_GROUP  # noqa: PLC0415
 
     return frozenset(CORE_FILTER_DEFINITIONS_BY_GROUP["events"])
-
-
-def sanitize_prompt_text(text: str, max_len: int, *, keep_newlines: bool = False) -> str:
-    # Backticks become apostrophes because the preamble fences these values as inline code.
-    stripped = _CONTROL_CHARS_RE.sub(" ", text).replace("`", "'")
-    if keep_newlines:
-        lines = [" ".join(line.split()) for line in stripped.split("\n")]
-        cleaned = "\n".join(line for line in lines if line)
-    else:
-        cleaned = " ".join(stripped.split())
-    if len(cleaned) > max_len:
-        cleaned = cleaned[:max_len] + "…"
-    return cleaned
 
 
 def sanitize_product_context(text: str) -> str:

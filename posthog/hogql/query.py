@@ -35,6 +35,7 @@ from posthog.hogql.constants import (
     get_default_limit_for_context,
 )
 from posthog.hogql.cost.fingerprint import fingerprint_query
+from posthog.hogql.cost.read_signature import read_signature
 from posthog.hogql.database.database import Database
 from posthog.hogql.database.direct_sql_table import DirectSQLTable
 from posthog.hogql.database.schema.duckdb_table_functions import (
@@ -51,9 +52,11 @@ from posthog.hogql.database.warehouse_usage import (
 )
 from posthog.hogql.direct_connection import (
     INVALID_CONNECTION_ID_ERROR,
+    RAW_QUERY_COLUMN_RESTRICTED_ERROR,
     RAW_QUERY_TABLE_DENIED_ERROR,
     get_direct_connection_source,
     get_direct_connection_source_none_or_raise,
+    raw_query_denied_by_column_restriction,
     raw_query_denied_by_table_access,
 )
 from posthog.hogql.direct_sql import (
@@ -134,7 +137,13 @@ tracer = trace.get_tracer(__name__)
 
 TRANSIENT_S3_ERROR_RETRY_DELAY_SECONDS = 1.0
 DESCRIBE_UNREADABLE_COLUMNS_TIMEOUT_SECONDS = 5
+QUERY_AST_LIMIT_SETTINGS = {"max_ast_elements", "max_expanded_ast_elements"}
 MAIN_CLUSTER_WORKLOADS = (Workload.DEFAULT, Workload.ONLINE, Workload.OFFLINE)
+
+SelectRewrite = Callable[[ast.SelectQuery | ast.SelectSetQuery, HogQLContext], ast.SelectQuery | ast.SelectSetQuery]
+# A caller sets this to rewrite the queries it runs, after the executor's own optimizers and before the
+# query is printed. It is a context variable and not a modifier, so a request cannot turn a rewrite on.
+hogql_select_rewrite: ContextVar[SelectRewrite | None] = ContextVar("hogql_select_rewrite", default=None)
 
 
 def _contains_raw_bytes(value: object) -> bool:
@@ -370,6 +379,12 @@ class HogQLQueryExecutor:
                 transformed_node = transformer.visit(self.select_query)
                 if isinstance(transformed_node, ast.SelectQuery) or isinstance(transformed_node, ast.SelectSetQuery):
                     self.select_query = transformed_node
+
+        rewrite = hogql_select_rewrite.get()
+        if rewrite is not None:
+            with self.timings.measure("select_rewrite"):
+                assert self.hogql_context is not None
+                self.select_query = rewrite(self.select_query, self.hogql_context)
 
     @tracer.start_as_current_span("HogQLQueryExecutor._resolve_direct_source")
     def _resolve_direct_source(self) -> Optional["ExternalDataSource"]:
@@ -720,7 +735,7 @@ class HogQLQueryExecutor:
             isinstance(self.clickhouse_settings, HogQLGlobalSettings)
             and self.clickhouse_settings.move_primary_key_columns_to_end_of_prewhere is False
         ):
-            # Temporary rollout marker, not a real modifier. Remove it with the `hogql-team-first-prewhere` flag.
+            # Not a real modifier. It marks the queries that ran with the setting, so the query log can tell them apart.
             # It goes here because `query_log_archive` keeps `modifiers` and drops unknown top-level tags.
             tag["teamFirstPrewhere"] = True
         return tag
@@ -763,6 +778,13 @@ class HogQLQueryExecutor:
         # The tag is advisory. A query that compiles must never fail because fingerprinting it did.
         try:
             return fingerprint_query(self.select_query)
+        except Exception:
+            return None
+
+    def _read_signature(self) -> str | None:
+        # Advisory for the same reason as the plan fingerprint.
+        try:
+            return read_signature(self.select_query)
         except Exception:
             return None
 
@@ -1062,6 +1084,8 @@ class HogQLQueryExecutor:
             bypass_warehouse_access_control=self.context.bypass_warehouse_access_control if self.context else False,
         ):
             raise ExposedHogQLError(RAW_QUERY_TABLE_DENIED_ERROR)
+        if raw_query_denied_by_column_restriction(source):
+            raise ExposedHogQLError(RAW_QUERY_COLUMN_RESTRICTED_ERROR)
         self.direct_dialect = adapter.dialect
         self.direct_sql = adapter.prepare_raw_sql(str(self.query))
         self._execute_direct_sql_query(adapter)
@@ -1090,6 +1114,8 @@ class HogQLQueryExecutor:
                 hogql_features = extract_hogql_features(self.select_query)
             with self.timings.measure("plan_fingerprint"):
                 plan_fingerprint = self._plan_fingerprint()
+            with self.timings.measure("read_signature"):
+                query_read_signature = self._read_signature()
             self._detect_warehouse_sources()
             tag_queries(
                 team_id=self.team.pk,
@@ -1099,6 +1125,7 @@ class HogQLQueryExecutor:
                 hogql_features=hogql_features,
                 **self.context.read_tags(),
                 plan_fingerprint=plan_fingerprint,
+                read_signature=query_read_signature,
                 timings=timings_dict,
                 modifiers=self._modifiers_tag(),
             )
@@ -1126,10 +1153,15 @@ class HogQLQueryExecutor:
                 return run_on_clickhouse(clickhouse_sql, with_column_types=True)
 
             def describe_column_types() -> list[str]:
+                ast_limits = (
+                    self.clickhouse_settings.model_dump(include=QUERY_AST_LIMIT_SETTINGS, exclude_none=True)
+                    if self.clickhouse_settings is not None
+                    else {}
+                )
                 rows = run_on_clickhouse(
                     f"DESCRIBE TABLE ({clickhouse_sql})",
                     with_column_types=False,
-                    settings={"max_execution_time": DESCRIBE_UNREADABLE_COLUMNS_TIMEOUT_SECONDS},
+                    settings={**ast_limits, "max_execution_time": DESCRIBE_UNREADABLE_COLUMNS_TIMEOUT_SECONDS},
                     send_receive_timeout=DESCRIBE_UNREADABLE_COLUMNS_TIMEOUT_SECONDS,
                 )
                 return [column_type for _, column_type, *_ in rows]

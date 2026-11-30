@@ -10,9 +10,9 @@ use crate::app_context::AppContext;
 use crate::server::start_server;
 
 pub mod app_context;
+pub mod batch_budget;
 pub mod config;
 pub mod fingerprinting;
-pub mod issue_changes;
 pub mod issue_resolution;
 pub mod ledger;
 pub mod normalization;
@@ -21,6 +21,7 @@ pub mod router;
 pub mod rules;
 pub mod server;
 pub mod stages;
+pub mod team_db_slots;
 pub mod teams;
 pub mod tokenizer;
 pub mod types;

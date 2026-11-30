@@ -1,68 +1,58 @@
-"""Isolation baseline ratchet — the entry gate for new products.
+"""Isolation baseline ratchet: the entry gate for new products.
 
-`product:bootstrap` emits a product that is already on the Isolated rung: real facade,
-contracts, tach `[[interfaces]]`, narrowed `turbo.json`, `backend:contract-check`. So "new
-products are isolated" costs a team nothing beyond using the scaffold, and every product below
-Isolated is either pre-scaffold debt or a deliberate exemption.
+Hoglint judges Hoglint's Isolated level for every product, and `hoglint check --write-ledger`
+records each product that passes as a `level:isolated <product>` line in `hoglint.ledger`. A product
+that passes gets the test skip. Nothing stops a new product from failing the level, so this ratchet
+makes that a reviewed decision.
 
-`products/isolation_baseline.txt` records exactly that set. The check is strict equality:
+`products/isolation_baseline.txt` lists every backend product that the ledger does not record as
+passing the level. The check is strict equality:
 
-  - product below Isolated missing from the baseline  -> fail (a new product skipped the
-    scaffold, or an isolated one regressed)
-  - baseline entry that is now Isolated              -> fail (regenerate to shrink)
+  - a product that does not pass, missing from the baseline -> fail (a new product that fails the
+    level, or a product that stopped passing it)
+  - a baseline entry that now passes the level              -> fail (regenerate to shrink)
 
 Equality is what makes the file safe to trust. A baseline that may be stale is a standing
-permission slip: a product could reach Isolated, keep its line, then lose its facade again and still
-pass. Requiring both directions to match means a line exists only while it is earned.
+permission slip: a product could pass the level, keep its line, then stop passing and still pass
+this check. Requiring both directions to match means a line exists only while it is earned.
 
-The file is CODEOWNERS-owned by DevEx, so adding an exemption is a conversation. Removals
-are a rubber stamp on a win.
+The file is CODEOWNERS-owned by DevEx, so adding an exemption is a conversation. Removals are a
+rubber stamp on a win.
 """
 
 from __future__ import annotations
 
 import click
 
-from .isolation import compute_isolation_status
-from .paths import ISOLATION_BASELINE, PRODUCTS_DIR, TACH_TOML, backend_product_dirs
+from .hoglint_status import IsolatedPasses
+from .paths import ISOLATION_BASELINE, PRODUCTS_DIR, REPO_ROOT, backend_product_dirs
 
 HEADER = """\
-# Products that are not isolated — the full Django backend suite still runs on
-# every change they make.
+# Products that do not pass hoglint's Isolated level: the full Django backend
+# suite still runs on every change they make.
 #
 # DO NOT EDIT BY HAND. This file is the mechanical output of
-# `hogli product:lint --regenerate-baseline`. Hand-editing turns a ratchet back
-# into a curated allowlist, which is the thing it exists to prevent.
+# `hogli product:lint --regenerate-baseline`, which reads the `level:isolated`
+# lines of hoglint.ledger. Hand-editing turns a ratchet back into a curated
+# allowlist, which is the thing it exists to prevent.
 #
 # Adding a line needs DevEx review (see .github/CODEOWNERS). New products should
-# not need one: `hogli product:bootstrap <name>` scaffolds a product that is
-# Isolated from its first commit.
+# not need one: `hogli product:bootstrap <name>` scaffolds a product that passes
+# the Isolated level from its first commit.
 #
-# Getting off this list: build the facade (contracts.py + real api.py), add the
-# tach [[interfaces]] block, then wire `backend:contract-check` and narrow
-# turbo.json inputs. `hogli product:maturity <name>` names the remaining blocker
-# at every step, and /isolating-product-facade-contracts walks the migration.
+# Getting off this list: build the facade (contracts.py + real api.py) and fix
+# what `hoglint watched --level isolated` names under the product's reasons.
+# /isolating-product-facade-contracts walks the migration.
 #
-# Once a product reaches the Isolated rung, regenerate this file and its line drops out.
-# A product in SKIP_WITHHELD (hogli_commands/product/isolation.py) stays here by DevEx decision.
+# Once `hoglint check --write-ledger` records the product as passing, regenerate
+# this file and its line drops out.
 """
 
 
-def not_isolated_products() -> list[str]:
-    """Every backend product below the Isolated rung.
-
-    Keyed on the full rung, not on the facade merely existing: a re-export shim with an
-    empty contracts.py would otherwise buy its way off the list without sealing anything.
-    """
-    tach_content = TACH_TOML.read_text() if TACH_TOML.exists() else ""
-    not_isolated = []
-    for product_dir in backend_product_dirs():
-        status = compute_isolation_status(
-            product_dir.name, product_dir, product_dir / "backend", tach_content=tach_content
-        )
-        if not status.isolation_enabled:
-            not_isolated.append(product_dir.name)
-    return not_isolated
+def products_not_passing() -> list[str]:
+    """Every backend product the ledger does not record as passing Hoglint's Isolated level."""
+    passes = IsolatedPasses.read(REPO_ROOT).products
+    return [product_dir.name for product_dir in backend_product_dirs() if product_dir.name not in passes]
 
 
 def read_baseline() -> set[str]:
@@ -77,28 +67,27 @@ def write_baseline(names: list[str]) -> None:
 
 
 def regenerate_baseline() -> None:
-    names = not_isolated_products()
+    names = products_not_passing()
     write_baseline(names)
     click.echo(f"  Regenerated {ISOLATION_BASELINE.relative_to(PRODUCTS_DIR.parent)}")
-    click.echo(f"  {len(names)} product(s) not isolated.")
+    click.echo(f"  {len(names)} product(s) do not pass the Isolated level.")
 
 
-def baseline_issues(not_isolated: set[str], baseline: set[str]) -> list[str]:
+def baseline_issues(not_passing: set[str], baseline: set[str]) -> list[str]:
     """Strict equality in both directions. Returns issues; empty means in sync."""
     issues = []
-    for name in sorted(not_isolated - baseline):
+    for name in sorted(not_passing - baseline):
         issues.append(
-            f"{name} is not isolated and is not in the baseline — scaffold it with "
-            f"`hogli product:bootstrap` (products are Isolated from their first commit), or ask "
-            f"DevEx to sign off on an exemption. `hogli product:maturity {name}` names the blocker"
+            f"{name} does not pass hoglint's Isolated level and is not in the baseline. Fix what "
+            f"`hoglint watched --level isolated` names for it, or ask DevEx to sign off on an exemption"
         )
-    for name in sorted(baseline - not_isolated):
+    for name in sorted(baseline - not_passing):
         issues.append(
-            f"{name} is in the baseline but is now isolated — run "
+            f"{name} is in the baseline but now passes the Isolated level. Run "
             f"`hogli product:lint --regenerate-baseline` to drop its line"
         )
     return issues
 
 
 def check_baseline() -> list[str]:
-    return baseline_issues(set(not_isolated_products()), read_baseline())
+    return baseline_issues(set(products_not_passing()), read_baseline())

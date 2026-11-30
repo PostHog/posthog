@@ -65,6 +65,7 @@ Each product skill states its audience under `metadata` in its frontmatter, and 
 
 `learn` serves `customer` and `scout` skills.
 Add `feature_flag: <flag>` under `metadata` when the product's MCP tools need a feature flag, so that only callers with the flag get the skill.
+Add `consumers: slack` when only a PostHog-run agent can use the skill. The names are `slack` and `posthog_ai`, separated by commas.
 
 The MCP server reads the served skills from `services/mcp/src/generated/served-skills.json`.
 When a header changes who gets a skill, run `hogli lint:skills -- --fix` and commit that file.
@@ -201,6 +202,11 @@ description: 'Required reading before writing any HogQL/SQL or calling execute-s
 ```
 
 Both fields are required and validated at build time.
+
+A skill that a PostHog runtime reads through `skill-get`, not a user's agent, sets `disable-model-invocation: true`.
+These are the signals scouts (`signals-scout-*`) and the PostHog Review perspective, blind-spot, validation and resolution skills.
+The published bundle still ships them, and Claude Code then leaves their descriptions out of the skill listing, which every installed skill shares.
+`hogli lint:skills` fails when a skill with one of those name prefixes leaves the flag out.
 
 ### Progressive disclosure
 
