@@ -362,6 +362,26 @@ class TestTraceListViewSet(ClickhouseTestMixin, APIBaseTest):
 
     @parameterized.expand(
         [
+            ("whitespace-only error message", {"error": "   "}, ("   ", None, None)),
+            ("tool name after a tab", {"tool": "\tfetch_page"}, (None, "\tfetch_page", None)),
+            ("failed tool name that is a tab", {"failed_tool": "\t"}, (None, None, "\t")),
+        ]
+    )
+    def test_list_keeps_scope_text_other_than_space_trimming_would_lose(
+        self, _name: str, params: dict[str, str], expected: tuple[str | None, str | None, str | None]
+    ) -> None:
+        with patch(
+            "products.ai_observability.backend.presentation.views.traces.api.load_trace_list",
+            return_value=lambda: SimpleNamespace(model_dump=lambda **_: {}),
+        ) as load:
+            response = self._get(params)
+
+        assert response.status_code == 200, response.content
+        selection = load.call_args.args[2]
+        assert (selection.error, selection.tool, selection.failed_tool) == expected
+
+    @parameterized.expand(
+        [
             ("bad cursor", {"cursor": "%%%"}),
             ("from after to", {"date_from": "2026-09-02", "date_to": "2026-09-01"}),
             ("unparsable date", {"date_from": "last tuesday"}),
@@ -375,7 +395,6 @@ class TestTraceListViewSet(ClickhouseTestMixin, APIBaseTest):
             ("unknown view", {"view": "slow"}),
             ("person id that is not a uuid", {"person_id": "not-a-uuid"}),
             ("empty error scope", {"error": ""}),
-            ("whitespace-only error scope", {"error": "   "}),
             ("empty tool scope", {"tool": ""}),
             ("whitespace-only failed tool scope", {"failed_tool": " "}),
             ("error scope too long", {"error": "x" * (MAX_SCOPE_TEXT_LENGTH + 1)}),

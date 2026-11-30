@@ -271,14 +271,28 @@ def test_session_scope_rejects_list_filters(_name: str, filters: dict[str, Any])
 
 @parameterized.expand(
     [
-        (f"{scope} {name}", {scope: value})
-        for scope in ("error", "tool", "failed_tool")
-        for name, value in (("empty", ""), ("whitespace", " \t"))
+        ("empty error", {"error": ""}),
+        *(
+            (f"{scope} {name}", {scope: value})
+            for scope in ("tool", "failed_tool")
+            for name, value in (("empty", ""), ("spaces", "  "))
+        ),
     ]
 )
-def test_a_blank_scope_is_refused(_name: str, scope: dict[str, Any]) -> None:
+def test_a_scope_no_text_can_match_is_refused(_name: str, scope: dict[str, Any]) -> None:
     with pytest.raises(InvalidTraceSelectionError):
         TraceSelection(window=WINDOW, **scope)
+
+
+@parameterized.expand(
+    [
+        ("whitespace error message", {"error": " \t"}),
+        ("tool name of a tab", {"tool": "\t"}),
+        ("failed tool name after spaces and a tab", {"failed_tool": " \tfetch"}),
+    ]
+)
+def test_a_scope_of_other_whitespace_is_kept(_name: str, scope: dict[str, Any]) -> None:
+    assert TraceSelection(window=WINDOW, **scope)
 
 
 def test_session_scope_accepts_window_and_support_flag() -> None:

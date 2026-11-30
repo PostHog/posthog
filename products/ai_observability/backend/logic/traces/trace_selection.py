@@ -116,8 +116,14 @@ class TraceSelection:
         self._check_session_scope()
 
     def _check_scopes(self) -> None:
-        for label, value in (("error", self.error), ("tool", self.tool), ("failed tool", self.failed_tool)):
-            if value is not None and not value.strip():
+        # Text a scope can never match is refused: an empty message, or a tool name that is only spaces, which the
+        # tool names lose when ClickHouse trims them. A message or a name of other whitespace can be listed and scoped.
+        for label, value, matchable in (
+            ("error", self.error, self.error),
+            ("tool", self.tool, self.tool and self.tool.strip(" ")),
+            ("failed tool", self.failed_tool, self.failed_tool and self.failed_tool.strip(" ")),
+        ):
+            if value is not None and not matchable:
                 raise InvalidTraceSelectionError(f"The {label} scope can't be blank. Send a value or leave it out.")
 
     def _check_session_scope(self) -> None:
