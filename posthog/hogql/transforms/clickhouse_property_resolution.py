@@ -408,7 +408,7 @@ def _materialized_head_expr(
 ) -> ast.Expr | None:
     """The read for the top-level key (chain[0]) from a backing column: a property-group map lookup, or a scrubbed column."""
     if source.kind == "property_group":
-        # has(map, key) ? map[key] : null — guard the map read so a missing key returns NULL, not the map's '' default.
+        # has(map, key) ? <value of key> : NULL. The guard makes a missing key return NULL, not the map's '' default.
         has_field = _synthetic_column_field(field_type, source.column, is_nullable=True)
         get_field = _synthetic_column_field(field_type, source.column, is_nullable=True)
         if has_field is None or get_field is None:
