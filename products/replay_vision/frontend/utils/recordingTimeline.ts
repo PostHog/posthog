@@ -94,8 +94,10 @@ export function readChapters(summary: ReplayObservationApi): TimelineChapter[] {
 
 function readInactive(summary: ReplayObservationApi): TimelineInactive[] {
     const output = readModelOutput(summary)
-    // Summaries written before inactive periods existed list idle as chapters instead.
-    const periods = output?.inactive_periods ?? (output?.chapters ?? []).filter((c) => c.kind === 'idle')
+    // Summaries written before inactive periods existed list idle as chapters, and the API fills the missing list with an empty one.
+    const periods = output?.inactive_periods?.length
+        ? output.inactive_periods
+        : (output?.chapters ?? []).filter((c) => c.kind === 'idle')
     return periods
         .map((period) => ({ startMs: period.start_ms, endMs: period.end_ms }))
         .filter((p) => p.endMs > p.startMs)

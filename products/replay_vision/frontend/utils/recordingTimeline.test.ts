@@ -76,6 +76,7 @@ describe('recordingTimeline', () => {
                         chapter(10_000, 70_000, 'Idle', 'idle'),
                         chapter(70_000, 80_000, 'B'),
                     ],
+                    inactive_periods: [],
                 }),
             ],
             state: 'ready',

@@ -81,8 +81,7 @@ function verdictLines(observation: ReplayObservationApi, output: ModelOutput): s
     return lines
 }
 
-function resultLines(observation: ReplayObservationApi): string[] {
-    const output = readModelOutput(observation) ?? {}
+function resultLines(observation: ReplayObservationApi, output: ModelOutput): string[] {
     return isSummaryObservation(observation) ? summaryLines(observation, output) : verdictLines(observation, output)
 }
 
@@ -96,7 +95,7 @@ export function buildObservationContext(observation: ReplayObservationApi): stri
         MAX_QUESTION_CHARS
     )
     const confidence = readConfidence(observation)
-    const lines = resultLines(observation)
+    const lines = resultLines(observation, output)
     const result = lines.length > 0 ? lines.join('\n').trim() : JSON.stringify(output, null, 2)
     const scan = [`Scanner: ${scannerLabel(observation)}`, ...(question ? [`Question: ${question}`] : []), '', result]
 

@@ -35,7 +35,7 @@ import {
     visionScannersPartialUpdate,
     visionScannersRetrieve,
 } from '../generated/api'
-import type { ReplayScannerApi, ScannerTypeEnumApi } from '../generated/api.schemas'
+import type { MonitorOutputVerdictEnumApi, ReplayScannerApi, ScannerTypeEnumApi } from '../generated/api.schemas'
 import { refreshVisionQuota } from '../logics/visionQuotaLogic'
 import { draftChanges, scannerModelChoice } from './draftChanges'
 import { clampDurationFilter, durationFilterError } from './durationBounds'
@@ -81,7 +81,7 @@ export interface ReplayScannerLogicProps {
     id: string
 }
 
-export type ObservationVerdictValue = 'yes' | 'no' | 'inconclusive'
+export type ObservationVerdictValue = MonitorOutputVerdictEnumApi
 
 function defaultConfigForType(scannerType: ScannerType): ScannerConfig {
     if (scannerType === 'summarizer') {

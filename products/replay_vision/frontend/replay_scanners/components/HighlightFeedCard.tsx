@@ -147,9 +147,7 @@ export function highlightCardHeadline(
     if (!result) {
         return null
     }
-    const scannerType =
-        (observation.scanner_snapshot?.scanner_type as ScannerType | undefined) ??
-        (result.scanner_type as ScannerType | undefined)
+    const scannerType = (observation.scanner_snapshot?.scanner_type as ScannerType | undefined) ?? result.scanner_type
     if (scannerType === 'summarizer' && result.title) {
         const summary = result.summary ?? null
         return {
@@ -537,10 +535,8 @@ function HighlightCardAnswer({
  */
 export function highlightFeedRowTitle(observation: ReplayObservationApi): string {
     const result = readModelOutput(observation)
-    const scannerType =
-        (observation.scanner_snapshot?.scanner_type as ScannerType | undefined) ??
-        (result?.scanner_type as ScannerType | undefined)
-    if (scannerType === 'summarizer' && typeof result?.title === 'string' && result.title) {
+    const scannerType = (observation.scanner_snapshot?.scanner_type as ScannerType | undefined) ?? result?.scanner_type
+    if (scannerType === 'summarizer' && result?.title) {
         return result.title
     }
     return highlightFeedRowSentence(observation)
@@ -583,9 +579,7 @@ export function HighlightFeedRow({
     )
     const result = readModelOutput(observation)
     // Fall back to the result's own scanner_type when the snapshot is absent, like highlightCardHeadline.
-    const scannerType =
-        (observation.scanner_snapshot?.scanner_type as ScannerType | undefined) ??
-        (result?.scanner_type as ScannerType | undefined)
+    const scannerType = (observation.scanner_snapshot?.scanner_type as ScannerType | undefined) ?? result?.scanner_type
     const scannerName = scannerLabel(observation)
     const person = observation.recording_subject_email || observation.distinct_id
     const keyMomentMs = observationKeyMomentMs(observation)
