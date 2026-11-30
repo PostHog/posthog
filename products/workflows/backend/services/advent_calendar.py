@@ -1,7 +1,6 @@
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 
-from django.conf import settings
 from django.db import transaction
 from django.db.models import Count, Q
 
@@ -11,7 +10,6 @@ from products.workflows.backend.facade.contracts import (
     AdventCalendarDoorOpenResult,
     AdventCalendarQuestionResult,
     AdventCalendarShare,
-    AdventLinkPreview,
 )
 from products.workflows.backend.facade.enums import AdventCalendarDay, AdventCalendarOption
 from products.workflows.backend.models.advent_calendar_answer import AdventCalendarAnswer
@@ -27,21 +25,6 @@ ADVENT_CALENDAR_QUESTIONS: Mapping[AdventCalendarDay, tuple[AdventCalendarOption
     AdventCalendarDay.SHIP_ON_A_FRIDAY: (AdventCalendarOption.YES, AdventCalendarOption.NO),
     AdventCalendarDay.COFFEE_OR_TEA: (AdventCalendarOption.COFFEE, AdventCalendarOption.TEA),
 }
-
-
-def advent_link_preview() -> AdventLinkPreview:
-    return AdventLinkPreview(
-        title="A very merry PostHog",
-        description=(
-            "The Workflows advent calendar. Open each door on its day until December 24 "
-            "to collect a raffle ticket. Some doors ask a question."
-        ),
-        url="https://app.posthog.com/workflows/advent",
-        image_url=f"{settings.SITE_URL}/static/workflows/advent-link-preview.png",
-        image_alt="The closed doors of the Workflows advent calendar under the title A very merry PostHog",
-        image_width=1200,
-        image_height=630,
-    )
 
 
 def answer_advent_calendar(
