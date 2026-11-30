@@ -2540,7 +2540,7 @@ images:
             alerts-platform-registrar:
                 repository: posthog-temporal-workers/alerts-platform-registrar
                 filter: alertsPlatformRegistrar
-                bootstrapPolicyDigest: 02654849d6bb3107aecbd7111cd4147ee28d49a4f390ff689ada6087a446df04
+                bootstrapPolicyDigest: d3f4f9a0e888072f9ad58b0e08371614f53a3db5fc6d8944bde4f2f92303e4ea
             web-analytics:
                 repository: posthog-temporal-workers/web-analytics
                 filter: webAnalyticsWorker
