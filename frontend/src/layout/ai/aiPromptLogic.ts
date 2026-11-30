@@ -1,4 +1,8 @@
 import { MakeLogicType, afterMount, actions, kea, listeners, path, reducers } from 'kea'
+import { router } from 'kea-router'
+
+import { removeProjectIdIfPresent } from 'lib/utils/kea-router'
+import { urls } from 'scenes/urls'
 
 import { AI_PROMPT_HANDOFF_KEY, AiPromptRequest, AiPromptTarget, isCurrentAiPromptRequest } from './aiPromptRequest'
 
@@ -32,7 +36,14 @@ export const aiPromptLogic = kea<aiPromptLogicType>([
             },
         ],
     }),
-    listeners({
+    listeners(({ actions, values }) => ({
+        [router.actionTypes.locationChanged]: ({ pathname }) => {
+            const request = values.pendingPrompts.scene
+            if (request && removeProjectIdIfPresent(pathname) !== urls.ai()) {
+                actions.consumePrompt('scene', request.id)
+                actions.acknowledgePrompt(request.id)
+            }
+        },
         acknowledgePrompt: ({ id }) => {
             try {
                 const stored = sessionStorage.getItem(AI_PROMPT_HANDOFF_KEY)
@@ -41,7 +52,7 @@ export const aiPromptLogic = kea<aiPromptLogicType>([
                 }
             } catch {}
         },
-    }),
+    })),
     afterMount(({ actions }) => {
         try {
             const stored = sessionStorage.getItem(AI_PROMPT_HANDOFF_KEY)

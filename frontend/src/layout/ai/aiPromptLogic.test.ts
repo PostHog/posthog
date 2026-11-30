@@ -158,7 +158,33 @@ describe('aiPromptLogic', () => {
     })
 
     it.each([
+        { shown: 'leaves the AI scene', path: '/insights', kept: false },
+        { shown: 'stays on the AI scene', path: '/ai', kept: true },
+    ])('clears a queued scene request when the person $shown', ({ path, kept }) => {
+        router.actions.push('/ai')
+        const logic = aiPromptLogic()
+        logic.mount()
+        const pending = request()
+        sessionStorage.setItem(AI_PROMPT_HANDOFF_KEY, JSON.stringify(pending))
+        logic.actions.requestPrompt('scene', pending)
+
+        router.actions.push(path, kept ? { chat: 'new' } : {})
+
+        expect(logic.values.pendingPrompts.scene).toEqual(kept ? pending : null)
+        expect(sessionStorage.getItem(AI_PROMPT_HANDOFF_KEY)).toEqual(kept ? JSON.stringify(pending) : null)
+        logic.unmount()
+    })
+
+    it.each([
         { shown: 'the page changes', go: () => router.actions.push('/insights/second'), opened: false },
+        {
+            shown: 'the page changes and comes back',
+            go: () => {
+                router.actions.push('/insights/second')
+                router.actions.push('/insights/first')
+            },
+            opened: false,
+        },
         {
             shown: 'only the search changes',
             go: () => router.actions.replace('/insights/first', { step: 'useful' }),

@@ -248,7 +248,9 @@ export function useMaxTool({
                       showToolSuggestions(toolDefinition.name, suggestions)
                   }
                   if (initialMaxPrompt?.startsWith('!')) {
-                      await openAiPrompt(initialMaxPrompt.slice(1))
+                      await openAiPrompt(initialMaxPrompt.slice(1), {
+                          isCancelled: () => unmountedRef.current || !latestRef.current.active,
+                      })
                   } else {
                       openSidePanel(SidePanelTab.Max, initialMaxPrompt)
                   }

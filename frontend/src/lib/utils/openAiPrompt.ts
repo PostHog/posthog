@@ -1,3 +1,4 @@
+import { getContext } from 'kea'
 import { router } from 'kea-router'
 import posthog from 'posthog-js'
 
@@ -17,22 +18,33 @@ type LaunchResult = 'opened' | 'cancelled' | 'failed'
 
 const pendingLaunches = new Map<string, Promise<LaunchResult>>()
 
-export function openAiPrompt(prompt: string, options: OpenAiPromptOptions = {}): Promise<boolean> {
+function watchForPageChange(): { left: () => boolean; stop: () => void } {
     const startPath = router.values.location.pathname
+    let left = false
+    const stop = getContext().store.subscribe(() => {
+        left = left || router.values.location.pathname !== startPath
+    })
+    return { left: () => left || router.values.location.pathname !== startPath, stop }
+}
+
+export function openAiPrompt(prompt: string, options: OpenAiPromptOptions = {}): Promise<boolean> {
+    const page = watchForPageChange()
     const launchOptions: OpenAiPromptOptions = {
         ...options,
-        isCancelled: () => router.values.location.pathname !== startPath || !!options.isCancelled?.(),
+        isCancelled: () => page.left() || !!options.isCancelled?.(),
     }
+    return launchOnce(prompt, launchOptions).finally(page.stop)
+}
+
+function launchOnce(prompt: string, options: OpenAiPromptOptions): Promise<boolean> {
     const key = `${options.target ?? 'sidepanel'}:${prompt}`
     const pending = pendingLaunches.get(key)
     if (pending) {
         return pending.then((result) =>
-            result === 'cancelled' && !launchOptions.isCancelled?.()
-                ? openAiPrompt(prompt, launchOptions)
-                : result === 'opened'
+            result === 'cancelled' && !options.isCancelled?.() ? launchOnce(prompt, options) : result === 'opened'
         )
     }
-    const launch = launchAiPrompt(prompt, launchOptions).finally(() => pendingLaunches.delete(key))
+    const launch = launchAiPrompt(prompt, options).finally(() => pendingLaunches.delete(key))
     pendingLaunches.set(key, launch)
     return launch.then((result) => result === 'opened')
 }
