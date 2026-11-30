@@ -173,14 +173,10 @@ def should_coalesce_tables(
 
 
 def resume_flush_interval_seconds() -> float:
-    """How long a resumable run holds rows that a confirmed cursor covers before it writes them.
+    """How long a run that sets `SourceResponse.flushes_held_rows_on_a_timer` holds rows before it writes them.
 
-    A resumable source commits its cursor only after a write, and a write waits for a full chunk. A
-    source that yields a few small rows a second (a fan-out with one request per parent) fills no
-    chunk for hours, so it has no durable progress: every worker shutdown or OOM restarts it from the
-    first row, and a run longer than the gap between shutdowns never ends. Half the ride-out keeps a
-    run that rides out a shutdown sure to write before the ride-out deadline, and keeps the extra,
-    smaller batches of a moderately paced source few.
+    Half the ride-out, so a run that rides out a worker shutdown writes, and so commits its cursor,
+    before the ride-out deadline.
     """
     return settings.DATA_WAREHOUSE_IMPORT_RIDE_OUT_MAX_SECONDS / 2
 
@@ -821,7 +817,8 @@ class PipelineV3(Generic[ResumableData]):
         """
         manager = self._resumable_source_manager
         return (
-            manager is not None
+            self._resource.flushes_held_rows_on_a_timer
+            and manager is not None
             and manager.has_staged_state()
             and framework_cursor_covers_buffered_rows(items)
             and self._clock() - last_write_at >= resume_flush_interval_seconds()

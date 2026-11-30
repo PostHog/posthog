@@ -264,6 +264,8 @@ class TestClerkFilteredEndpoints:
         assert result.requests[1].query[config.fan_out.query_param] == (parent_id,)
         expected_rows = child_page["m2m_tokens"] if endpoint == "m2m_tokens" else child_page
         assert result.rows == expected_rows
+        # One request per parent fills no chunk for hours, so the pipeline must write on a timer.
+        assert result.response is not None and result.response.flushes_held_rows_on_a_timer
         # Fan-out state is per parent, not a flat offset — a retry must not restart the walk.
         saved = result.saved_states[-1]
         assert saved.fan_out == {

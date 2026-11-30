@@ -2296,21 +2296,24 @@ class TestResumeCursorCommit:
         redis.set.assert_not_called()
 
     @pytest.mark.parametrize(
-        "wrapped,interval_fraction,expected_batches,expected_committed",
+        "opted_in,wrapped,interval_fraction,expected_batches,expected_committed",
         [
-            pytest.param(False, 0.1, [[1, 2, 3]], [{"page": 2}], id="inside_the_flush_interval"),
+            pytest.param(True, False, 0.1, [[1, 2, 3]], [{"page": 2}], id="inside_the_flush_interval"),
             # A source that yields a few rows a second fills no chunk for hours. Past the interval its
             # held rows are written, so a cursor commits while the run still reads the source, not
             # only when the source ends.
-            pytest.param(False, 1.0, [[1], [2], [3]], [{"page": 1}, {"page": 2}], id="past_the_flush_interval"),
+            pytest.param(True, False, 1.0, [[1], [2], [3]], [{"page": 1}, {"page": 2}], id="past_the_flush_interval"),
+            # Other sources keep full chunks, so their batch count does not change.
+            pytest.param(False, False, 1.0, [[1, 2, 3]], [{"page": 2}], id="source_not_opted_in"),
             # A wrapper applies the state only when it asks for the next page, so the cursor is behind
             # the held rows. Writing them would make a resumed attempt load them twice.
-            pytest.param(True, 1.0, [[1, 2, 3]], [{"page": 2}], id="wrapped_cursor_behind_the_held_rows"),
+            pytest.param(True, True, 1.0, [[1, 2, 3]], [{"page": 2}], id="wrapped_cursor_behind_the_held_rows"),
         ],
     )
     @pytest.mark.asyncio
     async def test_a_slow_source_writes_its_held_rows_once_the_flush_interval_passes(
         self,
+        opted_in: bool,
         wrapped: bool,
         interval_fraction: float,
         expected_batches: list[list[int]],
@@ -2329,6 +2332,9 @@ class TestResumeCursorCommit:
         )
         items = (lambda: (page for page in resource)) if wrapped else (lambda: resource)
         pipeline = _runnable_pipeline(cast(ResumableSourceManager[_Cursor], manager), items)
+        pipeline._resource = SourceResponse(
+            name="test_table", items=items, primary_keys=["id"], flushes_held_rows_on_a_timer=opted_in
+        )
         cast(MagicMock, pipeline._shutdown_monitor).is_worker_shutdown.return_value = False
         # Each read of the clock moves it on by this much, so every check sees one step pass.
         ticks = itertools.count(step=resume_flush_interval_seconds() * interval_fraction)
