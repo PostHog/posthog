@@ -14,6 +14,7 @@ from django.test import SimpleTestCase, override_settings
 
 import requests
 from parameterized import parameterized
+from urllib3 import HTTPSConnectionPool
 from urllib3.exceptions import MaxRetryError, ProtocolError, SSLError
 from urllib3.util.ssl_match_hostname import CertificateError
 
@@ -51,7 +52,9 @@ _UNTRUSTED_CERTIFICATE = ssl.SSLCertVerificationError(1, "[SSL: CERTIFICATE_VERI
 
 def _tls_failure(cause: Exception) -> requests.exceptions.SSLError:
     # The chain `requests` raises for a failed handshake.
-    return requests.exceptions.SSLError(MaxRetryError(None, SECRET_URL, SSLError(cause)))
+    return requests.exceptions.SSLError(
+        MaxRetryError(HTTPSConnectionPool("hooks.example.com"), SECRET_URL, SSLError(cause))
+    )
 
 
 class TestAlertmanagerBody(SimpleTestCase):
