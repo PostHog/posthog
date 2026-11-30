@@ -206,7 +206,7 @@ def refresh_channel_metadata(
     with transaction.atomic():
         # Someone can turn the notes off while Slack answers, so the opt-out is checked again under the row lock.
         if channel_row.select_for_update().filter(context_opted_out_at__isnull=False).first() is not None:
-            return False
+            return ChannelRefresh.OPTED_OUT
         SlackChannel.objects.update_or_create(
             slack_workspace_id=slack_workspace_id,
             slack_channel_id=slack_channel_id,

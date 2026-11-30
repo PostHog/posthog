@@ -406,6 +406,11 @@ class SlackChannel(UUIDModel):
         blank=True,
         help_text="When someone in the channel turned the notes off. PostHog reads nothing from the channel while set.",
     )
+    context_checked_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="When the nightly wiki sync last asked Slack about the channel, so each channel gets its turn.",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
