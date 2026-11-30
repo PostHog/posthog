@@ -1,7 +1,8 @@
 from datetime import UTC, datetime, timedelta
 
 import time_machine
-from posthog.test.base import BaseTest
+
+from django.test import SimpleTestCase
 
 from parameterized import parameterized
 
@@ -36,7 +37,7 @@ def _item(change_pct: float | None) -> MarketingAnalyticsItem:
 
 
 @time_machine.travel("2026-06-15T12:00:00Z", tick=False)
-class TestCostsPrecomputeTtlSchedule(BaseTest):
+class TestCostsPrecomputeTtlSchedule(SimpleTestCase):
     """The read path and the Dagster warmer both build their schedule here.
 
     Nothing else pins that the cost path actually opts into the empty-window cap, which is the
