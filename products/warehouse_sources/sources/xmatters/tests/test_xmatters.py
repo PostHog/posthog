@@ -136,8 +136,9 @@ class TestPagination:
         "endpoint,expected_offsets,expects_checkpoint",
         [
             ("events", [str(PAGE_SIZE), str(2 * PAGE_SIZE)], True),
-            # `/changes` has no stable order, so a stale offset could skip records added since.
+            # These lists have no stable order, so a stale offset could skip rows added since.
             ("changes", ["0", str(PAGE_SIZE)], False),
+            ("forms", ["0", str(PAGE_SIZE)], False),
         ],
     )
     def test_resume_from_saved_offset(
@@ -389,16 +390,8 @@ class TestFanout:
         assert [row["id"] for row in result.rows] == ["s-1", "s-2"]
         assert [r.param("offset") for r in result.requests if r.path.endswith("/shifts")] == ["0", str(PAGE_SIZE)]
 
-    @pytest.mark.parametrize(
-        "recipients_per_shift,expected_capped_shifts",
-        [
-            ({"s-1": 100, "s-2": 99}, ["s-1"]),
-            ({"s-1": 99}, []),
-        ],
-    )
-    def test_on_call_summary_warns_when_a_shift_hits_the_recipient_cap(
-        self, recipients_per_shift: dict[str, int], expected_capped_shifts: list[str]
-    ) -> None:
+    def test_on_call_summary_warns_when_a_shift_hits_the_recipient_cap(self) -> None:
+        recipients_per_shift = {"s-1": 100, "s-2": 99}
         summary = [
             {
                 "group": {"id": "p-1"},
@@ -417,9 +410,7 @@ class TestFanout:
         assert result.raised is None
         assert len(result.rows) == len(summary)
         capped = [log for log in logs if "recipients-per-shift cap" in log["event"]]
-        assert [(log["group_id"], log["shift_id"]) for log in capped] == [
-            ("p-1", shift) for shift in expected_capped_shifts
-        ]
+        assert [(log["group_id"], log["shift_id"]) for log in capped] == [("p-1", "s-1")]
 
 
 class TestShiftMembers:

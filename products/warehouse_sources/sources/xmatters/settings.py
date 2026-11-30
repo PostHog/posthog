@@ -260,6 +260,8 @@ XMATTERS_ENDPOINTS: dict[str, XmattersEndpointConfig] = {
     "forms": XmattersEndpointConfig(
         name="forms",
         path="/forms",
+        # No documented sort, so a saved offset can skip forms that moved across a page boundary.
+        resumable=False,
     ),
     "changes": XmattersEndpointConfig(
         name="changes",
