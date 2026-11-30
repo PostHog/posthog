@@ -19,7 +19,10 @@ import structlog
 
 from posthog.hogql.database.database import access_controlled_posthog_tables
 
-from products.notebooks.backend.models import KernelRuntime, NotebookNodeRun
+from posthog.models.user import User
+
+from products.notebooks.backend.models import KernelRuntime, Notebook, NotebookNodeRun
+from products.notebooks.backend.sql_v2 import _find_running_runtime
 from products.notebooks.backend.sql_v2_concurrency import release_run_slots, renew_run_slots
 from products.notebooks.backend.sql_v2_metrics import OUTCOME_TIMED_OUT, outcome_for_status, record_node_run_terminal
 
@@ -136,6 +139,12 @@ def run_credential_denied_scopes(team_id: int, run_id: str | None) -> frozenset[
         .first()
     )
     return frozenset(scopes or ())
+
+
+def running_kernel_read_scopes(notebook: Notebook, user: User | None) -> list[str]:
+    """What the live kernel a request would reach has read, so a request that reads its namespace is held to it."""
+    runtime = _find_running_runtime(notebook, user)
+    return kernel_read_scopes(notebook.team_id, runtime.id) if runtime else []
 
 
 def kernel_read_scopes(team_id: int, kernel_runtime_id: UUID | None) -> list[str]:
