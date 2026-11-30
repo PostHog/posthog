@@ -147,6 +147,10 @@ def wait_for_token(pool: FairSharePool, team_id: int, *, until: float) -> PoolTo
             logger.exception("alerts_platform.pool_token_take_failed", team_id=team_id)
             return None
         if token is not None:
+            if time.monotonic() > until:
+                # A reply that came after the wait ended must not start work the caller gave up on.
+                release_token(pool, token)
+                return None
             return token
         pause = random.uniform(*_RETRY_SECONDS)
         if time.monotonic() + pause > until:
