@@ -382,7 +382,16 @@ const aiSessionsPredicate = (window: PagePerformanceWindow): string => {
     return `$session_id IN (SELECT session_id FROM sessions WHERE $channel_type = 'AI' AND ${sessionWindow})`
 }
 
-const buildAiAssistantsQuery = (window: PagePerformanceWindow, page: string | null, pathExpr: string): string => {
+const AI_ASSISTANTS_MAX_MONTHS = 12
+
+export const buildAiAssistantsQuery = (
+    requestedWindow: PagePerformanceWindow,
+    page: string | null,
+    pathExpr: string
+): string => {
+    const window = requestedWindow.currentFrom
+        ? requestedWindow
+        : { ...requestedWindow, currentFrom: requestedWindow.currentTo.subtract(AI_ASSISTANTS_MAX_MONTHS, 'month') }
     const { cur } = windowPredicates(window)
     const pageMatch = page ? `${pageKeyExpr(pathExpr)} = ${escapeHogQLString(page)}` : 'true'
     return `
