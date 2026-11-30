@@ -149,13 +149,13 @@ class _ScanLimitError(Exception):
 class TestManagedTrinoDirectGuardrails(APIBaseTest):
     @parameterized.expand(
         [
-            ("uncapped", None, 60, None, 600, None),
-            ("capped", 2 * 1024**3, 60, {"query_max_scan_physical_bytes": "2147483648B"}, 600, None),
+            ("uncapped", None, 60, None, 60, None),
+            ("capped", 2 * 1024**3, 60, {"query_max_scan_physical_bytes": "2147483648B"}, 60, None),
             ("longer_timeout", None, 900, None, 900, None),
             ("unset_timeout", None, None, None, 600, None),
             ("lowered_timeout", None, 10, None, 10, None),
-            ("scan_limit", 2 * 1024**3, 60, {"query_max_scan_physical_bytes": "2147483648B"}, 600, _ScanLimitError()),
-            ("other_error", 2 * 1024**3, 60, {"query_max_scan_physical_bytes": "2147483648B"}, 600, RuntimeError("x")),
+            ("scan_limit", 2 * 1024**3, 60, {"query_max_scan_physical_bytes": "2147483648B"}, 60, _ScanLimitError()),
+            ("other_error", 2 * 1024**3, 60, {"query_max_scan_physical_bytes": "2147483648B"}, 60, RuntimeError("x")),
         ]
     )
     def test_direct_run_sends_scan_cap_and_timeout_and_maps_scan_limit(
