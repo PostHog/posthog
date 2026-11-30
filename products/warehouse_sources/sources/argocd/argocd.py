@@ -296,6 +296,17 @@ def _application_identity(app: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _applicationset_identity(appset: dict[str, Any]) -> dict[str, Any]:
+    metadata = appset.get("metadata") or {}
+    template_spec = ((appset.get("spec") or {}).get("template") or {}).get("spec") or {}
+    return {
+        "applicationset_name": metadata.get("name"),
+        "applicationset_namespace": metadata.get("namespace"),
+        "applicationset_uid": metadata.get("uid"),
+        "project": template_spec.get("project"),
+    }
+
+
 def _normalize_event(event: dict[str, Any]) -> dict[str, Any]:
     metadata = event.get("metadata") or {}
     involved = event.get("involvedObject") or {}
@@ -546,6 +557,23 @@ def _project_event_rows(
         yield {"project_name": name, "project_uid": metadata.get("uid"), **_normalize_event(item)}
 
 
+def _applicationset_event_rows(
+    session: requests.Session,
+    host: str,
+    headers: dict[str, str],
+    appset: dict[str, Any],
+    logger: FilteringBoundLogger,
+) -> Iterator[dict[str, Any]]:
+    identity = _applicationset_identity(appset)
+    name = identity["applicationset_name"] or ""
+    namespace = identity["applicationset_namespace"]
+    path = ARGOCD_ENDPOINTS["applicationset_events"].path.replace("{name}", quote(name, safe=""))
+    params = {"appsetNamespace": namespace} if namespace else None
+    data = _fetch_child(session, _build_url(host, path, params), headers, logger, f"applicationset {namespace}/{name}")
+    for item in _items(data):
+        yield {**identity, **_normalize_event(item)}
+
+
 def _repository_ref_rows(
     session: requests.Session,
     host: str,
@@ -566,6 +594,23 @@ def _repository_ref_rows(
                 yield {"repo": repo, "repo_project": repository.get("project"), "ref_type": ref_type, "name": ref}
 
 
+def _sync_window_rows(identity: dict[str, Any], data: Any) -> Iterator[dict[str, Any]]:
+    if isinstance(data, dict):
+        yield {
+            **identity,
+            "can_sync": data.get("canSync"),
+            "active_windows": data.get("activeWindows"),
+            "assigned_windows": data.get("assignedWindows"),
+        }
+
+
+_NON_APPLICATION_CHILD_ROWS = {
+    "project_events": _project_event_rows,
+    "applicationset_events": _applicationset_event_rows,
+    "repository_refs": _repository_ref_rows,
+}
+
+
 def _child_rows(
     session: requests.Session,
     host: str,
@@ -575,11 +620,9 @@ def _child_rows(
     logger: FilteringBoundLogger,
     deadline: float,
 ) -> Iterator[dict[str, Any]]:
-    if endpoint == "project_events":
-        yield from _project_event_rows(session, host, headers, parent, logger)
-        return
-    if endpoint == "repository_refs":
-        yield from _repository_ref_rows(session, host, headers, parent, logger)
+    non_application_rows = _NON_APPLICATION_CHILD_ROWS.get(endpoint)
+    if non_application_rows is not None:
+        yield from non_application_rows(session, host, headers, parent, logger)
         return
 
     app = parent
@@ -614,7 +657,9 @@ def _child_rows(
     if data is None:
         return
 
-    if endpoint == "application_events":
+    if endpoint == "application_sync_windows":
+        yield from _sync_window_rows(identity, data)
+    elif endpoint == "application_events":
         for item in _items(data):
             yield {**identity, **_normalize_event(item)}
     elif endpoint == "managed_resources":

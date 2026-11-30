@@ -13,4 +13,9 @@ rules:
           - '/todayPhoneTabsLogic.test.ts'
           - '/todayHelpMenuRedirectLogic.test.ts'
           - '/todayData.test.ts'
+          - '/todayHome.ts'
+          - '/todayRailLayout.test.ts'
+          - '/todaySeenLogic.test.ts'
+          - '/sidebar/sidebarPinnedPageLogic.test.ts'
+          - '/sidebar/sidebarPinsLogic.test.ts'
       owners: platform-ux

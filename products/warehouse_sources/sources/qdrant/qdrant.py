@@ -191,9 +191,16 @@ ROW_MAPS: dict[str, Callable[[dict[str, Any]], dict[str, Any] | list[dict[str, A
 
 
 def _dependent_resource(
-    name: str, path: str, paginated: bool, parent: QdrantParent, account: str, params: dict[str, Any]
+    name: str,
+    path: str,
+    paginated: bool,
+    parent: QdrantParent,
+    account: str,
+    params: dict[str, Any],
+    data_selector: str = "items",
 ) -> EndpointResource:
     endpoint = _list_endpoint(_account_path(path, account), paginated)
+    endpoint["data_selector"] = data_selector
     if name in METRICS_ENDPOINTS:
         endpoint["data_selector"] = "$"
     endpoint["params"] = {
@@ -245,7 +252,9 @@ def _fanout_resource(
     team_id: int,
     job_id: str,
 ) -> Any:
-    child = _dependent_resource(endpoint, config.path, config.paginated, parent, account, child_params)
+    child = _dependent_resource(
+        endpoint, config.path, config.paginated, parent, account, child_params, config.data_selector
+    )
     rest_config: RESTAPIConfig = {
         "client": client_config,
         "resources": [

@@ -2,6 +2,7 @@ from typing import Optional, cast
 
 from products.warehouse_sources.sources.bamboohr._config import BambooHRSourceConfig
 from products.warehouse_sources.sources.bamboohr.bamboohr import (
+    EMPLOYEE_BENEFITS_FILTER_REJECTED,
     BambooHRResumeConfig,
     bamboohr_source,
     validate_credentials as validate_bamboohr_credentials,
@@ -114,6 +115,7 @@ Make sure your API key has access to the data you want to sync (employee, time o
         return {
             "401 Client Error: Unauthorized for url": "Your BambooHR API key is invalid or expired. Please generate a new key and reconnect.",
             "403 Client Error: Forbidden for url": "Your BambooHR API key does not have the required permissions. Please check the key permissions and try again.",
+            EMPLOYEE_BENEFITS_FILTER_REJECTED: "BambooHR rejected the employee benefits request, so this table cannot sync for this account. The other tables are not affected.",
         }
 
     def get_resumable_source_manager(self, inputs: SourceInputs) -> ResumableSourceManager[BambooHRResumeConfig]:

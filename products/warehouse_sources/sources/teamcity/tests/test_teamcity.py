@@ -178,6 +178,32 @@ class TestGetRowsTopLevel:
         assert result.requests[0].param("locator") is None
         assert result.rows == [{"id": 1, "username": "jdoe", "lastLogin": datetime(2026, 7, 15, 16, 9, 48, tzinfo=UTC)}]
 
+    @parameterized.expand(
+        [
+            ("investigations", "investigation", False),
+            ("vcs_root_instances", "vcs-root-instance", True),
+        ]
+    )
+    def test_lists_that_shrink_mid_walk_never_resume_from_an_offset(
+        self, endpoint: str, response_key: str, resumable: bool
+    ) -> None:
+        next_href = "/app/rest/list?locator=count:100,start:100"
+        # The second page fails, so only a cursor staged before the first yield reaches storage.
+        walk = _driver().run(
+            endpoint,
+            [ScriptedResponse(json={response_key: [{"id": 1}], "nextHref": next_href}), ScriptedResponse(status=401)],
+        )
+        resumed = _driver().run(
+            endpoint,
+            _pages({response_key: []}),
+            resume_state=TeamCityResumeConfig(next_href=next_href),
+        )
+
+        assert [r["id"] for r in walk.rows] == [1]
+        assert walk.raised is not None
+        assert walk.committed_states == ([TeamCityResumeConfig(next_href=next_href)] if resumable else [])
+        assert ("start:100" in resumed.urls[0]) is resumable
+
     def test_incremental_changes_cursor_uses_since_change(self) -> None:
         result = _driver().run(
             "changes",

@@ -1,9 +1,12 @@
+import re
 import uuid
 import datetime as dt
 from typing import Any
 
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin, NonAtomicBaseTest
 from unittest.mock import patch
+
+from django.test import SimpleTestCase
 
 from parameterized import parameterized
 from rest_framework import status
@@ -19,6 +22,7 @@ from posthog.models.team import Team
 from posthog.models.utils import generate_random_token_personal
 
 from products.access_control.backend.models.access_control import AccessControl
+from products.aeo.backend.catalog import recompute_own_citations
 from products.aeo.backend.dashboard import (
     DASHBOARD_NAME,
     DASHBOARD_TAG,
@@ -26,10 +30,33 @@ from products.aeo.backend.dashboard import (
     SCORECARD_SQL,
     TOPICS_SQL,
     TREND_SQL,
+    build_dashboard_tiles,
 )
 from products.aeo.backend.models import AEOBrand, AEOCitationCheck, AEOPrompt
 
+# ClickHouse copies every column a tile names out of Postgres, so a tile that names one of these copies
+# the answer or prompt text of every check the team has: only the team filter reaches Postgres.
+WIDE_COLUMNS = ["answer_text", "prompt_text"]
+
 TILE_NAMES = ["Non-branded visibility this week", "Visibility trend", "Topics", "Pages to watch"]
+
+
+class TestDashboardTiles(SimpleTestCase):
+    def test_every_rate_column_reads_as_a_percentage(self) -> None:
+        for tile in build_dashboard_tiles():
+            if tile["type"] != "INSIGHT":
+                continue
+            query = tile["query"]
+            rates = set(re.findall(r"AS (\w*(?:visibility|citation_rate))\b", query["source"]["query"]))
+            columns = [
+                *query.get("tableSettings", {}).get("columns", []),
+                *query.get("chartSettings", {}).get("yAxis", []),
+            ]
+            with self.subTest(tile=tile["name"]):
+                assert rates
+                assert {
+                    column["column"] for column in columns if column["settings"]["formatting"]["suffix"] == "%"
+                } == rates
 
 
 class TestCreateDashboardAPI(APIBaseTest):
@@ -113,6 +140,12 @@ class TestDashboardQueries(ClickhouseTestMixin, NonAtomicBaseTest):
     def _run(self, query: str) -> list[tuple]:
         return execute_hogql_query(query, team=self.team, user=self.user).results
 
+    def _run_reading_narrow_columns(self, query: str) -> list[tuple]:
+        response = execute_hogql_query(query, team=self.team, user=self.user)
+        assert response.clickhouse is not None
+        assert [column for column in WIDE_COLUMNS if column in response.clickhouse] == []
+        return response.results
+
     def setUp(self) -> None:
         super().setUp()
         # The queries count days from ClickHouse's clock, so the rows are placed at noon on days counted from it.
@@ -155,6 +188,9 @@ class TestDashboardQueries(ClickhouseTestMixin, NonAtomicBaseTest):
         self._check(self.team, 9, "best analytics tool", "Analytics", cited=True, urls=["https://docs.acme.com/a"])
         self._check(self.team, 9, "is beta good", "", answer="no")
         self._check(self.other_team, 2, "best analytics tool", "analytics", cited=True, answer="acme")
+        # After every run the reconcile stores `cited`, `names_brand` and `prompt_branded` against the catalog.
+        recompute_own_citations(self.team.id)
+        recompute_own_citations(self.other_team.id)
 
     def _brand(self, team: Team, domain: str, kind: str, *, status: str = "confirmed") -> None:
         AEOBrand.objects.for_team(team.id).create(
@@ -213,12 +249,12 @@ class TestDashboardQueries(ClickhouseTestMixin, NonAtomicBaseTest):
         ]
     )
     def test_query_numbers(self, _name: str, query: str, expected: list[tuple]) -> None:
-        assert self._run(query) == expected
+        assert self._run_reading_narrow_columns(query) == expected
 
     def test_trend_buckets_weeks_ending_yesterday(self) -> None:
         yesterday = self.today - dt.timedelta(days=1)
 
-        assert self._run(TREND_SQL) == [
+        assert self._run_reading_narrow_columns(TREND_SQL) == [
             (yesterday - dt.timedelta(days=7), 50.0, 50.0, 2),
             (yesterday, 66.7, 33.3, 3),
         ]
