@@ -1314,6 +1314,47 @@ class TestExperimentCRUD(_HoistFlagConfigClientMixin, APILicensedTest):
         check = next(check for check in response.json()["checks"] if check["key"] == check_key)
         self.assertEqual((check["status"], check["reason"], check["values"]), expected)
 
+    @parameterized.expand(
+        [
+            ("running", {"start_date": datetime(2026, 1, 2, tzinfo=UTC)}, True, "2026-01-04T00:00:00Z"),
+            (
+                "stopped",
+                {"start_date": datetime(2025, 12, 20, tzinfo=UTC), "end_date": datetime(2026, 1, 2, 12, tzinfo=UTC)},
+                True,
+                "2026-01-01T00:00:00Z",
+            ),
+            ("draft", {}, True, None),
+            ("paused", {"start_date": datetime(2026, 1, 2, tzinfo=UTC)}, False, None),
+        ]
+    )
+    def test_health_says_from_when_a_check_is_out_of_date(
+        self, _name: str, experiment_fields: dict[str, Any], flag_active: bool, stale_before: str | None
+    ) -> None:
+        flag = FeatureFlag.objects.create(
+            team=self.team,
+            key=f"health-stale-before-{_name}",
+            created_by=self.user,
+            active=flag_active,
+            filters={
+                "groups": [{"properties": [], "rollout_percentage": 100}],
+                "multivariate": {
+                    "variants": [
+                        {"key": "control", "rollout_percentage": 50},
+                        {"key": "test", "rollout_percentage": 50},
+                    ]
+                },
+            },
+        )
+        experiment = Experiment.objects.create(
+            team=self.team, name=f"health-stale-before-{_name}", feature_flag=flag, **experiment_fields
+        )
+
+        with time_machine.travel(datetime(2026, 1, 5, 12, tzinfo=UTC), tick=False):
+            response = self.client.get(f"/api/projects/{self.team.id}/experiments/{experiment.id}/health/")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+        self.assertEqual(response.json()["stale_before"], stale_before)
+
     def _deny_event_property(self, name: str) -> None:
         self.organization.available_product_features = [
             {"key": AvailableFeature.PROPERTY_ACCESS_CONTROL, "name": AvailableFeature.PROPERTY_ACCESS_CONTROL}
@@ -2635,7 +2676,21 @@ class TestExperimentCRUD(_HoistFlagConfigClientMixin, APILicensedTest):
         self.assertIsNone(response.json()["start_date"])
         self.assertEqual(response.json()["end_date"], "2024-02-11T00:00:00Z")
 
-    def test_invalid_update(self):
+    @parameterized.expand(
+        [
+            (
+                "changed_flag_key",
+                {"description": "Bazinga", "filters": {}, "feature_flag_key": "new_key"},
+                "Can't update keys: feature_flag_key on Experiment",
+            ),
+            (
+                "folder",
+                {"description": "Bazinga", "_create_in_folder": "Special Folder/Experiments"},
+                "Can't update keys: _create_in_folder on Experiment",
+            ),
+        ]
+    )
+    def test_invalid_update(self, _name: str, update: dict[str, Any], message: str) -> None:
         # Draft experiment
         ff_key = "a-b-tests"
         response = self.client.post(
@@ -2654,19 +2709,9 @@ class TestExperimentCRUD(_HoistFlagConfigClientMixin, APILicensedTest):
         id = response.json()["id"]
 
         # Now update
-        response = self.client.patch(
-            f"/api/projects/{self.team.id}/experiments/{id}",
-            {
-                "description": "Bazinga",
-                "filters": {},
-                "feature_flag_key": "new_key",
-            },  # invalid
-        )
+        response = self.client.patch(f"/api/projects/{self.team.id}/experiments/{id}", update)
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertEqual(
-            response.json()["detail"],
-            "Can't update keys: get_feature_flag_key on Experiment",
-        )
+        self.assertEqual(response.json()["detail"], message)
 
     def test_draft_experiment_doesnt_have_FF_active(self):
         # Draft experiment

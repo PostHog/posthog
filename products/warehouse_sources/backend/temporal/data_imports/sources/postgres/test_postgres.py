@@ -5960,6 +5960,27 @@ class TestValidateCredentialsErrorMapping:
                 "certificate (including the BEGIN/END lines), or remove it and turn off certificate "
                 "verification instead.",
             ),
+            # A client key that OpenSSL can't decode. Host and temp path are invented, not real values.
+            (
+                'connection failed: connection to server at "203.0.113.7", port 5432 failed: could not load '
+                'private key file "/tmp/source-tls-xxxxxxxx/client.key": unsupported',
+                "PostHog can't read the client key you configured. Paste the complete key in PEM format "
+                "(PKCS#8 or PKCS#1), or clear the client certificate.",
+            ),
+            # A valid key for a different certificate fails at the same libpq step with another reason.
+            (
+                'connection failed: connection to server at "203.0.113.7", port 5432 failed: could not load '
+                'private key file "/tmp/source-tls-xxxxxxxx/client.key": key values mismatch',
+                "The client key you configured doesn't match the client certificate. Paste the key that "
+                "belongs to this certificate.",
+            ),
+            # A key of another algorithm than the certificate fails libpq's separate key check instead.
+            (
+                'connection failed: connection to server at "203.0.113.7", port 5432 failed: certificate does '
+                'not match private key file "/tmp/source-tls-xxxxxxxx/client.key": key type mismatch',
+                "The client key you configured doesn't match the client certificate. Paste the key that "
+                "belongs to this certificate.",
+            ),
             # Unmapped errors fall back to the generic message.
             (
                 "some brand new failure",
@@ -9269,6 +9290,19 @@ class TestHasDuplicatePrimaryKeys:
                 psycopg.errors.RaiseException("Access denied: No user ID provided"),
                 psycopg.errors.RaiseException,
             ),
+            # A postgres_fdw foreign table whose remote table was dropped (SQLSTATE 42P01), or whose
+            # remote view lost the `id` column the foreign table still lists (SQLSTATE 42703). The
+            # read that follows fails on the same error, which is non-retryable.
+            (
+                "undefined_table",
+                psycopg.errors.UndefinedTable('relation "public.orders" does not exist'),
+                psycopg.errors.UndefinedTable,
+            ),
+            (
+                "undefined_column",
+                psycopg.errors.UndefinedColumn('column "id" does not exist'),
+                psycopg.errors.UndefinedColumn,
+            ),
         ]
     )
     def test_reraises_without_capturing(self, _name, side_effect, expected_exception):
@@ -9287,7 +9321,7 @@ class TestHasDuplicatePrimaryKeys:
     def test_captures_and_returns_false_on_non_connection_error(self):
         logger = structlog.get_logger()
         cursor = MagicMock()
-        cursor.execute.side_effect = psycopg.errors.UndefinedColumn('column "id" does not exist')
+        cursor.execute.side_effect = psycopg.errors.InvalidTextRepresentation("invalid input syntax for type uuid")
         with patch(
             "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.postgres.capture_exception"
         ) as mock_capture:
