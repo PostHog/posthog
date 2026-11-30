@@ -25,7 +25,6 @@ tools:
             - alertmanager
             - alert
             - incident
-        feature_flag: metrics
     metric-attribute-values-list:
         operation: metrics_attribute_values_retrieve
         enabled: true
@@ -39,7 +38,6 @@ tools:
         description: >
             List the values of one attribute key of a metric, from the most frequent value to the least frequent. Use it
             to find the exact value for a filter, for example the service.name of a service.
-        feature_flag: metrics
         response:
             include:
                 - results
@@ -64,7 +62,6 @@ tools:
             - prometheus
             - promql
             - grafana
-        feature_flag: metrics
         response:
             include:
                 - results
@@ -102,7 +99,6 @@ tools:
                     Fold a Prometheus classic histogram's `_bucket`, `_sum` and `_count` names into one `_bucket` entry with
                     `classic_histogram` set. Defaults to true.
                 default: true
-        feature_flag: metrics
         response:
             include:
                 - results
@@ -141,7 +137,6 @@ tools:
             - alertmanager
             - vmalert
             - infrastructure
-        feature_flag: metrics
         response:
             include:
                 - results

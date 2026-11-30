@@ -55,7 +55,7 @@ export const MetricsViewer = (): JSX.Element => {
     }, [anomalyFingerprint, dateFrom, dateTo, hasMetricName, timezone]) // eslint-disable-line react-hooks/exhaustive-deps
 
     // The rail writes builder filter chips, which PromQL and SQL queries do not read.
-    const facetRailEnabled = useFeatureFlag('METRICS') && language === 'builder'
+    const facetRailEnabled = language === 'builder'
 
     return (
         <div

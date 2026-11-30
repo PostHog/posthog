@@ -50,7 +50,6 @@ from products.metrics.backend.facade.api import (
 )
 from products.metrics.backend.facade.contracts import (
     DERIVED_SOURCE_QUERY_STATUS_LABEL_PREFIX,
-    METRICS_FEATURE_FLAG,
     MetricFilter,
     MetricGroupBy,
     MetricQueryClause,
@@ -125,15 +124,6 @@ class MetricsQueryRunner(TailRefreshMixin, AnalyticsQueryRunner[MetricsQueryResp
         # A derived metric reads spans or logs, so the user needs access to that source too.
         for resource in derived_metric_resources(clause.metricName for clause in self.query.clauses):
             user_access_control.assert_access_level_for_resource(resource, "viewer")
-        # Private alpha: RBAC alone isn't enough — mirror MetricsViewSet's flag gate here,
-        # or POST /query with a MetricsQuery bypasses it.
-        if not posthog_feature_flag_enabled(
-            METRICS_FEATURE_FLAG,
-            str(user.distinct_id),
-            organization_id=self.team.organization_id,
-            team_id=self.team.pk,
-        ):
-            raise UserAccessControlError("metrics", "viewer")
         # PromQL runs through Snuffle, which has its own private-alpha flag.
         if self._sends_promql() and not posthog_feature_flag_enabled(
             SNUFFLE_API_FEATURE_FLAG,
@@ -149,24 +139,16 @@ class MetricsQueryRunner(TailRefreshMixin, AnalyticsQueryRunner[MetricsQueryResp
         resources = derived_metric_resources(clause.metricName for clause in self.query.clauses)
         return [f"{DERIVED_SOURCE_QUERY_STATUS_LABEL_PREFIX}{resource}" for resource in resources] or None
 
-    def _enforce_alpha_gates_without_a_request_user(self) -> None:
+    def _enforce_promql_gate_without_a_request_user(self) -> None:
         # Shared-link renders execute with an anonymous SharedLinkUser, and userless runs (scheduled
         # refreshes, cache warming) have no user. Both skip validate_query_runner_access (the share
-        # link is the authorization), so the alpha flag gates must also hold here.
+        # link is the authorization), so the Snuffle flag gate must also hold here.
         # user is typed Optional[User] but runtime also passes SharedLinkUser (shared
         # renders); broaden for is_anonymous.
         user = cast("Optional[User | SharedLinkUser]", self.user)
         if user is not None and not user.is_anonymous:
             return
         distinct_id = str(getattr(user, "distinct_id", None) or f"shared-viewer-{self.team.pk}")
-        # Userless runs pass the metrics gate: they only ever refresh insights of teams with the flag.
-        if user is not None and not posthog_feature_flag_enabled(
-            METRICS_FEATURE_FLAG,
-            distinct_id,
-            organization_id=self.team.organization_id,
-            team_id=self.team.pk,
-        ):
-            raise UserAccessControlError("metrics", "viewer")
         # A team can have metrics without Snuffle, so a PromQL insight checks the Snuffle flag on every run.
         if self._sends_promql() and not posthog_feature_flag_enabled(
             SNUFFLE_API_FEATURE_FLAG,
@@ -422,7 +404,7 @@ class MetricsQueryRunner(TailRefreshMixin, AnalyticsQueryRunner[MetricsQueryResp
 
     def _load_all_options(self, dashboard_id: int | None = None) -> dict[str, Variable]:
         if self._loaded_variables is None:
-            self._enforce_alpha_gates_without_a_request_user()
+            self._enforce_promql_gate_without_a_request_user()
             variables = from_query(self.query.variables)
             definitions = query_definitions(self.query.variables)
             if definitions and self.query.language == MetricsQueryLanguage.SQL:
@@ -447,7 +429,7 @@ class MetricsQueryRunner(TailRefreshMixin, AnalyticsQueryRunner[MetricsQueryResp
         return self._loaded_variables
 
     def _calculate(self) -> MetricsQueryResponse:
-        self._enforce_alpha_gates_without_a_request_user()
+        self._enforce_promql_gate_without_a_request_user()
         try:
             series = self._run_planned()
             if series is None and self._tail is not None:

@@ -187,17 +187,13 @@ describe('TraceDrawer', () => {
         expect(traceViewLogic({ id: 'trace-drawer-test' }).values.operationSpans).toHaveLength(2)
     })
 
-    // Fails when the Metrics tab needs a gate other than the metrics product flag and metrics view access,
-    // or when the tab shows without one of them.
+    // Fails when the Metrics tab needs a gate other than metrics view access, or shows without it.
     it.each([
-        { metricsFlag: true, access: AccessControlLevel.Viewer, shows: true },
-        { metricsFlag: false, access: AccessControlLevel.Viewer, shows: false },
-        { metricsFlag: true, access: AccessControlLevel.None, shows: false },
+        { access: AccessControlLevel.Viewer, shows: true },
+        { access: AccessControlLevel.None, shows: false },
     ])(
-        'with the metrics flag on: $metricsFlag and metrics access: $access, shows the Metrics tab: $shows',
-        ({ metricsFlag, access, shows }) => {
-            featureFlagLogic.mount()
-            featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.METRICS]: metricsFlag })
+        'with metrics access: $access, shows the Metrics tab: $shows',
+        ({ access, shows }) => {
             window.POSTHOG_APP_CONTEXT = {
                 ...window.POSTHOG_APP_CONTEXT,
                 resource_access_control: {

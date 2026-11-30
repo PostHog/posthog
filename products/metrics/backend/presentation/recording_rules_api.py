@@ -12,7 +12,7 @@ from rest_framework.response import Response
 from posthog.api.documentation import _FallbackSerializer
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.models import User
-from posthog.permissions import PostHogFeatureFlagPermission, posthog_feature_flag_enabled
+from posthog.permissions import posthog_feature_flag_enabled
 
 from products.metrics.backend.facade.api import (
     create_recording_rule,
@@ -23,7 +23,6 @@ from products.metrics.backend.facade.api import (
 )
 from products.metrics.backend.facade.contracts import (
     MAX_PROMQL_LENGTH,
-    METRICS_FEATURE_FLAG,
     METRICS_RECORDING_RULES_FEATURE_FLAG,
     RecordingRuleError,
     RecordingRuleNotFound,
@@ -83,8 +82,6 @@ class MetricsRecordingRuleViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
 
     scope_object = "metrics"
     serializer_class = _FallbackSerializer
-    posthog_feature_flag = METRICS_FEATURE_FLAG
-    permission_classes = [PostHogFeatureFlagPermission]
     lookup_value_regex = UUID_REGEX
 
     def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:

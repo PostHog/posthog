@@ -6,7 +6,6 @@ from typing import Any
 
 from django.utils import timezone
 
-from rest_framework import exceptions
 
 from posthog.clickhouse.query_tagging import Feature, Product, tags_context
 from posthog.models.team import Team
@@ -14,7 +13,6 @@ from posthog.models.user import User
 from posthog.utils import relative_date_parse
 
 from products.dashboards.backend.constants import METRICS_TABLE_RETRY_BUCKETS, METRICS_TABLE_SPARKLINE_POINTS
-from products.dashboards.backend.feature_flags import widget_flag_enabled
 from products.dashboards.backend.widget_specs.configs import METRICS_TABLE_WIDGET_TYPE, metrics_table_group_by_labels
 from products.dashboards.backend.widget_specs.registry import validate_widget_config
 from products.metrics.backend.facade.api import (
@@ -24,7 +22,6 @@ from products.metrics.backend.facade.api import (
     run_metric_query,
 )
 from products.metrics.backend.facade.contracts import (
-    METRICS_FEATURE_FLAG,
     MetricFilter,
     MetricGroupBy,
     MetricQueryClause,
@@ -123,9 +120,6 @@ def run_metrics_table_widget(
     *,
     include_total_count: bool = True,
 ) -> dict[str, Any]:
-    # The creation flag only blocks new tiles. Metrics is in private alpha, so every run checks the flag too.
-    if not widget_flag_enabled(METRICS_FEATURE_FLAG, team=team, user=user):
-        raise exceptions.PermissionDenied("Metrics are not enabled for this project.")
     typed_config = validate_widget_config(METRICS_TABLE_WIDGET_TYPE, config)
     group_by = metrics_table_group_by_labels(typed_config.get("groupBy"))
     columns: list[dict[str, Any]] = typed_config["columns"]

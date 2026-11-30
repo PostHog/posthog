@@ -68,8 +68,7 @@ export const manifest: ProductManifest = {
             href: urls.metrics(),
             searchKeywords: ['time series', 'counters', 'gauges'],
             searchTabs: [{ name: 'Viewer', href: urls.metrics('viewer') }],
-            // Open alpha: the nav item is visible to everyone; the scene gate offers the
-            // feature preview toggle to visitors who have not enrolled yet.
+            // Open alpha: available to everyone, with an alpha banner on the scene.
             tags: ['alpha'],
             sceneKey: 'Metrics',
         },

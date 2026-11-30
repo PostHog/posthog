@@ -3653,7 +3653,6 @@
             "openWorldHint": true,
             "readOnlyHint": true
         },
-        "feature_flag": "metrics",
         "system_prompt_hint": "First call when investigating \"metric X looks wrong\" — magnitude, onset, which labels moved",
         "search_keywords": ["prometheus", "grafana", "alertmanager", "alert", "incident"]
     },
@@ -12794,8 +12793,7 @@
             "idempotentHint": true,
             "openWorldHint": true,
             "readOnlyHint": true
-        },
-        "feature_flag": "metrics"
+        }
     },
     "metric-attributes-list": {
         "description": "List the attribute keys (labels) of the project's metrics, from the key on the most series to the key on the fewest. Pass metricName to list the keys of one metric. Pass a search term with search_values to also find keys by one of their values, for example the key that carries a service or deployment name. Use a key as a filter or a group-by key in query-metrics, or as a PromQL label name. In PromQL, service.name is service_name and other names with dots need quotes.",
@@ -12811,7 +12809,6 @@
             "openWorldHint": true,
             "readOnlyHint": true
         },
-        "feature_flag": "metrics",
         "system_prompt_hint": "Find the labels of a metric before you filter or group it",
         "search_keywords": ["prometheus", "promql", "grafana"]
     },
@@ -12859,7 +12856,6 @@
             "openWorldHint": true,
             "readOnlyHint": true
         },
-        "feature_flag": "metrics",
         "system_prompt_hint": "Discover which server/infrastructure (Prometheus/OTel) metrics exist before querying them",
         "search_keywords": ["prometheus", "grafana", "victoriametrics", "infrastructure"]
     },
@@ -14145,7 +14141,6 @@
             "openWorldHint": true,
             "readOnlyHint": true
         },
-        "feature_flag": "metrics",
         "system_prompt_hint": "Server/infrastructure metrics (OTel/Prometheus) — time series, rates, quantiles, formulas, or a PromQL expression from an alert, runbook or Grafana panel",
         "search_keywords": [
             "prometheus",
