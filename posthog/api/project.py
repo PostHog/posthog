@@ -2404,7 +2404,7 @@ class PremiumMultiProjectPermission(BasePermission):
 
     message = PLAN_PROJECT_LIMIT_MESSAGE
 
-    def has_permission(self, request: request.Request, view) -> bool:
+    def has_permission(self, request: request.Request, view: Any) -> bool:
         if view.action not in CREATE_ACTIONS:
             return True
 
