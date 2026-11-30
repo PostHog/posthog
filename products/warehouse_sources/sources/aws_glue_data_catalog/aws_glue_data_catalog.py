@@ -36,6 +36,7 @@ from products.warehouse_sources.sources.sdk import (
     aws_redact_values,
     camel_to_snake,
     frozen,
+    lift_nested,
     make_tracked_session,
     sign_aws_request,
 )
@@ -277,9 +278,8 @@ def without_job_arguments(value: Any) -> Any:
 
 def flatten_classifier(item: dict[str, Any]) -> dict[str, Any]:
     for key, classifier_type in CLASSIFIER_TYPES.items():
-        details = item.get(key)
-        if isinstance(details, dict):
-            return {**details, "ClassifierType": classifier_type}
+        if isinstance(item.get(key), dict):
+            return {**lift_nested(item, key), "ClassifierType": classifier_type}
     return item
 
 
