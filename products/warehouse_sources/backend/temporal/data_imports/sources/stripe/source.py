@@ -97,6 +97,32 @@ STRIPE_OAUTH_REFRESH_FAILED_ERROR = (
     "Couldn't refresh your Stripe OAuth connection. This is usually temporary. Try again in a few minutes."
 )
 
+# Stripe's 403 for an OAuth (Stripe App) token names this scope when the app's granted permissions
+# don't cover the endpoint. The user can't grant it on the token: only an accepted app permission
+# update or a restricted API key gives access.
+STRIPE_OAUTH_MISSING_SCOPE_PATTERN = "Having the 'read_only' permission"
+STRIPE_OAUTH_MISSING_SCOPE_NEXT_STEP = (
+    "If your Stripe dashboard shows a pending permission update for the PostHog app, approve it. "
+    "Otherwise, connect with a restricted API key that has read access to this table."
+)
+STRIPE_OAUTH_MISSING_SCOPE_ERROR = (
+    f"The PostHog Stripe app doesn't have access to this table. {STRIPE_OAUTH_MISSING_SCOPE_NEXT_STEP}"
+)
+# get_non_retryable_errors has no auth method, so this copy also has to hold for an API key.
+STRIPE_READ_ONLY_SCOPE_SYNC_ERROR = (
+    "Your Stripe connection doesn't have read access to this table, so syncing for it was turned off. "
+    "If you connected with OAuth and your Stripe dashboard shows a pending permission update for the PostHog app, "
+    "approve it. Otherwise, connect with a restricted API key that has read access to this table. "
+    "Then turn syncing back on."
+)
+
+STRIPE_FULL_ACCESS_KEY_REJECTED_PATTERN = "Full access secret keys aren't allowed for this API"
+
+# These entries describe a sync that was turned off, so credential validation must not show them.
+STRIPE_SYNC_ONLY_ERROR_PATTERNS = frozenset(
+    {STRIPE_OAUTH_MISSING_SCOPE_PATTERN, STRIPE_FULL_ACCESS_KEY_REJECTED_PATTERN}
+)
+
 STRIPE_BASE_URL = "https://dashboard.stripe.com"
 STRIPE_ACCOUNT_URL = f"{STRIPE_BASE_URL}/settings/account"
 
@@ -441,6 +467,7 @@ If automatic creation failed with a permissions error, the fix depends on how yo
             # include PostHog's egress IPs. This is a customer-side key configuration that retrying
             # can never satisfy, so stop retrying. Match the stable phrase, not the appended IP.
             "does not allow requests from your IP address": "Your Stripe API key restricts requests by IP address and is blocking PostHog. Remove the IP restriction on your restricted key in Stripe (or allowlist PostHog's IP addresses), then try again.",
+            STRIPE_OAUTH_MISSING_SCOPE_PATTERN: STRIPE_READ_ONLY_SCOPE_SYNC_ERROR,
             # Restricted key is missing a read scope for the endpoint being synced (e.g. "Prices Read"
             # / 'plan_read'). The customer must add the scope in Stripe — retrying won't help. Surface
             # Stripe's raw message (None) since it names the exact scope to enable.
@@ -453,12 +480,7 @@ If automatic creation failed with a permissions error, the fix depends on how yo
             # access secret key (sk_...), while the v1 tables accept it. Every retry sends the same key,
             # so it fails identically. The message `str(stripe.PermissionError)` gives inside the
             # activity has no class name, so the "PermissionError" catch-all below does not match it.
-            "Full access secret keys aren't allowed for this API": "Stripe's Money Management tables (OutboundPayment, PayoutIntent, ReceivedCredit, and InboundTransfer) don't accept a full access secret key, so syncing for this table was turned off. To sync it, reconnect the source with a restricted API key, then turn syncing back on.",
-            # The connected Stripe account's plan doesn't include billing credit grants in livemode.
-            # Raised from `client.billing.credit_grants.list`, the parent call for BillingCreditGrant,
-            # BillingCreditBalanceTransaction, and BillingCreditBalanceSummary, so every retry against
-            # any of the three fails the same way until the plan changes.
-            "does not include billing credit grants": "Your Stripe account's plan doesn't include billing credit grants, so syncing for this table was turned off. BillingCreditGrant, BillingCreditBalanceTransaction, and BillingCreditBalanceSummary all list through the same Stripe call, so each will fail the same way until the plan changes. Contact the Stripe sales team to upgrade your plan if you need this data, then turn syncing back on.",
+            STRIPE_FULL_ACCESS_KEY_REJECTED_PATTERN: "Stripe's Money Management tables (OutboundPayment, PayoutIntent, ReceivedCredit, and InboundTransfer) don't accept a full access secret key, so syncing for this table was turned off. To sync it, reconnect the source with a restricted API key, then turn syncing back on.",
             # The customer pasted an Organization API key, which Stripe scopes to no single account —
             # every request needs a target account via a Stripe-Context header. Only the v2 money-
             # management lists send one, and only when an "Account id" is configured (_stripe_v2_client),
@@ -645,13 +667,27 @@ If automatic creation failed with a permissions error, the fix depends on how yo
                 "Stripe rejected the API key. Double-check that you pasted a restricted key (rk_live_...) for the same Stripe account, with no extra whitespace, and that it has not been revoked.",
             )
         except StripePermissionError as e:
+            stripe_messages = list(e.missing_permissions.values())
+            if config.auth_method.selection == "oauth" and any(
+                STRIPE_OAUTH_MISSING_SCOPE_PATTERN in msg for msg in stripe_messages
+            ):
+                return (
+                    False,
+                    f"The PostHog Stripe app doesn't have access to {', '.join(e.missing_permissions.keys())}. "
+                    f"{STRIPE_OAUTH_MISSING_SCOPE_NEXT_STEP}",
+                )
+            # Other 403s, such as revoked app access, have curated copy.
+            for msg in stripe_messages:
+                for pattern, friendly in self.get_non_retryable_errors().items():
+                    if friendly and pattern not in STRIPE_SYNC_ONLY_ERROR_PATTERNS and pattern in msg:
+                        return False, friendly
             # Stripe's verbose error (request id, status, headers) bloats the toast, so keep only the
             # resource names and the scope names Stripe says would allow the request.
             message = f"Stripe credentials lack permissions for {', '.join(e.missing_permissions.keys())}."
             scopes = sorted(
                 {
                     scope
-                    for stripe_message in e.missing_permissions.values()
+                    for stripe_message in stripe_messages
                     for scope in STRIPE_PERMISSION_NAME_PATTERN.findall(stripe_message)
                 }
             )
@@ -710,7 +746,7 @@ If automatic creation failed with a permissions error, the fix depends on how yo
             return dict.fromkeys(endpoints, "Stripe credentials are not available")
 
         try:
-            return check_stripe_endpoint_permissions(
+            permissions = check_stripe_endpoint_permissions(
                 api_key,
                 endpoints,
                 auth_method=config.auth_method.selection,
@@ -718,6 +754,15 @@ If automatic creation failed with a permissions error, the fix depends on how yo
             )
         except StripeAuthenticationError as e:
             return dict.fromkeys(endpoints, e.stripe_message)
+
+        if config.auth_method.selection != "oauth":
+            return permissions
+        return {
+            endpoint: STRIPE_OAUTH_MISSING_SCOPE_ERROR
+            if reason and STRIPE_OAUTH_MISSING_SCOPE_PATTERN in reason
+            else reason
+            for endpoint, reason in permissions.items()
+        }
 
     def get_resumable_source_manager(self, inputs: SourceInputs) -> ResumableSourceManager[StripeResumeConfig]:
         return ResumableSourceManager[StripeResumeConfig](inputs, StripeResumeConfig)
