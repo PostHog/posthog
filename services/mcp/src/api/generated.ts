@@ -67724,6 +67724,16 @@ export namespace Schemas {
       warnings_omitted: number;
       /** How many more objects there were than `items` holds. In the list of runs, this counts every object. */
       items_omitted: number;
+      /**
+         * While the step runs, about how many records it reads in all, when an earlier step of the run read the same records. Null otherwise.
+         * @nullable
+         */
+      total: number | null;
+      /**
+         * While the step runs, an estimate of the seconds it needs to read the rest of `total`, from its pace so far. Null until the step has a pace and a total.
+         * @nullable
+         */
+      seconds_left: number | null;
       /** True when the step completed without reading anything, because the key can't read it. `warnings` says why. */
       skipped: boolean;
     }
@@ -79466,6 +79476,7 @@ export namespace Schemas {
      * * `auto` - Automatic
      * * `select` - Dropdown
      * * `slider` - Slider
+     * * `table` - Editable table
      */
     export type NotebookAppInputKindEnum = typeof NotebookAppInputKindEnum[keyof typeof NotebookAppInputKindEnum];
 
@@ -79474,6 +79485,7 @@ export namespace Schemas {
       Auto: 'auto',
       Select: 'select',
       Slider: 'slider',
+      Table: 'table',
     } as const;
 
     /**
@@ -79544,8 +79556,15 @@ export namespace Schemas {
        *
        * * `auto` - Automatic
        * * `select` - Dropdown
-       * * `slider` - Slider */
+       * * `slider` - Slider
+       * * `table` - Editable table */
       input_kind?: NotebookAppInputKindEnum;
+      /**
+         * Additional list variables displayed alongside the first column of a table input.
+         * @maxItems 9
+         * @items.maxLength 80
+         */
+      table_columns?: string[];
       /**
          * Allowed values for a dropdown.
          * @maxItems 100
