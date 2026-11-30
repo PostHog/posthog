@@ -1427,6 +1427,9 @@ export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemTitleMax = 256
 export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemWidthDefault = 12
 export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemWidthMax = 12
 
+export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemHeightMin = 120
+export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemHeightMax = 1600
+
 export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemNodeIdDefault = ``
 export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemNodeIdMax = 160
 
@@ -1531,6 +1534,12 @@ export const NotebooksAppDraftComputeCreateBody = /* @__PURE__ */ zod.object({
                         .max(notebooksAppDraftComputeCreateBodyLayoutBlocksItemWidthMax)
                         .default(notebooksAppDraftComputeCreateBodyLayoutBlocksItemWidthDefault)
                         .describe('Width in a twelve-column grid.'),
+                    height: zod
+                        .number()
+                        .min(notebooksAppDraftComputeCreateBodyLayoutBlocksItemHeightMin)
+                        .max(notebooksAppDraftComputeCreateBodyLayoutBlocksItemHeightMax)
+                        .optional()
+                        .describe('Card height in pixels. Omit for automatic height.'),
                     node_id: zod
                         .string()
                         .max(notebooksAppDraftComputeCreateBodyLayoutBlocksItemNodeIdMax)
