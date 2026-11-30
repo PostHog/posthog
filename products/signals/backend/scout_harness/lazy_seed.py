@@ -76,7 +76,7 @@ _BYTECODE_CACHE_DIR = "__pycache__"
 # from this module's call sites. Keep the values in sync with skill_services.py.
 _MAX_SKILL_BODY_BYTES = 1_000_000
 _MAX_SKILL_FILE_BYTES = 1_000_000
-_MAX_SKILL_FILE_COUNT = 200
+_MAX_SKILL_FILE_COUNT = 500
 # Matches `LLMSkillFile.path` model `max_length` — checked at parse time so an oversized
 # canonical path fails with a clear error instead of a Postgres `value too long` DataError.
 _MAX_SKILL_FILE_PATH_LENGTH = 500
@@ -759,6 +759,8 @@ def is_operational_scout(skill_name: str) -> bool:
     False for a custom scout, and for a canonical specialist. Callers must confirm the name is
     canonical first — a team's own `signals-scout-*` skill can share a canonical name, and it
     inherits nothing from disk, least of all a role that exempts it from the harness's controls.
+    For a scout config, use `operational.operational_config_q` or
+    `operational.unedited_operational_skill_names`, which make that check.
     """
     return skill_name in _canonical_operational_scouts()
 

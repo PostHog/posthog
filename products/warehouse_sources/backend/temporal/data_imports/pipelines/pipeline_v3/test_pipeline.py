@@ -1368,6 +1368,47 @@ class TestCompanionJob:
 
         assert pipeline._maintains_companion_table() is True
 
+    def test_an_incremental_history_only_run_loads_its_batches_as_history(self) -> None:
+        pipeline = self._laned([OutputLane(name="users_history", cdc_write_mode="scd2_append")])
+        pipeline._resource.cdc_write_mode = None
+
+        with patch(f"{_PIPELINE}.PostgresProducer") as producer:
+            pipeline._build_producer(MagicMock(), resource_name="users_history", cdc_write_mode=None)
+
+        assert producer.call_args.kwargs["cdc_write_mode"] == "scd2_append"
+        assert pipeline._maintains_companion_table() is True
+        assert pipeline._keeps_table_on_reset() is True
+        cdc_history_only = self._laned([OutputLane(name="users_history", cdc_write_mode="scd2_append")])
+        assert cdc_history_only._keeps_table_on_reset() is False
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("resource_cdc_write_mode", "cleared"),
+        [
+            # An incremental history lane clears what it staged before the reset.
+            (None, ["users_history_ph_staging"]),
+            # CDC history closes per batch and stages nothing.
+            ("scd2_append", []),
+        ],
+    )
+    async def test_a_reset_clears_what_the_history_lane_staged(
+        self, resource_cdc_write_mode: str | None, cleared: list[str]
+    ) -> None:
+        pipeline = self._laned(
+            [
+                OutputLane(name="users", cdc_write_mode="incremental_merge"),
+                OutputLane(name="users_history", cdc_write_mode="scd2_append"),
+            ]
+        )
+        pipeline._resource.cdc_write_mode = resource_cdc_write_mode
+
+        with patch(f"{_LANES}.DeltaTableRef") as ref:
+            ref.return_value.reset_table = AsyncMock()
+            await pipeline._clear_history_staging()
+
+        assert [call.kwargs["resource_name"] for call in ref.call_args_list] == cleared
+        assert ref.return_value.reset_table.await_count == len(cleared)
+
     def test_the_companion_delivers_to_no_destination(self) -> None:
         # Delivery names the destination table from the schema, so history rows merged by key
         # there would clobber the consolidated table's rows.
@@ -1785,7 +1826,8 @@ class TestZeroBatchRunStampsTheFullRunMarker:
 
         update.assert_called_once()
         assert "last_full_run_at" in update.call_args.kwargs["updates"]
-        assert "extra_model_fields" not in update.call_args.kwargs
+        # `last_synced_at` is the signals watermark, so only the check stamp moves.
+        assert update.call_args.kwargs["extra_model_fields"] == {"last_checked_at": pipeline._job.created_at}
 
     @pytest.mark.asyncio
     async def test_a_run_that_extracted_nothing_stores_its_source_cursor_directly(self) -> None:
@@ -2061,21 +2103,26 @@ _SOURCE_SHAPES = [
 
 class TestShouldCoalesceTables:
     @pytest.mark.parametrize(
-        "resume_manager,is_webhook,expected",
+        "resume_manager,is_webhook,is_cdc,expected",
         [
             # The case the resolved manager exists for: a resumable source class whose current run
             # reports supports_resume=False resolves to no manager, commits no cursor, and so is free
             # to coalesce. Reading the raw manager here switched coalescing off for every run of every
             # resumable class instead.
-            (None, False, True),
-            (MagicMock(), False, False),
-            (None, True, False),
-            (MagicMock(), True, False),
+            (None, False, False, True),
+            (MagicMock(), False, False, False),
+            (None, True, False, False),
+            (MagicMock(), True, False, False),
+            # A change stream cuts its own batches at the rows the loader fills from Delta; merging
+            # its small DELETE batches is what ran the loader out of memory.
+            (None, False, True, False),
         ],
-        ids=["no_cursor_to_commit", "commits_a_cursor", "webhook", "webhook_and_cursor"],
+        ids=["no_cursor_to_commit", "commits_a_cursor", "webhook", "webhook_and_cursor", "cdc"],
     )
-    def test_coalescing_is_off_exactly_when_a_yield_is_durable(self, resume_manager, is_webhook, expected):
-        assert should_coalesce_tables(resume_manager=resume_manager, is_webhook=is_webhook) is expected
+    def test_coalescing_is_off_when_a_yield_is_durable_or_sized_by_the_source(
+        self, resume_manager, is_webhook, is_cdc, expected
+    ):
+        assert should_coalesce_tables(resume_manager=resume_manager, is_webhook=is_webhook, is_cdc=is_cdc) is expected
 
 
 class TestResumeCursorCommit:

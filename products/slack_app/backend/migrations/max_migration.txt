@@ -1,1 +1,1 @@
-0024_slacksettings_onboarding
+0029_slack_channel_metadata

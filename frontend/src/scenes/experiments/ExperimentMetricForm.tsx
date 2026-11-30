@@ -45,7 +45,9 @@ import {
     FunnelConversionWindowTimeUnit,
 } from '~/types'
 
+import { ExperimentMetricValueFormatSection } from 'products/experiments/frontend/components/ExperimentMetricValueFormatSection'
 import { ExperimentQuantileMetricFields } from 'products/experiments/frontend/components/ExperimentQuantileMetricFields'
+import { commonActionFilterProps } from 'products/experiments/frontend/components/Selectors'
 import { WarehouseNativeMetricFields } from 'products/experiments/frontend/warehouseNative/WarehouseNativeMetricFields'
 import {
     EMPTY_WAREHOUSE_NATIVE_BINDING,
@@ -64,7 +66,6 @@ import {
 import { ExperimentMetricThreshold, isThresholdAvailableForMath } from './ExperimentMetricThreshold'
 import { EXPOSURE_DEFAULT_EVENT, getActivationConfig, isDefaultExposureConfig } from './exposureContract'
 import { metricSourcesToSeries, seriesToMetricConfig, seriesToMetricSource, toQuantileSource } from './metricQueryUtils'
-import { commonActionFilterProps } from './Metrics/Selectors'
 import {
     getAllowedMathTypes,
     getDefaultExperimentMetric,
@@ -859,6 +860,7 @@ export function ExperimentMetricForm({
                 </div>
             </SceneSection>
             <SceneDivider />
+            <ExperimentMetricValueFormatSection metric={metric} handleSetMetric={handleSetMetric} />
             {/* The backend ignores the conversion window for exposure-anchored retention: the retention window already anchors on exposure */}
             {!(isExperimentRetentionMetric(metric) && isExperimentExposureNode(metric.start_event)) && (
                 <>

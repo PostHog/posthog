@@ -78,6 +78,7 @@ export const productRoutes: Record<string, [string, string]> = {
     '/data-management/actions/new': ['NewAction', 'actionNew'],
     '/data-management/actions/:id': ['Action', 'action'],
     '/data-management/actions/new/': ['NewAction', 'actionNew'],
+    '/agent-transcript': ['AgentTranscript', 'agentTranscript'],
     '/ai-observability/dashboard': ['AIObservability', 'aiObservabilityDashboard'],
     '/ai-observability/self-driving': ['AIObservability', 'aiObservabilitySelfDriving'],
     '/ai-observability/generations': ['AIObservability', 'aiObservabilityGenerations'],
@@ -95,8 +96,6 @@ export const productRoutes: Record<string, [string, string]> = {
     '/ai-observability/clusters/:runId': ['AIObservabilityClusters', 'aiObservabilityClusters'],
     [AI_OBSERVABILITY_CLUSTER_URL_PATTERN]: ['AIObservabilityCluster', 'aiObservabilityCluster'],
     '/ai-evals/evaluations/offline/datasets/:id': ['AIObservabilityDataset', 'aiObservabilityDataset'],
-    '/ai-evals/taggers': ['AIObservabilityTags', 'aiObservabilityTags'],
-    '/ai-evals/taggers/:id': ['AIObservabilityTag', 'aiObservabilityTag'],
     '/ai-evals/evaluations': ['AIObservabilityEvaluations', 'aiObservabilityEvaluations'],
     '/ai-evals/evaluations/offline/experiments': [
         'AIObservabilityOfflineExperiments',
@@ -123,6 +122,7 @@ export const productRoutes: Record<string, [string, string]> = {
     '/data-management/annotations': ['Annotations', 'annotations'],
     '/data-management/annotations/:id': ['Annotations', 'annotation'],
     '/application-observability': ['ApplicationObservability', 'applicationObservability'],
+    '/application-observability/service': ['ApplicationObservabilityService', 'applicationObservabilityService'],
     '/autoresearch': ['Autoresearch', 'autoresearch'],
     '/autoresearch/new': ['AutoresearchNew', 'autoresearchNew'],
     '/autoresearch/:id': ['AutoresearchPipeline', 'autoresearchPipeline'],
@@ -131,8 +131,11 @@ export const productRoutes: Record<string, [string, string]> = {
     '/bi/:insightShortId': ['BusinessIntelligence', 'businessIntelligenceWorksheet'],
     '/business-knowledge': ['BusinessKnowledge', 'businessKnowledge'],
     '/business-knowledge/settings': ['BusinessKnowledgeSettings', 'businessKnowledgeSettings'],
+    '/business-knowledge/usage': ['BusinessKnowledgeUsage', 'businessKnowledgeUsage'],
     '/business-knowledge/playground': ['BusinessKnowledgePlayground', 'businessKnowledgePlayground'],
     '/business-knowledge/playground/:chatId': ['BusinessKnowledgePlayground', 'businessKnowledgePlayground'],
+    '/business-knowledge/libraries': ['BusinessKnowledgeLibraries', 'businessKnowledgeLibraries'],
+    '/business-knowledge/libraries/:id': ['BusinessKnowledgeLibrary', 'businessKnowledgeLibrary'],
     '/business-knowledge/:id': ['BusinessKnowledgeSource', 'businessKnowledgeSource'],
     '/canvases': ['Canvases', 'canvases'],
     '/canvases/new': ['CanvasNew', 'canvasNew'],
@@ -140,6 +143,7 @@ export const productRoutes: Record<string, [string, string]> = {
     '/transformations': ['Transformations', 'transformations'],
     '/event-filtering': ['EventFiltering', 'eventFiltering'],
     '/feature-flags/staff/cohorts': ['CohortsStaffTools', 'cohortsStaffTools'],
+    '/support': ['SupportOverview', 'supportOverview'],
     '/support/tickets': ['SupportTickets', 'supportTickets'],
     '/support/tickets/:ticketId': ['SupportTicketDetail', 'supportTicketDetail'],
     '/support/settings': ['SupportSettings', 'supportSettings'],
@@ -148,6 +152,7 @@ export const productRoutes: Record<string, [string, string]> = {
     '/cross-project-dashboards/:id': ['CrossProjectDashboard', 'crossProjectDashboard'],
     '/customer_analytics/dashboard': ['CustomerAnalytics', 'customerAnalyticsDashboard'],
     '/customer_analytics/accounts': ['CustomerAnalytics', 'customerAnalyticsAccounts'],
+    '/customer_analytics/product-activity': ['CustomerAnalytics', 'customerAnalyticsProductActivity'],
     '/customer_analytics/accounts/by-external-id/*': ['CustomerAnalyticsAccount', 'customerAnalyticsAccount'],
     '/customer_analytics/accounts/:accountId': ['CustomerAnalyticsAccount', 'customerAnalyticsAccount'],
     '/customer_analytics/accounts/:accountId/:tab': ['CustomerAnalyticsAccount', 'customerAnalyticsAccount'],
@@ -164,6 +169,8 @@ export const productRoutes: Record<string, [string, string]> = {
     '/customer_analytics/configuration': ['CustomerAnalyticsConfiguration', 'customerAnalyticsConfiguration'],
     '/data-management/warehouse-properties': ['WarehouseProperties', 'warehouseProperties'],
     '/data-management/warehouse-properties/:tab': ['WarehouseProperties', 'warehouseProperties'],
+    '/dashboard-v2': ['DashboardV2', 'dashboardV2'],
+    '/dashboard-v2/:uid': ['DashboardV2', 'dashboardV2'],
     '/data-catalog': ['DataCatalog', 'dataCatalog'],
     '/data-catalog/metrics/:name': ['DataCatalogMetric', 'dataCatalogMetric'],
     '/data-catalog/new-metric': ['DataCatalogNewMetric', 'dataCatalogNewMetric'],
@@ -277,12 +284,13 @@ export const productRoutes: Record<string, [string, string]> = {
     '/mcp-analytics/activity': ['MCPAnalytics', 'mcpAnalyticsActivity'],
     '/mcp-analytics/dashboard': ['MCPAnalytics', 'mcpAnalyticsDashboard'],
     '/mcp-analytics/sessions': ['MCPAnalytics', 'mcpAnalyticsSessions'],
+    '/mcp-analytics/users': ['MCPAnalytics', 'mcpAnalyticsUsers'],
+    '/mcp-analytics/users/:distinctId': ['MCPAnalyticsUser', 'mcpAnalyticsUser'],
     '/mcp-analytics/tool-quality': ['MCPAnalytics', 'mcpAnalyticsToolQuality'],
     '/mcp-analytics/tool-quality/:toolName': ['MCPAnalyticsToolDetail', 'mcpAnalyticsTool'],
     '/mcp-analytics/intent-clustering': ['MCPAnalytics', 'mcpAnalyticsIntentClustering'],
     '/mcp-analytics/missing-capabilities': ['MCPAnalytics', 'mcpAnalyticsMissingCapabilities'],
     '/mcp-analytics/notifications': ['MCPAnalytics', 'mcpAnalyticsNotifications'],
-    '/mcp-registry': ['MCPRegistry', 'mcpRegistry'],
     '/mcp-servers/server/:id': ['McpGatewayServer', 'mcpGatewayServer'],
     '/mcp-servers/agent/:id': ['McpGatewayAgent', 'mcpGatewayAgent'],
     '/mcp-servers/member/:id': ['McpGatewayMember', 'mcpGatewayMember'],
@@ -299,6 +307,10 @@ export const productRoutes: Record<string, [string, string]> = {
     '/tasks': ['TaskTracker', 'taskTracker'],
     '/tasks/:taskId': ['TaskTracker', 'taskDetail'],
     '/pulse': ['Pulse', 'pulse'],
+    '/releases': ['ReleaseAll', 'releases'],
+    '/releases/calendar': ['ReleaseCalendar', 'releaseCalendar'],
+    '/releases/list': ['Releases', 'releaseList'],
+    '/releases/:id': ['Release', 'release'],
     '/replay-vision': ['ReplayVision', 'replayVision'],
     '/replay-vision/observations/:observationId': ['ReplayVisionObservation', 'replayVisionObservation'],
     '/replay-vision/:id/goal': ['ReplayVisionScannerEditor', 'replayVisionScannerGoal'],
@@ -310,6 +322,8 @@ export const productRoutes: Record<string, [string, string]> = {
     '/replay-vision/:id': ['ReplayVisionScanner', 'replayVision'],
     '/code-review': ['CodeReview', 'codeReview'],
     '/inbox': ['Inbox', 'inbox'],
+    '/inbox/activate': ['InboxActivate', 'inboxActivate'],
+    '/inbox/activate/without-github': ['InboxActivate', 'inboxActivate'],
     '/inbox/scout-trials': ['ScoutTrials', 'scoutTrials'],
     '/inbox/:tab': ['Inbox', 'inbox'],
     '/inbox/scouts/scratchpad': ['Inbox', 'inbox'],
@@ -325,10 +339,7 @@ export const productRoutes: Record<string, [string, string]> = {
     '/skills/community': ['CommunitySkills', 'communitySkills'],
     '/skills/:name': ['Skill', 'skill'],
     '/integrations/slack/:integrationId/setup': ['SlackAppWorkspaceSetup', 'slackAppWorkspaceSetup'],
-    '/stamphog': ['Stamphog', 'stamphog'],
-    '/stamphog/runs': ['StamphogRuns', 'stamphogRuns'],
-    '/stamphog/digests': ['StamphogDigests', 'stamphogDigests'],
-    '/stamphog/install/callback': ['Stamphog', 'stamphogCallback'],
+    '/stamphog/install/callback': ['CodeReview', 'stamphogCallback'],
     '/streamlit-apps': ['StreamlitApps', 'streamlitApps'],
     '/streamlit-apps/new': ['StreamlitAppEdit', 'streamlitAppNew'],
     '/streamlit-apps/:id': ['StreamlitApp', 'streamlitApp'],
@@ -371,13 +382,15 @@ export const productRoutes: Record<string, [string, string]> = {
         'visualReviewLegacySnapshotHistory',
     ],
     '/etl': ['PipelineOverview', 'pipelineOverview'],
-    '/web/content-autopilot': ['WebAnalytics', 'webAnalyticsContentAutopilot'],
+    '/web/ai-visibility': ['WebAnalytics', 'webAnalyticsContentAutopilot'],
+    '/web/ai-visibility/prompts/:promptId': ['WebAnalytics', 'webAnalyticsContentAutopilotPrompt'],
     '/heatmaps': ['Heatmaps', 'heatmaps'],
     '/heatmaps/new': ['HeatmapNew', 'heatmapNew'],
     '/heatmaps/recording': ['HeatmapRecording', 'heatmapRecording'],
     '/heatmaps/:id': ['Heatmap', 'heatmap'],
     '/wizard/runs': ['WizardRuns', 'wizardRuns'],
     '/workflows': ['Workflows', 'workflows'],
+    '/workflows/advent': ['WorkflowsAdventCalendar', 'workflowsAdventCalendar'],
     '/workflows/:tab': ['Workflows', 'workflows'],
     '/workflows/channels/email/:id': ['WorkflowsEmailDomain', 'workflowsEmailDomain'],
     '/workflows/:id/:tab': ['Workflow', 'workflowTab'],
@@ -402,10 +415,12 @@ export const productRoutes: Record<string, [string, string]> = {
     '/transactional/suppression': ['Transactional', 'transactional'],
     '/transactional/reputation': ['Transactional', 'transactional'],
     '/transactional/settings': ['Transactional', 'transactional'],
+    '/transactional/webhooks': ['Transactional', 'transactional'],
     '/transactional/new': ['Transactional', 'transactional'],
     '/transactional/log': ['Transactional', 'transactional'],
     '/transactional/metrics': ['Transactional', 'transactional'],
     '/transactional/log/:id': ['TransactionalEmailLogEntry', 'transactionalEmailLogEntry'],
+    '/transactional/code-emails/:id': ['TransactionalCodeEmail', 'transactionalCodeEmail'],
     '/transactional/library/templates/:id': ['WorkflowsLibraryTemplate', 'workflowsLibraryTemplate'],
     '/broadcasts/library/templates/:id': ['WorkflowsLibraryTemplate', 'workflowsLibraryTemplate'],
     '/broadcasts/new': ['Broadcast', 'broadcast'],
@@ -441,10 +456,18 @@ export const productRedirects: Record<
         combineUrl(urls.aiObservabilityDataset(params.id), searchParams, hashParams).url,
     '/ai-evals/evaluations/offline': (_params, searchParams, hashParams) =>
         combineUrl(urls.aiObservabilityOfflineEvaluations(), searchParams, hashParams).url,
+    '/ai-evals/taggers': (_params, searchParams, hashParams) =>
+        combineUrl(urls.aiObservabilityEvaluations(), searchParams, hashParams).url,
+    '/ai-evals/taggers/:id': (_params, searchParams, hashParams) =>
+        combineUrl(urls.aiObservabilityEvaluations(), searchParams, hashParams).url,
     '/ai-evals/tags': (_params, searchParams, hashParams) =>
-        combineUrl(urls.aiObservabilityTags(), searchParams, hashParams).url,
-    '/ai-evals/tags/:id': (params, searchParams, hashParams) =>
-        combineUrl(urls.aiObservabilityTag(params.id), searchParams, hashParams).url,
+        combineUrl(urls.aiObservabilityEvaluations(), searchParams, hashParams).url,
+    '/ai-evals/tags/:id': (_params, searchParams, hashParams) =>
+        combineUrl(urls.aiObservabilityEvaluations(), searchParams, hashParams).url,
+    '/llm-analytics/tags': (_params, searchParams, hashParams) =>
+        combineUrl(urls.aiObservabilityEvaluations(), searchParams, hashParams).url,
+    '/llm-analytics/tags/:id': (_params, searchParams, hashParams) =>
+        combineUrl(urls.aiObservabilityEvaluations(), searchParams, hashParams).url,
     '/prompt-management': (_params, searchParams, hashParams) =>
         combineUrl(urls.aiObservabilityPrompts(), searchParams, hashParams).url,
     '/llm-analytics': (_params, searchParams, hashParams) =>
@@ -499,10 +522,6 @@ export const productRedirects: Record<
         combineUrl(urls.aiObservabilityDatasets(), { ...searchParams, tab: 'datasets' }, hashParams).url,
     '/llm-analytics/datasets/:id': (params, searchParams, hashParams) =>
         combineUrl(urls.aiObservabilityDataset(params.id), searchParams, hashParams).url,
-    '/llm-analytics/tags': (_params, searchParams, hashParams) =>
-        combineUrl(urls.aiObservabilityTags(), searchParams, hashParams).url,
-    '/llm-analytics/tags/:id': (params, searchParams, hashParams) =>
-        combineUrl(urls.aiObservabilityTag(params.id), searchParams, hashParams).url,
     '/llm-analytics/evaluations': (_params, searchParams, hashParams) =>
         combineUrl(urls.aiObservabilityEvaluations(), searchParams, hashParams).url,
     '/llm-analytics/evaluations/offline': (_params, searchParams, hashParams) =>
@@ -537,7 +556,6 @@ export const productRedirects: Record<
         combineUrl(urls.aiObservabilityUsers(), searchParams, hashParams).url,
     '/llm-observability/playground': (_params, searchParams, hashParams) =>
         combineUrl(urls.aiObservabilityPlayground(), searchParams, hashParams).url,
-    '/support': '/support/tickets',
     '/customer_analytics': (_params, searchParams, hashParams) => {
         const defaultTab = posthog.getFeatureFlag(FEATURE_FLAGS.CUSTOMER_ANALYTICS_CSP)
             ? '/customer_analytics/accounts'
@@ -611,11 +629,39 @@ export const productRedirects: Record<
         combineUrl(urls.skills(), searchParams, hashParams).url,
     '/llm-analytics/skills/:name': (params, searchParams, hashParams) =>
         combineUrl(urls.skill(params.name), searchParams, hashParams).url,
+    '/stamphog': (_params, searchParams, hashParams): string =>
+        combineUrl(urls.codeReview(), { ...searchParams, tab: 'approval_settings' }, hashParams).url,
+    '/stamphog/runs': (_params, searchParams, hashParams): string =>
+        combineUrl(urls.codeReview(), { ...searchParams, tab: 'approval_history' }, hashParams).url,
+    '/stamphog/area': (_params, searchParams, hashParams): string =>
+        combineUrl(urls.codeReview(), { ...searchParams, tab: 'code_you_own' }, hashParams).url,
+    '/stamphog/digests': (_params, { page, ...searchParams }, hashParams): string =>
+        combineUrl(
+            urls.codeReview(),
+            { ...searchParams, tab: 'approval_settings', digests: '1', digests_page: page },
+            hashParams
+        ).url,
     '/spaces/new': (_params, searchParams, hashParams): string => combineUrl('/ai/new', searchParams, hashParams).url,
     '/visual_review': (_params, searchParams, hashParams): string =>
         combineUrl(urls.visualReviewRuns(), searchParams, hashParams).url,
     '/visual_review/*': ({ _ }, searchParams, hashParams): string =>
         combineUrl(`/visual-review/${_}`, searchParams, hashParams).url,
+    '/elt': (_params, searchParams, hashParams) => combineUrl(urls.etlOverview(), searchParams, hashParams).url,
+    '/web/content-autopilot': (_, searchParams) => combineUrl(urls.webAnalyticsContentAutopilot(), searchParams).url,
+    '/web/content-autopilot/prompts/:promptId': ({ promptId }, searchParams) =>
+        combineUrl(urls.webAnalyticsContentAutopilotPrompt(promptId ?? ''), searchParams).url,
+    '/web/bots': () => urls.webAnalyticsContentAutopilot(),
+    '/messaging': () => urls.workflows(),
+    '/messaging/:tab': ({ tab }) => {
+        if (tab === 'broadcasts') {
+            return urls.broadcasts()
+        }
+        if (tab === 'library' || tab === 'channels' || tab === 'opt-outs') {
+            return urls.workflows(tab)
+        }
+        return urls.workflows()
+    },
+    '/messaging/broadcasts/:id': ({ id }) => urls.broadcast(id ?? ''),
 }
 
 /** This const is auto-generated, as is the whole file */
@@ -630,6 +676,11 @@ export const productConfiguration: Record<string, any> = {
     },
     Action: { name: 'Action', projectBased: true, activityScope: 'Action', iconType: 'action' },
     NewAction: { name: 'New Action', projectBased: true, activityScope: 'Action', iconType: 'action' },
+    AgentTranscript: {
+        name: 'Share your agent transcript',
+        organizationBased: true,
+        description: 'Upload the transcript of the conversation where an AI agent set up PostHog.',
+    },
     AIObservability: {
         projectBased: true,
         name: 'AI observability',
@@ -707,22 +758,6 @@ export const productConfiguration: Record<string, any> = {
         layout: 'app-container',
         iconType: 'llm_evaluations',
     },
-    AIObservabilityTags: {
-        projectBased: true,
-        name: 'Taggers',
-        description: 'Add custom tags to your AI generations automatically.',
-        activityScope: 'AIObservability',
-        layout: 'app-container',
-        iconType: 'llm_tags',
-        docsHref: 'https://posthog.com/docs/ai-evals/taggers',
-    },
-    AIObservabilityTag: {
-        projectBased: true,
-        name: 'Tagger',
-        activityScope: 'AIObservability',
-        layout: 'app-container',
-        iconType: 'llm_tags',
-    },
     AIObservabilityPrompts: {
         projectBased: true,
         name: 'Prompts',
@@ -782,6 +817,14 @@ export const productConfiguration: Record<string, any> = {
         description: 'Whether your application is OK, one row per service, from the signals you already send.',
         iconType: 'tracing',
     },
+    ApplicationObservabilityService: {
+        name: 'Service',
+        projectBased: true,
+        layout: 'app-container',
+        activityScope: 'Tracing',
+        description: 'Requests, errors, latency and endpoints for one service.',
+        iconType: 'tracing',
+    },
     Autoresearch: {
         name: 'Autoresearch',
         projectBased: true,
@@ -812,11 +855,18 @@ export const productConfiguration: Record<string, any> = {
         projectBased: true,
         iconType: 'business_knowledge',
     },
+    BusinessKnowledgeUsage: { name: 'Business knowledge usage', projectBased: true, iconType: 'business_knowledge' },
     BusinessKnowledgeSettings: {
         name: 'Business knowledge settings',
         projectBased: true,
         iconType: 'business_knowledge',
     },
+    BusinessKnowledgeLibraries: {
+        name: 'Business knowledge libraries',
+        projectBased: true,
+        iconType: 'business_knowledge',
+    },
+    BusinessKnowledgeLibrary: { name: 'Knowledge library', projectBased: true, iconType: 'business_knowledge' },
     BusinessKnowledgeSource: {
         name: 'Knowledge source',
         projectBased: true,
@@ -841,6 +891,7 @@ export const productConfiguration: Record<string, any> = {
         iconType: 'data_pipeline',
     },
     CohortsStaffTools: { instanceLevel: true, name: 'Cohorts staff tools' },
+    SupportOverview: { name: 'Support overview', projectBased: true, layout: 'app-container' },
     SupportTickets: {
         name: 'Ticket list',
         description:
@@ -886,6 +937,7 @@ export const productConfiguration: Record<string, any> = {
         description: 'Add properties to your people and groups from a data warehouse table.',
         iconType: 'data_warehouse',
     },
+    DashboardV2: { name: 'Dashboard v2', projectBased: true },
     DataCatalog: {
         projectBased: true,
         name: 'Data catalog',
@@ -1024,6 +1076,7 @@ export const productConfiguration: Record<string, any> = {
         iconType: 'experiment',
         docsHref: 'https://posthog.com/docs/experiments',
     },
+    ExperimentsSharedMetric: { projectBased: true, name: '', activityScope: ActivityScope.EXPERIMENT },
     ExperimentsStaffTools: { instanceLevel: true, name: 'Experiments staff tools' },
     FeatureFlagTemplates: { projectBased: true, name: 'Feature flag templates' },
     FeatureFlagsStaffTools: { instanceLevel: true, name: 'Flags staff tools' },
@@ -1109,11 +1162,7 @@ export const productConfiguration: Record<string, any> = {
         layout: 'app-container',
         iconType: 'mcp_analytics',
     },
-    MCPRegistry: {
-        name: 'MCP registry',
-        projectBased: true,
-        description: 'Find an MCP server for a task, ranked by whether it answers and how well it works.',
-    },
+    MCPAnalyticsUser: { projectBased: true, name: 'MCP user', layout: 'app-container', iconType: 'mcp_analytics' },
     McpGateway: {
         projectBased: true,
         name: 'MCP servers',
@@ -1174,6 +1223,14 @@ export const productConfiguration: Record<string, any> = {
             'Your always-on product manager: spots growth opportunities and shows how to move the numbers that matter.',
         iconType: 'activity',
     },
+    ReleaseCalendar: {
+        name: 'Release calendar',
+        projectBased: true,
+        description: 'One row for each release, with its flags, experiments and early access.',
+    },
+    Releases: { name: 'Releases', projectBased: true },
+    ReleaseAll: { name: 'View all', projectBased: true },
+    Release: { name: 'Release', projectBased: true },
     ReplayVision: {
         name: 'Replay vision',
         projectBased: true,
@@ -1211,6 +1268,7 @@ export const productConfiguration: Record<string, any> = {
         description: 'Automated code reviews of your pull requests, and your review agent settings.',
         iconType: 'code_review',
     },
+    InboxActivate: { name: 'Activate Self-driving', projectBased: true, layout: 'plain' },
     ScoutTrials: { name: 'Scout trials', projectBased: true },
     Inbox: {
         name: 'Self-driving inbox',
@@ -1235,9 +1293,6 @@ export const productConfiguration: Record<string, any> = {
         iconType: 'llm_prompts',
     },
     SlackAppWorkspaceSetup: { projectBased: true, name: 'Slack app setup', layout: 'plain' },
-    Stamphog: { projectBased: true, name: 'Stamphog', iconType: 'stamphog', activityScope: 'StamphogRepoConfig' },
-    StamphogRuns: { projectBased: true, name: 'Stamphog runs', iconType: 'stamphog' },
-    StamphogDigests: { projectBased: true, name: 'Stamphog digests', iconType: 'stamphog' },
     StreamlitApps: {
         name: 'Streamlit apps',
         description: 'Build and share custom Python apps that run on your PostHog data.',
@@ -1374,7 +1429,9 @@ export const productConfiguration: Record<string, any> = {
         description: 'Send emails from your code with one API call',
     },
     TransactionalEmailLogEntry: { name: 'Transactional', iconType: 'transactional', projectBased: true },
+    TransactionalCodeEmail: { name: 'Transactional', iconType: 'transactional', projectBased: true },
     WorkflowsEmailDomain: { name: 'Workflows', iconType: 'workflows', projectBased: true },
+    WorkflowsAdventCalendar: { name: 'Advent calendar', iconType: 'workflows', projectBased: true },
 }
 
 /** This const is auto-generated, as is the whole file */
@@ -1386,6 +1443,7 @@ export const productUrls = {
     },
     action: (id: string | number): string => `/data-management/actions/${id}`,
     actions: (): string => '/data-management/actions',
+    agentTranscript: (): string => '/agent-transcript',
     aiObservabilityDashboard: (): string => '/ai-observability/dashboard',
     aiObservabilitySelfDriving: (): string => '/ai-observability/self-driving',
     aiObservabilityGenerations: (): string => '/ai-observability/generations',
@@ -1434,9 +1492,12 @@ export const productUrls = {
             timestamp?: string
         }
     ): string => {
+        const segment = id.replace(/[^A-Za-z0-9\-_~.@()!'|:]/gu, (character) =>
+            character === ' ' ? '%20' : encodeURIComponent(encodeURIComponent(character))
+        )
         const queryParams = new URLSearchParams(params)
         const stringifiedParams = queryParams.toString()
-        return `/ai-observability/sessions/${id}${stringifiedParams ? `?${stringifiedParams}` : ''}`
+        return `/ai-observability/sessions/${segment}${stringifiedParams ? `?${stringifiedParams}` : ''}`
     },
     aiObservabilityPlayground: (): string => '/ai-observability/playground',
     aiObservabilityDatasets: (): string => '/ai-evals/evaluations/offline/experiments?tab=datasets',
@@ -1446,8 +1507,6 @@ export const productUrls = {
             item?: string
         }
     ): string => combineUrl(`/ai-evals/evaluations/offline/datasets/${id}`, params).url,
-    aiObservabilityTags: (): string => '/ai-evals/taggers',
-    aiObservabilityTag: (id: string): string => `/ai-evals/taggers/${id}`,
     aiObservabilityEvaluations: (): string => '/ai-evals/evaluations',
     aiObservabilityScorers: (): string => '/ai-evals/evaluations/scorers',
     aiObservabilityScorer: (
@@ -1477,6 +1536,29 @@ export const productUrls = {
     annotations: (): string => '/data-management/annotations',
     annotation: (id: AnnotationType['id'] | ':id'): string => `/data-management/annotations/${id}`,
     applicationObservability: (): string => '/application-observability',
+    applicationObservabilityService: (
+        serviceName: string,
+        params?: {
+            range?: string | null
+            environment?: string | null
+            version?: string | null
+            operation?: string | null
+        }
+    ): string => {
+        const asText = (value: string): string | string[] =>
+            /^(true|false)$/i.test(value) || (value.trim() !== '' && !Number.isNaN(Number(value))) ? [value] : value
+        const query: Record<string, string | string[]> = { service: asText(serviceName) }
+        if (params?.range && params.range !== '-1h') {
+            query.range = params.range
+        }
+        for (const key of ['environment', 'version', 'operation'] as const) {
+            const value = params ? params[key] : null
+            if (value || (key === 'environment' && value === '')) {
+                query[key] = asText(value)
+            }
+        }
+        return combineUrl('/application-observability/service', query).url
+    },
     autoresearch: (): string => '/autoresearch',
     autoresearchNew: (): string => '/autoresearch/new',
     autoresearchPipeline: (id: string): string => `/autoresearch/${id}`,
@@ -1508,8 +1590,11 @@ export const productUrls = {
     },
     businessKnowledge: (): string => '/business-knowledge',
     businessKnowledgeSettings: (): string => '/business-knowledge/settings',
+    businessKnowledgeUsage: (): string => '/business-knowledge/usage',
     businessKnowledgePlayground: (chatId?: string): string =>
         chatId ? `/business-knowledge/playground/${chatId}` : '/business-knowledge/playground',
+    businessKnowledgeLibraries: (): string => '/business-knowledge/libraries',
+    businessKnowledgeLibrary: (id: string): string => `/business-knowledge/libraries/${id}`,
     businessKnowledgeSource: (id: string): string => `/business-knowledge/${id}`,
     canvases: (): string => '/canvases',
     canvasNew: (spaceId?: string | null): string =>
@@ -1533,6 +1618,7 @@ export const productUrls = {
     customerAnalytics: (): string => '/customer_analytics',
     customerAnalyticsDashboard: (): string => '/customer_analytics/dashboard',
     customerAnalyticsAccounts: (): string => '/customer_analytics/accounts',
+    customerAnalyticsProductActivity: (): string => '/customer_analytics/product-activity',
     customerAnalyticsAccount: (accountId: string, tab?: string): string =>
         `/customer_analytics/accounts/${accountId}${tab ? `/${encodeURIComponent(tab)}` : ''}`,
     customerAnalyticsAccountByExternalId: (externalId: string, tab?: string): string =>
@@ -1562,9 +1648,10 @@ export const productUrls = {
     dashboardSubscription: (id: string | number, subscriptionId: string): string =>
         `/dashboard/${id}/subscriptions/${subscriptionId}`,
     sharedDashboard: (shareToken: string): string => `/shared_dashboard/${shareToken}`,
+    dashboardV2: (uid?: string): string => (uid ? `/dashboard-v2/${encodeURIComponent(uid)}` : '/dashboard-v2'),
     dataCatalog: (tab?: string): string => `/data-catalog${tab ? `?tab=${tab}` : ''}`,
     dataCatalogNewMetric: (): string => '/data-catalog/new-metric',
-    dataCatalogMetric: (name: string, tab?: 'definition' | 'data-quality' | 'lineage'): string =>
+    dataCatalogMetric: (name: string, tab?: 'definition' | 'data-quality' | 'lineage' | 'usage'): string =>
         `/data-catalog/metrics/${name}${tab && tab !== 'definition' ? `?tab=${tab}` : ''}`,
     models: (tab?: ModelsSceneTab): string => (tab && tab !== 'overview' ? `/models?tab=${tab}` : '/models'),
     nodeDetail: (id: string, tab?: NodeDetailSceneTab): string => `/models/${id}${tab ? `/${tab}` : ''}`,
@@ -1817,6 +1904,7 @@ export const productUrls = {
     legalDocumentNew: (type: 'BAA' | 'DPA'): string => `/legal/new/${type.toLowerCase()}`,
     organizationLegalDocuments: (): string => '/organization/legal',
     logs: (activeTab?: LogsSceneActiveTab): string => (activeTab ? `/logs?activeTab=${activeTab}` : '/logs'),
+    logsSavedView: (shortId: string): string => combineUrl('/logs', { savedView: shortId }).url,
     logsAlertDetail: (id: string, tab?: string): string =>
         tab ? `/logs/alerts/${id}?tab=${tab}` : `/logs/alerts/${id}`,
     logsAlertNotificationDetail: (alertId: string, hogFunctionId: string): string =>
@@ -1832,12 +1920,13 @@ export const productUrls = {
     mcpAnalyticsActivity: (): string => '/mcp-analytics/activity',
     mcpAnalyticsDashboard: (): string => '/mcp-analytics/dashboard',
     mcpAnalyticsSessions: (): string => '/mcp-analytics/sessions',
+    mcpAnalyticsUsers: (): string => '/mcp-analytics/users',
+    mcpAnalyticsUser: (distinctId: string): string => `/mcp-analytics/users/${encodeURIComponent(distinctId)}`,
     mcpAnalyticsToolQuality: (): string => '/mcp-analytics/tool-quality',
     mcpAnalyticsTool: (toolName: string): string => `/mcp-analytics/tool-quality/${encodeURIComponent(toolName)}`,
     mcpAnalyticsIntentClustering: (): string => '/mcp-analytics/intent-clustering',
     mcpAnalyticsMissingCapabilities: (): string => '/mcp-analytics/missing-capabilities',
     mcpAnalyticsNotifications: (): string => '/mcp-analytics/notifications',
-    mcpRegistry: (): string => '/mcp-registry',
     mcpGateway: (): string => '/mcp-servers',
     mcpGatewayTab: (tab: string): string => `/mcp-servers/${tab}`,
     mcpGatewayServer: (id: string, scope?: string): string =>
@@ -1932,6 +2021,10 @@ export const productUrls = {
     productTours: (): string => '/product_tours',
     productTour: (id: string): string => `/product_tours/${id}`,
     pulse: (): string => '/pulse',
+    releases: (): string => '/releases',
+    releaseCalendar: (): string => '/releases/calendar',
+    releaseList: (): string => '/releases/list',
+    release: (id: string): string => `/releases/${id}`,
     replay: (
         tab?: ReplayTabs,
         filters?: Partial<RecordingUniversalFilters>,
@@ -1972,8 +2065,11 @@ export const productUrls = {
     replayVisionScannerTriggers: (id: string): string => `/replay-vision/${id}/triggers`,
     replayVisionScannerBudget: (id: string): string => `/replay-vision/${id}/budget`,
     replayVisionObservation: (observationId: string): string => `/replay-vision/observations/${observationId}`,
-    codeReview: (): string => '/code-review',
+    codeReview: (tab?: 'approval_history' | 'code_you_own' | 'settings' | 'approval_settings'): string =>
+        tab ? `/code-review?tab=${tab}` : '/code-review',
     inbox: (tab?: InboxTabKey | ':tab'): string => `/inbox${tab ? `/${tab}` : ''}`,
+    inboxActivate: (): string => '/inbox/activate',
+    inboxActivateWithoutGithub: (): string => '/inbox/activate/without-github',
     inboxReport: (tab: InboxTabKey | ':tab', reportId: string | ':reportId'): string => `/inbox/${tab}/${reportId}`,
     inboxTriage: (): string => '/inbox/reports/triage',
     inboxScout: (skillName: string | ':skillName', findingId?: string | ':findingId'): string => {
@@ -1995,9 +2091,6 @@ export const productUrls = {
     ): string => combineUrl(`/skills/${name}`, params).url,
     communitySkills: (): string => '/skills/community',
     slackAppWorkspaceSetup: (integrationId: number | string): string => `/integrations/slack/${integrationId}/setup`,
-    stamphog: (): string => '/stamphog',
-    stamphogRuns: (): string => '/stamphog/runs',
-    stamphogDigests: (): string => '/stamphog/digests',
     stamphogCallback: (): string => '/stamphog/install/callback',
     streamlitApps: (): string => '/streamlit-apps',
     streamlitApp: (id: string): string => `/streamlit-apps/${id}`,
@@ -2027,12 +2120,17 @@ export const productUrls = {
         dateRange?: {
             date_from?: string | null
             date_to?: string | null
-        }
+        },
+        route?: {
+            attribute: string
+            value: string
+        } | null
     ): string =>
         combineUrl('/tracing/operation', {
             service: serviceName,
             name: spanName,
             ...(dateRange ? { dateRange: JSON.stringify(dateRange) } : {}),
+            ...(route ? { route_attribute: route.attribute, route: route.value } : {}),
         }).url,
     tracingRetentionNew: (): string => '/tracing/retention-rules/new',
     tracingRetentionDetail: (id: string): string => `/tracing/retention-rules/${id}`,
@@ -2057,8 +2155,8 @@ export const productUrls = {
     webAnalyticsMarketing: (): string => `/web/marketing`,
     webAnalyticsHealth: (): string => `/web/health`,
     webAnalyticsLive: (): string => `/web/live`,
-    webAnalyticsBotAnalytics: (): string => `/web/bot-analytics`,
-    webAnalyticsContentAutopilot: (): string => `/web/content-autopilot`,
+    webAnalyticsContentAutopilot: (): string => `/web/ai-visibility`,
+    webAnalyticsContentAutopilotPrompt: (id: string): string => `/web/ai-visibility/prompts/${id}`,
     heatmaps: (params?: string): string =>
         `/heatmaps${params ? `?${params.startsWith('?') ? params.slice(1) : params}` : ''}`,
     heatmapNew: (params?: string): string =>
@@ -2071,6 +2169,7 @@ export const productUrls = {
     workflow: (id: string, tab: string): string => `/workflows/${id}/${tab}`,
     workflowNew: (): string => '/workflows/new/workflow',
     workflowsEmailDomain: (id: string | number): string => `/workflows/channels/email/${id}`,
+    workflowsAdventCalendar: (): string => '/workflows/advent',
     workflowsLibraryMessage: (id: string): string => `/workflows/library/messages/${id}`,
     workflowsLibraryTemplate: (id?: string): string => `/workflows/library/templates/${id}`,
     workflowsLibraryTemplateNew: (): string => '/workflows/library/templates/new',
@@ -2078,12 +2177,13 @@ export const productUrls = {
     broadcasts: (tab?: MessagingNavTabKey | 'calendar'): string => `/broadcasts${tab ? `/${tab}` : ''}`,
     broadcast: (id: string): string => `/broadcasts/${id}`,
     broadcastNew: (): string => '/broadcasts/new',
-    transactional: (tab?: MessagingNavTabKey): string => `/transactional${tab ? `/${tab}` : ''}`,
+    transactional: (tab?: MessagingNavTabKey | 'webhooks'): string => `/transactional${tab ? `/${tab}` : ''}`,
     transactionalNew: (): string => '/transactional/new',
     transactionalLog: (): string => '/transactional/log',
     transactionalMetrics: (): string => '/transactional/metrics',
     transactionalEmailLogEntry: (messageId: string): string => `/transactional/log/${messageId}`,
     transactionalTemplate: (id: string): string => `/transactional/library/templates/${id}`,
+    transactionalCodeEmail: (id: string): string => `/transactional/code-emails/${id}`,
     broadcastsTemplate: (id: string): string => `/broadcasts/library/templates/${id}`,
 }
 
@@ -2119,7 +2219,7 @@ export const fileSystemTypes = {
         name: 'Dashboard',
         iconType: 'dashboard' as FileSystemIconType,
         href: (ref: string) => urls.dashboard(ref),
-        iconColor: ['var(--color-product-dashboards-light)'],
+        iconColor: ['var(--color-product-dashboards-light)', 'var(--color-product-dashboards-dark)'],
         filterKey: 'dashboard',
     },
     early_access_feature: {
@@ -2146,7 +2246,7 @@ export const fileSystemTypes = {
         href: (ref: string) => urls.experiment(ref),
         listHref: () => urls.experiments(),
         listSearchParam: 'search',
-        iconColor: ['var(--color-product-experiments-light)'],
+        iconColor: ['var(--color-product-experiments-light)', 'var(--color-product-experiments-dark)'],
         filterKey: 'experiment',
     },
     feature_flag: {
@@ -2155,7 +2255,7 @@ export const fileSystemTypes = {
         href: (ref: string) => urls.featureFlag(ref),
         listHref: () => urls.featureFlags(),
         listSearchParam: 'search',
-        iconColor: ['var(--color-product-feature-flags-light)'],
+        iconColor: ['var(--color-product-feature-flags-light)', 'var(--color-product-feature-flags-dark)'],
         filterKey: 'feature_flag',
     },
     insight: {
@@ -2164,7 +2264,7 @@ export const fileSystemTypes = {
         href: (ref: string) => urls.insightView(ref as InsightShortId),
         listHref: () => urls.savedInsights(),
         listSearchParam: 'search',
-        iconColor: ['var(--color-product-product-analytics-light)'],
+        iconColor: ['var(--color-product-product-analytics-light)', 'var(--color-product-product-analytics-dark)'],
         filterKey: 'insight',
     },
     'insight/bi': {
@@ -2203,7 +2303,7 @@ export const fileSystemTypes = {
         href: (ref: string) => urls.survey(ref),
         listHref: () => urls.surveys(),
         listSearchParam: 'search',
-        iconColor: ['var(--color-product-surveys-light)'],
+        iconColor: ['var(--color-product-surveys-light)', 'var(--color-product-surveys-dark)'],
         filterKey: 'survey',
     },
     task: {
@@ -2217,7 +2317,10 @@ export const fileSystemTypes = {
     workflows: {
         name: 'Workflow',
         iconType: 'workflows',
-        iconColor: ['var(--color-product-workflows-light)'] as FileSystemIconColor,
+        iconColor: [
+            'var(--color-product-workflows-light)',
+            'var(--color-product-workflows-dark)',
+        ] as FileSystemIconColor,
         href: (ref: string) => urls.workflow(ref, 'workflow'),
         listHref: () => urls.workflows(),
         filterKey: 'workflows',
@@ -2258,7 +2361,10 @@ export const getTreeItemsNew = (): FileSystemImport[] => [
         type: 'dashboard',
         href: urls.dashboards() + '#newDashboard=modal',
         iconType: 'dashboard' as FileSystemIconType,
-        iconColor: ['var(--color-product-dashboards-light)'] as FileSystemIconColor,
+        iconColor: [
+            'var(--color-product-dashboards-light)',
+            'var(--color-product-dashboards-dark)',
+        ] as FileSystemIconColor,
         sceneKey: 'Dashboard',
         sceneKeys: ['Dashboards', 'Dashboard'],
     },
@@ -2305,7 +2411,10 @@ export const getTreeItemsNew = (): FileSystemImport[] => [
         type: 'experiment',
         href: urls.experiment('new'),
         iconType: 'experiment',
-        iconColor: ['var(--color-product-experiments-light)'] as FileSystemIconColor,
+        iconColor: [
+            'var(--color-product-experiments-light)',
+            'var(--color-product-experiments-dark)',
+        ] as FileSystemIconColor,
         sceneKeys: ['Experiments', 'Experiment'],
     },
     {
@@ -2313,7 +2422,10 @@ export const getTreeItemsNew = (): FileSystemImport[] => [
         type: 'feature_flag',
         href: urls.featureFlag('new'),
         iconType: 'feature_flag',
-        iconColor: ['var(--color-product-feature-flags-light)'] as FileSystemIconColor,
+        iconColor: [
+            'var(--color-product-feature-flags-light)',
+            'var(--color-product-feature-flags-dark)',
+        ] as FileSystemIconColor,
     },
     {
         path: `Insight/Funnel`,
@@ -2409,14 +2521,13 @@ export const getTreeItemsNew = (): FileSystemImport[] => [
         type: 'survey',
         href: urls.surveyWizard('new'),
         iconType: 'survey',
-        iconColor: ['var(--color-product-surveys-light)'] as FileSystemIconColor,
+        iconColor: ['var(--color-product-surveys-light)', 'var(--color-product-surveys-dark)'] as FileSystemIconColor,
     },
     {
         path: 'Worksheet',
         type: 'insight',
         iconType: 'business_intelligence',
         href: `${urls.businessIntelligenceNew()}#q=`,
-        flag: FEATURE_FLAGS.SQL_EDITOR_BI_MODE,
         sceneKeys: ['BusinessIntelligence', 'BusinessIntelligenceHome'],
     },
 ]
@@ -2465,7 +2576,6 @@ export type ProductTreePath =
     | 'SQL editor'
     | 'Support'
     | 'Surveys'
-    | 'Taggers'
     | 'Tasks'
     | 'Toolbar'
     | 'Tracing'
@@ -2488,7 +2598,7 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
         href: '/application-observability',
         flag: FEATURE_FLAGS.APPLICATION_OBSERVABILITY,
         sceneKey: 'ApplicationObservability',
-        sceneKeys: ['ApplicationObservability'],
+        sceneKeys: ['ApplicationObservability', 'ApplicationObservabilityService'],
     },
     {
         path: 'Apps',
@@ -2534,7 +2644,9 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
             'Broadcast',
             'Transactional',
             'TransactionalEmailLogEntry',
+            'TransactionalCodeEmail',
             'WorkflowsEmailDomain',
+            'WorkflowsAdventCalendar',
         ],
     },
     {
@@ -2549,7 +2661,6 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
         href: urls.businessIntelligence(),
         searchKeywords: ['bi', 'pivot table', 'chart builder'],
         tags: ['beta'],
-        flag: FEATURE_FLAGS.SQL_EDITOR_BI_MODE,
         sceneKey: 'BusinessIntelligence',
         sceneKeys: ['BusinessIntelligenceHome', 'BusinessIntelligence'],
     },
@@ -2568,7 +2679,10 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
         sceneKeys: [
             'BusinessKnowledge',
             'BusinessKnowledgePlayground',
+            'BusinessKnowledgeUsage',
             'BusinessKnowledgeSettings',
+            'BusinessKnowledgeLibraries',
+            'BusinessKnowledgeLibrary',
             'BusinessKnowledgeSource',
         ],
     },
@@ -2598,8 +2712,6 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
             'AIObservabilityOfflineScorerHistory',
             'AIObservabilityEvaluation',
             'AIObservabilityEvaluationTemplates',
-            'AIObservabilityTags',
-            'AIObservabilityTag',
             'AIObservabilityPrompts',
             'AIObservabilityPrompt',
             'AIObservabilityClusters',
@@ -2670,7 +2782,7 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
         category: ProductItemCategory.ANALYTICS,
         type: 'dashboard',
         iconType: 'dashboard',
-        iconColor: ['var(--color-product-dashboards-light)'],
+        iconColor: ['var(--color-product-dashboards-light)', 'var(--color-product-dashboards-dark)'],
         href: urls.dashboards(),
         searchKeywords: ['boards'],
         searchTabs: [
@@ -2688,11 +2800,49 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
         path: 'Data catalog',
         intents: [ProductKey.DATA_CATALOG],
         category: ProductItemCategory.DATA,
+        type: 'data_catalog',
         iconType: 'data_catalog',
         iconColor: ['var(--color-product-data-catalog-light)', 'var(--color-product-data-catalog-dark)'],
         href: urls.dataCatalog(),
         searchKeywords: ['semantic layer', 'metrics', 'data dictionary', 'glossary', 'governance'],
         searchTabs: [
+            {
+                name: 'Tables & views',
+                href: urls.dataCatalog('tables'),
+                requiredFlags: [FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE],
+                searchKeywords: [
+                    'models',
+                    'materialized views',
+                    'materialization',
+                    'data modeling',
+                    'sql views',
+                    'saved queries',
+                ],
+            },
+            {
+                name: 'Lineage',
+                href: urls.dataCatalog('lineage'),
+                requiredFlags: [FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE],
+                searchKeywords: ['dag', 'dependencies'],
+            },
+            {
+                name: 'Data quality',
+                href: urls.dataCatalog('data-quality'),
+                requiredFlags: [FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE],
+                searchKeywords: ['data tests', 'checks', 'freshness'],
+            },
+            {
+                name: 'Usage',
+                href: urls.dataCatalog('usage'),
+                requiredFlags: [FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE, FEATURE_FLAGS.DATA_MODELING_USAGE],
+                searchKeywords: ['bytes read', 'cpu'],
+            },
+            {
+                name: 'Governance',
+                href: urls.dataCatalog('governance'),
+                requiredFlags: [FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE, FEATURE_FLAGS.DATA_CATALOG_USAGE],
+                searchKeywords: ['agent topics', 'proposed metrics', 'metric usage'],
+            },
             { name: 'Relationships', href: urls.dataCatalog('relationships') },
             { name: 'Certifications', href: urls.dataCatalog('certifications') },
         ],
@@ -2710,7 +2860,7 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
         flag: FEATURE_FLAGS.DATA_WAREHOUSE_SCENE,
         alternativeFlags: [FEATURE_FLAGS.MANAGED_TRINO_QUERY],
         iconType: 'data_warehouse',
-        iconColor: ['var(--color-product-data-warehouse-light)'],
+        iconColor: ['var(--color-product-data-warehouse-light)', 'var(--color-product-data-warehouse-dark)'],
         sceneKey: 'DataOps',
         sceneKeys: [
             'DataOps',
@@ -2733,7 +2883,7 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
         intents: [ProductKey.DATA_WAREHOUSE],
         category: ProductItemCategory.TOOLS,
         iconType: 'data_pipeline',
-        iconColor: ['var(--color-product-data-warehouse-light)'],
+        iconColor: ['var(--color-product-data-warehouse-light)', 'var(--color-product-data-warehouse-dark)'],
         href: urls.etlOverview(),
         searchKeywords: ['etl', 'syncs', 'sync health'],
         flag: FEATURE_FLAGS.WAREHOUSE_MULTI_DESTINATION,
@@ -2830,11 +2980,7 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
         href: urls.aiObservabilityEvaluations(),
         searchKeywords: ['evals', 'llm judge', 'llm as a judge', 'grading', 'datasets', 'test sets', 'golden set'],
         searchTabs: [
-            {
-                name: 'Offline evals',
-                href: urls.aiObservabilityOfflineEvaluations(),
-                flag: FEATURE_FLAGS.AI_OBSERVABILITY_OFFLINE_EVALUATIONS,
-            },
+            { name: 'Offline evals', href: urls.aiObservabilityOfflineEvaluations() },
             { name: 'Datasets', href: urls.aiObservabilityDatasets(), flag: FEATURE_FLAGS.LLM_ANALYTICS_DATASETS },
             { name: 'Scorers', href: urls.aiObservabilityScorers() },
         ],
@@ -2855,8 +3001,6 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
             'AIObservabilityOfflineScorerHistory',
             'AIObservabilityEvaluation',
             'AIObservabilityEvaluationTemplates',
-            'AIObservabilityTags',
-            'AIObservabilityTag',
             'AIObservabilityPrompts',
             'AIObservabilityPrompt',
             'AIObservabilityClusters',
@@ -2875,7 +3019,10 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
             { name: 'Holdout groups', href: urls.experiments(ExperimentsTabs.Holdouts) },
         ],
         iconType: 'experiment',
-        iconColor: ['var(--color-product-experiments-light)'] as FileSystemIconColor,
+        iconColor: [
+            'var(--color-product-experiments-light)',
+            'var(--color-product-experiments-dark)',
+        ] as FileSystemIconColor,
         sceneKey: 'Experiments',
         sceneKeys: ['Experiments', 'Experiment'],
     },
@@ -2954,7 +3101,10 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
         visualOrder: 1,
         type: 'llm_analytics',
         iconType: 'llm_analytics' as FileSystemIconType,
-        iconColor: ['var(--color-product-llm-analytics-light)'] as FileSystemIconColor,
+        iconColor: [
+            'var(--color-product-llm-analytics-light)',
+            'var(--color-product-llm-analytics-dark)',
+        ] as FileSystemIconColor,
         href: urls.aiObservabilityDashboard(),
         searchKeywords: ['llm analytics', 'llm observability', 'llm costs', 'token usage'],
         searchTabs: [
@@ -2984,8 +3134,6 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
             'AIObservabilityOfflineScorerHistory',
             'AIObservabilityEvaluation',
             'AIObservabilityEvaluationTemplates',
-            'AIObservabilityTags',
-            'AIObservabilityTag',
             'AIObservabilityPrompts',
             'AIObservabilityPrompt',
             'AIObservabilityClusters',
@@ -3030,6 +3178,7 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
         searchTabs: [
             { name: 'Activity', href: urls.mcpAnalyticsActivity() },
             { name: 'Sessions', href: urls.mcpAnalyticsSessions() },
+            { name: 'Users', href: urls.mcpAnalyticsUsers() },
             { name: 'Tool quality', href: urls.mcpAnalyticsToolQuality() },
             { name: 'Missing capabilities', href: urls.mcpAnalyticsMissingCapabilities() },
             { name: 'Notifications', href: urls.mcpAnalyticsNotifications() },
@@ -3041,7 +3190,7 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
         ],
         tags: ['beta'],
         sceneKey: 'MCPAnalytics',
-        sceneKeys: ['MCPAnalytics', 'MCPAnalyticsToolDetail'],
+        sceneKeys: ['MCPAnalytics', 'MCPAnalyticsToolDetail', 'MCPAnalyticsUser'],
     },
     {
         path: 'MCP servers',
@@ -3064,7 +3213,10 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
         href: urls.marketingAnalyticsApp(),
         searchKeywords: ['ad spend', 'roas', 'utm', 'attribution', 'paid ads'],
         iconType: 'marketing_analytics' as FileSystemIconType,
-        iconColor: ['var(--color-product-marketing-analytics-light)'] as FileSystemIconColor,
+        iconColor: [
+            'var(--color-product-marketing-analytics-light)',
+            'var(--color-product-marketing-analytics-dark)',
+        ] as FileSystemIconColor,
         tags: ['beta'],
         flag: FEATURE_FLAGS.WEB_ANALYTICS_MARKETING,
         sceneKey: 'MarketingAnalytics',
@@ -3078,10 +3230,7 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
         iconColor: ['var(--color-product-metrics-light)', 'var(--color-product-metrics-dark)'] as FileSystemIconColor,
         href: urls.metrics(),
         searchKeywords: ['time series', 'counters', 'gauges'],
-        searchTabs: [
-            { name: 'Viewer', href: urls.metrics('viewer') },
-            { name: 'SQL', href: urls.metrics('sql') },
-        ],
+        searchTabs: [{ name: 'Viewer', href: urls.metrics('viewer') }],
         tags: ['alpha'],
         sceneKey: 'Metrics',
         sceneKeys: ['Metrics', 'MetricsDashboardReview'],
@@ -3135,8 +3284,6 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
             'AIObservabilityOfflineScorerHistory',
             'AIObservabilityEvaluation',
             'AIObservabilityEvaluationTemplates',
-            'AIObservabilityTags',
-            'AIObservabilityTag',
             'AIObservabilityPrompts',
             'AIObservabilityPrompt',
             'AIObservabilityClusters',
@@ -3167,7 +3314,7 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
             { name: 'Notifications', href: urls.savedInsights(SavedInsightsTabs.Notifications) },
         ],
         iconType: 'product_analytics',
-        iconColor: ['var(--color-product-product-analytics-light)'],
+        iconColor: ['var(--color-product-product-analytics-light)', 'var(--color-product-product-analytics-dark)'],
         sceneKey: 'SavedInsights',
         sceneKeys: ['SavedInsights', 'Insight'],
     },
@@ -3213,8 +3360,6 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
             'AIObservabilityOfflineScorerHistory',
             'AIObservabilityEvaluation',
             'AIObservabilityEvaluationTemplates',
-            'AIObservabilityTags',
-            'AIObservabilityTag',
             'AIObservabilityPrompts',
             'AIObservabilityPrompt',
             'AIObservabilityClusters',
@@ -3259,7 +3404,7 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
         category: ProductItemCategory.DATA,
         type: 'sql',
         iconType: 'sql_editor',
-        iconColor: ['var(--color-product-data-warehouse-light)'],
+        iconColor: ['var(--color-product-data-warehouse-light)', 'var(--color-product-data-warehouse-dark)'],
         href: urls.sqlEditor(),
         searchKeywords: ['sql', 'hogql', 'hogsql', 'query editor'],
         sceneKey: 'SQLEditor',
@@ -3307,7 +3452,7 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
         iconType: 'conversations',
         iconColor: ['var(--color-product-support-light)', 'var(--color-product-support-dark)'] as FileSystemIconColor,
         sceneKey: 'SupportTickets',
-        sceneKeys: ['SupportTickets', 'SupportTicketDetail', 'SupportSettings', 'MyTickets'],
+        sceneKeys: ['SupportOverview', 'SupportTickets', 'SupportTicketDetail', 'SupportSettings', 'MyTickets'],
     },
     {
         path: 'Surveys',
@@ -3318,45 +3463,9 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
         searchKeywords: ['feedback', 'nps', 'csat', 'polls'],
         searchTabs: [{ name: 'Notifications', href: urls.surveys('notifications') }],
         iconType: 'survey',
-        iconColor: ['var(--color-product-surveys-light)'] as FileSystemIconColor,
+        iconColor: ['var(--color-product-surveys-light)', 'var(--color-product-surveys-dark)'] as FileSystemIconColor,
         sceneKey: 'Surveys',
         sceneKeys: ['Survey', 'Surveys'],
-    },
-    {
-        path: 'Taggers',
-        intents: [ProductKey.AI_OBSERVABILITY],
-        category: ProductItemCategory.AI_ENGINEERING,
-        type: 'llm_tags',
-        iconType: 'llm_tags' as FileSystemIconType,
-        iconColor: ['var(--color-product-llm-tags-light)', 'var(--color-product-llm-tags-dark)'],
-        href: urls.aiObservabilityTags(),
-        searchKeywords: ['llm tags', 'auto-tagging'],
-        flag: FEATURE_FLAGS.LLM_ANALYTICS_TAGS,
-        tags: ['alpha'],
-        sceneKey: 'AIObservabilityTags',
-        sceneKeys: [
-            'AIObservability',
-            'AIObservabilityTrace',
-            'AIObservabilitySession',
-            'AIObservabilityUsers',
-            'AIObservabilityPlayground',
-            'AIObservabilityDatasets',
-            'AIObservabilityDataset',
-            'AIObservabilityEvaluations',
-            'AIObservabilityScorers',
-            'AIObservabilityScorer',
-            'AIObservabilityOfflineExperiments',
-            'AIObservabilityOfflineExperiment',
-            'AIObservabilityOfflineScorerHistory',
-            'AIObservabilityEvaluation',
-            'AIObservabilityEvaluationTemplates',
-            'AIObservabilityTags',
-            'AIObservabilityTag',
-            'AIObservabilityPrompts',
-            'AIObservabilityPrompt',
-            'AIObservabilityClusters',
-            'AIObservabilityCluster',
-        ],
     },
     {
         path: 'Tasks',
@@ -3415,7 +3524,9 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
             'Broadcast',
             'Transactional',
             'TransactionalEmailLogEntry',
+            'TransactionalCodeEmail',
             'WorkflowsEmailDomain',
+            'WorkflowsAdventCalendar',
         ],
     },
     {
@@ -3459,7 +3570,10 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
         intents: [ProductKey.WEB_ANALYTICS],
         category: ProductItemCategory.ANALYTICS,
         iconType: 'web_analytics',
-        iconColor: ['var(--color-product-web-analytics-light)'] as FileSystemIconColor,
+        iconColor: [
+            'var(--color-product-web-analytics-light)',
+            'var(--color-product-web-analytics-dark)',
+        ] as FileSystemIconColor,
         href: urls.webAnalytics(),
         searchKeywords: ['traffic', 'pageviews', 'visitors', 'bounce rate', 'referrers'],
         searchTabs: [
@@ -3473,12 +3587,7 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
                 flag: FEATURE_FLAGS.WEB_ANALYTICS_CONTENT_AUTOPILOT,
             },
             {
-                name: 'Bots',
-                href: urls.webAnalyticsBotAnalytics(),
-                flag: FEATURE_FLAGS.WEB_ANALYTICS_CONTENT_AUTOPILOT,
-            },
-            {
-                name: 'Search & AI',
+                name: 'AI traffic',
                 href: urls.webAnalyticsPagePerformance(),
                 flag: FEATURE_FLAGS.WEB_ANALYTICS_PAGE_PERFORMANCE,
             },
@@ -3527,7 +3636,10 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
         type: 'workflows',
         category: ProductItemCategory.MESSAGING,
         iconType: 'workflows',
-        iconColor: ['var(--color-product-workflows-light)'] as FileSystemIconColor,
+        iconColor: [
+            'var(--color-product-workflows-light)',
+            'var(--color-product-workflows-dark)',
+        ] as FileSystemIconColor,
         sceneKey: 'Workflows',
         sceneKeys: [
             'Workflows',
@@ -3537,7 +3649,9 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
             'Broadcast',
             'Transactional',
             'TransactionalEmailLogEntry',
+            'TransactionalCodeEmail',
             'WorkflowsEmailDomain',
+            'WorkflowsAdventCalendar',
         ],
     },
 ]
@@ -3681,6 +3795,7 @@ export const getTreeItemsMetadata = (): FileSystemImport[] => [
         ],
         sceneKey: 'Models',
         sceneKeys: ['Models'],
+        hiddenWhenFlags: [FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE],
     },
     {
         path: 'Property definitions',
@@ -3741,6 +3856,16 @@ export const getTreeItemsMetadata = (): FileSystemImport[] => [
         ],
         sceneKey: 'Sources',
         sceneKeys: ['Sources'],
+    },
+    {
+        path: 'Tags',
+        category: 'Schema',
+        iconType: 'tag',
+        href: urls.tagDefinitions(),
+        flag: FEATURE_FLAGS.TAG_MANAGEMENT,
+        requiresOrganizationAdmin: true,
+        searchKeywords: ['labels', 'merge', 'rename'],
+        sceneKeys: [],
     },
     {
         path: `Transformations`,

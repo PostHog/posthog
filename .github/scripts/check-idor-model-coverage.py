@@ -160,6 +160,9 @@ def get_scoped_models() -> tuple[dict[str, set[str]], set[str], set[str], set[st
         "DigestRun",
         "RoutingRun",
         "RoutingRunOwner",
+        "BroadcastRequest",
+        "BroadcastRequestDelivery",
+        "BroadcastRequestParticipant",
         # --- Accessed via parent FK (no direct team-scoped lookup needed) ---
         "AlertSubscription",
         "Approval",
@@ -172,6 +175,10 @@ def get_scoped_models() -> tuple[dict[str, set[str]], set[str], set[str], set[st
         # never by user-supplied CommentSlackThread id through an API. Fail-closed via
         # TeamScopedManager (TeamScopedRootMixin) on top.
         "CommentSlackThread",
+        # Watch rows for a DAG node. The watch and unwatch actions resolve the node from the URL
+        # first and write the row through it, and no endpoint takes a user-supplied row id.
+        # Fail-closed via TeamScopedManager (TeamScopedRootMixin) on top.
+        "NodeSubscription",
         "EndpointVersion",
         "ErrorTrackingIssueAssignment",
         "StreamlitAppVersion",
@@ -327,6 +334,7 @@ def get_scoped_models() -> tuple[dict[str, set[str]], set[str], set[str], set[st
         "Team",
         "User",
         # --- Instance-level config ---
+        "CIMDProvisioningReview",  # one row per self-registered OAuth partner app, read only by staff
         "DeletionRunLog",  # one row per deletion Dagster run, across all teams
         "AsyncMigration",
         "AsyncMigrationError",
@@ -334,6 +342,7 @@ def get_scoped_models() -> tuple[dict[str, set[str]], set[str], set[str], set[st
         "DevStackImageTarget",
         "DevStackImageAttempt",
         "License",
+        "SandboxSenderTenantState",
         # --- Deprecated ---
         "Prompt",
         "PromptSequence",
@@ -351,6 +360,8 @@ def get_scoped_models() -> tuple[dict[str, set[str]], set[str], set[str], set[st
         "MCPRankingRun",  # one scoring pass over the global registry index
         "MCPRankingScore",  # per-server score of an MCPRankingRun (scoped via the run/catalog rows)
         "EmailHardBounce",  # instance-global email addresses that do not exist, written from hard bounces
+        "SeasonalCampaign",  # instance-global seasonal checklist that staff write in Django admin
+        "SeasonalCampaignItem",  # items of a SeasonalCampaign (scoped via the catalog row)
         # --- Special (has source_team + destination_team, not a plain team) ---
         "ResourceTransfer",
         # --- Organization-scoped (correctly above team level) ---
@@ -369,6 +380,7 @@ def get_scoped_models() -> tuple[dict[str, set[str]], set[str], set[str], set[st
         "LinkedIdentityProviderConfig",
         "IdJagIdentity",
         # --- User-scoped (cross-tenant by design) ---
+        "IdentityProviderEmailVerification",
         "NotificationViewed",
         "SCIMProvisionedUser",
         "SCIMRequestLog",
@@ -379,6 +391,7 @@ def get_scoped_models() -> tuple[dict[str, set[str]], set[str], set[str], set[st
         "GlobalRateLimitThresholdConfig",
         "MessagingRecord",
         "UserActivitySummaryQueueCursor",  # one global read position per input source, no rows of a team
+        "MailgunDomainRegistration",  # sending domains this region added to the shared Mailgun account; outlives teams
     }
 
     # Baseline violations — these models SHOULD have team_id but don't yet.
@@ -404,7 +417,6 @@ def get_scoped_models() -> tuple[dict[str, set[str]], set[str], set[str], set[st
         "ExternalDataSourceRevenueAnalyticsConfig",  # via ExternalDataSource
         "FeatureFlagDashboards",  # via FeatureFlag
         "FeatureFlagEvaluationContext",  # via FeatureFlag
-        "FeatureFlagRoleAccess",  # via FeatureFlag
         "HeatmapSnapshot",  # via SavedHeatmap
         "LLMSkillFile",  # via LLMSkill
         "LogsAlertCheck",  # via LogsAlertConfiguration

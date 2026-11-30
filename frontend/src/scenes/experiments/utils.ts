@@ -53,9 +53,9 @@ import type {
     ExperimentFeatureFlagInputApi,
     ExperimentToSavedMetricApi,
 } from 'products/experiments/frontend/generated/api.schemas'
+import type { SharedMetric } from 'products/experiments/frontend/scenes/sharedMetricLogic'
 
 import { EXPOSURE_DEFAULT_EVENT, resolvedExposureEvent } from './exposureContract'
-import { SharedMetric } from './SharedMetrics/sharedMetricLogic'
 
 const MULTIPLE_VARIANT_WARNING_THRESHOLD = 0.5 // on the 0-100 scale (0.5 = 0.5%)
 
@@ -596,14 +596,6 @@ export function seriesToExposureConfig(series: SeriesNode[]): ExperimentEventExp
         }
     }
     return undefined
-}
-
-export function experimentHasQuantileMetric(experiment: Experiment): boolean {
-    return [
-        ...(experiment.metrics ?? []),
-        ...(experiment.metrics_secondary ?? []),
-        ...(experiment.saved_metrics ?? []).map((savedMetric: { query?: ExperimentMetric }) => savedMetric.query),
-    ].some((metric) => metric?.kind === NodeKind.ExperimentMetric && isExperimentQuantileMetric(metric))
 }
 
 // The backend accepts quantile levels from 0.01 to 0.99.

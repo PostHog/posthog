@@ -89,11 +89,6 @@ capabilities:
         requires: [core_infra]
         docker_profiles: []
 
-    llm_gateway:
-        description: 'LLM gateway for AI features'
-        requires: [core_infra]
-        docker_profiles: []
-
     agent_proxy:
         description: 'Agent proxy streaming service for live task-run streaming (Tasks product)'
         requires: [core_infra]
@@ -131,14 +126,17 @@ capabilities:
         docker_profiles: []
 
     # Node.js capability groups - control which consumers run to reduce event loop contention
+    # The CDP groups run CyclotronV2 workers, which poll cyclotron_jobs in the
+    # cyclotron_node database. Requiring cyclotron pulls in migrate-cyclotron;
+    # without it the table never exists and the workers error in a loop.
     nodejs_cdp:
         description: 'Node.js CDP - destinations, webhooks, and realtime alerts'
-        requires: [event_ingestion]
+        requires: [event_ingestion, cyclotron]
         docker_profiles: []
 
     nodejs_cdp_workflows:
         description: 'Node.js CDP + Workflows - full CDP with HogFlow workflow automation'
-        requires: [event_ingestion]
+        requires: [event_ingestion, cyclotron]
         docker_profiles: []
 
     nodejs_realtime_cohorts:
@@ -299,7 +297,7 @@ intents:
         capabilities:
             [
                 event_ingestion,
-                llm_gateway,
+                ai_gateway,
                 embedding_service,
                 property_definitions,
                 property_values,
@@ -310,7 +308,7 @@ intents:
     mcp_analytics:
         description: 'MCP analytics intent clustering and session summarisation'
         capabilities:
-            [event_ingestion, llm_gateway, embedding_service, property_definitions, property_values, temporal_workflows]
+            [event_ingestion, ai_gateway, embedding_service, property_definitions, property_values, temporal_workflows]
 
     web_analytics:
         description: 'Web analytics, traffic analysis, and heatmaps'
@@ -364,7 +362,7 @@ intents:
         capabilities:
             [
                 event_ingestion,
-                llm_gateway,
+                ai_gateway,
                 embedding_service,
                 opensearch_search,
                 property_definitions,
@@ -375,7 +373,7 @@ intents:
 
     tasks:
         description: 'Tasks: agent task runs and orchestration'
-        capabilities: [event_ingestion, llm_gateway, celery_workers, celery_scheduler, temporal_workflows, agent_proxy]
+        capabilities: [event_ingestion, ai_gateway, celery_workers, celery_scheduler, temporal_workflows, agent_proxy]
 
     logs:
         description: 'Log aggregation and viewing'
@@ -435,7 +433,7 @@ intents:
 
     desktop:
         description: 'PostHog Desktop app (Electron) with local task runs'
-        capabilities: [desktop_app, temporal_workflows, agent_proxy, llm_gateway]
+        capabilities: [desktop_app, temporal_workflows, agent_proxy, ai_gateway]
 
 # Always-required processes regardless of intent
 # This is the core stack needed for any development
@@ -456,6 +454,7 @@ always_required:
     - nodejs
     - capture
     - feature-flags
+    - flags-cache-builder
     - hypercache-server
     - property-defs-rs
     - personhog-replica

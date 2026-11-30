@@ -1,4 +1,5 @@
 import string
+import dataclasses
 from collections.abc import Callable
 from datetime import date, datetime
 from typing import Any, Optional, cast
@@ -14,17 +15,27 @@ from posthog.hogql.constants import SQL_TARGET_DIALECTS, HogQLDialect
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database
 from posthog.hogql.database.direct_clickhouse_table import DirectClickHouseTable
-from posthog.hogql.database.models import FunctionCallTable, LazyTable, SavedQuery, StringJSONDatabaseField, Table
+from posthog.hogql.database.models import (
+    DateDatabaseField,
+    DateTimeDatabaseField,
+    FunctionCallTable,
+    LazyTable,
+    SavedQuery,
+    StringJSONDatabaseField,
+    Table,
+)
 from posthog.hogql.database.s3_table import (
     DataWarehouseTable as HogQLDataWarehouseTable,
     S3Table,
 )
+from posthog.hogql.database.schema.document_embeddings import DocumentEmbeddingsTable, ModelSpecificEmbeddingTable
 from posthog.hogql.database.schema.duckdb_table_functions import (
     build_opaque_function_call_table,
     is_dangerous_table_function,
 )
 from posthog.hogql.database.schema.events import EventsTable
 from posthog.hogql.database.schema.events_with_flag_calls import EventsWithFlagCallsTable
+from posthog.hogql.database.schema.flag_evaluations import FlagEvaluationsTable
 from posthog.hogql.database.schema.log_entries import (
     BatchExportLogEntriesTable,
     LogEntriesTable,
@@ -37,15 +48,19 @@ from posthog.hogql.errors import (
     ImpossibleASTError,
     NotImplementedError,
     QueryError,
+    ResolutionCycleError,
+    ResolutionDepthExceededError,
     ResolutionError,
 )
-from posthog.hogql.escape_sql import safe_identifier
+from posthog.hogql.escape_sql import quote_hogql_identifier, safe_identifier
 from posthog.hogql.functions import find_hogql_posthog_function
 from posthog.hogql.functions.action import matches_action
+from posthog.hogql.functions.clickhouse.conversions import NUMERIC_CONVERSION_ALIASES
 from posthog.hogql.functions.cohort import cohort_query_node
 from posthog.hogql.functions.core import validate_function_args
 from posthog.hogql.functions.explain_csp_report import explain_csp_report
 from posthog.hogql.functions.mapping import HOGQL_CLICKHOUSE_FUNCTIONS
+from posthog.hogql.functions.posthog import BOT_DETECTION_FUNCTIONS
 from posthog.hogql.functions.prompt_jev import PromptJevCall, is_decision_call
 from posthog.hogql.functions.recording_button import recording_button
 from posthog.hogql.functions.sparkline import sparkline
@@ -73,7 +88,7 @@ from posthog.hogql.resolver_utils import (
     suggested_field_fix,
     zero_argument_function_call,
 )
-from posthog.hogql.transforms.flag_calls_from_flag_evaluations import swap_flag_calls, swaps_flag_calls
+from posthog.hogql.transforms.flag_calls_from_flag_evaluations import FlagCallScope, swap_flag_calls, swaps_flag_calls
 from posthog.hogql.transforms.grouped_clauses import raise_on_whole_document_grouping
 from posthog.hogql.transforms.trino.persons import (
     lower_trino_table,
@@ -114,6 +129,14 @@ _UUID_GUARDED_COMPARE_OPS = (
     ast.CompareOperationOp.GlobalNotIn,
 )
 
+_DATE_GUARDED_COMPARE_OPS = (
+    *_UUID_GUARDED_COMPARE_OPS,
+    ast.CompareOperationOp.Lt,
+    ast.CompareOperationOp.LtEq,
+    ast.CompareOperationOp.Gt,
+    ast.CompareOperationOp.GtEq,
+)
+
 
 def _canonical_uuid(value: str) -> str | None:
     """The canonical dashed-hex form ClickHouse can parse, or None if the value isn't a UUID at all.
@@ -128,6 +151,16 @@ def _canonical_uuid(value: str) -> str | None:
         return None
 
 
+def _compared_field_name(node: ast.Expr) -> str | None:
+    """The field as it would be written in HogQL, quoted where needed, such as `Ordered At`."""
+    # The resolver wraps each field it resolves in a hidden alias that carries the field's name.
+    if isinstance(node, ast.Alias):
+        return quote_hogql_identifier(node.alias)
+    if isinstance(node, ast.Field):
+        return ".".join(str(part) if isinstance(part, int) else quote_hogql_identifier(part) for part in node.chain)
+    return None
+
+
 def _string_constants(node: ast.Expr) -> list[ast.Constant]:
     if isinstance(node, ast.Constant):
         return [node] if isinstance(node.value, str) else []
@@ -140,11 +173,17 @@ def _string_constants(node: ast.Expr) -> list[ast.Constant]:
 # re-executed per shard of a distributed outer scan: sharded tables, and tables on another
 # cluster (log_entries is a Distributed over the aux cluster, so a plain IN makes every shard
 # of the outer query issue its own remote read against aux).
-_GLOBAL_IN_TABLES: tuple[type, ...] = (EventsTable, LogEntriesTable)
+_GLOBAL_IN_TABLES: tuple[type, ...] = (
+    EventsTable,
+    FlagEvaluationsTable,
+    LogEntriesTable,
+    ModelSpecificEmbeddingTable,
+)
 _GLOBAL_IN_LAZY_TABLES: tuple[type, ...] = (
     ReplayConsoleLogsLogEntriesTable,
     BatchExportLogEntriesTable,
     EventsWithFlagCallsTable,
+    DocumentEmbeddingsTable,
 )
 
 
@@ -275,7 +314,15 @@ def resolve_types_from_table(
     expr: ast.Expr, table_chain: list[str], context: HogQLContext, dialect: HogQLDialect
 ) -> ast.Expr:
     scope = resolve_table_scope(table_chain, context, dialect)
-    return resolve_types(expr, context, dialect, [scope])
+    return resolve_types(expr, context, dialect, [scope], resolver_factory=_signature_typing_resolver)
+
+
+def _signature_typing_resolver(
+    context: HogQLContext, dialect: HogQLDialect, scopes: Optional[list[ast.SelectQueryType]]
+) -> "Resolver":
+    resolver = Resolver(scopes=scopes, context=context, dialect=dialect)
+    resolver.type_posthog_calls_by_signature = True
+    return resolver
 
 
 ResolverFactory = Callable[
@@ -339,7 +386,7 @@ def _select_type_columns(
     return list(select_type.columns.items())
 
 
-def _unify_select_set_columns(
+def unify_select_set_columns(
     select_types: list[ast.SelectQueryType | ast.SelectSetQueryType],
     dialect: HogQLDialect,
     context: HogQLContext,
@@ -481,6 +528,8 @@ class Resolver(CloningVisitor):
         context: HogQLContext,
         dialect: HogQLDialect = "clickhouse",
         scopes: Optional[list[ast.SelectQueryType]] = None,
+        *,
+        initial_view_name: str | None = None,
     ):
         super().__init__()
         # Each SELECT query creates a new scope (type). Store all of them in a list as we traverse the tree.
@@ -488,9 +537,14 @@ class Resolver(CloningVisitor):
         self.ctes: dict[str, ast.CTE] = {}
         self.current_view_depth: int = 0
         self._compilation_budget = compilation_budget.get() or CompilationBudget()
-        self._resolving_saved_views: set[str] = set()
+        # Seed unsaved queries so a body that reads its own name is a cycle.
+        self.initial_view_name = initial_view_name
+        self._resolving_saved_views: set[str] = {initial_view_name} if initial_view_name else set()
+        # SelectSetQuery has no `view_name`, so track the source view by object identity.
+        self.union_view_name_by_id: dict[int, str] = {}
         self._pending_saved_view: str | None = None
         self.swap_flag_calls_in_views = False
+        self.type_posthog_calls_by_signature = False
         # The unresolved body that the flag call swap chose for each view, by the CTEs in scope where it was read. A
         # CTE's body can change the swap's decision, so the key holds each CTE's text. The text stays the same when
         # the resolver visits the same CTE again and builds a new node for it.
@@ -507,6 +561,7 @@ class Resolver(CloningVisitor):
         self._synthetic_using_join_aliases: set[str] = set()
         # Re-entrancy guard for argument-duplicating bot-lookup macros (see _expand_duplicating_macro).
         self._inside_posthog_macro_expansion: bool = False
+        self._inside_insight_selection: bool = False
         # Marks whether the outermost SELECT has been entered. Used to keep a top-level `SELECT *`
         # on a direct-connection table literal (so the external server expands the star); nested and
         # CTE-body stars still expand to explicit columns so enclosing queries can read them.
@@ -564,7 +619,7 @@ class Resolver(CloningVisitor):
         ]
         result.type = ast.SelectSetQueryType(
             types=select_types,  # type: ignore[arg-type]
-            columns=_unify_select_set_columns(select_types, self.dialect, self.context, result.select_queries()),  # type: ignore[arg-type]
+            columns=unify_select_set_columns(select_types, self.dialect, self.context, result.select_queries()),  # type: ignore[arg-type]
         )
 
         self.ctes = parent_ctes
@@ -966,6 +1021,8 @@ class Resolver(CloningVisitor):
                     first_type.columns = {
                         new_name: initial.select[i].type or ast.UnknownType() for i, new_name in enumerate(node.columns)
                     }
+                    if cte_expr.type.columns:
+                        cte_expr.type.columns = dict(zip(node.columns, cte_expr.type.columns.values()))
 
         if node.using_key is not None:
             if node.columns:
@@ -1459,6 +1516,15 @@ class Resolver(CloningVisitor):
             self.join_sources.record_copied_tree(copy, node)
         return copy
 
+    def _check_saved_view_expansion(self, view_name: str) -> None:
+        """Refuses to expand a view that is already being resolved, or one nested past the hard depth limit."""
+        if view_name in self._resolving_saved_views:
+            raise ResolutionCycleError(view_name, initial_view=self.initial_view_name)
+        if self.current_view_depth >= MAX_VIEW_DEPTH:
+            raise ResolutionDepthExceededError(
+                self.current_view_depth + 1, MAX_VIEW_DEPTH, initial_view=self.initial_view_name
+            )
+
     def _swap_flag_calls_in_view_body(
         self, body: ast.SelectQuery | ast.SelectSetQuery, view_name: str
     ) -> ast.SelectQuery | ast.SelectSetQuery:
@@ -1502,7 +1568,9 @@ class Resolver(CloningVisitor):
                 self.join_sources = outer_join_sources
             return resolved
 
-        chosen_body = swap_flag_calls(body, self.context, resolve, view_name=view_name).source
+        chosen_body = swap_flag_calls(
+            body, self.context, resolve, scope=FlagCallScope.view(view_name), enclosing_ctes=self.ctes
+        ).source
         self._flag_call_view_bodies[key] = chosen_body
         return clone_expr(chosen_body)
 
@@ -1610,12 +1678,7 @@ class Resolver(CloningVisitor):
                 database_table = lower_trino_table(database_table, self.context)
 
             if isinstance(database_table, SavedQuery):
-                if database_table.name in self._resolving_saved_views:
-                    raise QueryError(f"Circular dependency detected in view '{database_table.name}'")
-                if self.current_view_depth >= MAX_VIEW_DEPTH:
-                    raise QueryError(
-                        f"Query exceeds the limit of {MAX_VIEW_DEPTH} nested saved views. Reduce the view nesting depth."
-                    )
+                self._check_saved_view_expansion(database_table.name)
                 view_query = str(database_table.query)
                 self._compilation_budget.expand_view(view_query)
                 view_body = parse_select(view_query)
@@ -1633,16 +1696,30 @@ class Resolver(CloningVisitor):
 
             if isinstance(database_table, LazyTable):
                 if isinstance(database_table, PersonsTable):
-                    # Promotion moves predicates before resolution, so preserve their CTE bindings first.
-                    if node.constraint is not None:
-                        CteReferenceBinder(set(self.ctes)).visit(node.constraint)
-                    # Check for inlineable exprs in the join on the persons table
                     database_table = database_table.create_new_table_with_filter(node)
+                    # The held copy is resolved later, outside this scope, so bind its CTE references now.
+                    if database_table.filter is not None:
+                        self.context.holds_join_filters = True
+                        CteReferenceBinder(set(self.ctes)).visit(database_table.filter)
                 node_table_type: ast.TableType | ast.LazyTableType = ast.LazyTableType(table=database_table)
 
             else:
                 assert isinstance(database_table, ast.Table)
                 node_table_type = ast.TableType(table=database_table)
+
+            for scope_alias, scope_type in scope.tables.items():
+                # An unaliased scan of a non-lazy table prints as its bare table name. `FROM posthog.events JOIN
+                # events` would print both scans as `events`. ClickHouse then cannot tell them apart.
+                if (
+                    isinstance(scope_type, ast.TableType)
+                    and scope_type == node_table_type
+                    and scope_alias != table_alias
+                    and database_table.to_printed_clickhouse(self.context) == table_alias
+                ):
+                    raise QueryError(
+                        f'"{self._get_scope_table_names(scope)[scope_alias]}" and "{".".join(table_name_chain)}" '
+                        "read the same table. Give one of them an alias."
+                    )
 
             if isinstance(database_table, HogQLDataWarehouseTable) and database_table.table_id is not None:
                 self._record_warehouse_sync_warnings(database_table.table_id)
@@ -1675,7 +1752,14 @@ class Resolver(CloningVisitor):
                 node_type = ast.ColumnAliasedTableType(
                     alias=table_alias, table_type=node_table_type, alias_to_original=alias_to_original
                 )
-            elif table_alias != table_name_alias or isinstance(database_table, FunctionCallTable):
+            elif (
+                table_alias != table_name_alias
+                or isinstance(database_table, FunctionCallTable)
+                # `persons` and `posthog.persons` resolve to the same table, and their types compare equal.
+                # `get_alias_for_table_type` returns the first scope entry with an equal type. Without an alias,
+                # the second scan prints with the first scan's name.
+                or node_table_type in scope.tables.values()
+            ):
                 node_type = ast.TableAliasType(alias=table_alias, table_type=node_table_type)
             else:
                 node_type = node_table_type
@@ -1768,6 +1852,8 @@ class Resolver(CloningVisitor):
                 if view_name is not None:
                     self.current_view_depth -= 1
                     self._resolving_saved_views.remove(view_name)
+            if view_name is not None and isinstance(node.table, ast.SelectSetQuery):
+                self.union_view_name_by_id[id(node.table)] = view_name
 
             # Remap column names if column_aliases is provided (e.g. AS v(id, name))
             if node.column_aliases and node.table.type:
@@ -1980,7 +2066,7 @@ class Resolver(CloningVisitor):
             index += 1
         alias = f"__using_join_{index}"
         self._synthetic_using_join_aliases.add(alias)
-        return alias
+        return scope.register_implicit_table_alias(alias)
 
     def _synthesize_join_alias(self, scope: ast.SelectQueryType, node: ast.JoinExpr) -> str:
         """Alias a joined sub-select because ClickHouse requires a name for it."""
@@ -1994,7 +2080,7 @@ class Resolver(CloningVisitor):
         index = 1
         while f"__join_{index}" in reserved_aliases:
             index += 1
-        return f"__join_{index}"
+        return scope.register_implicit_table_alias(f"__join_{index}")
 
     def _using_constraint_column_names(self, constraint: ast.JoinConstraint) -> list[str]:
         exprs = constraint.expr.exprs if isinstance(constraint.expr, ast.Tuple) else [constraint.expr]
@@ -2207,6 +2293,10 @@ class Resolver(CloningVisitor):
             node = self._copy(node)
             node.name = "toDate"
 
+        if node.name in NUMERIC_CONVERSION_ALIASES:
+            node = self._copy(node)
+            node.name = NUMERIC_CONVERSION_ALIASES[node.name]
+
         # Expand *COLUMNS(...) in function arguments
         expanded_args: list[ast.Expr] = []
         has_spread = False
@@ -2226,6 +2316,12 @@ class Resolver(CloningVisitor):
                 end=node.end,
             )
 
+        declared_return_type = self._declared_posthog_return_type(node.name)
+        if declared_return_type is not None:
+            node = super().visit_call(node)
+            node.type = ast.CallType(name=node.name, arg_types=[], return_type=declared_return_type)
+            return node
+
         if func_meta := find_hogql_posthog_function(node.name):
             validate_function_args(node.args, func_meta.min_args, func_meta.max_args, node.name)
 
@@ -2244,6 +2340,21 @@ class Resolver(CloningVisitor):
                 return self.visit(
                     matches_action(node=node, args=node.args, context=self.context, events_alias=events_alias)
                 )
+            if node.name == "matchesInsight":
+                from posthog.hogql.functions.insight import (
+                    matches_insight,  # noqa: PLC0415 -- keeps query schemas off Django's startup path
+                )
+
+                if self._inside_insight_selection:
+                    raise QueryError("Insight selections cannot contain another insight selection")
+                events_alias, _ = self._get_events_table_current_scope()
+                if events_alias is None:
+                    raise QueryError("matchesInsight can only be used with the events table")
+                self._inside_insight_selection = True
+                try:
+                    return self.visit(matches_insight(node, self.context, events_alias))
+                finally:
+                    self._inside_insight_selection = False
             if node.name == "getSurveyResponse":
                 return self.visit(
                     get_survey_response(node=node, args=node.args, use_new_schema=self.context.uses_new_events_schema())
@@ -2354,6 +2465,14 @@ class Resolver(CloningVisitor):
             return_type=return_type,
         )
         return node
+
+    def _declared_posthog_return_type(self, name: str) -> ConstantType | None:
+        if not self.type_posthog_calls_by_signature or name not in BOT_DETECTION_FUNCTIONS:
+            return None
+        meta = find_hogql_posthog_function(name)
+        if meta is None or not meta.signatures:
+            return None
+        return dataclasses.replace(meta.signatures[0][1])
 
     def _is_higher_order_array_call(self, node: ast.Call) -> bool:
         return (
@@ -2752,9 +2871,15 @@ class Resolver(CloningVisitor):
                         expression = ast.Call(name="tupleElement", args=[expression, ast.Constant(value=member)])
                     return self.visit(expression)
             if next_chain == "..":  # only support one level of ".."
-                previous_types.pop()
-                previous_types.pop()
-                loop_type = previous_types[-1]
+                del previous_types[-2:]
+                if previous_types:
+                    loop_type = previous_types[-1]
+                elif isinstance(loop_type, ast.VirtualTableType):
+                    loop_type = loop_type.table_type
+                else:
+                    raise QueryError(f"Cannot use '..' after '{'.'.join(str(c) for c in resolved_chain)}'")
+                if not chain_to_parse:
+                    raise QueryError("Expected a field after '..'")
                 next_chain = chain_to_parse.pop(0)
 
             try:
@@ -2824,6 +2949,11 @@ class Resolver(CloningVisitor):
                 type=ast.FieldAliasType(alias=property_alias, type=node.type),
             )
 
+        return node
+
+    def visit_property_access(self, node: ast.PropertyAccess):
+        node = super().visit_property_access(node)
+        node.type = ast.StringType(nullable=True)
         return node
 
     def visit_array_access(self, node: ast.ArrayAccess):
@@ -2958,6 +3088,7 @@ class Resolver(CloningVisitor):
         node = super().visit_compare_operation(node)
         node.type = ast.BooleanType(nullable=False)
         self._raise_on_invalid_uuid_literal(node)
+        self._raise_on_invalid_date_literal(node)
 
         if (
             USE_GLOBAL_JOINS
@@ -3030,6 +3161,51 @@ class Resolver(CloningVisitor):
                     f"{constant.value!r} can never match {subject}, which holds UUIDs.{detail} "
                     f"Enter a full UUID, like '0198a4c2-8b3d-7e50-b4a1-2f9c6d8e0a1b'."
                 )
+
+    def _raise_on_invalid_date_literal(self, node: ast.CompareOperation) -> None:
+        """An empty or blank string compared against a Date or DateTime column fails the whole query
+        at execution time with ClickHouse's CANNOT_PARSE_DATE or CANNOT_PARSE_DATETIME. Other text is
+        left to ClickHouse, which parses DateTime best effort and accepts forms such as 'December'.
+
+        Only the ClickHouse dialect is checked. A direct query is resolved as HogQL and then runs on
+        its own database, such as Postgres.
+
+        Only table columns are checked. A property typed as DateTime is compared as text by a later
+        transform, so `properties.signed_up_at = ''` is valid and must not be rejected here."""
+        if self.dialect != "clickhouse":
+            return
+        if node.op not in _DATE_GUARDED_COMPARE_OPS:
+            return
+        for date_side, literal_side in ((node.left, node.right), (node.right, node.left)):
+            holds = self._date_column_values(date_side)
+            if holds is None:
+                continue
+            for constant in _string_constants(literal_side):
+                if constant.value.strip():
+                    continue
+                field_name = _compared_field_name(date_side)
+                subject = f"'{field_name}'" if field_name else "this column"
+                null_check = f"{field_name} IS NOT NULL" if field_name else "an IS NOT NULL check"
+                raise QueryError(
+                    f"{constant.value!r} can never match {subject}, which holds {holds}. "
+                    f"Compare it to a date, like '2026-01-31'. To skip empty values, use {null_check}."
+                )
+
+    def _date_column_values(self, node: ast.Expr) -> str | None:
+        field_type = node.type
+        while isinstance(field_type, ast.FieldAliasType):
+            field_type = field_type.type
+        if not isinstance(field_type, ast.FieldType):
+            return None
+        try:
+            database_field = field_type.resolve_database_field(self.context)
+        except Exception:
+            return None
+        if isinstance(database_field, DateTimeDatabaseField):
+            return "dates and times"
+        if isinstance(database_field, DateDatabaseField):
+            return "dates"
+        return None
 
     def _resolves_to_uuid(self, node: ast.Expr) -> bool:
         if node.type is None or isinstance(node, ast.Constant):
@@ -3163,6 +3339,7 @@ class Resolver(CloningVisitor):
             self._record_saved_query_read(database_table.id, is_user_view=type(database_table) is SavedQuery)
         elif isinstance(database_table, S3Table) and database_table.saved_query_id is not None:
             self._record_saved_query_read(database_table.saved_query_id, is_user_view=True)
+            self.context.materialized_saved_query_ids.add(database_table.saved_query_id)
         elif isinstance(database_table, S3Table) and database_table.table_id is not None:
             self.context.referenced_warehouse_table_ids.add(database_table.table_id)
             self._record_direct_read(database_table.table_id)

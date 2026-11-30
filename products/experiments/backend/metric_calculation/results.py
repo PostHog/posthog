@@ -28,8 +28,9 @@ row up with `.get()` on that key. While the constraint holds, no two rows tie, s
 
 Every write looks the row up on `(experiment, metric_uuid, query_to)` and stores the fingerprint as an updated
 field. A row that holds the window under another fingerprint is therefore updated in place, and no write can
-violate the unique constraint or create a second row for a window. A daily failure is the exception: it leaves a
-completed row under another fingerprint in place, because it has no result to replace that row with.
+violate the unique constraint or create a second row for a window. A failure is the exception: it leaves a
+completed row under another fingerprint in place, because it has no result to replace that row with. A recalculation
+failure also leaves a completed row under its own key in place, and the run keeps the failure in its `metric_errors`.
 
 Every query filters on the experiment first, so the `(experiment, metric_uuid, query_to)` indexes serve it.
 """
@@ -42,7 +43,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from django.db import transaction
-from django.db.models import BooleanField, Case, F, Q, QuerySet, Value, When
+from django.db.models import BooleanField, Case, F, Func, JSONField, Q, QuerySet, Value, When
 from django.db.models.fields.json import KT, KeyTransform
 from django.db.models.functions import Least
 from django.utils import timezone as django_timezone
@@ -166,6 +167,23 @@ class ResultSummary:
     baseline_sum: str | None
     variant_results: tuple[dict[str, Any], ...]
     configuration_status: str = ExperimentResultConfigurationStatus.UNKNOWN
+
+
+@frozen
+class SignificanceHistory:
+    """Since when the stored results of one metric show each variant that the current result shows as significant."""
+
+    # When the data of the current result ends.
+    current_until: datetime
+    # By variant key: since when every result, up to the current one, shows the variant as significant. The time is
+    # the end of the data of the first result in that run. Only the variants that the current result shows as
+    # significant.
+    significant_since: Mapping[str, datetime]
+
+
+# The keys of the variants whose stored `significant` is true. A null means that validation stopped the analysis, so it
+# doesn't count as significant.
+_SIGNIFICANT_VARIANT_KEYS = "$.variant_results[*] ? (@.significant == true).key"
 
 
 @frozen
@@ -357,6 +375,46 @@ class MetricResultStore:
         rows = self._current_rows({self.experiment_id: calculation_config})
         return rows.values_list(F("data_until"), flat=True).first()
 
+    def significance_history(self, calculation_config: MetricCalculationConfig) -> SignificanceHistory | None:
+        """Since when the results of the metric show each variant that the current result shows as significant, or None
+        when it has no current result.
+
+        It reads the rows that `current_outcomes` picks the current result from, in the same order, so the first row is
+        the current result. The daily points and the recalculation runs both count, because the page has shown each of
+        them as the current result. A row whose variant isn't significant ends the run of that variant, and so does a
+        row without a result.
+        """
+        rows = (
+            self._outcome_rows({self.experiment_id: calculation_config})
+            .annotate(
+                until=F("data_until"),
+                significant_variants=Func(
+                    F("result"),
+                    Func(Value(_SIGNIFICANT_VARIANT_KEYS), template="%(expressions)s::jsonpath"),
+                    function="jsonb_path_query_array",
+                    output_field=JSONField(),
+                ),
+            )
+            .values_list("until", "significant_variants")
+        )
+        current_until: datetime | None = None
+        running: set[str] = set()
+        since: dict[str, datetime] = {}
+        # One query for the whole history, because Postgres reads the significant variants of every matching row before
+        # it sorts, so each page of a paged read would read them all again.
+        for until, significant_variants in rows:
+            significant = {key for key in significant_variants or () if isinstance(key, str)}
+            if current_until is None:
+                current_until, running = until, significant
+            running &= significant
+            if not running:
+                break
+            for key in running:
+                since[key] = until
+        if current_until is None:
+            return None
+        return SignificanceHistory(current_until=current_until, significant_since=since)
+
     def previous_completed(
         self, metric_uuid: str, fingerprints: Iterable[str], *, display_key: str | None, before: datetime
     ) -> ExperimentMetricResult | None:
@@ -422,7 +480,9 @@ class MetricResultStore:
         error_message: str,
         query_id: str | None,
     ) -> None:
-        """Store the failure of one metric of a recalculation run, unless the run is terminal or missing."""
+        """Store the failure of one metric of a recalculation run, unless the run is terminal or missing, or a completed
+        row holds the window. The caller records the failure in the run's `metric_errors` too, so the run reports it
+        even when the completed row stays."""
         self._record_for_run(
             recalculation_id,
             calculation_config,
@@ -489,7 +549,7 @@ class MetricResultStore:
             error_message=error_message,
             query_id=None,
             completed_at=None,
-            keep_completed_row_of_other_fingerprint=True,
+            replaces_completed_row_of_same_fingerprint=True,
         )
 
     def copy_into_sync_run(
@@ -583,7 +643,7 @@ class MetricResultStore:
         error_message: str | None,
         query_id: str | None,
         completed_at: datetime | None,
-        keep_completed_row_of_other_fingerprint: bool = False,
+        replaces_completed_row_of_same_fingerprint: bool = False,
     ) -> None:
         fields: dict[str, Any] = {
             "fingerprint": fingerprint,
@@ -604,12 +664,15 @@ class MetricResultStore:
             )
             if created:
                 return
-            if keep_completed_row_of_other_fingerprint and row.status == _COMPLETED and row.fingerprint != fingerprint:
+            replaces_completed_row = replaces_completed_row_of_same_fingerprint and row.fingerprint == fingerprint
+            if status == _FAILED and row.status == _COMPLETED and not replaces_completed_row:
                 logger.info(
-                    "Keeping a completed experiment metric result that another fingerprint holds",
+                    "Keeping a completed experiment metric result instead of a failure",
                     experiment_id=self.experiment_id,
                     metric_uuid=metric_uuid,
                     query_to=window,
+                    kept_fingerprint=row.fingerprint,
+                    failed_fingerprint=fingerprint,
                 )
                 return
             for name, value in fields.items():
@@ -624,6 +687,11 @@ class MetricResultStore:
     @staticmethod
     def _current_rows(config_by_experiment: Mapping[int, MetricCalculationConfig]) -> QuerySet[ExperimentMetricResult]:
         """For each experiment, the row that `current_outcomes` describes."""
+        return MetricResultStore._outcome_rows(config_by_experiment).distinct("experiment_id")
+
+    @staticmethod
+    def _outcome_rows(config_by_experiment: Mapping[int, MetricCalculationConfig]) -> QuerySet[ExperimentMetricResult]:
+        """For each experiment, the rows that `current_outcomes` picks from, the row it picks first."""
         filed_under_config = Q()
         under_current_settings = Q()
         for experiment_id, calculation_config in config_by_experiment.items():
@@ -648,7 +716,6 @@ class MetricResultStore:
                 F("completed_at").desc(nulls_last=True),
                 "-id",
             )
-            .distinct("experiment_id")
         )
 
     @staticmethod

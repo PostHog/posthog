@@ -8,11 +8,11 @@ import { LemonButton, LemonTable, LemonTableColumns, LemonTabs } from '@posthog/
 import { CodeSnippet, Language } from 'lib/components/CodeSnippet'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { humanFriendlyNumber } from 'lib/utils/numbers'
-import { ExperimentFunnelChart } from 'scenes/experiments/charts/funnel/ExperimentFunnelChart'
 import { experimentLogic } from 'scenes/experiments/experimentLogic'
 import { getMetricRecordingModes } from 'scenes/experiments/ExperimentView/experimentRecordingModes'
 import { VariantTag } from 'scenes/experiments/ExperimentView/VariantTag'
 import { viewRecordingsLinkabilityLogic } from 'scenes/experiments/viewRecordingsLinkabilityLogic'
+import { teamLogic } from 'scenes/teamLogic'
 
 import {
     CachedNewExperimentQueryResponse,
@@ -25,6 +25,8 @@ import {
     isExperimentRatioMetric,
 } from '~/queries/schema/schema-general'
 import { Experiment } from '~/types'
+
+import { ExperimentFunnelChart } from 'products/experiments/frontend/components/ExperimentFunnelChart/ExperimentFunnelChart'
 
 import {
     ExperimentVariantResult,
@@ -127,6 +129,7 @@ export function ResultDetails({
     surface?: ExperimentResultsSurface
 }): JSX.Element {
     const { featureFlags } = useValues(experimentLogic)
+    const { baseCurrency } = useValues(teamLogic)
     const { unlinkableEventNames, linkabilityLoaded } = useValues(viewRecordingsLinkabilityLogic({ experiment }))
 
     const baselineKey = result.baseline?.key
@@ -167,7 +170,7 @@ export function ResultDetails({
                   : isExperimentQuantileMetric(metric)
                     ? formatQuantileLevel(metric.quantile)
                     : 'Conversion rate',
-            render: (_, item) => formatMetricValue(item, metric),
+            render: (_, item) => formatMetricValue(item, metric, baseCurrency),
         },
         {
             key: 'statistical_measure',

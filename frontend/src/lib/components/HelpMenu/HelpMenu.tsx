@@ -22,6 +22,7 @@ import { userLogic } from 'scenes/userLogic'
 import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
 import { SidePanelTab } from '~/types'
 
+import { NavSwitchMoreMenuItem } from '../NavSwitch/NavSwitchMoreMenuItem'
 import { RenderKeybind } from '../Shortcuts/RenderKeybind'
 import { keyBinds } from '../Shortcuts/shortcuts'
 import { openCHQueriesDebugModal } from '../Shortcuts/utils/DebugCHQueries'
@@ -98,6 +99,7 @@ export function HelpMenu({ iconOnly = false }: { iconOnly?: boolean }): JSX.Elem
                             className="flex flex-col gap-px overflow-x-hidden"
                             innerClassName="primitive-menu-content-inner p-1 "
                         >
+                            <NavSwitchMoreMenuItem />
                             <div className="flex flex-col gap-px">
                                 <Label intent="menu" className="px-2">
                                     Help

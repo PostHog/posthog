@@ -2,7 +2,7 @@ import math
 import unicodedata
 from collections.abc import Mapping
 from dataclasses import replace
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from enum import StrEnum
 from zoneinfo import ZoneInfo
 
@@ -16,18 +16,16 @@ from posthog.hogql_queries.utils.breakdowns import BREAKDOWN_NULL_STRING_LABEL, 
 
 from products.experiments.backend.facade.contracts import (
     ExperimentHealthFinding,
+    ExperimentHealthFindingActionKind,
     ExperimentHealthFindingCode,
     ExperimentHealthFindingSeverity,
     ExperimentHealthValueKey,
 )
+from products.experiments.backend.health.as_of import copying_context
 from products.experiments.backend.health.checks.bias_risk import multiple_variant_count
-from products.experiments.backend.health.checks.change_wording import suggested_start
-from products.experiments.backend.health.checks.forced_variant import (
-    SOME_CONDITIONS_PINNED,
-    assigns_nobody_by_split,
-    set_names,
-)
-from products.experiments.backend.health.checks.split_changed import split_changed_mid_run
+from products.experiments.backend.health.checks.change_wording import RESET_EFFECT, suggested_start_at
+from products.experiments.backend.health.checks.forced_variant import SOME_CONDITIONS_PINNED, set_names
+from products.experiments.backend.health.checks.split_changed import FEW_COULD_SWITCH, split_changed_mid_run
 from products.experiments.backend.health.context import (
     ExposureSegment,
     ExposureTotals,
@@ -38,17 +36,18 @@ from products.experiments.backend.health.context import (
     ReachableCondition,
     split_changed_after_the_end,
 )
-from products.experiments.backend.health.pinned_share import pinned_variant_keys
+from products.experiments.backend.health.pinned_share import assigns_nobody_by_split, pinned_variant_keys
 from products.experiments.backend.health.skips import (
     NEEDS_EXPOSURES,
-    NEEDS_SPLIT_VARIANTS,
     RUNS_AFTER_LAUNCH,
     SPLIT_ASSIGNS_NOBODY,
     SPLIT_CHANGED_AFTER_END,
     CheckOutcome,
     CheckValues,
+    fewer_than_two_in_split,
     not_applicable,
 )
+from products.experiments.backend.health.split_changes import format_change_time, format_day
 from products.experiments.backend.hogql_queries.experiment_exposure_query_builder import ExposureSegmentDimension
 from products.feature_flags.backend.facade.edits import SplitChange
 
@@ -64,6 +63,8 @@ UNIFORM_SEGMENT_MINIMUM_SIZE = 1000
 SEGMENT_LABEL_MAX_LENGTH = 60
 # The detail names the located segments furthest from the split, up to this many.
 NAMED_SEGMENTS = 2
+# Lenient, so a short stretch of few people also passes. `_mismatch_start` therefore also needs the groups to differ.
+MATCHED_SPLIT_P_VALUE = 0.05
 # One variant fills a segment when the other variants have less than this share of their expected count in it. The
 # expected count comes from the split, so on a 90/10 split a segment at 95% control doesn't count as filled by control.
 BARELY_EXPOSED_SHARE = 0.1
@@ -181,7 +182,7 @@ def srm(ctx: HealthContext) -> CheckOutcome:
         # The exposure query compares only the variants with a share of the split that the analysis keeps, so after
         # a variant ships there is nothing to compare however many users are exposed.
         if len(_variants_in_split(ctx)) < 2:
-            return not_applicable(NEEDS_SPLIT_VARIANTS)
+            return fewer_than_two_in_split(exposures.total_exposures)
         return not_applicable(NEEDS_EXPOSURES)
     if p_value >= SAMPLE_RATIO_MISMATCH_P_VALUE:
         return None
@@ -244,6 +245,10 @@ def _after_split_change(
     )
     if cause is not None:
         evidence.update(cause.evidence)
+    start_at = _suggested_start_at(split_changes)
+    if start_at is not None:
+        # pinned: the start date that MOVE_START_DATE sets, in UTC.
+        evidence["suggested_start_date"] = start_at.astimezone(UTC).isoformat()
     return ExperimentHealthFinding(
         code=ExperimentHealthFindingCode.SRM,
         subcode=SPLIT_CHANGED,
@@ -258,11 +263,11 @@ def _after_split_change(
                 _changed_while_exposed(split_changes, unit),
                 *retest,
                 *(cause.sentences if cause is not None else ()),
-                *_next_step(ctx, split_changes, unit),
+                *_next_step(ctx, split_changes, start_at),
             ]
         ),
         evidence=evidence,
-        actions=(),
+        actions=(ExperimentHealthFindingActionKind.MOVE_START_DATE,) if start_at is not None else (),
         diagnostic_ref="A2",
     )
 
@@ -279,16 +284,21 @@ def _changed_while_exposed(split_changes: "_SplitChanges", unit: str) -> str:
     )
 
 
-def _next_step(ctx: HealthContext, split_changes: "_SplitChanges", unit: str) -> list[str]:
-    if split_changes.warning_title is None:
-        start_at = suggested_start(split_changes.changes[-1].changed_at, split_changes.team_timezone)
+def _suggested_start_at(split_changes: "_SplitChanges") -> datetime | None:
+    """The start date past the last change, which the finding names when the split check's finding has no steps to
+    follow."""
+    if split_changes.warning_title is not None:
+        return None
+    return suggested_start_at(split_changes.changes[-1].changed_at)
+
+
+def _next_step(ctx: HealthContext, split_changes: "_SplitChanges", suggested: datetime | None) -> list[str]:
+    if suggested is not None:
+        start_at = format_change_time(suggested, split_changes.team_timezone)
         # A reset also clears the end date and the conclusion, which would undo an ended experiment's decision.
         if ctx.has_ended:
             return [f"Move the start date to {start_at}."]
-        return [
-            f"Move the start date to {start_at}, or reset the experiment. A reset returns it to draft, and once you "
-            f"launch it again, the results count only {unit}s exposed from then on."
-        ]
+        return [f"Move the start date to {start_at}, or reset the experiment.", RESET_EFFECT]
     # The split check doesn't run after the end, so its finding isn't there to follow.
     return [] if ctx.has_ended else [f'Follow the steps in "{split_changes.warning_title}" to fix the results.']
 
@@ -358,6 +368,12 @@ def _split_changes(ctx: HealthContext) -> _SplitChanges | None:
     if finding is None or ctx.exposures is None:
         return None
     if isinstance(history, FlagHistory):
+        # A change that moves few people can still change the shares of the variants over time, which a mismatch can
+        # come from. That finding has no steps to follow, so the mismatch names its own.
+        if finding.reason == FEW_COULD_SWITCH:
+            return _SplitChanges(
+                changes=history.counted(SplitChange), team_timezone=history.team_timezone, warning_title=None
+            )
         if finding.severity != ExperimentHealthFindingSeverity.WARNING:
             return None
         return _SplitChanges(
@@ -432,7 +448,8 @@ def _during_the_run(ctx: HealthContext) -> HealthContext:
     """The context as the split check reads it before the end. After the end that check stops, because the flag often
     holds the shipped decision. Without a split change after the end, the flag's split is still the run's."""
     if ctx.has_ended and not _split_changed_after_the_end(ctx):
-        return replace(ctx, has_ended=False)
+        with copying_context():
+            return replace(ctx, has_ended=False)
     return ctx
 
 
@@ -532,6 +549,11 @@ def _mismatch(
         if split_change_ruled_out
         else []
     )
+    start = _mismatch_start(exposures)
+    if start is not None:
+        explanation = [*_started_on(start, unit), *cause.sentences]
+    else:
+        explanation = list(cause.sentences or ("This may indicate issues with randomization or data collection.",))
     return ExperimentHealthFinding(
         code=ExperimentHealthFindingCode.SRM,
         subcode=None,
@@ -544,18 +566,123 @@ def _mismatch(
                 f"(p < {SAMPLE_RATIO_MISMATCH_P_VALUE}).",
                 *_small_mismatch(share_off_split, unit),
                 *ruled_out,
-                *(cause.sentences or ("This may indicate issues with randomization or data collection.",)),
+                *explanation,
             ]
         ),
         evidence={
             "p_value": p_value,
             "share_off_split": round(share_off_split, 4),
             **({"split_change_ruled_out": True} if split_change_ruled_out else {}),
+            # pinned: the health panel's daily share chart marks this day.
+            **({"mismatch_started_on": start.day.isoformat()} if start is not None else {}),
             **cause.evidence,
         },
         actions=(),
         diagnostic_ref="A2",
     )
+
+
+@frozen
+class _MismatchStart:
+    day: date
+    # Below its planned share, because a variant usually falls short when its code sends fewer exposures.
+    variant: str
+    share: float
+    planned_share: float
+
+
+def _mismatch_start(exposures: ExposureTotals) -> _MismatchStart | None:
+    """The day a mismatch starts, when the persons or groups first exposed before it match the split, those first
+    exposed from it on don't, and the two groups differ. Those first exposed before each earlier day must not show a
+    material mismatch either, because two stretches on opposite sides of the split can add up to a match. Of the days
+    that qualify, the one where the two groups differ most. None when no day qualifies, such as when the mismatch was
+    there from the first day."""
+    weights = exposures.sample_ratio_expected
+    daily = {variant: exposures.daily_exposures.get(variant, {}) for variant in weights}
+    days = sorted({day for counts in daily.values() for day, count in counts.items() if count > 0})
+    exposed_before = [dict.fromkeys(weights, 0)]
+    for day in days:
+        exposed_before.append(
+            {variant: exposed_before[-1][variant] + daily[variant].get(day, 0) for variant in weights}
+        )
+    totals = exposed_before[-1]
+    first_off = next(
+        (index for index, before in enumerate(exposed_before) if _materially_off(before, weights)), len(days)
+    )
+    best: tuple[float, date, dict[str, int]] | None = None
+    for index, day in enumerate(days[:first_off]):
+        before = exposed_before[index]
+        after = {variant: totals[variant] - before[variant] for variant in weights}
+        before_test = sample_ratio_test(before, weights)
+        after_test = sample_ratio_test(after, weights)
+        if (
+            before_test is None
+            or after_test is None
+            or before_test.p_value < MATCHED_SPLIT_P_VALUE
+            or after_test.p_value >= SAMPLE_RATIO_MISMATCH_P_VALUE
+        ):
+            continue
+        difference = _difference(before, after)
+        # The statistic ranks the days, because at large counts the p-values of several days round to 0.
+        if difference.significant and (best is None or difference.statistic > best[0]):
+            best = (difference.statistic, day, after)
+    if best is None:
+        return None
+    _, day, after = best
+    after_total = sum(after.values())
+    total_weight = sum(weights.values())
+    variant = min(weights, key=lambda key: after[key] / after_total - weights[key] / total_weight)
+    return _MismatchStart(
+        day=day,
+        variant=variant,
+        share=after[variant] / after_total,
+        planned_share=weights[variant] / total_weight,
+    )
+
+
+def _materially_off(exposed: Mapping[str, int], weights: Mapping[str, float]) -> bool:
+    test = sample_ratio_test(exposed, weights)
+    return (
+        test is not None
+        and test.p_value < SAMPLE_RATIO_MISMATCH_P_VALUE
+        and _share_off_split(exposed, weights) >= MATERIAL_SHARE_OFF_SPLIT
+    )
+
+
+@frozen
+class _Difference:
+    """The chi-squared homogeneity test of two groups of persons or groups across the variants."""
+
+    statistic: float
+    p_value: float
+
+    @property
+    def significant(self) -> bool:
+        return self.p_value < SAMPLE_RATIO_MISMATCH_P_VALUE
+
+
+def _difference(first: Mapping[str, int], second: Mapping[str, int]) -> _Difference:
+    # A variant without exposures in either group has an expected count of 0, which the test can't take.
+    variants = [variant for variant in first if first[variant] or second[variant]]
+    if len(variants) < 2:
+        return _Difference(statistic=0.0, p_value=1.0)
+    result = chi2_contingency([[first[v] for v in variants], [second[v] for v in variants]])
+    return _Difference(statistic=float(result.statistic), p_value=float(result.pvalue))
+
+
+def _started_on(start: _MismatchStart, unit: str) -> list[str]:
+    day = format_day(start.day)
+    return [
+        f"The {unit}s first exposed before {day} match the split. From that day on, "
+        f'"{start.variant}" has {_percentage(start.share)} of the {unit}s first exposed, against '
+        f"{_percentage(start.planned_share)} planned.",
+        "A mismatch that starts on one day often follows a release, so check what changed in the code or tracking of "
+        f'"{start.variant}" on that day.',
+    ]
+
+
+def _percentage(share: float) -> str:
+    return f"{round(share * 100, 1):g}%"
 
 
 @frozen
