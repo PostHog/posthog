@@ -260,11 +260,13 @@ export const afterClickingScanLogic = kea<afterClickingScanLogicType>([
         quota: [
             null as VisionQuotaApi | 'unavailable' | null,
             {
-                loadQuota: async (_: void): Promise<VisionQuotaApi | 'unavailable'> => {
+                loadQuota: async (_: void, breakpoint): Promise<VisionQuotaApi | 'unavailable'> => {
                     try {
                         return await environmentVisionQuotaRetrieve(String(values.currentTeamId))
                     } catch {
                         return 'unavailable'
+                    } finally {
+                        breakpoint()
                     }
                 },
             },

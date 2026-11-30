@@ -89,7 +89,7 @@ export function AfterClickingScanPanel(): JSX.Element {
             )
         case 'every-session-failed':
             return (
-                <AfterClickingNotice title="The scan didn't finish">
+                <AfterClickingNotice title="The scan returned no answers">
                     <span className="text-secondary text-sm">
                         {`Replay vision couldn't scan ${pluralize(state.failed, 'session', 'sessions')}.`}
                     </span>

@@ -2,7 +2,7 @@ import { MOCK_DEFAULT_TEAM } from 'lib/api.mock'
 
 import '@testing-library/jest-dom'
 
-import { act, cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import posthog from 'posthog-js'
 
@@ -83,7 +83,8 @@ interface FakeReplayVision {
     answers: Map<string, string>
     skipOutcome: ScanOutcomeEnumApi
     quota: [number, unknown]
-    quotaGate: Promise<void>
+    quotaGates: Promise<void>[]
+    quotaAnswers: number
 }
 
 function finished(scan: ObservationRequestApi, answer: string): ObservationRequestApi {
@@ -169,7 +170,8 @@ describe('AfterClickingCard', () => {
             answers: new Map(),
             skipOutcome: 'skipped_limit',
             quota: [200, QUOTA],
-            quotaGate: Promise.resolve(),
+            quotaGates: [],
+            quotaAnswers: 0,
         }
         useMocks({
             get: {
@@ -215,8 +217,10 @@ describe('AfterClickingCard', () => {
                     ]
                 },
                 '/api/projects/:team_id/vision/quota/': async () => {
-                    await vision.quotaGate
-                    return vision.quota
+                    const quota = vision.quota
+                    await vision.quotaGates.shift()
+                    vision.quotaAnswers += 1
+                    return quota
                 },
                 '/api/projects/:team_id/vision/requests/:id/': async ({ params }) => {
                     vision.polls += 1
@@ -323,6 +327,16 @@ describe('AfterClickingCard', () => {
         await user.click(confirmButton())
     }
 
+    function holdQuota(): () => void {
+        let answer = (): void => {}
+        vision.quotaGates.push(
+            new Promise((resolve) => {
+                answer = resolve
+            })
+        )
+        return answer
+    }
+
     function confirmButton(): HTMLElement {
         return document.querySelector('[data-attr="email-impact-scan-confirm"]') as HTMLElement
     }
@@ -382,6 +396,7 @@ describe('AfterClickingCard', () => {
             await scan()
 
             expect(await screen.findByText(`Replay vision couldn't scan ${failed}.`)).toBeInTheDocument()
+            expect(screen.getByText('The scan returned no answers')).toBeInTheDocument()
             expect(screen.queryByText(/wasn't scanned/)?.textContent?.replace(/\s/g, ' ') ?? null).toBe(skips)
             expect(screen.queryByText('Scan 1 remaining session') !== null).toBe(skips !== null)
             expect(screen.queryByText('Try again')).not.toBeInTheDocument()
@@ -471,26 +486,46 @@ describe('AfterClickingCard', () => {
     })
 
     it('keeps the scan from starting until the credits load, and reloads them after a failure', async () => {
-        let answerQuota = (): void => {}
-        vision.quotaGate = new Promise((resolve) => {
-            answerQuota = resolve
-        })
+        const answerQuota = holdQuota()
         vision.quota = [500, {}]
         renderTab(REPLAY_ON)
 
         await userEvent.click(await screen.findByText('Scan sessions'))
         expect(await screen.findByText("Checking your organization's credits…")).toBeInTheDocument()
-        expect(confirmButton()).toHaveAttribute('aria-disabled', 'true')
+        await userEvent.click(confirmButton())
         answerQuota()
-        expect(await screen.findByText("Your organization's remaining credits couldn't load.")).toBeInTheDocument()
-        expect(confirmButton()).toHaveAttribute('aria-disabled', 'true')
+        const reload = await screen.findByText('Reload credits')
+        await userEvent.click(confirmButton())
         vision.quota = [200, QUOTA]
-        await userEvent.click(screen.getByText('Reload credits'))
+        await userEvent.click(reload)
 
         expect(await screen.findByText('Your organization has 1,000 credits left this period.')).toBeInTheDocument()
         expect(vision.bodies).toEqual([])
         await userEvent.click(confirmButton())
         expect(await screen.findByText(ANSWER)).toBeInTheDocument()
+    })
+
+    it('starts no scan on credits from a check that a newer one replaced, and one scan on a double click', async () => {
+        vision.quota = [200, { ...QUOTA, remaining: 5 }]
+        const answerFirstCheck = holdQuota()
+        const answerSecondCheck = holdQuota()
+        renderTab(REPLAY_ON)
+
+        await userEvent.click(await screen.findByText('Scan sessions'))
+        await userEvent.click(await screen.findByText('Cancel'))
+        vision.quota = [200, QUOTA]
+        await userEvent.click(await screen.findByText('Scan sessions'))
+        answerFirstCheck()
+        await waitFor(() => expect(vision.quotaAnswers).toBe(1))
+        await userEvent.click(confirmButton())
+        expect(screen.queryByText(/^Your organization has 5 credits/)).not.toBeInTheDocument()
+        answerSecondCheck()
+
+        expect(await screen.findByText('Your organization has 1,000 credits left this period.')).toBeInTheDocument()
+        expect(vision.bodies).toEqual([])
+        await userEvent.dblClick(confirmButton())
+        expect(await screen.findByText(ANSWER)).toBeInTheDocument()
+        expect(vision.bodies).toHaveLength(1)
     })
 
     test.each([
@@ -525,7 +560,7 @@ describe('AfterClickingCard', () => {
 
         await scan()
         await userEvent.click(await screen.findByText('Scan 1 remaining session'))
-        expect(await screen.findByText('This scan costs at most 5 credits (≈ $0.05).')).toBeInTheDocument()
+        expect(await screen.findByText('Your organization has 1,000 credits left this period.')).toBeInTheDocument()
         await userEvent.click(screen.getByText('Scan 1 session'))
 
         expect(await screen.findByText(REST_ANSWER)).toBeInTheDocument()
