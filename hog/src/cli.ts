@@ -200,7 +200,6 @@ interface RunState {
     debug?: boolean
     options?: string[]
     command?: string
-    properties?: Record<string, unknown>
 }
 
 // commander reads `--no-fail` as turning off an option named `fail`, so `noFail` is set from it.
@@ -312,10 +311,10 @@ function createProgram(runtime: Runtime, mode: Mode, state: RunState, telemetry:
                 out.json(globals.raw && node.raw ? node.raw(result) : result)
             }
             state.exitCode = node.exitCode?.(result) ?? EXIT_SUCCESS
-            state.properties = {
+            telemetry.describeRun({
                 dry_run: options.dryRun === true,
                 ...node.telemetry?.({ result, args, options } as never),
-            }
+            })
         })
     }
 
@@ -497,6 +496,40 @@ const RENAMED: Readonly<Record<string, { to: string; hint: string }>> = {
     },
 }
 
+// The word commander couldn't find a command for.
+function unknownCommandName(caught: CommanderError): string {
+    return /unknown command '([^']+)'/.exec(caught.message)?.[1] ?? ''
+}
+
+// The word comes from the command line, so only RENAMED's own keys count, never `constructor`.
+function renamedFrom(name: string): { to: string; hint: string } | undefined {
+    return Object.hasOwn(RENAMED, name) ? RENAMED[name] : undefined
+}
+
+// A word typed in place of a command is kept only when it looks like a command name, so a pasted
+// value or a stray token never reaches telemetry. No digits, so a hex secret or a UUID never matches.
+const COMMAND_WORD = /^[a-z]+(?:-[a-z]+)*$/
+const MAX_COMMAND_WORD = 32
+
+// commander's own guess for a typo, as in "(Did you mean login?)", which the error shows.
+const COMMANDER_SUGGESTION = /\(Did you mean ([^?]+)\?\)/
+
+// What a person tried and what hog pointed them to, for the usage event of a run that named no
+// command. The typed word is kept only when hog had a suggestion for it: a typo of a command, a
+// posthog-cli command or one that lives in a group, never a stray word, which could be a password.
+function unknownCommandProperties(caught: CommanderError, route: ResolvedRoute): Record<string, unknown> {
+    const name = unknownCommandName(caught)
+    const typo = COMMANDER_SUGGESTION.exec(caught.message)?.[1]
+    const suggestion =
+        renamedFrom(name)?.to ?? nestedMatches(COMMANDS, name)[0] ?? (typo && [...route.names, typo].join(' '))
+    const kept = suggestion && name.length <= MAX_COMMAND_WORD && COMMAND_WORD.test(name)
+
+    return {
+        unknown_command: kept ? [...route.names, name].join(' ') : null,
+        suggested_command: suggestion || null,
+    }
+}
+
 function toHogError(caught: unknown): HogError {
     if (caught instanceof HogError) {
         return caught
@@ -505,9 +538,8 @@ function toHogError(caught: unknown): HogError {
         const message = caught.message.replace(/^error: /, '')
         const sentence = message.charAt(0).toUpperCase() + message.slice(1)
         if (caught.code === 'commander.unknownCommand') {
-            const name = /unknown command '([^']+)'/.exec(caught.message)?.[1] ?? ''
-            // The name comes from the command line, so only RENAMED's own keys count, never `constructor`.
-            const renamed = Object.hasOwn(RENAMED, name) ? RENAMED[name] : undefined
+            const name = unknownCommandName(caught)
+            const renamed = renamedFrom(name)
             if (renamed) {
                 return new HogError(
                     'unknown_command',
@@ -707,6 +739,9 @@ export async function run(argv: readonly string[], baseRuntime: Runtime): Promis
             return EXIT_SUCCESS
         }
         failure = toHogError(caught)
+        if (caught instanceof CommanderError && caught.code === 'commander.unknownCommand') {
+            telemetry.describeRun(unknownCommandProperties(caught, route))
+        }
         new Output(runtime, mode).error(failure, feedbackCommand(route, failure))
         if (UNFINISHED_CODES.has(failure.exitCode)) {
             captureFailure(telemetry, state.command, failure, caught)
@@ -731,7 +766,7 @@ export async function run(argv: readonly string[], baseRuntime: Runtime): Promis
         error_code: failure?.code ?? null,
         duration_ms: runtime.now() - started,
         options: state.options ?? [],
-        ...state.properties,
+        ...telemetry.runProperties,
     })
     // A run that failed before its command started has no state.debug, but --debug still applies.
     await telemetry.flush(state.debug ?? (debug || safeEnvFlag(runtime.env, GLOBAL_OPTIONS.debug.env)))
