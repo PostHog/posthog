@@ -18,39 +18,35 @@ def remove_accoil_destinations(apps, schema_editor):
     db_alias = schema_editor.connection.alias
 
     accoil = HogFunction.objects.using(db_alias).filter(template_id__in=ACCOIL_TEMPLATE_IDS)
-    accoil_rows = list(accoil.select_for_update().values_list("pk", "team_id", "type", "deleted", "enabled"))
-
-    retired_by_team: dict[int, list[str]] = defaultdict(list)
-    for pk, team_id, _, deleted, enabled in accoil_rows:
-        if not deleted or enabled:
-            retired_by_team[team_id].append(str(pk))
-    HogFunction.objects.using(db_alias).filter(pk__in=[pk for ids in retired_by_team.values() for pk in ids]).update(
-        deleted=True, enabled=False
-    )
+    retired_rows = accoil.exclude(deleted=True, enabled=False).update(deleted=True, enabled=False)
+    accoil_rows = list(accoil.values_list("pk", "team_id", "type"))
+    accoil_by_team: dict[int, list[str]] = defaultdict(list)
+    for pk, team_id, _ in accoil_rows:
+        accoil_by_team[team_id].append(str(pk))
 
     HogFunctionTemplate.objects.using(db_alias).filter(template_id__in=ACCOIL_TEMPLATE_IDS).update(status="deprecated")
 
     if accoil_rows:
         entries = {
-            "team_id__in": {team_id for _, team_id, _, _, _ in accoil_rows},
-            "type__in": {f"hog_function/{function_type}" for _, _, function_type, _, _ in accoil_rows},
-            "ref__in": [str(pk) for pk, _, _, _, _ in accoil_rows],
+            "team_id__in": set(accoil_by_team),
+            "type__in": {f"hog_function/{function_type}" for _, _, function_type in accoil_rows},
+            "ref__in": [str(pk) for pk, _, _ in accoil_rows],
         }
         FileSystem.objects.using(db_alias).filter(**entries).delete()
         FileSystemShortcut.objects.using(db_alias).filter(**entries).delete()
 
     logger.info(
         "removed_accoil_destinations",
-        retired_rows=sum(len(ids) for ids in retired_by_team.values()),
-        teams=len(retired_by_team),
+        retired_rows=retired_rows,
+        teams=len(accoil_by_team),
     )
 
-    if not retired_by_team:
+    if not retired_rows:
         return
     from posthog.plugins.plugin_server_api import reload_hog_functions_on_workers  # noqa: PLC0415
 
     def reload_retired() -> None:
-        for team_id, hog_function_ids in retired_by_team.items():
+        for team_id, hog_function_ids in accoil_by_team.items():
             try:
                 reload_hog_functions_on_workers(team_id=team_id, hog_function_ids=hog_function_ids)
             except Exception:

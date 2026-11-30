@@ -108,5 +108,5 @@ class TestRemoveAccoilDestinations(BaseTest):
         assert channel == "reload-hog-functions"
         assert message["teamId"] == self.team.id
         assert sorted(message["hogFunctionIds"]) == sorted(
-            str(rows[name].id) for name in ("native", "native disabled", "segment", "segment deleted but enabled")
+            str(row.id) for name, row in rows.items() if name != "other template"
         )
