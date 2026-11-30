@@ -127,7 +127,7 @@ QUERY_POOL_KEY: Final = "alerts:platform:metrics:queries"
 # Covers the longest query, and the two freshness reads the batch's first token is held for. Each
 # read can take its own limit plus the transport margin of its ClickHouse client.
 QUERY_TOKEN_LEASE_SECONDS: Final = max(MAX_QUERY_SECONDS, 2 * (FRESHNESS_QUERY_SECONDS + TRANSPORT_MARGIN_SECONDS)) + 5
-BATCH_POOL_KEY: Final = "alerts:platform:metrics:batches"
+BATCH_POOL_KEY: Final = "alerts:platform:metrics:batch-slots"
 # Outlasts the evaluation activity's run, so a slot frees before its batch ends only when a worker
 # died mid-batch.
 BATCH_SLOT_LEASE_SECONDS: Final = 90
