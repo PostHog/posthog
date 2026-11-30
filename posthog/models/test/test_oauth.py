@@ -19,6 +19,7 @@ from posthog.models.oauth import (
     OAuthApplication,
     OAuthGrant,
     OAuthRefreshToken,
+    has_live_claude_chat_connector_oauth_access,
     normalize_cimd_url,
     revoke_application_sessions,
     revoke_oauth_session,
@@ -54,6 +55,33 @@ class TestOAuthModels(TestCase):
             algorithm="RS256",
             **overrides,
         )
+
+    @parameterized.expand(
+        [
+            ("claude_app", "https://claude.ai/oauth/mcp-oauth-client-metadata", False, True),
+            (
+                "claude_app_confidential",
+                "https://claude.ai/oauth/mcp-oauth-client-metadata/confidential_client",
+                False,
+                True,
+            ),
+            ("chatgpt_app_shared_with_codex", "https://chatgpt.com/oauth/kxnWncnkxM6t/client.json", False, False),
+            ("claude_code", "https://claude.ai/oauth/claude-code-client-metadata", False, False),
+            ("revoked_claude_app", "https://claude.ai/oauth/mcp-oauth-client-metadata", True, False),
+        ]
+    )
+    def test_has_live_claude_chat_connector_oauth_access(
+        self, name: str, client_id: str, revoked: bool, expected: bool
+    ):
+        app = self._make_app(f"Connector {name}", client_id)
+        OAuthRefreshToken.objects.create(
+            application=app,
+            user=self.user,
+            token=f"connector_refresh_{name}",
+            revoked=timezone.now() if revoked else None,
+        )
+
+        self.assertEqual(has_live_claude_chat_connector_oauth_access(self.user), expected)
 
     def test_oauth_application_scopes_defaults_to_empty_list(self):
         app = self._make_app("Scopes Default", "scopes_default_client")
