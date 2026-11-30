@@ -120,7 +120,6 @@ const mockConnectionsList = externalDataSourcesConnectionsList as jest.Mock
 
 function renderConnectionSelectorSurface(surface: string, hideConnectionSelector = false): ReturnType<typeof render> {
     const connectionSelectorConfig = {
-        allowedEngines: ['clickhouse'],
         requireHogQL: true,
         showSourceActions: false,
     }
@@ -314,12 +313,11 @@ describe('connectionSelectorLogic', () => {
         expect(getConnectionSelectorValue(false, 'missing')).toEqual('missing')
     })
 
-    it('limits connections by detected engine and HogQL support without offering source actions', async () => {
+    it('limits connections to HogQL support without offering source actions', async () => {
         const sources = [
             { id: 'clickhouse', engine: 'clickhouse', supports_hogql: true },
             { id: 'raw-clickhouse', engine: 'clickhouse', supports_hogql: false },
             { id: 'postgres', engine: 'postgres', supports_hogql: true },
-            { id: 'undetected', engine: null, source_type: 'ClickHouse', supports_hogql: true },
             { id: 'managed', engine: 'clickhouse', supports_hogql: true, is_builtin_managed_warehouse: true },
         ].map((source) => ({
             schema_name: null,
@@ -337,7 +335,6 @@ describe('connectionSelectorLogic', () => {
         await expectLogic(logic).toFinishAllListeners()
 
         const options = getConnectionSelectOptions(logic.values.connectionSelectOptions, sources, false, undefined, {
-            allowedEngines: ['clickhouse'],
             requireHogQL: true,
             showSourceActions: false,
         })
@@ -347,6 +344,7 @@ describe('connectionSelectorLogic', () => {
                 options: [
                     expect.objectContaining({ value: POSTHOG_WAREHOUSE }),
                     expect.objectContaining({ value: 'clickhouse' }),
+                    expect.objectContaining({ value: 'postgres' }),
                 ],
             },
         ])
@@ -356,7 +354,6 @@ describe('connectionSelectorLogic', () => {
 
     it.each([
         ['missing', []],
-        ['unsupported', [{ id: 'selected', engine: 'postgres', supports_hogql: true }]],
         ['raw-only', [{ id: 'selected', engine: 'clickhouse', supports_hogql: false }]],
     ])('keeps a %s saved connection visible and disabled', (_name, sources) => {
         const options = getConnectionSelectOptions(
@@ -364,7 +361,7 @@ describe('connectionSelectorLogic', () => {
             sources as ExternalDataSourceConnectionOptionApi[],
             false,
             'selected',
-            { allowedEngines: ['clickhouse'], requireHogQL: true, showSourceActions: false }
+            { requireHogQL: true, showSourceActions: false }
         )
 
         expect(getConnectionSelectorValue(false, 'selected')).toBe('selected')
@@ -415,7 +412,7 @@ describe('connectionSelectorLogic', () => {
         it.each(['toolbar', 'schema'])('applies the connection policy in the %s picker', async (surface) => {
             mockConnectionsList.mockResolvedValue([
                 { id: 'clickhouse', description: 'Analytics', engine: 'clickhouse', supports_hogql: true },
-                { id: 'postgres', description: 'Reporting', engine: 'postgres', supports_hogql: true },
+                { id: 'postgres', description: 'Reporting', engine: 'postgres', supports_hogql: false },
             ])
             featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.MANAGED_TRINO_QUERY], {
                 [FEATURE_FLAGS.MANAGED_TRINO_QUERY]: true,

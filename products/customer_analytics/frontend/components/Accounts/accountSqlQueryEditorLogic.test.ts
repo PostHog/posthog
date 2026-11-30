@@ -10,10 +10,12 @@ import { initKeaTests } from '~/test/init'
 import { ChartDisplayType } from '~/types'
 
 import {
+    connectionSelectorLogic,
     getConnectionSelectOptions,
     getConnectionSelectorValue,
     POSTHOG_WAREHOUSE,
 } from 'products/data_warehouse/frontend/shared/logics/connectionSelectorLogic'
+import type { ExternalDataSourceConnectionOptionApi } from 'products/warehouse_sources/frontend/generated/api.schemas'
 
 import { createAccountSqlVisualizationNode } from './accountSqlQuery'
 import { accountSqlQueryEditorLogic } from './accountSqlQueryEditorLogic'
@@ -194,7 +196,7 @@ describe('accountSqlQueryEditorLogic', () => {
             [],
             false,
             editor.values.selectedConnectionId,
-            { allowedEngines: ['clickhouse'], requireHogQL: true, showSourceActions: false }
+            { requireHogQL: true, showSourceActions: false }
         )
         expect(selectedValue).not.toBe(POSTHOG_WAREHOUSE)
         expect(connectionOptions[0].options).toContainEqual(
@@ -206,6 +208,9 @@ describe('accountSqlQueryEditorLogic', () => {
         )
         expect(capture).not.toHaveBeenCalledWith(AccountsEvents.SqlQueryConnectionSelected, expect.anything())
 
+        connectionSelectorLogic.actions.loadConnectionOptionsSuccess([
+            { id: connectionId, engine: 'postgres', supports_hogql: true } as ExternalDataSourceConnectionOptionApi,
+        ])
         editor.actions.setSourceQuery({
             ...editor.values.sourceQuery,
             source: { ...editor.values.sourceQuery.source, connectionId: nextId },
@@ -224,7 +229,7 @@ describe('accountSqlQueryEditorLogic', () => {
             { name: 'account_external_id', description: 'The current account', previewValue: 'example-org-one' },
         ])
         expect(capture).toHaveBeenCalledWith(AccountsEvents.SqlQueryConnectionSelected, {
-            source_kind: nextId ? 'clickhouse' : 'posthog',
+            connection_engine: nextId ? 'postgres' : 'posthog_warehouse',
         })
     })
 })

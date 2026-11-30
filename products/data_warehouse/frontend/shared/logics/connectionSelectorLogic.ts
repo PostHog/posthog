@@ -36,7 +36,6 @@ export const ADD_DIRECT_CONNECTION_PREFIX = '__add_direct_connection__:'
 export const CONFIGURE_SOURCES = '__configure_sources__'
 
 export interface ConnectionSelectorConfig {
-    allowedEngines?: string[]
     requireHogQL?: boolean
     showSourceActions?: boolean
 }
@@ -177,7 +176,7 @@ export function addHiddenSelectedConnectionOption(
 }
 
 export function isConnectionSelectorRestricted(config?: ConnectionSelectorConfig): boolean {
-    return config?.allowedEngines !== undefined || !!config?.requireHogQL || config?.showSourceActions === false
+    return !!config?.requireHogQL || config?.showSourceActions === false
 }
 
 export function getConnectionSelectOptions(
@@ -197,10 +196,7 @@ export function getConnectionSelectOptions(
     }
 
     const allowedSources = (connectionOptions ?? []).filter(
-        (source) =>
-            !source.is_builtin_managed_warehouse &&
-            (!config?.allowedEngines || (!!source.engine && config.allowedEngines.includes(source.engine))) &&
-            (!config?.requireHogQL || source.supports_hogql === true)
+        (source) => !source.is_builtin_managed_warehouse && (!config?.requireHogQL || source.supports_hogql === true)
     )
     const options = (optionGroups[0]?.options ?? []).flatMap((option) => {
         if (option.value === POSTHOG_WAREHOUSE || option.value === LOADING_CONNECTIONS) {

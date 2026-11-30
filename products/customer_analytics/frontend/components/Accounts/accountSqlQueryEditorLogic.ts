@@ -28,7 +28,7 @@ import {
     createAccountSqlVisualizationNode,
     getAccountSqlQuery,
     getAccountSqlQueryConnectionError,
-    getAccountSqlQuerySourceKind,
+    getAccountSqlQueryConnectionEngine,
     getAccountSqlVisualizationConfig,
 } from './accountSqlQuery'
 import type { AccountViewTileConfig, AccountViewTileConfigEditorProps } from './accountViewTileConfig'
@@ -190,7 +190,7 @@ export const accountSqlQueryEditorLogic: LogicWrapper<accountSqlQueryEditorLogic
                 if (cache.connectionId !== values.config.connectionId) {
                     cache.connectionId = values.config.connectionId
                     posthog.capture(AccountsEvents.SqlQueryConnectionSelected, {
-                        source_kind: getAccountSqlQuerySourceKind(values.config),
+                        connection_engine: getAccountSqlQueryConnectionEngine(values.config),
                     })
                 }
                 if (!objectsEqual(values.config, props.config)) {

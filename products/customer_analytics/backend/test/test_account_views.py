@@ -343,7 +343,6 @@ class TestAccountViews(APIBaseTest):
             ("wrong_team", status.HTTP_403_FORBIDDEN),
             ("deleted", status.HTTP_403_FORBIDDEN),
             ("missing", status.HTTP_403_FORBIDDEN),
-            ("postgres", status.HTTP_403_FORBIDDEN),
             ("raw_only", status.HTTP_403_FORBIDDEN),
             ("direct_disabled", status.HTTP_403_FORBIDDEN),
             ("warehouse_query", status.HTTP_403_FORBIDDEN),
@@ -353,10 +352,9 @@ class TestAccountViews(APIBaseTest):
     @patch("products.customer_analytics.backend.logic.account_views.ACCOUNT_VIEW_SQL_VALIDATION_SECONDS", 60)
     def test_sql_widget_rejects_unavailable_connection(self, source_state: str, expected_status: int) -> None:
         source_team = Team.objects.create(organization=self.organization) if source_state == "wrong_team" else self.team
-        source_type = {
-            "postgres": ExternalDataSourceType.POSTGRES,
-            "raw_only": ExternalDataSourceType.SNOWFLAKE,
-        }.get(source_state, ExternalDataSourceType.CLICKHOUSE)
+        source_type = (
+            ExternalDataSourceType.BIGQUERY if source_state == "raw_only" else ExternalDataSourceType.CLICKHOUSE
+        )
         source = self._create_sql_source(team=source_team, source_type=source_type)
         if source_state == "deleted":
             source.deleted = True
@@ -378,6 +376,31 @@ class TestAccountViews(APIBaseTest):
 
         assert response.status_code == expected_status, response.json()
         assert not AccountView.objects.for_team(self.team.id).filter(name="SQL view").exists()
+
+    @parameterized.expand(
+        [
+            ExternalDataSourceType.CLICKHOUSE,
+            ExternalDataSourceType.POSTGRES,
+            ExternalDataSourceType.MYSQL,
+            ExternalDataSourceType.SNOWFLAKE,
+            ExternalDataSourceType.REDSHIFT,
+            ExternalDataSourceType.TRINO,
+            ExternalDataSourceType.MOTHERDUCK,
+        ]
+    )
+    @patch("products.customer_analytics.backend.logic.account_views.ACCOUNT_VIEW_SQL_VALIDATION_SECONDS", 60)
+    def test_sql_widget_accepts_hogql_connection_engines(self, source_type: str) -> None:
+        source = self._create_sql_source(source_type=source_type)
+        self._create_sql_table(source)
+        config = {
+            "query": "SELECT account_id FROM engagements WHERE account_id = {account_external_id}",
+            "connectionId": str(source.id),
+        }
+        content = account_view_content(f'<SqlQuery nodeId="sql-one" config={{{json.dumps(config)}}} />')
+
+        response = self.client.post(self.endpoint, {"name": "SQL view", "content": content}, format="json")
+
+        assert response.status_code == status.HTTP_201_CREATED, response.json()
 
     @parameterized.expand(["external_data_source", "warehouse_table"])
     @patch("products.customer_analytics.backend.logic.account_views.ACCOUNT_VIEW_SQL_VALIDATION_SECONDS", 60)
