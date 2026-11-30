@@ -700,6 +700,8 @@ SPECTACULAR_SETTINGS = {
             "ZendeskImportJobStatusEnum": "products.conversations.backend.models.zendesk_import_job.ZendeskImportJob.Status",
             # Matches the workflows WorkflowImportSource (customerio), the source of an automation import.
             "ImportProviderKeyEnum": "products.messaging.backend.models.provider_import_run.ImportProviderKey.choices",
+            # Matches signals' SignalScoutMessageDelivery.Status (pending/sent/failed). Keeps the published name.
+            "AnnouncementDeliveryStatusEnum": "products.customer_analytics.backend.models.announcement_delivery.AnnouncementDelivery.Status",
             # Workflow steps and workflow template steps both take a field named `type` with this set.
             "HogFlowActionTypeEnum": "products.workflows.backend.models.hog_flow.hog_flow.SUPPORTED_ACTION_TYPES",
             #
@@ -1680,6 +1682,10 @@ WEB_ANALYTICS_NO_JOIN_TEAM_IDS: list[int] = [
 _NO_JOIN_DEFAULT_ROLLOUT_PERCENT = 100 if (CLOUD_DEPLOYMENT or "").upper() in ("US", "EU") and not TEST else 0
 WEB_ANALYTICS_NO_JOIN_ROLLOUT_PERCENT: int = get_from_env(
     "WEB_ANALYTICS_NO_JOIN_ROLLOUT_PERCENT", _NO_JOIN_DEFAULT_ROLLOUT_PERCENT, type_cast=int
+)
+
+WEB_ANALYTICS_PREDICTIVE_WARMING_ROLLOUT_PERCENT: int = get_from_env(
+    "WEB_ANALYTICS_PREDICTIVE_WARMING_ROLLOUT_PERCENT", 0, type_cast=int
 )
 
 

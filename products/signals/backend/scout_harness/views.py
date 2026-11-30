@@ -173,6 +173,8 @@ from products.signals.backend.scout_harness.serializers import (
     ScoutFleetSyncQuerySerializer,
     ScoutMemberSerializer,
     ScoutMembersQuerySerializer,
+    ScoutMessageSerializer,
+    ScoutMessagesQuerySerializer,
     ScoutMetadataSerializer,
     ScoutNoteCreateRequestSerializer,
     ScoutNoteSerializer,
@@ -242,7 +244,13 @@ from products.signals.backend.scout_harness.tools.lighthouse import (
     execute_lighthouse_audit,
     prepare_lighthouse_audit,
 )
-from products.signals.backend.scout_harness.tools.messages import InvalidMessageError, send_message_sync
+from products.signals.backend.scout_harness.tools.messages import (
+    DEFAULT_MESSAGES_LIST_LIMIT,
+    MAX_MESSAGES_LIST_LIMIT,
+    InvalidMessageError,
+    list_messages,
+    send_message_sync,
+)
 from products.signals.backend.scout_harness.tools.notes import (
     DEFAULT_NOTES_LIST_LIMIT,
     InvalidNoteError,
@@ -807,10 +815,12 @@ class SignalScoutRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             "Return the most recent `SignalScoutRun` summaries for this project, newest first. "
             "Used by the headless scout to dedupe against work other runs already covered. ILIKE "
             "matches on `summary`. `date_from` / `date_to` are a half-open window on `created_at` "
-            "(`>= date_from`, `< date_to`); pass `date_to` on subsequent calls to walk past the "
-            "100-row cap. Pass `emitted=true` to see only runs that surfaced at least one finding. "
-            "Pass `skill_name` (optionally with `skill_version`) to scope to a single scout, or "
-            "`exclude_skill_name` to leave one scout's runs out before `limit` applies. "
+            "(`>= date_from`, `< date_to`); pass `date_to` and `before_id` (the oldest run's "
+            "`created_at` and `run_id`) on subsequent calls to walk past the 100-row cap. Pass "
+            "`emitted=true` to see only runs that surfaced a finding or authored or edited a report, "
+            "`touched_report=true` for only runs that authored or edited a report, and `status` for "
+            "one run state. Pass `skill_name` (optionally with `skill_version`) to scope to a single "
+            "scout, or `exclude_skill_name` to leave one scout's runs out before `limit` applies. "
             "Results capped at 100."
         ),
     )
@@ -818,8 +828,11 @@ class SignalScoutRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         validated = getattr(request, "validated_query_data", {}) or {}
         date_from = validated.get("date_from")
         date_to = validated.get("date_to")
+        before_id = validated.get("before_id")
         text = validated.get("text") or None
         emitted = validated.get("emitted")
+        touched_report = validated.get("touched_report")
+        status = validated.get("status") or None
         skill_name = validated.get("skill_name") or None
         skill_version = validated.get("skill_version")
         exclude_skill_name = validated.get("exclude_skill_name") or None
@@ -829,8 +842,11 @@ class SignalScoutRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             team_id=_canonical_team_id(self),
             date_from=date_from,
             date_to=date_to,
+            before_id=before_id,
             text=text,
             emitted=emitted,
+            touched_report=touched_report,
+            status=status,
             skill_name=skill_name,
             skill_version=skill_version,
             limit=limit,
@@ -843,8 +859,11 @@ class SignalScoutRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                 rows,
                 date_from=date_from,
                 date_to=date_to,
+                before_id=before_id,
                 text=text,
                 emitted=emitted,
+                touched_report=touched_report,
+                status=status,
                 skill_name=skill_name,
                 skill_version=skill_version,
                 limit=limit,
@@ -871,7 +890,7 @@ class SignalScoutRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         summary="List each scout's most recent runs",
         description=(
             "Return the most recent `per_scout_limit` runs of *every* configured scout on the "
-            "project (default 25), newest-first across the fleet. The per-scout probe is the point: "
+            "project (default 100), newest-first across the fleet. The per-scout probe is the point: "
             "a fleet-wide time window has to serve hourly and weekly scouts from one result cap, so "
             "the busy scouts crowd out the sparse ones and a scout's visible history shrinks as the "
             "rest of the fleet gets busier. Probing each `skill_name` gives every scout the same "
@@ -2595,6 +2614,70 @@ class SignalScoutNoteViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         if not removed:
             raise exceptions.NotFound()
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class SignalScoutMessageViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
+    """Read side of `scout-send-message`: the messages scouts asked to send, with their outcomes.
+
+    Rides the user-grantable `signal_scout:read`, so owners and their agents can see what a dry run
+    would have sent and why a message was dropped, and a run can check its scout's recent messages.
+    A message describes a report, so its title, body and dedupe key are withheld from a caller who
+    fails the reports read gate, as derived notes are. That caller cannot search by `text` either,
+    because a filter on a withheld column answers whether a guess matches it.
+    """
+
+    serializer_class = ScoutMessageSerializer
+    authentication_classes = [SessionAuthentication, PersonalAPIKeyAuthentication, OAuthAccessTokenAuthentication]
+    permission_classes = [IsAuthenticated, APIScopePermission, ScoutCanonicalTeamAccessPermission]
+    scope_object = "signal_scout"
+    # A raw newest-first array capped by the query serializer. See SignalScoutRunViewSet.
+    pagination_class = None
+
+    @validated_request(
+        query_serializer=ScoutMessagesQuerySerializer,
+        responses={
+            200: OpenApiResponse(
+                response=ScoutMessageSerializer(many=True), description="Matching messages newest-first."
+            ),
+            403: OpenApiResponse(description="`text` was passed by a caller who cannot read inbox reports."),
+            404: OpenApiResponse(description="Scout messaging is off for this project."),
+        },
+        summary="List scout messages",
+        description=(
+            "Return the messages this project's scouts asked to send through their routes, newest first, "
+            "including dry runs and dropped messages, each with its Slack deliveries. Filter by `skill_name`, "
+            "`route`, `status`, `run_id`, `report_id`, a half-open `date_from` / `date_to` window on "
+            "`created_at`, or `text` in the title or body. Pass `date_to` (the `created_at` of the oldest "
+            f"message seen) to walk past the cap. Results capped at {MAX_MESSAGES_LIST_LIMIT}."
+        ),
+        operation_id="signals_scout_messages_list",
+    )
+    def list(self, request: Request, *args, **kwargs) -> Response:
+        canonical_team = self.team.parent_team or self.team
+        if not scout_send_message_enabled(canonical_team):
+            raise exceptions.NotFound()
+        validated = getattr(request, "validated_query_data", {}) or {}
+        may_read_reports = _may_read_reports(request, self, canonical_team)
+        text = validated.get("text") or None
+        if text and not may_read_reports:
+            raise exceptions.PermissionDenied(
+                "Searching message text needs read access to inbox reports. Remove `text`, or use a credential "
+                "that can read inbox reports."
+            )
+        rows = list_messages(
+            team_id=canonical_team.id,
+            skill_name=validated.get("skill_name") or None,
+            route=validated.get("route") or None,
+            status=validated.get("status") or None,
+            run_id=validated.get("run_id"),
+            report_id=validated.get("report_id"),
+            date_from=validated.get("date_from"),
+            date_to=validated.get("date_to"),
+            text=text,
+            limit=validated.get("limit") or DEFAULT_MESSAGES_LIST_LIMIT,
+        )
+        context = {"may_read_reports": may_read_reports}
+        return Response(ScoutMessageSerializer(rows, many=True, context=context).data)
 
 
 def _eligibility_run_id(request: Request, *, team_id: int, supplied: uuid.UUID | None) -> str | None:

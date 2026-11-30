@@ -1,8 +1,10 @@
 import re
 import uuid
+from datetime import timedelta
 from typing import Any
 
 import pytest
+import time_machine
 from posthog.test.base import BaseTest
 from unittest.mock import MagicMock, PropertyMock, patch
 
@@ -50,10 +52,12 @@ from products.replay_vision.backend.models.replay_observation import (
     ReplayObservation,
 )
 from products.replay_vision.backend.models.replay_observation_label import ReplayObservationLabel
+from products.replay_vision.backend.models.replay_observation_request import ReplayObservationRequest
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerOrigin, ScannerType
 from products.replay_vision.backend.scanner_config import MAX_PROMPT_LENGTH
 from products.replay_vision.backend.scanning import MAX_SESSIONS_PER_SCAN
 from products.replay_vision.backend.tags import slugify_tag
+from products.replay_vision.backend.temporal.constants import APPLY_SCANNER_EXECUTION_TIMEOUT
 from products.replay_vision.backend.tests.helpers import create_experiment, seed_scanner_spend, snapshot_for
 from products.replay_vision.backend.variant_analysis import VariantAnalysisDifference, VariantAnalysisLine
 
@@ -63,7 +67,7 @@ from ee.hogai.tool import ApprovalResumePayload, MaxTool
 _EMPTY_RECORDINGS_FILTER = MaxRecordingUniversalFilters.model_validate(
     {"duration": [], "filter_group": {"type": "AND", "values": [{"type": "AND", "values": []}]}}
 )
-_REFRESH_ESTIMATE_PATH = "products.replay_vision.backend.api.scanners._refresh_estimate_fail_soft"
+_REFRESH_ESTIMATE_PATH = "products.replay_vision.backend.api.scanners.lifecycle._refresh_estimate_fail_soft"
 _GENERATE_EMBEDDING_PATH = "products.replay_vision.backend.search.generate_embedding"
 _SYNC_EXECUTE_PATH = "products.replay_vision.backend.search.sync_execute"
 _BATCH_EXISTS_PATH = "products.replay_vision.backend.max_tools.SessionReplayEvents.batch_exists"
@@ -629,8 +633,8 @@ class TestScanReplayVisionSessionsScannerLimit(BaseTest):
         )
         start = MagicMock(return_value=MagicMock())
         with (
-            patch("products.replay_vision.backend.api.trigger.sync_connect", MagicMock()),
-            patch("products.replay_vision.backend.api.trigger.async_to_sync", return_value=start),
+            patch("products.replay_vision.backend.scan_trigger.sync_connect", MagicMock()),
+            patch("products.replay_vision.backend.scan_trigger.async_to_sync", return_value=start),
             patch("products.replay_vision.backend.max_tools.record_scanner_limit_reached") as record,
         ):
             content, artifact = await self._tool()._arun_impl(session_ids=["s1"], scanner_id=str(scanner.id))
@@ -817,8 +821,8 @@ class TestScanReplayVisionSessionsOutcomes(BaseTest):
         start = MagicMock(return_value=MagicMock())
         with (
             self._only_found("found"),
-            patch("products.replay_vision.backend.api.trigger.sync_connect", MagicMock()),
-            patch("products.replay_vision.backend.api.trigger.async_to_sync", return_value=start),
+            patch("products.replay_vision.backend.scan_trigger.sync_connect", MagicMock()),
+            patch("products.replay_vision.backend.scan_trigger.async_to_sync", return_value=start),
         ):
             content, artifact = await self._tool()._arun_impl(session_ids=["found", "gone"], **scanner_kwargs)
 
@@ -831,13 +835,34 @@ class TestScanReplayVisionSessionsOutcomes(BaseTest):
         assert start.call_count == 1
         assert f"scan_id={artifact['scan_id']}" in content
 
+    @parameterized.expand([("inline", False), ("saved_scanner", True)])
+    @pytest.mark.django_db
+    @pytest.mark.asyncio
+    async def test_a_scan_at_the_in_flight_cap_says_so_instead_of_blaming_credits(self, _name, saved):
+        scanner_kwargs = {"scanner_id": str((await sync_to_async(self._scanner)()).id)} if saved else {"prompt": "p?"}
+        with (
+            self._only_found("found"),
+            patch("products.replay_vision.backend.scanning.MAX_IN_FLIGHT_APPLIES_PER_TEAM", 0),
+        ):
+            content, artifact = await self._tool()._arun_impl(session_ids=["found", "gone"], **scanner_kwargs)
+
+        assert {r["session_id"]: r["scan_outcome"] for r in artifact["results"]} == {
+            "found": "skipped_limit",
+            "gone": "no_recording",
+        }
+        assert "skipped: too many scans already running." in content
+        assert "1 recording(s) could not be found" in content
+        assert "credit" not in content
+        assert not await sync_to_async(ReplayScanner.all_origins.filter(origin="inline").exists)()
+        assert not await sync_to_async(ReplayObservationRequest.objects.unscoped().exists)()
+
     @pytest.mark.django_db
     @pytest.mark.asyncio
     async def test_a_batch_with_no_recordings_starts_nothing_and_mints_no_scanner(self):
         start = MagicMock()
         with (
             self._only_found(),
-            patch("products.replay_vision.backend.api.trigger.async_to_sync", return_value=start),
+            patch("products.replay_vision.backend.scan_trigger.async_to_sync", return_value=start),
         ):
             content, artifact = await self._tool()._arun_impl(session_ids=["gone"], prompt="p?")
 
@@ -888,6 +913,128 @@ class TestScanReplayVisionSessionsOutcomes(BaseTest):
         assert "(session gone) ineligible (no_recording): No replay metadata found" in content
         assert "(session running) running" in content
         assert "(session never) no scan on record" in content
+
+    @parameterized.expand([("inline", False), ("saved_scanner", True)])
+    @pytest.mark.django_db
+    @pytest.mark.asyncio
+    async def test_scan_results_hold_only_the_sessions_that_scan_asked_for(self, _name, saved):
+        scanner_kwargs = {"scanner_id": str((await sync_to_async(self._scanner)()).id)} if saved else {"prompt": "p?"}
+        with (
+            patch("products.replay_vision.backend.scan_trigger.sync_connect", MagicMock()),
+            patch("products.replay_vision.backend.scan_trigger.async_to_sync", return_value=MagicMock()),
+        ):
+            _, earlier = await self._tool()._arun_impl(session_ids=["earlier"], **scanner_kwargs)
+            _, latest = await self._tool()._arun_impl(session_ids=["latest"], **scanner_kwargs)
+        scanner = await sync_to_async(ReplayScanner.all_origins.get)(team=self.team)
+        for session_id in ("earlier", "latest"):
+            await sync_to_async(self._observation)(scanner, session_id, ObservationStatus.RUNNING)
+
+        content, artifact = await self._tool(GetReplayVisionScanResultsTool)._arun_impl(scan_id=latest["scan_id"])
+
+        assert "earlier" not in content
+        assert "(session latest)" in content
+        assert artifact["result_count"] == 1
+        assert earlier["scan_id"] != latest["scan_id"]
+        assert latest["scanner_id"] == str(scanner.id)
+
+    @parameterized.expand(
+        [
+            ("another_project", "assistant", True, False),
+            ("api_request", "project_secret_api_key", False, False),
+            ("deleted_scanner", "assistant", False, True),
+        ]
+    )
+    @pytest.mark.django_db
+    @pytest.mark.asyncio
+    async def test_scan_results_refuse_a_request_the_tool_did_not_make_here(
+        self, _name, source, other_team, scanner_deleted
+    ):
+        team = self.team
+        if other_team:
+            team = await sync_to_async(Team.objects.create)(organization=self.organization, name="other")
+        scanner = await sync_to_async(self._scanner)()
+        request = await sync_to_async(
+            lambda: ReplayObservationRequest.objects.for_team(team.id).create(
+                team=team,
+                scanner=None if scanner_deleted else scanner,
+                session_ids=["s1"],
+                start_outcomes=[{"session_id": "s1", "scan_outcome": "started"}],
+                source=source,
+            )
+        )()
+        await sync_to_async(self._observation)(scanner, "s1", ObservationStatus.RUNNING)
+
+        content, artifact = await self._tool(GetReplayVisionScanResultsTool)._arun_impl(scan_id=str(request.id))
+
+        assert artifact == {"error": "not_found"}
+        assert "s1" not in content
+
+    @pytest.mark.django_db
+    @pytest.mark.asyncio
+    async def test_scan_results_keep_a_skipped_session_skipped_when_another_scan_answered_it(self):
+        scanner = await sync_to_async(self._scanner)()
+        request = await sync_to_async(
+            lambda: ReplayObservationRequest.objects.for_team(self.team.id).create(
+                team=self.team,
+                scanner=scanner,
+                session_ids=["s1", "s2"],
+                start_outcomes=[
+                    {"session_id": "s1", "scan_outcome": "skipped_limit"},
+                    {"session_id": "s2", "scan_outcome": "started"},
+                ],
+                source="assistant",
+            )
+        )()
+        for session_id in ("s1", "s2"):
+            await sync_to_async(self._observation)(scanner, session_id, ObservationStatus.SUCCEEDED)
+
+        content, artifact = await self._tool(GetReplayVisionScanResultsTool)._arun_impl(
+            scan_id=str(request.id), session_ids=["s1"]
+        )
+
+        assert artifact["status_counts"] == {"skipped": 1}
+        assert "(session s1) skipped (skipped_limit)" in content
+        assert "s2" not in content
+
+    @pytest.mark.django_db
+    @pytest.mark.asyncio
+    async def test_scan_results_report_a_timed_out_scan_as_lost_even_if_its_row_says_running(self):
+        with (
+            patch("products.replay_vision.backend.scan_trigger.sync_connect", MagicMock()),
+            patch("products.replay_vision.backend.scan_trigger.async_to_sync", return_value=MagicMock()),
+        ):
+            _, artifact = await self._tool()._arun_impl(session_ids=["s1"], prompt="p?")
+        scanner = await sync_to_async(ReplayScanner.all_origins.get)(team=self.team)
+        await sync_to_async(self._observation)(scanner, "s1", ObservationStatus.RUNNING)
+
+        with time_machine.travel(timezone.now() + APPLY_SCANNER_EXECUTION_TIMEOUT + timedelta(minutes=1)):
+            content, _ = await self._tool(GetReplayVisionScanResultsTool)._arun_impl(scan_id=artifact["scan_id"])
+
+        assert "(session s1) lost" in content
+
+    @pytest.mark.django_db
+    @pytest.mark.asyncio
+    async def test_a_child_environment_scans_and_reads_by_scanner(self):
+        child = await sync_to_async(Team.objects.create)(
+            organization=self.organization, parent_team=self.team, name="env"
+        )
+        config: RunnableConfig = {"configurable": {"team": child, "user": self.user}}
+        with (
+            patch("products.replay_vision.backend.scan_trigger.sync_connect", MagicMock()),
+            patch("products.replay_vision.backend.scan_trigger.async_to_sync", return_value=MagicMock()),
+        ):
+            _, artifact = await ScanReplayVisionSessionsTool(team=child, user=self.user, config=config)._arun_impl(
+                session_ids=["s1"], prompt="p?"
+            )
+        scanner = await sync_to_async(ReplayScanner.all_origins.get)(team=child, origin="inline")
+        await sync_to_async(self._observation)(scanner, "s1", ObservationStatus.RUNNING)
+        content, _ = await GetReplayVisionScanResultsTool(team=child, user=self.user, config=config)._arun_impl(
+            scan_id=artifact["scan_id"]
+        )
+
+        assert artifact["scan_id"] == str(scanner.id)
+        assert not await sync_to_async(ReplayObservationRequest.objects.unscoped().exists)()
+        assert "(session s1)" in content
 
     @pytest.mark.django_db
     @pytest.mark.asyncio
@@ -1015,8 +1162,8 @@ class TestCreateReplayVisionScannerTool(BaseTest):
         # event, so a Max-made scanner was a second-class one. Routing through the serializer is what
         # keeps them the same object.
         with (
-            patch("products.replay_vision.backend.api.scanners._refresh_estimate_fail_soft") as refresh,
-            patch("products.replay_vision.backend.api.scanners.report_user_action") as report,
+            patch("products.replay_vision.backend.api.scanners.lifecycle._refresh_estimate_fail_soft") as refresh,
+            patch("products.replay_vision.backend.api.scanners.scanner_serializer.report_user_action") as report,
         ):
             _, artifact = await self._tool()._arun_impl(name="from-max", prompt="Did checkout fail?")
 
@@ -1142,8 +1289,8 @@ class TestReplayVisionApprovalFlowEndToEnd(BaseTest):
         # The whole point of the gate: a refused scan must not reach the workflow starter.
         start = MagicMock()
         with (
-            patch("products.replay_vision.backend.api.trigger.sync_connect", MagicMock()),
-            patch("products.replay_vision.backend.api.trigger.async_to_sync", return_value=start),
+            patch("products.replay_vision.backend.scan_trigger.sync_connect", MagicMock()),
+            patch("products.replay_vision.backend.scan_trigger.async_to_sync", return_value=start),
             patch("ee.hogai.tool.interrupt", return_value=self._resume("reject", feedback="too expensive")),
         ):
             content, _ = await self._tool(ScanReplayVisionSessionsTool)._arun_with_context(
@@ -1182,8 +1329,8 @@ class TestReplayVisionApprovalFlowEndToEnd(BaseTest):
         scanner = await sync_to_async(self._scanner)()
         start = MagicMock(return_value=MagicMock())
         with (
-            patch("products.replay_vision.backend.api.trigger.sync_connect", MagicMock()),
-            patch("products.replay_vision.backend.api.trigger.async_to_sync", return_value=start),
+            patch("products.replay_vision.backend.scan_trigger.sync_connect", MagicMock()),
+            patch("products.replay_vision.backend.scan_trigger.async_to_sync", return_value=start),
             patch(
                 "ee.hogai.tool.interrupt",
                 return_value=self._resume("approve", payload={"session_ids": ["s1"], "scanner_id": str(scanner.id)}),
