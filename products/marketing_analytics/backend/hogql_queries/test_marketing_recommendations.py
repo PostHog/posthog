@@ -1682,26 +1682,44 @@ class TestMarketingRecommendations(SimpleTestCase):
 
     @parameterized.expand(
         [
-            ("one_strong_ad", ("GOOD",), 200.0, {}, None),
-            ("no_ads", (), 200.0, {}, ("Add a responsive search ad", 2)),
-            ("two_weak_ads", ("POOR", "AVERAGE"), 200.0, {}, ("Improve ad strength", 2)),
-            ("one_weak_ad", ("AVERAGE",), 200.0, {}, ("Improve ad strength", 2)),
-            ("two_ads_one_strong", ("POOR", "EXCELLENT"), 200.0, {}, None),
-            ("two_ads_not_rated_yet", ("PENDING", "PENDING"), 200.0, {}, None),
-            ("under_one_percent_of_spend", (), 9.0, {}, None),
-            ("paused_campaign", (), 200.0, {"primary_status": "PAUSED"}, None),
-            ("not_search", (), 200.0, {"channel_type": "PERFORMANCE_MAX"}, None),
+            ("no_ads", (), 200.0, 0.0, {}, ("Add a responsive search ad", 2)),
+            ("one_strong_ad", ("GOOD",), 200.0, 1500.0, {}, ("Add a second responsive search ad", 2)),
+            (
+                "one_weak_ad",
+                ("AVERAGE",),
+                200.0,
+                1500.0,
+                {},
+                ("Add a second responsive search ad and improve ad strength", 3),
+            ),
+            ("two_weak_ads", ("POOR", "AVERAGE"), 200.0, 1500.0, {}, ("Improve ad strength", 2)),
+            ("two_ads_one_strong", ("POOR", "EXCELLENT"), 200.0, 1500.0, {}, None),
+            ("two_strong_ads", ("GOOD", "EXCELLENT"), 200.0, 1500.0, {}, None),
+            ("two_ads_not_rated_yet", ("PENDING", "PENDING"), 200.0, 1500.0, {}, None),
+            ("too_few_impressions_to_test", ("AVERAGE",), 200.0, 900.0, {}, None),
+            ("no_ads_with_few_impressions", (), 200.0, 900.0, {}, ("Add a responsive search ad", 2)),
+            ("under_one_percent_of_spend", (), 9.0, 1500.0, {}, None),
+            ("paused_campaign", (), 200.0, 1500.0, {"primary_status": "PAUSED"}, None),
+            ("not_search", (), 200.0, 1500.0, {"channel_type": "PERFORMANCE_MAX"}, None),
         ]
     )
-    def test_ad_copy_needs_a_responsive_search_ad_rated_good_or_better(
+    def test_ad_copy_asks_for_two_responsive_search_ads_rated_good_or_better(
         self,
         _name: str,
         strengths: tuple[str, ...],
         cost: float,
+        impressions: float,
         campaign: dict[str, object],
         expected: tuple[str, int] | None,
     ) -> None:
-        ad_group = AdGroupAds(campaign_id="c1", ad_group_id="g1", name="Pricing", cost=cost, ad_strengths=strengths)
+        ad_group = AdGroupAds(
+            campaign_id="c1",
+            ad_group_id="g1",
+            name="Pricing",
+            cost=cost,
+            impressions=impressions,
+            ad_strengths=strengths,
+        )
         inputs = replace(_inputs((_campaign(**campaign),)), ad_groups=(ad_group,))
 
         rows = [rec for rec in recommend(inputs) if rec.rule == "ad_copy"]

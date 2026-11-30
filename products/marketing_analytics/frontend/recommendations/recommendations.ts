@@ -54,7 +54,7 @@ export const RECOMMENDATION_RULE_DESCRIPTIONS: Record<MarketingAnalyticsRecommen
     search_settings:
         'Search campaigns that spend on search partners or the Display Network at 1.5 times or more the cost per conversion on Google Search, or that can show ads to people outside their locations.',
     ad_copy:
-        'Search ad groups with at least 1% of spend that have no enabled responsive search ad, or none rated Good or Excellent for ad strength.',
+        'Search ad groups with at least 1% of spend that have no enabled responsive search ad, or, with 1,000 or more impressions a month, fewer than 2 rated Good or Excellent for ad strength.',
 }
 
 // Completes "Benchmark $40, ...".

@@ -767,13 +767,18 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
         )
         ad_group_stats = self._table(
             "ad_group_stats",
-            {"ad_group_id": "Int64", "segments_date": "Date", "metrics_cost_micros": "Int64"},
-            "ad_group_id,segments_date,metrics_cost_micros\n"
-            "11,2026-01-15,300000000\n"
-            "12,2026-01-15,300000000\n"
-            "13,2026-01-15,300000000\n"
+            {
+                "ad_group_id": "Int64",
+                "segments_date": "Date",
+                "metrics_cost_micros": "Int64",
+                "metrics_impressions": "Int64",
+            },
+            "ad_group_id,segments_date,metrics_cost_micros,metrics_impressions\n"
+            "11,2026-01-15,300000000,2000\n"
+            "12,2026-01-15,300000000,2000\n"
+            "13,2026-01-15,300000000,2000\n"
             # Spend after the selected dates does not count.
-            "11,2026-02-05,900000000\n",
+            "11,2026-02-05,900000000,5000\n",
         )
 
         response = MarketingAnalyticsRecommendationsQueryRunner(
@@ -798,7 +803,14 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
             (rec.subject, rec.campaign, rec.action, rec.reason.split(". ")[0])
             for rec in response.results
             if rec.rule == "ad_copy"
-        ] == [("Pricing", "Search", "Improve ad strength", "It spent $300 in the selected dates")]
+        ] == [
+            (
+                "Pricing",
+                "Search",
+                "Add a second responsive search ad and improve ad strength",
+                "It spent $300 in the selected dates",
+            )
+        ]
 
     def _signups(self, utm_campaign: str, count: int, utm_source: str = "google") -> None:
         for index in range(count):

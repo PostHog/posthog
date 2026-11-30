@@ -1043,11 +1043,12 @@ class MarketingAnalyticsRecommendationsQueryRunner(
                 ad_table,
             )
         }
-        cost = {
-            row[0]: float(row[1] or 0)
+        spend = {
+            row[0]: (float(row[1] or 0), float(row[2] or 0))
             for row in self._select(
                 """
-                SELECT toString(ad_group_id), sum(toFloat(metrics_cost_micros)) / 1000000
+                SELECT toString(ad_group_id), sum(toFloat(metrics_cost_micros)) / 1000000,
+                    sum(toFloat(metrics_impressions))
                 FROM {table}
                 WHERE toDate(segments_date) >= toDate({date_from}) AND toDate(segments_date) <= toDate({date_to})
                 GROUP BY ad_group_id
@@ -1060,7 +1061,8 @@ class MarketingAnalyticsRecommendationsQueryRunner(
                 campaign_id=row[0],
                 ad_group_id=row[1],
                 name=row[2] or row[1],
-                cost=cost[row[1]],
+                cost=spend[row[1]][0],
+                impressions=spend[row[1]][1],
                 ad_strengths=strengths.get(row[1], ()),
             )
             for row in self._select(
@@ -1072,7 +1074,7 @@ class MarketingAnalyticsRecommendationsQueryRunner(
                 """,
                 ad_group_table,
             )
-            if cost.get(row[1])
+            if row[1] in spend and spend[row[1]][0]
         ]
 
     def _policy_ads(self, source: MarketingAnalyticsRecommendationsSource) -> list[PolicyAds]:

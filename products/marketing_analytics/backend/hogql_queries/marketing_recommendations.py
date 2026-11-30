@@ -169,6 +169,8 @@ MIN_NETWORK_SPEND_SHARE = 0.05
 NETWORK_CPA_MULTIPLE = 1.5
 PRESENCE_OR_INTEREST = "PRESENCE_OR_INTEREST"
 AD_STRENGTH_ORDER = {"POOR": 0, "AVERAGE": 1, "GOOD": 2, "EXCELLENT": 3}
+RESPONSIVE_SEARCH_ADS_TO_TEST = 2
+MIN_AD_TEST_MONTHLY_IMPRESSIONS = 1000
 CAMPAIGN_PARAMETERS = frozenset(CAMPAIGN_PROPERTIES)
 BENCHMARK_LABELS = {
     BenchmarkSource.TARGET_CPA: "the campaign's target CPA",
@@ -302,6 +304,7 @@ class AdGroupAds:
     ad_group_id: str
     name: str
     cost: float
+    impressions: float
     # Ad strength of each enabled responsive search ad. PENDING while Google has not rated an ad yet.
     ad_strengths: tuple[str, ...]
 
@@ -701,31 +704,55 @@ class _Recommender:
         campaign = self.campaigns.get(ad_group.campaign_id)
         if not campaign or campaign.channel_type != "SEARCH" or campaign.primary_status in INACTIVE_STATUSES:
             return None
+        strong = sum(
+            AD_STRENGTH_ORDER.get(strength, -1) >= AD_STRENGTH_ORDER["GOOD"] for strength in ad_group.ad_strengths
+        )
         rated = [strength for strength in ad_group.ad_strengths if strength in AD_STRENGTH_ORDER]
         best = max(rated, key=AD_STRENGTH_ORDER.__getitem__, default=None)
-        open_ads = Step(
-            text="In Google Ads, open Ads and filter by Ad group for this ad group.",
-            copyValue=ad_group.name,
-            url=ADS_ADS_URL,
-            linkText="Ads",
-        )
+        steps = [
+            Step(
+                text="In Google Ads, open Ads and filter by Ad group for this ad group.",
+                copyValue=ad_group.name,
+                url=ADS_ADS_URL,
+                linkText="Ads",
+            )
+        ]
+        actions: list[str] = []
+        findings: list[str] = []
         if not ad_group.ad_strengths:
-            action = "Add a responsive search ad"
-            finding = "It has no enabled responsive search ad."
-            fix = Step(text="Add a responsive search ad and save.")
-        elif best is not None and AD_STRENGTH_ORDER[best] < AD_STRENGTH_ORDER["GOOD"]:
-            action = "Improve ad strength"
-            finding = f"Its best ad strength is {best.capitalize()}."
-            fix = Step(text="Open each ad rated Poor or Average, follow its ad strength suggestions, and save.")
-        else:
+            actions.append("add a responsive search ad")
+            findings.append("It has no enabled responsive search ad.")
+            steps.append(Step(text="Add a responsive search ad and save."))
+        # Two ads split the impressions, so a test needs volume before either ad learns anything.
+        elif ad_group.impressions * self.per_month < MIN_AD_TEST_MONTHLY_IMPRESSIONS:
             return None
+        else:
+            if len(ad_group.ad_strengths) < RESPONSIVE_SEARCH_ADS_TO_TEST:
+                actions.append("add a second responsive search ad")
+                findings.append(
+                    "It has 1 enabled responsive search ad. A second one with a different angle, such as price, speed "
+                    "or proof, tests which message works better."
+                )
+                steps.append(
+                    Step(text="Add a responsive search ad with a different angle from the current one, and save.")
+                )
+            # Ad strength does not predict results, so an ad group that already has a Good ad keeps its ads as they are.
+            if not strong and best is not None:
+                actions.append("improve ad strength")
+                findings.append(f"Its best ad strength is {best.capitalize()}.")
+                steps.append(
+                    Step(text="Open each ad rated Poor or Average, follow its ad strength suggestions, and save.")
+                )
+            if not actions:
+                return None
+        action = " and ".join(actions)
         return self._recommendation(
             MarketingAnalyticsRecommendationRule.AD_COPY,
             "ad_group",
             ad_group.name,
-            action,
-            f"It spent {self._money(ad_group.cost)} in the selected dates. {finding} Google recommends at least one "
-            "responsive search ad rated Good or Excellent in each ad group.",
+            action[0].upper() + action[1:],
+            f"It spent {self._money(ad_group.cost)} in the selected dates. {' '.join(findings)} Google recommends "
+            "at least two responsive search ads rated Good or Excellent in each ad group.",
             None,
             "gain",
             "measured",
@@ -736,7 +763,7 @@ class _Recommender:
                 subject=ad_group.ad_group_id,
             ),
             campaign.name,
-            steps=(open_ads, fix),
+            steps=tuple(steps),
         )
 
     # Account rules
