@@ -12,15 +12,8 @@ from posthog.exceptions_capture import capture_exception
 from posthog.sync import database_sync_to_async_pool
 from posthog.temporal.common.client import async_connect
 
-from products.data_modeling.backend.facade.api import clamp_dag_targets_to_plan_floor, is_node_suspended
-from products.data_modeling.backend.facade.models import (
-    SAVED_QUERY_NODE_TYPES,
-    DataModelingJob,
-    DataModelingJobEngine,
-    DataModelingJobStatus,
-    Node,
-    NodeType,
-)
+from products.data_modeling.backend.facade.api import clamp_dag_targets_to_plan_floor
+from products.data_modeling.backend.facade.models import DataModelingJob, DataModelingJobEngine, DataModelingJobStatus
 
 LOGGER = get_logger(__name__)
 
@@ -71,37 +64,40 @@ def _get_running_jobs_for_dag(team_id: int, dag_id: str, engine: str) -> list[Da
     )
 
 
-def _nodes_the_run_builds(team_id: int, dag_id: str, node_ids: list[str] | None) -> list[str]:
-    """The owned nodes a ClickHouse run of this DAG materializes. An unset or empty `node_ids` owns every node.
-
-    Mirrors get_dag_structure: the run treats views as ephemeral and skips suspended nodes, so a
-    single-node run of such a node is the only run that builds it.
-    """
-    nodes = Node.objects.filter(team_id=team_id, dag_id=dag_id, type__in=SAVED_QUERY_NODE_TYPES - {NodeType.VIEW})
-    if node_ids:
-        nodes = nodes.filter(id__in=node_ids)
-    nodes = nodes.exclude(saved_query__deleted=True)
-    return [str(node.id) for node in nodes if not is_node_suspended(node, DataModelingJobEngine.CLICKHOUSE)]
-
-
 @database_sync_to_async_pool
-def _get_running_single_node_jobs(team_id: int, dag_id: str, node_ids: list[str] | None) -> list[DataModelingJob]:
-    """Every RUNNING ClickHouse job of a single-node run of a node this DAG run builds.
-
-    A single-node run writes the same table as a DAG child of that node, but its workflow id has
-    no DAG prefix, so the lookup above cannot find it.
-    """
-    built = _nodes_the_run_builds(team_id, dag_id, node_ids)
-    if not built:
-        return []
+def _get_running_single_node_jobs(team_id: int, node_id: str) -> list[DataModelingJob]:
     return list(
         DataModelingJob.objects.filter(
             team_id=team_id,
             status=DataModelingJobStatus.RUNNING,
             engine=DataModelingJobEngine.CLICKHOUSE,
-            workflow_id__in=[single_node_workflow_id(node_id) for node_id in built],
+            workflow_id=single_node_workflow_id(node_id),
         )
     )
+
+
+async def preempt_single_node_run(team_id: int, node_id: str) -> None:
+    """Cancel a running single-node run of a node that a DAG child is about to build, and mark its job Preempted.
+
+    Both runs rebuild the same Delta table and delete each other's files, so the writes of both
+    fail. The DAG child calls this when it starts, not when the DAG run starts, because the DAG
+    run can still skip the node and then nothing else builds it. The single-node run's workflow
+    id has no DAG prefix, so preempt_dag_run_activity cannot find it.
+    """
+    jobs = await _get_running_single_node_jobs(team_id, node_id)
+    if not jobs:
+        return
+    logger = LOGGER.bind(team_id=team_id, node_id=node_id)
+    temporal = await async_connect()
+    workflow_id = single_node_workflow_id(node_id)
+    try:
+        await temporal.get_workflow_handle(workflow_id).cancel()
+        await logger.ainfo(f"Requested cancellation of single-node workflow {workflow_id}")
+    except Exception as e:
+        # The workflow may have completed since its row was read.
+        await logger.awarning(f"Could not cancel single-node workflow {workflow_id}: {str(e)}")
+    preempted = await _mark_jobs_failed([str(job.id) for job in jobs], PREEMPTED_ERROR)
+    await logger.ainfo(f"Marked {preempted} single-node jobs as preempted")
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True, slots=True)
@@ -184,9 +180,8 @@ def _clamp_to_plan_floor(team_id: int, dag_id: str) -> None:
 
 @activity.defn
 async def preempt_dag_run_activity(inputs: PreemptDAGRunInputs) -> None:
-    """Preempt in-flight materializations of the nodes this run is about to materialize, from an
-    earlier DAG run or a single-node run, and reap rows anywhere in the DAG whose workflow died
-    without closing them.
+    """Preempt in-flight materializations of the nodes this run is about to materialize, and
+    reap rows anywhere in the DAG whose workflow died without closing them.
 
     Cancels each owned node's own MaterializeViewWorkflow rather than the parent
     ExecuteDAGWorkflow: parent cancellation cascades to every sibling child via
@@ -210,10 +205,6 @@ async def preempt_dag_run_activity(inputs: PreemptDAGRunInputs) -> None:
 
     running_jobs = await _get_running_jobs_for_dag(inputs.team_id, inputs.dag_id, inputs.engine)
     partitioned = partition_running_jobs(running_jobs, inputs.dag_id, inputs.node_ids)
-    if inputs.engine == DataModelingJobEngine.CLICKHOUSE:
-        # Two full refreshes of one table delete each other's files, so the writes of both runs fail.
-        single_node_jobs = await _get_running_single_node_jobs(inputs.team_id, inputs.dag_id, inputs.node_ids)
-        partitioned = PartitionedJobs(owned=partitioned.owned + single_node_jobs, others=partitioned.others)
     if inputs.engine == DataModelingJobEngine.MANAGED_WAREHOUSE:
         # The Trino client cannot kill a running statement. The fixed Trino child id stops a second build instead.
         partitioned = PartitionedJobs(owned=[], others=partitioned.owned + partitioned.others)

@@ -10,6 +10,7 @@ from temporalio import activity
 from posthog.sync import database_sync_to_async_pool
 
 from products.data_modeling.backend.facade.models import DataModelingJob, DataModelingJobEngine, Node
+from products.data_modeling.backend.temporal.activities.preempt_dag_run import preempt_single_node_run
 from products.data_modeling.backend.temporal.activities.utils import bind_data_modeling_log_context
 
 LOGGER = get_logger(__name__)
@@ -94,6 +95,11 @@ async def create_data_modeling_job_activity(inputs: CreateDataModelingJobInputs)
     # Will always be defined if this activity was started by a workflow
     assert workflow_id
     assert workflow_run_id
+
+    # Only a DAG child has a parent. Preempting here, and not when the DAG run starts, spares the
+    # single-node runs of nodes that the DAG run skips.
+    if inputs.parent_workflow_id is not None and inputs.engine == DataModelingJobEngine.CLICKHOUSE:
+        await preempt_single_node_run(inputs.team_id, inputs.node_id)
 
     created = await _create_data_modeling_job(inputs, workflow_id, workflow_run_id)
     if created.saved_query_id is not None:

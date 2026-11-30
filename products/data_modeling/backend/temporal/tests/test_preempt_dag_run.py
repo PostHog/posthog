@@ -1,4 +1,5 @@
 import uuid
+import typing
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -12,15 +13,10 @@ from temporalio.testing import ActivityEnvironment
 
 from posthog.sync import database_sync_to_async
 
-from products.data_modeling.backend.facade.api import mark_node_suspended
-from products.data_modeling.backend.facade.models import (
-    DAG,
-    DataModelingJob,
-    DataModelingJobEngine,
-    DataModelingJobStatus,
-    DataWarehouseSavedQuery,
-    Node,
-    NodeType,
+from products.data_modeling.backend.facade.models import DataModelingJob, DataModelingJobEngine, DataModelingJobStatus
+from products.data_modeling.backend.temporal.activities.create_data_modeling_job import (
+    CreateDataModelingJobInputs,
+    create_data_modeling_job_activity,
 )
 from products.data_modeling.backend.temporal.activities.preempt_dag_run import (
     ABANDONED_ERROR,
@@ -71,42 +67,6 @@ async def tier_jobs(ateam):
     }
 
 
-@pytest_asyncio.fixture
-async def single_node_dag(ateam):
-    """A DAG whose nodes cover each case a ClickHouse run builds or skips, and one node in another DAG."""
-    dag = await database_sync_to_async(DAG.objects.create)(team=ateam, name="preempt-dag")
-    other_dag = await database_sync_to_async(DAG.objects.create)(team=ateam, name="other-dag")
-    saved_queries: list[DataWarehouseSavedQuery] = []
-
-    async def make_node(node_dag: DAG, name: str, node_type: NodeType = NodeType.MAT_VIEW) -> Node:
-        saved_query = await database_sync_to_async(DataWarehouseSavedQuery.objects.create)(
-            team=ateam, name=name, query={"query": "SELECT 1", "kind": "HogQLQuery"}
-        )
-        saved_queries.append(saved_query)
-        return await database_sync_to_async(Node.objects.create)(
-            team=ateam, dag=node_dag, saved_query=saved_query, type=node_type
-        )
-
-    nodes = {
-        "built": await make_node(dag, "built"),
-        "sibling": await make_node(dag, "sibling"),
-        "suspended": await make_node(dag, "suspended"),
-        "view": await make_node(dag, "view", NodeType.VIEW),
-        "other_dag": await make_node(other_dag, "other_dag"),
-    }
-    mark_node_suspended(
-        nodes["suspended"], engine=DataModelingJobEngine.CLICKHOUSE, reason="failed repeatedly", job_id="job"
-    )
-    await database_sync_to_async(nodes["suspended"].save)()
-    yield dag, nodes
-    for node in nodes.values():
-        await database_sync_to_async(node.delete)()
-    for saved_query in saved_queries:
-        await database_sync_to_async(saved_query.delete)()
-    for created_dag in (dag, other_dag):
-        await database_sync_to_async(created_dag.delete)()
-
-
 NOT_FOUND = RPCError("workflow not found", RPCStatusCode.NOT_FOUND, b"")
 UNAVAILABLE = RPCError("temporal unavailable", RPCStatusCode.UNAVAILABLE, b"")
 
@@ -116,9 +76,26 @@ async def _run_activity(
     node_ids: list[str] | None,
     workflow_status: dict[str, WorkflowExecutionStatus | Exception] | None = None,
     engine: DataModelingJobEngine | None = None,
-    dag_id: str = DAG_ID,
 ) -> list[str]:
-    """Run the activity against a stubbed Temporal client, returning the workflows it cancelled.
+    return await _run_with_stub_temporal(
+        (
+            preempt_dag_run_activity,
+            PreemptDAGRunInputs(
+                team_id=team_id,
+                dag_id=DAG_ID,
+                node_ids=node_ids,
+                **({"engine": engine} if engine is not None else {}),
+            ),
+        ),
+        workflow_status,
+    )
+
+
+async def _run_with_stub_temporal(
+    activity_and_inputs: tuple[typing.Any, typing.Any],
+    workflow_status: dict[str, WorkflowExecutionStatus | Exception] | None = None,
+) -> list[str]:
+    """Run an activity against a stubbed Temporal client, returning the workflows it cancelled.
 
     `workflow_status` maps a workflow id, or `{workflow_id}:{run_id}` for one run of it, to what
     describe() does: a status to report, or an exception to raise. Anything unlisted is reported
@@ -154,15 +131,7 @@ async def _run_activity(
         "products.data_modeling.backend.temporal.activities.preempt_dag_run.async_connect",
         unittest.mock.AsyncMock(return_value=client),
     ):
-        await ActivityEnvironment().run(
-            preempt_dag_run_activity,
-            PreemptDAGRunInputs(
-                team_id=team_id,
-                dag_id=dag_id,
-                node_ids=node_ids,
-                **({"engine": engine} if engine is not None else {}),
-            ),
-        )
+        await ActivityEnvironment().run(*activity_and_inputs)
     return cancelled
 
 
@@ -198,67 +167,6 @@ async def test_preempt_only_touches_the_runs_own_engine(
         await database_sync_to_async(job.refresh_from_db)()
     assert jobs[preempting_engine].status == DataModelingJobStatus.FAILED
     assert jobs[spared_engine].status == DataModelingJobStatus.RUNNING
-
-
-@pytest.mark.parametrize(
-    "owned,engine,expected_preempted",
-    [
-        pytest.param(
-            ["built"], DataModelingJobEngine.CLICKHOUSE, ["built"], id="owned_node_preempts_its_single_node_run"
-        ),
-        pytest.param(
-            None, DataModelingJobEngine.CLICKHOUSE, ["built", "sibling"], id="whole_dag_run_preempts_every_built_node"
-        ),
-        pytest.param(
-            [], DataModelingJobEngine.CLICKHOUSE, ["built", "sibling"], id="empty_node_ids_preempts_every_built_node"
-        ),
-        # The DAG run skips these nodes, so the single-node run is the only run that builds them.
-        pytest.param(
-            ["suspended"], DataModelingJobEngine.CLICKHOUSE, [], id="suspended_node_keeps_its_single_node_run"
-        ),
-        pytest.param(["view"], DataModelingJobEngine.CLICKHOUSE, [], id="ephemeral_view_keeps_its_single_node_run"),
-        # A Trino run preempts nothing, and single-node runs only write the ClickHouse table.
-        pytest.param(["built"], DataModelingJobEngine.MANAGED_WAREHOUSE, [], id="trino_run_spares_single_node_runs"),
-    ],
-)
-async def test_a_dag_run_preempts_single_node_runs_of_its_nodes(
-    owned: list[str] | None,
-    engine: DataModelingJobEngine,
-    expected_preempted: list[str],
-    ateam,
-    single_node_dag,
-) -> None:
-    dag, nodes = single_node_dag
-    jobs = {
-        name: await database_sync_to_async(DataModelingJob.objects.create)(
-            team=ateam,
-            status=DataModelingJobStatus.RUNNING,
-            workflow_id=single_node_workflow_id(str(node.id)),
-        )
-        for name, node in nodes.items()
-    }
-    # The rows' runs have ended, so a Trino run that took them as its own would reap them.
-    workflow_status: dict[str, WorkflowExecutionStatus | Exception] = {
-        job.workflow_id or "": WorkflowExecutionStatus.COMPLETED for job in jobs.values()
-    }
-
-    cancelled = await _run_activity(
-        ateam.pk,
-        None if owned is None else [str(nodes[name].id) for name in owned],
-        workflow_status=workflow_status,
-        engine=engine,
-        dag_id=str(dag.id),
-    )
-
-    for name, job in jobs.items():
-        await database_sync_to_async(job.refresh_from_db)()
-        expected = (
-            (DataModelingJobStatus.FAILED, PREEMPTED_ERROR)
-            if name in expected_preempted
-            else (DataModelingJobStatus.RUNNING, None)
-        )
-        assert (job.status, job.error) == expected, name
-    assert sorted(cancelled) == sorted(single_node_workflow_id(str(nodes[name].id)) for name in expected_preempted)
 
 
 @pytest.mark.parametrize(
@@ -487,3 +395,53 @@ async def test_owned_workflows_are_cancelled_even_if_reaping_blows_up(ateam, tie
     assert owned.status == DataModelingJobStatus.FAILED
     assert owned.error == PREEMPTED_ERROR
     assert cancelled == [_child_workflow_id(NODE_QUARTER_HOURLY)]
+
+
+@pytest.mark.parametrize(
+    "parent_workflow_id,engine,expect_preempted",
+    [
+        pytest.param(
+            PARENT_HOURLY, DataModelingJobEngine.CLICKHOUSE, True, id="dag_child_preempts_the_single_node_run"
+        ),
+        # A single-node run has no parent, and a second one of the same node shares its workflow id.
+        pytest.param(None, DataModelingJobEngine.CLICKHOUSE, False, id="single_node_run_preempts_nothing"),
+        # A Trino build writes another table.
+        pytest.param(PARENT_HOURLY, DataModelingJobEngine.MANAGED_WAREHOUSE, False, id="trino_child_preempts_nothing"),
+    ],
+)
+async def test_a_dag_child_preempts_the_single_node_run_of_its_node(
+    parent_workflow_id: str | None,
+    engine: DataModelingJobEngine,
+    expect_preempted: bool,
+    ateam,
+    anode,
+) -> None:
+    async def single_node_job(node_id: str) -> DataModelingJob:
+        return await database_sync_to_async(DataModelingJob.objects.create)(
+            team=ateam, status=DataModelingJobStatus.RUNNING, workflow_id=single_node_workflow_id(node_id)
+        )
+
+    own = await single_node_job(str(anode.id))
+    other_node = await single_node_job(str(uuid.uuid4()))
+
+    cancelled = await _run_with_stub_temporal(
+        (
+            create_data_modeling_job_activity,
+            CreateDataModelingJobInputs(
+                team_id=ateam.pk,
+                node_id=str(anode.id),
+                dag_id=str(anode.dag_id),
+                engine=engine,
+                parent_workflow_id=parent_workflow_id,
+            ),
+        )
+    )
+
+    await database_sync_to_async(own.refresh_from_db)()
+    await database_sync_to_async(other_node.refresh_from_db)()
+    expected = (
+        (DataModelingJobStatus.FAILED, PREEMPTED_ERROR) if expect_preempted else (DataModelingJobStatus.RUNNING, None)
+    )
+    assert (own.status, own.error) == expected
+    assert (other_node.status, other_node.error) == (DataModelingJobStatus.RUNNING, None)
+    assert cancelled == ([single_node_workflow_id(str(anode.id))] if expect_preempted else [])
