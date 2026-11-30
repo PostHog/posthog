@@ -54,7 +54,10 @@ from products.subscriptions.backend.facade.contracts import (
     SubscriptionTriggerType,
 )
 from products.subscriptions.backend.facade.testing import AI_QUERY_PLAN_VERSION
-from products.subscriptions.backend.logic.subscription_utils import delivery_export_context
+from products.subscriptions.backend.logic.subscription_utils import (
+    delivery_export_context,
+    subscription_credential_denials,
+)
 from products.subscriptions.backend.logic.visibility import viewable_deliveries, viewable_subscriptions
 from products.subscriptions.backend.models.subscription import (
     SUBSCRIPTION_COUNT_ALLOWED_ON_FREE_TIER,
@@ -63,6 +66,7 @@ from products.subscriptions.backend.models.subscription import (
     SubscriptionDelivery,
 )
 from products.subscriptions.backend.models.subscription_context import SubscriptionContext
+from products.subscriptions.backend.temporal.insight_snapshot import build_insight_delivery_snapshot
 from products.subscriptions.backend.tests.subscriptions_test_factory import create_subscription
 
 from ee.api.test.base import APILicensedTest
@@ -182,6 +186,24 @@ class TestSubscriptionTemporal(APILicensedTest):
         assert subscription.delivery_config["credential_denied_scopes"] == ["tracing"]
         # Each delivery's assets carry them to the export worker, which runs the queries as the owner.
         assert delivery_export_context(subscription.delivery_config)["credential_denied_scopes"] == ["tracing"]
+
+        # The snapshot the delivery keeps runs each insight query as the owner, under the same denials.
+        trace_insight = Insight.objects.create(
+            team=self.team,
+            query={
+                "kind": "DataVisualizationNode",
+                "source": {"kind": "HogQLQuery", "query": "select name from posthog.trace_spans"},
+            },
+        )
+        with (
+            patch("posthog.hogql.query.sync_execute", return_value=([["GET /api"]], [("name", "String")])),
+            subscription_credential_denials(subscription),
+        ):
+            snapshot = build_insight_delivery_snapshot(
+                insight=trace_insight, team=self.team, dashboard=None, tile=None, user=self.user
+            )
+        assert snapshot["query_results"] is None
+        assert snapshot["query_error"]["type"] == "TableAccessDeniedError"
 
         # A later edit by a broader credential keeps them.
         patched = self.client.patch(
