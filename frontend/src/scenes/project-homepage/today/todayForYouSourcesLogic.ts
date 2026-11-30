@@ -6,14 +6,13 @@ import { ApiError } from 'lib/api'
 import { FeatureFlagsSet, featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { teamLogic } from 'scenes/teamLogic'
 
-import { pulseBriefConfigsList, pulseBriefsList } from 'products/pulse/frontend/generated/api'
 import { ProductBriefStatusEnumApi } from 'products/pulse/frontend/generated/api.schemas'
 import { signalsReportsList } from 'products/signals/frontend/generated/api'
 import type { SignalReportListApi } from 'products/signals/frontend/generated/api.schemas'
 import {
     DEFAULT_MONITORING_SCOPE,
     monitoringListParams,
-} from 'products/signals/frontend/inbox/logics/monitoringTabLogic'
+} from 'products/signals/frontend/inbox/utils/monitoringListParams'
 
 import {
     type TodayForYouSource,
@@ -148,6 +147,9 @@ export const todayForYouSourcesLogic = kea<todayForYouSourcesLogicType>([
                     }
                     const projectId = String(values.currentProjectId)
                     try {
+                        // The Pulse client stays out of the home page's first download.
+                        const { pulseBriefConfigsList, pulseBriefsList } =
+                            await import('products/pulse/frontend/generated/api')
                         const [briefs, configs] = await Promise.all([
                             pulseBriefsList(projectId, { limit: PULSE_BRIEF_LIMIT }),
                             pulseBriefConfigsList(projectId),

@@ -3,7 +3,8 @@ import { useActions, useValues } from 'kea'
 import { IconFilter } from '@posthog/icons'
 import { LemonButton, LemonCheckbox, LemonDropdown, LemonSegmentedButton } from '@posthog/lemon-ui'
 
-import { MONITORING_CONNECTIONS, type MonitoringConnection, monitoringTabLogic } from '../../logics/monitoringTabLogic'
+import { monitoringTabLogic } from '../../logics/monitoringTabLogic'
+import { MONITORING_CONNECTIONS, type MonitoringConnection } from '../../utils/monitoringListParams'
 
 const CONNECTION_LABEL: Record<MonitoringConnection, string> = {
     assigned: "You're assigned, or your agent is",

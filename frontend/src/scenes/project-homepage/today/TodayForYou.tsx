@@ -17,7 +17,6 @@ import { TodayGitHubRow } from './TodayGitHubRow'
 import { TodayHighlightRow } from './TodayHighlightRow'
 import { TodayHomeHeading } from './TodayHomeHeading'
 import { todayLogic } from './todayLogic'
-import { TodayMonitoringRow } from './TodayMonitoringRow'
 import { TodayNewProjectForYou } from './TodayNewProjectForYou'
 import { reportWorkKind } from './todayNextStep'
 import { TodayProductPushRow } from './TodayProductPushRow'
@@ -25,6 +24,10 @@ import { todayPromptsLogic } from './todayPromptsLogic'
 import { TodayPulseBriefRow } from './TodayPulseBriefRow'
 import { TodayReportRow } from './TodayReportRow'
 
+// The monitoring status helpers stay out of the home page's first download.
+const TodayMonitoringRow = lazyWithRetry(() =>
+    import('./TodayMonitoringRow').then(({ TodayMonitoringRow }) => ({ default: TodayMonitoringRow }))
+)
 const TodaySelfDrivingRow = lazyWithRetry(() =>
     import('./TodaySelfDrivingRow').then(({ TodaySelfDrivingRow }) => ({ default: TodaySelfDrivingRow }))
 )
@@ -52,7 +55,11 @@ function renderRow(row: TodayForYouRow): JSX.Element {
         case 'highlight':
             return <TodayHighlightRow key={row.key} item={row.item} position={row.position} done={row.done} />
         case 'monitoring':
-            return <TodayMonitoringRow key={row.key} report={row.report} />
+            return (
+                <Suspense key={row.key} fallback={null}>
+                    <TodayMonitoringRow report={row.report} />
+                </Suspense>
+            )
         case 'pulse_brief':
             return <TodayPulseBriefRow key={row.key} pulseBrief={row.pulseBrief} />
         case 'product_push':
