@@ -16,6 +16,7 @@ from posthog.models.utils import strict_fetch
 from products.cdp.backend.validation import build_html_wrap_design, html_wrap_design_needs_refresh
 from products.messaging.backend.facade.contracts import EmailTemplateSummary, MessageTemplateListFilter
 from products.messaging.backend.models import MessageCategory, MessageTemplate
+from products.messaging.backend.services.design_operations import EMAIL_DOCUMENT_DESIGN_KEY, without_email_document
 
 
 def get_email_content(team_id: int, template_id: UUID) -> dict | None:
@@ -158,9 +159,6 @@ def with_editor_design(email: dict[str, Any]) -> dict[str, Any]:
     return email
 
 
-EMAIL_DOCUMENT_DESIGN_KEY = "emailDocument"
-
-
 def without_stale_email_document(email: dict[str, Any], previous_email: Any) -> dict[str, Any]:
     """Drops the new editor's document when it no longer describes the email, and the html when it wasn't rendered again.
 
@@ -183,8 +181,9 @@ def without_stale_email_document(email: dict[str, Any], previous_email: Any) -> 
     )
     if not edited_without_document and (document is None or email.get("html")):
         return email
-    email = {**email, "design": _without_document(design)}
-    if edited_without_document and email.get("html") == previous.get("html"):
+    email = {**email, "design": without_email_document(design)}
+    renderable = bool(_without_document(design).get("body"))
+    if edited_without_document and renderable and email.get("html") == previous.get("html"):
         email.pop("html", None)
     return email
 

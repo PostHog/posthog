@@ -16,6 +16,9 @@ from rest_framework import serializers
 # caller never has to compute them.
 
 
+EMAIL_DOCUMENT_DESIGN_KEY = "emailDocument"
+
+
 def _deep_merge(target: dict, patch: dict) -> dict:
     """Recursively merge `patch` into `target`. A null leaf deletes the key; a dict merges into a dict;
     anything else replaces. Lets a caller change values.text without resending the rest of values."""
@@ -183,6 +186,16 @@ def apply_design_operations(design: dict, operations: list[dict]) -> dict:
                 _fail(f"remove_row: row '{op['id']}' not found")
             body["rows"] = [r for r in rows if r.get("id") != op["id"]]
 
-    # The new editor's document shows the email from before these edits, and the editor would reopen that one.
-    design.pop("emailDocument", None)
-    return design
+    return without_email_document(design)
+
+
+def without_email_document(design: dict) -> dict:
+    """The design without the new email editor's document, which shows the email from before an edit made elsewhere and
+    would reopen that one. A person's own plain text stays theirs, so a marker carries that over to the next document."""
+    document = design.get(EMAIL_DOCUMENT_DESIGN_KEY)
+    rest = {key: value for key, value in design.items() if key != EMAIL_DOCUMENT_DESIGN_KEY}
+    doc = document.get("doc") if isinstance(document, dict) else None
+    attrs = doc.get("attrs") if isinstance(doc, dict) else None
+    if isinstance(attrs, dict) and attrs.get("ownPlainText") is True:
+        rest[EMAIL_DOCUMENT_DESIGN_KEY] = {"doc": {"attrs": {"ownPlainText": True}}}
+    return rest

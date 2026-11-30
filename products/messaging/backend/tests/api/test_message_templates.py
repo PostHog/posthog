@@ -652,6 +652,31 @@ class TestMessageTemplatesAPI(APIBaseTest):
             {**sent_design, "emailDocument": expected_document} if expected_document else sent_design
         )
 
+    @patch("products.messaging.backend.presentation.views.message_templates.render_design_html")
+    def test_update_with_only_the_new_editor_document_keeps_the_stored_html(self, mock_render):
+        self.message_template.content = {
+            "email": {
+                "subject": "Hi",
+                "html": STORED_HTML,
+                "design": {**MINIMAL_DESIGN, "emailDocument": STORED_DOCUMENT},
+            }
+        }
+        self.message_template.save()
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/messaging_templates/{self.message_template.id}/",
+            data={
+                "content": {
+                    "email": {"subject": "Hi", "html": STORED_HTML, "design": {"emailDocument": STORED_DOCUMENT}}
+                }
+            },
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        mock_render.assert_not_called()
+        assert MessageTemplate.objects.get(id=self.message_template.id).content["email"]["html"] == STORED_HTML
+
     def test_cannot_bind_template_to_other_teams_message_category_via_patch(self):
         """Regression: PATCH must not accept a MessageCategory pk owned by a different team."""
         foreign_category = MessageCategory.objects.create(team=self.other_team, key="foreign-key", name="Foreign")
