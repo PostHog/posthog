@@ -126,6 +126,10 @@ from products.conversations.backend.services.attachments import (
 )
 from products.conversations.backend.services.delivery import cancel_open_deliveries_for_ticket
 from products.conversations.backend.services.messages import ticket_message_type
+from products.conversations.backend.services.setup_test_ticket import (
+    DEFAULT_SETUP_TEST_MESSAGE,
+    create_setup_test_ticket,
+)
 from products.conversations.backend.tasks.email import cancel_pending_email_replies_for_ticket
 
 from .. import reply_dedupe
@@ -402,6 +406,20 @@ class ComposeTicketSerializer(serializers.Serializer):
 class ComposeTicketResponseSerializer(serializers.Serializer):
     id = serializers.UUIDField(help_text="Created ticket UUID.")
     ticket_number = serializers.IntegerField(help_text="Human-readable ticket number.")
+
+
+class SetupTestTicketSerializer(serializers.Serializer):
+    message = serializers.CharField(
+        required=False,
+        max_length=5000,
+        default=DEFAULT_SETUP_TEST_MESSAGE,
+        help_text="First customer message of the test ticket. Defaults to a short sample message.",
+    )
+
+    def validate_message(self, value: str) -> str:
+        if not value.strip():
+            raise serializers.ValidationError("Message content is required.")
+        return value.strip()
 
 
 BULK_UPDATE_STATUS_MAX_IDS = 500
@@ -876,6 +894,7 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
         "partial_update",
         "patch",
         "compose",
+        "send_test",
         "reply",
         "attachments",
         "ai_feedback",
@@ -906,6 +925,8 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
                 )
             if self.action == "ai_rerun":
                 raise PermissionDenied("Scouts cannot start Support AI runs.")
+            if self.action == "send_test":
+                raise PermissionDenied("Scouts cannot create test tickets.")
             if self.action in {"update", "partial_update"} and "anonymous_traits" in request.data:
                 raise PermissionDenied("Scouts cannot change customer identity fields.")
 
@@ -2427,6 +2448,48 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
             ComposeTicketResponseSerializer(ticket).data,
             status=drf_status.HTTP_201_CREATED if created else drf_status.HTTP_200_OK,
         )
+
+    @extend_schema(
+        request=SetupTestTicketSerializer,
+        responses={
+            201: OpenApiResponse(response=ComposeTicketResponseSerializer, description="Test ticket created."),
+            400: OpenApiResponse(response=TicketErrorSerializer),
+        },
+    )
+    @action(
+        detail=False,
+        methods=["POST"],
+        pagination_class=None,
+        throttle_classes=[ComposeTicketBurstThrottle, ComposeTicketSustainedThrottle],
+    )
+    def send_test(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        """Create a test ticket from the requesting team member, so a new team can see a ticket before a customer writes in.
+
+        The ticket arrives on the widget channel with the tag "test". A reply to it is stored and is not delivered anywhere.
+        """
+        serializer = SetupTestTicketSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        team = self.team
+
+        if not team.conversations_enabled:
+            return Response({"detail": "Support is not enabled."}, status=drf_status.HTTP_400_BAD_REQUEST)
+
+        ticket = create_setup_test_ticket(
+            team=team, user=cast("User", request.user), message=serializer.validated_data["message"]
+        )
+
+        try:
+            report_user_action(
+                request.user,
+                "support test ticket created",
+                {"ticket_number": ticket.ticket_number},
+                team=team,
+                request=request,
+            )
+        except Exception as e:
+            capture_exception(e, {"ticket_id": str(ticket.id)})
+
+        return Response(ComposeTicketResponseSerializer(ticket).data, status=drf_status.HTTP_201_CREATED)
 
 
 def validate_assignee(assignee: object) -> TicketAssignee | None:
