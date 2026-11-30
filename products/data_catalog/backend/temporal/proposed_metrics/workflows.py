@@ -1,8 +1,9 @@
 import asyncio
+from collections import Counter
 from datetime import timedelta
 
 from temporalio import common, workflow
-from temporalio.exceptions import ActivityError
+from temporalio.exceptions import ActivityError, ApplicationError
 
 from posthog.temporal.common.base import PostHogWorkflow
 
@@ -44,6 +45,14 @@ _SCHEDULED_BY_ATTRIBUTE = "TemporalScheduledById"
 def _started_by() -> RunStart:
     scheduled = any(pair.key.name == _SCHEDULED_BY_ATTRIBUTE for pair in workflow.info().typed_search_attributes)
     return "schedule" if scheduled else "manual"
+
+
+def _error_type(error: ActivityError) -> str:
+    """The exception class only. The message can hold the team's SQL, so it stays out of the event."""
+    cause = error.cause
+    if isinstance(cause, ApplicationError) and cause.type:
+        return cause.type
+    return type(cause or error).__name__
 
 
 @workflow.defn(name=PROPOSED_METRICS_WORKFLOW_NAME)
@@ -101,9 +110,11 @@ class DataCatalogProposedMetricsWorkflow(PostHogWorkflow):
                     return error
 
         suggested = skipped = failed = draft_failures = 0
+        failed_error_types: Counter[str] = Counter()
         for result in await asyncio.gather(*(suggest(team_id) for team_id in team_ids)):
             if isinstance(result, ActivityError):
                 failed += 1
+                failed_error_types[_error_type(result)] += 1
                 continue
             draft_failures += result.draft_failures
             if result.skipped:
@@ -120,6 +131,7 @@ class DataCatalogProposedMetricsWorkflow(PostHogWorkflow):
                 teams_skipped=skipped,
                 teams_failed=failed,
                 draft_failures=draft_failures,
+                failed_error_types=dict(failed_error_types),
                 duration_seconds=(workflow.now() - started_at).total_seconds(),
             ),
             start_to_close_timeout=_REPORT_TIMEOUT,

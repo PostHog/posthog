@@ -107,6 +107,7 @@ async def scheduled_environment(environment: WorkflowEnvironment) -> WorkflowEnv
                 "teams_skipped": 1,
                 "teams_failed": 1,
                 "draft_failures": 3,
+                "failed_error_types": {"ServerException": 1},
             },
         ),
         # Team 7 is not on the compute list, so a start that names it does not run it. Team 2 is named twice and runs
@@ -131,6 +132,7 @@ async def scheduled_environment(environment: WorkflowEnvironment) -> WorkflowEnv
                 "teams_skipped": 0,
                 "teams_failed": 0,
                 "draft_failures": 3,
+                "failed_error_types": {},
             },
         ),
     ],
@@ -162,7 +164,7 @@ async def test_a_failed_team_does_not_stop_the_proposed_metrics_run_and_only_eli
         windows.add((input.window_start, input.window_end))
         teams_run.append(input.team_id)
         if input.team_id == 1:
-            raise ApplicationError("ClickHouse refused the query.", non_retryable=True)
+            raise ApplicationError("ClickHouse refused the query.", type="ServerException", non_retryable=True)
         if input.team_id == 3:
             return SuggestionRun(skipped=True)
         return SuggestionRun(skipped=False, drafted=4, proposals=2, draft_failures=3)
@@ -192,6 +194,7 @@ async def test_a_failed_team_does_not_stop_the_proposed_metrics_run_and_only_eli
     assert [timedelta(days=30) <= end - cutoff < timedelta(days=30, minutes=1) for cutoff in cutoffs] == (
         [True] if team_ids is None else []
     )
+    # The error message can hold the team's SQL, so only the error type reaches the event.
     assert capture.reported() == [
         {"event": RUN_FINISHED_EVENT, "region": "EU", "$process_person_profile": False, **reported}
     ]
@@ -249,6 +252,7 @@ async def test_a_proposed_metrics_run_with_no_eligible_team_reports_even_when_th
             "teams_skipped": 0,
             "teams_failed": 0,
             "draft_failures": 0,
+            "failed_error_types": {},
         }
     ]
 
