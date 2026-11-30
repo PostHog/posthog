@@ -68,6 +68,7 @@ func TestCheckAccess(t *testing.T) {
 		{name: "redirect fails closed", status: http.StatusFound, want: http.StatusServiceUnavailable},
 		{name: "unauthorized denies", status: http.StatusUnauthorized, want: http.StatusUnauthorized},
 		{name: "forbidden denies", status: http.StatusForbidden, want: http.StatusUnauthorized},
+		{name: "rate limited reports 429", status: http.StatusTooManyRequests, want: http.StatusTooManyRequests},
 		{name: "server error fails closed", status: http.StatusInternalServerError, want: http.StatusServiceUnavailable},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -108,6 +109,53 @@ func TestCheckAccess(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCheckAccessForwardsRetryAfterOnRateLimit(t *testing.T) {
+	for _, test := range []struct {
+		name           string
+		upstreamHeader string
+		wantRetryAfter string
+	}{
+		{name: "forwards seconds", upstreamHeader: "30", wantRetryAfter: "30"},
+		{name: "omits header when upstream sends none", upstreamHeader: "", wantRetryAfter: ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if test.upstreamHeader != "" {
+					w.Header().Set("Retry-After", test.upstreamHeader)
+				}
+				w.WriteHeader(http.StatusTooManyRequests)
+			}))
+			defer server.Close()
+			viper.Set("jwt.authorization_url", server.URL)
+			t.Cleanup(func() { viper.Set("jwt.authorization_url", "") })
+
+			viewer := httptest.NewRequest(http.MethodGet, "/stats", nil)
+			_, err := CheckAccess(context.Background(), viewer)
+			require.Error(t, err)
+
+			// Run the error through the same handler chain the service registers.
+			e := echo.New()
+			e.HTTPErrorHandler = HTTPErrorHandler(e.DefaultHTTPErrorHandler)
+			recorder := httptest.NewRecorder()
+			e.HTTPErrorHandler(err, e.NewContext(viewer, recorder))
+
+			assert.Equal(t, http.StatusTooManyRequests, recorder.Code)
+			assert.Equal(t, test.wantRetryAfter, recorder.Header().Get("Retry-After"))
+			assert.JSONEq(t, `{"message":"live stream authorization rate limited"}`, recorder.Body.String())
+		})
+	}
+}
+
+func TestHTTPErrorHandlerLeavesOtherErrorsUnchanged(t *testing.T) {
+	e := echo.New()
+	e.HTTPErrorHandler = HTTPErrorHandler(e.DefaultHTTPErrorHandler)
+	recorder := httptest.NewRecorder()
+	e.HTTPErrorHandler(echo.NewHTTPError(http.StatusServiceUnavailable, "live stream authorization unavailable"), e.NewContext(httptest.NewRequest(http.MethodGet, "/stats", nil), recorder))
+
+	assert.Equal(t, http.StatusServiceUnavailable, recorder.Code)
+	assert.Empty(t, recorder.Header().Get("Retry-After"))
 }
 
 func TestCheckAccessFailsClosedOnConnectionFailure(t *testing.T) {
