@@ -12,10 +12,12 @@ import hashlib
 import dataclasses
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
 from datetime import datetime
+from typing import Any, TypeVar
 from uuid import UUID
 
 import structlog
-from anthropic import AsyncAnthropic
+from openai import AsyncOpenAI
+from openai.types.shared_params import ResponseFormatJSONSchema
 from pydantic import BaseModel, ValidationError
 
 from posthog.hogql.errors import BaseHogQLError
@@ -25,13 +27,13 @@ from posthog.clickhouse.client.execute import sync_execute
 from posthog.clickhouse.query_tagging import Feature, Product, tags_context
 from posthog.clickhouse.workload import Workload
 from posthog.dataclasses import frozen
-from posthog.llm.gateway_client import build_async_anthropic_client
+from posthog.llm.gateway_client import build_async_openai_client, team_distinct_id
 from posthog.models import Team, User
 from posthog.sync import database_sync_to_async
 
 from ..facade.contracts import ProposedMetric, UncoveredGroup
 from ..facade.enums import ShapeOutcome
-from .agent_sessions import ask_model_json, stored_conversations
+from .agent_sessions import stored_conversations
 from .measure_fingerprint import MeasureExtractionError, MeasureFingerprint, extract_measures
 from .metric_fingerprint import CatalogIndex
 from .query_complexity import Complexity, measure_complexity
@@ -54,10 +56,13 @@ from .usage_suggested_metrics import build_suggested_metrics, write_uncovered_se
 
 logger = structlog.get_logger(__name__)
 
+T = TypeVar("T")
+
 MAX_GROUPS = 5000
 # The draft is the HogQL definition that a person approves, so the drafts and the merge check use their
-# own model instead of the judge's. The Go gateway catalog serves this model.
-DRAFT_MODEL = "claude-opus-5-5"
+# own model instead of the judge's. The Go gateway catalog serves this model. It is an OpenAI model,
+# because the gateway sends each OpenAI call to the OpenAI endpoint of its own region.
+DRAFT_MODEL = "gpt-6.2-sol"
 # The tab shows the top 70 proposals, and the drafter calls about a third of its input noise.
 MAX_DRAFTS = 105
 # Only the rows the tab shows get a readable query, because layout takes about 40 ms a query.
@@ -95,9 +100,9 @@ _ONE_VALUE_FILTER = re.compile(r"^(equals|in)\(", re.IGNORECASE)
 _MAX_PROMPT_SQL_CHARS = 8000
 # The tab does not show a query for a row outside the shown and drafted rows, so its query is cut to keep the payload small.
 _MAX_HIDDEN_SQL_CHARS = STORED_SAMPLE_SQL_CHARS
-# The draft model thinks before it answers, and the thinking counts against max_tokens. A draft
-# carries a whole HogQL definition, so a smaller budget cuts the JSON off before it closes.
-_DRAFT_MAX_TOKENS = 4096
+# The draft model reasons before it answers, and the reasoning tokens count against this limit. A draft
+# carries a whole HogQL definition, so a smaller limit cuts the JSON off before it closes.
+_DRAFT_MAX_TOKENS = 16384
 
 # Only the places where a person writes or saves a query count: insights and dashboard tiles, the SQL
 # editor, notebooks, canvases, warehouse views, and the widgets on the Today feed. A built-in product
@@ -216,6 +221,37 @@ Reply with one JSON object and nothing else, in this form:
 {"same": [["1", "3"], ["2", "4"]]}
 Each inner list holds the ids of measures that compute the same number. Leave out a measure that matches no other measure."""
 _MEASURE_TAG = re.compile(r"</?\s*measure\b[^>]*>", re.IGNORECASE)
+
+
+def _reply_format(name: str, properties: dict[str, Any]) -> ResponseFormatJSONSchema:
+    return {
+        "type": "json_schema",
+        "json_schema": {
+            "name": name,
+            "strict": True,
+            "schema": {
+                "type": "object",
+                "properties": properties,
+                "required": list(properties),
+                "additionalProperties": False,
+            },
+        },
+    }
+
+
+_DRAFT_REPLY_FORMAT = _reply_format(
+    "metric_draft",
+    {
+        "keep": {"type": "boolean"},
+        "name": {"type": "string"},
+        "description": {"type": "string"},
+        "definition": {"type": "string"},
+        "merge_key": {"type": "string"},
+    },
+)
+_MERGE_REPLY_FORMAT = _reply_format(
+    "merge_check", {"same": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}}}
+)
 
 
 @frozen(frozen=False)
@@ -460,11 +496,71 @@ def merge_candidates(
     return [members for members in by_key.values() if len(members) > 1]
 
 
-async def confirm_merges(client: AsyncAnthropic, candidates: list[UncoveredGroup]) -> dict[str, str]:
+class DraftFailed(Exception):
+    """The drafter's call or reply failed, which says nothing about whether the measure is noise."""
+
+
+class DraftReplyUnreadable(DraftFailed):
+    """The model answered, but the reply did not hold the expected JSON object."""
+
+
+async def _ask_model(client: AsyncOpenAI, *, system: str, prompt: str, reply_format: ResponseFormatJSONSchema) -> str:
+    try:
+        response = await client.chat.completions.create(
+            model=DRAFT_MODEL,
+            messages=[{"role": "system", "content": system}, {"role": "user", "content": prompt}],
+            # Not low, because both calls judge code: a draft writes HogQL, and the merge check compares SQL.
+            reasoning_effort="medium",
+            max_completion_tokens=_DRAFT_MAX_TOKENS,
+            response_format=reply_format,
+        )
+    except Exception as error:
+        raise DraftFailed(f"The model call failed: {error}") from error
+    # A refused or cut-off reply has no content, so it reads as unreadable and never as noise.
+    return (response.choices[0].message.content if response.choices else None) or ""
+
+
+async def _ask_with_one_retry(
+    ask: Callable[[], Awaitable[str]],
+    parse: Callable[[str], T],
+    *,
+    heartbeat: Callable[[], None],
+    may_continue: Callable[[], Awaitable[bool]] | None,
+) -> T:
+    try:
+        return parse(await ask())
+    except DraftReplyUnreadable:
+        # A malformed reply is rare and random, so a second call usually gives a readable one. The SDK already
+        # retries a failed request, so a failed call gets no second ask here.
+        heartbeat()
+        if may_continue is not None and not await may_continue():
+            raise
+        return parse(await ask())
+
+
+def _merge_sets(text: str) -> list[Any]:
+    start, end = text.find("{"), text.rfind("}")
+    try:
+        sets = json.loads(text[start : end + 1])["same"]
+    except (ValueError, KeyError, TypeError) as error:
+        raise DraftReplyUnreadable(f"The merge reply was unreadable: {error}") from error
+    if not isinstance(sets, list):
+        raise DraftReplyUnreadable("The same field is not a list")
+    return sets
+
+
+async def confirm_merges(
+    client: AsyncOpenAI,
+    candidates: list[UncoveredGroup],
+    *,
+    heartbeat: Callable[[], None],
+    may_continue: Callable[[], Awaitable[bool]] | None = None,
+) -> dict[str, str]:
     """Each group that computes the same number as a higher-ranked candidate, mapped to that candidate.
 
     The model sees the candidates side by side. A failed call or reply merges nothing, because two
-    proposals for one measure cost less than one proposal that loses a measure.
+    proposals for one measure cost less than one proposal that loses a measure. An unreadable reply gets one
+    more call, with ``heartbeat`` and ``may_continue`` before it, as in :func:`draft_proposal`.
     """
     measures = "\n".join(
         f'<measure id="{index}">\nMeasure: {_MEASURE_TAG.sub("", group.measure)}\n'
@@ -472,15 +568,12 @@ async def confirm_merges(client: AsyncAnthropic, candidates: list[UncoveredGroup
         for index, group in enumerate(candidates, start=1)
     )
     try:
-        parsed = await ask_model_json(
-            client,
-            model=DRAFT_MODEL,
-            prompt=f"{_MERGE_SYSTEM_PROMPT}\n\n{measures}",
-            max_tokens=_DRAFT_MAX_TOKENS,
+        sets = await _ask_with_one_retry(
+            lambda: _ask_model(client, system=_MERGE_SYSTEM_PROMPT, prompt=measures, reply_format=_MERGE_REPLY_FORMAT),
+            _merge_sets,
+            heartbeat=heartbeat,
+            may_continue=may_continue,
         )
-        sets = parsed["same"]
-        if not isinstance(sets, list):
-            raise ValueError("The same field is not a list")
     except Exception as error:
         logger.warning("data_catalog_usage_merge_check_failed", error_type=type(error).__name__)
         return {}
@@ -501,29 +594,8 @@ async def confirm_merges(client: AsyncAnthropic, candidates: list[UncoveredGroup
     return merges
 
 
-class DraftFailed(Exception):
-    """The drafter's call or reply failed, which says nothing about whether the measure is noise."""
-
-
-class DraftReplyUnreadable(DraftFailed):
-    """The drafter answered, but the reply did not hold the expected JSON object."""
-
-
-async def _ask_drafter(client: AsyncAnthropic, prompt: str) -> str:
-    try:
-        response = await client.messages.create(
-            model=DRAFT_MODEL,
-            system=_DRAFT_SYSTEM_PROMPT,
-            messages=[{"role": "user", "content": prompt}],
-            max_tokens=_DRAFT_MAX_TOKENS,
-        )
-    except Exception as error:
-        raise DraftFailed(f"The draft call failed: {error}") from error
-    return "".join(block.text for block in response.content if block.type == "text")
-
-
 async def draft_proposal(
-    client: AsyncAnthropic,
+    client: AsyncOpenAI,
     group: UncoveredGroup,
     *,
     heartbeat: Callable[[], None],
@@ -541,15 +613,12 @@ async def draft_proposal(
         f"Evidence: {group.distinct_people} people built it {group.built} times, and it ran {group.views} times.\n"
         f"Example query:\n{group.sample_sql[:_MAX_PROMPT_SQL_CHARS]}"
     )
-    try:
-        return parse_draft_reply(await _ask_drafter(client, prompt))
-    except DraftReplyUnreadable:
-        # A malformed reply is rare and random, so a second call usually gives a readable one. The SDK already
-        # retries a failed request, so a failed call gets no second ask here.
-        heartbeat()
-        if may_continue is not None and not await may_continue():
-            raise
-        return parse_draft_reply(await _ask_drafter(client, prompt))
+    return await _ask_with_one_retry(
+        lambda: _ask_model(client, system=_DRAFT_SYSTEM_PROMPT, prompt=prompt, reply_format=_DRAFT_REPLY_FORMAT),
+        parse_draft_reply,
+        heartbeat=heartbeat,
+        may_continue=may_continue,
+    )
 
 
 def _parses(sql: str) -> bool:
@@ -756,7 +825,7 @@ class DraftRound:
 
 
 async def draft_and_merge(
-    client: AsyncAnthropic,
+    client: AsyncOpenAI,
     *,
     candidates: list[UncoveredGroup],
     stored: Mapping[str, ProposalDraft | None],
@@ -804,7 +873,7 @@ async def draft_and_merge(
         async with semaphore:
             if not await may_call():
                 return
-            merges.update(await confirm_merges(client, members))
+            merges.update(await confirm_merges(client, members, heartbeat=heartbeat, may_continue=may_call))
         heartbeat()
 
     await asyncio.gather(*(confirm(members) for members in merge_candidates(candidates, drafts)))
@@ -814,10 +883,11 @@ async def draft_and_merge(
 async def _draft_all(
     *, team_id: int, snapshot_id: UUID, candidates: list[UncoveredGroup], heartbeat: Callable[[], None]
 ) -> DraftRound:
-    async with build_async_anthropic_client(
+    async with build_async_openai_client(
         ai_product="data_catalog_usage_drafts",
-        team_id=team_id,
         trace_id=f"data-catalog-usage-{snapshot_id}",
+        properties={"team_id": str(team_id)},
+        distinct_id=team_distinct_id(team_id),
     ) as client:
         return await draft_and_merge(client, candidates=candidates, stored={}, heartbeat=heartbeat)
 
