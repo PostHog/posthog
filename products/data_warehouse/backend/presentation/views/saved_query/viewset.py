@@ -1,7 +1,8 @@
 """The saved-query viewset and the request bodies of its actions."""
 
+import time
 from dataclasses import dataclass
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from django.db import transaction
 from django.db.models import Expression, JSONField, Model, Value
@@ -21,7 +22,9 @@ from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.pagination import BoundedPageNumberPagination
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.auth import SessionAuthentication
+from posthog.event_usage import report_user_action
 from posthog.exceptions import Conflict
+from posthog.exceptions_capture import capture_exception
 from posthog.helpers.impersonation import is_impersonated
 from posthog.models import User
 from posthog.models.activity_logging.activity_log import Change, Detail, load_activity, log_activity
@@ -47,6 +50,7 @@ from products.data_modeling.backend.facade.api import (
     ModelRenamePlan,
     ModelRenamePlanStaleError,
     ModelRenameRefusedError,
+    ModelRenameTooLargeError,
     SavedQueryNotFoundError,
     allowed_saved_query_ids,
     apply_model_rename,
@@ -225,6 +229,34 @@ RENAME_NEEDS_EDIT_ACCESS_DETAIL = "You need edit access to every model that read
 RENAME_PLAN_STALE_DETAIL = (
     "The views that reference this one changed after the rename plan was made. Request the plan again."
 )
+
+RENAME_EVENT = "view rename requested"
+RenameStage = Literal["plan", "apply"]
+RenameOutcome = Literal["ok", "stale", "blocked", "refused", "forbidden", "too_large", "not_found"]
+
+
+def rename_outcome(error: Exception | None, plan: ModelRenamePlan | None) -> RenameOutcome | None:
+    """The outcome a rename request reports, or None for an error that is not an expected refusal."""
+    if error is None:
+        return "blocked" if plan is not None and plan.blocked else "ok"
+    # Before ModelRenameRefusedError, which it subclasses.
+    if isinstance(error, ModelRenameTooLargeError):
+        return "too_large"
+    if isinstance(error, ModelRenameRefusedError):
+        return "refused"
+    if isinstance(error, ModelRenameBlockedError):
+        return "blocked"
+    if isinstance(error, ModelRenamePlanStaleError):
+        return "stale"
+    if isinstance(error, exceptions.PermissionDenied):
+        return "forbidden"
+    if isinstance(error, DataWarehouseSavedQuery.DoesNotExist):
+        return "not_found"
+    return None
+
+
+def _elapsed_ms(started: float) -> int:
+    return round((time.monotonic() - started) * 1000)
 
 
 class SavedQueryRenamePlanRequestSerializer(serializers.Serializer):
@@ -842,6 +874,37 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
         ):
             raise exceptions.PermissionDenied(RENAME_NEEDS_EDIT_ACCESS_DETAIL)
 
+    def _report_rename(
+        self,
+        stage: RenameStage,
+        saved_query_id: Any,
+        duration_ms: int,
+        *,
+        plan: ModelRenamePlan | None = None,
+        error: Exception | None = None,
+    ) -> None:
+        outcome = rename_outcome(error, plan)
+        if outcome is None:
+            return
+        if isinstance(error, ModelRenameBlockedError):
+            plan = error.plan
+        # Never include a model name or SQL: both are customer-authored content.
+        properties: dict[str, Any] = {
+            "saved_query_id": str(saved_query_id),
+            "stage": stage,
+            "outcome": outcome,
+            "duration_ms": duration_ms,
+        }
+        if plan is not None:
+            properties["dependents_count"] = len(plan.rewrites)
+            properties["blocked_count"] = len(plan.blocked)
+            properties["joins_count"] = len(plan.joins)
+        try:
+            report_user_action(self.request.user, RENAME_EVENT, properties, team=self.team, request=self.request)
+        except Exception as report_error:
+            capture_exception(report_error)
+            logger.exception("Failed to report rename", analytics_event=RENAME_EVENT)
+
     @extend_schema(
         request=SavedQueryRenamePlanRequestSerializer,
         responses={
@@ -865,11 +928,19 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
         body.is_valid(raise_exception=True)
         new_name, _ = self._validated_new_name(saved_query, body.validated_data["name"])
 
+        started = time.monotonic()
         try:
             plan = plan_model_rename(self.team, saved_query.id, new_name)
         except ModelRenameRefusedError as error:
+            self._report_rename("plan", saved_query.id, _elapsed_ms(started), error=error)
             raise serializers.ValidationError(str(error))
-        self._require_edit_access(plan)
+        duration_ms = _elapsed_ms(started)
+        try:
+            self._require_edit_access(plan)
+        except exceptions.PermissionDenied as error:
+            self._report_rename("plan", saved_query.id, duration_ms, plan=plan, error=error)
+            raise
+        self._report_rename("plan", saved_query.id, duration_ms, plan=plan)
         payload = {
             "name": new_name,
             "dependents": [
@@ -922,16 +993,22 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
         with transaction.atomic():
             user = cast(User, request.user)
             was_impersonated = is_impersonated(request)
+            started = time.monotonic()
             try:
-                apply_model_rename(
-                    self.team,
-                    saved_query.id,
-                    new_name,
-                    body.validated_data["plan_token"],
-                    authorize=self._require_edit_access,
-                    user=user,
-                    was_impersonated=was_impersonated,
-                )
+                try:
+                    plan = apply_model_rename(
+                        self.team,
+                        saved_query.id,
+                        new_name,
+                        body.validated_data["plan_token"],
+                        authorize=self._require_edit_access,
+                        user=user,
+                        was_impersonated=was_impersonated,
+                    )
+                except Exception as error:
+                    self._report_rename("apply", saved_query.id, _elapsed_ms(started), error=error)
+                    raise
+                duration_ms = _elapsed_ms(started)
             except ModelRenamePlanStaleError:
                 raise Conflict(RENAME_PLAN_STALE_DETAIL)
             except ModelRenameBlockedError:
@@ -961,6 +1038,7 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
                     ],
                 ),
             )
+        self._report_rename("apply", saved_query.id, duration_ms, plan=plan)
         saved_query.refresh_from_db()
         # The context the name was validated with: a fresh one would build the team's database a third time.
         serializer = self.get_serializer_class()(saved_query, context=context)

@@ -2809,6 +2809,29 @@ class TestSavedQuery(APIBaseTest):
         dependent.save()
         return renamed, dependent
 
+    def _patch_rename_reporting(self) -> mock.Mock:
+        return self.enterContext(
+            patch("products.data_warehouse.backend.presentation.views.saved_query.viewset.report_user_action")
+        )
+
+    def _rename_outcomes(self, report_user_action: mock.Mock) -> list[tuple[str, str]]:
+        outcomes = []
+        for call in report_user_action.call_args_list:
+            event, properties = call.args[1:3]
+            assert event == "view rename requested"
+            # Model names and SQL are customer-authored, so only these keys may leave.
+            assert set(properties) <= {
+                "saved_query_id",
+                "stage",
+                "outcome",
+                "duration_ms",
+                "dependents_count",
+                "blocked_count",
+                "joins_count",
+            }, properties
+            outcomes.append((properties["stage"], properties["outcome"]))
+        return outcomes
+
     def test_rename_rewrites_the_models_that_read_it(self) -> None:
         renamed, dependent = self._model_with_a_dependent()
         join = DataWarehouseJoin.objects.create(
@@ -2821,6 +2844,7 @@ class TestSavedQuery(APIBaseTest):
         )
         url = f"/api/environments/{self.team.id}/warehouse_saved_queries/{renamed.id}"
         after = "select staging.signups.id -- keep me\nfrom staging.signups"
+        report_rename = self._patch_rename_reporting()
 
         with patch.object(Database, "create_for", wraps=Database.create_for) as create_for:
             plan = self.client.post(f"{url}/rename_plan/", {"name": "staging.signups"})
@@ -2875,6 +2899,12 @@ class TestSavedQuery(APIBaseTest):
             True,
             False,
         )
+        assert self._rename_outcomes(report_rename) == [("plan", "ok"), ("apply", "ok")]
+        counts = {"dependents_count": 1, "blocked_count": 0, "joins_count": 1}
+        assert [call.args[2] for call in report_rename.call_args_list] == [
+            {"saved_query_id": str(renamed.id), "stage": stage, "outcome": "ok", "duration_ms": mock.ANY, **counts}
+            for stage in ("plan", "apply")
+        ]
         assert DataWarehouseJoin.objects.get(id=join.id).source_table_name == "staging.signups"
         rename_activity = ActivityLog.objects.get(item_id=str(renamed.id), activity="updated")
         assert cast(dict[str, Any], rename_activity.detail)["changes"][0]["before"] == "stg_signups"
@@ -2896,16 +2926,34 @@ class TestSavedQuery(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("blocked_dependent", 400, None),
-            ("stale_plan_token", 409, None),
-            ("became_a_managed_view", 400, "Cannot update a query from a managed viewset"),
-            ("became_an_endpoint_view", 400, "This view belongs to an endpoint, so it cannot be renamed."),
-            ("too_many_views_to_check", 400, "This rename affects too many views to check at once."),
+            ("blocked_dependent", 400, None, [("plan", "blocked"), ("apply", "blocked")]),
+            ("stale_plan_token", 409, None, [("plan", "ok"), ("apply", "stale")]),
+            (
+                "became_a_managed_view",
+                400,
+                "Cannot update a query from a managed viewset",
+                [("plan", "ok"), ("plan", "refused"), ("apply", "refused")],
+            ),
+            (
+                "became_an_endpoint_view",
+                400,
+                "This view belongs to an endpoint, so it cannot be renamed.",
+                [("plan", "ok"), ("plan", "refused"), ("apply", "refused")],
+            ),
+            (
+                "too_many_views_to_check",
+                400,
+                "This rename affects too many views to check at once.",
+                [("plan", "ok"), ("plan", "too_large"), ("apply", "too_large")],
+            ),
         ]
     )
-    def test_a_refused_rename_changes_nothing(self, case: str, expected_status: int, refusal: str | None) -> None:
+    def test_a_refused_rename_changes_nothing(
+        self, case: str, expected_status: int, refusal: str | None, reported: list[tuple[str, str]]
+    ) -> None:
         renamed, dependent = self._model_with_a_dependent()
         url = f"/api/environments/{self.team.id}/warehouse_saved_queries/{renamed.id}"
+        report_rename = self._patch_rename_reporting()
         if case == "blocked_dependent":
             broken = DataWarehouseSavedQuery.objects.create(
                 team=self.team,
@@ -2945,6 +2993,7 @@ class TestSavedQuery(APIBaseTest):
             assert response.json()["detail"] == refusal
         assert DataWarehouseSavedQuery.objects.get(id=renamed.id).name == "stg_signups"
         assert DataWarehouseSavedQuery.objects.get(id=dependent.id).query == dependent.query
+        assert self._rename_outcomes(report_rename) == reported
 
     @parameterized.expand(
         [
@@ -3060,6 +3109,7 @@ class TestSavedQuery(APIBaseTest):
         self.organization.save()
         renamed, dependent = self._model_with_a_dependent()
         url = f"/api/environments/{self.team.id}/warehouse_saved_queries/{renamed.id}"
+        report_rename = self._patch_rename_reporting()
         token = self.client.post(f"{url}/rename_plan/", {"name": "staging.signups"}).json()["plan_token"]
         editor = self._create_user("editor@example.com")
         AccessControl.objects.create(
@@ -3081,6 +3131,7 @@ class TestSavedQuery(APIBaseTest):
         assert not [q["sql"] for q in queries.captured_queries if "FOR NO KEY UPDATE" in q["sql"]]
         assert DataWarehouseSavedQuery.objects.get(id=renamed.id).name == "stg_signups"
         assert DataWarehouseSavedQuery.objects.get(id=dependent.id).query == dependent.query
+        assert self._rename_outcomes(report_rename) == [("plan", "ok"), ("plan", "forbidden"), ("apply", "forbidden")]
 
     @patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True)
     def test_rename_plan_and_rename_share_one_rate_limit_for_a_session(self, _enabled) -> None:
