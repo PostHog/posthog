@@ -23,7 +23,6 @@ export enum Scene {
     AutoresearchNew = 'AutoresearchNew',
     AutoresearchPipeline = 'AutoresearchPipeline',
     Approval = 'Approval',
-    AsyncMigrations = 'AsyncMigrations',
     BatchExport = 'BatchExport',
     BatchExportNew = 'BatchExportNew',
     Billing = 'Billing',
