@@ -80,7 +80,6 @@ function renderedBlocks(doc: Document, columns: DesignContent[][]): Element[][] 
         return null
     }
     const blocks = renderedColumns.map((column) => Array.from(column.querySelectorAll(':scope > div > div > table')))
-    // oxlint-disable-next-line react-doctor/js-length-check-first
     return blocks.every((rendered, index) => rendered.length === columns[index].length) ? blocks : null
 }
 

@@ -24,7 +24,6 @@
         "react-doctor/js-hoist-intl": "error",
         "react-doctor/js-hoist-regexp": "error",
         "react-doctor/js-index-maps": "error",
-        "react-doctor/js-length-check-first": "error",
         "react-doctor/js-min-max-loop": "error",
         "react-doctor/js-tosorted-immutable": "error",
         "react-doctor/jsx-no-constructed-context-values": "error",
