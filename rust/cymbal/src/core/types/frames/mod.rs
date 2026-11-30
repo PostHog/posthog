@@ -81,7 +81,10 @@ impl RawFrame {
     pub fn symbol_set_ref(&self, debug_images: &[DebugImage]) -> Option<String> {
         match self {
             RawFrame::JavaScriptWeb(frame) | RawFrame::LegacyJS(frame) => frame.symbol_set_ref(),
-            RawFrame::JavaScriptNode(frame) => frame.chunk_id.clone(),
+            RawFrame::JavaScriptNode(frame) => frame
+                .chunk_id
+                .clone()
+                .or_else(|| frame.mapped_chunk_id.clone()),
             RawFrame::Hermes(frame) => frame.symbol_set_ref(),
             RawFrame::Java(frame) => frame.symbol_set_ref(),
             // Native frames (apple, rust) resolve against an uploaded debug
@@ -355,6 +358,35 @@ mod test {
         match frame {
             RawFrame::Custom(_) => {}
             _ => panic!("Expected a custom frame"),
+        }
+    }
+
+    #[test]
+    fn node_frames_reference_the_chunk_their_source_comes_from() {
+        for (case, chunk_ids, expected) in [
+            (
+                "chunk id",
+                serde_json::json!({ "chunk_id": "CHUNK" }),
+                Some("CHUNK"),
+            ),
+            (
+                "mapped chunk id",
+                serde_json::json!({ "mapped_chunk_id": "MAPPED" }),
+                Some("MAPPED"),
+            ),
+            ("no chunk id", serde_json::json!({}), None),
+        ] {
+            let mut data = serde_json::json!({
+                "platform": "node:javascript",
+                "filename": "src/index.ts",
+                "function": "main",
+            });
+            data.as_object_mut()
+                .unwrap()
+                .extend(chunk_ids.as_object().unwrap().clone());
+
+            let frame: RawFrame = serde_json::from_value(data).unwrap();
+            assert_eq!(frame.symbol_set_ref(&[]).as_deref(), expected, "{case}");
         }
     }
 

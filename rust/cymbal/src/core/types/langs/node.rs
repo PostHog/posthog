@@ -2,7 +2,7 @@ use crate::{
     error::{FrameError, JsResolveErr, ResolveError, UnhandledError},
     frames::{record_frame_resolution_failure, Context, ContextLine, Frame},
     langs::CommonFrameMetadata,
-    metric_consts::SOURCEMAP_IGNORED_FRAME,
+    metric_consts::{MAPPED_FRAME_CONTEXT, SOURCEMAP_IGNORED_FRAME},
     sanitize_string,
     symbolication::symbol_store::{
         chunk_id::OrChunkId, sourcemap::OwnedSourceMapCache, SymbolCatalog,
@@ -17,7 +17,7 @@ use tracing::warn;
 
 use super::{
     js::FrameLocation,
-    utils::{add_raw_to_junk, get_sourcelocation_context},
+    utils::{add_raw_to_junk, get_context_lines, get_sourcelocation_context},
 };
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -34,6 +34,11 @@ pub struct RawNodeFrame {
     pub post_context: Vec<String>, // The lines of code after the context line
     #[serde(alias = "chunkId", skip_serializing_if = "Option::is_none")]
     pub chunk_id: Option<String>,
+    // Set instead of `chunk_id` when the runtime already applied this chunk's source map, as Bun
+    // does for a compiled executable. The position is then in original source, so the chunk only
+    // supplies the source context.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mapped_chunk_id: Option<String>,
     #[serde(flatten)]
     meta: CommonFrameMetadata,
 }
@@ -49,7 +54,13 @@ impl RawNodeFrame {
         C: SymbolCatalog<OrChunkId<Url>, OwnedSourceMapCache>,
     {
         let Some(chunk_id) = &self.chunk_id else {
-            return Ok(self.into());
+            return match &self.mapped_chunk_id {
+                Some(mapped_chunk_id) => {
+                    self.add_mapped_source_context(team_id, catalog, mapped_chunk_id, context_lines)
+                        .await
+                }
+                None => Ok(self.into()),
+            };
         };
 
         match self
@@ -112,6 +123,55 @@ impl RawNodeFrame {
         }
     }
 
+    async fn add_mapped_source_context<C>(
+        &self,
+        team_id: i32,
+        catalog: &C,
+        mapped_chunk_id: &str,
+        context_lines: usize,
+    ) -> Result<Frame, UnhandledError>
+    where
+        C: SymbolCatalog<OrChunkId<Url>, OwnedSourceMapCache>,
+    {
+        let mut frame = Frame::from(self);
+        frame.column = self.colno;
+        add_raw_to_junk(&mut frame, self);
+
+        let chunk_ref = OrChunkId::ChunkId(mapped_chunk_id.to_string());
+        let sourcemap = match catalog.lookup(team_id, chunk_ref).await {
+            Ok(sourcemap) => sourcemap,
+            Err(ResolveError::ResolutionError(_)) => {
+                metrics::counter!(MAPPED_FRAME_CONTEXT, "outcome" => "no_symbol_set").increment(1);
+                return Ok(frame);
+            }
+            Err(ResolveError::UnhandledError(e)) => return Err(e),
+        };
+
+        let smc = sourcemap.get_smc();
+        let context = self.lineno.and_then(|lineno| {
+            let (_, source) = smc
+                .files()
+                .filter_map(|file| Some((file.name()?, file.source()?)))
+                .find(|(name, _)| is_same_source_path(name, &self.filename))?;
+            get_context_lines(
+                source.lines(),
+                lineno.saturating_sub(1) as usize,
+                context_lines,
+            )
+        });
+
+        let outcome = if context.is_some() {
+            "added"
+        } else {
+            "no_source"
+        };
+        metrics::counter!(MAPPED_FRAME_CONTEXT, "outcome" => outcome).increment(1);
+        if context.is_some() {
+            frame.context = context;
+        }
+        Ok(frame)
+    }
+
     pub fn get_location(&self) -> Option<FrameLocation> {
         if let (Some(lineno), Some(colno)) = (self.lineno, self.colno) {
             Some(FrameLocation {
@@ -144,6 +204,9 @@ impl RawNodeFrame {
             .for_each(|line| {
                 hasher.update(line.as_bytes());
             });
+        self.mapped_chunk_id
+            .as_ref()
+            .inspect(|id| hasher.update(id.as_bytes()));
         format!("{:x}", hasher.finalize())
     }
 
@@ -331,11 +394,138 @@ fn is_dependency_source(source: &str) -> bool {
     source.contains("node_modules") || source.starts_with("node:")
 }
 
+fn is_same_source_path(source: &str, filename: &str) -> bool {
+    fn normalized(path: &str) -> String {
+        path.replace('\\', "/").trim_start_matches("./").to_string()
+    }
+    normalized(source) == normalized(filename)
+}
+
 #[cfg(test)]
 mod test {
-    use crate::symbolication::symbol_store::sourcemap::test_support::source_map_catalog;
+    use std::sync::Arc;
+
+    use async_trait::async_trait;
+    use reqwest::Url;
+
+    use crate::{
+        error::{FrameError, ResolveError},
+        symbolication::symbol_store::{
+            chunk_id::OrChunkId,
+            sourcemap::{
+                test_support::{source_map_catalog, source_map_catalog_from},
+                OwnedSourceMapCache,
+            },
+            SymbolCatalog,
+        },
+    };
 
     use super::RawNodeFrame;
+
+    const BUN_MINIFIED_SOURCE: &str = include_str!("../../../../tests/static/bun/minified.js");
+    const BUN_MINIFIED_MAP: &str = include_str!("../../../../tests/static/bun/minified.js.map");
+    const BUN_COMPILED_MAP: &str = include_str!("../../../../tests/static/bun/compiled.map");
+
+    struct MissingSourceMapCatalog;
+
+    #[async_trait]
+    impl SymbolCatalog<OrChunkId<Url>, OwnedSourceMapCache> for MissingSourceMapCatalog {
+        async fn lookup(
+            &self,
+            _team_id: i32,
+            reference: OrChunkId<Url>,
+        ) -> Result<Arc<OwnedSourceMapCache>, ResolveError> {
+            Err(FrameError::MissingChunkIdData(reference.to_string()).into())
+        }
+    }
+
+    fn mapped_frame(filename: &str) -> RawNodeFrame {
+        serde_json::from_value(serde_json::json!({
+            "filename": filename,
+            "function": "buildGreeting",
+            "lineno": 9,
+            "colno": 19,
+            "context_line": "throw new Error('A greeting needs a name')",
+            "mapped_chunk_id": "A691190886B5686064756E2164756E21",
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn bun_minified_frames_resolve_to_their_original_names() {
+        let catalog = source_map_catalog_from(BUN_MINIFIED_SOURCE, BUN_MINIFIED_MAP);
+
+        for (function, column, source, line, name) in [
+            ("e", 34, "../src/lib/greeting.ts", 9, "buildGreeting"),
+            ("o", 127, "../src/index.ts", 4, "main"),
+        ] {
+            let raw: RawNodeFrame = serde_json::from_value(serde_json::json!({
+                "filename": "dist/index.js",
+                "function": function,
+                "lineno": 2,
+                "colno": column,
+                "chunk_id": "03B517FF0A4236B764756E2164756E21",
+            }))
+            .unwrap();
+
+            let frame = raw.resolve_frame(1, &catalog, 0).await.unwrap();
+            assert_eq!(frame.source.as_deref(), Some(source), "{function}");
+            assert_eq!(frame.line, Some(line), "{function}");
+            assert_eq!(frame.resolved_name.as_deref(), Some(name), "{function}");
+        }
+    }
+
+    #[tokio::test]
+    async fn mapped_frames_take_source_context_from_the_upload_and_keep_their_position() {
+        let catalog = source_map_catalog_from(
+            "//# debugId=A691190886B5686064756E2164756E21",
+            BUN_COMPILED_MAP,
+        );
+
+        for filename in [
+            "src/lib/greeting.ts",
+            "./src/lib/greeting.ts",
+            "src\\lib\\greeting.ts",
+        ] {
+            let frame = mapped_frame(filename)
+                .resolve_frame(1, &catalog, 1)
+                .await
+                .unwrap();
+
+            assert_eq!(
+                (frame.line, frame.column),
+                (Some(9), Some(19)),
+                "{filename}"
+            );
+            assert_eq!(frame.source.as_deref(), Some(filename), "{filename}");
+            assert_eq!(
+                frame.resolved_name.as_deref(),
+                Some("buildGreeting"),
+                "{filename}"
+            );
+            let context = frame.context.expect(filename);
+            assert_eq!(context.line.number, 9, "{filename}");
+            assert_eq!(
+                context.after.first().map(|line| line.line.trim()),
+                Some("}"),
+                "{filename}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn mapped_frames_without_an_upload_stay_as_captured() {
+        let frame = mapped_frame("src/lib/greeting.ts")
+            .resolve_frame(1, &MissingSourceMapCatalog, 1)
+            .await
+            .unwrap();
+
+        assert!(frame.resolved);
+        assert_eq!(frame.resolve_failure, None);
+        assert_eq!(frame.source.as_deref(), Some("src/lib/greeting.ts"));
+        assert_eq!(frame.resolved_name.as_deref(), Some("buildGreeting"));
+        assert_eq!(frame.context.unwrap().line.number, 9);
+    }
 
     fn resolvable_frame(column: u32) -> RawNodeFrame {
         serde_json::from_value(serde_json::json!({
@@ -424,6 +614,22 @@ mod test {
 
         assert_ne!(frame(1345).frame_id(), frame(1453).frame_id());
         assert_eq!(frame(1345).frame_id(), frame(1345).frame_id());
+    }
+
+    #[test]
+    fn frame_id_distinguishes_builds_that_report_the_same_position() {
+        let frame = |mapped_chunk_id: &str| -> RawNodeFrame {
+            serde_json::from_value(serde_json::json!({
+                "filename": "src/index.ts",
+                "function": "main",
+                "lineno": 4,
+                "colno": 17,
+                "mapped_chunk_id": mapped_chunk_id,
+            }))
+            .unwrap()
+        };
+
+        assert_ne!(frame("BUILD-A").frame_id(), frame("BUILD-B").frame_id());
     }
 
     #[test]

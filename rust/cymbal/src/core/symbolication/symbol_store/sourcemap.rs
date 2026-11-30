@@ -27,7 +27,7 @@ use crate::{
     metric_consts::{
         CHUNK_ID_RESCUED_FROM_BODY, DART2JS_LOOKBACK, SOURCEMAP_BODY_FETCHES,
         SOURCEMAP_BODY_REF_FOUND, SOURCEMAP_EXTERNAL_BYTES, SOURCEMAP_FETCH,
-        SOURCEMAP_HEADER_FOUND, SOURCEMAP_NOT_FOUND, SOURCEMAP_PARSE,
+        SOURCEMAP_HEADER_FOUND, SOURCEMAP_NAMES_FROM_SOURCES, SOURCEMAP_NOT_FOUND, SOURCEMAP_PARSE,
         SYMBOL_SET_DECOMPRESSED_BYTES,
     },
 };
@@ -36,6 +36,7 @@ use super::{
     caching::Countable,
     chunk_id::{load_symbol_set_data, SymbolSetLoadResult},
     dart_minified_names::parse_dart_minified_names,
+    original_names::add_names_from_sources,
     record_size_limit_exceeded, BlobClient, Fetcher, ParsePermit, Parser,
 };
 
@@ -154,8 +155,16 @@ impl OwnedSourceMapCache {
             (None, None)
         };
 
+        let named_sourcemap = add_names_from_sources(&sam.minified_source, &sam.sourcemap);
+        if named_sourcemap.is_some() {
+            metrics::counter!(SOURCEMAP_NAMES_FROM_SOURCES).increment(1);
+        }
+
         let mut data = Vec::with_capacity(sam.minified_source.len() + sam.sourcemap.len() + 16);
-        let smcw = SourceMapCacheWriter::new(&sam.minified_source, &sam.sourcemap)?;
+        let smcw = SourceMapCacheWriter::new(
+            &sam.minified_source,
+            named_sourcemap.as_deref().unwrap_or(&sam.sourcemap),
+        )?;
         smcw.serialize(&mut data).unwrap();
         Ok(Self {
             data,
