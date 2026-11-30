@@ -358,7 +358,9 @@ EXPERIMENT_HEALTH_CHECKS: tuple[HealthCheck, ...] = (
         description=(
             f"Checks whether the primary metric has its answer: a variant that every result has shown as significant "
             f"for {SIGNIFICANT_DAYS} days or more, or as many users as the running time estimate needs without a "
-            "significant variant. You can then end the experiment, or keep it running to measure more."
+            "significant variant. You can then end the experiment, or keep it running to measure more. It waits "
+            f"{SIGNIFICANT_DAYS} days after launch and until the primary metric's conversion or retention window has "
+            "passed, and doesn't run while a warning says that the results can be biased."
         ),
         run=result_ready,
         read=result_ready_values,
