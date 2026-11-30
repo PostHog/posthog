@@ -227,9 +227,12 @@ class TestGetRows:
             ("in_app_events_organic", "/api/raw-data/export/app/id123/organic_in_app_events_report/v5"),
             ("in_app_events_retargeting", "/api/raw-data/export/app/id123/in-app-events-retarget/v5"),
             ("uninstall_events", "/api/raw-data/export/app/id123/uninstall_events_report/v5"),
+            ("uninstall_events_organic", "/api/raw-data/export/app/id123/organic_uninstall_events_report/v5"),
             ("blocked_installs", "/api/raw-data/export/app/id123/blocked_installs_report/v5"),
             ("blocked_in_app_events", "/api/raw-data/export/app/id123/blocked_in_app_events_report/v5"),
+            ("blocked_clicks", "/api/raw-data/export/app/id123/blocked_clicks_report/v5"),
             ("post_attribution_installs", "/api/raw-data/export/app/id123/detection/v5"),
+            ("post_attribution_in_app_events", "/api/raw-data/export/app/id123/fraud-post-inapps/v5"),
             ("ad_revenue", "/api/raw-data/export/app/id123/ad_revenue_raw/v5"),
             ("ad_revenue_organic", "/api/raw-data/export/app/id123/ad_revenue_organic_raw/v5"),
             ("ad_revenue_retargeting", "/api/raw-data/export/app/id123/ad-revenue-raw-retarget/v5"),
@@ -244,6 +247,7 @@ class TestGetRows:
                 "retargeting_in_app_event_postbacks",
                 "/api/raw-data/export/app/id123/retarget_in_app_events_postbacks/v5",
             ),
+            ("blocked_install_postbacks", "/api/raw-data/export/app/id123/blocked_install_postbacks/v5"),
             ("skan_performance_report", "/api/skadnetworks/v3/data/app/id123"),
         ],
     )
@@ -503,6 +507,10 @@ class TestRawAndMasterWindows:
             ("blocked_in_app_events", "blocked_reason"),
             ("post_attribution_installs", "fraud_reason"),
             ("post_attribution_installs", "detection_date"),
+            ("blocked_clicks", "blocked_reason"),
+            ("blocked_install_postbacks", "blocked_reason"),
+            ("post_attribution_in_app_events", "fraud_reason"),
+            ("post_attribution_in_app_events", "detection_date"),
         ],
     )
     def test_protect360_pull_requests_its_fraud_columns(self, endpoint: str, expected_field: str) -> None:

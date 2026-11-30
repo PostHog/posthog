@@ -43,6 +43,13 @@ _TIMESTAMP_COLUMNS = {
     "configuration_item_delivery_time",
     "invocation_time",
     "evaluation_start_timestamp",
+    "last_successful_invocation_time",
+    "last_failed_invocation_time",
+    "last_successful_evaluation_time",
+    "last_failed_evaluation_time",
+    "first_activated_time",
+    "last_deactivated_time",
+    "last_debug_log_delivery_time",
 }
 
 # Config reads use POST, so the transport must retry this method for transient HTTP failures.
@@ -263,6 +270,12 @@ def parent_values(parent: AwsConfigEndpoint, item: Any, params: tuple[str, ...])
     return tuple(values)
 
 
+def child_params(endpoint: AwsConfigEndpoint, group: list[tuple[str, ...]]) -> dict[str, Any]:
+    if endpoint.parent_batch_param is not None:
+        return {endpoint.parent_batch_param: [values[0] for values in group]}
+    return dict(zip(endpoint.parent_params, group[0]))
+
+
 def parent_key(values: tuple[str, ...]) -> str:
     # Single-value keys stay plain strings so checkpoints saved before composite keys still resume.
     return values[0] if len(values) == 1 else json.dumps(values)
@@ -291,7 +304,9 @@ def get_fan_out_rows(
         body = request_page(client, parent.operation, payload, manager, restarting_parent)
         restarting_parent = False
         parents = [parent_values(parent, item, params) for item in body.get(parent.result_key) or []]
-        names = [parent_key(values) for values in parents]
+        batch = endpoint.parent_batch_size
+        groups = [parents[index : index + batch] for index in range(0, len(parents), batch)]
+        names = [parent_key(group[0]) for group in groups]
         next_parent_token = body.get(parent.token_key) or None
         if next_parent_token is not None and (
             not isinstance(next_parent_token, str) or next_parent_token == parent_token
@@ -312,7 +327,7 @@ def get_fan_out_rows(
             manager.safe_point()
         for index in range(start, len(names)):
             name = names[index]
-            values = parents[index]
+            group = groups[index]
             if index + 1 < len(names):
                 done = AwsConfigResumeConfig(parent_next_token=parent_token, parent_key=names[index + 1], since=since)
             elif next_parent_token is not None:
@@ -320,7 +335,7 @@ def get_fan_out_rows(
             else:
                 done = AwsConfigResumeConfig(complete=True)
             while True:
-                child_payload = {**request_payload(endpoint, since=since), **dict(zip(params, values))}
+                child_payload = {**request_payload(endpoint, since=since), **child_params(endpoint, group)}
                 if child_token:
                     child_payload[endpoint.token_key] = child_token
                 child_body = request_page(
@@ -328,8 +343,9 @@ def get_fan_out_rows(
                 )
                 restarting_child = False
                 rows, child_token = parse_page(endpoint, child_body, client.region, child_token)
-                for row in rows:
-                    row.update(zip(columns, values))
+                if endpoint.parent_batch_param is None:
+                    for row in rows:
+                        row.update(zip(columns, group[0]))
                 manager.save_state(
                     AwsConfigResumeConfig(
                         parent_next_token=parent_token, parent_key=name, next_token=child_token, since=since
@@ -394,7 +410,7 @@ def validate_credentials(
                 try:
                     client.request(
                         operation,
-                        {**request_payload(endpoint, probe=True), **dict(zip(endpoint.parent_params, values))},
+                        {**request_payload(endpoint, probe=True), **child_params(endpoint, [values])},
                     )
                 except AwsConfigError as error:
                     if error.code not in endpoint.empty_error_codes:
