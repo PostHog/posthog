@@ -186,11 +186,27 @@ describe('credential redaction', () => {
         )
     })
 
-    it('skips whitespace after quoted names that close at the same quote in linear time', () => {
-        // Every escaped quote opens a name that closes at the final quote, so rescanning the spaces after it is quadratic.
-        const prefix = `"${'\\"'.repeat(50_000)}"${' '.repeat(50_000)}`
-
-        expect(redactCredentialsInText(`${prefix}token=${OTHER_SECRET}`)).toBe(`${prefix}token=[REDACTED]`)
+    it.each([
+        {
+            name: 'whitespace after quoted names that share a closing quote',
+            input: `"${'\\"'.repeat(50_000)}"${' '.repeat(50_000)}token=${OTHER_SECRET}`,
+            expected: `"${'\\"'.repeat(50_000)}"${' '.repeat(50_000)}token=[REDACTED]`,
+        },
+        {
+            name: 'nested credential containers',
+            input: `${'{"token":'.repeat(40_000)}0${'}'.repeat(40_000)}`,
+            expected: '{"token":[REDACTED]}',
+        },
+        {
+            name: 'chained credential containers',
+            input: `token:${'{token:'.repeat(32_000)}${OTHER_SECRET}${'}'.repeat(32_000)}`,
+            expected: 'token:[REDACTED]',
+        },
+        { name: 'repeated = values', input: '(key='.repeat(80_000), expected: '(key=[REDACTED]' },
+        { name: 'repeated : values', input: 'token: '.repeat(80_000), expected: 'token: [REDACTED] ' },
+    ])('masks $name in linear time', ({ input, expected }) => {
+        // Rescanning the rest of the text from every candidate takes 15 to 35 seconds here, past the test timeout.
+        expect(redactCredentialsInText(input)).toBe(expected)
     })
 
     it.each([
