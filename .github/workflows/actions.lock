@@ -217,7 +217,7 @@ workflows:
         - 'actions/cache@v5.0.3'
         - 'actions/checkout@v6.0.2'
         - 'actions/setup-node@v6.2.0'
-        - 'pnpm/action-setup@v6.0.8'
+        - 'pnpm/action-setup@v6.1.1'
     '.github/workflows/pr-posthog-js-reviewer.yml':
         - 'actions/create-github-app-token@v3.1.1'
     '.github/workflows/pr-priority-review.yml':
@@ -230,7 +230,7 @@ workflows:
     '.github/workflows/publish-quill-npm.yml':
         - 'actions/checkout@v6.0.2'
         - 'actions/setup-node@v6.2.0'
-        - 'pnpm/action-setup@v6.0.8'
+        - 'pnpm/action-setup@v6.1.1'
         - 'slackapi/slack-github-action@v3.0.1'
     '.github/workflows/publish-replay-anonymizer-crate.yml':
         - 'actions/checkout@v6.0.2'
@@ -462,14 +462,14 @@ dependencies:
         commit: 'sha1-25309d8005ac7c3bcd61d3fe19b69e0fe47dbdde'
         owner_id: 35612527
         repo_id: 624461067
-    'pnpm/action-setup@v6.0.8':
-        ref: 'v6.0.8'
-        commit: 'sha1-0e279bb959325dab635dd2c09392533439d90093'
-        owner_id: 21320719
-        repo_id: 262289747
     'pnpm/action-setup@v6.0.9':
         ref: 'v6.0.9'
         commit: 'sha1-0ebf47130e4866e96fce0953f49152a61190b271'
+        owner_id: 21320719
+        repo_id: 262289747
+    'pnpm/action-setup@v6.1.1':
+        ref: 'v6.1.1'
+        commit: 'sha1-73e46992e05b19abd31f2f3c20e0e7370d762115'
         owner_id: 21320719
         repo_id: 262289747
     'rust-lang/crates-io-auth-action@v1.0.4':

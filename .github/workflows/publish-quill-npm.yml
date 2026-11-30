@@ -43,7 +43,7 @@ jobs:
 
             - name: Install pnpm
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: pnpm/action-setup@v6.0.8
+              uses: pnpm/action-setup@v6.1.1
 
             - name: Fix node-gyp permissions
               run: find ~/setup-pnpm -name gyp_main.py -exec chmod +x {} +

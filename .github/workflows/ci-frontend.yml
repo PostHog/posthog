@@ -646,7 +646,7 @@ jobs:
             # inline cache steps (remote actions, no workspace-dependent post) sharing
             # the same pnpm-<os>-<lockhash> key.
             - name: Install pnpm
-              uses: pnpm/action-setup@0e279bb959325dab635dd2c09392533439d90093 # v6.0.8
+              uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
             - name: Fix node-gyp permissions
               run: find ~/setup-pnpm -name gyp_main.py -exec chmod +x {} +

@@ -26,11 +26,13 @@ runs:
               # Every turbo entry, as "<name>@<version> <integrity>". Comparing the
               # whole set catches a registry that serves different bytes than the
               # ones committed here, which resolving by version alone would accept.
-              turbo_packages='.packages | to_entries
+              # pnpm can write a boot document ahead of the dependency graph, so
+              # every query reads the last document.
+              turbo_packages='[.] | .[-1] | .packages | to_entries
                   | map(select(.key | test("^(turbo|@turbo/)")))
                   | map(.key + " " + .value.resolution.integrity) | sort | .[]'
 
-              version=$(yq -e '.importers["."].devDependencies.turbo.version' "$LOCKFILE")
+              version=$(yq ea -e '[.] | .[-1] | .importers["."].devDependencies.turbo.version' "$LOCKFILE")
 
               # Outside the workspace, so pnpm treats it as its own project and
               # writes nothing into the checkout.
@@ -39,8 +41,8 @@ runs:
               echo '{"name":"turbo-runner","private":true}' > "$dir/package.json"
               pnpm --dir "$dir" add "turbo@$version"
 
-              if ! diff <(yq -r "$turbo_packages" "$LOCKFILE") \
-                        <(yq -r "$turbo_packages" "$dir/pnpm-lock.yaml"); then
+              if ! diff <(yq ea -r "$turbo_packages" "$LOCKFILE") \
+                        <(yq ea -r "$turbo_packages" "$dir/pnpm-lock.yaml"); then
                   echo "::error::turbo resolved to different bytes than $LOCKFILE pins"
                   exit 1
               fi

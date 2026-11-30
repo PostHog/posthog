@@ -36,8 +36,10 @@ SHELL ["/bin/bash", "-e", "-o", "pipefail", "-c"]
 # registry connection blocks until the job timeout kills the build. Seeding it here keeps that fetch
 # off every source change: only a root package.json edit re-runs this layer. Then take corepack off
 # the network, so a pin this layer does not cover fails in milliseconds naming the URL it wanted.
+# pnpm 12 downloads its native binary on its first run and refuses to once COREPACK_ENABLE_NETWORK=0,
+# so `pnpm --version` runs here to fetch it into this layer.
 COPY package.json ./
-RUN npm install -g corepack@0.36.0 && corepack enable && corepack install
+RUN npm install -g corepack@0.36.0 && corepack enable && corepack install && pnpm --version
 ENV COREPACK_ENABLE_NETWORK=0
 # Turbo sends usage events to telemetry.vercel.com on every run unless this is set.
 ENV TURBO_TELEMETRY_DISABLED=1

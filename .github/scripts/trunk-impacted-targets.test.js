@@ -1123,6 +1123,13 @@ test('a JS lockfile change claims the node lanes whose dependencies it moved', (
         ['a root dependency with no node lane map', lockfileWith({ pad: '1.0.1' }), WORKSPACE, null, ALL_NODE_LANES],
         ['an unchanged lockfile', base, WORKSPACE, nodeLaneMap, []],
         [
+            'a bump behind a boot document',
+            `---\nlockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    packageManagerDependencies:\n      pnpm:\n        specifier: 12.23.0\n        version: 12.23.0\n\n---\n${lockfileWith({ sdk: '1.0.1' })}`,
+            WORKSPACE,
+            nodeLaneMap,
+            [RASTERIZER_LANE],
+        ],
+        [
             'a bump only replay-headless resolves',
             lockfileWith({ sdk: '1.0.1' }),
             WORKSPACE,

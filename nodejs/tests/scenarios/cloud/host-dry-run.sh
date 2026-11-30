@@ -31,7 +31,7 @@ check_amd64_downloads() {
     tar -tJf "node-${node_version}-linux-x64.tar.xz" | grep "^node-${node_version}-linux-x64/bin/node\$" >/dev/null
     curl -fsSL "https://registry.npmjs.org/pnpm/-/pnpm-${PNPM_VERSION}.tgz" -o pnpm.tgz
     echo "${PNPM_SHA256}  pnpm.tgz" | sha256sum --check --strict
-    tar -tzf pnpm.tgz | grep -c -E '^package/(bin|dist)/pnpm.mjs$' | grep '^2$' >/dev/null
+    tar -tzf pnpm.tgz | grep -x 'package/pnpm' >/dev/null
     curl -fsSL "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init" -o rustup-init
     echo "${RUSTUP_INIT_SHA256}  rustup-init" | sha256sum --check --strict
     curl -fsSL "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz" -o uv-x86_64-unknown-linux-gnu.tar.gz
