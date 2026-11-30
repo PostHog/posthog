@@ -232,10 +232,23 @@ def lookup_table_by_name(
     if len(node.chain) > 1 and str(node.chain[0]) in scope.tables:
         return scope.tables[str(node.chain[0])]
 
+    # A CTE name only qualifies a column when the CTE is joined into this scope. Here it can only be
+    # joined under an alias, so the column resolves through that alias. A CTE outside FROM has no
+    # table for the printed column to read from, so the resolver reports it later.
     if len(node.chain) > 1 and str(node.chain[0]) in ctes:
-        cte = ctes[str(node.chain[0])]
-        if isinstance(cte.type, ast.CTETableType):
-            return cte.type.select_query_type
+        cte_name = ctes[str(node.chain[0])].name
+        aliased_joins = [
+            table
+            for table in scope.tables.values()
+            if isinstance(table, ast.CTETableAliasType) and table.cte_table_type.name == cte_name
+        ]
+        if len(aliased_joins) == 1:
+            return aliased_joins[0]
+        if len(aliased_joins) > 1:
+            aliases = ", ".join(sorted(table.alias for table in aliased_joins))
+            raise QueryError(
+                f"CTE {cte_name} is joined more than once, so {cte_name}.{node.chain[1]} is ambiguous. Use one of its aliases: {aliases}."
+            )
 
     # Some external engines resolve unquoted identifiers case-insensitively, so a qualifier may
     # spell such a table differently than the FROM clause did. Accept a unique folded match.

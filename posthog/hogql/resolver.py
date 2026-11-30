@@ -2767,6 +2767,11 @@ class Resolver(CloningVisitor):
             cte = self.ctes.get(name, None)
             if cte:
                 if len(node.chain) > 1:
+                    if cte.cte_type == "subquery":
+                        raise QueryError(
+                            f"Cannot read {'.'.join(str(c) for c in node.chain)}: the CTE {name} is not a table in FROM. "
+                            f"Add {name} to FROM or a JOIN, or read it in a scalar subquery."
+                        )
                     raise QueryError(f"Cannot access fields on CTE {name} yet")
 
                 assert isinstance(cte.type, ast.CTETableType)

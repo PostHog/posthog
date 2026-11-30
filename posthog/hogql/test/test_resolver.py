@@ -197,6 +197,51 @@ class TestInheritedCtes(SimpleTestCase):
         assert list(query.type.columns) == expected
 
 
+class TestCteQualifiedColumns(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("no_from", "WITH a AS (SELECT 1 AS n) SELECT a.n", "the CTE a is not a table in FROM"),
+            ("other_table", "WITH a AS (SELECT 1 AS n) SELECT a.n FROM events", "the CTE a is not a table in FROM"),
+            (
+                "other_cte",
+                "WITH a AS (SELECT 1 AS n), b AS (SELECT 2 AS n) SELECT a.n FROM b",
+                "the CTE a is not a table in FROM",
+            ),
+            (
+                "outer_cte_in_subquery",
+                "WITH a AS (SELECT 1 AS n) SELECT (SELECT a.n FROM events) FROM a",
+                "the CTE a is not a table in FROM",
+            ),
+            (
+                "joined_twice",
+                "WITH a AS (SELECT 1 AS n) SELECT a.n FROM a AS x, a AS y",
+                "CTE a is joined more than once, so a.n is ambiguous. Use one of its aliases: x, y.",
+            ),
+        ]
+    )
+    def test_rejects_cte_qualifier_without_a_table_in_scope(self, _name: str, query: str, message: str) -> None:
+        context = HogQLContext(database=Database(), enable_select_queries=True)
+        with self.assertRaisesRegex(QueryError, message):
+            resolve_types(parse_select(query), context, "clickhouse")
+
+    @parameterized.expand(
+        [
+            ("in_from", "WITH a AS (SELECT 1 AS n) SELECT a.n FROM a", ast.CTETableType),
+            ("aliased", "WITH a AS (SELECT 1 AS n) SELECT a.n FROM a AS x", ast.CTETableAliasType),
+            ("joined", "WITH a AS (SELECT 1 AS n) SELECT a.n FROM events JOIN a ON 1 = 1", ast.CTETableType),
+        ]
+    )
+    def test_cte_qualifier_resolves_to_the_joined_table(self, _name: str, query: str, table_type: type) -> None:
+        context = HogQLContext(database=Database(), enable_select_queries=True)
+        resolved = resolve_types(parse_select(query), context, "clickhouse")
+
+        assert isinstance(resolved, ast.SelectQuery)
+        field_type = resolved.select[0].type
+        assert isinstance(field_type, ast.FieldAliasType)
+        assert isinstance(field_type.type, ast.FieldType)
+        assert isinstance(field_type.type.table_type, table_type)
+
+
 class TestResolver(BaseTest):
     maxDiff = None
     snapshot: Any
