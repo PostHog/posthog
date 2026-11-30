@@ -264,6 +264,28 @@ describe('HogFunctionHandler', () => {
         expect(invocationResult.logs[0].message).toContain('[Action:function] Function completed')
     })
 
+    it('pauses a rate-limited step until its Retry-After passes', async () => {
+        mockFetch.mockResolvedValueOnce({
+            status: 429,
+            headers: { 'retry-after': '60' },
+            json: () => Promise.resolve({}),
+            text: () => Promise.resolve(''),
+            dump: () => Promise.resolve(),
+        })
+        const invocationResult = createInvocationResult<CyclotronJobInvocationHogFlow>(invocation, {
+            queue: 'hogflow',
+            queuePriority: 0,
+        })
+
+        const before = DateTime.utc()
+        const handlerResult = await hogFunctionHandler.execute({ invocation, action, result: invocationResult })
+
+        const delayMs = handlerResult.scheduledAt!.diff(before).toMillis()
+        expect(delayMs).toBeGreaterThanOrEqual(60_000)
+        expect(delayMs).toBeLessThan(60_000 + hub.CDP_FETCH_BACKOFF_BASE_MS + 1_000)
+        expect(handlerResult.nextAction).toBeUndefined()
+    })
+
     describe('with groups', () => {
         beforeEach(() => {
             invocation.groups = {
