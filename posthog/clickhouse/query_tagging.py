@@ -639,6 +639,9 @@ class QueryTags(BaseModel):
     mcp_protocol_version: Optional[str] = None
     mcp_oauth_client_name: Optional[str] = None
     # The query log archive keeps these keys in its log_comment column, so an agent session can be counted there.
+    # Any API caller can set the two request headers to any value, and nothing verifies them. So a reader must
+    # treat them as correlation hints, not as proof of an MCP session, and group by them only together with
+    # the team_id and user_id tags that the authenticator sets.
     mcp_session_id: Optional[str] = None
     mcp_conversation_id: Optional[str] = None
 
