@@ -69,11 +69,12 @@ class _MetadataCopy:
             WHERE ({current}) IS DISTINCT FROM ({incoming})
         """
 
-    def lock_for_delete_sql(self) -> tuple[str, str]:
-        return (
+    def lock_for_delete_sqls(self) -> list[str]:
+        """The statements that lock one definition for a delete, in the order to run them."""
+        return [
             f"SELECT 1 FROM {self.definition_table} WHERE id = %s FOR UPDATE",
             f"SELECT 1 FROM {self.enterprise_table} WHERE {self.enterprise_link_column} = %s FOR UPDATE",
-        )
+        ]
 
     def next_ids_sql(self) -> str:
         return f"""
@@ -124,7 +125,7 @@ def lock_definition_for_delete(kind: DefinitionKind, definition_id: UUID | str) 
     """
     with transaction.atomic():
         with connection.cursor() as cursor:
-            for statement in _COPIES[kind].lock_for_delete_sql():
+            for statement in _COPIES[kind].lock_for_delete_sqls():
                 cursor.execute(statement, [str(definition_id)])
         yield
 
