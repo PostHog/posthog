@@ -5,10 +5,10 @@ from unittest.mock import patch
 
 from django.utils import timezone
 
+from products.slack_app.backend.logic.channel_context import DESCRIPTION_MAX_AGE, channel_context_for_prompt
 from products.slack_app.backend.models import SlackChannel
-from products.slack_app.backend.services.channel_context import DESCRIPTION_MAX_AGE, channel_context_for_prompt
 
-MODULE = "products.slack_app.backend.services.channel_context"
+MODULE = "products.slack_app.backend.logic.channel_context"
 
 
 @pytest.fixture

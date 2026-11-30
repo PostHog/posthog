@@ -14,10 +14,10 @@ from posthog.dataclasses import frozen
 from posthog.temporal.common.utils import close_db_connections
 
 from products.slack_app.backend.facade.api import slack_artifact_delivery_state_updates
+from products.slack_app.backend.logic.channel_context import channel_context_for_prompt
 from products.slack_app.backend.logic.politeness import POLITE_REQUEST_REACTION, is_polite_request
 from products.slack_app.backend.logic.reply_suggestions import clear_open_suggestions
 from products.slack_app.backend.logic.thread_join import ThreadJoinDecision, decide_thread_join
-from products.slack_app.backend.services.channel_context import channel_context_for_prompt
 from products.slack_app.backend.services.slack_messages import (
     SlackThreadMessage,
     context_block,
