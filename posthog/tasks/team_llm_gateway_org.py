@@ -29,7 +29,16 @@ def update_team_llm_gateway_org_cache_task(team_id: int) -> None:
     update_team_llm_gateway_org_cache(team)
 
 
-@shared_task(ignore_result=True, queue=CeleryQueue.DEFAULT.value)
+# A Redis error part way through leaves the organization's other teams on their old settings. Billing sends the same
+# status again without queueing this task, so nothing else retries it. Writing every entry again is safe.
+@shared_task(
+    ignore_result=True,
+    queue=CeleryQueue.DEFAULT.value,
+    autoretry_for=(Exception,),
+    retry_backoff=30,
+    retry_backoff_max=300,
+    max_retries=3,
+)
 def update_organization_llm_gateway_org_cache_task(organization_id: str) -> None:
     if not settings.AI_GATEWAY_REDIS_URL:
         return

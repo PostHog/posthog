@@ -26,6 +26,7 @@ from posthog.storage.team_llm_gateway_org_cache import (
     update_organization_llm_gateway_org_cache,
     update_team_llm_gateway_org_cache,
 )
+from posthog.tasks.team_llm_gateway_org import update_organization_llm_gateway_org_cache_task
 
 GATEWAY_REDIS = "redis://localhost:6379/1"
 PERIOD = ["2026-10-01T00:00:00Z", "2026-11-01T00:00:00Z"]
@@ -170,6 +171,18 @@ class TestLLMGatewayOrgEntry(BaseTest):
         assert markers.zscore(LLM_GATEWAY_ORG_CACHE_EXPIRY_SORTED_SET, member) is None
         raw = team_llm_gateway_org_hypercache.cache_client.get(team_llm_gateway_org_hypercache.get_cache_key(self.team))
         assert json.loads(raw) == self._expected(self.team)
+
+
+class TestLLMGatewayOrgProjectionTask(BaseTest):
+    @override_settings(AI_GATEWAY_REDIS_URL=GATEWAY_REDIS)
+    def test_a_redis_failure_retries_the_organization(self):
+        with patch(
+            "posthog.tasks.team_llm_gateway_org.update_organization_llm_gateway_org_cache",
+            side_effect=[ConnectionError("redis went away"), 2],
+        ) as project:
+            result = update_organization_llm_gateway_org_cache_task.apply(args=[str(self.organization.id)], throw=False)
+
+        assert (project.call_count, result.successful()) == (2, True)
 
 
 class TestLLMGatewayOrgSignals(BaseTest):
