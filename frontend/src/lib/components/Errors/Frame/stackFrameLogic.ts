@@ -3,6 +3,9 @@ import { loaders } from 'kea-loaders'
 import posthog from 'posthog-js'
 
 import api from 'lib/api'
+import { getCurrentTeamId } from 'lib/utils/getAppContext'
+
+import { errorTrackingStackFramesBatchGetCreate } from 'products/error_tracking/frontend/generated/api'
 
 import { ErrorTrackingStackFrame, ErrorTrackingStackFrameRecord, ErrorTrackingSymbolSet } from '../types'
 
@@ -100,8 +103,13 @@ export const stackFrameLogic = kea<stackFrameLogicType>([
                     for (let i = 0; i < rawIds.length; i += STACK_FRAME_BATCH_SIZE) {
                         batches.push(rawIds.slice(i, i + STACK_FRAME_BATCH_SIZE))
                     }
-                    const responses = await Promise.all(batches.map((batch) => api.errorTracking.stackFrames(batch)))
-                    const results = responses.flatMap((response) => response.results)
+                    const projectId = String(getCurrentTeamId())
+                    const responses = await Promise.all(
+                        batches.map((batch) => errorTrackingStackFramesBatchGetCreate(projectId, { raw_ids: batch }))
+                    )
+                    const results = responses.flatMap(
+                        (response) => response.results as unknown as ErrorTrackingStackFrameRecord[]
+                    )
 
                     return mapStackFrameRecords(results, values.stackFrameRecords)
                 },
