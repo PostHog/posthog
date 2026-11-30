@@ -100,6 +100,7 @@ export function ServiceAccountsTable(props: ServiceAccountsLogicProps): JSX.Elem
                                         size="small"
                                         aria-label={`Actions for ${account.name}`}
                                         data-attr="service-account-actions"
+                                        className="my-1"
                                     />
                                 </LemonMenu>
                             ),
