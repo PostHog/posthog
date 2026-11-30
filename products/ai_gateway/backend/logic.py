@@ -12,7 +12,7 @@ import base64
 import hashlib
 import secrets
 import dataclasses
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import date, datetime, timedelta
 from decimal import ROUND_CEILING, ROUND_DOWN, Decimal, InvalidOperation
 
 from django.conf import settings
@@ -931,10 +931,6 @@ def organization_access(org_id: str) -> OrganizationAccess:
     )
 
 
-# The spend route's name for spend that carries no product. The usage report gives null for the same group.
-UNATTRIBUTED_PRODUCT = "unattributed"
-
-
 def _gateway_usd(value: object, field: str) -> Decimal:
     try:
         return Decimal(str(value))
@@ -945,21 +941,6 @@ def _gateway_usd(value: object, field: str) -> Decimal:
 def organization_wallet(org_id: str, start: date, end: date) -> OrganizationWallet:
     try:
         spend = gateway_internal_client.get_org_spend(org_id, start, end)
-        report = gateway_internal_client.get_usage_report_rows(
-            {
-                "group_by": "product",
-                "billed_org_id": org_id,
-                "from": datetime.combine(start, time.min, tzinfo=UTC).isoformat(),
-                "to": datetime.combine(end, time.min, tzinfo=UTC).isoformat(),
-                "limit": "1000",
-            },
-            actor=gateway_internal_client.ADMIN_ACTOR,
-        )
-        # A product literally named like the unattributed group shares its row in the spend read, so the two add up.
-        list_usd: dict[str, Decimal] = {}
-        for row in report:
-            product = (row.get("keys") or {}).get("product") or UNATTRIBUTED_PRODUCT
-            list_usd[product] = list_usd.get(product, Decimal(0)) + _gateway_usd(row.get("list_usd"), "list_usd")
         return OrganizationWallet(
             balance_usd=_gateway_usd(spend.balance_usd, "balance_usd"),
             charged_usd=_gateway_usd(spend.spend_usd, "spend_usd"),
@@ -969,7 +950,6 @@ def organization_wallet(org_id: str, start: date, end: date) -> OrganizationWall
                     product=product.product,
                     charged_usd=_gateway_usd(product.spend_usd, "spend_usd"),
                     free_usd=_gateway_usd(product.free_usd, "free_usd"),
-                    list_usd=list_usd.get(product.product),
                 )
                 for product in spend.products
             ],

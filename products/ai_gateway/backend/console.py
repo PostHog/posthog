@@ -323,9 +323,9 @@ class AIGatewayWalletTool(ConsoleTool):
                             Cell(text=product.product),
                             Cell(text=_usd(product.charged_usd)),
                             Cell(text=_usd(product.free_usd)),
-                            Cell(text=_usd(product.list_usd))
-                            if product.list_usd is not None
-                            else Cell(text="Not reported", muted=True),
+                            # Free allocation is the list cost that was not charged, and the gateway charges no
+                            # markup, so the two add up to list cost.
+                            Cell(text=_usd(product.charged_usd + product.free_usd)),
                         )
                     )
                     for product in wallet.products

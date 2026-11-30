@@ -175,8 +175,6 @@ class OrganizationProductSpend:
     charged_usd: Decimal
     # List cost the organization was not charged, because a free allocation covered it.
     free_usd: Decimal
-    # None when the usage report has no row for the product.
-    list_usd: Decimal | None
 
 
 @dataclass(frozen=True)

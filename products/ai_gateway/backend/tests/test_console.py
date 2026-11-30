@@ -127,64 +127,42 @@ class TestAIGatewayConsole(BaseTest):
             ],
             truncated=True,
         )
-        report = [
-            {"keys": {"product": "posthog_code"}, "list_usd": "85.000000"},
-            {"keys": {"product": None}, "list_usd": "3.000000"},
-            {"keys": {"product": "unattributed"}, "list_usd": "0.001000"},
-        ]
-        with (
-            patch("posthog.llm.gateway_internal_client.get_org_spend", return_value=spend) as get_org_spend,
-            patch("posthog.llm.gateway_internal_client.get_usage_report_rows", return_value=report) as get_report,
-        ):
+        with patch("posthog.llm.gateway_internal_client.get_org_spend", return_value=spend) as get_org_spend:
             content = self.client.get(
                 "/admin/console/tools/ai-gateway-wallet/", {"organization": org_id, "period": period}
             ).content.decode()
 
         get_org_spend.assert_called_once_with(org_id, start, end)
-        params = get_report.call_args.args[0]
-        assert (params["group_by"], params["billed_org_id"]) == ("product", org_id)
-        assert (params["from"], params["to"]) == (f"{start}T00:00:00+00:00", f"{end}T00:00:00+00:00")
         for text in [
             self.organization.name,
             days,
             "-$1,234.50",
             "$80.25",
-            # posthog_code: charged, free allocation, list cost.
+            # posthog_code: charged, free allocation, and list cost as their sum.
             "$80.00",
             "$5.00",
             "$85.00",
-            # The report's null product and its "unattributed" product are one row in the spend route.
-            "$3.00",
             # signals: charged under one cent.
             "&lt;$0.01",
-            # A product the report has no row for.
-            "Not reported",
             "50 products with the most spend",
         ]:
             assert text in content, text
 
     @parameterized.expand(
         [
-            ("not_configured", AIGatewayNotConfigured(), None, "not configured in this region"),
-            ("spend_read_fails", AIGatewayInternalError("boom"), None, "The wallet is unavailable: boom"),
-            ("report_read_fails", None, AIGatewayInternalError("slow"), "The wallet is unavailable: slow"),
-            ("report_amount_is_not_a_number", None, [{"keys": {"product": "x"}, "list_usd": None}], "list_usd"),
+            ("not_configured", AIGatewayNotConfigured(), "not configured in this region"),
+            ("spend_read_fails", AIGatewayInternalError("boom"), "The wallet is unavailable: boom"),
+            (
+                "amount_is_not_a_number",
+                OrgSpend(balance_usd="lots", spend_usd="0", free_usd="0", products=[], truncated=False),
+                "balance_usd is not a decimal",
+            ),
         ]
     )
     def test_the_organization_wallet_says_why_it_is_unavailable(
-        self, _name: str, spend_error: Exception | None, report: Exception | list | None, expected: str
+        self, _name: str, spend: OrgSpend | Exception, expected: str
     ) -> None:
-        spend = OrgSpend(balance_usd="0", spend_usd="0", free_usd="0", products=[], truncated=False)
-        with (
-            patch(
-                "posthog.llm.gateway_internal_client.get_org_spend",
-                **({"side_effect": spend_error} if spend_error else {"return_value": spend}),
-            ),
-            patch(
-                "posthog.llm.gateway_internal_client.get_usage_report_rows",
-                **({"side_effect": report} if isinstance(report, Exception) else {"return_value": report or []}),
-            ),
-        ):
+        with patch("posthog.llm.gateway_internal_client.get_org_spend", side_effect=[spend]):
             response = self.client.get(
                 "/admin/console/tools/ai-gateway-wallet/", {"organization": str(self.organization.pk)}
             )

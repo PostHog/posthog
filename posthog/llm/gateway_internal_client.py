@@ -237,12 +237,12 @@ class UsageReportPage:
     next_cursor: str | None
 
 
-def get_usage_report(params: dict[str, str], actor: str = TASKS_COMPUTE_ACTOR) -> UsageReportPage:
+def get_usage_report(params: dict[str, str]) -> UsageReportPage:
     url, token = _config()
     try:
         response = httpx.get(
             f"{url}/internal/usage/report",
-            headers=_auth_headers(token, {INTERNAL_ACTOR_HEADER: actor}),
+            headers=_auth_headers(token, {INTERNAL_ACTOR_HEADER: TASKS_COMPUTE_ACTOR}),
             params=params,
             timeout=USAGE_REPORT_TIMEOUT_SECONDS,
             trust_env=False,
@@ -273,12 +273,12 @@ def get_usage_report(params: dict[str, str], actor: str = TASKS_COMPUTE_ACTOR) -
     )
 
 
-def get_usage_report_rows(params: dict[str, str], actor: str = TASKS_COMPUTE_ACTOR) -> list[dict[str, Any]]:
+def get_usage_report_rows(params: dict[str, str]) -> list[dict[str, Any]]:
     page_params = {**params, "order_by": "key"}
     rows: list[dict[str, Any]] = []
     seen: set[str] = set()
     while True:
-        page = get_usage_report(page_params, actor)
+        page = get_usage_report(page_params)
         rows.extend(page.rows)
         if not page.truncated:
             return rows
