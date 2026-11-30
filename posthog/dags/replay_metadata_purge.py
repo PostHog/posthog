@@ -359,8 +359,9 @@ def _delete_and_verify(
 ) -> None:
     runner = LightweightDeleteMutationRunner(
         table=SESSION_REPLAY_EVENTS_DATA_TABLE(),
-        predicate=f"dictHas(%(dictionary)s, (team_id, session_id)) AND {rows}",
-        parameters={"dictionary": dictionary.qualified_name},
+        # Rows ingested after the snapshot belong to a later recording that reused the session id, or to a restore.
+        predicate=f"dictHas(%(dictionary)s, (team_id, session_id)) AND {rows} AND _timestamp <= %(snapshot_at)s",
+        parameters={"dictionary": dictionary.qualified_name, "snapshot_at": run.snapshot_at},
         settings=settings_with_log_comment(context),
         reuse_since=_mutation_reuse_floor(cluster),
     )
