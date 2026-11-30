@@ -161,6 +161,8 @@ class ShadowComparisonRequest:
         else:
             try:
                 request = self._request(live[0], live_duration_ms)
+                if payload_bytes(request) <= SHADOW_REQUEST_MAX_BYTES:
+                    return request
             except _CANCELLATION:
                 raise
             except Exception as err:
@@ -169,8 +171,6 @@ class ShadowComparisonRequest:
                     ShadowComparison(outcome="error", reason=type(err).__name__), live_duration_ms
                 )
                 return None
-            if payload_bytes(request) <= SHADOW_REQUEST_MAX_BYTES:
-                return request
             self.skip("request_too_large", live_duration_ms=live_duration_ms)
         return None
 

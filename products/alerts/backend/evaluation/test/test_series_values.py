@@ -251,11 +251,14 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
         assert shadowed == live
         assert (properties["outcome"], properties["max_abs_difference"]) == ("mismatch", 1.0)
 
-    def test_a_failing_shadow_step_records_an_error_and_never_changes_the_check(self) -> None:
+    @parameterized.expand(
+        [("preparing_the_request", "payload_bytes"), ("reading_stored_values", "precomputed_series_values")]
+    )
+    def test_a_failing_shadow_step_records_an_error_and_never_changes_the_check(self, _name: str, step: str) -> None:
         alert = self._alert(detector=_THRESHOLD_DETECTOR)
         live = check_alert_for_insight(alert)
 
-        with patch(f"{_SHADOW}.precomputed_series_values", side_effect=RuntimeError("boom")):
+        with patch(f"{_SHADOW}.{step}", side_effect=RuntimeError("boom")):
             shadowed, properties = self._shadowed_check(alert)
 
         assert shadowed == live
