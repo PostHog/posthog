@@ -40,7 +40,7 @@ from posthog.schema import (
 
 from posthog.hogql.ai import PromptUnclear, write_sql_from_prompt
 from posthog.hogql.constants import LimitContext
-from posthog.hogql.database.database import access_controlled_posthog_tables, credential_denied_scopes
+from posthog.hogql.database.database import credential_denied_scopes
 from posthog.hogql.errors import ExposedHogQLError, ResolutionError
 from posthog.hogql.metadata import enrich_hogql_validation_error
 
@@ -85,7 +85,7 @@ from posthog.permissions import get_authenticator_scopes, scopes_caller_lacks, s
 from posthog.query_scan import slot as query_scan_slot
 from posthog.query_scan.flag import QueryScanMode, get_query_scan_flag
 from posthog.query_scan.serve import analysis_with_prompt
-from posthog.query_status_access import assert_query_status_readable
+from posthog.query_status_access import assert_query_status_readable, request_credential_denied_scopes
 from posthog.rate_limit import (
     AIBurstRateThrottle,
     AISustainedRateThrottle,
@@ -375,12 +375,8 @@ class QueryViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet)
     @monitor(feature=MonitoringFeature.QUERY, endpoint="query", method="POST")
     def create(self, request: Request, *args, **kwargs) -> Response:
         # The user's own access decides the rest; a scoped key also needs each product table's read scope.
-        lacking = {
-            scope
-            for scope in set(access_controlled_posthog_tables().values())
-            if scopes_caller_lacks(request, [f"{scope}:read"])
-        }
-        with credential_denied_scopes(lacking):
+        # Viewsets on TeamAndOrgViewSetMixin already set this; product viewsets borrow `create` without it.
+        with credential_denied_scopes(request_credential_denied_scopes(request)):
             # Product viewsets borrow `QueryViewSet.create` unbound, so `self` may not be a QueryViewSet.
             return QueryViewSet._create(cast(QueryViewSet, self), request, *args, **kwargs)
 

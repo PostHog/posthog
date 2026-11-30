@@ -21,8 +21,9 @@ if TYPE_CHECKING:
     from posthog.synthetic_user import SyntheticUser
 
 
-def credential_lacking_scopes(request: Request) -> set[str]:
-    """Resources gating `posthog.*` tables whose read scope the request's credential, such as a scoped key, lacks."""
+def request_credential_denied_scopes(request: Request) -> set[str]:
+    """The gated product resources the request's credential lacks the read scope for, such as a personal API key
+    without `tracing:read`. Empty for a session, which carries its user's access and nothing narrower."""
     return {
         scope
         for scope in set(access_controlled_posthog_tables().values())
