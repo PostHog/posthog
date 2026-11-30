@@ -184,12 +184,23 @@ async def suggest_metrics_for_team(
     if not await database_sync_to_async(team_may_compute, thread_sensitive=False)(team_id):
         logger.info("data_catalog_proposed_metrics_team_skipped_before_drafts", team_id=team_id)
         return SuggestionRun(skipped=True)
+
+    async def may_continue() -> bool:
+        return await database_sync_to_async(team_may_compute, thread_sensitive=False)(team_id)
+
     async with build_async_anthropic_client(
         ai_product="data_catalog_proposed_metrics_drafts",
         team_id=team_id,
         trace_id=f"data-catalog-proposed-metrics-{team_id}-{window.end.isoformat()}",
     ) as client:
-        drafted = await draft_and_merge(client, candidates=candidates, stored=stored, heartbeat=heartbeat)
+        drafted = await draft_and_merge(
+            client, candidates=candidates, stored=stored, heartbeat=heartbeat, may_continue=may_continue
+        )
+    # A round stops when consent goes away. It can also hold no draft, so this check runs first, and the team is
+    # skipped instead of raising DraftsUnavailable.
+    if drafted.stopped:
+        logger.info("data_catalog_proposed_metrics_team_skipped_during_drafts", team_id=team_id)
+        return SuggestionRun(skipped=True)
     # A noise verdict is a draft result too, so only a run with no result at all keeps the stored list.
     if drafted.failed and not drafted.drafts:
         raise DraftsUnavailable(f"All {drafted.failed} draft calls failed, and no measure has a stored draft.")
@@ -207,6 +218,10 @@ async def suggest_metrics_for_team(
         team_ids=team_ids,
     )
     heartbeat()
+    # Consent can go away after the last model call. The run then stores none of the model's output.
+    if not await database_sync_to_async(team_may_compute, thread_sensitive=False)(team_id):
+        logger.info("data_catalog_proposed_metrics_team_skipped_before_write", team_id=team_id)
+        return SuggestionRun(skipped=True)
     await database_sync_to_async(store_suggestions, thread_sensitive=False)(team_id, new_drafts, proposals)
     return SuggestionRun(
         skipped=False, drafted=len(new_drafts), proposals=len(proposals), draft_failures=drafted.failed

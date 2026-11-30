@@ -1,5 +1,5 @@
 import json
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -9,6 +9,7 @@ from posthog.test.base import BaseTest
 from unittest.mock import patch
 
 from asgiref.sync import async_to_sync, sync_to_async
+from parameterized import parameterized
 
 from posthog.models import Organization, Team, User
 from posthog.models.oauth import OAuthApplication
@@ -45,17 +46,22 @@ _DRAFTS: dict[str, dict[str, Any]] = {
 class _Drafter:
     """A gateway client that drafts from a fixed reply per measure, and keeps each prompt it got.
 
-    A call for a measure in ``failing`` raises, as a gateway that serves no model does.
+    A call for a measure in ``failing`` raises, as a gateway that serves no model does. ``on_call`` runs at each
+    call, before the reply.
     """
 
-    def __init__(self, failing: frozenset[str] = frozenset()) -> None:
+    def __init__(self, failing: frozenset[str] = frozenset(), on_call: Callable[[], None] | None = None) -> None:
         self.prompts: list[str] = []
         self.failing = failing
+        self.on_call = on_call
         self.messages = SimpleNamespace(create=self._create)
 
     async def _create(self, **kwargs: Any) -> SimpleNamespace:
         prompt = kwargs["messages"][0]["content"]
         self.prompts.append(prompt)
+        if self.on_call is not None:
+            # The call runs on the event loop, and only the test thread's connection sees the test's transaction.
+            await sync_to_async(self.on_call, thread_sensitive=True)()
         if any(marker in prompt for marker in self.failing):
             raise RuntimeError("The gateway serves no model.")
         reply = next(reply for marker, reply in _DRAFTS.items() if marker in prompt)
@@ -84,7 +90,7 @@ class TestSuggestMetricsForTeam(BaseTest):
         drafter: _Drafter,
         shapes: list[HumanShape],
         agent_runs: list[AgentRun],
-        during_fold: Callable[[], None] = lambda: None,
+        during: Mapping[str, Callable[[], None]] | None = None,
     ) -> Iterator[None]:
         @asynccontextmanager
         async def opened(**_: Any) -> AsyncIterator[_Drafter]:
@@ -93,9 +99,10 @@ class TestSuggestMetricsForTeam(BaseTest):
         def read(name: str, rows: Any) -> Any:
             def fetch(**kwargs: Any) -> Any:
                 self.reads.append((name, kwargs))
-                # The agent read runs on a worker thread inside the fold, so the hook may write to the database there.
-                if name == "agent_runs":
-                    during_fold()
+                # The agent read and the shape source read run on a worker thread, so a hook for them may write to
+                # the database there. The human shape read runs on the event loop.
+                if during and name in during:
+                    during[name]()
                 return rows
 
             return fetch
@@ -115,9 +122,9 @@ class TestSuggestMetricsForTeam(BaseTest):
         drafter: _Drafter,
         shapes: list[HumanShape],
         agent_runs: list[AgentRun] | None = None,
-        during_fold: Callable[[], None] = lambda: None,
+        during: Mapping[str, Callable[[], None]] | None = None,
     ) -> SuggestionRun:
-        with self._week(drafter, shapes, agent_runs or [], during_fold):
+        with self._week(drafter, shapes, agent_runs or [], during):
             return async_to_sync(suggest_metrics_for_team)(team_id=self.team.id, window=WINDOW, heartbeat=lambda: None)
 
     def test_a_later_run_drafts_only_new_measures_and_replaces_the_list(self) -> None:
@@ -214,13 +221,27 @@ class TestSuggestMetricsForTeam(BaseTest):
             ["paid_revenue", "pro_session_length"],
         )
 
-    def test_consent_withdrawn_during_the_fold_gives_no_model_call_and_no_write(self) -> None:
+    @parameterized.expand(
+        [
+            ("during_the_fold", "agent_runs", frozenset(), 0),
+            # No draft call succeeds, and the run still skips instead of raising DraftsUnavailable.
+            ("during_drafts_that_fail", "draft", frozenset({"purchase", "session_ended"}), 1),
+            ("before_the_write", "shape_sources", frozenset(), 2),
+        ]
+    )
+    def test_consent_withdrawn_mid_run_stops_the_model_calls_and_writes_nothing(
+        self, _name: str, moment: str, failing: frozenset[str], expected_prompts: int
+    ) -> None:
         def withdraw_consent() -> None:
             Organization.objects.filter(id=self.organization.id).update(is_ai_data_processing_approved=False)
 
-        drafter = _Drafter()
-        result = self._run(drafter, [self._shape(1, REVENUE), self._shape(2, DURATION)], during_fold=withdraw_consent)
+        drafter = _Drafter(failing=failing, on_call=withdraw_consent if moment == "draft" else None)
+        # One draft at a time, so the second draft starts only after the first call withdrew consent.
+        with patch.object(usage_uncovered, "_DRAFT_CONCURRENCY", 1):
+            result = self._run(
+                drafter, [self._shape(1, REVENUE), self._shape(2, DURATION)], during={moment: withdraw_consent}
+            )
 
         assert result == SuggestionRun(skipped=True)
-        assert drafter.prompts == []
+        assert len(drafter.prompts) == expected_prompts
         assert not MetricSuggestion.objects.for_team(self.team.id).exists()
