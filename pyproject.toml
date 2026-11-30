@@ -114,7 +114,7 @@ dependencies = [
     "pypdf==6.12.2",
     "pyod==3.6.7",
     "pyjwt~=2.15.1",
-    "pymssql==2.3.11",
+    "pymssql==2.4.6",
     "pymysql==1.1.1",
     "pymongo==4.17.0",
     "pyroscope-io~=1.2.5",
