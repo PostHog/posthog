@@ -1,0 +1,16 @@
+import { chartFilters } from './chartSpec'
+
+const dashboardCountry = { id: 'country', type: 'property', config: { key: 'country' }, value: 'US' }
+const dashboardBreakdown = { id: 'breakdown', type: 'breakdown', config: {}, value: 'browser' }
+const ownService = { type: 'property', config: { key: 'service' }, value: 'checkout' }
+
+describe('chartFilters', () => {
+    it.each([
+        ['stacks its own onto the dashboard filters', undefined, [], ['US', 'browser', 'checkout']],
+        ['replaces the dashboard filters', true, [], ['checkout']],
+        ['drops ignored kinds from both', undefined, ['breakdown'], ['US', 'checkout']],
+    ])('%s', (_, replace, ignored, expected) => {
+        const filters = chartFilters([dashboardCountry, dashboardBreakdown], { replace, values: [ownService] }, ignored)
+        expect(filters.map((filter) => filter.value)).toEqual(expected)
+    })
+})

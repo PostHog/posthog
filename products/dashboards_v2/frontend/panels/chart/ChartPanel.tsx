@@ -8,7 +8,7 @@ import { ErrorBoundary, PANEL_ERROR_TAG } from '../core/ErrorBoundary'
 import { type ContentPanel } from '../core/panelSchema'
 import { HoldsLoad, PanelCrashed, PanelLoading, PanelMessage } from '../core/PanelView'
 import { useTileBackground } from '../core/tileBackground'
-import { type ChartConfig, chartTargets, hasNoOwnRange } from './chartSpec'
+import { type ChartConfig, chartFilters, chartTargets, chartTimeOverride, hasNoOwnRange } from './chartSpec'
 import { type TargetFailure, combineTargetResults } from './data/targetResults'
 import type { ChartStates, VizDefinition } from './vizTypes'
 
@@ -77,13 +77,15 @@ function ChartData({
     backgroundColor?: ChartBackgroundColor
 }): JSX.Element {
     const { time: surroundingTime, filters: surroundingFilters } = useContext(FiltersContext)
-    const filters = useMemo(() => {
-        const ignored = [...(panel.config.ignoredFilterTypes ?? []), ...(viz.ignoredFilterTypes ?? [])]
-        return ignored.length > 0
-            ? surroundingFilters.filter((filter) => !ignored.includes(filter.type))
-            : surroundingFilters
-    }, [surroundingFilters, panel.config.ignoredFilterTypes, viz.ignoredFilterTypes])
-    const time = panel.config.time ?? surroundingTime
+    const filters = useMemo(
+        () =>
+            chartFilters(surroundingFilters, panel.config.filterOverrides, [
+                ...(panel.config.ignoredFilterTypes ?? []),
+                ...(viz.ignoredFilterTypes ?? []),
+            ]),
+        [surroundingFilters, panel.config.filterOverrides, panel.config.ignoredFilterTypes, viz.ignoredFilterTypes]
+    )
+    const time = chartTimeOverride(panel.config) ?? surroundingTime
     const targets = chartTargets(panel.config)
     // Filters are left out when empty, so a chart's cached result from before any filter existed still matches.
     const results = useQueryFrames(
@@ -125,8 +127,8 @@ function ChartData({
     const controls = useContext(FilterControlsContext)
     // A chart with its own range ignores the surrounding one, so a drag across it must not change that range.
     const vizControls = useMemo(
-        () => (panel.config.time ? { ...controls, timeRange: undefined } : controls),
-        [controls, panel.config.time]
+        () => (chartTimeOverride(panel.config) ? { ...controls, timeRange: undefined } : controls),
+        [controls, panel.config]
     )
 
     // The panel's config check already parsed them, and a transforming schema must not run twice.
@@ -197,7 +199,7 @@ export function ChartPanel({
     if (!runQuery) {
         return <PanelMessage title={viz.label} />
     }
-    if (!(panel.config.time ?? surroundingTime) && chartTargets(panel.config).some(hasNoOwnRange)) {
+    if (!(chartTimeOverride(panel.config) ?? surroundingTime) && chartTargets(panel.config).some(hasNoOwnRange)) {
         return (
             <PanelMessage
                 problem="invalidSettings"

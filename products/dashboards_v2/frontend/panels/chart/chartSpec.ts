@@ -1,5 +1,6 @@
 import { z } from 'zod'
 
+import type { AppliedFilter } from '../../filters/filtersContext'
 import { timeRangeSchema, type TimeRange } from '../../filters/time/timeRangeSchema'
 import { type PanelQuery, panelQuerySchema } from '../../query/querySchema'
 import { UNKNOWN_PANEL_SIZE, type PanelSpec } from '../core/panelSpec'
@@ -39,9 +40,38 @@ export type ChartConfig = {
     /** How the result is drawn. Changing it never changes the data. */
     viz: { type: string; options?: unknown }
     /** Overrides the time range around the chart, such as the dashboard's. */
+    timeOverride?: TimeRange
+    /** @deprecated Documents saved before the rename say `time`. Read `chartTimeOverride`, never this. */
     time?: TimeRange
     /** Kinds of filter around the chart that it ignores, such as `breakdown` on a single number. */
     ignoredFilterTypes?: string[]
+    /** Filters the chart always applies. They stack onto the filters around it, or replace them with `replace`. */
+    filterOverrides?: ChartFilterOverrides
+}
+
+export type ChartFilterOverrides = {
+    replace?: boolean
+    values: { type: string; config?: unknown; value: unknown }[]
+}
+
+export function chartTimeOverride(config: ChartConfig): TimeRange | undefined {
+    return config.timeOverride ?? config.time
+}
+
+/** The filters a chart applies: the ones around it with its own on top, less the kinds it ignores. */
+export function chartFilters(
+    surrounding: AppliedFilter[],
+    own: ChartFilterOverrides | undefined,
+    ignoredTypes: string[]
+): AppliedFilter[] {
+    const owned = (own?.values ?? []).map(({ type, config, value }, index) => ({
+        id: `chart-${index}`,
+        type,
+        config,
+        value,
+    }))
+    const combined = own?.replace ? owned : [...surrounding, ...owned]
+    return combined.filter((filter) => !ignoredTypes.includes(filter.type))
 }
 
 // Every target is a query the moment its tile mounts, so a cap keeps one tile from flooding the query batch.
@@ -93,8 +123,17 @@ export function chartSpec(vizTypes: VizSpec[]): PanelSpec<ChartConfig, 'chart'> 
                             : viz,
                     vizSchemas.length > 0 ? z.union(vizSchemas) : z.never()
                 ),
+                timeOverride: timeRangeSchema.optional(),
                 time: timeRangeSchema.optional(),
                 ignoredFilterTypes: z.array(z.string().min(1)).optional(),
+                filterOverrides: z
+                    .strictObject({
+                        replace: z.boolean().optional(),
+                        values: z.array(
+                            z.strictObject({ type: z.string().min(1), config: z.unknown(), value: z.unknown() })
+                        ),
+                    })
+                    .optional(),
             })
             .refine((config) => (config.query === undefined) !== (config.targets === undefined), {
                 message: 'A chart needs either a query or a list of targets, not both',
@@ -106,6 +145,11 @@ export function chartSpec(vizTypes: VizSpec[]): PanelSpec<ChartConfig, 'chart'> 
                 { message: "Each of a chart's targets needs its own refId", path: ['targets'] }
             ),
         allowedCustomizations: ['backgroundColor'],
+        savedFilters: (config) =>
+            (config.filterOverrides?.values ?? []).map((filter, index) => ({
+                path: `filterOverrides.values[${index}]`,
+                ...filter,
+            })),
     }
 }
 
