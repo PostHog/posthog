@@ -12,6 +12,11 @@ from requests import PreparedRequest
 API_KEY = "phc_test"
 CAPTURE_HOST = "https://capture.posthog.invalid"
 EVENTS_URL = f"{CAPTURE_HOST}/i/v1/analytics/events"
+REQUIRED_EVENT_FIELDS = frozenset({"uuid", "event", "distinct_id", "timestamp"})
+
+
+def _is_capturable(event: object) -> bool:
+    return isinstance(event, dict) and REQUIRED_EVENT_FIELDS <= event.keys()
 
 
 class AnalyticsSink:
@@ -25,7 +30,10 @@ class AnalyticsSink:
     def receive(self, request: PreparedRequest) -> tuple[int, dict[str, str], str]:
         if request.headers.get("Authorization") != f"Bearer {API_KEY}":
             return 401, {}, json.dumps({"error": "invalid API key"})
-        batch = json.loads(request.body or "{}")["batch"]
+        body = json.loads(request.body or "{}")
+        batch = body.get("batch")
+        if "created_at" not in body or not isinstance(batch, list) or not all(map(_is_capturable, batch)):
+            return 400, {}, json.dumps({"error": "invalid batch"})
         self._received.extend(batch)
         return 200, {}, json.dumps({"results": {event["uuid"]: {"result": "ok"} for event in batch}})
 
