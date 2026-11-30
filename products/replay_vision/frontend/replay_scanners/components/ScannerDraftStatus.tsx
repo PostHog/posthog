@@ -7,6 +7,7 @@ import { Tooltip } from '@posthog/lemon-ui'
 import { dayjs } from 'lib/dayjs'
 
 import { replayScannerLogic } from '../replayScannerLogic'
+import { scannerWizardLogic } from '../scannerWizardLogic'
 
 const FLASH_MS = 2000
 
@@ -17,7 +18,8 @@ export function ScannerDraftStatus({
     scannerId: string
     fromOverview: boolean
 }): JSX.Element | null {
-    const { isNew, hasUnsavedChanges, scannerDraftSavedAt } = useValues(replayScannerLogic({ id: scannerId }))
+    const { isNew, hasUnsavedChanges } = useValues(replayScannerLogic({ id: scannerId }))
+    const { scannerDraftSavedAt } = useValues(scannerWizardLogic({ id: scannerId }))
     const [justSaved, setJustSaved] = useState(false)
     const mountedWith = useRef(scannerDraftSavedAt)
 
