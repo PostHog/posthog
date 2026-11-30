@@ -12946,6 +12946,19 @@ export namespace Schemas {
         | "transactional_emails"
         | "transactional_email_keys"
         | "transactional_push";
+    export type WorkflowKindEnum =
+        | "messaging"
+        | "automation"
+        | "loop"
+        | "broadcast"
+        | "transactional_email"
+        | "transactional_push";
+    /**
+     * * `email` - Email
+     * * `sms` - SMS
+     * * `push` - Push
+     */
+    export type MessageChannelEnum = "email" | "sms" | "push";
     export type HogFlowMasking = {
         ttl?: (number | null) | undefined;
         threshold?: (number | null) | undefined;
@@ -13231,6 +13244,14 @@ export namespace Schemas {
          */
         origin_product?: (HogFlowOriginProductEnum | NullEnum) | undefined;
         /**
+         * What the workflow is: the surface that owns it (loop, broadcast, transactional email or push), else messaging when a live step sends email, SMS or push, else automation.
+         */
+        kind: WorkflowKindEnum & unknown;
+        /**
+         * Channels the live steps send on: email, sms or push. Empty when no step sends a message.
+         */
+        channels: Array<MessageChannelEnum>;
+        /**
          * Mixin for serializers to add user access control fields
          */
         source_record?: (string | null) | undefined;
@@ -13337,6 +13358,14 @@ export namespace Schemas {
         version: number;
         status: HogFlowStateEnum & unknown;
         origin_product: HogFlowOriginProductEnum | NullEnum;
+        /**
+         * What the workflow is: the surface that owns it (loop, broadcast, transactional email or push), else messaging when a live step sends email, SMS or push, else automation.
+         */
+        kind: WorkflowKindEnum & unknown;
+        /**
+         * Channels the live steps send on: email, sms or push. Empty when no step sends a message.
+         */
+        channels: Array<MessageChannelEnum>;
         created_at: string;
         created_by: UserBasic & unknown;
         updated_at: string;
@@ -13420,6 +13449,14 @@ export namespace Schemas {
          * * `transactional_push` - Transactional push notifications
          */
         origin_product: HogFlowOriginProductEnum | NullEnum;
+        /**
+         * What the workflow is: the surface that owns it (loop, broadcast, transactional email or push), else messaging when a live step sends email, SMS or push, else automation.
+         */
+        kind: WorkflowKindEnum & unknown;
+        /**
+         * Channels the live steps send on: email, sms or push. Empty when no step sends a message.
+         */
+        channels: Array<MessageChannelEnum>;
         created_at: string;
         created_by: UserBasic & unknown;
         updated_at: string;
@@ -17053,6 +17090,8 @@ export namespace Schemas {
         version: number;
         status: HogFlowStateEnum;
         origin_product: HogFlowOriginProductEnum | NullEnum;
+        kind: WorkflowKindEnum & unknown;
+        channels: Array<MessageChannelEnum>;
         created_at: string;
         created_by: UserBasic & unknown;
         updated_at: string;
