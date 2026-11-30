@@ -20,7 +20,7 @@ Multiply credits by the monthly tool's `pricing.usd_per_credit`; do not assume c
 These rules prevent errors and wrong numbers. Keep them when you change a query.
 
 - **Join on strings from subqueries.** A join between these tables on their UUID columns fails with `Invalid JOIN ON expression`, and HogQL does not allow a function call in a join condition. Convert each key with `toString()` inside a subquery and join the aliases.
-- **Bucket days in UTC.** `toDate()` takes one argument and uses the project timezone. Write `toDate(toTimeZone(finalized_at, 'UTC'))`, or days do not match the monthly tool.
+- **Bucket days in UTC.** Without a timezone argument, `toDate()` uses the project timezone. Write `toDate(finalized_at, 'UTC')`, or days do not match the monthly tool.
 - **Test a join match with a marker.** A missed `LEFT JOIN` can return NULL, and HogQL treats `NULL != ''` as true. Select `1 AS matched` in the joined subquery and test `ifNull(matched, 0) = 1`.
 - **Expect the project timezone in results.** Timestamps display in the project timezone even when your bounds are UTC.
 - **Test merged pull requests with `state`.** `merged_at` is empty on many merged pull requests, so `state = 'merged'` is the reliable test.
