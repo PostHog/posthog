@@ -303,7 +303,7 @@ function cohortIdsInConditions(conditions: { filters?: unknown }[]): number[] | 
                 const cohortId = bytecode[index - 6]
                 if (
                     bytecode[index - 7] !== INTEGER ||
-                    !Number.isInteger(cohortId) ||
+                    !Number.isSafeInteger(cohortId) ||
                     bytecode[index - 4] !== 'cohort_ids' ||
                     !propertyCohortIds.has(cohortId)
                 ) {

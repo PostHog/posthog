@@ -297,13 +297,16 @@ describe('action.conditional_branch', () => {
             expect(repository.calls[0].cohortIds).toEqual([COHORT_ID])
         })
 
-        it('reads every cohort when a cohort property value is not an id', async () => {
-            const repository = new FakeCohortMembershipRepository([COHORT_ID])
+        it.each([
+            ['a property value that is not an id', COHORT_ID, { toString: null }],
+            ['an id past the safe integer range', 2 ** 53 + 2, String(2 ** 53 + 2)],
+        ])('reads every cohort for %s', async (_name, cohortId, value) => {
+            const repository = new FakeCohortMembershipRepository([cohortId])
             action.config.conditions = [
                 {
                     filters: {
-                        ...cohortConditionFilters('inCohort'),
-                        properties: [{ key: 'id', type: 'cohort', value: { toString: null } }],
+                        ...cohortConditionFilters('inCohort', cohortId),
+                        properties: [{ key: 'id', type: 'cohort', value }],
                     },
                 },
             ]
