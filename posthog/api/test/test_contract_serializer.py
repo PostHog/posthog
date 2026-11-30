@@ -1,4 +1,4 @@
-from typing import Any, Generic, TypeVar
+from typing import Annotated, Any, Generic, TypeVar
 
 from django.core.exceptions import ImproperlyConfigured
 from django.test import SimpleTestCase
@@ -6,6 +6,8 @@ from django.urls import path
 
 from drf_spectacular.generators import SchemaGenerator
 from parameterized import parameterized
+from pydantic import Field
+from pydantic.dataclasses import dataclass as pydantic_dataclass
 from rest_framework import serializers, viewsets
 from rest_framework.request import Request
 from rest_framework.response import Response
@@ -23,16 +25,16 @@ class SwatchShade(LabeledStrEnum):
 
 @frozen
 class _Swatch:
-    name: str = described("The swatch name.")
-    shade: SwatchShade = described("How dark the swatch is.")
+    name: Annotated[str, described("The swatch name.")]
+    shade: Annotated[SwatchShade, described("How dark the swatch is.")]
 
 
 @frozen
 class _Palette:
-    title: str = described("The palette title.")
-    tags: list[dict[str, Any]] = described("Free-form tags.")
-    swatches: list[_Swatch] = described("Every swatch in the palette.")
-    note: str | None = described("A note about the palette.", default=None)
+    title: Annotated[str, described("The palette title.")]
+    tags: Annotated[list[dict[str, Any]], described("Free-form tags.")]
+    swatches: Annotated[list[_Swatch], described("Every swatch in the palette.")]
+    note: Annotated[str | None, described("A note about the palette.")] = None
 
 
 _Payload = TypeVar("_Payload", bound=_Swatch | _Palette)
@@ -40,23 +42,28 @@ _Payload = TypeVar("_Payload", bound=_Swatch | _Palette)
 
 @frozen
 class _Wrapped(Generic[_Payload]):
-    status: str = described("Whether the payload was read.")
+    status: Annotated[str, described("Whether the payload was read.")]
     payload: _Payload | None = None
 
 
 @frozen
 class _Orphan:
-    value: int = described("A value.")
+    value: Annotated[int, described("A value.")]
 
 
 @frozen
 class _Holder:
-    orphan: _Orphan = described("A contract that no serializer renders.")
+    orphan: Annotated[_Orphan, described("A contract that no serializer renders.")]
 
 
 @frozen
 class _Conflicted:
-    caption: str = described("From the contract.")
+    caption: Annotated[str, described("From the contract.")]
+
+
+@pydantic_dataclass(frozen=True)
+class _Gradient:
+    start: Annotated[str, Field(description="The first color.")]
 
 
 class ColorSwatchSerializer(ContractResponseSerializer):
@@ -74,6 +81,11 @@ class ColorPaletteSerializer(ContractResponseSerializer):
 class WrappedSwatchSerializer(ContractResponseSerializer):
     class Meta:
         dataclass = _Wrapped[_Swatch]
+
+
+class ColorGradientSerializer(ContractResponseSerializer):
+    class Meta:
+        dataclass = _Gradient
 
 
 class HolderSerializer(ContractResponseSerializer):
@@ -104,7 +116,11 @@ def _schema_components() -> dict[str, Any]:
         path(
             f"api/projects/<str:parent_lookup_team_id>/{route}/", _list_view(serializer_class).as_view({"get": "list"})
         )
-        for route, serializer_class in [("palette", ColorPaletteSerializer), ("wrapped", WrappedSwatchSerializer)]
+        for route, serializer_class in [
+            ("palette", ColorPaletteSerializer),
+            ("wrapped", WrappedSwatchSerializer),
+            ("gradient", ColorGradientSerializer),
+        ]
     ]
     return SchemaGenerator(patterns=patterns).get_schema(request=None, public=True)["components"]["schemas"]
 
@@ -126,10 +142,16 @@ class TestContractResponseSerializer(SimpleTestCase):
         assert self.components["ColorPalette"]["required"] == ["note", "swatches", "tags", "title"]
 
     @parameterized.expand(
-        [("derived_field", "title", "The palette title."), ("declared_field", "tags", "Free-form tags.")]
+        [
+            ("derived_field", "ColorPalette", "title", "The palette title."),
+            ("declared_field", "ColorPalette", "tags", "Free-form tags."),
+            ("pydantic_dataclass_field", "ColorGradient", "start", "The first color."),
+        ]
     )
-    def test_help_text_comes_from_the_contract(self, _name: str, field_name: str, help_text: str) -> None:
-        assert self.components["ColorPalette"]["properties"][field_name]["description"] == help_text
+    def test_help_text_comes_from_the_contract(
+        self, _name: str, component: str, field_name: str, help_text: str
+    ) -> None:
+        assert self.components[component]["properties"][field_name]["description"] == help_text
 
     def test_a_nested_contract_renders_with_its_named_serializer(self) -> None:
         swatches = self.components["ColorPalette"]["properties"]["swatches"]

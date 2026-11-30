@@ -1,18 +1,35 @@
 import typing
+import functools
 import dataclasses
-from collections.abc import Iterable
-from typing import Any, ClassVar
+from collections.abc import Iterable, Mapping
+from typing import Annotated, Any, ClassVar
 
 from django.core.exceptions import ImproperlyConfigured
 from django.utils.functional import cached_property
 
 from drf_spectacular.openapi import AutoSchema
 from drf_spectacular.utils import Direction
+from pydantic.fields import FieldInfo
 from rest_framework import serializers
 from rest_framework_dataclasses.field_utils import DataclassDefinition, TypeInfo, get_dataclass_definition
 from rest_framework_dataclasses.serializers import DataclassSerializer, KWArgs, SerializerFieldDefinition
 
 from posthog.api.documentation import LabeledEnumDataclassSerializerExtension
+
+
+@functools.cache
+def _field_descriptions(dataclass_type: type) -> Mapping[str, str]:
+    """Read each field's `described(...)` text. The library drops annotation metadata when it resolves the types."""
+    type_hints = typing.get_type_hints(dataclass_type, include_extras=True)
+    descriptions: dict[str, str] = {}
+    for field in dataclasses.fields(dataclass_type):
+        type_hint = type_hints[field.name]
+        if typing.get_origin(type_hint) is not Annotated:
+            continue
+        for metadata in type_hint.__metadata__:
+            if isinstance(metadata, FieldInfo) and metadata.description is not None:
+                descriptions[field.name] = metadata.description
+    return descriptions
 
 
 def _substitute_type_variables(field_type: Any, arguments: dict[Any, Any]) -> Any:
@@ -67,14 +84,24 @@ class ContractResponseSerializer(DataclassSerializer[Any]):
         contract_fields = list(self.dataclass_definition.fields)
         return contract_fields + [name for name in declared_fields if name not in self.dataclass_definition.fields]
 
+    def _contract_descriptions(self) -> Mapping[str, str]:
+        dataclass_type: Any = self.dataclass_definition.dataclass_type
+        return _field_descriptions(typing.get_origin(dataclass_type) or dataclass_type)
+
+    def get_extra_kwargs(self) -> KWArgs:
+        """Give each derived field the contract's help text. The library rejects extra kwargs for a declared field."""
+        extra_kwargs = super().get_extra_kwargs()
+        for name, description in self._contract_descriptions().items():
+            if name not in self._declared_fields:
+                extra_kwargs[name] = {"help_text": description, **extra_kwargs.get(name, {})}
+        return extra_kwargs
+
     def get_fields(self) -> dict[str, serializers.Field]:
         """Give each declared field the contract's help text, so a declared field only picks a field class."""
         fields = super().get_fields()
+        descriptions = self._contract_descriptions()
         for name in self._declared_fields:
-            contract_field = self.dataclass_definition.fields.get(name)
-            help_text = (
-                contract_field.metadata.get("serializer_kwargs", {}).get("help_text") if contract_field else None
-            )
+            help_text = descriptions.get(name)
             if help_text is None:
                 continue
             if fields[name].help_text is not None:
