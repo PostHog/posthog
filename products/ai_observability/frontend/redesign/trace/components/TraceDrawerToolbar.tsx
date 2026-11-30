@@ -71,7 +71,8 @@ export function TraceDrawerToolbar({
                     ) : null}
                     {label ? (
                         <span
-                            className="ml-2 min-w-0 truncate text-xs"
+                            // The label can carry raw event text, such as an evaluator's reasoning.
+                            className="ph-no-capture ml-2 min-w-0 truncate text-xs"
                             title={label}
                             data-attr="trace-drawer-row-label"
                         >

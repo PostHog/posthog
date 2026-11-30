@@ -9,7 +9,6 @@ import { EvaluationDetailDrawer } from '../components/EvaluationDetailDrawer'
 import { EvaluationDrawerSection } from '../components/EvaluationDrawerSection'
 import { EvaluationDrawerStat } from '../components/EvaluationDrawerStat'
 import { TraceSampleRow } from '../components/TraceSampleRow'
-import { TraceSampleRowSkeleton } from '../components/TraceSampleRowSkeleton'
 import { EvaluationSuggestionActions } from './EvaluationSuggestionActions'
 import { EvaluationSuggestionDetails } from './EvaluationSuggestionDetails'
 import { evaluationSuggestionsLogic } from './evaluationSuggestionsLogic'
@@ -109,18 +108,16 @@ export function EvaluationSuggestionDrawer(): JSX.Element | null {
                             }
                         >
                             <div className="overflow-hidden rounded border border-primary divide-y divide-primary">
-                                {samples
-                                    ? suggestion.evidence.map((item) => (
-                                          <TraceSampleRow
-                                              key={item.trace_id}
-                                              sample={samples[item.trace_id] ?? null}
-                                              timestamp={null}
-                                              note={item.reason}
-                                              onOpen={() => openExamples(suggestion, item.trace_id)}
-                                              data-attr="eval-suggestion-examples"
-                                          />
-                                      ))
-                                    : suggestion.evidence.map((item) => <TraceSampleRowSkeleton key={item.trace_id} />)}
+                                {suggestion.evidence.map((item) => (
+                                    <TraceSampleRow
+                                        key={item.trace_id}
+                                        sample={samples?.[item.trace_id] ?? null}
+                                        timestamp={null}
+                                        note={item.reason}
+                                        onOpen={() => openExamples(suggestion, item.trace_id)}
+                                        data-attr="eval-suggestion-examples"
+                                    />
+                                ))}
                             </div>
                         </EvaluationDrawerSection>
                     </>

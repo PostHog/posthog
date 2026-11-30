@@ -1,5 +1,5 @@
 import { useActions, useValues } from 'kea'
-import { router } from 'kea-router'
+import { combineUrl, router } from 'kea-router'
 import { useRef } from 'react'
 
 import { LemonButton, LemonSkeleton } from '@posthog/lemon-ui'
@@ -8,12 +8,13 @@ import { useShortcut } from 'lib/components/Shortcuts/useShortcut'
 import { Resizer } from 'lib/lemon-ui/Resizer/Resizer'
 import { ResizerLogicProps, resizerLogic } from 'lib/lemon-ui/Resizer/resizerLogic'
 import { copyToClipboard } from 'lib/utils/copyToClipboard'
+import { urls } from 'scenes/urls'
 
 import { panelLayoutLogic } from '~/layout/panel-layout/panelLayoutLogic'
 
 import { DetailPanel, isDetailPanelFullWidth } from '../../redesign/shared/components/DetailPanel'
 import { isOverlayOpen } from '../../redesign/trace/shouldCloseOnEscape'
-import { ReportStepDirection, evaluationReportDrawerLogic } from '../evaluationReportDrawerLogic'
+import { REPORT_RUN_PARAM, ReportStepDirection, evaluationReportDrawerLogic } from '../evaluationReportDrawerLogic'
 import { evaluationReportLogic } from '../evaluationReportLogic'
 import { evaluationReportRunsLogic } from '../evaluationReportRunsLogic'
 import { EvaluationReportDrawerToolbar } from './EvaluationReportDrawerToolbar'
@@ -104,7 +105,19 @@ export function EvaluationReportDrawer({
                     position={position}
                     onPrevious={previousRun ? () => stepTo('previous') : null}
                     onNext={canStepOlder ? () => stepTo('next') : null}
-                    onCopyLink={() => void copyToClipboard(window.location.href, 'link to this report')}
+                    // The evaluation page opens the report from this param, wherever the drawer was opened.
+                    onCopyLink={() =>
+                        void copyToClipboard(
+                            urls.absolute(
+                                urls.currentProject(
+                                    combineUrl(urls.aiObservabilityEvaluation(evaluationId), {
+                                        [REPORT_RUN_PARAM]: openRunId,
+                                    }).url
+                                )
+                            ),
+                            'link to this report'
+                        )
+                    }
                     onGenerate={activeReport && !isWriting ? () => generateReport(activeReport.id) : null}
                     generateDisabledReason={
                         generateDisabledReason ?? (isWriting ? 'A new report is being written' : undefined)

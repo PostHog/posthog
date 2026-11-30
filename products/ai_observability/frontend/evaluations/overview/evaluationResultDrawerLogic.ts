@@ -85,7 +85,7 @@ async function fetchExamples(
     })
     return examples.map((example) => ({
         ...example,
-        sample: example.run.traceId ? (samples[example.run.traceId] ?? null) : null,
+        sample: example.run.traceId ? (samples?.[example.run.traceId] ?? null) : null,
     }))
 }
 

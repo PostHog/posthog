@@ -1,9 +1,11 @@
 import { useActions, useValues } from 'kea'
+import { router } from 'kea-router'
 
 import { LemonButton } from '@posthog/lemon-ui'
 
 import { LatestReportPreview } from '../components/LatestReportPreview'
-import { evaluationReportDrawerLogic } from '../evaluationReportDrawerLogic'
+import { REPORT_RUN_PARAM } from '../evaluationReportDrawerLogic'
+import { markNextDrawerSource } from '../evaluationReportTracking'
 import { evaluationLatestReportRunLogic } from './evaluationLatestReportRunLogic'
 
 /** The evaluation's newest report in the overview drawer. The button opens it in the report drawer on top. */
@@ -12,7 +14,7 @@ export function EvaluationLatestReportCard({ evaluationId }: { evaluationId: str
         evaluationLatestReportRunLogic({ evaluationId })
     )
     const { loadLatestRun } = useActions(evaluationLatestReportRunLogic({ evaluationId }))
-    const { openRun } = useActions(evaluationReportDrawerLogic({ evaluationId }))
+    const { location, searchParams, hashParams } = useValues(router)
     if (latestRunLoadFailed) {
         return (
             <section className="flex items-center gap-2 rounded border bg-surface-primary p-3 text-sm">
@@ -36,7 +38,14 @@ export function EvaluationLatestReportCard({ evaluationId }: { evaluationId: str
                 <LemonButton
                     type="secondary"
                     size="small"
-                    onClick={() => openRun(latestRun.id, 'overview_card')}
+                    onClick={() => {
+                        markNextDrawerSource('overview_card')
+                        router.actions.push(
+                            location.pathname,
+                            { ...searchParams, [REPORT_RUN_PARAM]: latestRun.id },
+                            hashParams
+                        )
+                    }}
                     data-attr="llma-evaluation-overview-latest-report"
                 >
                     Read the report

@@ -53,7 +53,7 @@ export function TraceSampleRow({
             className="ph-no-capture flex w-full items-start gap-3 px-3 py-2.5 text-left enabled:cursor-pointer enabled:hover:bg-fill-highlight-50"
             data-attr={dataAttr}
         >
-            <Tooltip title={person?.label ?? 'Unknown person'}>
+            <Tooltip title={person?.label ?? 'Unknown person'} containerClassName="ph-no-capture">
                 <span className="mt-0.5 shrink-0">
                     {person ? (
                         <ProfilePicture name={person.label} size="md" />

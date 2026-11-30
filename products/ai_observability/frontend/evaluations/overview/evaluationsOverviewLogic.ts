@@ -764,6 +764,8 @@ export const evaluationsOverviewLogic = kea<evaluationsOverviewLogicType>([
             null as AttentionBase | null,
             {
                 setAttentionBase: (_, { base }) => base,
+                // A change to an evaluation can change whether it matches, so the whole scope is read again.
+                reloadOverview: () => null,
             },
         ],
         // The enable switch has no in-flight state of its own, so the table tracks it to block a second click.

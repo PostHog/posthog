@@ -643,6 +643,16 @@ describe('evaluationsOverviewLogic', () => {
             'worse-5,worse-sentiment,worse-12,worse-8',
         ])
         expect(logic.values.attentionCounts).toMatchObject({ all: 8, any: 6, worse: 4 })
+        requests = []
+
+        // A change to an evaluation can change whether it matches, so a reload reads the whole scope first.
+        logic.actions.reloadOverview()
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(requests.map((params) => params.get('evaluation_ids'))).toEqual([
+            null,
+            'worse-5,worse-sentiment,worse-12,worse-8',
+        ])
     })
 
     // The evaluation page reads "-7d" as 8 days, so links send the days the overview counted.

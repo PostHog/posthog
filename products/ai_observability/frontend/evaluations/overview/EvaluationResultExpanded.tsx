@@ -44,21 +44,18 @@ export function EvaluationResultExpanded({ row }: { row: EvaluationResultApi }):
     }
 
     const openExample = (example: EvaluationExample, examples: EvaluationExample[]): void => {
-        const rows: TraceListRow[] = examples.flatMap(({ run }) =>
+        const toRow = ({ run }: EvaluationExample): TraceListRow | null =>
             run.traceId
-                ? [
-                      {
-                          traceId: run.traceId,
-                          timestamp: null,
-                          stepId: run.targetEventId,
-                          label: run.reasoning ?? undefined,
-                      },
-                  ]
-                : []
-        )
-        const opened = rows.find((traceRow) => traceRow.traceId === example.run.traceId)
+                ? {
+                      traceId: run.traceId,
+                      timestamp: null,
+                      stepId: run.targetEventId,
+                      label: run.reasoning ?? undefined,
+                  }
+                : null
+        const opened = toRow(example)
         if (opened) {
-            setRows(rows)
+            setRows(examples.flatMap((item) => toRow(item) ?? []))
             openRow(opened)
         }
     }

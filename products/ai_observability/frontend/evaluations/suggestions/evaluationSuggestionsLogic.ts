@@ -199,7 +199,6 @@ export const evaluationSuggestionsLogic = kea<evaluationSuggestionsLogicType>([
     path(['products', 'ai_observability', 'evaluations', 'suggestions', 'evaluationSuggestionsLogic']),
     connect(() => ({
         values: [teamLogic, ['currentTeamId'], llmProviderKeysLogic, ['activeProviderKey']],
-        actions: [traceDrawerLogic({ listId: SUGGESTION_EXAMPLES_LIST }), ['setRows', 'openRow']],
     })),
 
     actions({
@@ -365,8 +364,10 @@ export const evaluationSuggestionsLogic = kea<evaluationSuggestionsLogicType>([
             if (rows.length === 0) {
                 return
             }
-            actions.setRows(rows)
-            actions.openRow(rows.find((row) => row.traceId === traceId) ?? rows[0])
+            // The page mounts the trace drawer of the list it shows, so this list is mounted only when it is shown.
+            const drawer = traceDrawerLogic.findMounted({ listId: SUGGESTION_EXAMPLES_LIST })
+            drawer?.actions.setRows(rows)
+            drawer?.actions.openRow(rows.find((row) => row.traceId === traceId) ?? rows[0])
             captureSuggestionEvent('llma eval suggestion examples opened', suggestion)
         },
 
@@ -385,7 +386,9 @@ export const evaluationSuggestionsLogic = kea<evaluationSuggestionsLogicType>([
                 { earliest: latest.subtract(30, 'day').toISOString(), latest: latest.toISOString() }
             )
             breakpoint()
-            actions.evidenceSamplesLoaded(suggestion.id, samples)
+            if (samples) {
+                actions.evidenceSamplesLoaded(suggestion.id, samples)
+            }
         },
 
         [evaluationResultDrawerLogic.actionTypes.openDrawer]: () => actions.closeSuggestion(),

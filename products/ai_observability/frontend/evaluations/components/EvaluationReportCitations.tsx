@@ -10,7 +10,6 @@ import type { EvaluationReportCitation } from '../types'
 import { EvaluationDrawerSection } from './EvaluationDrawerSection'
 import { type CitationTarget, citationTarget } from './reportCitationLinks'
 import { TraceSampleRow } from './TraceSampleRow'
-import { TraceSampleRowSkeleton } from './TraceSampleRowSkeleton'
 
 type CitationRow = { citation: EvaluationReportCitation; target: CitationTarget }
 
@@ -38,32 +37,24 @@ function CitationRows({
     )
     return (
         <div className="overflow-hidden rounded border border-primary divide-y divide-primary">
-            {rows.map(({ citation, target }, index) =>
-                target.kind === 'trace' && !samples ? (
-                    <TraceSampleRowSkeleton key={`${target.citedId}-${index}`} />
-                ) : (
-                    <TraceSampleRow
-                        key={`${target.citedId}-${index}`}
-                        sample={
-                            target.kind === 'trace'
-                                ? (samples?.[target.traceId] ?? { preview: null, person: null })
-                                : null
-                        }
-                        timestamp={null}
-                        note={citation.reason || `Cited ${target.label}`}
-                        onOpen={() =>
-                            target.kind === 'session'
-                                ? router.actions.push(target.url)
-                                : onOpenTrace(target.traceId, target.eventId)
-                        }
-                        data-attr={
-                            target.kind === 'session'
-                                ? 'llma-evaluation-report-citation-session'
-                                : 'llma-evaluation-report-citation-trace'
-                        }
-                    />
-                )
-            )}
+            {rows.map(({ citation, target }, index) => (
+                <TraceSampleRow
+                    key={`${target.citedId}-${index}`}
+                    sample={target.kind === 'trace' ? (samples?.[target.traceId] ?? null) : null}
+                    timestamp={null}
+                    note={citation.reason || `Cited ${target.label}`}
+                    onOpen={() =>
+                        target.kind === 'session'
+                            ? router.actions.push(target.url)
+                            : onOpenTrace(target.traceId, target.eventId)
+                    }
+                    data-attr={
+                        target.kind === 'session'
+                            ? 'llma-evaluation-report-citation-session'
+                            : 'llma-evaluation-report-citation-trace'
+                    }
+                />
+            ))}
         </div>
     )
 }
