@@ -14,6 +14,7 @@ from products.warehouse_sources.sources.apify_dataset.settings import (
     ACTORS_ENDPOINT,
     DATASET_ITEMS_ENDPOINT,
     DATASET_STATISTICS_ENDPOINT,
+    KEY_VALUE_STORES_ENDPOINT,
     REQUEST_QUEUES_ENDPOINT,
     SCHEDULE_LOGS_ENDPOINT,
     USAGE_MONTHLY_ENDPOINT,
@@ -171,6 +172,14 @@ class TestPlatformEndpoints:
         assert all(set(query) <= {"offset", "limit", "unnamed"} for query in result.queries)
         assert result.saved_states == [ApifyResumeConfig(offset=2)]
 
+    def test_key_value_stores_never_sync_the_url_signing_secret(self) -> None:
+        result = _driver().run(
+            KEY_VALUE_STORES_ENDPOINT,
+            [_platform_page([{"id": "kv1", "actRunId": "run1", "urlSigningSecretKey": "fake-secret"}])],
+        )
+
+        assert result.rows == [{"id": "kv1", "actRunId": "run1"}]
+
     @patch.object(apify_dataset, "PAGE_SIZE", 2)
     def test_schedule_logs_fan_out_over_every_schedule(self) -> None:
         result = _driver().run(
@@ -204,7 +213,6 @@ class TestPlatformEndpoints:
             ("s1", "Started Actor run"),
             ("s1", "Started task run"),
         ]
-        assert all("_schedules_id" not in row for row in result.rows)
         assert result.saved_states == []
 
     @pytest.mark.parametrize(

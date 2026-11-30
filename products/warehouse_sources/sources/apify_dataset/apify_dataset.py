@@ -9,6 +9,7 @@ from products.warehouse_sources.sources.apify_dataset.settings import (
     DATASET_ITEMS_ENDPOINT,
     DATASET_STATISTICS_ENDPOINT,
     FANOUT_ENDPOINTS,
+    KEY_VALUE_STORES_ENDPOINT,
     PLATFORM_ENDPOINTS,
     PRIMARY_KEYS,
     USAGE_MONTHLY_ENDPOINT,
@@ -103,9 +104,16 @@ def _explode_field_statistics(row: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
+def _drop_signing_key(row: dict[str, Any]) -> list[dict[str, Any]]:
+    # Apify returns this secret to clients with write access to a store. The list endpoint does not
+    # document it, but a token that can sign public URLs to every run's records must never be synced.
+    return [{key: value for key, value in row.items() if key != "urlSigningSecretKey"}]
+
+
 _DATA_MAPS: dict[str, Callable[[dict[str, Any]], list[dict[str, Any]]]] = {
     USAGE_MONTHLY_ENDPOINT: _explode_usage_cycle,
     DATASET_STATISTICS_ENDPOINT: _explode_field_statistics,
+    KEY_VALUE_STORES_ENDPOINT: _drop_signing_key,
 }
 
 
