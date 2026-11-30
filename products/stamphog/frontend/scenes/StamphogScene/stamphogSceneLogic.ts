@@ -66,7 +66,7 @@ async function redirectToGitHub(projectId: string, target: 'authorize_url' | 'in
             window.location.href = url
             return true
         }
-        lemonToast.error('The auto-approval app for GitHub is not configured, so it cannot connect.')
+        lemonToast.error('The GitHub app is not configured, so it cannot connect.')
     } catch {
         lemonToast.error('Could not load GitHub connection details. Try again.')
     }
@@ -656,7 +656,7 @@ export const stamphogSceneLogic = kea<stamphogSceneLogicType>([
                     return 'Loading install details'
                 }
                 if (!installInfo?.install_url || !installInfo.authorize_url) {
-                    return 'The auto-approval app for GitHub is not configured yet'
+                    return 'The GitHub app is not configured yet'
                 }
                 return null
             },
@@ -838,7 +838,7 @@ export const stamphogSceneLogic = kea<stamphogSceneLogicType>([
             if (syncResult?.app_not_installed) {
                 // Discovery found no installation the user can reach — they still need to install the App.
                 // The banner and connect button surface the install link.
-                lemonToast.info("The auto-approval app isn't installed on GitHub yet. Use the install link to add it.")
+                lemonToast.info("The Stamphog GitHub app isn't installed yet. Use the install link to add it.")
             }
             actions.loadRepoConfigs()
             actions.loadAvailableRepositories({ search: '' })

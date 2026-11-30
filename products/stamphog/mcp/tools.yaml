@@ -224,7 +224,7 @@ tools:
         title: Request an auto-approval review
         description: >
             Ask auto-approval to review one pull request now, by `repository` (owner/name) and `pr_number`. The
-            repository must be connected through the auto-approval GitHub app and enabled for auto-approval. The request
+            repository must be connected through the GitHub app and enabled for auto-approval. The request
             replaces the trigger label, so it works in label mode too, but every other rule still applies: auto-approval
             refuses drafts, closed PRs, bot-authored PRs, PRs from outside the repository, and PRs whose author lacks
             write access, and the error message says why. Auto-approval decides the verdict itself: a passing review

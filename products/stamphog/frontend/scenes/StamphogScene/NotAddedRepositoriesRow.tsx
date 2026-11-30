@@ -125,7 +125,7 @@ export function NotAddedRepositoriesRow(): JSX.Element {
                             Add
                         </LemonButton>
                         <span className="text-xs text-secondary">
-                            The auto-approval app can see them. Nothing is auto-approved there yet.
+                            The GitHub app can see them. Nothing is auto-approved there yet.
                         </span>
                     </>
                 )}

@@ -251,7 +251,7 @@ class CodeReviewApprovalInstallInfoSerializer(serializers.Serializer):
 
     app_slug = serializers.CharField(
         read_only=True,
-        help_text="URL-friendly slug of the auto-approval GitHub app, or blank if unconfigured.",
+        help_text="URL-friendly slug of the GitHub app, or blank if unconfigured.",
     )
     install_url = serializers.CharField(
         read_only=True,
