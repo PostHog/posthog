@@ -806,7 +806,10 @@ def create_organization_configuration(
 def list_organization_configurations(
     *, organization_id: UUID, source_kind: SourceKind, limit: int, offset: int
 ) -> PlatformAlertConfigurationPage:
-    """One page of an organization's alerts of `source_kind`, newest first, with the total behind it."""
+    """One page of an organization's alerts of `source_kind`, newest first, with the total behind it.
+
+    Raises `PlatformAlertNotEditable` for a kind not in `ORGANIZATION_SOURCE_KINDS`.
+    """
     return organization_alerts.list_configurations(
         organization_id=organization_id, source_kind=source_kind, limit=limit, offset=offset
     )
@@ -815,7 +818,10 @@ def list_organization_configurations(
 def get_organization_configuration(
     *, organization_id: UUID, source_kind: SourceKind, configuration_id: UUID
 ) -> PlatformAlertConfigurationView | None:
-    """One of an organization's alerts, or None when the organization has no such alert."""
+    """One of an organization's alerts, or None when the organization has no such alert.
+
+    Raises `PlatformAlertNotEditable` for a kind not in `ORGANIZATION_SOURCE_KINDS`.
+    """
     return organization_alerts.get_configuration(
         organization_id=organization_id, source_kind=source_kind, configuration_id=configuration_id
     )
@@ -831,6 +837,7 @@ def update_organization_configuration(
     """Applies `change` to one of an organization's alerts under its row lock, or None when the
     organization has no such alert.
 
+    Raises `PlatformAlertNotEditable` for a kind not in `ORGANIZATION_SOURCE_KINDS`.
     Raises `InvalidPlatformAlertEdit` for settings the kind rejects.
     """
     return organization_alerts.update_configuration(
@@ -845,6 +852,7 @@ def mute_organization_configuration(
     the platform API's whole-alert snooze: an open firing ends, and the next check waits for the
     mute to end. None when the organization has no such alert.
 
+    Raises `PlatformAlertNotEditable` for a kind not in `ORGANIZATION_SOURCE_KINDS`.
     Raises `InvalidPlatformAlertEdit` for an `until` in the past or more than 30 days ahead.
     """
     return organization_alerts.mute_configuration(
@@ -856,7 +864,10 @@ def delete_organization_configuration(
     *, organization_id: UUID, source_kind: SourceKind, configuration_id: UUID
 ) -> bool:
     """Deletes one of an organization's alerts after sending the resolves of its open firings. False
-    when the organization has no such alert. Call it outside any transaction."""
+    when the organization has no such alert. Call it outside any transaction.
+
+    Raises `PlatformAlertNotEditable` for a kind not in `ORGANIZATION_SOURCE_KINDS`.
+    """
     return organization_alerts.delete_configuration(
         organization_id=organization_id, source_kind=source_kind, configuration_id=configuration_id
     )
