@@ -20,43 +20,32 @@ const TABLE_SIZE = 15
 const TAGGED = 3
 const HIDDEN = 'hidden in dry runs'
 
-const KNOWN_BOT_HANDLES = ['posthog-bot', 'dependabot', 'renovate', 'github-actions']
+const KNOWN_BOT_HANDLES = new Set(['posthog-bot', 'dependabot', 'renovate', 'github-actions'])
 
-const AUTHOR_COSTS_QUERY = `
+const PR_COSTS_QUERY = `
     SELECT
-        pr.author_login AS author_login,
-        pr.author_type = 'Bot' OR pr.author_login LIKE '%[bot]' OR pr.author_login IN {known_bots} AS is_bot,
-        sum(c.estimated_cost_usd) AS cost_usd,
-        uniq(c.pr_number) AS pr_count
-    FROM engineering_analytics_job_costs AS c
-    INNER JOIN (
-        SELECT
-            number,
-            any(JSONExtractString(user, 'login')) AS author_login,
-            any(JSONExtractString(user, 'type')) AS author_type
-        FROM eng_analyticsgithub_pull_requests
-        GROUP BY number
-    ) AS pr ON c.pr_number = pr.number
-    WHERE c.created_at_raw >= {raw_floor}
-        AND c.created_at >= {date_from}
-        AND c.created_at < {date_to}
-        AND c.repo_owner = {repo_owner}
-        AND c.repo_name = {repo_name}
-        AND c.estimated_cost_usd IS NOT NULL
-        AND NOT c.is_merge_queue
-    GROUP BY author_login, is_bot
-    ORDER BY cost_usd DESC
-    LIMIT 500`
-
-const TOTAL_COST_QUERY = `
-    SELECT sum(estimated_cost_usd) AS cost_usd
+        pr_number,
+        sumIf(estimated_cost_usd, NOT is_merge_queue) AS author_cost_usd,
+        sum(estimated_cost_usd) AS cost_usd
     FROM engineering_analytics_job_costs
     WHERE created_at_raw >= {raw_floor}
         AND created_at >= {date_from}
         AND created_at < {date_to}
         AND repo_owner = {repo_owner}
         AND repo_name = {repo_name}
-        AND estimated_cost_usd IS NOT NULL`
+        AND estimated_cost_usd IS NOT NULL
+    GROUP BY pr_number
+    LIMIT 1000000`
+
+const PR_AUTHORS_QUERY = `
+    SELECT
+        number,
+        any(JSONExtractString(user, 'login')) AS author_login,
+        any(JSONExtractString(user, 'type')) AS author_type
+    FROM eng_analyticsgithub_pull_requests
+    WHERE number IN {pr_numbers}
+    GROUP BY number
+    LIMIT 1000000`
 
 function previousMonth(now) {
     const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1))
@@ -74,23 +63,47 @@ function queryValues({ start, end }) {
         date_to: end.toISOString().replace('T', ' ').slice(0, 19),
         repo_owner: repoOwner,
         repo_name: repoName,
-        known_bots: KNOWN_BOT_HANDLES,
     }
 }
 
+function isBot(login, type) {
+    return type === 'Bot' || login.endsWith('[bot]') || KNOWN_BOT_HANDLES.has(login)
+}
+
 async function fetchSpend(month, runHogql = hogql) {
-    const values = queryValues(month)
-    const [authors, total] = await Promise.all([
-        runHogql(AUTHOR_COSTS_QUERY, values),
-        runHogql(TOTAL_COST_QUERY, values),
-    ])
-    const rows = (authors.results || []).map(([login, isBot, costUsd, prCount]) => ({
-        login,
-        isBot: Boolean(isBot),
-        costUsd: Number(costUsd) || 0,
-        prCount: Number(prCount) || 0,
-    }))
-    return { rows, totalUsd: Number(total.results?.[0]?.[0]) || 0 }
+    const prCosts = await runHogql(PR_COSTS_QUERY, queryValues(month))
+    let totalUsd = 0
+    const authorCostByPr = new Map()
+    for (const [prNumber, authorCostUsd, costUsd] of prCosts.results || []) {
+        totalUsd += Number(costUsd) || 0
+        if (prNumber != null && Number(authorCostUsd) > 0) {
+            authorCostByPr.set(Number(prNumber), Number(authorCostUsd))
+        }
+    }
+    if (authorCostByPr.size === 0) {
+        return { rows: [], totalUsd }
+    }
+    const authors = await runHogql(PR_AUTHORS_QUERY, { pr_numbers: [...authorCostByPr.keys()] })
+    const byLogin = new Map()
+    for (const [prNumber, login, type] of authors.results || []) {
+        const costUsd = authorCostByPr.get(Number(prNumber))
+        if (!login || costUsd == null) {
+            continue
+        }
+        const row = byLogin.get(login) ?? { login, isBot: isBot(login, type), costUsd: 0, prCount: 0 }
+        row.costUsd += costUsd
+        row.prCount += 1
+        byLogin.set(login, row)
+    }
+    const rows = [...byLogin.values()].sort((a, b) => b.costUsd - a.costUsd)
+    return { rows, totalUsd }
+}
+
+function rankSpenders(rows) {
+    return {
+        people: rows.filter((row) => !row.isBot).slice(0, TABLE_SIZE),
+        topBot: rows.find((row) => row.isBot) ?? null,
+    }
 }
 
 function fmtUsd(amount) {
@@ -112,10 +125,10 @@ function authorCell(person) {
     return { type: 'rich_text', elements: [{ type: 'rich_text_section', elements: [element] }] }
 }
 
-function headline(month, people, topBot, totalUsd) {
+function headline(month, people, topBot, totalUsd, dryRun) {
     const [top, ...runnersUp] = people.slice(0, TAGGED)
     const lines = [`congrats ${mention(top)}, you're ${month.name}'s top CI spender! :tada:`]
-    if (DRY_RUN) {
+    if (dryRun) {
         lines.push(`at ${HIDDEN} of CI spend, or ${HIDDEN} of all CI usage at posthog`)
     } else {
         const outspent = topBot && top.costUsd > topBot.costUsd ? `, you've even surpassed \`${topBot.login}\` PRs` : ''
@@ -138,21 +151,21 @@ const TIPS = [
     '• _run the tests you touched locally with `hogli test <path>` before you push_',
 ].join('\n')
 
-function tableRows(people, totalUsd) {
+function tableRows(people, totalUsd, dryRun) {
     return people
         .slice(0, TABLE_SIZE)
         .map((person, index) => [
             cell(String(index + 1)),
             authorCell(person),
-            cell(DRY_RUN ? HIDDEN : fmtUsd(person.costUsd)),
-            cell(DRY_RUN ? HIDDEN : fmtShare(person.costUsd, totalUsd)),
+            cell(dryRun ? HIDDEN : fmtUsd(person.costUsd)),
+            cell(dryRun ? HIDDEN : fmtShare(person.costUsd, totalUsd)),
             cell(String(person.prCount)),
         ])
 }
 
-function buildBlocks(month, people, topBot, totalUsd) {
+function buildBlocks(month, people, topBot, totalUsd, { dryRun = DRY_RUN } = {}) {
     const blocks = [
-        { type: 'section', text: { type: 'mrkdwn', text: headline(month, people, topBot, totalUsd) } },
+        { type: 'section', text: { type: 'mrkdwn', text: headline(month, people, topBot, totalUsd, dryRun) } },
         { type: 'section', text: { type: 'mrkdwn', text: TIPS } },
         {
             type: 'table',
@@ -165,7 +178,7 @@ function buildBlocks(month, people, topBot, totalUsd) {
             ],
             rows: [
                 [cell('#'), cell('author'), cell('CI spend'), cell('share'), cell('PRs')],
-                ...tableRows(people, totalUsd),
+                ...tableRows(people, totalUsd, dryRun),
             ],
         },
         {
@@ -198,13 +211,11 @@ async function main(now = new Date()) {
     }
     const month = previousMonth(now)
     const { rows, totalUsd } = await fetchSpend(month)
-    const humans = rows.filter((row) => !row.isBot)
-    if (humans.length === 0) {
+    const { people, topBot } = rankSpenders(rows)
+    if (people.length === 0) {
         throw new Error(`No CI cost for any author in ${month.name}. Check the GitHub source and the job cost view.`)
     }
-    const topBot = rows.find((row) => row.isBot) ?? null
-    const people = await withSlackIds(humans.slice(0, TABLE_SIZE))
-    const blocks = buildBlocks(month, people, topBot, totalUsd)
+    const blocks = buildBlocks(month, await withSlackIds(people), topBot, totalUsd)
     if (DRY_RUN) {
         console.info(JSON.stringify(blocks, null, 2))
         return
@@ -223,4 +234,4 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     })
 }
 
-export { AUTHOR_COSTS_QUERY, buildBlocks, fetchSpend, previousMonth }
+export { buildBlocks, fetchSpend, previousMonth, PR_AUTHORS_QUERY, PR_COSTS_QUERY, queryValues, rankSpenders }
