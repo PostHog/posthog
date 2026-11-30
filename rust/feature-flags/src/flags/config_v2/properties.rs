@@ -153,22 +153,13 @@ fn validate_value(operator: OperatorType, value: Option<&Value>) -> Result<(), P
         SemverCaret, SemverEq, SemverGt, SemverGte, SemverLt, SemverLte, SemverNeq, SemverTilde,
         SemverWildcard, StartsWith,
     };
-    // Text operators compare the JSON text of the value or list item, so a number would match by
-    // how it is spelled (`7` matches "7", `7.0` does not); the contract stores that text as a string.
-    let text_or_bool = |v: &Value| v.is_string() || v.is_boolean();
     let valid = match operator {
         Regex | NotRegex | Icontains | NotIcontains | StartsWith | NotStartsWith | EndsWith
         | NotEndsWith => value.is_some_and(Value::is_string),
         Gt | Gte | Lt | Lte => {
             value.is_some_and(|v| v.is_string() || v.as_f64().is_some_and(f64::is_finite))
         }
-        IcontainsMulti | NotIcontainsMulti => value
-            .and_then(Value::as_array)
-            .is_some_and(|items| items.iter().all(Value::is_string)),
-        Exact | IsNot => value.is_some_and(|v| match v.as_array() {
-            Some(items) => !items.is_empty() && items.iter().all(text_or_bool),
-            None => text_or_bool(v),
-        }),
+        IcontainsMulti | NotIcontainsMulti => value.is_some_and(Value::is_array),
         SemverGt | SemverGte | SemverLt | SemverLte | SemverEq | SemverNeq | SemverTilde
         | SemverCaret | SemverWildcard => value.and_then(Value::as_str).is_some_and(|s| {
             // The writer requires numeric components before the prerelease suffix;
@@ -191,7 +182,7 @@ fn validate_value(operator: OperatorType, value: Option<&Value>) -> Result<(), P
                 dateparser::parse(s).is_ok() || parse_relative_date_parts(s).is_some()
             })
         }
-        IsSet | IsNotSet => true,
+        Exact | IsNot | IsSet | IsNotSet => true,
         Between | NotBetween | In | NotIn | FlagEvaluatesTo => false,
     };
     if valid {
