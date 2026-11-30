@@ -30,7 +30,11 @@ import type {
 } from 'products/warehouse_sources/frontend/generated/api.schemas'
 
 import { availableSourcesLogic } from '../NewSourceScene/availableSourcesLogic'
-import { getErrorsForFields, resolveConnectErrorMessage } from '../NewSourceScene/sourceWizardLogic'
+import {
+    buildKeaFormDefaultFromSourceDetails,
+    getErrorsForFields,
+    resolveConnectErrorMessage,
+} from '../NewSourceScene/sourceWizardLogic'
 
 // Carries the field whose file failed to read/parse so the submit handler can name it in the toast.
 class FileUploadParseError extends Error {
@@ -105,6 +109,11 @@ function mergeDeep(base: Record<string, any>, overrides: Record<string, any>): R
     }
     return merged
 }
+
+// The form starts empty, so a select left on the default it shows, or a switch group turned off again, sends no
+// value and the API rejects the payload. Put the schema defaults under what the user set, as the new source wizard does.
+const withFieldDefaults = (sourceConfig: SourceConfigResponseApi, payload: Record<string, any>): Record<string, any> =>
+    mergeDeep(buildKeaFormDefaultFromSourceDetails({ [sourceConfig.name]: sourceConfig }).payload, payload)
 
 export interface MigrationParams {
     migrationId: string
@@ -405,10 +414,12 @@ export const sourceConnectSceneLogic = kea<sourceConnectSceneLogicType>([
         credentialsForm: {
             defaults: { payload: {} } as Record<string, any>,
             errors: (formValues) =>
-                getErrorsForFields(values.sourceConfig?.fields ?? [], {
-                    prefix: '',
-                    payload: (formValues.payload ?? {}) as Record<string, any>,
-                }),
+                values.sourceConfig
+                    ? getErrorsForFields(values.sourceConfig.fields, {
+                          prefix: '',
+                          payload: withFieldDefaults(values.sourceConfig, formValues.payload ?? {}),
+                      })
+                    : {},
             submit: async (formValues) => {
                 if (!values.sourceConfig) {
                     return
@@ -428,7 +439,10 @@ export const sourceConnectSceneLogic = kea<sourceConnectSceneLogicType>([
                     payload = await buildCredentialsPayload(
                         values.sourceConfig.fields,
                         // Prefilled values are read-only, and the API rejects a payload that changes one.
-                        mergeDeep((formValues.payload ?? {}) as Record<string, any>, values.migrationPrefill ?? {})
+                        mergeDeep(
+                            withFieldDefaults(values.sourceConfig, formValues.payload ?? {}),
+                            values.migrationPrefill ?? {}
+                        )
                     )
                 } catch (e: any) {
                     posthog.captureException(e)
