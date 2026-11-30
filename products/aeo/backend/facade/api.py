@@ -67,6 +67,7 @@ from products.aeo.backend.brand import (
     mention_filter,
     segment_filter,
 )
+from products.aeo.backend.check_brands import catalog_identities, identity_of, mark_brands_stale, overlapping_brands
 from products.aeo.backend.credits import raise_if_out_of_ai_credits
 from products.aeo.backend.engines import MAX_PROMPT_LENGTH, is_target_host, top_domains
 from products.aeo.backend.facade.contracts import (
@@ -766,7 +767,7 @@ def get_prompt_set_overview(
         team_id,
         # The name changes with the fields of `PromptSetOverview`, because a result stored by a release with
         # other fields loads without the new ones.
-        "overview_v2",
+        "overview_v3",
         _window_key(timezone_name, window, branded, engine, topic, current_prompts),
         lambda: _compute_prompt_set_overview(
             team_id,
@@ -901,6 +902,11 @@ def _compute_prompt_set_overview(
             scope=scope,
         ),
         top_searches=_top_searches(team_id, window=window, target_domains=target_domains, scope=scope),
+        avg_mention_place=current.filter(check_failed=False).aggregate(place=Avg("mention_place"))["place"],
+        tracked_competitors=AEOBrand.objects.for_team(team_id)
+        .filter(kind=BrandKind.COMPETITOR)
+        .exclude(status=BrandStatus.IGNORED)
+        .count(),
     )
 
 
@@ -996,8 +1002,8 @@ def get_prompt_set_movers(
 
 
 def refresh_stored_results(team_id: int, *, timezone_name: str) -> None:
-    """Compute the views the page opens on and store them, so a person who opens it never waits for
-    the queries. Run it after every write that changes them, and on a timer."""
+    """Compute the views the page opens on and store them, so a person who opens it soon after a change
+    does not wait for the queries. Run it after every write that changes them."""
     # No date range: a request without one resolves to the same default window, so it reads these results.
     get_prompt_set_overview(team_id, timezone_name=timezone_name, refresh=True)
     get_prompt_set_rankings(team_id, timezone_name=timezone_name, refresh=True)
@@ -1182,6 +1188,7 @@ def create_brand(team_id: int, new: BrandCreate) -> Brand:
 def update_brand(team_id: int, brand_id: str, change: BrandUpdate, *, by_person: bool = True) -> Brand:
     brand = _get_brand_row(team_id, brand_id)
     previous_kind, previous_status = brand.kind, brand.status
+    before = identity_of(brand)
     # Only the fields sent are written, so two people editing different fields do not undo each other.
     changed: list[str] = []
     if change.name is not None:
@@ -1207,9 +1214,12 @@ def update_brand(team_id: int, brand_id: str, change: BrandUpdate, *, by_person:
         # A person's verdict on a brand is the ground truth the shadow comparison scores models against.
         if by_person and jev.mode(brand.team_id) is not None:
             _capture_brand_reviewed_on_commit(brand, previous_kind=previous_kind, previous_status=previous_status)
-    # Kind and status only label the brand rows, which reads join to the catalog. A new name or alias
-    # changes which answers name the brand.
     if "name" in changed or "aliases" in changed:
+        # The pass sees only the new names, so the brands that the old names took mentions from are
+        # marked here: renaming "Google Analytics 4" gives Google those mentions back.
+        if neighbours := overlapping_brands([before], catalog_identities(brand.team_id)):
+            mark_brands_stale(brand.team_id, neighbours)
+    if changed:
         _enrich_check_brands_on_commit(brand.team_id)
     return _to_brand(brand)
 
@@ -1252,7 +1262,7 @@ def _capture_brand_reviewed_on_commit(brand: AEOBrand, *, previous_kind: str, pr
 def _enrich_check_brands_on_commit(team_id: int) -> None:
     """A brand that is new or now goes by other names has its matches resolved again across the stored
     answers, in the background, once the change is visible to the task. Edits within the debounce window
-    share one task. When the enqueue fails, the refresh beat finds the stale brand and starts the pass."""
+    share one task. When the enqueue fails, the pending-pass sweep finds the stale brand and starts the pass."""
 
     def enqueue() -> None:
         try:
@@ -1315,7 +1325,7 @@ def create_keywords(team_id: int, texts: list[str]) -> KeywordCreateResult:
 
 def _match_new_keywords_on_commit(team_id: int) -> None:
     """New keywords are matched against the stored answers in the background, once they are visible to
-    the task. When the enqueue fails, the refresh beat finds the unmatched keywords and starts the pass."""
+    the task. When the enqueue fails, the pending-pass sweep finds the unmatched keywords and starts the pass."""
 
     def enqueue() -> None:
         try:
