@@ -7,6 +7,7 @@ import { openInAppAiPrompt } from 'scenes/max/openInAppAiPrompt'
 
 import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
 import { initKeaTests } from '~/test/init'
+import { SidePanelTab } from '~/types'
 
 import { aiPromptLogic } from './aiPromptLogic'
 import { AI_PROMPT_HANDOFF_KEY, AiPromptRequest } from './aiPromptRequest'
@@ -155,6 +156,35 @@ describe('aiPromptLogic', () => {
             loadChunk.mockRestore()
             open.mockRestore()
         }
+    })
+
+    it.each([
+        { shown: 'closes the panel', act: () => sidePanelStateLogic.actions.closeSidePanel(), kept: false },
+        {
+            shown: 'switches to another panel tab',
+            act: () => sidePanelStateLogic.actions.openSidePanel(SidePanelTab.Notebooks),
+            kept: false,
+        },
+        {
+            shown: 'opens PostHog AI again',
+            act: () => sidePanelStateLogic.actions.openSidePanel(SidePanelTab.Max),
+            kept: true,
+        },
+    ])('clears a queued side panel request when the person $shown', ({ act, kept }) => {
+        const logic = aiPromptLogic()
+        logic.mount()
+        sidePanelStateLogic.mount()
+        sidePanelStateLogic.actions.openSidePanel(SidePanelTab.Max)
+        const pending = { ...request(), target: 'sidepanel' as const }
+        sessionStorage.setItem(AI_PROMPT_HANDOFF_KEY, JSON.stringify(pending))
+        logic.actions.requestPrompt('sidepanel', pending)
+
+        act()
+
+        expect(logic.values.pendingPrompts.sidepanel).toEqual(kept ? pending : null)
+        expect(sessionStorage.getItem(AI_PROMPT_HANDOFF_KEY)).toEqual(kept ? JSON.stringify(pending) : null)
+        sidePanelStateLogic.unmount()
+        logic.unmount()
     })
 
     it.each([

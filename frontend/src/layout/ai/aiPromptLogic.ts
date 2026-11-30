@@ -4,6 +4,9 @@ import { router } from 'kea-router'
 import { removeProjectIdIfPresent } from 'lib/utils/kea-router'
 import { urls } from 'scenes/urls'
 
+import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
+import { SidePanelTab } from '~/types'
+
 import { AI_PROMPT_HANDOFF_KEY, AiPromptRequest, AiPromptTarget, isCurrentAiPromptRequest } from './aiPromptRequest'
 
 export interface aiPromptLogicValues {
@@ -36,23 +39,40 @@ export const aiPromptLogic = kea<aiPromptLogicType>([
             },
         ],
     }),
-    listeners(({ actions, values }) => ({
-        [router.actionTypes.locationChanged]: ({ pathname }) => {
-            const request = values.pendingPrompts.scene
-            if (request && removeProjectIdIfPresent(pathname) !== urls.ai()) {
-                actions.consumePrompt('scene', request.id)
+    listeners(({ actions, values }) => {
+        const dropQueued = (target: AiPromptTarget): void => {
+            const request = values.pendingPrompts[target]
+            if (request) {
+                actions.consumePrompt(target, request.id)
                 actions.acknowledgePrompt(request.id)
             }
-        },
-        acknowledgePrompt: ({ id }) => {
-            try {
-                const stored = sessionStorage.getItem(AI_PROMPT_HANDOFF_KEY)
-                if (stored && JSON.parse(stored)?.id === id) {
-                    sessionStorage.removeItem(AI_PROMPT_HANDOFF_KEY)
+        }
+        return {
+            [router.actionTypes.locationChanged]: ({ pathname }) => {
+                if (removeProjectIdIfPresent(pathname) !== urls.ai()) {
+                    dropQueued('scene')
                 }
-            } catch {}
-        },
-    })),
+            },
+            [sidePanelStateLogic.actionTypes.setSidePanelOpen]: ({ open }) => {
+                if (!open) {
+                    dropQueued('sidepanel')
+                }
+            },
+            [sidePanelStateLogic.actionTypes.openSidePanel]: ({ tab }) => {
+                if (tab !== SidePanelTab.Max) {
+                    dropQueued('sidepanel')
+                }
+            },
+            acknowledgePrompt: ({ id }) => {
+                try {
+                    const stored = sessionStorage.getItem(AI_PROMPT_HANDOFF_KEY)
+                    if (stored && JSON.parse(stored)?.id === id) {
+                        sessionStorage.removeItem(AI_PROMPT_HANDOFF_KEY)
+                    }
+                } catch {}
+            },
+        }
+    }),
     afterMount(({ actions }) => {
         try {
             const stored = sessionStorage.getItem(AI_PROMPT_HANDOFF_KEY)
