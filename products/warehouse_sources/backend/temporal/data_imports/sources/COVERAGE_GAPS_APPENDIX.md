@@ -11334,7 +11334,7 @@ Note: The source syncs 8 tables. Transactions, rewards, and the deal and lead sa
 
 ## PayFit — gaps
 
-Today (8): `absences`, `accounting_entries`, `collaborators`, `company`, `contracts`, `contracts_worked_time`, `payroll_status`, `payslips`
+Today (11): `absences`, `accounting_entries`, `collaborators`, `company`, `contracts`, `contracts_worked_time`, `health_insurance_contracts`, `meal_vouchers`, `payroll_status`, `payslips`, `provident_fund_contracts`
 
 Diffed against: <https://developers.payfit.io/llms.txt>
 

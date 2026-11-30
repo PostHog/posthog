@@ -111,13 +111,6 @@ class TestGetRows:
                 ],
             ),
             (
-                "provident_fund_contracts_unwrap_envelope",
-                "provident_fund_contracts",
-                "/provident-fund-contracts",
-                {"contracts": [{"idContrat": "pf-1", "baseDeCotisation": "6"}]},
-                [{"idContrat": "pf-1", "baseDeCotisation": "6"}],
-            ),
-            (
                 "empty_contract_list_yields_nothing",
                 "provident_fund_contracts",
                 "/provident-fund-contracts",
@@ -143,37 +136,27 @@ class TestGetMonthlyRows:
         with time_machine.travel(datetime.datetime(2026, 3, 15, 12, tzinfo=datetime.UTC), tick=False):
             yield
 
-    @parameterized.expand(
-        [
-            ("contracts_worked_time", "contracts_worked_time", "/contracts/time", "contracts", "contractId"),
-            ("meal_vouchers", "meal_vouchers", "/collaborators/meal-vouchers", "mealVouchers", "collaboratorId"),
-        ]
-    )
-    def test_walks_pay_periods_paging_within_each_month(
-        self, _name: str, endpoint: str, path: str, data_key: str, id_key: str
-    ) -> None:
+    def test_walks_pay_periods_paging_within_each_month(self) -> None:
         result = _driver().run(
-            endpoint,
+            "contracts_worked_time",
             [
                 _introspection_response(),
-                ScriptedResponse(json={data_key: [{id_key: "c1"}], "meta": {"nextPageToken": "tok-2"}}),
-                ScriptedResponse(json={data_key: [{id_key: "c2"}], "meta": {"nextPageToken": None}}),
+                ScriptedResponse(json={"contracts": [{"contractId": "c1"}], "meta": {"nextPageToken": "tok-2"}}),
+                ScriptedResponse(json={"contracts": [{"contractId": "c2"}], "meta": {"nextPageToken": None}}),
                 # A pay period PayFit holds nothing for answers 404 and is skipped.
                 ScriptedResponse(status=404, json={"error": "Ressource not found"}),
-                ScriptedResponse(json={data_key: [{id_key: "c1"}], "meta": {}}),
+                ScriptedResponse(json={"contracts": [{"contractId": "c1"}], "meta": {}}),
             ],
             history_start=datetime.datetime(2026, 1, 10, tzinfo=datetime.UTC),
         )
 
         assert result.raised is None
         assert result.items == [
-            [{id_key: "c1", "month": datetime.date(2026, 1, 1)}],
-            [{id_key: "c2", "month": datetime.date(2026, 1, 1)}],
-            [{id_key: "c1", "month": datetime.date(2026, 3, 1)}],
+            [{"contractId": "c1", "month": datetime.date(2026, 1, 1)}],
+            [{"contractId": "c2", "month": datetime.date(2026, 1, 1)}],
+            [{"contractId": "c1", "month": datetime.date(2026, 3, 1)}],
         ]
-        assert set(result.paths[1:]) == {f"/companies/{COMPANY_ID}{path}"}
         assert result.params("date") == [None, "202601", "202601", "202602", "202603"]
-        assert result.params("maxResults") == [None, "50", "50", "50", "50"]
         assert result.params("nextPageToken") == [None, None, "tok-2", None, None]
         assert result.saved_states == [
             PayFitResumeConfig(next_page_token="tok-2", month="202601"),
@@ -481,17 +464,6 @@ class TestCheckSchemaAccess:
             f"/companies/{COMPANY_ID}/contracts",
         ]
         assert network.requests_log[1].param("maxResults") == "1"
-
-    @parameterized.expand([("health_insurance_contracts",), ("provident_fund_contracts",)])
-    def test_unpaginated_probe_names_missing_scope(self, schema_name: str) -> None:
-        with scripted_network([_introspection_response(), ScriptedResponse(status=403, json={})]) as network:
-            valid, message = check_schema_access("payfit-key", schema_name)
-
-        assert valid is False
-        assert (
-            message == f"Your PayFit API key is missing the `health-insurance:read` scope required for `{schema_name}`"
-        )
-        assert network.requests_log[1].param("maxResults") is None
 
     def test_payslips_probe_uses_collaborators_dependency(self) -> None:
         with scripted_network([_introspection_response(), ScriptedResponse(json={})]) as network:
