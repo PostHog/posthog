@@ -145,6 +145,7 @@ from posthog.hogql.database.database import (
     Database,
     readable_product_resources,
 )
+from posthog.hogql.database.request_scope import building_alone
 from posthog.hogql.modifiers import create_default_modifiers_for_user
 from posthog.hogql.printer import prepare_and_print_ast, to_printed_hogql
 from posthog.hogql.query import create_default_modifiers_for_team
@@ -2217,8 +2218,6 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
             # Kill switch: build per access so query threads never share schema state. No timings
             # measure here because concurrent threads reach this path and HogQLTimings is not
             # thread-safe. Built outside any batch scope too, so the switch also stops a running batch from sharing.
-            from posthog.hogql.database.request_scope import building_alone  # noqa: PLC0415
-
             with building_alone():
                 return self._create_database(trigger="shared_kill_switch")
         if self._shared_database is None:
