@@ -236,7 +236,7 @@ class MultitenantOIDCAuth(OpenIdConnectAuth):
         configured_issuer = self.identity_provider_config.oidc_issuer_url
         if not isinstance(issuer, str) or issuer.rstrip("/") != configured_issuer.rstrip("/"):
             raise AuthFailed(self, "The OIDC discovery issuer does not match the configured issuer.")
-        if "?" in issuer or "#" in issuer or not issuer.startswith("https://"):
+        if "?" in issuer or "#" in issuer or not issuer.lower().startswith("https://"):
             raise AuthFailed(self, "The sign-in provider returned an invalid issuer URL.")
         if not isinstance(document.get(AUTHORIZATION_RESPONSE_ISS_SUPPORTED, False), bool):
             raise AuthFailed(self, "The sign-in provider returned invalid issuer support metadata.")

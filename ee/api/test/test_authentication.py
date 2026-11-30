@@ -1505,6 +1505,8 @@ class TestOIDCAuthentication(APILicensedTest):
             ("mismatch", "https://idp.example.com", "https://other.example.com", False),
             ("configured_trailing_slash", "https://idp.example.com/", "https://idp.example.com", True),
             ("discovered_trailing_slash", "https://idp.example.com", "https://idp.example.com/", True),
+            ("uppercase_https_scheme", "HTTPS://idp.example.com", "HTTPS://idp.example.com", True),
+            ("mixed_case_https_scheme", "Https://idp.example.com", "Https://idp.example.com", True),
         ]
     )
     def test_oidc_checks_discovery_issuer(self, _name, configured_issuer, discovered_issuer, accepted):
