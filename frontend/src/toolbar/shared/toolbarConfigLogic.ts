@@ -470,7 +470,7 @@ export const toolbarConfigLogic = kea<toolbarConfigLogicType>([
                 posthog: undefined,
             }
 
-            localStorage.setItem(LOCALSTORAGE_KEY, JSON.stringify(toolbarParams))
+            persistBestEffort(LOCALSTORAGE_KEY, JSON.stringify(toolbarParams))
 
             // Persist OAuth tokens separately so they survive posthog-js overwriting LOCALSTORAGE_KEY
             // when re-launching from a URL hash.
@@ -478,7 +478,7 @@ export const toolbarConfigLogic = kea<toolbarConfigLogicType>([
             // injecting a malicious uiHost via crafted hash params and silently exfiltrating
             // stored tokens to their domain.
             if (values.accessToken) {
-                localStorage.setItem(
+                persistBestEffort(
                     OAUTH_LOCALSTORAGE_KEY,
                     JSON.stringify({
                         accessToken: values.accessToken,
@@ -671,6 +671,18 @@ type TokenActions = {
 type SessionValues = { accessToken: string | null; project: ToolbarProject | null }
 type CheckActions = TokenActions & {
     openUiHostConfigModal: () => void
+}
+
+/**
+ * The storage belongs to the customer's site and can be full. A failed write only costs a sign-in after a reload,
+ * so it must not throw into the token refresh or code exchange that dispatched the state change.
+ */
+function persistBestEffort(key: string, value: string): void {
+    try {
+        localStorage.setItem(key, value)
+    } catch (error) {
+        toolbarLogger.warn('config', 'Could not persist toolbar state to localStorage', { key, error: String(error) })
+    }
 }
 
 /** Restore OAuth tokens from a separate localStorage key that survives posthog-js overwrites. */
