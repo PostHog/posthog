@@ -115,6 +115,12 @@ class TestRows:
                 ],
             ),
             (
+                "datasets_envelope",
+                "datasets",
+                {"datasets": [{"name": "employee", "label": "Employee"}]},
+                [{"name": "employee", "label": "Employee"}],
+            ),
+            (
                 "deduction_type_without_id_is_skipped",
                 "benefit_deduction_types",
                 [{"deductionTypeName": "No id", "subTypes": [{"id": 3}]}, {"id": 1}],
@@ -403,6 +409,17 @@ class TestEmployeeFanout:
         assert result.raised is None
         assert result.rows == [expected]
         assert result.paths[0] == "/api/gateway.php/acme/v1/employees/directory"
+
+    def test_training_not_found_fails_the_sync(self) -> None:
+        # BambooHR documents this 404 as a bad request url, so ignoring it would hide a wrong path
+        # behind a table that syncs with no rows.
+        result = _driver().run(
+            "employee_trainings",
+            [ScriptedResponse(json={"employees": [{"id": "7"}]}), ScriptedResponse(status=404, json={})],
+        )
+
+        assert result.raised is not None
+        assert result.rows == []
 
 
 class TestStaticEndpointParams:

@@ -17,8 +17,9 @@ DataShape = Literal["list", "dict", "object"]
 #   "ats_applications" — the ATS applications envelope (``paginationComplete`` + ``nextPageUrl``)
 #   "page_links"       — ``page`` query param, taken from the ``_links.next.href`` object the
 #                        newer ``/api/v1`` collection endpoints return
-#   "next_page"        — ``page`` query param, taken from the ``pagination.next_page`` URL of the
-#                        custom reports endpoint
+#   "next_page"        — ``page`` query param, bounded by ``pagination.current_page`` and
+#                        ``total_pages`` of the custom reports endpoint, with the page number of
+#                        ``pagination.next_page`` as the fallback
 PaginationStyle = Literal["links", "single", "page_number", "ats_applications", "page_links", "next_page"]
 
 # The employee-table history endpoints group their rows under a map of employee id, and only that
@@ -116,16 +117,6 @@ _EMPLOYEE_GOALS_FANOUT = DependentEndpointConfig(
     parent_field_renames={"id": EMPLOYEE_TABLE_EMPLOYEE_ID},
     # Closed goals are left out unless the filter asks for every status.
     child_params={"filter": "status-all"},
-)
-
-_EMPLOYEE_TRAININGS_FANOUT = DependentEndpointConfig(
-    parent_name="employees",
-    resolve_param="employeeId",
-    resolve_field="id",
-    include_from_parent=["id"],
-    parent_field_renames={"id": EMPLOYEE_TABLE_EMPLOYEE_ID},
-    # An employee removed between the directory listing and the training fetch is not a failure.
-    child_response_actions=[{"status_code": 404, "action": "ignore", "message": None}],
 )
 
 # The defaults narrow the funnel to open positions and active applications, which would leave
@@ -428,7 +419,7 @@ BAMBOOHR_ENDPOINTS: dict[str, BambooHREndpointConfig] = {
         path="v1/training/record/employee/{employeeId}",
         data_shape="dict",
         primary_keys=[EMPLOYEE_TABLE_EMPLOYEE_ID, "id"],
-        fanout=_EMPLOYEE_TRAININGS_FANOUT,
+        fanout=_EMPLOYEE_FANOUT,
     ),
     "custom_reports": BambooHREndpointConfig(
         name="custom_reports",
