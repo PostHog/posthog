@@ -173,13 +173,10 @@ export function SourceFilterModal({
                                     </div>
                                 )}
                             </div>
-                            <LemonField
-                                name="expression"
-                                label="Filter"
-                                help="Applies from the next sync. Reports already in your inbox stay."
-                            >
-                                {({ value, onChange }) => (
-                                    <>
+                            <div className="flex flex-col gap-2">
+                                {/* The text area stays the field's only child, so the label keeps its `for` link to it. */}
+                                <LemonField name="expression" label="Filter">
+                                    {({ value, onChange }) => (
                                         <LemonTextArea
                                             ref={textAreaRef}
                                             className="font-mono text-xs"
@@ -191,15 +188,18 @@ export function SourceFilterModal({
                                             placeholder={catalog.starter_expressions[0]}
                                             data-attr="signal-source-filter-expression"
                                         />
-                                        {invalidExpressionSpan && (
-                                            <SourceFilterErrorLocation
-                                                expression={sourceFilter.expression}
-                                                span={invalidExpressionSpan}
-                                            />
-                                        )}
-                                    </>
+                                    )}
+                                </LemonField>
+                                {invalidExpressionSpan && (
+                                    <SourceFilterErrorLocation
+                                        expression={sourceFilter.expression}
+                                        span={invalidExpressionSpan}
+                                    />
                                 )}
-                            </LemonField>
+                                <div className="text-xs text-secondary">
+                                    Applies from the next sync. Reports already in your inbox stay.
+                                </div>
+                            </div>
                         </div>
                         {catalog.preview_supported && (
                             <div className="min-w-0 flex-1 @3xl:border-l @3xl:pl-4">

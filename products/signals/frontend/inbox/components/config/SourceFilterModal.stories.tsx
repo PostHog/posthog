@@ -1,4 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react'
+import { within } from '@testing-library/dom'
 
 import { FEATURE_FLAGS } from 'lib/constants'
 
@@ -10,6 +11,8 @@ import type {
     SourceFilterPreviewResponseApi,
     SourceFilterValidateResponseApi,
 } from 'products/signals/frontend/generated/api.schemas'
+
+import { expect } from 'storybook/test'
 
 import { SignalSourceConfig, SignalSourceProduct, SignalSourceType } from '../../types'
 import { SourceFilterModal } from './SourceFilterModal'
@@ -219,5 +222,10 @@ export const InvalidFilter: Story = {
     ],
     parameters: {
         testOptions: { waitForSelector: '.SourceFilterErrorLocation__mark', snapshotBrowsers: [] },
+    },
+    play: async () => {
+        // The modal renders in a portal, outside the story canvas.
+        const filter = await within(document.body).findByLabelText('Filter', { selector: 'textarea' })
+        await expect(filter).toHaveValue(MISTYPED_EXPRESSION)
     },
 }
