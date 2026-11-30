@@ -98,11 +98,28 @@ def _refresh_slot_key(integration_id: int, slack_channel_id: str) -> str:
     return f"slack_app_channel_metadata:{integration_id}:{slack_channel_id}"
 
 
-def _clear_stored_description(slack_workspace_id: str, slack_channel_id: str) -> None:
+def clear_stored_description(slack_workspace_id: str, slack_channel_id: str) -> None:
     """Forget a channel's description and keep its approval, so the organization stops reading a channel it can't."""
     SlackChannel.objects.filter(slack_workspace_id=slack_workspace_id, slack_channel_id=slack_channel_id).exclude(
         topic="", purpose="", owner_groups=[]
     ).update(topic="", purpose="", owner_groups=[])
+
+
+def apply_channel_lifecycle_event(slack_workspace_id: str, slack_channel_id: str, event_type: str) -> None:
+    """Record a Slack `channel_archive`, `channel_unarchive`, `channel_deleted` or `channel_shared` event.
+
+    A deleted or newly shared channel loses its description now, because the organization must not keep reading
+    it until the next refresh.
+    """
+    rows = SlackChannel.objects.filter(slack_workspace_id=slack_workspace_id, slack_channel_id=slack_channel_id)
+    if event_type == "channel_archive":
+        rows.update(archived_at=timezone.now())
+    elif event_type == "channel_unarchive":
+        rows.update(archived_at=None)
+    elif event_type == "channel_deleted":
+        rows.update(archived_at=timezone.now(), topic="", purpose="", owner_groups=[])
+    elif event_type == "channel_shared":
+        clear_stored_description(slack_workspace_id, slack_channel_id)
 
 
 def schedule_channel_metadata_refresh(
@@ -128,7 +145,7 @@ def schedule_channel_metadata_refresh(
             return
         if is_ext_shared:
             # The event already says the channel is shared, so a description stored while it was public goes now.
-            _clear_stored_description(integration.integration_id or "", slack_channel_id)
+            clear_stored_description(integration.integration_id or "", slack_channel_id)
             return
         # The task module imports this one, so a module-level import here would be circular.
         from products.slack_app.backend.tasks import refresh_slack_channel_metadata  # noqa: PLC0415
@@ -152,21 +169,28 @@ def refresh_channel_metadata(slack: SlackIntegration, *, slack_workspace_id: str
     """Store the channel's topic, purpose and owner groups. Returns whether it stored them.
 
     Only public channels that are not shared beyond this workspace qualify, because their context page is
-    readable by the whole organization.
+    readable by the whole organization. A channel that turned the notes off is not read at all, and an archived
+    one keeps the description it had.
     """
+    channel_row = SlackChannel.objects.filter(slack_workspace_id=slack_workspace_id, slack_channel_id=slack_channel_id)
+    if channel_row.filter(context_opted_out_at__isnull=False).exists():
+        return False
     lookup = lookup_channel_info(slack, slack_channel_id)
     channel = lookup.channel
     if channel is None:
         if lookup.error in ACCESS_LOST_ERRORS:
             # The day's slot stays taken: asking again tomorrow is soon enough for a channel the app can't read.
-            _clear_stored_description(slack_workspace_id, slack_channel_id)
+            clear_stored_description(slack_workspace_id, slack_channel_id)
         else:
             # A rate limit or a network error: let a mention try again after a short wait, not on the next message.
             cache.set(_refresh_slot_key(slack.integration.id, slack_channel_id), 1, timeout=LOOKUP_RETRY_SECONDS)
         return False
     if not channel.get("is_channel") or channel.get("is_private") or is_shared_channel(channel):
         # A channel that was public can turn private or shared, so its old description must not stay readable.
-        _clear_stored_description(slack_workspace_id, slack_channel_id)
+        clear_stored_description(slack_workspace_id, slack_channel_id)
+        return False
+    if channel.get("is_archived"):
+        channel_row.filter(archived_at__isnull=True).update(archived_at=timezone.now())
         return False
 
     # Slack escapes &, < and > in this text. Tags are read before unescaping, so an escaped `&lt;` cannot form one.
@@ -189,6 +213,7 @@ def refresh_channel_metadata(slack: SlackIntegration, *, slack_workspace_id: str
             "purpose": html.unescape(raw_purpose),
             "owner_groups": [dataclasses.asdict(group) for group in groups],
             "description_refreshed_at": timezone.now(),
+            "archived_at": None,
         },
     )
     if not lookup_answered:

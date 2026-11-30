@@ -20,6 +20,7 @@ from products.slack_app.backend.api import (
     send_region_proxy_request,
 )
 from products.slack_app.backend.feature_flags import is_slack_app_channel_context_enabled
+from products.slack_app.backend.logic.channel_context_enrollment import enroll_channel
 from products.slack_app.backend.logic.interview_recruitment import (
     FrustrationInviteRequest,
     linked_posthog_user,
@@ -85,11 +86,11 @@ def refresh_slack_channel_metadata(*, team_id: int, integration_id: int, slack_c
         return
     if not is_slack_app_channel_context_enabled(integration):
         return
-    refresh_channel_metadata(
-        SlackIntegration(integration, source="slack_app_channel_metadata"),
-        slack_workspace_id=integration.integration_id,
-        slack_channel_id=slack_channel_id,
-    )
+    slack = SlackIntegration(integration, source="slack_app_channel_metadata")
+    if refresh_channel_metadata(
+        slack, slack_workspace_id=integration.integration_id, slack_channel_id=slack_channel_id
+    ):
+        enroll_channel(slack, integration, slack_channel_id)
 
 
 @shared_task(ignore_result=True)
