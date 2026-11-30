@@ -93,6 +93,7 @@ def respond(http: MagicMock, bodies: list[dict[str, Any]], statuses: list[int] |
         ("webhooks", {"has_more": True}, "https://api.paymongo.com/v1/webhooks", "after"),
         ("payouts", {"pagination": {"next_cursor": "pay_1"}}, "https://api.paymongo.com/v1/payouts", "after"),
         ("invoices", {"has_more": True}, "https://invoices-api.paymongo.com/v1/invoices", "starting_after"),
+        ("subscription_plans", {"has_more": True}, "https://api.paymongo.com/v1/subscriptions/plans", "after"),
     ],
 )
 def test_pagination_auth_normalization_and_checkpoint(
@@ -212,33 +213,78 @@ def test_broken_pagination_fails_instead_of_looping_or_truncating(
         list(pull_rows("fake", source_inputs(), manager))
 
 
-@pytest.mark.parametrize("has_more", [False, True])
-def test_links_use_new_api_and_reject_truncation(has_more: bool) -> None:
-    result = driver().run(
-        "links",
-        [
-            ScriptedResponse(
-                json={"data": [{"id": "link_one", "created_at": "2026-01-01T00:00:00Z"}], "has_more": has_more}
-            )
-        ],
-    )
+@pytest.mark.parametrize("has_more", [False, True, None])
+@pytest.mark.parametrize(
+    "name,url",
+    [("links", "https://api.paymongo.com/v1/payment_links"), ("customers", "https://api.paymongo.com/v1/customers")],
+)
+def test_single_page_lists_reject_truncation(name: str, url: str, has_more: bool | None) -> None:
+    body: dict[str, Any] = {"data": [{"id": "row_one", "created_at": 1700000000}]}
+    if has_more is not None:
+        body["has_more"] = has_more
+    result = driver().run(name, [ScriptedResponse(json=body)])
     if has_more:
         assert isinstance(result.raised, ValueError)
-        assert "more payment links" in str(result.raised)
+        assert "documented list API" in str(result.raised)
     else:
         assert result.raised is None
-        assert result.rows[0]["id"] == "link_one"
-    assert result.urls == ["https://api.paymongo.com/v1/payment_links"]
+        assert result.rows == [{"id": "row_one", "created_at": datetime.fromtimestamp(1700000000, UTC)}]
+    assert result.urls == [url]
+
+
+def ledger_page(*identifiers: str) -> list[dict[str, Any]]:
+    return [
+        {"id": identifier, "object": "ledger_transaction", "created_at": "2026-01-01T00:00:00Z", "ledger_entries": []}
+        for identifier in identifiers
+    ]
+
+
+@pytest.mark.parametrize("last_page_size", [0, 3])
+def test_ledger_transactions_walk_bare_arrays_until_short_page(last_page_size: int) -> None:
+    full = ledger_page(*(f"ltx_{index}" for index in range(10)))
+    second = ledger_page(*(f"ltx_{index}" for index in range(10, 20)))
+    last = ledger_page(*(f"ltx_last_{index}" for index in range(last_page_size)))
+    first = driver().run("ledger_transactions", [ScriptedResponse(json=full), ScriptedResponse(json=second)])
+    assert [item["id"] for item in first.rows] == [item["id"] for item in full + second]
+    assert first.raised is not None
+    assert first.queries[1] == {"per_page": ("10",), "after": ("ltx_9",)}
+    saved = first.final_state
+    assert isinstance(saved, PaymongoResumeConfig)
+    assert saved.paginator_state == {"cursor": "ltx_9"}
+    resumed = driver().run("ledger_transactions", [ScriptedResponse(json=last)], resume_state=saved)
+    assert resumed.raised is None
+    assert [item["id"] for item in resumed.rows] == [item["id"] for item in last]
+    assert resumed.rows[:1] == last[:1]
+    assert first.urls[0].split("?")[0] == "https://api.paymongo.com/v1/ledger_transactions"
+    assert first.queries[0] == {"per_page": ("10",)}
+    assert resumed.queries == [{"per_page": ("10",), "after": ("ltx_9",)}]
 
 
 @pytest.mark.parametrize(
-    "status,schema,valid,message",
+    "bodies,message",
     [
-        (403, None, True, None),
-        (403, "payouts", False, "permissions"),
+        ([ledger_page(*["ltx_same"] * 10)] * 2, "repeated"),
+        ([{"data": ledger_page("ltx_one")}], "list response"),
     ],
 )
-def test_credential_probe_status_mapping(status: int, schema: str | None, valid: bool, message: str | None) -> None:
+def test_ledger_transactions_fail_on_broken_pagination_or_shape(bodies: list[Any], message: str) -> None:
+    result = driver().run("ledger_transactions", [ScriptedResponse(json=body) for body in bodies])
+    assert isinstance(result.raised, ValueError)
+    assert message in str(result.raised)
+
+
+@pytest.mark.parametrize(
+    "status,schema,valid,message,query",
+    [
+        (403, None, True, None, {"limit": ("1",)}),
+        (403, "payouts", False, "permissions", {"limit": ("1",)}),
+        (200, "ledger_transactions", True, None, {"per_page": ("1",)}),
+        (200, "customers", True, None, {}),
+    ],
+)
+def test_credential_probe_status_mapping(
+    status: int, schema: str | None, valid: bool, message: str | None, query: dict[str, tuple[str, ...]]
+) -> None:
     with scripted_network([ScriptedResponse(status=status, json={"data": []})]) as network:
         result, error = PaymongoClient("fake").validate_credentials(schema)
     assert result is valid
@@ -246,7 +292,7 @@ def test_credential_probe_status_mapping(status: int, schema: str | None, valid:
         assert error is not None and message in error
     else:
         assert error is None
-    assert network.requests_log[0].param("limit") == "1"
+    assert network.requests_log[0].query == query
 
 
 @pytest.mark.parametrize("status", [401, 403, 429, 500])

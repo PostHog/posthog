@@ -11356,12 +11356,12 @@ Today (8): `invoices`, `links`, `payments`, `payout_transactions`, `payouts`, `r
 Diffed against: <https://docs.paymongo.com/llms.txt>
 
 - [x] `Payout Transactions (GET /v1/payouts/{id}/transactions)` — reconcile payouts against payments, refunds, disputes, and other settlement entries (high)
-- [ ] `Net Revenue (GET /v2/analytics/net_revenue; GET /v2/analytics/net_revenue_breakdown)` — measure revenue after fees, taxes, disputes, and adjustments (high)
+- [ ] `Net Revenue (GET /v2/analytics/net_revenue; GET /v2/analytics/net_revenue_breakdown)` — measure revenue after fees, taxes, disputes, and adjustments (high) Skipped: the current PayMongo API reference documents no analytics endpoint; net revenue is a dashboard report only.
 - [x] `Subscriptions (GET /v1/subscriptions)` — measure recurring revenue, subscription growth, and churn (high)
 - [x] `Invoices (GET /v1/invoices)` — track unpaid, overdue, and paid invoices for receivables analysis (high)
-- [ ] `Customers (GET /v1/customers)` — analyze customer cohorts and connect customer records to subscription activity (medium)
-- [ ] `Subscription Plans (GET /v1/subscriptions/plans)` — compare subscription pricing, billing intervals, and plan performance (medium)
-- [ ] `Ledger Transactions (GET /v1/ledger_transactions)` — analyze accounting transactions and their debit and credit entries (medium)
+- [x] `Customers (GET /v1/customers)` — analyze customer cohorts and connect customer records to subscription activity (medium)
+- [x] `Subscription Plans (GET /v1/subscriptions/plans)` — compare subscription pricing, billing intervals, and plan performance (medium)
+- [x] `Ledger Transactions (GET /v1/ledger_transactions)` — analyze accounting transactions and their debit and credit entries (medium)
 - [ ] `Ledger Accounts (GET /v1/ledger_accounts)` — group ledger activity by account and compare account balances (medium)
 - [ ] `Fraud Scores (GET /v1/fraud/scores)` — compare fraud risk scores with payment outcomes and refunds (medium)
 - [ ] `Customer Payment Methods (GET /v1/customers/{id}/payment_methods)` — analyze saved payment methods and customer payment preferences (medium)

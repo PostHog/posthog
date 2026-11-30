@@ -36,6 +36,9 @@ if TYPE_CHECKING:
     from products.warehouse_sources.sources.sdk import HogFunctionTemplateDC
 
 
+PROBE_PARAMS: dict[str, dict[str, int]] = {"single": {}, "ledger": {"per_page": 1}}
+
+
 @frozen
 class PaymongoResumeConfig:
     paginator_state: dict[str, Any] | None = None
@@ -61,6 +64,23 @@ class PaymongoCursorPaginator(JSONResponseCursorPaginator):
             raise ValueError("PayMongo repeated a pagination cursor. The sync cannot continue safely.")
 
 
+class PaymongoLedgerPaginator(JSONResponseCursorPaginator):
+    # Ledger lists return a bare array with no has_more flag, so a short page is the last one.
+    def __init__(self) -> None:
+        super().__init__(cursor_param="after")
+
+    def update_state(self, response: Response, data: list[Any] | None = None) -> None:
+        rows = data or []
+        if len(rows) < PAGE_SIZE:
+            self._has_next_page = False
+            return
+        cursor = rows[-1].get("id")
+        if not cursor or cursor == self._cursor_value:
+            raise ValueError("PayMongo repeated a pagination cursor. The sync cannot continue safely.")
+        self._cursor_value = cursor
+        self._has_next_page = True
+
+
 def normalize_row(item: dict[str, Any]) -> dict[str, Any]:
     row = flatten_jsonapi(item, relationships_as_ids=False)
     row.pop("secret_key", None)
@@ -74,7 +94,7 @@ def get_resource(name: str) -> EndpointResource:
     settings = schema_for_resource(ENDPOINTS, name)
     endpoint: Endpoint = {"path": settings.path, "data_selector": "data", "data_selector_required": True}
     if settings.pagination == "single":
-        # Payment Links documents no cursor; fail instead of silently importing a partial collection.
+        # These lists document no cursor; fail instead of silently importing a partial collection.
         endpoint["paginator"] = "single_page"
         endpoint["response_actions"] = [
             {
@@ -82,7 +102,7 @@ def get_resource(name: str) -> EndpointResource:
                 "json_field": "has_more",
                 "json_values": [True],
                 "action": "raise",
-                "message": "PayMongo returned more payment links than its documented list API can retrieve.",
+                "message": f"PayMongo returned more {name} rows than its documented list API can retrieve.",
             }
         ]
     elif settings.pagination == "payout":
@@ -92,6 +112,10 @@ def get_resource(name: str) -> EndpointResource:
             "cursor_path": "pagination.next_cursor",
             "cursor_param": "after",
         }
+    elif settings.pagination == "ledger":
+        endpoint["data_selector"] = None
+        endpoint["params"] = {"per_page": PAGE_SIZE}
+        endpoint["paginator"] = PaymongoLedgerPaginator()
     else:
         endpoint["params"] = {"limit": PAGE_SIZE}
         endpoint["paginator"] = PaymongoCursorPaginator(cursor_param=settings.cursor_param)
@@ -245,7 +269,7 @@ class PaymongoClient:
                 "GET",
                 probe.path,
                 base_url=probe.base_url,
-                params={} if probe.pagination == "single" else {"limit": 1},
+                params=PROBE_PARAMS.get(probe.pagination, {"limit": 1}),
             )
             parents = response.json()["data"] if endpoint.parent else []
             if name == "refunds" and parents:
