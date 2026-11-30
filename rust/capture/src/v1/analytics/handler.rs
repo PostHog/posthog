@@ -11,6 +11,7 @@ use super::types::Batch;
 use tracing::Level;
 
 use crate::token::LoggableToken;
+use crate::utils::forwarded_for_for_logs;
 use crate::v1::constants::*;
 use crate::{ctx_log, log_stat_error, router, v1};
 
@@ -132,6 +133,7 @@ fn log_and_return_header_error(
     path: &MatchedPath,
 ) -> v1::Error {
     let token = LoggableToken(bearer_token(headers));
+    let forwarded_for = forwarded_for_for_logs(headers);
     let request_id = raw_header_str(headers, POSTHOG_REQUEST_ID);
     let sdk_info = raw_header_str(headers, POSTHOG_SDK_INFO);
     let attempt = raw_header_str(headers, POSTHOG_ATTEMPT);
@@ -152,6 +154,7 @@ fn log_and_return_header_error(
             content_type = %content_type,
             content_encoding = %content_encoding,
             client_ip = %ip.0,
+            forwarded_for = %forwarded_for,
             method = %method,
             path = %path.as_str(),
             "{}", msg
@@ -166,6 +169,7 @@ fn log_and_return_header_error(
             content_type = %content_type,
             content_encoding = %content_encoding,
             client_ip = %ip.0,
+            forwarded_for = %forwarded_for,
             method = %method,
             path = %path.as_str(),
             "{}", msg

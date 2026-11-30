@@ -1990,6 +1990,7 @@ mod tests {
             request_id: Uuid::new_v4(),
             client_timestamp: server_received_at + skew,
             client_ip: std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            forwarded_for: String::new(),
             raw_query: None,
             method: axum::http::Method::POST,
             path: CAPTURE_V1_PATH,

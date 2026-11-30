@@ -21,6 +21,7 @@ const PERSONAL_API_KEY: &str = "phx_testonlynotarealpersonalkey0001";
 const LEGACY_PERSONAL_API_KEY: &str = "testonly-not-a-real-legacy-personal-key-001";
 const COOKIE_VALUE: &str = "testonlynotarealsessioncookie0001";
 const PROJECT_TOKEN: &str = "phc_TestOnlyProjectToken00000000000000000000000";
+const FORWARDED_FOR: &str = "203.0.113.7, 198.51.100.2, 10.0.0.1";
 
 #[derive(Clone, Default)]
 struct LogBuffer(Arc<Mutex<Vec<u8>>>);
@@ -55,7 +56,7 @@ fn v1_request(uri: &str, authorization: &str) -> axum::http::request::Builder {
         .header("Authorization", authorization)
         .header("Content-Type", "application/json")
         .header("User-Agent", "posthog-rs/1.0.0")
-        .header("X-Forwarded-For", "127.0.0.1")
+        .header("X-Forwarded-For", FORWARDED_FOR)
         .header(POSTHOG_SDK_INFO, "posthog-rs/1.0.0")
         .header(POSTHOG_ATTEMPT, "1")
         .header(POSTHOG_REQUEST_TIMESTAMP, "2025-07-01T11:00:00Z")
@@ -65,7 +66,7 @@ fn with_credentials(request: axum::http::request::Builder) -> axum::http::reques
     request
         .header("Authorization", format!("Bearer {PERSONAL_API_KEY}"))
         .header("Cookie", format!("session={COOKIE_VALUE}"))
-        .header("X-Forwarded-For", "127.0.0.1")
+        .header("X-Forwarded-For", FORWARDED_FOR)
         .header("Content-Type", "application/json")
 }
 
@@ -163,10 +164,18 @@ async fn request_credentials_stay_out_of_logs(
     v1_with_all_headers(CAPTURE_V1_PATH, &format!("Bearer {PROJECT_TOKEN}"))
 )]
 #[tokio::test]
-async fn project_tokens_appear_in_logs(#[case] mode: CaptureMode, #[case] request: Request<Body>) {
+async fn sender_attribution_appears_in_logs(
+    #[case] mode: CaptureMode,
+    #[case] request: Request<Body>,
+) {
     let output = logs_for_request(mode, request).await;
-    assert!(
-        output.contains(&format!("\"token\":\"{PROJECT_TOKEN}\"")),
-        "the project token is missing from the logs:\n{output}"
-    );
+    for field in [
+        format!("\"token\":\"{PROJECT_TOKEN}\""),
+        format!("\"forwarded_for\":\"{FORWARDED_FOR}\""),
+    ] {
+        assert!(
+            output.contains(&field),
+            "{field} is missing from the logs:\n{output}"
+        );
+    }
 }
