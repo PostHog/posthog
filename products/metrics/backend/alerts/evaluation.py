@@ -30,6 +30,7 @@ This reads and decides. It writes only the read floors, which a retried attempt 
 behind, so it makes the same decisions. The platform records the outcomes in its own activity.
 """
 
+import sys
 import json
 import math
 import time
@@ -279,13 +280,20 @@ def _evaluate_admitted(
         pending.append(_Read(check=check, config=config, at=at))
 
     observed: dict[int, _Observed] = {}
+    reads: dict[str, datetime] = {}
 
     def observe(index: int, timeout_seconds: float) -> None:
         observed[index] = _observe(team, pending[index], timeout_seconds)
 
+    def decide(started: StartedQuery) -> None:
+        read = pending[started.index]
+        decided.append(_decide(team, read, started, observed.pop(started.index, None), now=cutoff, reach=reach))
+        reads[str(read.check.id)] = read.at
+
     run = run_queries(
         len(pending),
         observe,
+        decide,
         pool=pool,
         team_id=team.id,
         concurrency=settings.ALERTS_PLATFORM_METRICS_QUERIES_PER_BATCH,
@@ -297,11 +305,6 @@ def _evaluate_admitted(
     # One write for the batch rather than one per query, because queries that read the same metric
     # would otherwise contend for its row and drop counts on the lock timeout.
     record_promql_queries(team, [pending[started.index].config.query for started in run.started])
-    reads: dict[str, datetime] = {}
-    for started in run.started:
-        read = pending[started.index]
-        decided.append(_decide(team, read, started, observed.get(started.index), now=cutoff, reach=reach))
-        reads[str(read.check.id)] = read.at
     evaluation = _collect(
         decided,
         team_id=team.id,
@@ -604,7 +607,8 @@ def _announced(check: PlatformAlertCheckInput, key: str) -> bool:
 
 def _grouping_key_of(labels: dict[str, str]) -> str:
     """The instance key for one group's label values."""
-    return bounded_grouping_key(json.dumps(labels, sort_keys=True, separators=(",", ":")))
+    # Interned, so the breaching sets of a long evaluation window share one string per group.
+    return sys.intern(bounded_grouping_key(json.dumps(labels, sort_keys=True, separators=(",", ":"))))
 
 
 def _evaluation_key(check: PlatformAlertCheckInput, now: datetime) -> str:
