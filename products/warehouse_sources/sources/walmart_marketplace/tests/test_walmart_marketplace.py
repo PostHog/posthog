@@ -86,9 +86,12 @@ def test_orders_walk_each_fulfillment_type_and_window_and_keep_the_filters_on_cu
     assert [row["purchaseOrderId"] for row in result.rows] == ["PO-1", "PO-2"]
     assert result.saved_states[:2] == [
         WalmartResumeConfig(
-            "SellerFulfilled", watermark.isoformat(), cursor, window_end=(watermark + timedelta(days=1)).isoformat()
+            ship_node_type="SellerFulfilled",
+            window_start=watermark.isoformat(),
+            next_cursor=cursor,
+            window_end=(watermark + timedelta(days=1)).isoformat(),
         ),
-        WalmartResumeConfig("SellerFulfilled", (watermark + timedelta(days=1)).isoformat()),
+        WalmartResumeConfig(ship_node_type="SellerFulfilled", window_start=(watermark + timedelta(days=1)).isoformat()),
     ]
 
 
@@ -121,7 +124,7 @@ def test_orders_split_a_crowded_window_and_skip_a_refused_fulfillment_type() -> 
     result = _driver().run(
         "orders",
         script,
-        resume_state=WalmartResumeConfig("SellerFulfilled", window_start.isoformat()),
+        resume_state=WalmartResumeConfig(ship_node_type="SellerFulfilled", window_start=window_start.isoformat()),
         incremental_field="orderDate",
         should_use_incremental_field=False,
     )
@@ -145,7 +148,10 @@ def test_orders_resume_from_the_saved_fulfillment_type_window_and_cursor() -> No
         "orders",
         route({"/v3/token": [TOKEN], "/v3/orders": [_orders("PO-9"), NOT_FOUND]}),
         resume_state=WalmartResumeConfig(
-            "3PLFulfilled", window_start.isoformat(), "?soIndex=7&poIndex=7", window_end=window_end.isoformat()
+            ship_node_type="3PLFulfilled",
+            window_start=window_start.isoformat(),
+            next_cursor="?soIndex=7&poIndex=7",
+            window_end=window_end.isoformat(),
         ),
         incremental_field="orderDate",
         should_use_incremental_field=False,

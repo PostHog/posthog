@@ -1,7 +1,6 @@
 import time
 import uuid
 import itertools
-import dataclasses
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -16,6 +15,7 @@ from products.warehouse_sources.sources.sdk import (
     coerce_date,
     format_datetime,
     from_epoch,
+    frozen,
     make_tracked_session,
     parse_datetime_value,
     raise_for_retryable_status,
@@ -42,7 +42,7 @@ REQUEST_TIMEOUT_SECONDS = 120
 PROBE_TIMEOUT_SECONDS = 10
 
 
-@dataclasses.dataclass
+@frozen
 class WalmartResumeConfig:
     # Orders: the fulfillment type and the window to continue from.
     ship_node_type: str | None = None
@@ -222,10 +222,13 @@ def _order_rows(
             for rows, next_cursor, _ in itertools.chain([first_page], pages):
                 if next_cursor:
                     next_state = WalmartResumeConfig(
-                        node_type, window_start.isoformat(), next_cursor, window_end=window_end.isoformat()
+                        ship_node_type=node_type,
+                        window_start=window_start.isoformat(),
+                        next_cursor=next_cursor,
+                        window_end=window_end.isoformat(),
                     )
                 else:
-                    next_state = WalmartResumeConfig(node_type, window_end.isoformat())
+                    next_state = WalmartResumeConfig(ship_node_type=node_type, window_start=window_end.isoformat())
                 manager.save_state(next_state)
                 if rows:
                     yield rows
