@@ -30,7 +30,9 @@ export function InsightActorsQueryOptions({ setQuery, query }: InsightActorsQuer
         // Option values can be arrays or numbers, so each option is keyed by its position.
         return (
             <>
-                {cleanedInsightActorsQueryOptions(insightActorsQueryOptions, query).map(([key, options]) => {
+                {cleanedInsightActorsQueryOptions(insightActorsQueryOptions, query).map(([key, rawOptions]) => {
+                    // The same cast the Lemon select makes: every option kind carries a label and a value.
+                    const options = rawOptions as { label: React.ReactNode; value: unknown }[]
                     const current = isKeyOf(key, query) && !Array.isArray(query[key]) ? query[key] : null
                     const selectedIndex = options.findIndex((option) => objectsEqual(option.value, current))
                     return (

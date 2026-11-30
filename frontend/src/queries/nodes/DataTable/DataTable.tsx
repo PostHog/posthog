@@ -405,7 +405,7 @@ export function DataTable({
                                   columnFeatures,
                                   columnsInQuery,
                                   columnsInLemonTable,
-                                  sortable,
+                                  sortable: !!sortable,
                                   setSorting,
                                   orderByForKey,
                               })

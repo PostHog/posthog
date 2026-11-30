@@ -29,6 +29,7 @@ export function QuillDataTableColumnMenu({
                         size="icon-xs"
                         aria-label={`Actions for the ${menu.title} column`}
                         tooltip={`Actions for the ${menu.title} column`}
+                        data-attr="table-header-more"
                         className="opacity-60 hover:opacity-100 data-[popup-open]:opacity-100"
                     >
                         <IconEllipsis />

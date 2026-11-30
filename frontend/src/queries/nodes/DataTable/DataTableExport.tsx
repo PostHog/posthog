@@ -157,7 +157,7 @@ export function DataTableExport({
         AccessControlLevel.Editor
     )
 
-    const menuItems = [
+    const allMenuItems: (DataTableExportMenuItem | false)[] = [
         {
             label: 'Export selected columns…',
             onClick: () => setIsColumnsModalOpen(true),
@@ -274,7 +274,8 @@ export function DataTableExport({
                 },
             ],
         },
-    ].filter((item): item is DataTableExportMenuItem => !!item)
+    ]
+    const menuItems = allMenuItems.filter((item): item is DataTableExportMenuItem => !!item)
 
     return (
         <>

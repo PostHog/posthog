@@ -79,7 +79,7 @@ function hogQLForPickedValue(
     groupType: TaxonomicFilterGroupType,
     value: TaxonomicFilterValue,
     includeGroups: boolean
-): string | undefined {
+): string | null | undefined {
     return isActorsQuery(source)
         ? taxonomicPersonFilterToHogQL(groupType, value)
         : includeGroups && isGroupsQuery(source)
