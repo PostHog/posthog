@@ -83,6 +83,21 @@ class TestInitialRequest:
                 datetime(2024, 3, 1, 12, 30),
                 {"limit": "1000", "start_date": "2024-01-16T12:30:00.000Z"},
             ),
+            # Events never change, so the watermark is sent as is, on the feed's own param.
+            (
+                "activity_log_events_triggered_after",
+                "activity_log_events",
+                "event_at",
+                "2024-03-01T12:30:00Z",
+                {"triggered_after": "2024-03-01T12:30:00Z"},
+            ),
+            (
+                "contractor_companies_modified_after",
+                "contractor_companies",
+                "modified_at",
+                datetime(2024, 3, 1, 12, 30, tzinfo=UTC),
+                {"modified_after": "2024-03-01T12:30:00.000Z"},
+            ),
         ]
     )
     def test_incremental_first_request_carries_the_watermark_filter(
@@ -103,6 +118,8 @@ class TestInitialRequest:
             ("issues", "modified_at", {}),
             ("action_timeline_items", "modified_at", {}),
             ("training_course_progress", "modified_at", {"completionStatus": "COMPLETION_STATUS_ALL"}),
+            # Investigation rows carry `modified_at`, but the feed documents no filter on it.
+            ("investigations", "modified_at", {}),
         ]
     )
     def test_full_refresh_endpoint_never_sends_a_watermark(
@@ -350,8 +367,9 @@ class TestSafetyCultureSourceResponse:
         config = SAFETYCULTURE_ENDPOINTS[endpoint]
         assert response.name == endpoint
         assert response.primary_keys == config.primary_keys
-        # The scheduling feed documents no row order, so a resumed run must not skip below its cursor.
-        assert response.sort_mode == (None if endpoint == "schedule_occurrences" else "asc")
+        # These incremental feeds document no row order, so a resumed run must not skip below its cursor.
+        unordered = {"schedule_occurrences", "activity_log_events", "contractor_companies"}
+        assert response.sort_mode == (None if endpoint in unordered else "asc")
         if config.partition_key:
             assert response.partition_mode == "datetime"
             assert response.partition_format == "month"
@@ -381,6 +399,27 @@ class TestSafetyCultureSourceResponse:
                 },
             ),
             ("training_course_progress", {"courseId": "course_1", "userId": "user_1", "progressPercent": 50}),
+            ("investigations", {"investigation_id": "inv_1", "title": "Forklift near miss", "status_title": "Open"}),
+            (
+                "investigation_fields",
+                {"investigation_id": "inv_1", "field_id": "fld_1", "field_instance_id": "fldi_1", "content": "Notes"},
+            ),
+            (
+                "investigation_detail_fields",
+                {
+                    "investigation_id": "inv_1",
+                    "detail_field_id": "dfld_1",
+                    "detail_field_instance_id": "dfldi_1",
+                    "detail_field_type": "site",
+                },
+            ),
+            (
+                "investigation_relationships",
+                {"investigation_id": "inv_1", "resource_type": "ISSUE", "resource_id": "issue_1"},
+            ),
+            ("assets_maintenance", {"asset_id": "asset_1", "plan_id": "plan_1", "service_status": "DUE"}),
+            ("contractor_companies", {"company_id": "company_1", "company_name": "Example Contractors"}),
+            ("contractor_company_members", {"company_id": "company_1", "user_id": "user_1", "user_role": "member"}),
         ]
     )
     def test_join_feed_primary_keys_exist_on_documented_rows(self, endpoint: str, row: dict[str, Any]) -> None:
@@ -394,22 +433,49 @@ class TestSafetyCultureSourceResponse:
 
     @parameterized.expand(
         [
-            ("missing", {"id": "occ_1"}),
-            ("null", {"id": "occ_1", "target_id": None}),
-            ("empty", {"id": "occ_1", "target_id": ""}),
+            ("occurrence_missing", "schedule_occurrences", {"id": "occ_1"}, {"id": "occ_1", "target_id": ""}),
+            (
+                "occurrence_null",
+                "schedule_occurrences",
+                {"id": "occ_1", "target_id": None},
+                {"id": "occ_1", "target_id": ""},
+            ),
+            (
+                "occurrence_empty",
+                "schedule_occurrences",
+                {"id": "occ_1", "target_id": ""},
+                {"id": "occ_1", "target_id": ""},
+            ),
+            (
+                "asset_maintenance_missing_plan",
+                "assets_maintenance",
+                {"asset_id": "asset_1"},
+                {"asset_id": "asset_1", "plan_id": ""},
+            ),
         ]
     )
-    def test_schedule_occurrence_without_a_target_gets_a_mergeable_key(self, _name: str, row: dict[str, Any]) -> None:
-        # A null merge key never matches, so every incremental sync would add the row again.
-        result = _driver().run("schedule_occurrences", [_response([row])])
+    def test_row_without_an_optional_key_field_gets_a_mergeable_key(
+        self, _name: str, endpoint: str, row: dict[str, Any], expected: dict[str, Any]
+    ) -> None:
+        # A null merge key never matches, so every merge would add the row again.
+        result = _driver().run(endpoint, [_response([row])])
 
-        assert result.rows == [{"id": "occ_1", "target_id": ""}]
+        assert result.rows == [expected]
 
     def test_incremental_endpoints_match_documented_modified_after_support(self) -> None:
-        # Only these feeds document a server-side filter on a column their rows carry: four
-        # `modified_after` feeds on `modified_at`, and schedule occurrences' `start_date` on `due_time`.
+        # Only these feeds document a server-side filter on a column their rows carry: five
+        # `modified_after` feeds on `modified_at`, schedule occurrences' `start_date` on `due_time`, and
+        # activity log events' `triggered_after` on `event_at`.
         # action_assignees, action_timeline_items and training_course_progress accept a modified filter,
         # but their rows carry no modified time for the watermark.
         # Flipping any other endpoint to incremental would ship a full-refresh-cost "incremental" sync.
         incremental = {name for name, config in SAFETYCULTURE_ENDPOINTS.items() if config.supports_incremental}
-        assert incremental == {"inspections", "inspection_items", "templates", "actions", "schedule_occurrences"}
+        assert incremental == {
+            "inspections",
+            "inspection_items",
+            "templates",
+            "actions",
+            "schedule_occurrences",
+            "activity_log_events",
+            "contractor_companies",
+        }
