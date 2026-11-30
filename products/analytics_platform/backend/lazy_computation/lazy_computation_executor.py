@@ -619,6 +619,15 @@ def is_non_retryable_error(error: Exception) -> bool:
     return False
 
 
+def _has_clickhouse_error_code(error: BaseException, code: int) -> bool:
+    current: BaseException | None = error
+    while current is not None:
+        if isinstance(current, ServerException) and current.code == code:
+            return True
+        current = current.__cause__
+    return False
+
+
 # ClickHouse MEMORY_LIMIT_EXCEEDED. Surfaced on the result so callers can react to an OOM
 # (e.g. cap a high-cardinality team's future inserts) instead of parsing error text.
 MEMORY_LIMIT_EXCEEDED_CODE = 241
@@ -626,32 +635,17 @@ MEMORY_LIMIT_EXCEEDED_CODE = 241
 
 def is_memory_limit_error(error: Exception) -> bool:
     """True if the error (or any wrapped cause) is a ClickHouse MEMORY_LIMIT_EXCEEDED."""
-    current: BaseException | None = error
-    while current is not None:
-        if isinstance(current, ServerException) and current.code == MEMORY_LIMIT_EXCEEDED_CODE:
-            return True
-        current = current.__cause__
-    return False
+    return _has_clickhouse_error_code(error, MEMORY_LIMIT_EXCEEDED_CODE)
 
 
 def is_capacity_rejected_error(error: Exception) -> bool:
     """True if the error (or any wrapped cause) is a ClickHouse TOO_MANY_SIMULTANEOUS_QUERIES."""
-    current: BaseException | None = error
-    while current is not None:
-        if isinstance(current, ServerException) and current.code == TOO_MANY_SIMULTANEOUS_QUERIES_CODE:
-            return True
-        current = current.__cause__
-    return False
+    return _has_clickhouse_error_code(error, TOO_MANY_SIMULTANEOUS_QUERIES_CODE)
 
 
 def is_timeout_error(error: Exception) -> bool:
     """True if the error (or any wrapped cause) is a ClickHouse TIMEOUT_EXCEEDED."""
-    current: BaseException | None = error
-    while current is not None:
-        if isinstance(current, ServerException) and current.code == TIMEOUT_EXCEEDED_CODE:
-            return True
-        current = current.__cause__
-    return False
+    return _has_clickhouse_error_code(error, TIMEOUT_EXCEEDED_CODE)
 
 
 class LazyComputationTable(StrEnum):
