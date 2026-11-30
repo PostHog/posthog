@@ -1,8 +1,11 @@
 import { IconWarning } from '@posthog/icons'
 
+import { LemonButton } from 'lib/lemon-ui/LemonButton'
+import { LemonDropdown } from 'lib/lemon-ui/LemonDropdown'
 import { Link } from 'lib/lemon-ui/Link'
 import { urls } from 'scenes/urls'
 
+import { WarehouseSyncWarningList } from '~/queries/nodes/DataNode/WarehouseSyncWarningList'
 import { trimRedundantTail, warehouseSyncWarnings } from '~/queries/nodes/DataNode/warehouseSyncWarnings'
 import {
     AccessControlFilterWarning,
@@ -18,11 +21,11 @@ function syncWarningText(warning: DataWarehouseSyncWarning): string {
 }
 
 export function QueryTrustNotice({ warnings }: { warnings?: HogQLQueryResponse['warnings'] }): JSX.Element | null {
-    const syncWarnings = warehouseSyncWarnings(warnings)
+    const [firstSyncWarning, ...otherSyncWarnings] = warehouseSyncWarnings(warnings)
     const accessControlWarnings = (warnings ?? []).filter(
         (warning): warning is AccessControlFilterWarning => warning.type === 'access_control'
     )
-    if (syncWarnings.length === 0 && accessControlWarnings.length === 0) {
+    if (!firstSyncWarning && accessControlWarnings.length === 0) {
         return null
     }
 
@@ -33,27 +36,42 @@ export function QueryTrustNotice({ warnings }: { warnings?: HogQLQueryResponse['
         >
             <IconWarning className="text-warning text-sm shrink-0" />
             <div className="flex flex-col gap-0.5 min-w-0">
-                {syncWarnings.map((warning, index) => (
-                    <div
-                        key={`${warning.table_name}-${warning.schema_name}-${index}`}
-                        className="flex gap-1 min-w-0"
-                        data-attr="sql-editor-output-pane-sync-warnings"
-                    >
-                        <span className="line-clamp-2" title={warning.message}>
-                            {syncWarningText(warning)}
+                {firstSyncWarning && (
+                    <div className="flex gap-1 min-w-0" data-attr="sql-editor-output-pane-sync-warnings">
+                        <span className="line-clamp-2" title={firstSyncWarning.message}>
+                            {syncWarningText(firstSyncWarning)}
                         </span>
-                        {warning.source_id && (
+                        {firstSyncWarning.source_id && (
                             <Link
                                 className="shrink-0"
-                                to={urls.dataWarehouseSource(`managed-${warning.source_id}`)}
+                                to={urls.dataWarehouseSource(`managed-${firstSyncWarning.source_id}`)}
                                 target="_blank"
                                 data-attr="warehouse-sync-warning-manage-source"
                             >
                                 Manage source
                             </Link>
                         )}
+                        {otherSyncWarnings.length > 0 && (
+                            <LemonDropdown
+                                overlay={
+                                    <div className="p-2 max-w-120 text-xs">
+                                        <WarehouseSyncWarningList warnings={otherSyncWarnings} />
+                                    </div>
+                                }
+                            >
+                                <LemonButton
+                                    size="xsmall"
+                                    type="tertiary"
+                                    noPadding
+                                    className="shrink-0"
+                                    data-attr="sql-editor-output-pane-more-sync-warnings"
+                                >
+                                    {`+${otherSyncWarnings.length} more`}
+                                </LemonButton>
+                            </LemonDropdown>
+                        )}
                     </div>
-                ))}
+                )}
                 {accessControlWarnings.map((warning, index) => (
                     <span
                         key={index}
