@@ -1,5 +1,8 @@
+import pytest
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin
 from unittest.mock import patch
+
+from rest_framework.exceptions import ValidationError
 
 from posthog.clickhouse.client.execute_async import QueryNotFoundError
 from posthog.constants import AvailableFeature
@@ -14,20 +17,50 @@ from products.notebooks.backend.markdown_conversion import (
 from products.notebooks.backend.models import Notebook, NotebookAppRelease, NotebookNodeRun
 
 
+def test_table_inputs_bind_only_published_list_columns():
+    from products.notebooks.backend.app_viewer import resolve_viewer_queries
+    from products.notebooks.backend.facade.contracts import AppRelease
+
+    release = AppRelease(
+        revision=1,
+        published_at=None,
+        results_as_of=None,
+        title="Targets",
+        has_previous=False,
+        variables=[{"name": name, "type": "list", "value": []} for name in ["segment", "target", "private"]],
+        markdown='<SQLV2 nodeId="targets" code="SELECT arrayZip({segment}, {target})" />',
+        layout={
+            "blocks": [
+                {"kind": "cell", "node_id": "targets"},
+                {"kind": "input", "variable": "segment", "input_kind": "table", "table_columns": ["target"]},
+            ]
+        },
+    )
+    plans = resolve_viewer_queries(release, {"segment": ["North"], "target": ["25"]})
+    assert len(plans) == 1
+    assert "North" in plans[0].query and "25" in plans[0].query
+    with pytest.raises(ValidationError, match="published app input"):
+        resolve_viewer_queries(release, {"private": ["secret"]})
+
+
 class TestNotebookAppViewer(ClickhouseTestMixin, APIBaseTest):
     @patch(
         "products.notebooks.backend.presentation.app_serializers.posthoganalytics.feature_enabled", return_value=True
     )
     def test_viewer_inputs_bind_published_sources_without_writing_shared_state(self, _app_builder_enabled) -> None:
-        defaults = [{"name": "region", "type": "string", "value": "All"}]
+        defaults: list[dict[str, str | list[str]]] = [
+            {"name": "region", "type": "string", "value": "All"},
+            {"name": "selected", "type": "list", "value": []},
+        ]
         content = build_markdown_notebook_content(
-            '<SQLV2 nodeId="base" code="select {region} AS region" returnVariable="regions" />\n\n'
+            '<SQLV2 nodeId="base" code="select {region} AS region where {region} IN {selected}" returnVariable="regions" />\n\n'
             '<SQLV2 nodeId="output" code="select * from regions" returnVariable="answer" />'
         )
         layout = {
             "tabs": [{"id": "overview", "title": "Overview"}],
             "blocks": [
                 {"id": "region", "kind": "input", "variable": "region", "tab_id": "overview"},
+                {"id": "filter", "kind": "input", "variable": "selected", "tab_id": "overview"},
                 {"id": "answer", "kind": "cell", "node_id": "output", "tab_id": "overview"},
             ],
         }
@@ -59,13 +92,16 @@ class TestNotebookAppViewer(ClickhouseTestMixin, APIBaseTest):
         )
         notebook_url = f"/api/projects/{self.team.id}/notebooks/{notebook.short_id}/"
         url = notebook_url + "app_queries/"
-        for name, region in [("alice", "Europe"), ("bob", "Asia")]:
+        for name, region, selected in [("alice", "Europe", ["Asia", "Europe"]), ("bob", "Asia", [])]:
             user = self._create_user(f"{name}@example.com")
             self.organization.members.add(user)
             self.client.force_login(user)
             assert self.client.get(notebook_url).json()["user_access_level"] == "viewer"
             assert self.client.patch(notebook_url, {"title": "Unauthorized"}, format="json").status_code == 403
-            payload = {"revision": 1, "variables": [{**defaults[0], "value": region}]}
+            payload = {
+                "revision": 1,
+                "variables": [{**defaults[0], "value": region}, {**defaults[1], "value": selected}],
+            }
             response = self.client.post(url, payload, format="json")
             assert response.status_code == 200, response.json()
             [plan] = response.json()
@@ -77,7 +113,7 @@ class TestNotebookAppViewer(ClickhouseTestMixin, APIBaseTest):
                 format="json",
             )
             assert result.status_code == 200, result.json()
-            assert result.json()["results"] == [[region]]
+            assert result.json()["results"] == ([[region]] if region in selected else [])
         assert self.client.post(url, {"variables": defaults, "revision": 1}, format="json").json()[0][
             "matches_defaults"
         ]

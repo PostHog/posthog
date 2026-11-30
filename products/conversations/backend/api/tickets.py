@@ -52,7 +52,7 @@ from posthog.api.tagged_item import (
 from posthog.api.uploaded_media import conversations_reply_images_enabled
 from posthog.auth import SessionAuthentication
 from posthog.dataclasses import frozen
-from posthog.event_usage import report_user_action
+from posthog.event_usage import groups, report_user_action
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.impersonation import is_impersonated
 from posthog.models import OrganizationMembership
@@ -60,11 +60,13 @@ from posthog.models.activity_logging.activity_log import Change, Detail, Trigger
 from posthog.models.comment import Comment
 from posthog.models.person.person import Person
 from posthog.models.person.util import get_person_by_distinct_id, get_persons_by_distinct_ids
-from posthog.permissions import APIScopePermission, is_scout_sandbox_request
+from posthog.permissions import APIScopePermission, is_scout_sandbox_request, is_service_auth, request_subject
 from posthog.personhog_client.caller_tag import personhog_caller_tag
 from posthog.rate_limit import (
     ComposeTicketBurstThrottle,
     ComposeTicketSustainedThrottle,
+    TicketAiRerunBurstThrottle,
+    TicketAiRerunSustainedThrottle,
     TicketNoteBurstThrottle,
     TicketNoteSustainedThrottle,
 )
@@ -74,8 +76,12 @@ from products.access_control.backend.presentation.access_control import (
     AccessControlViewSetMixin,
     UserAccessControlSerializerMixin,
 )
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.conversations.backend.ai.evidence import citations_for_ticket, hydrate_ai_sources
 from products.conversations.backend.ai.human_outcome import AiDraftHumanOutcome, record_human_outcome
+from products.conversations.backend.ai.rerun import ManualRerunRefused, start_manual_rerun
 from products.conversations.backend.api.serializers import TicketAssignmentSerializer
 from products.conversations.backend.api.ticket_filters import (
     AI_TRIAGE_FILTER_VALUES,
@@ -95,6 +101,7 @@ from products.conversations.backend.events import (
     capture_ticket_assigned,
     capture_ticket_priority_changed,
     capture_ticket_status_changed,
+    has_unverified_relayed_identity,
 )
 from products.conversations.backend.metrics import TICKET_SEARCH_DURATION_SECONDS
 from products.conversations.backend.models import (
@@ -105,7 +112,13 @@ from products.conversations.backend.models import (
     TicketAssignment,
     TicketView,
 )
-from products.conversations.backend.models.constants import Channel, ChannelDetail, Status, TicketMessageType
+from products.conversations.backend.models.constants import (
+    AiFeedbackReason,
+    Channel,
+    ChannelDetail,
+    Status,
+    TicketMessageType,
+)
 from products.conversations.backend.person_lookup import _get_persons_by_email
 from products.conversations.backend.services.attachments import (
     CONVERSATIONS_MAX_IMAGE_BYTES,
@@ -116,6 +129,10 @@ from products.conversations.backend.services.attachments import (
 )
 from products.conversations.backend.services.delivery import cancel_open_deliveries_for_ticket
 from products.conversations.backend.services.messages import ticket_message_type
+from products.conversations.backend.services.setup_test_ticket import (
+    DEFAULT_SETUP_TEST_MESSAGE,
+    create_setup_test_ticket,
+)
 from products.conversations.backend.tasks.email import cancel_pending_email_replies_for_ticket
 
 from .. import reply_dedupe
@@ -308,6 +325,19 @@ class AiFeedbackRequestSerializer(serializers.Serializer):
     feedback_text = serializers.CharField(
         required=False, allow_blank=True, max_length=2000, help_text="Optional text explaining a bad rating."
     )
+    reasons = serializers.ListField(
+        child=serializers.ChoiceField(choices=AiFeedbackReason.choices),
+        required=False,
+        allow_empty=True,
+        max_length=len(AiFeedbackReason.choices),
+        help_text="Optional reasons for a bad rating. Ignored for a good rating.",
+    )
+
+
+class AiRerunResponseSerializer(serializers.Serializer):
+    """Returned when a Support AI run was started for a ticket."""
+
+    workflow_id = serializers.CharField(help_text="ID of the Support AI run that was started.")
 
 
 class AiHumanOutcomeRequestSerializer(serializers.Serializer):
@@ -379,6 +409,20 @@ class ComposeTicketSerializer(serializers.Serializer):
 class ComposeTicketResponseSerializer(serializers.Serializer):
     id = serializers.UUIDField(help_text="Created ticket UUID.")
     ticket_number = serializers.IntegerField(help_text="Human-readable ticket number.")
+
+
+class SetupTestTicketSerializer(serializers.Serializer):
+    message = serializers.CharField(
+        required=False,
+        max_length=5000,
+        default=DEFAULT_SETUP_TEST_MESSAGE,
+        help_text="First customer message of the test ticket. Defaults to a short sample message.",
+    )
+
+    def validate_message(self, value: str) -> str:
+        if not value.strip():
+            raise serializers.ValidationError("Message content is required.")
+        return value.strip()
 
 
 BULK_UPDATE_STATUS_MAX_IDS = 500
@@ -624,6 +668,8 @@ class TicketAssigneeRequestField(serializers.Field):
 
 
 MAX_TAGS_ADDED_PER_UPDATE = 100
+# Inbound email sets these traits, and they keep unverified relayed or forwarded mail private and unattributed.
+INBOUND_EMAIL_TRAIT_KEYS = frozenset({"email_relayed", "email_forwarded"})
 
 
 class TicketUpdateRequestSerializer(TaggedItemSerializerMixin, serializers.ModelSerializer):
@@ -667,6 +713,13 @@ class TicketUpdateRequestSerializer(TaggedItemSerializerMixin, serializers.Model
             "snoozed_until": {"help_text": "Time to reopen the ticket. Pass null to reopen it now."},
         }
 
+    def validate_anonymous_traits(self, value: Any) -> dict[str, Any]:
+        if not isinstance(value, dict):
+            raise serializers.ValidationError(
+                "Send customer details as an object of fields, such as name and email.", code="invalid"
+            )
+        return value
+
     def validate_tags(self, value: list[str]) -> list[str]:
         # The cap counts new tags only. A client sends the whole list on every save, so a cap on
         # its length would reject every update of a ticket that already has more tags than the cap.
@@ -681,6 +734,11 @@ class TicketUpdateRequestSerializer(TaggedItemSerializerMixin, serializers.Model
     def update(self, instance: Ticket, validated_data: dict[str, Any]) -> Ticket:
         validated_data.pop("assignee", None)
         tags = validated_data.pop("tags", None)
+        traits = validated_data.get("anonymous_traits")
+        if isinstance(traits, dict):
+            existing = instance.anonymous_traits if isinstance(instance.anonymous_traits, dict) else {}
+            kept = {key: value for key, value in existing.items() if key in INBOUND_EMAIL_TRAIT_KEYS}
+            validated_data["anonymous_traits"] = {**traits, **kept}
         for field, value in validated_data.items():
             setattr(instance, field, value)
         # Only the submitted columns. A full save writes back every column this request
@@ -741,6 +799,7 @@ def _ticket_action_properties(ticket: Ticket) -> dict[str, Any]:
         "channel_source": ticket.channel_source,
         "ticket_status": ticket.status,
         "is_assigned": getattr(ticket, "assignment", None) is not None,
+        "ai_triage_result": (ticket.ai_triage or {}).get("result"),
     }
 
 
@@ -838,10 +897,12 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
         "partial_update",
         "patch",
         "compose",
+        "send_test",
         "reply",
         "attachments",
         "ai_feedback",
         "ai_human_outcome",
+        "ai_rerun",
         "note",
         "delete_note",
         "create_note",
@@ -865,8 +926,22 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
                 raise PermissionDenied(
                     "Scouts can add private notes but cannot compose emails, upload files or change existing notes."
                 )
+            if self.action == "ai_rerun":
+                raise PermissionDenied("Scouts cannot start Support AI runs.")
+            if self.action == "send_test":
+                raise PermissionDenied("Scouts cannot create test tickets.")
             if self.action in {"update", "partial_update"} and "anonymous_traits" in request.data:
                 raise PermissionDenied("Scouts cannot change customer identity fields.")
+
+    def _require_editor_access_to_all_tickets(self, request: Request) -> None:
+        # The viewset permission also admits a person whose only editor grant is on one existing
+        # ticket. A new ticket belongs to no such grant, so creating one needs editor access to all tickets.
+        if not is_service_auth(request) and not authorization.check(
+            resource=Resource(type=ResourceType.TICKET, project_id=self.team_id),
+            action=Action.CREATE,
+            subject=request_subject(request),
+        ):
+            raise PermissionDenied("You do not have editor access to tickets.")
 
     def safely_get_queryset(self, queryset: QuerySet) -> QuerySet:
         """Filter tickets by team."""
@@ -1068,11 +1143,16 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
 
         # Fallback: for email-channel tickets with no person match,
         # try matching on properties.email (handles cases where the
-        # person's distinct_id differs from their email address)
+        # person's distinct_id differs from their email address).
+        # An unverified relayed email can carry any sender address, so it gets no email match.
         unmatched = [
             t
             for t in tickets
-            if t.distinct_id and not getattr(t, "person", None) and t.channel_source == Channel.EMAIL and t.email_from
+            if t.distinct_id
+            and not getattr(t, "person", None)
+            and t.channel_source == Channel.EMAIL
+            and t.email_from
+            and not has_unverified_relayed_identity(t)
         ]
         if unmatched:
             emails = [t.email_from for t in unmatched if t.email_from]
@@ -2115,10 +2195,13 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
         distinct_id = f"reviewer:{request.user.distinct_id}"
 
         feedback_text = data.get("feedback_text", "").strip()
+        reasons = sorted(set(data.get("reasons") or []))
+        event_groups = groups(team=self.team)
 
-        if feedback_text and data["rating"] == "bad":
+        if (feedback_text or reasons) and data["rating"] == "bad":
             feedback_properties: dict[str, Any] = {
                 "$ai_feedback_text": feedback_text,
+                "feedback_reasons": reasons,
                 "ai_product": "conversations",
                 "ticket_id": str(ticket.id),
                 "message_id": data["message_id"],
@@ -2127,7 +2210,9 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
             }
             if trace_id:
                 feedback_properties["$ai_trace_id"] = trace_id
-            posthoganalytics.capture(distinct_id=distinct_id, event="$ai_feedback", properties=feedback_properties)
+            posthoganalytics.capture_ai(
+                distinct_id=distinct_id, event="$ai_feedback", properties=feedback_properties, groups=event_groups
+            )
         else:
             properties: dict[str, Any] = {
                 "$ai_metric_name": "reviewer_quality",
@@ -2140,7 +2225,9 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
             }
             if trace_id:
                 properties["$ai_trace_id"] = trace_id
-            posthoganalytics.capture(distinct_id=distinct_id, event="$ai_metric", properties=properties)
+            posthoganalytics.capture_ai(
+                distinct_id=distinct_id, event="$ai_metric", properties=properties, groups=event_groups
+            )
 
         return Response(status=drf_status.HTTP_202_ACCEPTED)
 
@@ -2176,6 +2263,44 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
         return Response(serializer.data, status=drf_status.HTTP_202_ACCEPTED)
 
     @extend_schema(
+        parameters=[TICKET_ID_PARAM],
+        request=None,
+        responses={
+            202: AiRerunResponseSerializer,
+            400: OpenApiResponse(response=TicketErrorSerializer),
+            409: OpenApiResponse(response=TicketErrorSerializer),
+        },
+    )
+    @action(
+        detail=True,
+        methods=["post"],
+        # Each accepted request starts LLM and sandbox work, and one person can reach many tickets.
+        throttle_classes=[TicketAiRerunBurstThrottle, TicketAiRerunSustainedThrottle],
+    )
+    def ai_rerun(self, request, *args, **kwargs):
+        """Start a new Support AI run on this ticket. Its output is a private note and is never sent to the customer."""
+        ticket = self.get_object()
+        properties = {**_ticket_action_properties(ticket), "ticket_id": str(ticket.id)}
+        try:
+            workflow_id = start_manual_rerun(ticket, self.team)
+        except ManualRerunRefused as refusal:
+            report_user_action(
+                request.user,
+                "support ai rerun refused",
+                {**properties, "reason": refusal.error_type},
+                team=self.team,
+                request=request,
+            )
+            return Response(
+                TicketErrorSerializer({"detail": refusal.detail, "error_type": refusal.error_type}).data,
+                status=drf_status.HTTP_409_CONFLICT if refusal.conflict else drf_status.HTTP_400_BAD_REQUEST,
+            )
+        report_user_action(request.user, "support ai rerun requested", properties, team=self.team, request=request)
+        return Response(
+            AiRerunResponseSerializer({"workflow_id": workflow_id}).data, status=drf_status.HTTP_202_ACCEPTED
+        )
+
+    @extend_schema(
         request=ComposeTicketSerializer,
         responses={
             201: OpenApiResponse(response=ComposeTicketResponseSerializer, description="Ticket created."),
@@ -2208,6 +2333,7 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
         data = serializer.validated_data
         self._validate_rich_content_images(data.get("rich_content"))
         team = self.team
+        self._require_editor_access_to_all_tickets(request)
 
         if not team.conversations_enabled:
             return Response(
@@ -2336,6 +2462,66 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
             ComposeTicketResponseSerializer(ticket).data,
             status=drf_status.HTTP_201_CREATED if created else drf_status.HTTP_200_OK,
         )
+
+    @extend_schema(
+        request=SetupTestTicketSerializer,
+        responses={
+            201: OpenApiResponse(response=ComposeTicketResponseSerializer, description="Test ticket created."),
+            400: OpenApiResponse(response=TicketErrorSerializer),
+        },
+    )
+    @action(
+        detail=False,
+        methods=["POST"],
+        pagination_class=None,
+        throttle_classes=[ComposeTicketBurstThrottle, ComposeTicketSustainedThrottle],
+    )
+    def send_test(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        """Create a test ticket from the requesting team member, so a new team can see a ticket before a customer writes in.
+
+        The ticket arrives on the widget channel with the tag "test". A reply to it is stored and is not delivered anywhere.
+        """
+        serializer = SetupTestTicketSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        team = self.team
+
+        self._require_editor_access_to_all_tickets(request)
+
+        if not team.conversations_enabled:
+            return Response({"detail": "Support is not enabled."}, status=drf_status.HTTP_400_BAD_REQUEST)
+
+        ticket = create_setup_test_ticket(
+            team=team, user=cast("User", request.user), message=serializer.validated_data["message"]
+        )
+
+        # The first message is stored as a customer message with no author, so this entry is the
+        # record of which team member created the ticket.
+        try:
+            log_activity(
+                organization_id=self.organization.id,
+                team_id=self.team_id,
+                user=cast("User", request.user),
+                was_impersonated=is_impersonated(request),
+                item_id=str(ticket.id),
+                scope="Ticket",
+                activity="created",
+                detail=Detail(name=f"Ticket #{ticket.ticket_number}"),
+            )
+        except Exception as e:
+            capture_exception(e, {"ticket_id": str(ticket.id)})
+
+        try:
+            report_user_action(
+                request.user,
+                "support test ticket created",
+                {"ticket_number": ticket.ticket_number},
+                team=team,
+                request=request,
+            )
+        except Exception as e:
+            capture_exception(e, {"ticket_id": str(ticket.id)})
+
+        return Response(ComposeTicketResponseSerializer(ticket).data, status=drf_status.HTTP_201_CREATED)
 
 
 def validate_assignee(assignee: object) -> TicketAssignee | None:

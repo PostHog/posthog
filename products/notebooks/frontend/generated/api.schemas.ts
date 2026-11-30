@@ -694,7 +694,7 @@ export interface NotebookVariableApi {
      * @maxLength 200
      */
     name: string
-    /** How to coerce the value: 'string', 'number', 'boolean', or 'date'. Unknown types read as 'string'. */
+    /** Variable type: 'string', 'number', 'boolean', 'date', or 'list' (an array of strings). Unknown types read as 'string'. */
     type: string
     /** The variable's current value. A 'date' is an absolute date or datetime in ISO 8601 form ('2025-01-31', '2025-01-31T09:00:00Z'); relative expressions such as '-7d' are rejected. */
     value?: unknown
@@ -732,6 +732,7 @@ export const NotebookAppBlockKindEnumApi = {
  * * `auto` - Automatic
  * * `select` - Dropdown
  * * `slider` - Slider
+ * * `table` - Editable table
  */
 export type NotebookAppInputKindEnumApi = (typeof NotebookAppInputKindEnumApi)[keyof typeof NotebookAppInputKindEnumApi]
 
@@ -739,6 +740,7 @@ export const NotebookAppInputKindEnumApi = {
     Auto: 'auto',
     Select: 'select',
     Slider: 'slider',
+    Table: 'table',
 } as const
 
 /**
@@ -785,6 +787,12 @@ export interface NotebookAppBlockApi {
      */
     width?: number
     /**
+     * Card height in pixels. Omit for automatic height.
+     * @minimum 120
+     * @maximum 1600
+     */
+    height?: number
+    /**
      * Source notebook cell ID.
      * @maxLength 160
      */
@@ -803,8 +811,15 @@ export interface NotebookAppBlockApi {
      *
      * * `auto` - Automatic
      * * `select` - Dropdown
-     * * `slider` - Slider */
+     * * `slider` - Slider
+     * * `table` - Editable table */
     input_kind?: NotebookAppInputKindEnumApi
+    /**
+     * Additional list variables displayed alongside the first column of a table input.
+     * @maxItems 9
+     * @items.maxLength 80
+     */
+    table_columns?: string[]
     /**
      * Allowed values for a dropdown.
      * @maxItems 100

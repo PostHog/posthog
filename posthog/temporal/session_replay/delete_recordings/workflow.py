@@ -13,7 +13,6 @@ from posthog.temporal.session_replay.delete_recordings.activities import (
     load_recordings_with_query,
     load_recordings_with_team_id,
     load_session_id_chunk,
-    purge_deleted_metadata,
 )
 from posthog.temporal.session_replay.delete_recordings.metrics import (
     increment_recordings_deleted,
@@ -28,8 +27,6 @@ from posthog.temporal.session_replay.delete_recordings.types import (
     DeletionProgress,
     LoadChunkInput,
     LoadRecordingsPage,
-    PurgeDeletedMetadataInput,
-    PurgeDeletedMetadataResult,
     RecordingsWithPersonInput,
     RecordingsWithQueryInput,
     RecordingsWithSessionIdsInput,
@@ -307,27 +304,3 @@ class DeleteRecordingsWithSessionIdsWorkflow(PostHogWorkflow):
         )
 
         return certificate
-
-
-@workflow.defn(name="purge-deleted-recording-metadata")
-class PurgeDeletedRecordingMetadataWorkflow(PostHogWorkflow):
-    """Nightly workflow to purge metadata from ClickHouse for deleted recordings.
-
-    After recordings are deleted, the metadata remain in ClickHouse with is_deleted=1.
-    This workflow runs nightly to clean up that metadata after a grace period has passed.
-    """
-
-    inputs_cls = PurgeDeletedMetadataInput
-
-    @workflow.run
-    async def run(self, input: PurgeDeletedMetadataInput) -> PurgeDeletedMetadataResult:
-        return await workflow.execute_activity(
-            purge_deleted_metadata,
-            input,
-            start_to_close_timeout=timedelta(hours=2),
-            schedule_to_close_timeout=timedelta(hours=4),
-            retry_policy=common.RetryPolicy(
-                maximum_attempts=3,
-                initial_interval=timedelta(minutes=5),
-            ),
-        )

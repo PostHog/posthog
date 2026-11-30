@@ -116,7 +116,6 @@ pub async fn handle_recording_payload(
         .extract_token()
         .ok_or(CaptureError::NoTokenError)?;
     validate_token(&token)?;
-    Span::current().record("token", &token);
 
     counter!("capture_events_received_total").increment(events.len() as u64);
 
