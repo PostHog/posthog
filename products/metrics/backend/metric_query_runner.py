@@ -1371,7 +1371,7 @@ class MetricQueryRunner:
                         aggregation_temporality,
                         histogram_bounds,
                         metric_type,
-                        arrayMap(x -> toFloat(x), histogram_counts) AS counts_f,
+                        arrayMap(x -> assumeNotNull(toFloat(x)), histogram_counts) AS counts_f,
                         {series_key} AS series_key
                     FROM {points}
                 """,
