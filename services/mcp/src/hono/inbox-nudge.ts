@@ -3,8 +3,6 @@ import type { FlagValue } from '@/lib/posthog/flags'
 
 export const INBOX_LIST_TOOL = 'inbox-reports-list'
 
-export type InboxNudgeMode = 'line' | 'line-with-count'
-
 export interface InboxNudgeInput {
     flag: FlagValue
     tools: readonly { name: string }[]
@@ -12,18 +10,10 @@ export interface InboxNudgeInput {
     surface: () => CustomerSurfaceInput
 }
 
-function modeOfFlag(flag: FlagValue): InboxNudgeMode | undefined {
-    // `true` is the flag without variants. Any other variant, such as an experiment's control, shows nothing.
-    if (flag === true || flag === 'line') {
-        return 'line'
+export function isInboxNudgeShown({ flag, tools, surface }: InboxNudgeInput): boolean {
+    // `true` is the flag without variants, and `line-with-count` is the arm of an experiment. Any other variant, such as the control, shows nothing.
+    if (flag !== true && flag !== 'line-with-count') {
+        return false
     }
-    return flag === 'line-with-count' ? flag : undefined
-}
-
-export function resolveInboxNudgeMode({ flag, tools, surface }: InboxNudgeInput): InboxNudgeMode | undefined {
-    const mode = modeOfFlag(flag)
-    if (!mode || !tools.some((tool) => tool.name === INBOX_LIST_TOOL) || !isCustomerFacingSurface(surface())) {
-        return undefined
-    }
-    return mode
+    return tools.some((tool) => tool.name === INBOX_LIST_TOOL) && isCustomerFacingSurface(surface())
 }

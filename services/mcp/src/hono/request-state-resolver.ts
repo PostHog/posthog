@@ -49,7 +49,7 @@ import {
 import { GUIDANCE_RULE_FLAGS } from './guidance/rules'
 import type { SelfDrivingGuidanceCaller } from './guidance/self-driving-activation'
 import { withSelfDrivingStatusNotes } from './guidance/self-driving-status-note'
-import { resolveInboxNudgeMode } from './inbox-nudge'
+import { isInboxNudgeShown } from './inbox-nudge'
 import { MCP_INTENT_PROMPT_FLAG, resolveIntentPrompt } from './intent-prompt'
 import {
     type InterviewRecruitmentConfig,
@@ -453,7 +453,7 @@ export class RequestStateResolver {
             sandboxTaskId: _apiKey?.sandbox_task_id,
             isTaskBound: Boolean(props.taskId || props.taskOriginProduct),
         } satisfies SelfDrivingGuidanceCaller
-        const inboxNudgeMode = resolveInboxNudgeMode({
+        const inboxNudgeShown = isInboxNudgeShown({
             flag: toolFeatureFlags[MCP_SELF_DRIVING_NUDGE_FLAG],
             tools: filteredTools,
             surface: () => ({
@@ -473,9 +473,7 @@ export class RequestStateResolver {
             filteredTools.some(({ name }) => name === METRIC_LIST_TOOL)
                 ? timed('metric_catalog', () => this.resolveMetricCatalog(context))
                 : undefined,
-            inboxNudgeMode === 'line-with-count'
-                ? timed('inbox_waiting_count', () => this.resolveInboxWaitingCount(context))
-                : undefined,
+            inboxNudgeShown ? timed('inbox_waiting_count', () => this.resolveInboxWaitingCount(context)) : undefined,
         ])
         // Scope-gated hints are only consumed by the exec `search` command, which
         // only exists in single-exec mode — skip the extra scan otherwise.

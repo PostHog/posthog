@@ -37,7 +37,7 @@ import { getToolDefinition } from '@/tools/toolDefinitions'
 
 import { trackSkillInvoked } from './analytics'
 import { MCP_EXEC_SKILLS_FEATURE_FLAG, MCP_INBOX_FIRST_FLAG, MCP_SELF_DRIVING_NUDGE_FLAG } from './constants'
-import { INBOX_LIST_TOOL, resolveInboxNudgeMode } from './inbox-nudge'
+import { INBOX_LIST_TOOL, isInboxNudgeShown } from './inbox-nudge'
 import { getEffectiveMCPClientContext } from './mcp-context'
 import type { ResolvedState } from './request-state-resolver'
 import { toMcpInputSchema } from './tool-catalog'
@@ -136,18 +136,17 @@ export class InstructionsBuilder {
                 state.toolFeatureFlags?.[MCP_INBOX_FIRST_FLAG] === true &&
                 INBOX_FIRST_TOOLS.every((name) => state.allTools.some((tool) => tool.name === name)),
             inboxClaimEnabled: state.allTools.some((tool) => tool.name === INBOX_CLAIM_TOOL),
-            inboxNudgeEnabled:
-                resolveInboxNudgeMode({
-                    flag: state.toolFeatureFlags?.[MCP_SELF_DRIVING_NUDGE_FLAG],
-                    tools: state.allTools,
-                    surface: () => ({
-                        mcpConsumer: state.clientProfile.consumer,
-                        clientUserAgent: state.requestContext.clientUserAgent,
-                        apiKeyScopes: state.apiKeyScopes,
-                        oauthClientId: state.oauthClientId,
-                        taskOriginProduct: state.taskOriginProduct,
-                    }),
-                }) !== undefined,
+            inboxNudgeEnabled: isInboxNudgeShown({
+                flag: state.toolFeatureFlags?.[MCP_SELF_DRIVING_NUDGE_FLAG],
+                tools: state.allTools,
+                surface: () => ({
+                    mcpConsumer: state.clientProfile.consumer,
+                    clientUserAgent: state.requestContext.clientUserAgent,
+                    apiKeyScopes: state.apiKeyScopes,
+                    oauthClientId: state.oauthClientId,
+                    taskOriginProduct: state.taskOriginProduct,
+                }),
+            }),
             inboxWaitingCount: state.inboxWaitingCount,
             metricCatalog: state.metricCatalog,
         }
