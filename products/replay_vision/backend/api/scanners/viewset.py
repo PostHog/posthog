@@ -240,13 +240,10 @@ class ReplayScannerViewSet(
         )
 
     def perform_destroy(self, instance: ReplayScanner) -> None:
-        # Snapshot lifecycle props before the row is deleted.
-        properties = lifecycle.scanner_lifecycle_properties(instance)
-        super().perform_destroy(instance)
         report_user_action(
             cast(User, self.request.user),
-            "replay_vision_scanner_deleted",
-            properties,
+            lifecycle.SCANNER_DELETED_EVENT,
+            lifecycle.delete_scanner(instance),
             team=self.team,
             request=self.request,
         )

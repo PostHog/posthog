@@ -85,6 +85,17 @@ def scanner_lifecycle_properties(scanner: ReplayScanner) -> dict[str, Any]:
     }
 
 
+SCANNER_DELETED_EVENT = "replay_vision_scanner_deleted"
+
+
+def delete_scanner(scanner: ReplayScanner) -> dict[str, Any]:
+    """Delete the scanner with its observations, and return the properties of the event the caller reports."""
+    # Read before the delete, which clears the fields the properties come from.
+    properties = scanner_lifecycle_properties(scanner)
+    scanner.delete()
+    return properties
+
+
 def _refresh_estimate_fail_soft(scanner: ReplayScanner) -> None:
     # The estimate is advisory — never fail a scanner save over it, and keep the save's latency tail short.
     try:
