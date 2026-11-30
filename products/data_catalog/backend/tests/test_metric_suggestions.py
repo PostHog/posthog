@@ -149,11 +149,13 @@ class TestSuggestMetricsForTeam(BaseTest):
             [self._shape(1, REVENUE), self._shape(2, ERRORS), self._shape(3, DURATION)],
             [self._shape(3, DURATION)],
         ]
+        # The last week holds no agent run, so the revenue measure has no use in it and leaves the list.
+        agent_weeks = [[AgentRun(query=agent, runs=3)], [AgentRun(query=agent, runs=3)], []]
         drafters = [_Drafter() for _ in weeks]
         lists = []
 
-        for drafter, shapes in zip(drafters, weeks, strict=True):
-            self._run(drafter, shapes, [AgentRun(query=agent, runs=3)])
+        for drafter, shapes, agent_runs in zip(drafters, weeks, agent_weeks, strict=True):
+            self._run(drafter, shapes, agent_runs)
             lists.append(suggested_metrics(self.team.id))
 
         assert [len(drafter.prompts) for drafter in drafters] == [2, 1, 0]
