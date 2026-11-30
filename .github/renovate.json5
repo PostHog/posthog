@@ -90,6 +90,14 @@
       depNameTemplate: 'corepack',
       datasourceTemplate: 'npm',
     },
+    {
+      customType: 'regex',
+      description: 'Update the Node and pnpm versions that the mobile eas.json repeats from .node-version and packageManager',
+      // Each match takes the dependency name of the pin it repeats, so that Renovate updates both files in one PR
+      managerFilePatterns: ['/^products/mobile/eas\\.json$/'],
+      matchStrings: ['"(?<depName>node|pnpm)": "(?<currentValue>\\d+\\.\\d+\\.\\d+)"'],
+      datasourceTemplate: "{{#if (equals depName 'node')}}node-version{{else}}npm{{/if}}",
+    },
   ],
   customDatasources: {
     'chrome-for-testing': {
@@ -521,7 +529,8 @@
       ],
       enabled: false,
     },
-    // A Python or package manager version changes the toolchain of every install, so it waits for approval
+    // A Python or package manager version changes the toolchain of every install, so it waits for approval.
+    // Node updates also wait, by default. Dockerfiles repeat the version in `.nvmrc`, and Renovate does not update them
     {
       matchDepTypes: ['requires-python', 'packageManager'],
       groupName: null,
@@ -555,14 +564,6 @@
       dependencyDashboardApproval: false,
       schedule: ['at any time'],
       groupName: 'sandbox nodejs',
-    },
-    // A stale Node pin keeps known vulnerabilities in CI, so `.node-version` and `.nvmrc`
-    // updates skip the dashboard approval and the weekly schedule. A major bump still waits for approval
-    {
-      matchManagers: ['nodenv', 'nvm'],
-      matchUpdateTypes: ['minor', 'patch'],
-      dependencyDashboardApproval: false,
-      schedule: ['at any time'],
     },
     // When `[tool.uv.sources]` routes a package to a PyTorch wheel index, Renovate looks it up there.
     // That index lists local versions like `+cpu`, and Renovate cannot write those into a `~=` specifier.

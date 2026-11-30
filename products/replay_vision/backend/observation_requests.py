@@ -42,6 +42,7 @@ from products.replay_vision.backend.models.replay_observation_request import (
 )
 from products.replay_vision.backend.models.replay_scanner import SETTLE_INTERVAL, ReplayScanner, ScannerType
 from products.replay_vision.backend.queries.session_last_activity import fetch_session_last_activity
+from products.replay_vision.backend.scan_outcomes import OBSERVED_OUTCOMES, ScanOutcome, SessionScan
 from products.replay_vision.backend.scanner_access import (
     can_read_observation,
     can_read_targeted_experiment,
@@ -80,9 +81,6 @@ _STAMP_HEADROOM_SECONDS = _DELIVERY_TIMEOUT_SECONDS + 5
 _SWEEP_CURSOR_KEY = "replay_vision:completion_sweep_cursor"
 _WRITER = "default"
 _SWEEP_CURSOR_TTL_SECONDS = 60 * 60
-
-# Start outcomes that put a workflow behind the session, so an observation row is expected for it.
-OBSERVED_OUTCOMES = frozenset({"started", "already_running", "already_scanned"})
 
 
 class RequestSessionState(models.TextChoices):
@@ -135,7 +133,7 @@ class InlineScanSpec:
 class RequestSession:
     session_id: str
     # None until the session's scan has started.
-    scan_outcome: str | None
+    scan_outcome: ScanOutcome | None
     state: RequestSessionState
     observation: ReplayObservation | None
 
@@ -263,7 +261,7 @@ def _start_scans(
         team=request.team, user=request.created_by, session_ids=request.session_ids, scanner=scanner, inline=inline
     )
     request.scanner = scanner
-    request.start_outcomes = results
+    request.start_outcomes = [scan.as_stored() for scan in results]
     request.started_at = timezone.now()
     request.save(update_fields=["scanner", "start_outcomes", "started_at"])
 
@@ -275,7 +273,7 @@ def start_scans(
     session_ids: list[str],
     scanner: ReplayScanner | None,
     inline: InlineScanSpec | None,
-) -> tuple[ReplayScanner | None, list[dict[str, str]]]:
+) -> tuple[ReplayScanner | None, list[SessionScan]]:
     """Start the sessions' scans with a saved scanner or an inline question. Returns (scanner, outcomes)."""
     if scanner is not None:
         _, results = scan_existing_scanner(scanner=scanner, session_ids=session_ids, user=user)
@@ -361,7 +359,9 @@ def _creator_still_allowed(request: ReplayObservationRequest) -> bool:
 
 
 def _refuse_start(request: ReplayObservationRequest) -> None:
-    request.start_outcomes = [{"session_id": sid, "scan_outcome": "failed"} for sid in request.session_ids]
+    request.start_outcomes = [
+        SessionScan(session_id=sid, scan_outcome=ScanOutcome.FAILED).as_stored() for sid in request.session_ids
+    ]
     request.started_at = timezone.now()
     request.save(update_fields=["start_outcomes", "started_at"])
     logger.info("replay_vision.observation_request.creator_lost_access", request_id=str(request.id))
@@ -454,17 +454,23 @@ def _progress(
     expired = now - (request.started_at or request.created_at) > APPLY_SCANNER_EXECUTION_TIMEOUT
     return RequestProgress(
         sessions=[
-            _session(outcome, observations.get((request.scanner_id, outcome["session_id"])), expired)
-            for outcome in request.start_outcomes
-            if session_ids is None or outcome["session_id"] in session_ids
+            _session(
+                SessionScan.from_stored(stored), observations.get((request.scanner_id, stored["session_id"])), expired
+            )
+            for stored in request.start_outcomes
+            if session_ids is None or stored["session_id"] in session_ids
         ]
     )
 
 
-def _session(outcome: dict[str, str], observation: ReplayObservation | None, expired: bool) -> RequestSession:
-    scan_outcome = outcome["scan_outcome"]
+def stored_scans(request: ReplayObservationRequest) -> list[SessionScan]:
+    return [SessionScan.from_stored(stored) for stored in request.start_outcomes]
+
+
+def _session(scan: SessionScan, observation: ReplayObservation | None, expired: bool) -> RequestSession:
+    scan_outcome = scan.scan_outcome
     if scan_outcome not in OBSERVED_OUTCOMES:
-        state = RequestSessionState.FAILED if scan_outcome == "failed" else RequestSessionState.SKIPPED
+        state = RequestSessionState.FAILED if scan_outcome is ScanOutcome.FAILED else RequestSessionState.SKIPPED
     elif observation is not None and observation.status in TERMINAL_STATUSES:
         state = RequestSessionState(observation.status)
     elif expired:
@@ -473,9 +479,7 @@ def _session(outcome: dict[str, str], observation: ReplayObservation | None, exp
         state = RequestSessionState.PENDING
     else:
         state = RequestSessionState.RUNNING
-    return RequestSession(
-        session_id=outcome["session_id"], scan_outcome=scan_outcome, state=state, observation=observation
-    )
+    return RequestSession(session_id=scan.session_id, scan_outcome=scan_outcome, state=state, observation=observation)
 
 
 def complete_settled_requests(
@@ -672,10 +676,10 @@ def step_result(
     return _step_answer(session.state.value, output, _unanswered_reason(session))
 
 
-_SKIPPED_REASONS: dict[str, str] = {
-    "skipped_quota": "Your organization's Replay Vision credits for this period are used up, so the session wasn't scanned.",
-    "skipped_scanner_limit": "This scanner reached its own credit limit for this period, so the session wasn't scanned.",
-    "skipped_limit": "Too many Replay Vision scans were already running, so the session wasn't scanned.",
+_SKIPPED_REASONS: dict[ScanOutcome | None, str] = {
+    ScanOutcome.SKIPPED_QUOTA: "Your organization's Replay Vision credits for this period are used up, so the session wasn't scanned.",
+    ScanOutcome.SKIPPED_SCANNER_LIMIT: "This scanner reached its own credit limit for this period, so the session wasn't scanned.",
+    ScanOutcome.SKIPPED_LIMIT: "Too many Replay Vision scans were already running, so the session wasn't scanned.",
 }
 
 # Worded as the scanner UI words them.
@@ -712,7 +716,7 @@ def _unanswered_reason(session: RequestSession) -> list[str]:
     if state == RequestSessionState.SUCCEEDED:
         return []
     if state == RequestSessionState.SKIPPED:
-        return [_SKIPPED_REASONS.get(session.scan_outcome or "", "The session wasn't scanned.")]
+        return [_SKIPPED_REASONS.get(session.scan_outcome, "The session wasn't scanned.")]
     if state == RequestSessionState.LOST:
         return ["The scan ran out of time before it finished."]
     # `error_reason` is `kind:message`.

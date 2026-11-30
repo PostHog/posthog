@@ -17,7 +17,7 @@ use crate::{
     metric_consts::{ISSUE_CREATED, ISSUE_LINKER_OPERATOR},
     modes::processing::rules::assignment::{try_assignment_rules, Assignment},
     modes::processing::rules::severity::try_severity_rules,
-    modes::processing::team_db_slots::acquire_connection,
+    modes::processing::{batch_budget::record_linked_event, team_db_slots::acquire_connection},
     stages::linking::LinkingStage,
     teams::TeamManager,
     types::{
@@ -112,6 +112,7 @@ impl IssueLinker {
         // all completed (or been dropped when moka deduped them), so we uniquely own the
         // event again and can reclaim it to write back the resolved issue.
         let input = Arc::into_inner(input).expect("input Arc uniquely held after cache resolution");
+        record_linked_event(ctx.budget_deadline);
         Ok(input.into_linked(issue))
     }
 }
@@ -241,9 +242,7 @@ async fn resolve_issue(
     let fingerprint = event_properties.fingerprint().value().to_string();
 
     // This runs only on an issue-cache miss, and once per fingerprint in a batch, so the team's
-    // slot count follows its new fingerprints and not its event volume. Grouping refills the cache
-    // only for automatic fingerprints, so a known client or grouping-rule fingerprint lands here
-    // again after its cache entry expires.
+    // slot count follows its new fingerprints and not its event volume.
     let mut conn = acquire_connection(
         context.team_db_slots.as_deref(),
         &context.posthog_pool,
