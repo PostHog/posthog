@@ -31,7 +31,7 @@ RESEARCH_AGENT_ACTIVITY_RETRY_MAX_ATTEMPTS = 3
 RESEARCH_AGENT_ACTIVITY_HEARTBEAT_TIMEOUT = 5 * 60  # 5 minutes
 
 
-@dataclass
+@dataclass(frozen=False)
 class ResearchAgentWorkflowInputs:
     """Inputs for the research agent workflow."""
 
