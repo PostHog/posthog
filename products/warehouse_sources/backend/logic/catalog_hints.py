@@ -14,6 +14,7 @@ from django.db import transaction
 
 from posthog.dataclasses import frozen
 from posthog.models import User
+from posthog.models.scoping.manager import resolve_effective_team_id
 from posthog.models.utils import (
     OAUTH_ACCESS_TOKEN_PREFIX,
     OAUTH_REFRESH_TOKEN_PREFIX,
@@ -58,9 +59,13 @@ _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(_START + r"eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"),
     # Credentials in a URL, such as `postgres://user:password@host/db` or `postgres://:password@host`.
     re.compile(r"://[^/\s:@]*:[^/\s@]+@"),
-    # A long value assigned to a secret-sounding name. Short values stay allowed, so a description such as
-    # "token: refreshed hourly" passes.
-    re.compile(r"(?i)(?:password|passwd|secret|api[_-]?key|access[_-]?key|token)\s*[:=]\s*['\"]?[A-Za-z0-9+/_\-]{12,}"),
+    # A long value assigned to a secret-sounding name, such as `SECRET_KEY = ...` or `api_key: ...`. Short
+    # values stay allowed, so a description such as "token: refreshed hourly" passes.
+    re.compile(
+        r"(?i)[\w-]*(?:password|passwd|secret|token|(?:api|access|private|signing|encryption|master)[_-]?key)[\w-]*"
+        r"\s*[:=]\s*['\"]?[A-Za-z0-9+/_\-]{12,}"
+    ),
+    re.compile(r"django-insecure-[A-Za-z0-9!@#$%^&*(=+)_-]{20,}"),
 )
 
 
@@ -118,7 +123,9 @@ def refusals(hints: Sequence[DescriptionHint], tables: Mapping[str, SourceTable]
         if hint.column_name and table.columns is not None and hint.column_name not in table.columns:
             reasons[index] = f"Column '{hint.column_name}' is not in table '{hint.table_name}'."
             continue
-        if _looks_like_secret(hint.description) or _looks_like_secret(hint.code_path):
+        if any(
+            _looks_like_secret(text) for text in (hint.description, hint.code_path, hint.table_name, hint.column_name)
+        ):
             reasons[index] = "The hint holds text that looks like a credential. Remove that text."
             continue
         key = (table.name, hint.column_name)
@@ -147,9 +154,11 @@ def save_description_hints(
         raise HintsRefused(reasons)
     _refuse_over_cap(team_id, source_id, {(tables[hint.table_name].name, hint.column_name) for hint in hints})
 
+    # Reads resolve a child environment to its project, and bulk_create skips the save() that would.
+    project_team_id = resolve_effective_team_id(team_id)
     rows = [
         WarehouseCatalogHint(
-            team_id=team_id,
+            team_id=project_team_id,
             source_id=source_id,
             created_by=user,
             table_name=tables[hint.table_name].name,

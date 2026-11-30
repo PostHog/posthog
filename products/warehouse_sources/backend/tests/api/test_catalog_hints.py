@@ -10,10 +10,15 @@ from rest_framework import status
 from rest_framework.views import APIView
 
 from posthog.constants import AvailableFeature
-from posthog.models import OrganizationMembership, User
+from posthog.models import OrganizationMembership, Team, User
 
 from products.access_control.backend.models.access_control import AccessControl
-from products.warehouse_sources.backend.logic.catalog_hints import DescriptionHint, SourceTable, refusals
+from products.warehouse_sources.backend.logic.catalog_hints import (
+    DescriptionHint,
+    SourceTable,
+    refusals,
+    save_description_hints,
+)
 from products.warehouse_sources.backend.models.catalog_hint import WarehouseCatalogHint
 from products.warehouse_sources.backend.models.credential import DataWarehouseCredential
 from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
@@ -59,6 +64,9 @@ FAKE_SECRETS = [
     "sk-" + "proj-" + "h" * 24,
     "AIza" + "i" * 35,
     "password=" + "j" * 16,
+    "SECRET_KEY = '" + "k" * 50 + "'",
+    "secret_key_base: " + "l" * 64,
+    "django-" + "insecure-" + "m" * 40,
 ]
 
 
@@ -80,6 +88,9 @@ FAKE_SECRETS = [
         pytest.param(_hint(description="token: refreshed hourly"), False, id="short value after a secret word"),
         pytest.param(_hint(path="config/" + FAKE_SECRETS[0] + ".py"), True, id="secret in path"),
         pytest.param(_hint(path="config/key_" + FAKE_SECRETS[0] + ".py"), True, id="secret after an underscore"),
+        pytest.param(
+            _hint(table_name="public.events_raw", column_name=FAKE_SECRETS[0]), True, id="secret as a column name"
+        ),
     ],
 )
 def test_refusals(hint: DescriptionHint, refused: bool) -> None:
@@ -183,6 +194,28 @@ class TestCatalogHintsEndpoint(APIBaseTest):
 
         assert result["status"] == status.HTTP_400_BAD_REQUEST
         assert self._stored() == []
+
+    def test_hints_saved_from_an_environment_are_read_through_its_project(self) -> None:
+        environment = Team.objects.create(
+            organization=self.organization, project=self.team.project, parent_team=self.team, name="Staging"
+        )
+        source = ExternalDataSource.objects.create(
+            team_id=environment.pk,
+            source_id=str(uuid.uuid4()),
+            connection_id=str(uuid.uuid4()),
+            destination_id=str(uuid.uuid4()),
+            source_type="Postgres",
+        )
+        ExternalDataSchema.objects.create(name="orders", team_id=environment.pk, source=source)
+
+        save_description_hints(
+            team_id=environment.pk,
+            source_id=source.id,
+            hints=[_hint(table_name="orders", column_name="")],
+            user=self.user,
+        )
+
+        assert WarehouseCatalogHint.objects.for_team(environment.pk).filter(source=source).count() == 1
 
 
 def test_throttle_buckets_ignore_id_spelling_and_belong_to_the_project() -> None:
