@@ -2603,8 +2603,8 @@ def _handle_app_uninstalled(request: HttpRequest, slack_team_id: str) -> str:
             "slack app uninstalled",
             was_proxied=was_proxied(request),
             linked_project_count=len(linked_integrations),
-            # `slack app installed` only exists for recent installs, so the oldest row is the only install date.
-            days_since_install=(timezone.now() - min(row.created_at for row in linked_integrations)).days,
+            # A reinstall reuses the rows, so the oldest one dates the first connection, not the current install.
+            days_since_first_connected=(timezone.now() - min(row.created_at for row in linked_integrations)).days,
         )
     if not was_proxied(request) and cross_region_routing_enabled():
         _proxy_event_to_region(request, other_region_domain(request.get_host()))
