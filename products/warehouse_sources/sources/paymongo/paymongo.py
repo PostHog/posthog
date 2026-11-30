@@ -114,10 +114,7 @@ def get_resource(name: str) -> EndpointResource:
                 "json_field": "has_more",
                 "json_values": [True],
                 "action": "raise",
-                "message": (
-                    f"PayMongo returned more {SINGLE_PAGE_LABELS.get(name, name)} than its list API can return. "
-                    "Turn off this table to keep syncing your other tables, and contact PostHog support."
-                ),
+                "message": f"PayMongo returned more {SINGLE_PAGE_LABELS.get(name, name)} than its list API can return.",
             }
         ]
     elif settings.pagination == "payout":
