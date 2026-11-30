@@ -104,6 +104,7 @@ _LAZY = {
     "clamp_dag_targets_to_plan_floor": "logic.schedule_reconcile",
     "snapshot_view_cadences_for_table": "logic.schedule_reconcile",
     "reschedule_views_if_cadence_changed": "logic.schedule_reconcile",
+    "job_run_trigger": "logic.cohort_scheduling",
     "ViewCadenceSnapshot": "facade.contracts",
     "read_plan_refresh_floor": "logic.refresh_floor",
     "declared_targets_by_saved_query": "logic.node_frequency",
