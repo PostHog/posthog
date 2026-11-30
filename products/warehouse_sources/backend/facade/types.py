@@ -1680,6 +1680,21 @@ class WarehouseColumnAnnotationDescriptionSource(LabeledStrEnum):
     CANONICAL = "canonical", "Canonical"
     AI_GENERATED = "ai_generated", "AI generated"
     USER_EDITED = "user_edited", "User edited"
+    CODE_DERIVED = "code_derived", "Code derived"
+
+    def replaceable_sources(self) -> list["WarehouseColumnAnnotationDescriptionSource"]:
+        """The sources whose description an automatic write from this source may replace."""
+        rank = _DESCRIPTION_SOURCE_PRECEDENCE.index(self)
+        return list(_DESCRIPTION_SOURCE_PRECEDENCE[: rank + 1])
+
+
+# Lowest first. A write also replaces text from its own source, so a later run refreshes what an earlier run wrote.
+_DESCRIPTION_SOURCE_PRECEDENCE = (
+    WarehouseColumnAnnotationDescriptionSource.AI_GENERATED,
+    WarehouseColumnAnnotationDescriptionSource.CODE_DERIVED,
+    WarehouseColumnAnnotationDescriptionSource.CANONICAL,
+    WarehouseColumnAnnotationDescriptionSource.USER_EDITED,
+)
 
 
 class WarehouseColumnSensitivity(LabeledStrEnum):
