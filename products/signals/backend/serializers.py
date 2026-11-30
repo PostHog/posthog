@@ -45,6 +45,7 @@ from products.signals.backend.contracts import (
     SCOPE_CONFIG_KEYS,
     SCOPE_ID_MAX_LENGTH,
     SCOPE_IDS_MAX_COUNT,
+    SOURCE_FILTERS_KEY,
     STEERING_KEY,
     STEERING_MAX_LENGTH,
     AlertScope,
@@ -113,9 +114,10 @@ from products.signals.backend.source_filters import (
     compile_source_filter,
     filter_run_status,
     filter_state_rows,
-    saved_filter_fingerprint,
+    source_config_filter_fingerprint,
 )
 from products.signals.backend.source_issues import source_issues_by_report
+from products.signals.backend.warehouse_source_filters import validate_source_filters
 from products.warehouse_sources.backend.facade.models import ExternalDataSchema
 from products.warehouse_sources.backend.facade.types import ExternalDataSchemaStatus
 
@@ -267,6 +269,14 @@ _SOURCE_CONFIG_HELP_TEXT = (
     "`linear_team_ids` (list of Linear team id strings, max 100): the warehouse still syncs the "
     "whole Linear workspace, but only issues from those teams become signals. Omit the key or "
     "pass an empty list to use every team. Get the ids from the Linear integration's teams endpoint. "
+    "Most data warehouse import sources read `filters`: an object with a `properties` list. A record must "
+    "pass every property to become a signal, and a record that fails never reaches AI processing. A "
+    'property is `{"type": "data_warehouse", "key": <field>, "operator": <operator>, "value": <value>}` '
+    'or `{"type": "hogql", "key": <boolean HogQL expression>}`. A field is a name the source reads from '
+    "its records, or a column of its synced warehouse table. An expression can use comparisons, `AND`, "
+    "`OR`, `NOT` and scalar functions such as `JSONExtractString`, `has`, `lower` and `match`. It cannot "
+    "use subqueries, cohorts, aggregates or joined tables. Save it with `config_set` and remove it with "
+    "`config_remove`. Filters apply from the next sync. A source that cannot apply filters rejects the key. "
     "The error tracking sources (`source_product=error_tracking`) read `issue_filters`: an object "
     "with a `properties` list of event property filters, the same shape error tracking alert "
     "filters use. The filter sees the issue's own fields (`name`, `description`, `severity`, "
@@ -359,8 +369,8 @@ class SignalSourceConfigSerializer(serializers.ModelSerializer):
     )
     filter_status = serializers.SerializerMethodField(
         help_text=(
-            "How emission last went for this source's saved `hogql_filter`. Null when the source has no saved "
-            "filter, or before the first fetch with it."
+            "How emission last went for this source's saved `filters` and `hogql_filter`. Null when the source "
+            "has no saved filter, or before the first fetch with it."
         ),
     )
     config = _SourceConfigField(required=False, help_text=_SOURCE_CONFIG_HELP_TEXT)
@@ -425,7 +435,8 @@ class SignalSourceConfigSerializer(serializers.ModelSerializer):
     @extend_schema_field(SourceFilterRunStatusSerializer(allow_null=True))
     def get_filter_status(self, obj: SignalSourceConfig) -> dict | None:
         # A removed filter leaves its state rows behind, so only a source that has a filter now reports one.
-        if not isinstance(obj.config, dict) or HOGQL_FILTER_KEY not in obj.config:
+        filter_fingerprint = source_config_filter_fingerprint(obj.config)
+        if filter_fingerprint is None:
             return None
         # DRF reuses one child serializer across a list, so the first row reads every row's state in one query.
         if obj.team_id not in self._filter_state_rows_by_team:
@@ -435,7 +446,7 @@ class SignalSourceConfigSerializer(serializers.ModelSerializer):
             return None
         rows = rows_by_source.get(SourceKey(source_product=obj.source_product, source_type=obj.source_type), [])
         # Only results from the filter saved now count. An edited filter reports nothing until it has run.
-        run_status = filter_run_status(rows, filter_fingerprint=saved_filter_fingerprint(obj.config[HOGQL_FILTER_KEY]))
+        run_status = filter_run_status(rows, filter_fingerprint=filter_fingerprint)
         return SourceFilterRunStatusSerializer(run_status).data if run_status else None
 
     @staticmethod
@@ -533,8 +544,8 @@ class SignalSourceConfigSerializer(serializers.ModelSerializer):
             config[ISSUE_FILTERS_KEY] = self._compiled_issue_filters(
                 source_product, source_type, config[ISSUE_FILTERS_KEY]
             )
-        if config is not None and HOGQL_FILTER_KEY in config:
-            config[HOGQL_FILTER_KEY] = self._saved_hogql_filter(source_product, source_type, config[HOGQL_FILTER_KEY])
+        if config is not None:
+            self._store_saved_filters(config, source_product, source_type)
         if source_product == SignalSourceConfig.SourceProduct.SESSION_REPLAY and config:
             recording_filters = config.get("recording_filters")
             if recording_filters is not None and not isinstance(recording_filters, dict):
@@ -557,6 +568,15 @@ class SignalSourceConfigSerializer(serializers.ModelSerializer):
                 )
         return attrs
 
+    def _store_saved_filters(self, config: dict, source_product: str | None, source_type: str | None) -> None:
+        """Replace each filter key a client sent with the form emission reads."""
+        if HOGQL_FILTER_KEY in config:
+            config[HOGQL_FILTER_KEY] = self._saved_hogql_filter(source_product, source_type, config[HOGQL_FILTER_KEY])
+        if SOURCE_FILTERS_KEY in config:
+            config[SOURCE_FILTERS_KEY] = self._saved_source_filters(
+                source_product, source_type, config[SOURCE_FILTERS_KEY]
+            )
+
     def _saved_hogql_filter(self, source_product: str | None, source_type: str | None, raw: object) -> object:
         current_config = self.instance.config if self.instance is not None else None
         current = current_config.get(HOGQL_FILTER_KEY) if isinstance(current_config, dict) else None
@@ -578,6 +598,30 @@ class SignalSourceConfigSerializer(serializers.ModelSerializer):
             )
         except FilterValidationError as error:
             raise serializers.ValidationError({"config": f"{HOGQL_FILTER_KEY}: {error}"})
+        return saved.to_config()
+
+    def _saved_source_filters(self, source_product: str | None, source_type: str | None, raw: object) -> object:
+        current_config = self.instance.config if self.instance is not None else None
+        current = current_config.get(SOURCE_FILTERS_KEY) if isinstance(current_config, dict) else None
+        # A whole-config write echoes the stored filters back; keep them without checking them again.
+        if current is not None and raw == current:
+            return current
+        get_team = self.context.get("get_team")
+        team = get_team() if get_team else None
+        if team is None or not source_product or not source_type:
+            raise serializers.ValidationError({"config": f"{SOURCE_FILTERS_KEY} needs a project and source"})
+        request = self.context.get("request")
+        user = getattr(request, "user", None)
+        try:
+            saved = validate_source_filters(
+                team=team,
+                user=user if isinstance(user, User) else None,
+                source_product=source_product,
+                source_type=source_type,
+                raw=raw,
+            )
+        except FilterValidationError as error:
+            raise serializers.ValidationError({"config": f"{SOURCE_FILTERS_KEY}: {error}"})
         return saved.to_config()
 
     def _compiled_issue_filters(self, source_product: str | None, source_type: str | None, filters: object) -> dict:

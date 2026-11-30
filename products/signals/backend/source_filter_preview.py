@@ -4,7 +4,6 @@ from collections.abc import Mapping
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import cast
-from uuid import UUID
 
 import structlog
 from pydantic import JsonValue
@@ -28,17 +27,12 @@ from posthog.errors import ExposedCHQueryError
 from posthog.models import Team, User
 
 from products.signals.backend.emission.fetchers.data_warehouse import FILTER_SOURCE_ALIAS, scope_ids_from_source_config
-from products.signals.backend.emission.registry import (
-    SignalSourceTableConfig,
-    get_signal_config,
-    warehouse_source_types_for,
-)
 from products.signals.backend.enums import SignalSourceProduct, SignalSourceType
 from products.signals.backend.filter_expression import FilterExpression, FilterValidationError
 from products.signals.backend.filter_recipes import WarehouseFilterBindings
 from products.signals.backend.models import SignalSourceConfig
 from products.signals.backend.source_filters import SourceFilterPreviewStatus, WritableSource, writable_source
-from products.warehouse_sources.backend.facade import api as warehouse_sources
+from products.signals.backend.warehouse_source_filters import EmittingTable, emitting_schemas, emitting_tables
 
 logger = structlog.get_logger(__name__)
 
@@ -108,18 +102,6 @@ class SourceFilterPreview:
         return self.total_count - self.passing_count
 
 
-@frozen
-class _EmittingSchema:
-    table_id: UUID | None
-    config: SignalSourceTableConfig
-
-
-@frozen
-class _PreviewTable:
-    name: str
-    config: SignalSourceTableConfig
-
-
 def preview_source_filter(
     *,
     team: Team,
@@ -160,15 +142,10 @@ def preview_source_filter(
     if filter_conditions is not None and len(filter_conditions) > PREVIEW_MAX_CONDITIONS:
         filter_conditions = None
 
-    schemas = _emitting_schemas(team.pk, source_product, source_type)
+    schemas = emitting_schemas(team.pk, source_product, source_type)
     if not schemas:
         return outcome(SourceFilterPreviewStatus.NOT_CONNECTED)
-    table_keys = warehouse_sources.all_queryable_table_keys(team.pk)
-    tables = [
-        _PreviewTable(name=table_keys[schema.table_id].queryable_key, config=schema.config)
-        for schema in schemas
-        if schema.table_id is not None and schema.table_id in table_keys
-    ]
+    tables = emitting_tables(team.pk, schemas)
     if not tables:
         return outcome(SourceFilterPreviewStatus.NOT_SYNCED)
 
@@ -215,31 +192,13 @@ def preview_source_filter(
     return _combine(source, previews)
 
 
-def _emitting_schemas(team_id: int, source_product: str, source_type: str) -> list[_EmittingSchema]:
-    """The team's syncing schemas whose rows become this source's signals, each with its emission config."""
-    warehouse_source_types = warehouse_source_types_for(source_product, source_type)
-    matched: list[_EmittingSchema] = []
-    for warehouse_source in warehouse_sources.list_sources(team_id):
-        if warehouse_source.source_type not in warehouse_source_types:
-            continue
-        for schema in warehouse_sources.list_schemas_for_source(warehouse_source.id, team_id):
-            config = get_signal_config(warehouse_source.source_type, schema.name)
-            if (
-                schema.should_sync
-                and config is not None
-                and (config.source_product, config.source_type) == (source_product, source_type)
-            ):
-                matched.append(_EmittingSchema(table_id=schema.table_id, config=config))
-    return matched
-
-
 def _preview_table(
     team: Team,
     user: User,
     database: Database,
     source: WritableSource,
     record_columns: PreviewRecordColumns,
-    table: _PreviewTable,
+    table: EmittingTable,
     expression: str,
     filter_conditions: tuple[str, ...] | None,
     source_config: object,
