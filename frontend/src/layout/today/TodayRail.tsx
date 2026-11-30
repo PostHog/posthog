@@ -11,6 +11,7 @@ import { lazyWithRetry } from 'lib/utils/retryImport'
 import { projectLogic } from 'scenes/projectLogic'
 
 import { TodayAccountMenu } from './TodayAccountMenu'
+import { writeTodayBootLayout } from './todayBootLayout'
 import { TodayMoreMenu } from './TodayMoreMenu'
 import { TodayPreviewCardProvider } from './TodayPreviewCardProvider'
 import type { TodayRailPreview } from './todayPreviewCards'
@@ -25,7 +26,8 @@ import {
     todayRailMetrics,
 } from './todayRailShort'
 import { TodayRailTile } from './TodayRailTile'
-import { TODAY_RAIL_WIDTH, TodayRailPane, railPaneHref, todayShellLogic } from './todayShellLogic'
+import { TodayRailPane, railPaneHref, todayShellLogic } from './todayShellLogic'
+import { TODAY_RAIL_WIDTH } from './todayShellSizes'
 import { TodaySpacesLogicMount } from './TodaySpacesLogicMount'
 import { todayTourLogic } from './todayTourLogic'
 import { useTodayRailFlip } from './useTodayRailFlip'
@@ -36,6 +38,8 @@ const WizardRailButton = lazyWithRetry(() =>
         default: WizardRailButton,
     }))
 )
+
+const BOOT_LAYOUT_WRITE_DELAY_MS = 500
 
 const RAIL_PREVIEWS = Object.fromEntries(
     Object.keys(TODAY_PANES)
@@ -55,7 +59,8 @@ export function railPanesThatFit(
 }
 
 export function TodayRail(): JSX.Element {
-    const { activePane, effectivePhaiView, featureFlags, sidebarVisible } = useValues(todayShellLogic)
+    const { activePane, dockedSidebarWidth, effectivePhaiView, featureFlags, sidebarVisible } =
+        useValues(todayShellLogic)
     const { clickRailPane } = useActions(todayShellLogic)
     const { tourActive } = useValues(todayTourLogic)
     const [chatsPreviewed, setChatsPreviewed] = useState(false)
@@ -77,6 +82,20 @@ export function TodayRail(): JSX.Element {
     const overflowPanes = listPanes.slice(fitCount)
     // Only while the person arranges the rail: a pane that moves into More on a short window just goes.
     useTodayRailFlip(paneListRef, visiblePanes, customizeOpen)
+
+    // A sidebar drag changes the width every frame, so the write waits until it settles.
+    useEffect(() => {
+        const timer = window.setTimeout(
+            () =>
+                writeTodayBootLayout({
+                    railTiles: visiblePanes.length,
+                    footTile: footPaneShown,
+                    sidebarWidth: dockedSidebarWidth,
+                }),
+            BOOT_LAYOUT_WRITE_DELAY_MS
+        )
+        return () => window.clearTimeout(timer)
+    }, [visiblePanes.length, footPaneShown, dockedSidebarWidth])
 
     const renderTile = (pane: TodayRailPane): JSX.Element => {
         const tile = (
