@@ -105,6 +105,9 @@ class TeamCityEndpointConfig:
     # a {build_id} placeholder addresses the build in the path instead of the locator.
     fan_out_over_builds: bool = False
     should_sync_default: bool = True
+    # False for lists that shrink during a walk: a stored `start:N` offset then skips rows
+    # that are still open, so an interrupted run starts again from the first page.
+    resumable: bool = True
 
 
 TEAMCITY_ENDPOINTS: dict[str, TeamCityEndpointConfig] = {
@@ -253,7 +256,8 @@ TEAMCITY_ENDPOINTS: dict[str, TeamCityEndpointConfig] = {
         should_sync_default=False,
     ),
     # Investigations and mutes are open state: TeamCity removes one when it is resolved or
-    # unmuted, so only a full refresh drops the rows that are gone.
+    # unmuted, and no locator filters on a change time, so they are full refresh. A sync that
+    # reads an empty list writes no batch, so the last non-empty snapshot stays in place.
     "investigations": TeamCityEndpointConfig(
         name="investigations",
         path="/investigations",
@@ -265,6 +269,7 @@ TEAMCITY_ENDPOINTS: dict[str, TeamCityEndpointConfig] = {
             "target(anyProblem,tests(test(id,name)),problems(problem(id,type,identity))))"
         ),
         supports_incremental=False,
+        resumable=False,
     ),
     "mutes": TeamCityEndpointConfig(
         name="mutes",
@@ -276,6 +281,7 @@ TEAMCITY_ENDPOINTS: dict[str, TeamCityEndpointConfig] = {
             "target(tests(test(id,name)),problems(problem(id,type,identity))))"
         ),
         supports_incremental=False,
+        resumable=False,
     ),
     "agent_pools": TeamCityEndpointConfig(
         name="agent_pools",

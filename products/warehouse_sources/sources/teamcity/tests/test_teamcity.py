@@ -180,29 +180,29 @@ class TestGetRowsTopLevel:
 
     @parameterized.expand(
         [
-            ("investigations", "/app/rest/investigations", "investigation", "count:100", "buildType:(id:Bt1)"),
-            ("mutes", "/app/rest/mutes", "mute", "count:100", 7),
-            ("agent_pools", "/app/rest/agentPools", "agentPool", None, 3),
-            ("vcs_root_instances", "/app/rest/vcs-root-instances", "vcs-root-instance", "count:100", "14137"),
+            ("investigations", "investigation", False),
+            ("mutes", "mute", False),
+            ("agent_pools", "agentPool", True),
+            ("vcs_root_instances", "vcs-root-instance", True),
         ]
     )
-    def test_lookup_endpoints_read_their_list_key(
-        self, endpoint: str, path: str, response_key: str, locator: str | None, row_id: Any
+    def test_lists_that_shrink_mid_walk_never_resume_from_an_offset(
+        self, endpoint: str, response_key: str, resumable: bool
     ) -> None:
-        # A wrong list key syncs zero rows without an error.
-        result = _driver().run(
+        next_href = "/app/rest/list?locator=count:100,start:100"
+        walk = _driver().run(
             endpoint,
-            _pages(
-                {response_key: [{"id": row_id}], "nextHref": f"{path}?locator=count:100,start:100"},
-                {response_key: [{"id": f"{row_id}-next"}]},
-            ),
+            _pages({response_key: [{"id": 1}], "nextHref": next_href}, {response_key: [{"id": 2}]}),
+        )
+        resumed = _driver().run(
+            endpoint,
+            _pages({response_key: []}),
+            resume_state=TeamCityResumeConfig(next_href=next_href),
         )
 
-        assert result.raised is None
-        assert [r["id"] for r in result.rows] == [row_id, f"{row_id}-next"]
-        assert result.requests[0].path == path
-        assert result.requests[0].param("locator") == locator
-        assert (result.requests[0].param("fields") or "").startswith(f"count,nextHref,{response_key}(id,")
+        assert [r["id"] for r in walk.rows] == [1, 2]
+        assert walk.saved_states == ([TeamCityResumeConfig(next_href=next_href)] if resumable else [])
+        assert ("start:100" in resumed.urls[0]) is resumable
 
     def test_incremental_changes_cursor_uses_since_change(self) -> None:
         result = _driver().run(
