@@ -138,6 +138,9 @@ overrides:
     'path-to-regexp@8': 8.4.2
     qs: 6.17.1
     smol-toml: 1.9.1
+    # rolldown loads its WebAssembly binding only on platforms without a native binding,
+    # and every platform these apps run on has one.
+    rolldown>@rolldown/binding-wasm32-wasi: '-'
 
 allowBuilds:
     '@parcel/watcher': true
