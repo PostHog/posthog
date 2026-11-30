@@ -418,7 +418,7 @@ class TableSerializer(UserAccessControlSerializerMixin, serializers.ModelSeriali
             return None
         return SimpleExternalDataSchemaSerializer(schema, read_only=True).data
 
-    def validate_url_pattern(self, url_pattern):
+    def validate_url_pattern(self, url_pattern: str) -> str:
         # A credential-less table reads from PostHog's own storage by design - PostHog built the URL
         # when the file was uploaded. Editing anything else about such a table resubmits that URL
         # unchanged, so checking it against the owned-bucket rule below would reject every edit with
