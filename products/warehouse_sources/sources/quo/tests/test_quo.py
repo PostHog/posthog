@@ -17,8 +17,6 @@ from products.warehouse_sources.sources.sdk.testing import (
 
 WATERMARK = datetime(2026, 1, 1, tzinfo=UTC)
 WATERMARK_ISO = "2026-01-01T00:00:00+00:00"
-# Call artifacts read one day of calls before the watermark again.
-CALL_LOOKBACK_ISO = "2025-12-31T00:00:00+00:00"
 
 
 def _page(items: list[dict[str, Any]], next_page_token: str | None = None) -> ScriptedResponse:
@@ -342,16 +340,7 @@ class TestCallArtifacts:
             ("call_transcripts", "recordingId", "transcripts"),
         ],
     )
-    @pytest.mark.parametrize(
-        "last_value, expected_parent_query",
-        [
-            (None, {"limit": ("50",)}),
-            (WATERMARK, {"limit": ("50",), "createdAt[gte]": (CALL_LOOKBACK_ISO,)}),
-        ],
-    )
-    def test_fans_out_over_dated_calls_with_call_columns(
-        self, endpoint, child_key, child_path, last_value, expected_parent_query
-    ):
+    def test_fans_out_over_dated_calls_with_call_columns(self, endpoint, child_key, child_path):
         result = _source(
             endpoint,
             [
@@ -362,8 +351,6 @@ class TestCallArtifacts:
                 ScriptedResponse(status=404, json={"message": "Not Found"}),
             ],
             api_version=QUO_API_VERSION_V1,
-            db_incremental_field_last_value=last_value,
-            incremental_field="callCreatedAt",
         )
 
         assert result.raised is None
@@ -377,8 +364,7 @@ class TestCallArtifacts:
             f"/calls/AC1/{child_path}",
             f"/calls/AC2/{child_path}",
         ]
-        # The watermark bounds the parent calls list only.
-        assert result.queries[0] == expected_parent_query
+        assert result.queries[0] == {"limit": ("50",)}
         assert result.queries[1:] == [{"limit": ("50",)}, {"limit": ("50",), "after": ("r2",)}, {"limit": ("50",)}]
         assert {request.headers["quo-api-version"] for request in result.requests} == {"2026-03-30"}
 
@@ -399,14 +385,7 @@ class TestCallArtifacts:
         assert expected_error in str(result.raised)
 
     @pytest.mark.parametrize("api_version", [QUO_API_VERSION_V1, QUO_API_VERSION_2026_03_30])
-    @pytest.mark.parametrize(
-        "last_value, expected_query",
-        [
-            (None, {"limit": ("50",), "include": ("voicemail",)}),
-            (WATERMARK, {"limit": ("50",), "include": ("voicemail",), "createdAt[gte]": (CALL_LOOKBACK_ISO,)}),
-        ],
-    )
-    def test_voicemails_come_from_the_calls_list(self, api_version, last_value, expected_query):
+    def test_voicemails_come_from_the_calls_list(self, api_version):
         voicemail = {"id": "VM1", "status": "completed", "duration": 12, "recordingUrl": None, "transcript": "Hi"}
         result = _source(
             "call_voicemails",
@@ -418,13 +397,11 @@ class TestCallArtifacts:
                 _dated_page([_call("AC4")]),
             ],
             api_version=api_version,
-            db_incremental_field_last_value=last_value,
-            incremental_field="callCreatedAt",
         )
 
         assert result.raised is None
         assert result.rows == [{**voicemail, "callId": "AC1", "callCreatedAt": "2026-02-01T00:00:00Z"}]
         assert result.paths == ["/calls", "/calls"]
-        assert result.queries[0] == expected_query
+        assert result.queries[0] == {"limit": ("50",), "include": ("voicemail",)}
         assert result.params("after") == [None, "c2"]
         assert {request.headers["quo-api-version"] for request in result.requests} == {"2026-03-30"}

@@ -12238,7 +12238,7 @@ Note: docs.qualys.com is a RoboHelp frameset that yields no endpoint list to cur
 
 ## Quo — gaps
 
-Today (8): `calls`, `contact_custom_fields`, `contact_notes`, `contacts`, `conversations`, `messages`, `phone_numbers`, `users`
+Today (12): `call_recordings`, `call_transcripts`, `call_voicemails`, `calls`, `contact_custom_fields`, `contact_notes`, `contacts`, `conversations`, `messages`, `phone_numbers`, `tasks`, `users`
 
 Diffed against: <https://www.quo.com/docs/mdx/api-reference/openapi.md>
 

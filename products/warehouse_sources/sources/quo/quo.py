@@ -18,6 +18,7 @@ from products.warehouse_sources.sources.quo.settings import (
 )
 from products.warehouse_sources.sources.sdk import (
     JSONResponseCursorPaginator,
+    Resource,
     RESTAPIConfig,
     ResumableSourceManager,
     SourceResponse,
@@ -25,7 +26,6 @@ from products.warehouse_sources.sources.sdk import (
     frozen,
     make_tracked_session,
     parse_datetime_value,
-    resolve_incremental_start,
     rest_api_resource,
     schema_for_resource,
     validate_via_probe,
@@ -162,14 +162,10 @@ def _fan_out_rows(api_key: str, config: QuoEndpointConfig, params: dict[str, Any
             )
 
 
-def _dated_parent_params(config: QuoEndpointConfig, watermark_iso: Optional[str]) -> dict[str, Any]:
-    """Params for the dated parent list. An incremental run bounds the parents, not the per-parent lists."""
+def _dated_parent_params(config: QuoEndpointConfig) -> dict[str, Any]:
     params: dict[str, Any] = {"limit": DATED_PAGE_SIZE}
     if config.embedded_section is not None:
         params["include"] = config.embedded_section
-    if watermark_iso is not None:
-        for server_filter in config.incremental_params.values():
-            params[server_filter] = watermark_iso
     return params
 
 
@@ -343,8 +339,7 @@ def _embedded_rows(
     team_id: int,
     job_id: str,
     resumable_source_manager: ResumableSourceManager[QuoResumeConfig],
-    db_incremental_field_last_value: Optional[Any],
-):
+) -> Resource:
     """Read rows embedded in the dated parent list, such as the voicemail left on a call."""
     assert config.dated_parent is not None and config.embedded_section is not None
     section = config.embedded_section
@@ -357,7 +352,7 @@ def _embedded_rows(
         job_id,
         resumable_source_manager,
         parent_params,
-        db_incremental_field_last_value,
+        None,
     )
     # Quo leaves the section out of a parent that has none, for example a call with no voicemail.
     resource.add_filter(lambda parent: bool(parent.get("id")) and isinstance(parent.get(section), dict))
@@ -400,19 +395,12 @@ def quo_source(
     cursor_field = incremental_field or (config.incremental_fields[0]["field"] if config.incremental_fields else None)
 
     if config.dated_parent is not None:
-        parent_watermark = last_value
-        if last_value is not None and config.incremental_lookback is not None:
-            parent_watermark = resolve_incremental_start(
-                True, last_value, default=config.incremental_lookback, lookback=config.incremental_lookback
-            )
-        parent_params = _dated_parent_params(config, _to_iso(parent_watermark))
+        parent_params = _dated_parent_params(config)
         if config.embedded_section is not None:
             return _source_response(
                 endpoint,
                 config,
-                lambda: _embedded_rows(
-                    api_key, config, parent_params, team_id, job_id, resumable_source_manager, last_value
-                ),
+                lambda: _embedded_rows(api_key, config, parent_params, team_id, job_id, resumable_source_manager),
             )
         return _source_response(
             endpoint, config, lambda: _dated_fan_out_rows(api_key, config, parent_params, resumable_source_manager)

@@ -1,5 +1,4 @@
 from dataclasses import field
-from datetime import timedelta
 
 from products.warehouse_sources.sources.sdk import IncrementalField, frozen, incremental_field
 
@@ -19,7 +18,6 @@ SMALL_PAGE_SIZE = 50
 DATED_PAGE_SIZE = 50
 
 
-CALL_ARTIFACT_LOOKBACK = timedelta(days=1)
 # Quo makes call transcripts available only on its Business and Scale plans.
 CALL_TRANSCRIPTS_FORBIDDEN = "Quo denied access to call transcripts"
 
@@ -53,9 +51,6 @@ class QuoEndpointConfig:
     # Optional section of the parent list that holds the row itself. The parent list is asked for it
     # through `include`, so no request is made per parent.
     embedded_section: str | None = None
-    # Incremental runs read parents from this far before the watermark again, for rows that keep
-    # changing after their parent is created.
-    incremental_lookback: timedelta | None = None
     # Message for a 403 on the per-parent list, when that list has a known permanent cause.
     forbidden_message: str | None = None
 
@@ -128,33 +123,27 @@ QUO_ENDPOINTS: dict[str, QuoEndpointConfig] = {
         partition_key="createdAt",
     ),
     # The call artifacts carry no call reference, so each row gets the call ID and creation time.
-    # Incremental runs filter the parent calls list on the call creation time. Quo finishes the
-    # artifacts after the call, so the lookback reads them again until they are done.
+    # They are full refresh only: the per-call lists have no time filter, and Quo finishes the
+    # artifacts after the call, so a watermark on the call creation time would skip updates.
     "call_recordings": QuoEndpointConfig(
         name="call_recordings",
         path="/calls/{callId}/recordings",
         page_size=DATED_PAGE_SIZE,
         primary_keys=("callId", "id"),
-        incremental_fields=[incremental_field("callCreatedAt")],
-        incremental_params={"callCreatedAt": "createdAt[gte]"},
         partition_key="callCreatedAt",
         dated_parent="calls",
         parent_id_column="callId",
         parent_fields={"createdAt": "callCreatedAt"},
-        incremental_lookback=CALL_ARTIFACT_LOOKBACK,
     ),
     "call_transcripts": QuoEndpointConfig(
         name="call_transcripts",
         path="/calls/{callId}/transcripts",
         page_size=DATED_PAGE_SIZE,
         primary_keys=("callId", "recordingId"),
-        incremental_fields=[incremental_field("callCreatedAt")],
-        incremental_params={"callCreatedAt": "createdAt[gte]"},
         partition_key="callCreatedAt",
         dated_parent="calls",
         parent_id_column="callId",
         parent_fields={"createdAt": "callCreatedAt"},
-        incremental_lookback=CALL_ARTIFACT_LOOKBACK,
         forbidden_message=CALL_TRANSCRIPTS_FORBIDDEN,
     ),
     "call_voicemails": QuoEndpointConfig(
@@ -162,13 +151,10 @@ QUO_ENDPOINTS: dict[str, QuoEndpointConfig] = {
         path="/calls",
         page_size=DATED_PAGE_SIZE,
         primary_keys=("callId", "id"),
-        incremental_fields=[incremental_field("callCreatedAt")],
-        incremental_params={"callCreatedAt": "createdAt[gte]"},
         partition_key="callCreatedAt",
         dated_parent="calls",
         parent_id_column="callId",
         parent_fields={"createdAt": "callCreatedAt"},
-        incremental_lookback=CALL_ARTIFACT_LOOKBACK,
         embedded_section="voicemail",
     ),
 }
