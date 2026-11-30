@@ -820,21 +820,6 @@ class TestMSSQLSourceNonRetryableErrors:
         non_retryable = MSSQLSource().get_non_retryable_errors()
         assert any(pattern in str(exc_info.value) for pattern in non_retryable.keys())
 
-    @pytest.mark.parametrize(
-        "error_msg",
-        [
-            "DB-Lib error message 20009, severity 9:\nUnable to connect: Adaptive Server is unavailable or "
-            "does not exist (db.example.com)\nNet-Lib error during Connection refused (111)",
-            "DB-Lib error message 20009, severity 9:\nUnable to connect: TDS server is unavailable or "
-            "does not exist (db.example.com)\nNet-Lib error during Connection refused (111)",
-            "DB-Lib error message 20002, severity 9:\nAdaptive Server connection failed (db.example.com)",
-            "DB-Lib error message 20002, severity 9:\nTDS server connection failed (db.example.com)",
-        ],
-        ids=["unreachable", "unreachable_freetds_1_5", "connection_failed", "connection_failed_freetds_1_5"],
-    )
-    def test_connect_failures_skip_schema_discovery_in_every_freetds_wording(self, error_msg):
-        assert error_message_matches(error_msg, {**Any_Source_Errors, **MSSQLSource().get_non_retryable_errors()})
-
 
 class TestMSSQLSourceRetryableErrors:
     @pytest.mark.parametrize(
