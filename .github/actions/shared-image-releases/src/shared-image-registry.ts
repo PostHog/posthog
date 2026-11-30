@@ -33,12 +33,6 @@ export function readTimeoutMs(budgets: Pick<RegistryBudgets, 'readbackSeconds'>)
 export function publishTimeoutMs(copySeconds: number, readbackSeconds: number): number {
   return (copySeconds + readbackSeconds + HELPER_OVERHEAD_SECONDS) * 1000
 }
-
-export function channelRegistryBudgetMs(budgets: Pick<RegistryBudgets, 'registryMs' | 'copySeconds' | 'readbackSeconds'>): number {
-  const publishMs = copyAttemptSeconds(budgets.copySeconds)
-    .reduce((sum, seconds) => sum + publishTimeoutMs(seconds, budgets.readbackSeconds), 0)
-  return 3 * budgets.registryMs + readTimeoutMs(budgets) + publishMs
-}
 export interface ImageIdentity {
   revision: string
   digest: string
@@ -130,8 +124,16 @@ export class ReleaseRegistry {
       EXPECTED_DIGEST: digest, ORDERED_ALIAS: tag, REGCTL: this.regctl,
       COPY_TIMEOUT_SECONDS: String(copySeconds), READBACK_TIMEOUT_SECONDS: String(this.budgets.readbackSeconds)
     }, publishTimeoutMs(copySeconds, this.budgets.readbackSeconds))
-    const result = await run(first)
-    return result.outcome === 'absent' && this.deadline - Date.now() > 0 ? run(second) : result
+    const attempt1 = await run(first)
+    if (attempt1.outcome !== 'absent' || this.deadline - Date.now() <= 0) return attempt1
+    const attempt2 = await run(second)
+    if (attempt2.outcome === 'present-at-expected-digest') return attempt2
+    const describe = (label: string, result: Publication): string =>
+      result.reason ? `${label} (${result.outcome}): ${result.reason}` : `${label} (${result.outcome})`
+    return {
+      outcome: attempt2.outcome,
+      reason: `${describe('attempt 1', attempt1)}\n${describe('attempt 2', attempt2)}`
+    }
   }
 
   private async runHelper(operation: 'read' | 'publish', env: NodeJS.ProcessEnv, timeoutMs: number): Promise<Readback> {

@@ -7,7 +7,7 @@ import * as yaml from 'js-yaml'
 import {command, CommandOptions} from '../src/shared-image-command'
 import {ReleaseRegistry} from '../src/shared-image-registry'
 import {SourceHistory} from '../src/shared-image-history'
-import {Bootstrap, publishChannels, PublisherOptions, validateRequests} from '../src/shared-image-publisher'
+import {Bootstrap, channelRegistryBudgetMs, publishChannels, PublisherOptions, validateRequests} from '../src/shared-image-publisher'
 import {CANONICAL_SOURCE_REPOSITORY, loadPolicy, POLICY_PATH, policyDigest} from '../src/shared-image'
 
 jest.mock('../src/shared-image-command')
@@ -299,7 +299,7 @@ describe('shared-image publication', () => {
       return invoke(exe, args, config)
     })
     expect(await publishChannels(options)).toEqual(expect.arrayContaining([
-      expect.objectContaining({channel: 'posthog-cloud/worker', decision: 'blocked', outcome: 'absent'}),
+      expect.objectContaining({channel: 'posthog-cloud/worker', decision: 'blocked', outcome: 'absent', reason: 'attempt 1 (absent)\nattempt 2 (absent)'}),
       expect.objectContaining({channel: 'posthog-cloud/other', decision: 'published'})
     ]))
     expect(tags.get('workers/worker')!.has(options.alias)).toBe(false)
@@ -310,6 +310,7 @@ describe('shared-image publication', () => {
   test.each([
     ['absent once', ['absent', 'present'], 'published', 'present-at-expected-digest', 2],
     ['absent twice', ['absent', 'absent'], 'blocked', 'absent', 2],
+    ['absent then integrity-mismatch', ['absent', 'integrity-mismatch'], 'blocked', 'integrity-mismatch', 2],
     ['integrity-mismatch', ['integrity-mismatch'], 'blocked', 'integrity-mismatch', 1],
     ['unknown', ['unknown'], 'blocked', 'unknown', 1],
     ['helper threw', ['throw'], 'blocked', 'unknown', 1]
@@ -342,10 +343,16 @@ describe('shared-image publication', () => {
       expect(copyTimeouts).toEqual(expectedCopySeconds.map(String))
       expect(helperTimeouts).toEqual([105000, 165000].slice(0, expectedAttempts))
       expect(new Set(outputs).size).toBe(expectedAttempts)
-      expect(results).toContainEqual(expect.objectContaining({
+      const workerRow = results.find(row => row.channel === 'posthog-cloud/worker')
+      expect(workerRow).toEqual(expect.objectContaining({
         channel: 'posthog-cloud/worker', decision, outcome,
-        ...(decision === 'blocked' ? {reason: expect.stringContaining(outcomes[0] === 'throw' ? 'attempt 1 helper crashed' : `attempt ${expectedAttempts} ${outcome}`)} : {})
+        ...(decision === 'blocked' ? {
+          reason: expectedAttempts === 2
+            ? `attempt 1 (absent): attempt 1 absent\nattempt 2 (${outcome}): attempt 2 ${outcome}`
+            : expect.stringContaining(outcomes[0] === 'throw' ? 'attempt 1 helper crashed' : `attempt 1 ${outcome}`)
+        } : {})
       }))
+      if (decision === 'published') expect(workerRow?.reason).toBeUndefined()
       expect(results).toContainEqual(expect.objectContaining({channel: 'posthog-cloud/other', decision: 'published'}))
       expect(tags.get('workers/worker')!.has(options.alias)).toBe(decision === 'published')
     } finally { stderr.mockRestore() }
@@ -355,6 +362,7 @@ describe('shared-image publication', () => {
     put('worker/run.py', 'relevant'); put('other/file.py', 'relevant'); commit(); build()
     Object.assign(options.budgets, {concurrency: 1, registryMs: 15000, copySeconds: 120, readbackSeconds: 30, channelMs: 360000, totalMs: 1560000})
     const copyTimeouts: string[] = []
+    const workerRegistryTimeouts: number[] = []
     let otherStartedAt: number | undefined
     external.mockImplementation(async (exe, args, config) => {
       refuseSpent(exe, config)
@@ -362,6 +370,7 @@ describe('shared-image publication', () => {
         otherStartedAt = Date.now()
       }
       if (otherStartedAt === undefined) {
+        if (exe !== 'git') workerRegistryTimeouts.push(config.timeoutMs)
         if (exe === 'aws' || exe === 'client') jest.advanceTimersByTime(15000)
         if (exe === 'helper' && args[1] === 'read') jest.advanceTimersByTime(45000)
       }
@@ -380,12 +389,14 @@ describe('shared-image publication', () => {
     try {
       const startedAt = Date.now()
       const results = await publishChannels(options)
+      expect(workerRegistryTimeouts.reduce((sum, timeoutMs) => sum + timeoutMs, 0)).toBe(channelRegistryBudgetMs(options.budgets))
       expect(copyTimeouts).toEqual(['60', '120'])
       expect(otherStartedAt).toBe(startedAt + 330000)
       expect(otherStartedAt! - startedAt).toBeGreaterThan(300000)
       expect(otherStartedAt! - startedAt).toBeLessThan(options.budgets.channelMs)
       expect(results).toContainEqual(expect.objectContaining({
-        channel: 'posthog-cloud/worker', decision: 'blocked', outcome: 'absent', reason: expect.stringContaining('timed out after 120s')
+        channel: 'posthog-cloud/worker', decision: 'blocked', outcome: 'absent',
+        reason: 'attempt 1 (absent): timed out after 60s\nattempt 2 (absent): timed out after 120s'
       }))
       expect(results).toContainEqual(expect.objectContaining({channel: 'posthog-cloud/other', decision: 'published'}))
       expect(tags.get('workers/worker')!.has(options.alias)).toBe(false)
