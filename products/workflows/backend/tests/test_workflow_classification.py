@@ -2,12 +2,14 @@ from typing import Any
 
 from posthog.test.base import BaseTest
 
+from django.test import SimpleTestCase
+
 from parameterized import parameterized
 
 from products.workflows.backend.facade.enums import WorkflowKind
 from products.workflows.backend.facade.workflow_classification import lifecycle_event_properties
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
-from products.workflows.backend.services.workflow_classification import kind_of, kind_q, step_types_of
+from products.workflows.backend.services.workflow_classification import kind_q
 
 
 def _steps(*types: Any) -> list[dict[str, Any]]:
@@ -65,11 +67,10 @@ KIND_SETS: list[frozenset[WorkflowKind]] = [
 
 class TestWorkflowClassification(BaseTest):
     @parameterized.expand(CASES)
-    def test_kind_of_and_kind_q_agree(
+    def test_event_kind_and_kind_q_agree(
         self, _name: str, origin_product: str | None, actions: Any, kind: WorkflowKind, channels: list[str]
     ) -> None:
         flow = HogFlow.objects.create(team=self.team, name=_name, origin_product=origin_product, actions=actions)
-        step_types = step_types_of(flow.actions)
 
         assert lifecycle_event_properties(origin_product, flow.actions, {"type": "schedule"}) == {
             "has_messaging_step": bool(channels),
@@ -77,8 +78,26 @@ class TestWorkflowClassification(BaseTest):
             "kind": kind,
             "trigger_type": "schedule",
         }
-        assert kind_of(origin_product, step_types) == kind
         matched_by = {
             kind_set for kind_set in KIND_SETS if HogFlow.objects.filter(pk=flow.pk).filter(kind_q(kind_set)).exists()
         }
         assert matched_by == {kind_set for kind_set in KIND_SETS if kind in kind_set}
+
+
+class TestLifecycleTriggerType(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("known_kind", {"type": "event"}, "event"),
+            ("another_known_kind", {"type": "data-warehouse-table"}, "data-warehouse-table"),
+            ("unknown_kind", {"type": "made_up"}, None),
+            ("known_kind_with_a_space", {"type": "event "}, None),
+            ("non_string_kind", {"type": 7}, None),
+            ("kind_as_a_list", {"type": ["event"]}, None),
+            ("no_kind", {"filters": {}}, None),
+            ("no_trigger", None, None),
+        ]
+    )
+    def test_trigger_type_is_a_known_trigger_kind_or_null(
+        self, _name: str, trigger: dict[str, Any] | None, trigger_type: str | None
+    ) -> None:
+        assert lifecycle_event_properties(None, [], trigger)["trigger_type"] == trigger_type

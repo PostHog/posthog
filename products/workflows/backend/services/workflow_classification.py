@@ -16,6 +16,27 @@ STEP_TYPE_CHANNELS: Final[Mapping[str, MessageChannel]] = {
 
 MESSAGING_ACTION_TYPES: Final[list[str]] = list(STEP_TYPE_CHANNELS)
 
+# The trigger's own kinds, which live in the workflow's `trigger` field rather than on an action.
+# Callers confuse the two (a stored workflow had an action of type "webhook", which is a trigger
+# kind), so the rejection message can say which mistake was made. Mirrors HogFlowTriggerSchema in
+# nodejs/src/cdp/schema/hogflow.ts.
+TRIGGER_TYPES: Final[frozenset[str]] = frozenset(
+    {
+        "event",
+        # A transactional email: one authenticated API call runs the workflow once.
+        "api",
+        "schedule",
+        "manual",
+        "batch",
+        "tracking_pixel",
+        "webhook",
+        "data-warehouse-table",
+        "data-warehouse-view",
+        "internal-event",
+        "cohort",
+    }
+)
+
 OWNED_ORIGIN_KINDS: Final[Mapping[str, WorkflowKind]] = {
     HogFlowOriginProduct.LOOPS: WorkflowKind.LOOP,
     HogFlowOriginProduct.BROADCASTS: WorkflowKind.BROADCAST,
@@ -82,7 +103,7 @@ def lifecycle_event_properties(
 
 def _trigger_type_of(trigger: object) -> str | None:
     trigger_type = trigger.get("type") if isinstance(trigger, Mapping) else None
-    return trigger_type if isinstance(trigger_type, str) else None
+    return trigger_type if isinstance(trigger_type, str) and trigger_type in TRIGGER_TYPES else None
 
 
 def _has_message_step_q() -> Q:

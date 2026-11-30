@@ -27,6 +27,7 @@ from products.workflows.backend.facade.enums import (
 from products.workflows.backend.services.workflow_classification import (
     MESSAGING_ACTION_TYPES as MESSAGING_ACTION_TYPES,
     SANDBOX_EMAIL_ACTION_TYPE,
+    TRIGGER_TYPES as TRIGGER_TYPES,
 )
 
 if TYPE_CHECKING:
@@ -55,26 +56,6 @@ SUPPORTED_ACTION_TYPES: Final[list[str]] = [
     SANDBOX_EMAIL_ACTION_TYPE,
 ]
 
-# The trigger's own kinds, which live in the workflow's `trigger` field rather than on an action.
-# Callers confuse the two (a stored workflow had an action of type "webhook", which is a trigger
-# kind), so the rejection message can say which mistake was made. Mirrors HogFlowTriggerSchema in
-# nodejs/src/cdp/schema/hogflow.ts.
-TRIGGER_TYPES: Final[frozenset[str]] = frozenset(
-    {
-        "event",
-        # A transactional email: one authenticated API call runs the workflow once.
-        "api",
-        "schedule",
-        "manual",
-        "batch",
-        "tracking_pixel",
-        "webhook",
-        "data-warehouse-table",
-        "data-warehouse-view",
-        "internal-event",
-        "cohort",
-    }
-)
 
 # Membership changes a cohort trigger can start a run on.
 COHORT_TRIGGER_TRANSITIONS: Final[tuple[str, ...]] = ("entered", "left")

@@ -8,12 +8,14 @@ from unittest.mock import MagicMock, patch
 from parameterized import parameterized
 
 from posthog.models.activity_logging.activity_log import ActivityLog
+from posthog.models.integration import Integration
 
 from products.cdp.backend.api.test.test_hog_function_templates import MOCK_NODE_TEMPLATES
 from products.cdp.backend.templates.hog_function_template import sync_template_to_db
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 from products.workflows.backend.models.hog_flow_revision import HogFlowRevision
 from products.workflows.backend.presentation.views.hog_flow import WRITABLE_DRAFT_CONTENT_FIELDS, set_workflow_enabled
+from products.workflows.backend.tests.api.test_workflow_data_suggestions import _push_function_template
 
 webhook_template = MOCK_NODE_TEMPLATES[0]
 
@@ -627,17 +629,9 @@ class TestHogFlowDraftPublish(APIBaseTest):
         ]
         assert impact["position_unknown"] == 2
 
-    @patch("posthog.event_usage.posthoganalytics.capture")
-    def test_publish_with_confirm_promotes_draft_and_clears_it(self, capture):
+    def test_publish_with_confirm_promotes_draft_and_clears_it(self):
         flow_id = self._create_active_flow()
         flow = self._stage_draft(flow_id)
-        # The live version sends email and the staged draft does not, so the published event shows which one it read.
-        HogFlow.objects.filter(pk=flow_id).update(
-            actions=[
-                {**action, "type": "function_email"} if action["id"] == "action_1" else action
-                for action in flow.actions
-            ]
-        )
         confirm_token = self._publish_preview(flow_id).json()["confirm_token"]
 
         response = self.client.post(
@@ -645,15 +639,6 @@ class TestHogFlowDraftPublish(APIBaseTest):
             {"confirm": True, "confirm_token": confirm_token},
         )
         assert response.status_code == 200, response.json()
-        published = [
-            c.kwargs["properties"]
-            for c in capture.call_args_list
-            if c.kwargs.get("event") == "hog_flow_draft_published"
-        ]
-        assert [
-            {key: event.get(key) for key in ("has_messaging_step", "channels", "kind", "trigger_type")}
-            for event in published
-        ] == [{"has_messaging_step": False, "channels": [], "kind": "automation", "trigger_type": "event"}]
 
         flow.refresh_from_db()
         live_urls = [a["config"]["inputs"]["url"]["value"] for a in flow.actions if a["type"] == "function"]
@@ -667,6 +652,54 @@ class TestHogFlowDraftPublish(APIBaseTest):
         # Publish must stay distinguishable from a plain edit in the audit trail
         entry = ActivityLog.objects.filter(scope="HogFlow", item_id=flow_id).order_by("-created_at").first()
         assert entry is not None and entry.activity == "published"
+
+    @patch("posthog.event_usage.posthoganalytics.capture")
+    def test_published_event_describes_the_published_graph_not_the_live_one(self, capture):
+        sync_template_to_db(_push_function_template())
+        provider = Integration.objects.create(team=self.team, kind="firebase", config={})
+        push_action = {
+            "id": "action_1",
+            "name": "action_1",
+            "type": "function_push",
+            "config": {
+                "template_id": "template-native-push",
+                "inputs": {
+                    "distinctId": {"value": "{event.distinct_id}"},
+                    "channels": {"value": [provider.id]},
+                    "title": {"value": "Hi"},
+                },
+            },
+        }
+        create = self.client.post(
+            f"/api/projects/{self.team.id}/hog_flows",
+            {"name": "Push flow", "actions": [_trigger_action(), push_action]},
+        )
+        assert create.status_code == 201, create.json()
+        flow_id = create.json()["id"]
+        activate = self.client.patch(f"/api/projects/{self.team.id}/hog_flows/{flow_id}", {"status": "active"})
+        assert activate.status_code == 200, activate.json()
+        staged = self.client.patch(
+            f"/api/projects/{self.team.id}/hog_flows/{flow_id}",
+            {"actions": [_trigger_action(), _webhook_action()], "stage_draft": True},
+        )
+        assert staged.status_code == 200, staged.json()
+        confirm_token = self._publish_preview(flow_id).json()["confirm_token"]
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/hog_flows/{flow_id}/publish",
+            {"confirm": True, "confirm_token": confirm_token},
+        )
+
+        assert response.status_code == 200, response.json()
+        published = [
+            c.kwargs["properties"]
+            for c in capture.call_args_list
+            if c.kwargs.get("event") == "hog_flow_draft_published"
+        ]
+        assert [
+            {key: event.get(key) for key in ("has_messaging_step", "channels", "kind", "trigger_type")}
+            for event in published
+        ] == [{"has_messaging_step": False, "channels": [], "kind": "automation", "trigger_type": "event"}]
 
     @parameterized.expand([("reedited",), ("discarded",)])
     def test_publish_with_stale_token_is_rejected_with_409_when_the_draft_was(self, change: str):
