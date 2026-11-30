@@ -2,17 +2,22 @@ from datetime import UTC, datetime
 from typing import cast
 from uuid import UUID
 
+import pytest
 from posthog.test.base import APIBaseTest
 from unittest.mock import patch
 
 from parameterized import parameterized
 from rest_framework import status
 
+from posthog.constants import AvailableFeature
+from posthog.models import OrganizationMembership, User
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.integration import Integration
 from posthog.models.integration.auth_types import ANY
 from posthog.models.scoping import team_scope
 
+from products.access_control.backend.facade.testing import create_access_control
+from products.alerts_platform.backend.delivery import subscribers
 from products.alerts_platform.backend.facade import testing as platform_testing
 from products.alerts_platform.backend.facade.api import (
     create_alert_destinations,
@@ -151,7 +156,8 @@ class TestPlatformAlertDestinations(APIBaseTest):
                 "slack_workspace_id",
             ),
             ("short_pagerduty_key", {"type": "pagerduty", "pagerduty_routing_key": "abc"}, "pagerduty_routing_key"),
-            ("email", {"type": "email"}, "type"),
+            ("email_unavailable_for_metrics", {"type": "email", "email_addresses": ["ops@example.com"]}, "type"),
+            ("in_app_unavailable_for_metrics", {"type": "in_app", "in_app_user_ids": [1]}, "type"),
             ("slack_without_workspace", {"type": "slack", "slack_channel_id": "C123"}, "slack_workspace_id"),
         ]
     )
@@ -276,3 +282,117 @@ class TestPlatformAlertDestinations(APIBaseTest):
         response = self.client.get(f"/api/projects/{self.team.id}/platform_alerts/{logs_alert.id}/destinations/")
 
         assert response.status_code == status.HTTP_409_CONFLICT, response.json()
+
+
+class TestErrorTrackingPlatformAlertDestinations(APIBaseTest):
+    def setUp(self) -> None:
+        super().setUp()
+        self.enterContext(patch("posthog.permissions.posthog_feature_flag_enabled", return_value=True))
+        self.configuration = PlatformAlertConfiguration.objects.for_team(self.team.id).create(
+            team=self.team,
+            name="New issues",
+            source_kind=SourceKind.ERROR_TRACKING,
+            owner=PlatformAlertConfiguration.Owner.PLATFORM,
+            source_config={"condition": {"triggers": ["issue_created"]}},
+            check_interval_minutes=1,
+        )
+        self.url = f"/api/projects/{self.team.id}/platform_alerts/{self.configuration.id}/destinations/"
+
+    def test_email_addresses_round_trip_without_member_email_resolution(self) -> None:
+        addresses = ["on-call@example.com", "triage@example.com"]
+        response = self.client.post(
+            self.url,
+            {"type": "email", "email_addresses": addresses, "email_user_ids": [self.user.id]},
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_201_CREATED, response.json()
+        assert self.client.get(self.url).json() == [
+            {
+                "id": response.json()["id"],
+                "type": "email",
+                "enabled": True,
+                "event_kinds": ["firing", "resolved", "errored", "broken"],
+                "email_addresses": addresses,
+            }
+        ]
+
+    @parameterized.expand(
+        [
+            ("missing_email_addresses", {"type": "email"}, "email_addresses"),
+            ("malformed_address", {"type": "email", "email_addresses": ["no-domain"]}, "email_addresses"),
+            ("long_address", {"type": "email", "email_addresses": ["a" * 243 + "@example.com"]}, "email_addresses"),
+            (
+                "too_many_addresses",
+                {"type": "email", "email_addresses": [f"team-{i}@example.com" for i in range(21)]},
+                "email_addresses",
+            ),
+            ("empty_in_app_list", {"type": "in_app", "in_app_user_ids": []}, "in_app_user_ids"),
+            ("non_integer_id", {"type": "in_app", "in_app_user_ids": [True]}, "in_app_user_ids"),
+            ("nonpositive_id", {"type": "in_app", "in_app_user_ids": [0]}, "in_app_user_ids"),
+            ("id_out_of_range", {"type": "in_app", "in_app_user_ids": [2**31]}, "in_app_user_ids"),
+        ]
+    )
+    def test_invalid_recipients_are_refused(self, _name: str, body: dict[str, object], field: str) -> None:
+        response = self.client.post(self.url, body, format="json")
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json()["attr"].split("__", 1)[0] == field
+
+    def test_a_nonmember_cannot_be_selected_alongside_a_valid_recipient(self) -> None:
+        outsider = User.objects.create(email="outside@example.com")
+
+        response = self.client.post(
+            self.url, {"type": "in_app", "in_app_user_ids": [self.user.id, outsider.id]}, format="json"
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json()["attr"] == "in_app_user_ids"
+        assert self.client.get(self.url).json() == []
+
+    @parameterized.expand([("project",), ("error_tracking",)])
+    @pytest.mark.ee
+    def test_in_app_rechecks_access_for_saved_recipients(self, resource: str) -> None:
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        recipient = User.objects.create_and_join(self.organization, "recipient@example.com", None)
+        body = {"type": "in_app", "in_app_user_ids": [recipient.id]}
+        created = self.client.post(self.url, body, format="json")
+        assert created.status_code == status.HTTP_201_CREATED, created.json()
+        assert self.client.get(self.url).json() == [
+            {
+                "id": created.json()["id"],
+                "type": "in_app",
+                "enabled": True,
+                "event_kinds": ["firing", "resolved", "errored", "broken"],
+                "in_app_user_ids": [recipient.id],
+            }
+        ]
+        (stored,) = list_alert_destinations(team_id=self.team.id, configuration_id=self.configuration.id)
+        assert (
+            subscribers.resolve(
+                SourceKind.ERROR_TRACKING, team=self.team, configuration_id=self.configuration.id, data=stored.data
+            )
+            == stored.data
+        )
+
+        membership = OrganizationMembership.objects.get(organization=self.organization, user=recipient)
+        create_access_control(
+            team_id=self.team.id,
+            resource=resource,
+            resource_id=str(self.team.id) if resource == "project" else None,
+            access_level="none",
+            organization_member_id=membership.id,
+        )
+
+        assert (
+            subscribers.resolve(
+                SourceKind.ERROR_TRACKING, team=self.team, configuration_id=self.configuration.id, data=stored.data
+            )
+            is None
+        )
+        refused = self.client.post(self.url, body, format="json")
+        assert refused.status_code == status.HTTP_400_BAD_REQUEST, refused.json()
+        assert refused.json()["attr"] == "in_app_user_ids"

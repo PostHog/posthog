@@ -2659,6 +2659,8 @@ export type PatchedPlatformAlertConfigurationEditApi =
  * * `teams` - Microsoft Teams
  * * `discord` - Discord
  * * `pagerduty` - PagerDuty
+ * * `email` - Email
+ * * `in_app` - In-app notification
  */
 export type PlatformAlertDestinationTypeEnumApi =
     (typeof PlatformAlertDestinationTypeEnumApi)[keyof typeof PlatformAlertDestinationTypeEnumApi]
@@ -2669,6 +2671,8 @@ export const PlatformAlertDestinationTypeEnumApi = {
     Teams: 'teams',
     Discord: 'discord',
     Pagerduty: 'pagerduty',
+    Email: 'email',
+    InApp: 'in_app',
 } as const
 
 export interface PlatformAlertDestinationApi {
@@ -2680,7 +2684,9 @@ export interface PlatformAlertDestinationApi {
      * * `webhook` - Webhook
      * * `teams` - Microsoft Teams
      * * `discord` - Discord
-     * * `pagerduty` - PagerDuty */
+     * * `pagerduty` - PagerDuty
+     * * `email` - Email
+     * * `in_app` - In-app notification */
     type: PlatformAlertDestinationTypeEnumApi
     /** Whether the destination is sent to. */
     enabled: boolean
@@ -2708,6 +2714,10 @@ export interface PlatformAlertDestinationApi {
      * * `us` - us
      * * `eu` - eu */
     pagerduty_region?: PagerDutyRegionEnumApi
+    /** Addresses entered for an email destination. */
+    email_addresses?: string[]
+    /** User IDs selected for an in-app destination. */
+    in_app_user_ids?: number[]
 }
 
 export interface PlatformAlertCreateDestinationApi {
@@ -2717,7 +2727,9 @@ export interface PlatformAlertCreateDestinationApi {
      * * `webhook` - Webhook
      * * `teams` - Microsoft Teams
      * * `discord` - Discord
-     * * `pagerduty` - PagerDuty */
+     * * `pagerduty` - PagerDuty
+     * * `email` - Email
+     * * `in_app` - In-app notification */
     type: PlatformAlertDestinationTypeEnumApi
     /** Integration ID for the Slack workspace. Required when type=slack. */
     slack_workspace_id?: number
@@ -2741,6 +2753,21 @@ export interface PlatformAlertCreateDestinationApi {
      * * `us` - us
      * * `eu` - eu */
     pagerduty_region?: PagerDutyRegionEnumApi
+    /**
+     * Required when type=email. Available for error tracking alerts only.
+     * @minItems 1
+     * @maxItems 20
+     * @items.maxLength 254
+     */
+    email_addresses?: string[]
+    /**
+     * Project member IDs with access to error tracking. Required when type=in_app.
+     * @minItems 1
+     * @maxItems 20
+     * @items.minimum 1
+     * @items.maximum 2147483647
+     */
+    in_app_user_ids?: number[]
     /**
      * The alert transitions to send about. Defaults to every kind, or to firing and resolved for PagerDuty, which then hears each incident's trigger and resolve.
      * @minItems 1

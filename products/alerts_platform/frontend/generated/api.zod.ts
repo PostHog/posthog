@@ -3621,15 +3621,22 @@ export const PlatformAlertsPartialUpdateBody = /* @__PURE__ */ zod.union([
  */
 export const platformAlertsDestinationsCreateBodyPagerdutySeverityDefault = `critical`
 export const platformAlertsDestinationsCreateBodyPagerdutyRegionDefault = `us`
+export const platformAlertsDestinationsCreateBodyEmailAddressesItemMax = 254
+
+export const platformAlertsDestinationsCreateBodyEmailAddressesMax = 20
+
+export const platformAlertsDestinationsCreateBodyInAppUserIdsItemMax = 2147483647
+
+export const platformAlertsDestinationsCreateBodyInAppUserIdsMax = 20
 
 export const PlatformAlertsDestinationsCreateBody = /* @__PURE__ */ zod.object({
     type: zod
-        .enum(['slack', 'webhook', 'teams', 'discord', 'pagerduty'])
+        .enum(['slack', 'webhook', 'teams', 'discord', 'pagerduty', 'email', 'in_app'])
         .describe(
-            '\* `slack` - Slack\n\* `webhook` - Webhook\n\* `teams` - Microsoft Teams\n\* `discord` - Discord\n\* `pagerduty` - PagerDuty'
+            '\* `slack` - Slack\n\* `webhook` - Webhook\n\* `teams` - Microsoft Teams\n\* `discord` - Discord\n\* `pagerduty` - PagerDuty\n\* `email` - Email\n\* `in_app` - In-app notification'
         )
         .describe(
-            'Notification destination type.\n\n\* `slack` - Slack\n\* `webhook` - Webhook\n\* `teams` - Microsoft Teams\n\* `discord` - Discord\n\* `pagerduty` - PagerDuty'
+            'Notification destination type.\n\n\* `slack` - Slack\n\* `webhook` - Webhook\n\* `teams` - Microsoft Teams\n\* `discord` - Discord\n\* `pagerduty` - PagerDuty\n\* `email` - Email\n\* `in_app` - In-app notification'
         ),
     slack_workspace_id: zod
         .number()
@@ -3654,6 +3661,18 @@ export const PlatformAlertsDestinationsCreateBody = /* @__PURE__ */ zod.object({
         .describe('\* `us` - us\n\* `eu` - eu')
         .default(platformAlertsDestinationsCreateBodyPagerdutyRegionDefault)
         .describe('PagerDuty service region of the account. Used when type=pagerduty.\n\n\* `us` - us\n\* `eu` - eu'),
+    email_addresses: zod
+        .array(zod.email().max(platformAlertsDestinationsCreateBodyEmailAddressesItemMax))
+        .min(1)
+        .max(platformAlertsDestinationsCreateBodyEmailAddressesMax)
+        .optional()
+        .describe('Required when type=email. Available for error tracking alerts only.'),
+    in_app_user_ids: zod
+        .array(zod.number().min(1).max(platformAlertsDestinationsCreateBodyInAppUserIdsItemMax))
+        .min(1)
+        .max(platformAlertsDestinationsCreateBodyInAppUserIdsMax)
+        .optional()
+        .describe('Project member IDs with access to error tracking. Required when type=in_app.'),
     event_kinds: zod
         .array(
             zod

@@ -5,7 +5,10 @@ import { resumeKeaLoadersErrors, silenceKeaLoadersErrors } from '~/initKea'
 import { initKeaTests } from '~/test/init'
 
 import { platformAlertsDestinationsCreate, platformAlertsDestinationsList } from '../generated/api'
-import { PlatformAlertDestinationTypeEnumApi } from '../generated/api.schemas'
+import {
+    PlatformAlertConfigurationSourceKindEnumApi,
+    PlatformAlertDestinationTypeEnumApi,
+} from '../generated/api.schemas'
 import { platformAlertsLogic } from '../platformAlertsLogic'
 import { AlertDestinationEntry, MAX_DESTINATIONS_PER_ALERT } from './platformAlertDestinations'
 import { platformAlertDestinationsLogic } from './platformAlertDestinationsLogic'
@@ -29,7 +32,9 @@ describe('platformAlertDestinationsLogic', () => {
     beforeEach(() => {
         initKeaTests()
         mockList.mockReset()
-        logic = platformAlertDestinationsLogic({ sourceKind: 'traces' })
+        logic = platformAlertDestinationsLogic({
+            sourceKind: PlatformAlertConfigurationSourceKindEnumApi.ErrorTracking,
+        })
         logic.mount()
     })
 
@@ -102,6 +107,79 @@ describe('platformAlertDestinationsLogic', () => {
         expect(logic.values.addDisabledReason ?? null).toEqual(
             expectedError ? expect.stringContaining(expectedError) : null
         )
+    })
+
+    it('queues pasted email addresses without duplicates or webhook input', async () => {
+        logic.actions.setWebhookUrl('https://hooks.example.com/alert')
+        logic.actions.setSelectedType(PlatformAlertDestinationTypeEnumApi.Email)
+        logic.actions.setEmailInput(
+            ' shared+alerts@example.com,\n\n engineering@example.com \r\n shared+alerts@example.com '
+        )
+        logic.actions.addSelectedDestination()
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(logic.values.pendingDestinations).toEqual([
+            { type: 'email', email_addresses: ['shared+alerts@example.com', 'engineering@example.com'] },
+        ])
+        expect(logic.values.emailInput).toBe('')
+    })
+
+    it.each([
+        [' ,\n ', 'Enter at least one email address.'],
+        ['alerts@example.com, not-an-address', 'Enter valid email addresses'],
+        [`${'a'.repeat(243)}@example.com`, '254 characters or fewer'],
+        [Array.from({ length: 21 }, (_, i) => `alerts${i}@example.com`).join(','), 'at most 20 email addresses'],
+    ])('does not add an email destination with input %j', async (emailInput, error) => {
+        logic.actions.setSelectedType(PlatformAlertDestinationTypeEnumApi.Email)
+        logic.actions.setEmailInput(emailInput)
+        logic.actions.addSelectedDestination()
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(logic.values.addDisabledReason).toContain(error)
+        expect(logic.values.pendingDestinations).toEqual([])
+    })
+
+    it('queues in-app recipients as numeric user IDs', async () => {
+        logic.actions.setSelectedType(PlatformAlertDestinationTypeEnumApi.InApp)
+        logic.actions.setInAppUserIds([10, 42])
+        logic.actions.addSelectedDestination()
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(logic.values.pendingDestinations).toEqual([{ type: 'in_app', in_app_user_ids: [10, 42] }])
+        expect(logic.values.inAppUserIds).toEqual([])
+    })
+
+    it.each([
+        [[], 'Choose at least one project member.'],
+        [Array.from({ length: 21 }, (_, i) => i + 1), 'Choose at most 20 project members.'],
+    ] as const)('does not add an in-app destination with recipients %j', async (userIds, error) => {
+        logic.actions.setSelectedType(PlatformAlertDestinationTypeEnumApi.InApp)
+        logic.actions.setInAppUserIds([...userIds])
+        logic.actions.addSelectedDestination()
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(logic.values.addDisabledReason).toBe(error)
+        expect(logic.values.pendingDestinations).toEqual([])
+    })
+
+    it.each([
+        [
+            'a legacy API',
+            PlatformAlertConfigurationSourceKindEnumApi.ErrorTracking,
+            { list: jest.fn().mockResolvedValue([]), create: jest.fn(), remove: jest.fn() },
+        ],
+        ['another native source', PlatformAlertConfigurationSourceKindEnumApi.Traces, undefined],
+    ] as const)('does not queue native email destinations for %s', async (_name, sourceKind, api) => {
+        const unsupported = platformAlertDestinationsLogic({ sourceKind, api, alertId: 'existing-alert' })
+        mockList.mockResolvedValueOnce([])
+        unsupported.mount()
+        unsupported.actions.setSelectedType(PlatformAlertDestinationTypeEnumApi.Email)
+        unsupported.actions.setEmailInput('alerts@example.com')
+        unsupported.actions.addSelectedDestination()
+        await expectLogic(unsupported).toFinishAllListeners()
+
+        expect(unsupported.values.addDisabledReason).toContain('not supported')
+        expect(unsupported.values.pendingDestinations).toEqual([])
     })
 
     it('does not send a destination removed while an earlier one is saving', async () => {

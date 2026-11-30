@@ -1,3 +1,5 @@
+import { isEmail } from 'lib/utils/url'
+
 import {
     ALERT_PAGERDUTY_REGION_OPTIONS,
     ALERT_PAGERDUTY_SEVERITY_OPTIONS,
@@ -13,6 +15,7 @@ import {
 } from 'products/alerts_platform/frontend/generated/api'
 import {
     DestinationTypeEnumApi,
+    PlatformAlertConfigurationSourceKindEnumApi,
     PlatformAlertCreateDestinationApi,
     PlatformAlertDestinationApi,
     PlatformAlertDestinationTypeEnumApi,
@@ -69,6 +72,59 @@ export const DESTINATION_TYPE_OPTIONS: { label: string; value: PlatformAlertDest
     PlatformAlertDestinationTypeEnumApi.Pagerduty,
     PlatformAlertDestinationTypeEnumApi.Webhook,
 ].map((value) => ({ label: TYPE_LABELS[value], value }))
+
+export const NATIVE_RECIPIENT_DESTINATION_OPTIONS: typeof DESTINATION_TYPE_OPTIONS = [
+    PlatformAlertDestinationTypeEnumApi.Email,
+    PlatformAlertDestinationTypeEnumApi.InApp,
+].map((value) => ({ label: TYPE_LABELS[value], value }))
+
+export function isNativeRecipientDestination(type: PlatformAlertDestinationTypeEnumApi): boolean {
+    return NATIVE_RECIPIENT_DESTINATION_OPTIONS.some(({ value }) => value === type)
+}
+
+export function supportsNativeRecipientDestinations(sourceKind: string, api?: AlertDestinationsApi): boolean {
+    return (
+        sourceKind === PlatformAlertConfigurationSourceKindEnumApi.ErrorTracking &&
+        (api === undefined || api === PLATFORM_DESTINATIONS_API)
+    )
+}
+
+const MAX_RECIPIENTS_PER_DESTINATION = 20
+const MAX_EMAIL_LENGTH = 254
+
+export function parseEmailAddresses(input: string): string[] {
+    const addresses = input
+        .split(/[,\n]/)
+        .map((address) => address.trim())
+        .filter(Boolean)
+    return [...new Set(addresses)]
+}
+
+export function emailAddressesError(addresses: string[]): string | undefined {
+    if (!addresses.length) {
+        return 'Enter at least one email address.'
+    }
+    if (addresses.length > MAX_RECIPIENTS_PER_DESTINATION) {
+        return `Enter at most ${MAX_RECIPIENTS_PER_DESTINATION} email addresses.`
+    }
+    if (addresses.some((address) => address.length > MAX_EMAIL_LENGTH)) {
+        return `Use email addresses of ${MAX_EMAIL_LENGTH} characters or fewer.`
+    }
+    if (addresses.some((address) => !isEmail(address))) {
+        return 'Enter valid email addresses, separated by commas or line breaks.'
+    }
+    return undefined
+}
+
+export function inAppUserIdsError(userIds: number[]): string | undefined {
+    if (!userIds.length) {
+        return 'Choose at least one project member.'
+    }
+    if (userIds.length > MAX_RECIPIENTS_PER_DESTINATION) {
+        return `Choose at most ${MAX_RECIPIENTS_PER_DESTINATION} project members.`
+    }
+    return undefined
+}
 
 const URL_INPUTS: Partial<Record<PlatformAlertDestinationTypeEnumApi, AlertNotificationUrlInput>> = {
     [PlatformAlertDestinationTypeEnumApi.Teams]: {
@@ -173,6 +229,10 @@ export interface DestinationDescription {
 export function describeDestination(destination: AlertDestinationEntry): DestinationDescription {
     const title = destinationTypeLabel(destination.type)
     switch (destination.type) {
+        case PlatformAlertDestinationTypeEnumApi.Email:
+            return { title, detail: destination.email_addresses?.join(', ') }
+        case PlatformAlertDestinationTypeEnumApi.InApp:
+            return { title, detail: describeInAppRecipients(destination.in_app_user_ids) }
         case PlatformAlertDestinationTypeEnumApi.Slack:
             return { title, detail: `#${destination.slack_channel_name || destination.slack_channel_id || 'channel'}` }
         case PlatformAlertDestinationTypeEnumApi.Pagerduty:
@@ -189,9 +249,20 @@ export function describeDestination(destination: AlertDestinationEntry): Destina
     }
 }
 
+function describeInAppRecipients(ids: number[] | undefined): string | undefined {
+    if (!ids?.length) {
+        return undefined
+    }
+    return ids.length === 1 ? '1 project member' : `${ids.length} project members`
+}
+
 export function describePendingDestination(destination: PlatformAlertCreateDestinationApi): DestinationDescription {
     const title = destinationTypeLabel(destination.type)
     switch (destination.type) {
+        case PlatformAlertDestinationTypeEnumApi.Email:
+            return { title, detail: destination.email_addresses?.join(', ') }
+        case PlatformAlertDestinationTypeEnumApi.InApp:
+            return { title, detail: describeInAppRecipients(destination.in_app_user_ids) }
         case PlatformAlertDestinationTypeEnumApi.Slack:
             return { title, detail: `#${destination.slack_channel_name ?? destination.slack_channel_id ?? 'channel'}` }
         case PlatformAlertDestinationTypeEnumApi.Pagerduty:

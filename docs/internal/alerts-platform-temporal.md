@@ -59,6 +59,10 @@ Error tracking settings includes an **Alerts** tab behind `platform-alerts-sourc
 It manages platform alerts separately from the existing **Alerting** setup, which keeps its HogFunction notifications.
 The Alerts tab supports created, reopened, and assigned issue changes; spiking alerts and incident-manager destinations are not supported.
 The error tracking flag also opens this source's configuration and destination APIs without requiring the global `platform-alerts` flag.
+Email destinations accept up to 20 arbitrary addresses, including addresses outside the organization, in `email_addresses`.
+In-app destinations name up to 20 project members in `in_app_user_ids`; recipients must have Error tracking access when added and when delivery runs.
+In-app delivery uses the existing notification inbox, including its `real-time-notifications` flag and member notification preferences.
+The editor keeps cooldown and enabled state under **Advanced options**, with their current values visible in the collapsed header.
 Source registration and configuration APIs alone do not evaluate alerts.
 An enabled configuration without its evaluation binding stays due and contributes to the overdue inventory.
 

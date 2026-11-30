@@ -63,6 +63,12 @@ def register_subscriber_access(source: SourceKind, access: SubscriberAccess) -> 
     subscribers.register(source, access)
 
 
+def eligible_in_app_user_ids(
+    source: SourceKind, *, team: Team, configuration_id: UUID, user_ids: list[int]
+) -> list[int]:
+    return subscribers.eligible_in_app_user_ids(source, team=team, configuration_id=configuration_id, user_ids=user_ids)
+
+
 def register_source_alert_creator(source: SourceKind, lookup: SourceAlertCreator) -> None:
     refusal_notices.register_creator(source, lookup)
 

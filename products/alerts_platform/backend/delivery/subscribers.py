@@ -49,13 +49,20 @@ def resolve(
         resolved["email_addresses"] = addresses
         return resolved
     if data["type"] == DestinationType.IN_APP:
-        users = _users_with_access(
+        user_ids = eligible_in_app_user_ids(
             source, team=team, configuration_id=configuration_id, user_ids=data.get("in_app_user_ids", [])
         )
-        if not users:
-            return None
-        return {**data, "in_app_user_ids": sorted(user_id for user_id, _ in users)}
+        return {**data, "in_app_user_ids": user_ids} if user_ids else None
     return data
+
+
+def eligible_in_app_user_ids(
+    source: SourceKind, *, team: Team, configuration_id: UUID, user_ids: list[int]
+) -> list[int]:
+    return sorted(
+        user_id
+        for user_id, _ in _users_with_access(source, team=team, configuration_id=configuration_id, user_ids=user_ids)
+    )
 
 
 def _users_with_access(

@@ -17,13 +17,18 @@ import { destinationMessageAction } from 'products/alerts/frontend/components/de
 import { QuillAlertNotificationDestinationEditor } from 'products/alerts/frontend/components/QuillAlertNotificationDestinationEditor'
 import { PlatformAlertDestinationTypeEnumApi } from 'products/alerts_platform/frontend/generated/api.schemas'
 
+import { AlertRecipientInput } from './AlertRecipientInput'
 import {
     AlertDestinationEntry,
     DESTINATION_TYPE_OPTIONS,
+    DestinationDescription,
     describeDestination,
     describePendingDestination,
+    isNativeRecipientDestination,
+    supportsNativeRecipientDestinations,
 } from './platformAlertDestinations'
 import { PlatformAlertDestinationsLogicProps, platformAlertDestinationsLogic } from './platformAlertDestinationsLogic'
+import { QuillAlertRecipientInput } from './QuillAlertRecipientInput'
 
 export interface PlatformAlertNotificationsProps extends PlatformAlertDestinationsLogicProps {
     description?: string
@@ -33,6 +38,21 @@ export interface PlatformAlertNotificationsProps extends PlatformAlertDestinatio
     destinationView?: (destination: AlertDestinationEntry) => Partial<AlertNotificationDestinationView>
     /** Offer "Customize" and "Reset to standard message" on each saved destination. Needs `api.customize` and `api.reset`. */
     messageCustomization?: boolean
+}
+
+function destinationDescriptionView(
+    type: PlatformAlertDestinationTypeEnumApi,
+    { title, detail }: DestinationDescription
+): Pick<AlertNotificationDestinationView, 'title' | 'detail'> {
+    return {
+        title,
+        detail:
+            type === PlatformAlertDestinationTypeEnumApi.Email && detail ? (
+                <span className="ph-no-capture ph-replay-block">{detail}</span>
+            ) : (
+                detail
+            ),
+    }
 }
 
 /** An alert's own notification destinations, in the editor every alert product uses. */
@@ -65,6 +85,9 @@ export function PlatformAlertNotifications({
         pagerDutyRoutingKey,
         pagerDutySeverity,
         pagerDutyRegion,
+        emailInput,
+        inAppUserIds,
+        recipientError,
         addDisabledReason,
     } = useValues(logic)
     const {
@@ -79,6 +102,8 @@ export function PlatformAlertNotifications({
         setPagerDutyRoutingKey,
         setPagerDutySeverity,
         setPagerDutyRegion,
+        setEmailInput,
+        setInAppUserIds,
         loadIntegrations,
         loadDestinations,
         setSelectedSlackIntegrationId,
@@ -100,12 +125,15 @@ export function PlatformAlertNotifications({
 
     const existing: AlertNotificationDestinationView[] = destinations.map((destination) => ({
         key: destination.id,
-        ...describeDestination({
-            ...destination,
-            slack_channel_name:
-                destination.slack_channel_name ??
-                slackChannels.find((channel) => channel.id === destination.slack_channel_id)?.name,
-        }),
+        ...destinationDescriptionView(
+            destination.type,
+            describeDestination({
+                ...destination,
+                slack_channel_name:
+                    destination.slack_channel_name ??
+                    slackChannels.find((channel) => channel.id === destination.slack_channel_id)?.name,
+            })
+        ),
         tags: destination.enabled ? undefined : [{ label: 'Paused' }],
         onDelete: () => deleteDestination(destination),
         deleting: deletingDestinationIds.has(destination.id),
@@ -122,9 +150,38 @@ export function PlatformAlertNotifications({
 
     const pending: PendingAlertNotificationDestinationView[] = pendingDestinations.map((destination, index) => ({
         key: `${destination.type}-${index}`,
-        ...describePendingDestination(destination),
+        ...destinationDescriptionView(destination.type, describePendingDestination(destination)),
         onRemove: () => removePendingDestination(index),
     }))
+
+    const nativeRecipientsSupported = supportsNativeRecipientDestinations(sourceKind, api)
+    const RecipientInput = quillSurface ? QuillAlertRecipientInput : AlertRecipientInput
+    let recipientInput: AlertNotificationDestinationEditorProps<PlatformAlertDestinationTypeEnumApi>['recipientInput']
+    if (nativeRecipientsSupported && selectedType === PlatformAlertDestinationTypeEnumApi.Email) {
+        recipientInput = (addButton) => (
+            <RecipientInput
+                kind="email"
+                label="Email addresses"
+                help="Separate addresses with commas or line breaks. Recipients can be outside your organization."
+                value={emailInput}
+                onChange={setEmailInput}
+                error={emailInput.trim() ? recipientError : undefined}
+                addButton={addButton}
+            />
+        )
+    } else if (nativeRecipientsSupported && selectedType === PlatformAlertDestinationTypeEnumApi.InApp) {
+        recipientInput = (addButton) => (
+            <RecipientInput
+                kind="in-app"
+                label="Project members"
+                help="Choose members with access to this project."
+                value={inAppUserIds}
+                onChange={setInAppUserIds}
+                error={inAppUserIds.length ? recipientError : undefined}
+                addButton={addButton}
+            />
+        )
+    }
 
     const editorProps: AlertNotificationDestinationEditorProps<PlatformAlertDestinationTypeEnumApi> = {
         description,
@@ -138,7 +195,9 @@ export function PlatformAlertNotifications({
                 : 'Added when you create the alert',
         },
         notificationType: {
-            options: typeOptions,
+            options: nativeRecipientsSupported
+                ? typeOptions
+                : typeOptions.filter(({ value }) => !isNativeRecipientDestination(value)),
             value: selectedType,
             onChange: setSelectedType,
         },
@@ -165,6 +224,7 @@ export function PlatformAlertNotifications({
                       onRegionChange: setPagerDutyRegion,
                   }
                 : undefined,
+        recipientInput,
         add: { onClick: addSelectedDestination, disabledReason: addDisabledReason },
     }
 

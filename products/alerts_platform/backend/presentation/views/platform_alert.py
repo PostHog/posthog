@@ -73,6 +73,7 @@ from products.alerts_platform.backend.presentation.views.platform_alert_destinat
     PlatformAlertCreateDestinationSerializer,
     PlatformAlertDeleteDestinationSerializer,
     PlatformAlertDestinationSerializer,
+    check_destination_recipients,
     check_slack_workspace,
     serialized_destination,
 )
@@ -1157,6 +1158,7 @@ class PlatformAlertConfigurationViewSet(TeamAndOrgViewSetMixin, viewsets.Generic
         data = cast(AlertDestinationData, serializer.validated_data["data"])
         event_kinds: tuple[AlertEventKind, ...] = serializer.validated_data["event_kinds"]
         check_slack_workspace(team_id, data)
+        check_destination_recipients(self.canonical_team, SourceKind(configuration.source_kind), configuration.id, data)
         try:
             with transaction.atomic():
                 # The alert's row stays locked until the destinations commit. A delete that got there

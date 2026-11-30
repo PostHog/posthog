@@ -1,6 +1,9 @@
 import { AnyPropertyFilter, EventPropertyFilter, PropertyFilterType, PropertyOperator } from '~/types'
 
-import { DESTINATION_TYPE_OPTIONS } from 'products/alerts_platform/frontend/destinations/platformAlertDestinations'
+import {
+    DESTINATION_TYPE_OPTIONS,
+    NATIVE_RECIPIENT_DESTINATION_OPTIONS,
+} from 'products/alerts_platform/frontend/destinations/platformAlertDestinations'
 import {
     ErrorTrackingPlatformAlertConfigurationCreateApi,
     ErrorTrackingPlatformAlertTriggerApi,
@@ -11,21 +14,22 @@ import {
 } from 'products/alerts_platform/frontend/generated/api.schemas'
 
 export const ERROR_TRACKING_SOURCE = PlatformAlertConfigurationSourceKindEnumApi.ErrorTracking
-export const ERROR_TRACKING_DESTINATION_TYPES = DESTINATION_TYPE_OPTIONS.filter(({ value }) =>
-    (
-        [
-            PlatformAlertDestinationTypeEnumApi.Slack,
-            PlatformAlertDestinationTypeEnumApi.Teams,
-            PlatformAlertDestinationTypeEnumApi.Discord,
-            PlatformAlertDestinationTypeEnumApi.Webhook,
-        ] as PlatformAlertDestinationTypeEnumApi[]
-    ).includes(value)
-)
+const SUPPORTED_DESTINATION_TYPES = new Set<PlatformAlertDestinationTypeEnumApi>([
+    PlatformAlertDestinationTypeEnumApi.Slack,
+    PlatformAlertDestinationTypeEnumApi.Teams,
+    PlatformAlertDestinationTypeEnumApi.Discord,
+    PlatformAlertDestinationTypeEnumApi.Webhook,
+    PlatformAlertDestinationTypeEnumApi.Email,
+    PlatformAlertDestinationTypeEnumApi.InApp,
+])
+export const ERROR_TRACKING_DESTINATION_TYPES = [
+    ...DESTINATION_TYPE_OPTIONS,
+    ...NATIVE_RECIPIENT_DESTINATION_OPTIONS,
+].filter(({ value }) => SUPPORTED_DESTINATION_TYPES.has(value))
 
 export const ALERTS_INTRO =
     'Existing notifications stay under Alerting. These alerts do not support issue spikes, PagerDuty, or incident.io.'
-export const ALERT_DESTINATION_DESCRIPTION =
-    'Destinations receive matching issue changes and alert errors. These alerts do not send resolution notifications.'
+export const ALERT_DESTINATION_DESCRIPTION = 'Send matching issue changes and alert errors to these destinations.'
 
 export const ALERT_TRIGGER_LABELS: Record<ErrorTrackingPlatformAlertTriggerApi, string> = {
     [ErrorTrackingPlatformAlertTriggerApi.IssueCreated]: 'Issue created',

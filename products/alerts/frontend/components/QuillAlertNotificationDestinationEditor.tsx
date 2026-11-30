@@ -228,6 +228,7 @@ export function QuillAlertNotificationDestinationEditor<NotificationType extends
     slack,
     url,
     pagerduty,
+    recipientInput,
     add,
 }: AlertNotificationDestinationEditorProps<NotificationType>): JSX.Element {
     const typeOptions = leafOptions(notificationType.options)
@@ -239,7 +240,7 @@ export function QuillAlertNotificationDestinationEditor<NotificationType extends
     )
 
     const addDestinationButtonIsInline =
-        notificationType.value === slack.notificationType || Boolean(url) || Boolean(pagerduty)
+        notificationType.value === slack.notificationType || Boolean(url || pagerduty || recipientInput)
 
     const addOnEnter = (event: KeyboardEvent<HTMLInputElement>): void => {
         if (event.key === 'Enter') {
@@ -442,6 +443,8 @@ export function QuillAlertNotificationDestinationEditor<NotificationType extends
                         </div>
                     </div>
                 ) : null}
+
+                {recipientInput?.(addDestinationButton)}
 
                 {!addDestinationButtonIsInline ? addDestinationButton : null}
             </div>
