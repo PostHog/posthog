@@ -4,7 +4,12 @@ from unittest import mock
 import requests
 from parameterized import parameterized
 
-from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, always, scripted_network
+from products.warehouse_sources.sources.sdk.testing import (
+    ScriptedResponse,
+    always,
+    error_message_matches,
+    scripted_network,
+)
 from products.warehouse_sources.sources.tenjin._config import TenjinSourceConfig
 from products.warehouse_sources.sources.tenjin.source import TenjinSource
 from products.warehouse_sources.sources.tenjin.tenjin import TenjinCredentialsError, TenjinRetryableError
@@ -70,8 +75,9 @@ class TestTenjinSource:
         [
             ("missing_permission", 403, "Campaign Management API permission"),
             ("granted", 200, None),
-            # A throttle is not a missing permission, so the table must stay selectable.
+            # A throttle or an odd status is not a missing permission, so the table must stay selectable.
             ("throttled", 429, None),
+            ("unexpected_status", 404, None),
         ]
     )
     def test_endpoint_permissions_probe_campaigns_only(self, _name: str, status: int, reason: str | None) -> None:
@@ -100,3 +106,27 @@ class TestTenjinSource:
         assert message is not None
         assert "Campaign Management API permission" in message
         assert network.requests_log[0].path == "/v2/campaigns"
+
+    @parameterized.expand(
+        [
+            (
+                "campaigns",
+                "401 Client Error: Unauthorized for url: https://api.tenjin.com/v2/campaigns?per_page=1000",
+                "Campaign Management API permission",
+            ),
+            (
+                "report",
+                "401 Client Error: Unauthorized for url: https://api.tenjin.com/v2/reports/spend?group_by=app",
+                "Generate a new token",
+            ),
+        ]
+    )
+    def test_unauthorized_sync_error_names_the_right_fix(self, _name: str, error: str, expected: str) -> None:
+        # The pipeline shows the message of the first key that matches the error.
+        message = next(
+            message
+            for pattern, message in self.source.get_non_retryable_errors().items()
+            if message is not None and error_message_matches(error, [pattern])
+        )
+
+        assert expected in message

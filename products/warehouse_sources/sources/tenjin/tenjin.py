@@ -52,6 +52,12 @@ class TenjinCredentialsError(Exception):
     pass
 
 
+class TenjinUnexpectedResponseError(TenjinCredentialsError):
+    """A credential check got a status that is neither success, a denial, nor retryable."""
+
+    pass
+
+
 @frozen
 class TenjinResumeConfig:
     # Absolute next-page URL from the response's `links.next`. It carries the full original query
@@ -336,7 +342,7 @@ def _probe(api_key: str, path: str, params: dict[str, Any], rejected_message: st
         return True
     if response.status_code in (401, 403):
         raise TenjinCredentialsError(rejected_message)
-    raise TenjinCredentialsError(
+    raise TenjinUnexpectedResponseError(
         f"Tenjin returned an unexpected response (HTTP {response.status_code}) while validating "
         "credentials. If your access token looks correct, please try again shortly."
     )

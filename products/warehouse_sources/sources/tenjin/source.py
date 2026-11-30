@@ -23,10 +23,12 @@ from products.warehouse_sources.sources.sdk import (
 from products.warehouse_sources.sources.tenjin._config import TenjinSourceConfig
 from products.warehouse_sources.sources.tenjin.settings import CAMPAIGNS, DESCRIPTIONS, ENDPOINTS, INCREMENTAL_FIELDS
 from products.warehouse_sources.sources.tenjin.tenjin import (
+    CAMPAIGNS_PERMISSION_MESSAGE,
     REJECTED_REQUEST_MESSAGE,
     TenjinCredentialsError,
     TenjinResumeConfig,
     TenjinRetryableError,
+    TenjinUnexpectedResponseError,
     tenjin_source,
     validate_campaigns_access,
     validate_credentials as validate_tenjin_credentials,
@@ -59,6 +61,9 @@ class TenjinSource(ResumableSource[TenjinSourceConfig, TenjinResumeConfig]):
 
     def get_non_retryable_errors(self) -> dict[str, str | None]:
         return {
+            # Tenjin also answers 401 for a valid token without access to the data. The first matching
+            # key gives the message, so this one must stay above the generic 401.
+            "401 Client Error: Unauthorized for url: https://api.tenjin.com/v2/campaigns": CAMPAIGNS_PERMISSION_MESSAGE,
             "401 Client Error: Unauthorized for url: https://api.tenjin.com": "Tenjin rejected your access token. Generate a new token under Automate > API Access Tokens in the Tenjin dashboard and reconnect.",
             "403 Client Error: Forbidden for url: https://api.tenjin.com": "Tenjin denied access. Check that your access token is valid and has the Reporting Metrics API permission. The campaigns table also needs the Campaign Management API permission.",
             # A 400 means the report request itself is invalid (unknown metric or group_by). The
@@ -117,11 +122,11 @@ class TenjinSource(ResumableSource[TenjinSourceConfig, TenjinResumeConfig]):
         if CAMPAIGNS in endpoints:
             try:
                 validate_campaigns_access(config.api_key)
+            except (TenjinUnexpectedResponseError, TenjinRetryableError, requests.RequestException):
+                # Only a denial is a missing permission; a throttle, a network blip, or an odd status is not.
+                pass
             except TenjinCredentialsError as e:
                 permissions[CAMPAIGNS] = str(e)
-            except (TenjinRetryableError, requests.RequestException):
-                # A throttle or network blip is not a missing permission.
-                pass
         return permissions
 
     def get_resumable_source_manager(self, inputs: SourceInputs) -> ResumableSourceManager[TenjinResumeConfig]:

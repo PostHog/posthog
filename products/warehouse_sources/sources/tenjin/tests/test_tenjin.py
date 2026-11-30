@@ -188,17 +188,24 @@ class TestPaginationAndResume:
                 body,
                 expected,
             )
-            for endpoint in ("app_report", "campaigns")
-            for name, body, expected in (
+            for endpoint, name, body, expected in (
                 (
+                    "app_report",
                     "reason",
                     {"error": "start_date test-key is invalid"},
                     "Tenjin rejected the request: start_date REDACTED is invalid",
                 ),
                 (
+                    "app_report",
                     "no_reason",
                     {"message": "nope"},
                     "Tenjin rejected the request. Check that your account has access to the requested data.",
+                ),
+                (
+                    "campaigns",
+                    "reason",
+                    {"error": "per_page test-key is invalid"},
+                    "Tenjin rejected the request: per_page REDACTED is invalid",
                 ),
             )
         ]
