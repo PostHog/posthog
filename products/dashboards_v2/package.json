@@ -7,14 +7,14 @@
         "kea": "catalog:",
         "kea-loaders": "catalog:",
         "kea-router": "catalog:",
-        "papaparse": "*",
+        "papaparse": "^5.7.1",
         "posthog-js": "catalog:",
         "react-grid-layout": "^2.3.0"
     },
     "devDependencies": {
         "@storybook/react": "catalog:",
         "@testing-library/dom": ">=9.3.4",
-        "@types/papaparse": "*",
+        "@types/papaparse": "^5.5.2",
         "jest": "^29.7.0",
         "kea-test-utils": "catalog:"
     },
