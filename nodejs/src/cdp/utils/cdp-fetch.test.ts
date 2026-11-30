@@ -120,9 +120,6 @@ describe('url scrubbing', () => {
 describe('Retry-After', () => {
     const now = DateTime.fromISO('2025-01-01T00:00:00.000Z', { zone: 'UTC' })
 
-    const response = (status: number, headers: Record<string, string> = {}): FetchResponse =>
-        ({ status, headers }) as unknown as FetchResponse
-
     beforeEach(() => {
         jest.spyOn(Date, 'now').mockReturnValue(now.toMillis())
         jest.spyOn(Math, 'random').mockReturnValue(0.5)
@@ -134,31 +131,25 @@ describe('Retry-After', () => {
 
     describe('parseRetryAfterMs', () => {
         it.each([
-            ['delta-seconds', response(429, { 'retry-after': '60' }), 60_000],
-            ['fractional delta-seconds', response(429, { 'retry-after': '1.5' }), 1_500],
-            ['an HTTP-date', response(429, { 'retry-after': 'Wed, 01 Jan 2025 00:00:45 GMT' }), 45_000],
-            ['a 503 with delta-seconds', response(503, { 'retry-after': '30' }), 30_000],
-        ])('reads %s', (_name, res, expected) => {
-            expect(parseRetryAfterMs(res)).toBe(expected)
-        })
-
-        it.each([
-            ['delta-seconds', '86400'],
-            ['an HTTP-date', 'Thu, 02 Jan 2025 00:00:00 GMT'],
-        ])('caps a huge value given as %s', (_name, header) => {
-            expect(parseRetryAfterMs(response(429, { 'retry-after': header }))).toBe(MAX_RETRY_AFTER_MS)
+            ['delta-seconds', '60', 60_000],
+            ['fractional delta-seconds', '1.5', 1_500],
+            ['an HTTP-date', 'Wed, 01 Jan 2025 00:00:45 GMT', 45_000],
+            ['a day of delta-seconds, capped', '86400', MAX_RETRY_AFTER_MS],
+            ['an HTTP-date a day away, capped', 'Thu, 02 Jan 2025 00:00:00 GMT', MAX_RETRY_AFTER_MS],
+            ['an unparseable value', 'soon', undefined],
+            ['zero seconds', '0', undefined],
+            ['negative seconds', '-5', undefined],
+            ['an HTTP-date in the past', 'Tue, 31 Dec 2024 23:59:00 GMT', undefined],
+        ])('reads %s', (_name, retryAfter, expected) => {
+            const response = { status: 429, headers: { 'retry-after': retryAfter } } as unknown as FetchResponse
+            expect(parseRetryAfterMs(response)).toBe(expected)
         })
 
         it.each([
             ['no response', null],
-            ['no header', response(429)],
-            ['an unparseable header', response(429, { 'retry-after': 'soon' })],
-            ['zero seconds', response(429, { 'retry-after': '0' })],
-            ['negative seconds', response(429, { 'retry-after': '-5' })],
-            ['a date in the past', response(429, { 'retry-after': 'Tue, 31 Dec 2024 23:59:00 GMT' })],
-            ['a status that is not rate limiting', response(500, { 'retry-after': '60' })],
-        ])('returns undefined for %s', (_name, res) => {
-            expect(parseRetryAfterMs(res)).toBeUndefined()
+            ['no header', { status: 429, headers: {} } as unknown as FetchResponse],
+        ])('returns undefined for %s', (_name, response) => {
+            expect(parseRetryAfterMs(response)).toBeUndefined()
         })
     })
 

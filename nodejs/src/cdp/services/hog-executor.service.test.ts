@@ -1677,6 +1677,26 @@ describe('Hog Executor', () => {
             expect(result.invocation.queue).toBe('hog')
         })
 
+        it.each([
+            ['a 429 with Retry-After in seconds', 429, '60', '2025-01-01T00:01:00.000Z'],
+            [
+                'a 503 with Retry-After as an HTTP-date',
+                503,
+                'Wed, 01 Jan 2025 00:00:45 GMT',
+                '2025-01-01T00:00:45.000Z',
+            ],
+        ])('waits out the Retry-After of %s', async (_name, status, retryAfter, expectedScheduledAt) => {
+            mockRequest.mockImplementation((req: any, res: any) => {
+                res.writeHead(status, { 'Retry-After': retryAfter })
+                res.end()
+            })
+
+            const invocation = await createFetchInvocation({ url: `${baseUrl}/test`, method: 'POST' })
+            const result = await executor.executeFetch(invocation)
+
+            expect(result.invocation.queueScheduledAt?.toISO()).toBe(expectedScheduledAt)
+        })
+
         it('sets result.error after retries are exhausted', async () => {
             mockRequest.mockImplementation((req: any, res: any) => {
                 res.writeHead(500, { 'Content-Type': 'text/plain' })

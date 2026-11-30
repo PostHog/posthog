@@ -235,7 +235,6 @@ describe('NativeDestinationExecutorService', () => {
                 dump: () => Promise.resolve(),
             })
 
-            // The 60s Retry-After is longer than the linear backoff, so every retry waits it out.
             const retryAfterAt = DateTime.utc().plus({ seconds: 60 }).toMillis()
             const result = await service.execute(invocation)
 

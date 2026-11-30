@@ -17,7 +17,11 @@ import { SegmentDestinationExecutorService } from './segment-destination-executo
 
 type RecordedRequest = { url: string; method: string; headers: Record<string, string>; body: unknown }
 
-const fakeDestinationServer = (status: number, responseBody: unknown): RecordedRequest[] => {
+const fakeDestinationServer = (
+    status: number,
+    responseBody: unknown,
+    headers: Record<string, string> = {}
+): RecordedRequest[] => {
     const requests: RecordedRequest[] = []
     mockFetch.mockImplementation((url, options) => {
         requests.push({
@@ -30,7 +34,7 @@ const fakeDestinationServer = (status: number, responseBody: unknown): RecordedR
             status,
             json: () => Promise.resolve(responseBody),
             text: () => Promise.resolve(JSON.stringify(responseBody)),
-            headers: {},
+            headers,
             dump: () => Promise.resolve(),
         } as any)
     })
@@ -233,6 +237,16 @@ describe('SegmentDestinationExecutorService', () => {
             expect(result3.invocation).toMatchObject({ queueMetadata: { tries: 3 }, queuePriority: 0 })
             expect(result3.invocation.queueScheduledAt).toBeUndefined()
             expect(requests.map((request) => request.url)).toEqual([AMPLITUDE_URL, AMPLITUDE_URL, AMPLITUDE_URL])
+        })
+
+        it('waits out the Retry-After of a rate-limited request', async () => {
+            const fn = createHogFunction({ name: 'Plugin test', template_id: 'segment-actions-amplitude' })
+            fakeDestinationServer(429, { error: 'Too many requests' }, { 'retry-after': '60' })
+
+            const result = await service.execute(createExampleSegmentInvocation(fn, amplitudeInputs))
+
+            expect(result.finished).toBe(false)
+            expect(result.invocation.queueScheduledAt?.toISO()).toBe('2025-01-01T00:01:00.000Z')
         })
 
         it('sends each request of a multi-request destination in order', async () => {
