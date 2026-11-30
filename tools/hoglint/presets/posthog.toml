@@ -979,7 +979,7 @@ example    = { finding = "from posthog.hogql.query import execute_hogql_query  #
 kinds      = ["import"]
 contexts   = { exclude = ["test", "type_only"] }
 from       = "src.aio_area == 'layered' and src.zone == 'logic' and src.aio_data_access != true and src.testcode != true"
-deny       = "dst.module in ['django.db.transaction', 'django.core.cache', 'posthog.clickhouse.client', 'posthog.clickhouse.client.execute', 'posthog.hogql.query'] or dst.symbol in ['django.db.transaction', 'django.db.connection', 'django.db.connections', 'django.core.cache.cache', 'django.core.cache.caches', 'posthog.hogql.query.execute_hogql_query', 'posthog.clickhouse.client.sync_execute', 'posthog.clickhouse.client.execute.sync_execute']"
+deny       = "dst.module in ['django.db.transaction', 'django.core.cache', 'posthog.clickhouse.client', 'posthog.clickhouse.client.execute', 'posthog.hogql.query', 'posthog.hogql_client.execute', 'posthog.hogql_service.execute'] or dst.symbol in ['django.db.transaction', 'django.db.connection', 'django.db.connections', 'django.core.cache.cache', 'django.core.cache.caches', 'posthog.hogql.query.execute_hogql_query', 'posthog.hogql_client.execute_hogql_query', 'posthog.hogql_client.execute.execute_hogql_query', 'posthog.clickhouse.client.sync_execute', 'posthog.clickhouse.client.execute.sync_execute']"
 identity   = "module-pair"
 growth_key = ["dst.module", "src.package"]
 
