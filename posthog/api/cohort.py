@@ -2439,10 +2439,12 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
             reason=reason.value if reason is not None else None,
             backfill_reason=backfill_reason,
         )
+        # The criteria in the metadata are the refused ones, and criteria can hold personal data.
+        metadata = {key: value for key, value in cohort.get_analytics_metadata().items() if key != "filters"}
         report_user_action(
             request.user,
             "cohort realtime edit blocked",
-            {**cohort.get_analytics_metadata(), "reason": reason.value if reason is not None else backfill_reason},
+            {**metadata, "cohort_id": cohort.pk, "reason": reason.value if reason is not None else backfill_reason},
             team=cohort.team,
             request=request,
         )
@@ -2557,18 +2559,6 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
             # cohort off realtime.
             cohort.cohort_type = CohortType.REALTIME
 
-        # Each check asks for the rollout gate last, only for an edit it would refuse, because the flag lookup can
-        # make a remote call. A user outside the rollout is not judged, because they can't see or turn off realtime
-        # for the cohort.
-        judged = (
-            was_realtime
-            and cohort.realtime_enabled
-            and not cohort.is_static
-            and not cohort.deleted
-            and not validated_data.get("deleted")
-        )
-        self._refuse_criteria_the_backfill_refuses(cohort, judged=judged and filters_changed)
-
         # A criteria edit that moves a behavioral leaf of a cohort with realtime on queues a behavioral backfill.
         # The backfill refuses a cohort whose flag calls it can't read. The cohort would then never be ready.
         if (
@@ -2620,6 +2610,17 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
                     code=COHORT_USED_BY_WORKFLOWS_ERROR_CODE,
                 )
 
+        # Both checks run after the workflows check, so a cohort an active workflow relies on keeps the refusal that
+        # names the workflows. Each asks for the rollout gate last, only for an edit it would refuse, because the flag
+        # lookup can make a remote call. A user outside the rollout can't see or turn off realtime for the cohort.
+        judged = (
+            was_realtime
+            and cohort.realtime_enabled
+            and not cohort.is_static
+            and not cohort.deleted
+            and not validated_data.get("deleted")
+        )
+        self._refuse_criteria_the_backfill_refuses(cohort, judged=judged and filters_changed)
         self._refuse_edit_that_types_it_off_realtime(cohort, judged=judged, filters_changed=filters_changed)
 
         deleted_state = cast(bool | None, validated_data.get("deleted"))

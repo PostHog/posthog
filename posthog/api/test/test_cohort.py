@@ -10102,6 +10102,13 @@ class TestCohortRealtimeSwitch(APIBaseTest):
                 sentence="stops the cohort updating in real time",
             ),
             param(
+                "time_range_of_a_cohort_an_active_workflow_relies_on",
+                edit="time_range",
+                workflow=True,
+                expected=(400, "cohort_used_by_workflows", None),
+                sentence="Changing its criteria would send",
+            ),
+            param(
                 "cohort_type_only",
                 edit="cohort_type",
                 expected=(400, "realtime_criteria_unsupported", None),
@@ -10190,11 +10197,12 @@ class TestCohortRealtimeSwitch(APIBaseTest):
         blocked = [
             call.args[2] for call in report_user_action.call_args_list if call.args[1] == "cohort realtime edit blocked"
         ]
-        assert [(event["reason"], event["cohort_type"]) for event in blocked] == (
-            [(reason, CohortType.REALTIME if edit == "time_range" else None)]
+        assert [(event["reason"], event["cohort_type"], event["cohort_id"]) for event in blocked] == (
+            [(reason, CohortType.REALTIME if edit == "time_range" else None, cohort.id)]
             if code == "realtime_criteria_unsupported"
             else []
         )
+        assert all("filters" not in event for event in blocked)
         cohort.refresh_from_db()
         assert cohort.realtime_enabled
         if status_code == 200:
