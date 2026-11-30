@@ -260,10 +260,10 @@ else
             VALUE="${VALUE:1:${#VALUE}-2}"
         fi
         if grep -qE "^$KEY=" .env; then
-            CURRENT=$(grep -E "^$KEY=" .env | tail -1 | cut -d= -f2-)
-            CURRENT="${CURRENT#[\"\']}"
+            ASSIGNED=$(grep -E "^$KEY=" .env | tail -1 | cut -d= -f2-)
+            CURRENT="${ASSIGNED#[\"\']}"
             CURRENT="${CURRENT%[\"\']}"
-            if [[ "$CURRENT" != "$VALUE" ]]; then
+            if [[ "$CURRENT" != "$VALUE" || ( "$VALUE" =~ [\$\\] && "$ASSIGNED" != \'*\' ) ]]; then
                 UNMOVED="$UNMOVED $KEY"
             fi
             continue
@@ -279,7 +279,7 @@ else
     if [[ -n "$UNMOVED" ]]; then
         echo ""
         echo "❌ These settings are saved on the instance settings page, but could not be read, .env has a"
-        echo "   different value, or the value has a quote, backslash or newline:$UNMOVED"
+        echo "   different value or needs it in single quotes, or the value has a quote, backslash or newline:$UNMOVED"
         echo "   Put the value you want in .env, delete the setting's row from posthog_instancesetting"
         echo "   if it differs, then run the upgrade again."
         exit 1

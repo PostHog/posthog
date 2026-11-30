@@ -87,7 +87,9 @@ func CopyInstanceSettingsToEnv() ([]string, error) {
 			value = ""
 		}
 		if envHasKey(key) {
-			if ReadEnvValue(key) != value {
+			assigned := envAssignment(key)
+			literal := len(assigned) >= 2 && strings.HasPrefix(assigned, "'") && strings.HasSuffix(assigned, "'")
+			if ReadEnvValue(key) != value || (strings.ContainsAny(value, "$\\") && !literal) {
 				unmoved = append(unmoved, key)
 			}
 			continue
@@ -105,7 +107,21 @@ func CopyInstanceSettingsToEnv() ([]string, error) {
 		copied = append(copied, key)
 	}
 	if len(unmoved) > 0 {
-		return copied, fmt.Errorf("these settings are saved on the instance settings page, but .env has a different value or the value has a quote, backslash or newline: %s. Put the value you want in .env, delete the setting's row from posthog_instancesetting if it differs, then run the upgrade again", strings.Join(unmoved, " "))
+		return copied, fmt.Errorf("these settings are saved on the instance settings page, but .env has a different value or needs it in single quotes, or the value has a quote, backslash or newline: %s. Put the value you want in .env, delete the setting's row from posthog_instancesetting if it differs, then run the upgrade again", strings.Join(unmoved, " "))
 	}
 	return copied, nil
+}
+
+func envAssignment(key string) string {
+	data, err := os.ReadFile(".env")
+	if err != nil {
+		return ""
+	}
+	assigned := ""
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(line, key+"=") {
+			assigned = strings.TrimPrefix(line, key+"=")
+		}
+	}
+	return assigned
 }
