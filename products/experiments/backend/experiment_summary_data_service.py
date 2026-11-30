@@ -132,7 +132,7 @@ class ExperimentSummaryDataService:
 
         # First, fetch the experiment (required to build queries)
         @database_sync_to_async(thread_sensitive=settings.TEST)
-        def fetch_experiment():
+        def fetch_experiment() -> Experiment:
             return (
                 Experiment.objects.for_team(team_id)
                 .deleted_is_false()
