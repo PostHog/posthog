@@ -1,8 +1,9 @@
 --- .github/actions/setup-python-cached/action.yml
 +++ .depot/actions/setup-python-cached/action.yml
 @@
-+# Depot mirror of .github/actions/setup-python-cached. The tool cache restore sets timeout-minutes,
-+# which GitHub Actions rejects in a composite step, and `depot ci run` (event `api`) never saves the cache.
++# Depot mirror of .github/actions/setup-python-cached. The tool cache restore sets timeout-minutes
++# and continue-on-error, and GitHub Actions rejects timeout-minutes in a composite step. A run started
++# with `depot ci run` (event `api`) never saves the cache.
 @@
 +          timeout-minutes: 2
 +          continue-on-error: true

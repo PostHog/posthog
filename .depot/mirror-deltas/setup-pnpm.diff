@@ -1,9 +1,10 @@
 --- .github/actions/setup-pnpm/action.yml
 +++ .depot/actions/setup-pnpm/action.yml
 @@
-+# Depot mirror of .github/actions/setup-pnpm. The node-gyp permission fix tolerates a missing file,
-+# the Node tool cache restore sets timeout-minutes, which GitHub Actions rejects in a composite step,
-+# and `depot ci run` (event `api`) never saves the cache.
++# Depot mirror of .github/actions/setup-pnpm. The node-gyp permission fix tolerates a missing file.
++# The Node tool cache restore sets timeout-minutes and continue-on-error, and GitHub Actions rejects
++# timeout-minutes in a composite step. A run started with `depot ci run` (event `api`) never saves
++# the cache.
 @@
 -          run: find ~/setup-pnpm -name gyp_main.py -exec chmod +x {} +
 +          # Depot CI's restored pnpm store can land node-gyp's gyp_main.py without +x.

@@ -1,8 +1,8 @@
 # Depot mirror of .github/actions/pnpm-install (same pattern as .depot/actions/setup-sqlx-cli).
-# Kept equivalent to canonical except for the `inputs.install` guards, the master-gated save
-# steps below and the text that says who writes the cache, and the timeout-minutes on both
-# restores, which GitHub Actions rejects in a composite step. actions/cache routes to Depot
-# Cache, so shared keys do not collide.
+# It differs from canonical only in the `inputs.install` guards, the save steps below, which run
+# only on master, the text that says who writes the cache, and timeout-minutes and
+# continue-on-error on both restores. GitHub Actions rejects timeout-minutes in a composite step.
+# actions/cache routes to Depot Cache, so shared keys do not collide.
 name: Install pnpm dependencies
 description: |
     Sets up pnpm + Node via `setup-pnpm`, restores the shared pnpm store cache,
