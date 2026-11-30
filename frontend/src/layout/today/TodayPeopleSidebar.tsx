@@ -76,6 +76,7 @@ export function TodayPeopleSidebar(): JSX.Element {
                     )}
                     isSectionOpen={isSectionOpen}
                     onToggleSection={toggleSection}
+                    searching={isSearching}
                     dataAttrPrefix="people"
                 />
                 {rowSections.map((section) => (
@@ -83,8 +84,6 @@ export function TodayPeopleSidebar(): JSX.Element {
                         key={section.key}
                         label={section.label}
                         open={isSectionOpen(section.key)}
-                        count={section.rows.length}
-                        showCount={false}
                         onToggle={() => toggleSection(section.key)}
                         divider
                         dataAttr={`people-section-${section.key}`}

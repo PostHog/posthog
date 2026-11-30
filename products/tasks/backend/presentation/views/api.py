@@ -77,6 +77,7 @@ from products.exports.backend.facade.api import render_png_export
 
 if TYPE_CHECKING:
     from products.exports.backend.facade.api import ExportedAsset
+
 from products.tasks.backend.facade import (
     access as tasks_access,
     agent_run_starts as tasks_agent_run_starts,
@@ -90,7 +91,7 @@ from products.tasks.backend.facade.access import (
     usage_limit_response,
 )
 from products.tasks.backend.facade.api import asks_for_run, idempotent_request, uses_public_create
-from products.tasks.backend.facade.billing import TaskTokenUsageUnavailable, get_task_usage
+from products.tasks.backend.facade.billing import TaskTokenUsageUnavailable, get_task_compute_cost, get_task_usage
 from products.tasks.backend.facade.client_provenance import (
     TASK_CLIENT_PROVENANCE_HEADER,
     get_oauth_access_token,
@@ -101,6 +102,7 @@ from products.tasks.backend.facade.client_provenance import (
 )
 from products.tasks.backend.facade.compute_quota import ComputeBillingLimitExceeded
 from products.tasks.backend.facade.contracts import TaskAnalysisError, TaskRunLogAppendUnserialized
+from products.tasks.backend.facade.desktop_gateway import posthog_code_plan
 from products.tasks.backend.facade.metrics import (
     StreamConnectionOutcome,
     StreamTokenRoute,
@@ -115,7 +117,11 @@ from products.tasks.backend.facade.metrics import (
     observe_stream_resume_gap,
     observe_stream_token_routed,
 )
-from products.tasks.backend.facade.model_catalogue import TASK_RUN_GATEWAY_PRODUCT, available_model_choices
+from products.tasks.backend.facade.model_catalogue import (
+    FREE_TIER_PIN_KEY,
+    TASK_RUN_GATEWAY_PRODUCT,
+    plan_model_choices,
+)
 from products.tasks.backend.facade.model_override import RunModelSelection, with_prompt_model_switch
 from products.tasks.backend.facade.profiles import find_task_profile, public_profile_for_origin
 from products.tasks.backend.facade.run_config import (
@@ -197,6 +203,7 @@ from products.tasks.backend.presentation.serializers import (
     TaskRunCancelRequestSerializer,
     TaskRunCommandRequestSerializer,
     TaskRunCommandResponseSerializer,
+    TaskRunComputeUsageResponseSerializer,
     TaskRunCreateRequestSchemaSerializer,
     TaskRunCreateRequestSerializer,
     TaskRunDetailSerializer,
@@ -378,9 +385,6 @@ def _parse_backlog(log_content: str) -> tuple[list[dict], TaskRunStreamBacklogIn
     return entries, TaskRunStreamBacklogIndex(entries)
 
 
-TASK_RUN_ARTIFACT_UPLOAD_EXPIRATION_SECONDS = 60 * 60
-
-
 TASK_RUN_ARTIFACT_UPLOAD_FORM_OVERHEAD_BYTES = 64 * 1024
 TASKS_MCP_AGENT_RUN_START_FLAG = "tasks-mcp-agent-run-start"
 
@@ -501,6 +505,14 @@ def _requests_signal_report_origin(data: dict) -> bool:
 
 
 _REPORT_RUN_REFUSING_THROTTLE_ATTR = "report_task_run_refusing_throttle"
+
+
+class TaskRunComputeUsageThrottle(UserRateThrottle):
+    """Bounds reads of a run's compute cost per user, session and OAuth callers included, which
+    the default personal-API-key throttles skip. Each read prices the run's sandbox sessions again."""
+
+    scope = "task_run_compute_usage"
+    rate = "120/minute"
 
 
 class _SignalReportTaskThrottle(UserRateThrottle):
@@ -1328,14 +1340,14 @@ class TaskViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         summary="List available models",
         description=(
             "Return the models a task run may use, with the reasoning efforts each one supports. "
-            "Derived from the live LLM gateway catalogue, so a newly released model appears without a client change. "
-            "An empty list means the gateway is unreachable — clients should fall back to their own default rather "
-            "than treating it as 'no models exist'."
+            "Read from the PostHog model catalog, narrowed to the models a PostHog Code token may call. "
+            "Each model is marked with whether the project's plan allows it."
         ),
     )
     @action(detail=False, methods=["get"], url_path="models", required_scopes=["task:read"])
     def models(self, request, **kwargs):
-        choices = available_model_choices(TASK_RUN_GATEWAY_PRODUCT)
+        plan_pin = FREE_TIER_PIN_KEY if posthog_code_plan(self.team) == "free" else TASK_RUN_GATEWAY_PRODUCT
+        choices = plan_model_choices(TASK_RUN_GATEWAY_PRODUCT, plan_pin)
         return Response(ModelCatalogueResponseSerializer({"models": choices}).data)
 
     @extend_schema(request=TaskPinRequestSerializer, responses={200: TaskPinResponseSerializer})
@@ -1643,7 +1655,7 @@ class TaskViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             self.team_id,
             self._user_id(),
             artifacts=request.validated_data["artifacts"],
-            upload_expiration_seconds=TASK_RUN_ARTIFACT_UPLOAD_EXPIRATION_SECONDS,
+            upload_expiration_seconds=tasks_facade.TASK_RUN_ARTIFACT_UPLOAD_EXPIRATION_SECONDS,
         )
         if result is None:
             raise NotFound()
@@ -2403,6 +2415,7 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         "log_entries",
         "session_logs",
         "task_session",
+        "compute_usage",
         "stream",
         "stream_token",
         "artifacts_presign",
@@ -3006,6 +3019,34 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         )
 
     @extend_schema(
+        responses={
+            200: TaskRunComputeUsageResponseSerializer,
+            404: OpenApiResponse(description="Task run not found"),
+        },
+        summary="Get task run compute usage",
+        description="Return the estimated sandbox compute cost of a task run and the credits meter that bills it. "
+        "Unlike the task usage endpoint, it does not read model spend.",
+    )
+    @action(
+        detail=True,
+        methods=["get"],
+        url_path="compute_usage",
+        required_scopes=["task:read"],
+        throttle_classes=[TaskRunComputeUsageThrottle],
+    )
+    def compute_usage(self, request: Request, pk: str | None = None, **kwargs: Any) -> Response:
+        run = self._get_run_or_404(pk)
+        compute = get_task_compute_cost(team_id=self.team_id, task_id=run.task, run_id=run.id)
+        return Response(
+            TaskRunComputeUsageResponseSerializer(
+                {
+                    "compute_cost_usd": compute.cost_usd,
+                    "billing_meter": compute.billing_meter,
+                }
+            ).data
+        )
+
+    @extend_schema(
         request=OpenApiTypes.BINARY,
         parameters=[
             OpenApiParameter(
@@ -3305,7 +3346,7 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             task_id,
             self.team_id,
             artifacts=request.validated_data["artifacts"],
-            upload_expiration_seconds=TASK_RUN_ARTIFACT_UPLOAD_EXPIRATION_SECONDS,
+            upload_expiration_seconds=tasks_facade.TASK_RUN_ARTIFACT_UPLOAD_EXPIRATION_SECONDS,
             form_overhead_bytes=TASK_RUN_ARTIFACT_UPLOAD_FORM_OVERHEAD_BYTES,
         )
         if prepared is None and ok:

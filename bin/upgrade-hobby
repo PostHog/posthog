@@ -2,6 +2,11 @@
 
 set -e
 
+# docker-compose reads its settings from .env, but a variable set in the calling shell wins over .env.
+# A shell set up for another compose project, such as the PostHog dev stack, can carry these.
+# COMPOSE_PROJECT_NAME would point this upgrade at that project's containers and volumes.
+unset COMPOSE_PROJECT_NAME COMPOSE_FILE COMPOSE_PROFILES CADDY_HOST CADDY_TLS_BLOCK
+
 echo "Upgrading PostHog. This will cause a few minutes of downtime."
 read -r -p "Do you want to upgrade PostHog? [y/N] " response
 if [[ "$response" =~ ^([yY][eE][sS]|[yY])+$ ]]
@@ -9,6 +14,16 @@ then
     echo "OK!"
 else
     exit
+fi
+
+# Versioned releases (they ship posthog/version.py) may have pending async migrations,
+# which current PostHog can no longer run. Checked before anything stops the stack or touches a volume.
+if [ -f posthog/posthog/version.py ] && [[ ! "${SKIP_ASYNC_MIGRATIONS_GUARD:-}" =~ ^([yY][eE][sS]|[yY]|1|[tT][rR][uU][eE])$ ]]; then
+    echo "Detected an old versioned PostHog release ($(grep VERSION posthog/posthog/version.py || true))."
+    echo "Newer PostHog no longer runs async migrations. Before upgrading, open /instance/async_migrations"
+    echo "on your current install and complete every pending migration."
+    echo "Then rerun this script with SKIP_ASYNC_MIGRATIONS_GUARD=1."
+    exit 1
 fi
 
 if [ "$REGISTRY_URL" == "" ]
@@ -177,6 +192,15 @@ for key in INTERNAL_REQUEST_TOKEN BROWSERLESS_SECRET RECORDING_API_JWT_SECRET \
         echo "Added missing $key to .env file"
     fi
 done
+# A Fernet key: exactly 32 characters, read as bytes, so 24 random bytes in base64 rather than hex.
+# Any existing line is kept, even an empty one, because replacing a key makes queued sends unreadable.
+if ! grep -q "CDP_SEALED_STATE_KEYS" .env; then
+    # The earlier `set -a` is off by now, so the new key needs an explicit export to reach the Compose renderer.
+    export CDP_SEALED_STATE_KEYS=$(openssl rand -base64 24)
+    # The leading newline keeps the key off an unterminated last line.
+    printf '\nCDP_SEALED_STATE_KEYS=%s\n' "$CDP_SEALED_STATE_KEYS" >> .env
+    echo "Added missing CDP_SEALED_STATE_KEYS to .env file"
+fi
 # .env holds Django's SECRET_KEY and the object storage keys, so only its owner may read it.
 chmod 600 .env || echo "Could not restrict .env to its owner. Run: chmod 600 .env"
 
@@ -202,6 +226,16 @@ if [ -t 0 ] && ! grep -qE "^OPENAI_API_KEY=.+" .env; then
     if [ -n "$OPENAI_API_KEY_INPUT" ]; then
         echo "OPENAI_API_KEY=$OPENAI_API_KEY_INPUT" >> .env
         echo "Added OPENAI_API_KEY to .env file"
+    fi
+fi
+
+# Batch exports are off unless .env turns them on. An install keeps them on unless the database of
+# the old stack shows that it has none, so that no running export stops with the upgrade.
+if ! grep -qE "^BATCH_EXPORTS_ENABLED=" .env; then
+    EXISTING_BATCH_EXPORTS=$(docker-compose exec -T db psql -U posthog -d posthog -tAc "SELECT count(*) FROM posthog_batchexport WHERE deleted IS NOT TRUE" 2>/dev/null | tr -d '[:space:]' || true)
+    if [[ "$EXISTING_BATCH_EXPORTS" != "0" ]]; then
+        echo "BATCH_EXPORTS_ENABLED=true" >> .env
+        echo "Added BATCH_EXPORTS_ENABLED=true to .env file, to keep batch exports running"
     fi
 fi
 
@@ -351,17 +385,6 @@ if grep -qE 'postgres:12-alpine|postgres:12' posthog/docker-compose.hobby.yml 2>
     fi
 fi
 
-# Async migrations only exist for upgrades from versioned releases (the last one
-# targets PostHog <= 1.49.99). Every versioned release ships posthog/version.py and
-# it was removed once PostHog moved to continuous deployment, so its presence in the
-# current checkout (inspected before git pull replaces it) tells us whether the
-# async migrations check is needed. CHECK_ASYNC_MIGRATIONS=1/0 overrides either way.
-ASYNC_MIGRATIONS_CHECK_NEEDED=FALSE
-if [ -f posthog/posthog/version.py ]; then
-    ASYNC_MIGRATIONS_CHECK_NEEDED=TRUE
-    echo "Detected an old versioned PostHog release ($(grep VERSION posthog/posthog/version.py || true)), the async migrations check will run"
-fi
-
 cd posthog
 git pull --prune
 cd ../
@@ -400,32 +423,6 @@ bash posthog/bin/helpers/render-hobby-compose.sh < docker-compose.yml.tmpl > doc
 rm docker-compose.yml.tmpl
 
 docker-compose pull
-
-RUN_ASYNC_MIGRATIONS_CHECK="$ASYNC_MIGRATIONS_CHECK_NEEDED"
-if [[ "${CHECK_ASYNC_MIGRATIONS:-}" =~ ^([yY][eE][sS]|[yY]|1|[tT][rR][uU][eE])$ ]]; then
-    RUN_ASYNC_MIGRATIONS_CHECK=TRUE
-elif [[ "${CHECK_ASYNC_MIGRATIONS:-}" =~ ^([nN][oO]|[nN]|0|[fF][aA][lL][sS][eE])$ ]]; then
-    RUN_ASYNC_MIGRATIONS_CHECK=FALSE
-fi
-
-# Mid pg12 -> pg15 migration the postgres volume is empty until data is restored
-# after the stack restarts, so there is no async migration state to check yet.
-if [ -f ".pg12_migration_pending" ]; then
-    RUN_ASYNC_MIGRATIONS_CHECK=FALSE
-fi
-
-if [ "$RUN_ASYNC_MIGRATIONS_CHECK" == 'TRUE' ]; then
-    echo "Checking if async migrations are up to date"
-    # The asyncmigrationscheck container has no depends_on, so bring up the data
-    # stores it needs before running it (a previously interrupted upgrade can leave
-    # the stack stopped). It reads async migration state from Postgres and boots the
-    # Django app, which connects to Redis and ClickHouse. We deliberately avoid a
-    # full `up -d` so the web container doesn't run its migrate entrypoint first.
-    sudo -E docker-compose up -d db redis7 clickhouse
-    sudo -E docker-compose run --rm asyncmigrationscheck
-else
-    echo "Skipping async migrations check, it's only needed when upgrading from a versioned release (set CHECK_ASYNC_MIGRATIONS=1 to force it)"
-fi
 
 echo "Stopping the stack!"
 docker-compose stop

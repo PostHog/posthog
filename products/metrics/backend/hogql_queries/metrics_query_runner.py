@@ -36,7 +36,7 @@ from posthog.clickhouse.client.limit import QueryLane
 from posthog.clickhouse.query_tagging import get_query_tag_value
 from posthog.hogql_queries.query_runner import AnalyticsQueryRunner
 from posthog.hogql_queries.utils.query_date_range import QueryDateRange
-from posthog.permissions import posthog_feature_flag_enabled
+from posthog.permissions import dashboard_v2_enabled, posthog_feature_flag_enabled
 from posthog.shared_link_user import SharedLinkUser
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl, UserAccessControlError
@@ -101,7 +101,7 @@ from products.metrics.backend.variables import (
 if TYPE_CHECKING:
     from posthog.models import User
 
-DASHBOARD_V2_FEATURE_FLAG = "dashboard-v2"
+
 # `query executed` reports a tile answered wholly from stored buckets as `derived`, the value that the precompute
 # measurement queries filter on.
 _EVENT_PROVENANCE = {
@@ -377,7 +377,7 @@ class MetricsQueryRunner(TailRefreshMixin, AnalyticsQueryRunner[MetricsQueryResp
 
     @cached_property
     def _precompute_enabled(self) -> bool:
-        return precompute_enabled(self.team)
+        return self._dashboard_v2_enabled and precompute_enabled(self.team)
 
     @property
     def _viewer_is_member(self) -> bool:
@@ -405,11 +405,19 @@ class MetricsQueryRunner(TailRefreshMixin, AnalyticsQueryRunner[MetricsQueryResp
         self._provenance, self._shadow = result.provenance, result.shadow
         return result.series
 
-    def _query_executed_event_properties(self) -> dict[str, Any]:
+    def _computed_run_event_properties(self) -> dict[str, Any]:
         if self._provenance is None:
             return {}
         return {
             "precompute_provenance": _EVENT_PROVENANCE[self._provenance.mode],
+            "precompute_reasons": list(self._provenance.reasons),
+        }
+
+    def _query_executed_event_properties(self) -> dict[str, Any]:
+        if self._provenance is None:
+            return {}
+        return {
+            **self._computed_run_event_properties(),
             "precompute_shadow_checked": self._shadow is not None,
             "precompute_shadow_max_rel_diff": self._shadow.max_relative_difference if self._shadow else None,
             "precompute_shadow_mismatched_points": self._shadow.mismatched_points if self._shadow else None,
@@ -417,14 +425,7 @@ class MetricsQueryRunner(TailRefreshMixin, AnalyticsQueryRunner[MetricsQueryResp
 
     @cached_property
     def _dashboard_v2_enabled(self) -> bool:
-        # `dashboard-v2` is aggregated by project, so the distinct id doesn't decide it.
-        return posthog_feature_flag_enabled(
-            DASHBOARD_V2_FEATURE_FLAG,
-            str(getattr(self.user, "distinct_id", None) or self.team.uuid),
-            organization_id=self.team.organization_id,
-            team_id=self.team.pk,
-            only_evaluate_locally=True,
-        )
+        return dashboard_v2_enabled(self.team, self.user)
 
     def _load_all_options(self, dashboard_id: int | None = None) -> dict[str, Variable]:
         if self._loaded_variables is None:

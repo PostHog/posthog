@@ -26,6 +26,7 @@ import { SessionRecordingPlayer } from '../player/SessionRecordingPlayer'
 import { FeedDebugSlotContext } from '../player/watch/FeedDebugPanel'
 import { playlistFiltersLogic } from './playlistFiltersLogic'
 import { isFeedReplayLayout, isNewReplayLayout } from './replayLayout'
+import { replayLayoutFeedbackLogic } from './replayLayoutFeedbackLogic'
 import { ReplayListColumn } from './ReplayListColumn'
 import { replayListColumnLogic } from './replayListColumnLogic'
 import { ReplayListColumnWithPicks } from './ReplayListColumnWithPicks'
@@ -34,6 +35,7 @@ import { SessionRecordingPlaylistLogicProps, sessionRecordingsPlaylistLogic } fr
 const HedgehogDirector = pngHoggie(directorPng)
 
 type SessionRecordingsPlaylistProps = SessionRecordingPlaylistLogicProps & {
+    readOnlyFilters?: boolean
     showContent?: boolean
     isSynthetic?: boolean
     description?: string
@@ -55,13 +57,19 @@ export function SessionRecordingsPlaylist({
         watchLayout,
     }
     const { featureFlags, receivedFeatureFlags } = useValues(featureFlagLogic)
-    const { canOverrideLayout } = useValues(playerSettingsLogic)
+    const { canOverrideLayout, replayLayout } = useValues(playerSettingsLogic)
     useEffect(() => {
         // Opening the Replay page is the exposure. An override is not the flag's arm.
         if (watchLayout && receivedFeatureFlags && !canOverrideLayout) {
             reportFeatureFlagExposure(featureFlags, FEATURE_FLAGS.REPLAY_WATCH_LAYOUT)
         }
     }, [watchLayout, receivedFeatureFlags, featureFlags, canOverrideLayout])
+    const { replayPageOpened } = useActions(replayLayoutFeedbackLogic)
+    useEffect(() => {
+        if (watchLayout && receivedFeatureFlags) {
+            replayPageOpened()
+        }
+    }, [watchLayout, receivedFeatureFlags, replayLayout, replayPageOpened])
 
     const { sidePanelWidth } = useValues(panelLayoutLogic)
     const { isWindowLessThan } = useWindowSize({ widthOffset: sidePanelWidth })
@@ -74,7 +82,6 @@ export function SessionRecordingsPlaylist({
     }
     const isVerticalLayout = layoutRef.current
 
-    const { replayLayout } = useValues(playerSettingsLogic)
     const feedLayout = watchLayout && isFeedReplayLayout(replayLayout)
 
     const columns = isVerticalLayout ? (
@@ -340,6 +347,7 @@ function PlayerWrapper({
     ...props
 }: SessionRecordingPlaylistLogicProps & {
     showContent?: boolean
+    readOnlyFilters?: boolean
     watchLayout?: boolean
     type?: 'filters' | 'collection'
     isSynthetic?: boolean
@@ -364,7 +372,8 @@ function PlayerWrapper({
     const { setFilters, applySavedFilter, resetFilters, setSelectedRecordingId, loadAllRecordings } =
         useActions(sessionRecordingsPlaylistLogic)
 
-    const { isFiltersExpanded } = useValues(playlistFiltersLogic)
+    const { isFiltersExpanded: filterPanelExpanded } = useValues(playlistFiltersLogic)
+    const isFiltersExpanded = filterPanelExpanded && !props.readOnlyFilters
 
     const onPlayNextRecording = useCallback(() => {
         if (nextSessionRecording?.id && !isFiltersExpanded) {
