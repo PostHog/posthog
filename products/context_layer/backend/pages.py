@@ -163,6 +163,8 @@ def get_page(organization_id: uuid.UUID | str, path: str) -> WikiPage:
 
 
 SEARCH_EXCERPT_CHARS = 700
+# Each word is one scan of every page, so a long query is cut to its first words.
+SEARCH_MAX_TERMS = 20
 _SEARCH_TERM_RE = re.compile(r"[a-z0-9][a-z0-9_-]{2,}")
 # Words this common match nearly every page, so they would rank pages by length rather than by subject.
 _SEARCH_STOPWORDS = frozenset(
@@ -175,9 +177,10 @@ def search_pages(organization_id: uuid.UUID | str, query: str, *, limit: int) ->
     """Content pages ranked by how many of the query's words they contain, title matches first."""
     head_sha = store.get_config(organization_id).head_sha
     paths = get_safe_cache(_tree_cache_key(organization_id, head_sha))
+    content_paths = [path for path in paths or () if is_run_content_path(path)]
     contents: dict[str, str] = {}
-    if paths is not None:
-        keys = {_page_cache_key(organization_id, head_sha, path): path for path in paths if is_run_content_path(path)}
+    if content_paths:
+        keys = {_page_cache_key(organization_id, head_sha, path): path for path in content_paths}
         try:
             cached = cache.get_many(list(keys))
         except Exception:
@@ -187,8 +190,9 @@ def search_pages(organization_id: uuid.UUID | str, query: str, *, limit: int) ->
             for key, value in cached.items()
             if isinstance(value, dict) and "content" in value
         }
-    if paths is None or len(contents) < sum(1 for path in paths if is_run_content_path(path)):
-        # One checkout serves the whole search, even when the cache cannot keep what it warms.
+    # Search ranks the pages the cache still holds. Warming on any evicted page would make every search
+    # check out the whole wiki once the cache cannot keep all of it.
+    if paths is None or (content_paths and not contents):
         warmed = _warm_cache(organization_id)
         contents = {path: page.content for path, page in warmed.pages.items() if is_run_content_path(path)}
     return rank_pages(contents, query, limit=limit)
@@ -197,7 +201,7 @@ def search_pages(organization_id: uuid.UUID | str, query: str, *, limit: int) ->
 def rank_pages(pages: dict[str, str], query: str, *, limit: int) -> list[WikiSearchHit]:
     terms = list(
         dict.fromkeys(term for term in _SEARCH_TERM_RE.findall(query.lower()) if term not in _SEARCH_STOPWORDS)
-    )
+    )[:SEARCH_MAX_TERMS]
     if not terms:
         return []
     scored: list[tuple[int, WikiSearchHit]] = []

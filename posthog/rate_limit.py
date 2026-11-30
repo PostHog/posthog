@@ -2066,6 +2066,18 @@ class ContextSelectionSustainedThrottle(_TeamBucketRateThrottle):
     rate = "300/hour"
 
 
+# A wiki search reads every cached content page, so it is capped per project whatever the credential.
+# Each eligible context selection searches once, so these rates sit above the selection limits.
+class ContextLayerSearchBurstThrottle(_TeamBucketRateThrottle):
+    scope = "context_layer_search_burst"
+    rate = "60/minute"
+
+
+class ContextLayerSearchSustainedThrottle(_TeamBucketRateThrottle):
+    scope = "context_layer_search_sustained"
+    rate = "600/hour"
+
+
 class ContextSelectionTaskThrottle(PersonalApiKeyOrUserRateThrottle):
     """Caps prepare calls per sandbox task, whether or not the task is eligible for selection.
 

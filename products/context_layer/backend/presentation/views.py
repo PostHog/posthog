@@ -14,6 +14,7 @@ from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.models.user import User
 from posthog.oauth_provenance import INTERNAL_RUN_SCOPE, get_oauth_access_token
 from posthog.permissions import APIScopePermission, PostHogFeatureFlagPermission
+from posthog.rate_limit import ContextLayerSearchBurstThrottle, ContextLayerSearchSustainedThrottle
 from posthog.redis import get_client
 from posthog.temporal.oauth import CONTEXT_LAYER_INTERNAL_SCOPE
 
@@ -656,7 +657,13 @@ class ContextLayerAgentViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         summary="Search the wiki's content pages",
         description="Pages ranked by how many of the search words they contain. Empty when the organization has no wiki.",
     )
-    @action(methods=["GET"], detail=False, url_path="search", pagination_class=None)
+    @action(
+        methods=["GET"],
+        detail=False,
+        url_path="search",
+        pagination_class=None,
+        throttle_classes=[ContextLayerSearchBurstThrottle, ContextLayerSearchSustainedThrottle],
+    )
     def search(self, request: Request, **kwargs) -> Response:
         query = WikiSearchQuerySerializer(data=request.query_params)
         query.is_valid(raise_exception=True)

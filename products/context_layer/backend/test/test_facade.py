@@ -1,6 +1,7 @@
 from posthog.test.base import BaseTest
 from unittest.mock import patch
 
+from django.core.cache import cache
 from django.test import SimpleTestCase, override_settings
 
 from parameterized import parameterized
@@ -10,7 +11,7 @@ from posthog.storage.object_storage import UnavailableStorage
 
 from products.context_layer.backend import store
 from products.context_layer.backend.facade import api as facade
-from products.context_layer.backend.pages import rank_pages
+from products.context_layer.backend.pages import SEARCH_MAX_TERMS, _page_cache_key, _tree_cache_key, rank_pages
 
 
 @override_settings(OBJECT_STORAGE_ENABLED=True)
@@ -44,6 +45,18 @@ class TestContextLayerFacade(BaseTest):
 
     def test_get_sandbox_mount_is_none_without_wiki(self) -> None:
         assert facade.get_sandbox_mount(self.organization.id) is None
+
+    def test_search_ranks_the_cached_pages_when_others_were_evicted(self) -> None:
+        head_sha = store.initialize_repo(self.organization.id).head_sha
+        cache.set(_tree_cache_key(self.organization.id, head_sha), ["areas/replay.md", "areas/billing.md"])
+        cache.set(
+            _page_cache_key(self.organization.id, head_sha, "areas/replay.md"),
+            {"content": "# Session replay\nReplay owns recordings."},
+        )
+
+        hits = facade.search_pages(self.organization.id, "replay recordings", limit=5)
+
+        assert [hit.path for hit in hits] == ["areas/replay.md"]
 
 
 class TestSlackChannelPagePath(SimpleTestCase):
@@ -87,6 +100,12 @@ class TestRankPages(SimpleTestCase):
         assert {hit.path: hit.status for hit in hits}["decisions/2026-01-01-replay.md"] == "superseded"
         assert hits[0].status == "active"
 
-    @parameterized.expand([("only_common_words", "what is the use of this"), ("empty", "")])
+    @parameterized.expand(
+        [
+            ("only_common_words", "what is the use of this"),
+            ("empty", ""),
+            ("past_the_word_limit", " ".join(f"filler{n}" for n in range(SEARCH_MAX_TERMS)) + " replay"),
+        ]
+    )
     def test_a_query_without_searchable_words_finds_nothing(self, _name: str, query: str) -> None:
         assert rank_pages(self.PAGES, query, limit=5) == []
