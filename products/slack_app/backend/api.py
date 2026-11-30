@@ -54,6 +54,7 @@ from products.security.backend.facade.enums import Surface as SecuritySurface
 from products.slack_app.backend import inbox_channel
 from products.slack_app.backend.analytics import capture_slack_event, slack_session_id
 from products.slack_app.backend.discussion_replies import try_ingest_discussion_reply
+from products.slack_app.backend.error_context import tag_slack_error_context
 from products.slack_app.backend.feature_flags import (
     ASSISTANT_REQUIRED_SCOPES,
     is_slack_app_assistant_enabled,
@@ -5351,6 +5352,7 @@ def _start_mention_workflow(
     for the same reason, and makes the workflow ask its classifier first.
     Reply suggestions skip these side effects because their clicks have their own analytics event.
     """
+    tag_slack_error_context(slack_team_id, integration)
     is_fork = bool(fork_source_channel and fork_source_thread_ts)
     if not untagged_followup and not untagged_question and not is_fork and not is_reply_suggestion:
         _report_slack_mention_received(
@@ -5475,6 +5477,7 @@ def posthog_code_event_handler(request: HttpRequest) -> HttpResponse:
         event = data.get("event", {})
         slack_team_id = data.get("team_id", "")
         event_id = data.get("event_id")
+        tag_slack_error_context(slack_team_id)
 
         if event.get("type") in HANDLED_EVENT_TYPES:
             # ``is_ext_shared_channel`` lives on the event envelope (Slack adds it for
@@ -6756,6 +6759,7 @@ def posthog_code_interactivity_handler(request: HttpRequest) -> HttpResponse:
     )
     requesting_user = payload.get("user", {}).get("id", "")
     slack_team_id = payload.get("team", {}).get("id")
+    tag_slack_error_context(slack_team_id)
 
     local = False
     ctx_integration_id = context.get("integration_id") if context else None

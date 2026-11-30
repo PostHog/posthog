@@ -9,6 +9,7 @@ from django.db import OperationalError
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.test.client import RequestFactory
 
+import posthoganalytics
 from parameterized import parameterized
 from rest_framework.test import APIClient
 from structlog.testing import capture_logs
@@ -160,6 +161,26 @@ class TestPostHogCodeEventHandler(SimpleTestCase):
             mock_route.assert_called_once()
         else:
             mock_route.assert_not_called()
+
+    @patch(
+        "products.slack_app.backend.api.route_posthog_code_event_to_relevant_region", side_effect=RuntimeError("boom")
+    )
+    @patch("products.slack_app.backend.api.SlackIntegration.slack_config")
+    def test_an_exception_while_routing_reaches_error_tracking_with_the_workspace(self, mock_config, _mock_route):
+        mock_config.return_value = {"SLACK_APP_SIGNING_SECRET": self.signing_secret}
+        tags_at_capture: list[dict] = []
+        self.client.raise_request_exception = False
+
+        with patch(
+            "posthoganalytics.capture_exception",
+            side_effect=lambda *_args, **_kwargs: tags_at_capture.append(posthoganalytics.get_tags()),
+        ):
+            response = self._post_event(
+                {"type": "event_callback", "team_id": "T12345", "event": {"type": "app_mention", "text": "hi"}}
+            )
+
+        assert response.status_code == 500
+        assert [tags.get("slack_team_id") for tags in tags_at_capture] == ["T12345"]
 
     @patch("products.slack_app.backend.api.route_posthog_code_event_to_relevant_region")
     @patch("products.slack_app.backend.api.SlackIntegration.slack_config")
