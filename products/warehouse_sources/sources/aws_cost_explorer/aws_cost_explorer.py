@@ -75,6 +75,8 @@ class AwsCostExplorerResumeConfig:
     next_page_token: Optional[str] = None
     # The dimension or service the saved page belongs to, for operations that slice by one.
     slice_key: Optional[str] = None
+    # Every slice is read, so a resumed attempt has nothing left to request.
+    completed: bool = False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -509,17 +511,34 @@ def validate_credentials(credentials: Credentials) -> tuple[bool, Optional[str]]
 
 
 def _resume_index(
-    slices: list[tuple[TimeWindow, Optional[str]]], resume: Optional[AwsCostExplorerResumeConfig]
+    slices: list[tuple[TimeWindow, Optional[str]]],
+    resume: Optional[AwsCostExplorerResumeConfig],
+    match_window: bool = True,
 ) -> tuple[int, Optional[str]]:
     """Where to pick up. A saved slice that no longer exists (the range moved) restarts the run."""
     if resume is None:
         return 0, None
 
     for index, (window, slice_key) in enumerate(slices):
-        if window.start.isoformat() == resume.window_start and slice_key == resume.slice_key:
+        if slice_key == resume.slice_key and (not match_window or window.start.isoformat() == resume.window_start):
             return index, resume.next_page_token
 
     return 0, None
+
+
+def _next_cursor(
+    slices: list[tuple[TimeWindow, Optional[str]]], position: int, page_token: Optional[str]
+) -> AwsCostExplorerResumeConfig:
+    """The request after the page just read: its next page, the next slice, or none."""
+    window, slice_key = slices[position]
+    if page_token:
+        return AwsCostExplorerResumeConfig(
+            window_start=window.start.isoformat(), next_page_token=page_token, slice_key=slice_key
+        )
+    if position + 1 < len(slices):
+        next_window, next_slice_key = slices[position + 1]
+        return AwsCostExplorerResumeConfig(window_start=next_window.start.isoformat(), slice_key=next_slice_key)
+    return AwsCostExplorerResumeConfig(window_start=window.start.isoformat(), slice_key=slice_key, completed=True)
 
 
 def list_window_services(session: requests.Session, credentials: Credentials, window: TimeWindow) -> list[str]:
@@ -578,7 +597,12 @@ def get_rows(
     slices = [(window, slice_key) for window in windows for slice_key in slice_keys]
 
     resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
-    index, page_token = _resume_index(slices, resume)
+    if resume is not None and resume.completed:
+        resumable_source_manager.clear_state()
+        return
+    # Snapshot and forecast runs have one window, labelled with the day the run started, so a
+    # resume after midnight UTC must still find its slice.
+    index, page_token = _resume_index(slices, resume, match_window=endpoint_config.time_scope == "history")
     if resume is not None:
         logger.debug(f"Resuming AWS Cost Explorer sync. endpoint={endpoint}, window={slices[index][0].start}")
 
@@ -586,7 +610,8 @@ def get_rows(
     served_any_slice = index > 0
     discount_error: Optional[AwsCostExplorerError] = None
 
-    for window, slice_key in slices[index:]:
+    for position in range(index, len(slices)):
+        window, slice_key = slices[position]
         window_services: Optional[list[str]] = None
         if endpoint_config.filter_by_window_services:
             window_services = list_window_services(session, credentials, window)
@@ -615,17 +640,10 @@ def get_rows(
                 break
             served_any_slice = True
             rows = normalize_results(endpoint_config, body, slice_key)
+            page_token = body.get(endpoint_config.page_token_key) if endpoint_config.page_token_key else None
+            resumable_source_manager.save_state(_next_cursor(slices, position, page_token))
             if rows:
                 yield rows
-
-            page_token = body.get(endpoint_config.page_token_key) if endpoint_config.page_token_key else None
-            # Saved after yielding: a crash re-yields the last batch, which merges away on the
-            # primary key, rather than skipping it.
-            resumable_source_manager.save_state(
-                AwsCostExplorerResumeConfig(
-                    window_start=window.start.isoformat(), next_page_token=page_token, slice_key=slice_key
-                )
-            )
             resumable_source_manager.safe_point()
 
             if not page_token:

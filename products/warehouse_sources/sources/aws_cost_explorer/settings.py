@@ -101,7 +101,6 @@ RESERVATION_SERVICES = (
     "Amazon Redshift",
 )
 
-# DATABASE_SP is newer than the pinned botocore model; the requests here are not validated against it.
 SAVINGS_PLANS_TYPES = ("COMPUTE_SP", "EC2_INSTANCE_SP", "SAGEMAKER_SP", "DATABASE_SP")
 
 FORECAST_METRICS = (

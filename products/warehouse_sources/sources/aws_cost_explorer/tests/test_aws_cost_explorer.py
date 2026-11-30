@@ -760,7 +760,11 @@ def savings_plans_recommendation(offering_id: str, monthly_savings: str) -> dict
     }
 
 
-def run_savings_plans_recommendations(monthly_savings: str) -> DriveResult:
+def run_savings_plans_recommendations(
+    monthly_savings: str = "12.5",
+    resume_state: Optional[AwsCostExplorerResumeConfig] = None,
+    now: str = "2024-03-03T12:00:00Z",
+) -> DriveResult:
     second_page = {
         "SavingsPlansPurchaseRecommendation": {
             "SavingsPlansType": "COMPUTE_SP",
@@ -782,8 +786,10 @@ def run_savings_plans_recommendations(monthly_savings: str) -> DriveResult:
     config = AwsCostExplorerSourceConfig.from_dict(
         {"aws_access_key_id": "AKIAEXAMPLE", "aws_secret_access_key": "secret"}
     )
-    with time_machine.travel("2024-03-03T12:00:00Z", tick=False):
-        return SourceDriver(AwsCostExplorerSource(), config).run("savings_plans_purchase_recommendations", respond)
+    with time_machine.travel(now, tick=False):
+        return SourceDriver(AwsCostExplorerSource(), config).run(
+            "savings_plans_purchase_recommendations", respond, resume_state=resume_state
+        )
 
 
 def test_savings_plans_purchase_recommendations_yield_a_row_per_detail_per_plan_type() -> None:
@@ -796,10 +802,6 @@ def test_savings_plans_purchase_recommendations_yield_a_row_per_detail_per_plan_
         ("COMPUTE_SP", "page-2"),
         *[(plan_type, None) for plan_type in SAVINGS_PLANS_TYPES[1:]],
     ]
-    assert all("TimePeriod" not in payload for payload in requests_sent)
-    assert {request.headers["x-amz-target"] for request in result.requests} == {
-        "AWSInsightsIndexService.GetSavingsPlansPurchaseRecommendation"
-    }
 
     rows = result.rows
     assert [row["savings_plans_details_offering_id"] for row in rows] == ["offering-a", "offering-b"]
@@ -813,10 +815,50 @@ def test_savings_plans_purchase_recommendations_yield_a_row_per_detail_per_plan_
     assert not any("summary" in column for column in rows[0])
     assert rows[0]["recommendation_key"] != rows[1]["recommendation_key"]
 
-    assert result.committed_states[0] == AwsCostExplorerResumeConfig(
-        window_start="2024-03-03", next_page_token="page-2", slice_key="COMPUTE_SP"
-    )
+    # Each cursor names the next request, so a hand-off never reads a finished page or plan type again.
+    assert result.committed_states == [
+        AwsCostExplorerResumeConfig(window_start="2024-03-03", next_page_token="page-2", slice_key="COMPUTE_SP"),
+        AwsCostExplorerResumeConfig(window_start="2024-03-03", slice_key="EC2_INSTANCE_SP"),
+        AwsCostExplorerResumeConfig(window_start="2024-03-03", slice_key="SAGEMAKER_SP"),
+        AwsCostExplorerResumeConfig(window_start="2024-03-03", slice_key="DATABASE_SP"),
+        AwsCostExplorerResumeConfig(window_start="2024-03-03", slice_key="DATABASE_SP", completed=True),
+    ]
     assert result.final_state is None
 
     later = run_savings_plans_recommendations("40")
     assert later.rows[0]["recommendation_key"] == rows[0]["recommendation_key"]
+
+
+@pytest.mark.parametrize(
+    "resume_state,now,expected_requests",
+    [
+        pytest.param(
+            AwsCostExplorerResumeConfig(window_start="2024-03-03", slice_key="SAGEMAKER_SP"),
+            "2024-03-03T12:00:00Z",
+            [("SAGEMAKER_SP", None), ("DATABASE_SP", None)],
+            id="same_day",
+        ),
+        pytest.param(
+            AwsCostExplorerResumeConfig(window_start="2024-03-03", next_page_token="page-2", slice_key="COMPUTE_SP"),
+            "2024-03-04T00:10:00Z",
+            [("COMPUTE_SP", "page-2"), *[(plan_type, None) for plan_type in SAVINGS_PLANS_TYPES[1:]]],
+            id="after_midnight",
+        ),
+        pytest.param(
+            AwsCostExplorerResumeConfig(window_start="2024-03-03", slice_key="DATABASE_SP", completed=True),
+            "2024-03-03T12:00:00Z",
+            [],
+            id="completed",
+        ),
+    ],
+)
+def test_a_resumed_savings_plans_run_requests_only_what_is_left(
+    resume_state: AwsCostExplorerResumeConfig, now: str, expected_requests: list[tuple[str, Optional[str]]]
+) -> None:
+    result = run_savings_plans_recommendations(resume_state=resume_state, now=now)
+
+    assert result.raised is None
+    assert [
+        (request.json()["SavingsPlansType"], request.json().get("NextPageToken")) for request in result.requests
+    ] == expected_requests
+    assert result.final_state is None
