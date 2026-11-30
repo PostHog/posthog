@@ -28,11 +28,16 @@ _REDIS_TIMEOUT_SECONDS: Final = 1.0
 # Drops lapsed tokens and their team counts, then admits the request when the pool has room and no
 # other waiting team holds fewer tokens. A refused team is recorded as wanting for
 # `wanting_seconds`, so a team that frees a token cannot take it back ahead of one that holds fewer.
+# Times come from the Redis server clock, in whole milliseconds, so workers whose clocks disagree
+# cannot lapse each other's tokens, and a release matches its token's expiry exactly. Returns the
+# token's expiry, or 0 when refused.
 _TAKE_SCRIPT = """
 local inflight, counts, wanting = KEYS[1], KEYS[2], KEYS[3]
-local now = tonumber(ARGV[1])
-local limit = tonumber(ARGV[2])
-local member, team = ARGV[4], ARGV[5]
+local clock = redis.call('TIME')
+local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
+local limit = tonumber(ARGV[1])
+local expires_at = now + tonumber(ARGV[2])
+local member, team = ARGV[3], ARGV[4]
 for _, lapsed in ipairs(redis.call('ZRANGEBYSCORE', inflight, '-inf', now)) do
     local owner = string.match(lapsed, '^([^|]+)|')
     if owner and redis.call('HINCRBY', counts, owner, -1) <= 0 then
@@ -42,7 +47,7 @@ end
 redis.call('ZREMRANGEBYSCORE', inflight, '-inf', now)
 redis.call('ZREMRANGEBYSCORE', wanting, '-inf', now)
 local function refuse()
-    redis.call('ZADD', wanting, ARGV[6], team)
+    redis.call('ZADD', wanting, now + tonumber(ARGV[5]), team)
     return 0
 end
 if redis.call('ZCARD', inflight) >= limit then
@@ -54,10 +59,10 @@ for _, other in ipairs(redis.call('ZRANGE', wanting, 0, -1)) do
         return refuse()
     end
 end
-redis.call('ZADD', inflight, ARGV[3], member)
+redis.call('ZADD', inflight, expires_at, member)
 redis.call('HINCRBY', counts, team, 1)
 redis.call('ZREM', wanting, team)
-return 1
+return expires_at
 """
 
 # Only the holder whose expiry is still on the member may remove it, because a lapsed token may
@@ -103,28 +108,28 @@ class FairSharePool:
 class PoolToken:
     team_id: int
     member: str
-    held_until: float
+    # Milliseconds on the Redis server clock. Only the holder whose expiry this is may release it.
+    held_until: int
 
 
 def take_token(pool: FairSharePool, team_id: int) -> PoolToken | None:
     """One attempt at a token. None when the pool is full or a waiting team holds fewer tokens."""
-    now = time.time()
-    held_until = now + pool.lease_seconds
     member = f"{team_id}|{uuid4().hex}"
-    taken = _client().eval(
-        _TAKE_SCRIPT,
-        3,
-        pool.inflight_key,
-        pool.teams_key,
-        pool.wanting_key,
-        now,
-        pool.limit,
-        held_until,
-        member,
-        team_id,
-        now + pool.wanting_seconds,
+    held_until = int(
+        _client().eval(
+            _TAKE_SCRIPT,
+            3,
+            pool.inflight_key,
+            pool.teams_key,
+            pool.wanting_key,
+            pool.limit,
+            int(pool.lease_seconds * 1000),
+            member,
+            team_id,
+            int(pool.wanting_seconds * 1000),
+        )
     )
-    return PoolToken(team_id=team_id, member=member, held_until=held_until) if taken else None
+    return PoolToken(team_id=team_id, member=member, held_until=held_until) if held_until else None
 
 
 def release_token(pool: FairSharePool, token: PoolToken) -> None:
