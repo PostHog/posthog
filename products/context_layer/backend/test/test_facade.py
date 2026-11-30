@@ -1,6 +1,7 @@
 from posthog.test.base import BaseTest
 from unittest.mock import patch
 
+from django.core.cache import cache
 from django.test import SimpleTestCase, override_settings
 
 from parameterized import parameterized
@@ -10,6 +11,8 @@ from posthog.storage.object_storage import UnavailableStorage
 
 from products.context_layer.backend import store
 from products.context_layer.backend.facade import api as facade
+from products.context_layer.backend.models import ContextLayerConfig
+from products.context_layer.backend.pages import SEARCH_MAX_TERMS, _page_cache_key, _tree_cache_key, rank_pages
 
 
 @override_settings(OBJECT_STORAGE_ENABLED=True)
@@ -44,6 +47,22 @@ class TestContextLayerFacade(BaseTest):
     def test_get_sandbox_mount_is_none_without_wiki(self) -> None:
         assert facade.get_sandbox_mount(self.organization.id) is None
 
+    def test_search_ranks_the_cached_shared_pages_when_others_were_evicted(self) -> None:
+        head_sha = ContextLayerConfig.objects.create(organization=self.organization, head_sha="a" * 40).head_sha
+        project_page = f"projects/{self.team.id}/spaces/replay.md"
+        cache.set(
+            _tree_cache_key(self.organization.id, head_sha), ["areas/replay.md", "areas/billing.md", project_page]
+        )
+        for path in ("areas/replay.md", project_page):
+            cache.set(
+                _page_cache_key(self.organization.id, head_sha, path),
+                {"content": "# Session replay\nReplay owns recordings."},
+            )
+
+        hits = facade.search_pages(self.organization.id, "replay recordings", limit=5)
+
+        assert [hit.path for hit in hits] == ["areas/replay.md"]
+
 
 class TestSlackChannelPagePath(SimpleTestCase):
     def test_path_is_named_by_channel_id_under_its_project(self) -> None:
@@ -66,3 +85,32 @@ class TestSlackChannelPagePath(SimpleTestCase):
     ) -> None:
         with self.assertRaises(facade.InvalidPagePathError):
             facade.slack_channel_page_path(team_id, slack_channel_id)  # type: ignore[arg-type]
+
+
+class TestRankPages(SimpleTestCase):
+    PAGES = {
+        "areas/replay.md": "---\nsummary: Replay hub\nstatus: active\n---\n# Session replay\nReplay owns recordings.",
+        "decisions/2026-11-01-recordings.md": "# Retention\nWe keep recordings for 90 days. Replay storage moved.",
+        "org/teams.md": "# Teams\nThe billing team owns invoices.",
+        "decisions/2026-01-01-replay.md": "---\nstatus: superseded\n---\n# Old replay owner\nGrowth owned replay recordings.",
+    }
+
+    def test_ranks_pages_by_matched_words_and_title(self) -> None:
+        hits = rank_pages(self.PAGES, "Who owns replay recordings?", limit=5)
+
+        assert hits[0].path == "areas/replay.md"
+        assert hits[-1].path == "org/teams.md"
+        assert hits[0].title == "Session replay"
+        assert "summary:" not in hits[0].excerpt
+        assert {hit.path: hit.status for hit in hits}["decisions/2026-01-01-replay.md"] == "superseded"
+        assert hits[0].status == "active"
+
+    @parameterized.expand(
+        [
+            ("only_common_words", "what is the use of this"),
+            ("empty", ""),
+            ("past_the_word_limit", " ".join(f"filler{n}" for n in range(SEARCH_MAX_TERMS)) + " replay"),
+        ]
+    )
+    def test_a_query_without_searchable_words_finds_nothing(self, _name: str, query: str) -> None:
+        assert rank_pages(self.PAGES, query, limit=5) == []

@@ -356,6 +356,23 @@ class TestContextLayerAPI(APIBaseTest):
         assert page["content"] == _page("Analytics")
         assert page["head_sha"] == new_head
 
+    def test_agent_search_finds_wiki_pages_and_is_empty_without_a_wiki(self, _flag) -> None:
+        assert self.client.get(f"{self.agent_url}/search/", {"search": "analytics"}).json() == {"results": []}
+
+        head = self._enable()
+        written = self.client.put(
+            f"{self.base_url}/pages/",
+            {"path": "areas/analytics.md", "content": _page("Analytics"), "base_head": head},
+            format="json",
+        )
+        assert written.status_code == 200, written.content
+
+        response = self.client.get(f"{self.agent_url}/search/", {"search": "analytics dashboards"})
+        assert response.status_code == 200, response.content
+        assert [(hit["path"], hit["title"], hit["status"]) for hit in response.json()["results"]] == [
+            ("areas/analytics.md", "Analytics", "active")
+        ]
+
     def test_channel_page_write_captures_context_change(self, _flag) -> None:
         with team_scope(self.team.id):
             channel = tasks_facade.resolve_channel(self.team.id, self.user.id, name="growth", star=False)

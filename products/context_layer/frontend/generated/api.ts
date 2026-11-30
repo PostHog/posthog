@@ -12,6 +12,7 @@ import type {
     ChannelWikiPageApi,
     CommitBundleApi,
     ContextLayerAgentPagesRetrieveParams,
+    ContextLayerAgentSearchRetrieveParams,
     ContextLayerPagesRetrieveParams,
     ContextLayerProposalsListParams,
     ContextLayerStatusApi,
@@ -24,6 +25,7 @@ import type {
     WikiPageProposalApi,
     WikiPageProposalWriteApi,
     WikiPageWriteApi,
+    WikiSearchResultApi,
     WikiTreeApi,
 } from './api.schemas'
 
@@ -450,5 +452,39 @@ export const contextLayerAgentProposalsCreate = async (
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(wikiPageProposalWriteApi),
+    })
+}
+
+export const getContextLayerAgentSearchRetrieveUrl = (
+    projectId: string,
+    params: ContextLayerAgentSearchRetrieveParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/context_layer/agent/search/?${stringifiedParams}`
+        : `/api/projects/${projectId}/context_layer/agent/search/`
+}
+
+/**
+ * Pages under org/, areas/ and decisions/, ranked by how many of the search words they contain. Empty when the organization has no wiki.
+ * @summary Search the wiki's shared pages
+ */
+export const contextLayerAgentSearchRetrieve = async (
+    projectId: string,
+    params: ContextLayerAgentSearchRetrieveParams,
+    options?: RequestInit
+): Promise<WikiSearchResultApi> => {
+    return apiMutator<WikiSearchResultApi>(getContextLayerAgentSearchRetrieveUrl(projectId, params), {
+        ...options,
+        method: 'GET',
     })
 }

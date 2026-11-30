@@ -135382,6 +135382,20 @@ export namespace Schemas {
     }
 
     /**
+     * * `active` - Active
+     * * `superseded` - Superseded
+     * * `historical` - Historical
+     */
+    export type WikiPageStatusEnum = typeof WikiPageStatusEnum[keyof typeof WikiPageStatusEnum];
+
+
+    export const WikiPageStatusEnum = {
+      Active: 'active',
+      Superseded: 'superseded',
+      Historical: 'historical',
+    } as const;
+
+    /**
      * Request body for creating or replacing one wiki page.
      */
     export interface WikiPageWrite {
@@ -135400,6 +135414,29 @@ export namespace Schemas {
          * @nullable
          */
       base_head?: string | null;
+    }
+
+    export interface WikiSearchHit {
+      /** Repo-relative path of the page, for example `areas/analytics.md`. */
+      path: string;
+      /** The page's first heading, or its path when it has none. */
+      title: string;
+      /** The passage around the first match, without frontmatter. */
+      excerpt: string;
+      /** The page's lifecycle status. A superseded or historical page no longer applies.
+       *
+       * * `active` - Active
+       * * `superseded` - Superseded
+       * * `historical` - Historical */
+      status: WikiPageStatusEnum;
+    }
+
+    /**
+     * Response shape for a wiki search.
+     */
+    export interface WikiSearchResult {
+      /** Matching shared pages, best match first. */
+      results: WikiSearchHit[];
     }
 
     /**
@@ -145200,6 +145237,20 @@ export namespace Schemas {
      * @minLength 1
      */
     path: string;
+    };
+
+    export type ContextLayerAgentSearchRetrieveParams = {
+    /**
+     * Maximum number of pages to return.
+     * @minimum 1
+     * @maximum 20
+     */
+    limit?: number;
+    /**
+     * Words to look for in the wiki's shared pages.
+     * @maxLength 1000
+     */
+    search: string;
     };
 
     export type ConversationsListParams = {

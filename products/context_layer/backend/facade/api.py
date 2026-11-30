@@ -36,6 +36,7 @@ from products.context_layer.backend.pages import (
     WikiHealthFinding,
     WikiHealthReport,
     WikiPage,
+    WikiSearchHit,
     WikiTree,
     get_health_report,
     get_page,
@@ -45,6 +46,7 @@ from products.context_layer.backend.pages import (
     proposed_channel_page_path,
     resolve_channel_page,
     resolve_page_channel,
+    search_pages,
     slack_channel_page_path,
     write_page,
 )
@@ -111,6 +113,7 @@ __all__ = [
     "RepoLockUnavailableError",
     "RepoNotFoundError",
     "WikiPage",
+    "WikiSearchHit",
     "WikiHealthFinding",
     "WikiHealthReport",
     "WikiTree",
@@ -131,6 +134,7 @@ __all__ = [
     "resolve_channel_page",
     "resolve_page_channel",
     "sandbox_environment_variables",
+    "search_pages",
     "slack_channel_page_path",
     "write_page",
 ]
