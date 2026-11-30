@@ -37,9 +37,9 @@ END = datetime(2026, 10, 20, tzinfo=UTC)
 WINDOW = UsageWindow(start=END - timedelta(days=28), end=END)
 
 _DRAFTS: dict[str, dict[str, Any]] = {
-    "purchase": {"keep": True, "name": "paid_revenue", "definition": REVENUE, "merge_key": "paid revenue"},
+    "purchase": {"keep": True, "name": "paidRevenue", "definition": REVENUE, "merge_key": "paid revenue"},
     "$exception": {"keep": False},
-    "session_ended": {"keep": True, "name": "pro_session_length", "definition": DURATION, "merge_key": "pro length"},
+    "session_ended": {"keep": True, "name": "proSessionLength", "definition": DURATION, "merge_key": "pro length"},
 }
 
 
@@ -160,15 +160,15 @@ class TestSuggestMetricsForTeam(BaseTest):
 
         assert [len(drafter.prompts) for drafter in drafters] == [2, 1, 0]
         assert [[proposal.name for proposal in proposals] for proposals in lists] == [
-            ["paid_revenue"],
-            ["paid_revenue", "pro_session_length"],
-            ["pro_session_length"],
+            ["paidRevenue"],
+            ["paidRevenue", "proSessionLength"],
+            ["proSessionLength"],
         ]
         assert lists[0][0].agents == AgentSource(people=1, sessions=1, runs=3)
         assert sorted(MetricSuggestion.objects.for_team(self.team.id).values_list("name", "noise", "draft_model")) == [
             ("", True, DRAFT_MODEL),
-            ("paid_revenue", False, DRAFT_MODEL),
-            ("pro_session_length", False, DRAFT_MODEL),
+            ("paidRevenue", False, DRAFT_MODEL),
+            ("proSessionLength", False, DRAFT_MODEL),
         ]
 
     def test_an_organization_without_ai_consent_gets_no_queries_or_drafts(self) -> None:
@@ -217,11 +217,11 @@ class TestSuggestMetricsForTeam(BaseTest):
             kept = suggested_metrics(self.team.id)
             partial = self._run(_Drafter(failing=frozenset({"$exception"})), [*shapes, self._shape(3, DURATION)])
 
-        assert [proposal.name for proposal in stored] == ["paid_revenue"]
+        assert [proposal.name for proposal in stored] == ["paidRevenue"]
         assert kept == stored
         assert (partial.draft_failures, [proposal.name for proposal in suggested_metrics(self.team.id)]) == (
             1,
-            ["paid_revenue", "pro_session_length"],
+            ["paidRevenue", "proSessionLength"],
         )
 
     @parameterized.expand(
