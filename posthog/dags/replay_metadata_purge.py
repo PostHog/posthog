@@ -500,7 +500,14 @@ def replay_metadata_purge_job():
     default_status=dagster.DefaultScheduleStatus.STOPPED,
 )
 @skip_if_already_running
-def replay_metadata_purge_schedule(context: dagster.ScheduleEvaluationContext) -> dagster.RunRequest:
+def replay_metadata_purge_schedule(
+    context: dagster.ScheduleEvaluationContext,
+) -> dagster.RunRequest | dagster.SkipReason:
+    # A purge's delete would queue behind a running rewrite of the same table and could run out of time.
+    if blockers := describe_runs(
+        context.instance, (apply_replay_deleted_mask_job.name,), statuses=EXECUTING_RUN_STATUSES, exclude_run_id=""
+    ):
+        return dagster.SkipReason(f"A mask rewrite is running: {', '.join(blockers)}")
     return dagster.RunRequest(
         run_config={"ops": {"snapshot_deleted_sessions": {"config": {"dry_run": False}}}},
     )
@@ -551,4 +558,12 @@ def apply_replay_deleted_mask_job():
 )
 @skip_if_already_running
 def apply_replay_deleted_mask_schedule(context: dagster.ScheduleEvaluationContext) -> dagster.RunRequest:
-    return dagster.RunRequest()
+    return dagster.RunRequest(
+        run_config={
+            "ops": {
+                # Masked rows still hold distinct_ids and URLs, so a month is rewritten at a far smaller
+                # share of deleted rows than the events tables use.
+                "find_deleted_mask_partitions_session_replay": {"config": {"min_deleted_ratio": 0.01}},
+            }
+        },
+    )
