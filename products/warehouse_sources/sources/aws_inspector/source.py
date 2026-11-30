@@ -140,7 +140,7 @@ class AwsInspectorSource(ResumableSource[AwsInspectorSourceConfig, AwsInspectorR
             name=ExternalDataSourceType.AWSINSPECTOR,
             category=DataWarehouseSourceCategory.ENGINEERING___MONITORING,
             label="AWS Inspector",
-            caption="""Sync Amazon Inspector findings, scan coverage, and CIS scans into the PostHog Data warehouse.
+            caption="""Sync Amazon Inspector findings, scan coverage, CIS scans, and usage into the PostHog Data warehouse.
 
 Enable Amazon Inspector in the region you select. Grant these IAM permissions for the tables you select:
 
@@ -151,6 +151,7 @@ Enable Amazon Inspector in the region you select. Grant these IAM permissions fo
 - `cis_scans`: `inspector2:ListCisScans`
 - `cis_scan_result_details`: `inspector2:ListCisScans`, `inspector2:ListCisScanResultsAggregatedByTargetResource`, and `inspector2:GetCisScanResultDetails`
 - `clusters_for_image`: `inspector2:ListCoverage` and `inspector2:GetClustersForImage`
+- `usage_totals`: `inspector2:ListUsageTotals`
 
 Connect with an IAM role, or enter your access key ID and secret access key. Add a session token if you use temporary credentials.
 This source reads one AWS region.""",
