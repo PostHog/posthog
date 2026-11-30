@@ -32,7 +32,7 @@ from posthog.hogql_queries.query_runner import AnalyticsQueryResponseProtocol, A
 from posthog.hogql_queries.utils.query_compare_to_date_range import QueryCompareToDateRange
 from posthog.hogql_queries.utils.query_date_range import QueryDateRange
 from posthog.hogql_queries.utils.query_previous_period_date_range import QueryPreviousPeriodDateRange
-from posthog.models.team.team import DEFAULT_CURRENCY, Team
+from posthog.models.team.team import DEFAULT_CURRENCY
 
 from products.analytics_platform.backend.lazy_computation.lazy_computation_executor import (
     LazyComputationTable,
@@ -135,7 +135,7 @@ COSTS_SYNC_INVALIDATION_MAX_AGE_SECONDS = 3 * 24 * 60 * 60  # 3 days
 COSTS_PRECOMPUTE_MAX_WINDOW_DAYS = 1
 
 
-def costs_precompute_ttl_schedule(team: Team, source_synced_at: datetime | None) -> TtlSchedule:
+def costs_precompute_ttl_schedule(source_synced_at: datetime | None) -> TtlSchedule:
     """The freshness contract for native cost materialization. Both the read path and the Dagster
     warmer build their schedule here so the two can't drift.
 
@@ -152,7 +152,9 @@ def costs_precompute_ttl_schedule(team: Team, source_synced_at: datetime | None)
     """
     return parse_ttl_schedule(
         COSTS_PRECOMPUTE_TTL_SECONDS,
-        team.timezone,
+        # Cost windows are UTC days. A band cut at a team's local midnight puts the current UTC day in
+        # the 1d band for part of every day in any other timezone, which freezes it with a partial day.
+        "UTC",
         max_window_days=COSTS_PRECOMPUTE_MAX_WINDOW_DAYS,
         empty_result_ttl_seconds=COSTS_EMPTY_RESULT_TTL_SECONDS,
         empty_result_max_age_seconds=COSTS_EMPTY_RESULT_MAX_AGE_SECONDS,
@@ -467,9 +469,7 @@ class MarketingAnalyticsBaseQueryRunner(
                     insert_query=insert_query,
                     time_range_start=date_range.date_from(),
                     time_range_end=date_range.date_to(),
-                    ttl_seconds=costs_precompute_ttl_schedule(
-                        self.team, adapter.cost_data_synced_at() if is_refresher else None
-                    ),
+                    ttl_seconds=costs_precompute_ttl_schedule(adapter.cost_data_synced_at() if is_refresher else None),
                     table=LazyComputationTable.MARKETING_COSTS_PREAGGREGATED,
                 )
             if result.stale:

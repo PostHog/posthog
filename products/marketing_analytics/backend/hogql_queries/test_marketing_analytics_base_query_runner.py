@@ -49,7 +49,7 @@ class TestCostsPrecomputeTtlSchedule(BaseTest):
     """
 
     def test_opts_into_the_empty_result_cap(self):
-        schedule = costs_precompute_ttl_schedule(self.team, None)
+        schedule = costs_precompute_ttl_schedule(None)
 
         assert schedule.empty_result_ttl_seconds == COSTS_EMPTY_RESULT_TTL_SECONDS
         assert schedule.empty_result_max_age_seconds == COSTS_EMPTY_RESULT_MAX_AGE_SECONDS
@@ -57,16 +57,18 @@ class TestCostsPrecomputeTtlSchedule(BaseTest):
     def test_jobs_are_day_granular(self):
         # Emptiness is only observable per job, so a merged multi-day job would hide a sync gap
         # that sat next to productive days.
-        assert costs_precompute_ttl_schedule(self.team, None).max_window_days == COSTS_PRECOMPUTE_MAX_WINDOW_DAYS == 1
+        assert costs_precompute_ttl_schedule(None).max_window_days == COSTS_PRECOMPUTE_MAX_WINDOW_DAYS == 1
 
-    def test_keeps_the_band_ttls(self):
-        schedule = costs_precompute_ttl_schedule(self.team, None)
+    def test_keeps_the_band_ttls_on_utc_cost_windows(self) -> None:
+        schedule = costs_precompute_ttl_schedule(None)
+        today_window_start = datetime(2026, 6, 15, tzinfo=UTC)
 
         assert schedule.default_ttl_seconds == COSTS_PRECOMPUTE_TTL_SECONDS["default"]
-        assert schedule.get_ttl(datetime.now(UTC)) == COSTS_PRECOMPUTE_TTL_SECONDS["0d"]
+        assert schedule.get_ttl(today_window_start) == COSTS_PRECOMPUTE_TTL_SECONDS["0d"]
+        assert schedule.get_ttl(today_window_start - timedelta(days=1)) == COSTS_PRECOMPUTE_TTL_SECONDS["1d"]
 
     def test_recent_empty_window_is_capped_but_old_one_is_not(self):
-        schedule = costs_precompute_ttl_schedule(self.team, None)
+        schedule = costs_precompute_ttl_schedule(None)
         now = datetime.now(UTC)
 
         recent = schedule.empty_result_expires_at(now, now - timedelta(hours=1))
@@ -79,7 +81,7 @@ class TestCostsPrecomputeTtlSchedule(BaseTest):
 
     def test_a_sync_reaches_recent_windows_but_not_old_ones(self):
         synced_at = datetime.now(UTC)
-        schedule = costs_precompute_ttl_schedule(self.team, synced_at)
+        schedule = costs_precompute_ttl_schedule(synced_at)
         built_before_the_sync = synced_at - timedelta(minutes=5)
 
         assert schedule.source_change_expires_at(built_before_the_sync, synced_at - timedelta(hours=1)) == synced_at

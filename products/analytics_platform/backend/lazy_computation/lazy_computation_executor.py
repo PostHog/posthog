@@ -478,14 +478,14 @@ def parse_ttl_schedule(
     """
     # Validated like every other TTL on the schedule: 0 would expire a job the instant it is
     # created, leaving the executor to lean on its own no-infinite-loop guard instead.
-    if empty_result_ttl_seconds is not None and empty_result_ttl_seconds <= 0:
-        raise ValueError(f"empty_result_ttl_seconds must be positive, got {empty_result_ttl_seconds}")
-    if empty_result_max_age_seconds is not None and empty_result_max_age_seconds <= 0:
-        raise ValueError(f"empty_result_max_age_seconds must be positive, got {empty_result_max_age_seconds}")
-    if default_ttl_jitter_seconds is not None and default_ttl_jitter_seconds <= 0:
-        raise ValueError(f"default_ttl_jitter_seconds must be positive, got {default_ttl_jitter_seconds}")
-    if source_change_max_age_seconds is not None and source_change_max_age_seconds <= 0:
-        raise ValueError(f"source_change_max_age_seconds must be positive, got {source_change_max_age_seconds}")
+    for name, seconds in (
+        ("empty_result_ttl_seconds", empty_result_ttl_seconds),
+        ("empty_result_max_age_seconds", empty_result_max_age_seconds),
+        ("default_ttl_jitter_seconds", default_ttl_jitter_seconds),
+        ("source_change_max_age_seconds", source_change_max_age_seconds),
+    ):
+        if seconds is not None and seconds <= 0:
+            raise ValueError(f"{name} must be positive, got {seconds}")
 
     if isinstance(ttl, int):
         if ttl <= 0:
