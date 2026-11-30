@@ -1,5 +1,6 @@
 import re
 import json
+import heapq
 import datetime as dt
 from collections.abc import Iterator
 from typing import Any
@@ -358,10 +359,11 @@ def _top_pages(page_stats: list[dict[str, Any]], limit: int) -> list[str]:
 def _is_rejected_page(exc: BingWebmasterToolsError, method: str) -> bool:
     """Whether Bing refused a per-page call for a page that another call just listed.
 
-    GetPageStats and GetPageQueryStats can disagree about which of a site's pages are valid: Bing
+    Bing's per-page calls can disagree with the call that listed the pages: GetPageQueryStats
     rejects some pages GetPageStats itself just listed, either with an ApiFault or with a non-JSON
-    (often empty) body for that one page. Callers skip that one page rather than losing every other
-    page's rows to a page Bing won't serve. `_request_payload` appends the fault message verbatim
+    (often empty) body for that one page, and GetUrlLinks is treated the same way for pages listed by
+    GetLinkCounts. Callers skip that one page rather than losing every other page's rows to a page
+    Bing won't serve. `_request_payload` appends the fault message verbatim
     (observed as the API's own "ERROR!!! InvalidUrl" wording), so anchor on the suffix rather than a
     bare substring match that could also catch an unrelated fault mentioning a URL. The non-JSON
     message names the method literally, so an exact match is just as safe.
@@ -398,6 +400,7 @@ def _paged_items(
     items_key: str,
     params: dict[str, str],
     max_pages: int | None = None,
+    logger: FilteringBoundLogger | None = None,
 ) -> Iterator[list[dict[str, Any]]]:
     """Walk a method that pages through `{items_key: [...], "TotalPages": n}` with a zero-based `page`."""
     page = 0
@@ -412,6 +415,10 @@ def _paged_items(
         if not items or not isinstance(total_pages, int) or page >= total_pages:
             return
         if max_pages is not None and page >= max_pages:
+            if logger is not None:
+                logger.warning(
+                    "Bing Webmaster Tools page cap reached", method=method, max_pages=max_pages, total_pages=total_pages
+                )
             return
 
 
@@ -423,16 +430,30 @@ def _link_count_batches(session: requests.Session, api_key: str, site_url: str) 
 
 
 def _top_linked_pages(session: requests.Session, api_key: str, site_url: str, limit: int) -> list[str]:
-    """The `limit` pages with the most inbound links, as GetLinkCounts counts them. Ties keep Bing's order."""
-    counts: dict[str, int] = {}
+    """The `limit` pages with the most inbound links, as GetLinkCounts counts them. Ties keep Bing's order.
+
+    Ranking needs every GetLinkCounts page, but only the current top `limit` stay in memory.
+    """
+    # Min-heap of (count, -position, url): the root is the weakest entry, and on equal counts the
+    # page Bing listed later is the weaker one.
+    top: list[tuple[int, int, str]] = []
+    seen: set[str] = set()
+    position = 0
     for links in _paged_items(session, api_key, "GetLinkCounts", "Links", {"siteUrl": site_url}):
         for link in links:
             url = link.get("Url")
-            if isinstance(url, str) and url and url not in counts:
-                counts[url] = _count(link.get("Count"))
+            if not isinstance(url, str) or not url or url in seen:
+                continue
+            seen.add(url)
+            entry = (_count(link.get("Count")), -position, url)
+            position += 1
+            if len(top) < limit:
+                heapq.heappush(top, entry)
+            elif entry > top[0]:
+                heapq.heapreplace(top, entry)
         # Only counts are held here, no rows, so a hand-off at this point loses nothing.
         reach_safe_point()
-    return sorted(counts, key=lambda url: counts[url], reverse=True)[:limit]
+    return [url for _, _, url in sorted(top, reverse=True)]
 
 
 def _url_link_rows(
@@ -462,19 +483,30 @@ def _url_link_batches(
         seen: set[tuple[str, str]] = set()
         # Like `page` on GetPageQueryStats, the JSON endpoint documents `link` as a quoted JSON string literal.
         params = {"siteUrl": site_url, "link": json.dumps(page)}
+        result_pages_read = 0
         try:
             for details in _paged_items(
-                session, api_key, "GetUrlLinks", "Details", params, max_pages=MAX_URL_LINKS_RESULT_PAGES
+                session,
+                api_key,
+                "GetUrlLinks",
+                "Details",
+                params,
+                max_pages=MAX_URL_LINKS_RESULT_PAGES,
+                logger=logger.bind(site_url=site_url, page=page),
             ):
+                result_pages_read += 1
                 rows = _url_link_rows(details, page, site_url, seen)
                 if rows:
                     yield rows
                 else:
                     reach_safe_point()
         except BingWebmasterToolsError as exc:
-            if not _is_rejected_page(exc, "GetUrlLinks"):
+            # Bing already served this page's first result page, so a later failure does not mean
+            # the page is invalid.
+            if result_pages_read > 0 or not _is_rejected_page(exc, "GetUrlLinks"):
                 raise
             logger.warning("Bing Webmaster Tools rejected a page", site_url=site_url, page=page, reason=str(exc))
+            reach_safe_point()
 
 
 def get_rows(

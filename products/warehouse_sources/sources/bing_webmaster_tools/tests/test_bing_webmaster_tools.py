@@ -585,6 +585,25 @@ class TestGetRows:
             ("https://example.com/b", "https://ref.example.org/")
         ]
 
+    def test_url_links_failure_after_the_first_result_page_fails_the_sync(self):
+        # Bing already served the page, so a bad later result page is not a rejected URL and must not
+        # silently cut that page's links short.
+        result = self._driver().run(
+            "url_links",
+            [
+                ScriptedResponse(json={"d": _SITES}),
+                ScriptedResponse(
+                    json={"d": {"Links": [{"Count": 5, "Url": "https://example.com/a"}], "TotalPages": 1}}
+                ),
+                ScriptedResponse(
+                    json={"d": {"Details": [{"AnchorText": "a", "Url": "https://ref.example.org/"}], "TotalPages": 2}}
+                ),
+                ScriptedResponse(status=200, body=b""),
+            ],
+        )
+
+        assert isinstance(result.raised, BingWebmasterToolsError)
+
     def test_crawl_issues_rows_skip_entries_without_url(self):
         issues = [
             {
