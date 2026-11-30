@@ -18,7 +18,7 @@ export function AdventShareButton(): JSX.Element | null {
     return (
         <>
             <LemonButton
-                type="primary"
+                type="secondary"
                 icon={<IconShare />}
                 data-attr="advent-share"
                 disabledReason={revealingDoor ? 'Share after the door opens' : null}
