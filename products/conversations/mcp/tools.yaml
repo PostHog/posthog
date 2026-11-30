@@ -263,8 +263,8 @@ tools:
         list: true
         title: List support ticket tags
         description: >
-            List the names of the tags on the project's support tickets, in alphabetical order. Pass search to keep
-            only names that contain that text. Before adding a tag with conversations-tickets-update, check here for an
+            List the names of the tags on the project's support tickets, in alphabetical order. Pass search to keep only
+            names that contain that text. Before adding a tag with conversations-tickets-update, check here for an
             existing name and reuse it, so one topic doesn't end up under several spellings.
     conversations-tickets-update:
         operation: conversations_tickets_partial_update
