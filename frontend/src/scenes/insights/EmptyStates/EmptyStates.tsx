@@ -46,15 +46,14 @@ import { GraphSeriesAddedSource, eventUsageLogic } from 'lib/utils/eventUsageLog
 import { getDefaultEventLabel, getDefaultEventName } from 'lib/utils/getAppContext'
 import { holidaysMatcher, isChristmas } from 'lib/utils/holidays'
 import { humanFriendlyNumber, humanizeBytes } from 'lib/utils/numbers'
+import { openAiPrompt } from 'lib/utils/openAiPrompt'
 import { renderDetailWithLinks } from 'lib/utils/renderDetailWithLinks'
 import { insightLogic, insightOverridesPresent } from 'scenes/insights/insightLogic'
-import { autoRunMaxPrompt } from 'scenes/max/maxPrompt'
 import { SavedInsightFilters } from 'scenes/saved-insights/savedInsightsLogic'
 import { AIConsentPopoverWrapper } from 'scenes/settings/organization/AIConsentPopoverWrapper'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
-import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
 import { isFunnelsDataWarehouseNode } from '~/queries/schema/node-guards'
 import { setLatestVersionsOnQuery } from '~/queries/schema/query-versions'
 import { EventsNode, Node, NodeKind, QueryStatus } from '~/queries/schema/schema-general'
@@ -64,7 +63,6 @@ import {
     DashboardPlacement,
     InsightLogicProps,
     SavedInsightsTabs,
-    SidePanelTab,
 } from '~/types'
 
 import { funnelDataLogic } from 'products/product_analytics/frontend/insights/funnels/funnelDataLogic'
@@ -86,9 +84,8 @@ const HedgehogReaper = pngHoggie(reaperPng)
 const HedgehogStampDenied = pngHoggie(stampDeniedPng)
 const HedgehogTrafficController = pngHoggie(trafficControllerPng)
 
-const MEMORY_LIMIT_AI_PROMPT = autoRunMaxPrompt(
+const MEMORY_LIMIT_AI_PROMPT =
     "This insight ran out of memory before it could finish. Help me work out why it's scanning so much data and how to fix it: a shorter date range, narrower filters, or materializing the data."
-)
 
 export function InsightEmptyState({
     heading,
@@ -660,9 +657,8 @@ export function InsightValidationError({
     excludeActions?: boolean
     placement?: DashboardPlacement | 'SavedInsightGrid'
 }): JSX.Element {
-    const { openSidePanel } = useActions(sidePanelStateLogic)
     const quillSurface = useQuillSurface()
-    const debugWithAI = (): void => openSidePanel(SidePanelTab.Max, MEMORY_LIMIT_AI_PROMPT)
+    const debugWithAI = (): void => void openAiPrompt(MEMORY_LIMIT_AI_PROMPT)
     // Everything that reaches this panel is a validation status, so the kind stays invalid_query
     // unless the code says otherwise: a memory failure is not a broken query definition.
     const errorKind = getInsightErrorKind(400, validationErrorCode)

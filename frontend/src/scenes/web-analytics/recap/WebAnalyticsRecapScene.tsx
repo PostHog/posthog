@@ -11,10 +11,8 @@ import { FEATURE_FLAGS } from 'lib/constants'
 import { IconLink, IconSlack } from 'lib/lemon-ui/icons'
 import { Spinner } from 'lib/lemon-ui/Spinner'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { openAiPrompt } from 'lib/utils/openAiPrompt'
 import { SceneExport } from 'scenes/sceneTypes'
-
-import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
-import { SidePanelTab } from '~/types'
 
 import type {
     GoalApi,
@@ -38,7 +36,7 @@ function buildRecapMaxPrompt(recap: WebAnalyticsRecapResponseApi): string {
     const change = (c: WoWChangeApi | null): string =>
         c ? ` (${c.direction === 'Up' ? 'up' : 'down'} ${c.percent}%)` : ''
     return (
-        `!Here's my website analytics recap for the past week on ${recap.project_name}: ` +
+        `Here's my website analytics recap for the past week on ${recap.project_name}: ` +
         `${recap.visitors.current.toLocaleString()} visitors${change(recap.visitors.change)}, ` +
         `${recap.pageviews.current.toLocaleString()} pageviews${change(recap.pageviews.change)}, ` +
         `bounce rate ${Math.round(recap.bounce_rate.current)}%${change(recap.bounce_rate.change)}. ` +
@@ -177,7 +175,7 @@ export function WebAnalyticsRecapScene(): JSX.Element {
         copyRecapForEmail,
         goToWebAnalytics,
     } = useActions(webAnalyticsRecapLogic)
-    const { openSidePanel } = useActions(sidePanelStateLogic)
+
     const { trigger: triggerHogfetti, HogfettiComponent } = useHogfetti({ count: 60, power: 6, duration: 2500 })
 
     const endRef = useRef<HTMLDivElement>(null)
@@ -485,7 +483,7 @@ export function WebAnalyticsRecapScene(): JSX.Element {
                                 icon={<IconSparkles />}
                                 onClick={() => {
                                     recordCtaClicked('ask_posthog_ai')
-                                    openSidePanel(SidePanelTab.Max, buildRecapMaxPrompt(recap))
+                                    void openAiPrompt(buildRecapMaxPrompt(recap))
                                 }}
                             >
                                 Ask PostHog AI about your week
