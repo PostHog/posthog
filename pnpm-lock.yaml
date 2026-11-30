@@ -53,8 +53,8 @@ catalogs:
       specifier: ^10.0.6
       version: 10.0.6
     fast-equals:
-      specifier: ^6.2.2
-      version: 6.2.2
+      specifier: ^6.4.1
+      version: 6.4.1
     fuse.js:
       specifier: ^7.1.0
       version: 7.3.0
@@ -1125,7 +1125,7 @@ importers:
         version: 3.0.0
       fast-equals:
         specifier: 'catalog:'
-        version: 6.2.2
+        version: 6.4.1
       fastpriorityqueue:
         specifier: ^0.8.0
         version: 0.8.0
@@ -1226,8 +1226,8 @@ importers:
         specifier: ^3.6.2
         version: 3.6.2
       marked:
-        specifier: ^18.1.1
-        version: 18.1.1
+        specifier: ^18.2.1
+        version: 18.2.1
       md5:
         specifier: ^2.3.0
         version: 2.3.0
@@ -1253,8 +1253,8 @@ importers:
         specifier: ^0.4.4
         version: 0.4.4(monaco-editor@0.55.1)
       motion:
-        specifier: ^12.26.1
-        version: 12.26.1(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
+        specifier: ^14.14.0
+        version: 14.14.0(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
       natural-orderby:
         specifier: ^4.0.0
         version: 4.0.0
@@ -1800,7 +1800,7 @@ importers:
         version: 4.0.0
       fast-equals:
         specifier: 'catalog:'
-        version: 6.2.2
+        version: 6.4.1
       fastpriorityqueue:
         specifier: ^0.8.0
         version: 0.8.0
@@ -2366,8 +2366,8 @@ importers:
         specifier: 18.3.1
         version: 18.3.1(react@18.3.1)
       react-resizable-panels:
-        specifier: ^4.16.1
-        version: 4.16.1(@types/react@18.3.31)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
+        specifier: ^4.24.1
+        version: 4.24.1(@types/react@18.3.31)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
       tailwind-merge:
         specifier: ^2.2.2
         version: 2.2.2
@@ -2412,8 +2412,8 @@ importers:
         specifier: 18.3.1
         version: 18.3.1(react@18.3.1)
       react-resizable-panels:
-        specifier: ^4.16.1
-        version: 4.16.1(@types/react@18.3.31)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
+        specifier: ^4.24.1
+        version: 4.24.1(@types/react@18.3.31)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
       tailwind-merge:
         specifier: ^2.2.2
         version: 2.2.2
@@ -2723,7 +2723,7 @@ importers:
         version: 18.3.31
       fast-equals:
         specifier: 'catalog:'
-        version: 6.2.2
+        version: 6.4.1
       kea:
         specifier: 'catalog:'
         version: 4.0.0-pre.6(patch_hash=139b8d1f1304f9d9da452a9a1244c94ea679dbcb85687d8999563146879fb6f5)(react@18.3.1)
@@ -3027,7 +3027,7 @@ importers:
         version: 18.3.31
       fast-equals:
         specifier: 'catalog:'
-        version: 6.2.2
+        version: 6.4.1
       kea:
         specifier: 'catalog:'
         version: 4.0.0-pre.6(patch_hash=139b8d1f1304f9d9da452a9a1244c94ea679dbcb85687d8999563146879fb6f5)(react@18.3.1)
@@ -3523,7 +3523,7 @@ importers:
         version: 2.1.1
       fast-equals:
         specifier: 'catalog:'
-        version: 6.2.2
+        version: 6.4.1
       fuse.js:
         specifier: '*'
         version: 7.3.0
@@ -3690,7 +3690,7 @@ importers:
         version: 2.1.1
       fast-equals:
         specifier: 'catalog:'
-        version: 6.2.2
+        version: 6.4.1
       fuse.js:
         specifier: '*'
         version: 7.3.0
@@ -3984,7 +3984,7 @@ importers:
         version: 2.1.1
       fast-equals:
         specifier: 'catalog:'
-        version: 6.2.2
+        version: 6.4.1
       fuse.js:
         specifier: '*'
         version: 7.3.0
@@ -4124,7 +4124,7 @@ importers:
         version: 7.9.0
       fast-equals:
         specifier: 'catalog:'
-        version: 6.2.2
+        version: 6.4.1
       fuse.js:
         specifier: '*'
         version: 7.3.0
@@ -4205,7 +4205,7 @@ importers:
         version: 2.1.1
       fast-equals:
         specifier: 'catalog:'
-        version: 6.2.2
+        version: 6.4.1
       kea:
         specifier: 'catalog:'
         version: 4.0.0-pre.6(patch_hash=139b8d1f1304f9d9da452a9a1244c94ea679dbcb85687d8999563146879fb6f5)(react@18.3.1)
@@ -4535,7 +4535,7 @@ importers:
         version: 8.57.0(supports-color@10.2.2)
       fast-equals:
         specifier: 'catalog:'
-        version: 6.2.2
+        version: 6.4.1
       jest:
         specifier: '*'
         version: 29.7.0(@types/node@26.6.6)(supports-color@10.2.2)(ts-node@10.9.2(@swc/core@1.16.20)(@types/node@26.6.6)(typescript@6.0.3))
@@ -4950,7 +4950,7 @@ importers:
         version: 2.1.1
       fast-equals:
         specifier: 'catalog:'
-        version: 6.2.2
+        version: 6.4.1
       fuse.js:
         specifier: '*'
         version: 7.3.0
@@ -5031,7 +5031,7 @@ importers:
         version: 3.0.1(kea@4.0.0-pre.6(patch_hash=139b8d1f1304f9d9da452a9a1244c94ea679dbcb85687d8999563146879fb6f5)(react@18.3.1))
       marked:
         specifier: '*'
-        version: 18.1.1
+        version: 18.2.1
       monaco-editor:
         specifier: ^0.55.1
         version: 0.55.1
@@ -5937,7 +5937,7 @@ importers:
         version: 2.1.1
       fast-equals:
         specifier: 'catalog:'
-        version: 6.2.2
+        version: 6.4.1
       kea:
         specifier: 'catalog:'
         version: 4.0.0-pre.6(patch_hash=139b8d1f1304f9d9da452a9a1244c94ea679dbcb85687d8999563146879fb6f5)(react@18.3.1)
@@ -6365,7 +6365,7 @@ importers:
         version: 0.10.2
       fast-equals:
         specifier: 'catalog:'
-        version: 6.2.2
+        version: 6.4.1
       fuse.js:
         specifier: '*'
         version: 7.3.0
@@ -18283,8 +18283,8 @@ packages:
     resolution: {integrity: sha512-jt2DW/aNFNwke7AUd+Z+e6pz39KO5rzdbbFCg2sGafS4mk13MI7Z8O5z9cADNn5lhGODIgLwug6TZO2ctf7kcw==}
     engines: {node: '>=6.0.0'}
 
-  fast-equals@6.2.2:
-    resolution: {integrity: sha512-n+XqoarWCgcar0O3om3DeNYx6xTuLWGTUF1bRZ9iuO00tsPepzP1L4V7rqtxxZ4PEya34UCESReimFvxmEVwIA==}
+  fast-equals@6.4.1:
+    resolution: {integrity: sha512-qHLxdeRmasP83VXLGXCyUh7D2bo2WFI/IEB+T0WSf3mwuTD2A5F+HQQmeF+UXCfuLPmqUNYcFJjwAN9JabA6+Q==}
     engines: {node: '>=6.0.0'}
 
   fast-fifo@1.3.2:
@@ -18496,18 +18496,18 @@ packages:
   fraction.js@5.3.4:
     resolution: {integrity: sha512-1X1NTtiJphryn/uLQz3whtY6jK3fTqoE3ohKs0tT+Ujr1W59oopxmoEh7Lu5p6vBaPbgoM0bzveAW4Qi5RyWDQ==}
 
-  framer-motion@12.26.1:
-    resolution: {integrity: sha512-Uzc8wGldU4FpmGotthjjcj0SZhigcODjqvKT7lzVZHsmYkzQMFfMIv0vHQoXCeoe/Ahxqp4by4A6QbzFA/lblw==}
+  framer-motion@14.14.0:
+    resolution: {integrity: sha512-fidRX0VzkZdA9OovFiBSzJtt9/jLcJpna78Z+KCqQQZIWoIpN3tOhEXAhhAw/FObUUh+o3Y18yx1F4BP0mVJ8Q==}
     peerDependencies:
-      '@emotion/is-prop-valid': '*'
       react: 18.3.1
       react-dom: 18.3.1
+      remix: ^3.1.0
     peerDependenciesMeta:
-      '@emotion/is-prop-valid':
-        optional: true
       react:
         optional: true
       react-dom:
+        optional: true
+      remix:
         optional: true
 
   free-email-domains@1.9.90:
@@ -20703,8 +20703,8 @@ packages:
     engines: {node: '>= 20'}
     hasBin: true
 
-  marked@18.1.1:
-    resolution: {integrity: sha512-zEGgrtUG8crk+TrMacJSVABU4DYDDkS8uqgU3ohrn/2fW9C2AEfUrO3m6IhpIpQpl7YcVpiXXC9cSMWDANT3dg==}
+  marked@18.2.1:
+    resolution: {integrity: sha512-ii4bxCTCqqwpT86XZWgJNs+ZnAIZksmLGYMViWA7PDIXYIeNo1x6cDdX3JOip9NM/cI6p8z57FxliACboTruMA==}
     engines: {node: '>= 20'}
     hasBin: true
 
@@ -21082,24 +21082,24 @@ packages:
   moo@0.5.3:
     resolution: {integrity: sha512-m2fmM2dDm7GZQsY7KK2cme8agi+AAljILjQnof7p1ZMDe6dQ4bdnSMx0cPppudoeNv5hEFQirN6u+O4fDE0IWA==}
 
-  motion-dom@12.24.11:
-    resolution: {integrity: sha512-DlWOmsXMJrV8lzZyd+LKjG2CXULUs++bkq8GZ2Sr0R0RRhs30K2wtY+LKiTjhmJU3W61HK+rB0GLz6XmPvTA1A==}
+  motion-dom@14.14.0:
+    resolution: {integrity: sha512-IAxcKhYkuQA2W0Tlx1AvVgImfqEoF3/t3IovbPQJlYkefmGsmrXjn967lMII5VmFmLpQEab4+ZkHo/ijJ4Esig==}
 
-  motion-utils@12.24.10:
-    resolution: {integrity: sha512-x5TFgkCIP4pPsRLpKoI86jv/q8t8FQOiM/0E8QKBzfMozWHfkKap2gA1hOki+B5g3IsBNpxbUnfOum1+dgvYww==}
+  motion-utils@14.7.0:
+    resolution: {integrity: sha512-woO0/Nb7ys75f94fjvQi/6leiHGvZUYkeHUPEZ3vxsV+9OpEVhkxp01x8MlRwX0zt31EqgXsKDAoBoJLC148Tw==}
 
-  motion@12.26.1:
-    resolution: {integrity: sha512-IVhzx9HOQTiJ9ykthMOlZPnLwrkXziN5Q/yebsqBYlFJb2rHP8yhmKc8O/YUT9byPJlxOeqkzfNYCrVKZx8vqg==}
+  motion@14.14.0:
+    resolution: {integrity: sha512-a306U6sV5VKq1abtzKiinB+UQjiY88jrsvQzWORP3WPv/DFANyoYVlPbdnmJPMEbusyPXB4GyQJVANaq/pSIYQ==}
     peerDependencies:
-      '@emotion/is-prop-valid': '*'
       react: 18.3.1
       react-dom: 18.3.1
+      remix: ^3.1.0
     peerDependenciesMeta:
-      '@emotion/is-prop-valid':
-        optional: true
       react:
         optional: true
       react-dom:
+        optional: true
+      remix:
         optional: true
 
   ms@2.0.0:
@@ -23000,8 +23000,8 @@ packages:
       '@types/react':
         optional: true
 
-  react-resizable-panels@4.16.1:
-    resolution: {integrity: sha512-XI02YTQxqwVAzSJCvaQ6Ze7ubwyjVRCyihu835q7wx5a1NAJXt0rnvv3TdWxGklrQD1G+IrLJMMjlFUmbCLABg==}
+  react-resizable-panels@4.24.1:
+    resolution: {integrity: sha512-K2xXKRXGyIxKipmDV2Zuj6UAJQNWWbKNmkIf/hZU6/3NGTNoiQz5Zc2oBWBk3MFgqf8QoqCEIqZCPrkZmRa/hg==}
     peerDependencies:
       '@types/react': 18.3.31
       react: 18.3.1
@@ -39588,7 +39588,7 @@ snapshots:
 
   fast-equals@5.4.0: {}
 
-  fast-equals@6.2.2: {}
+  fast-equals@6.4.1: {}
 
   fast-fifo@1.3.2: {}
 
@@ -39824,10 +39824,10 @@ snapshots:
 
   fraction.js@5.3.4: {}
 
-  framer-motion@12.26.1(react-dom@18.3.1(react@18.3.1))(react@18.3.1):
+  framer-motion@14.14.0(react-dom@18.3.1(react@18.3.1))(react@18.3.1):
     dependencies:
-      motion-dom: 12.24.11
-      motion-utils: 12.24.10
+      motion-dom: 14.14.0
+      motion-utils: 14.7.0
       tslib: 2.8.1
     optionalDependencies:
       react: 18.3.1
@@ -42979,7 +42979,7 @@ snapshots:
 
   marked@17.0.4: {}
 
-  marked@18.1.1: {}
+  marked@18.2.1: {}
 
   math-intrinsics@1.1.0: {}
 
@@ -43624,15 +43624,15 @@ snapshots:
 
   moo@0.5.3: {}
 
-  motion-dom@12.24.11:
+  motion-dom@14.14.0:
     dependencies:
-      motion-utils: 12.24.10
+      motion-utils: 14.7.0
 
-  motion-utils@12.24.10: {}
+  motion-utils@14.7.0: {}
 
-  motion@12.26.1(react-dom@18.3.1(react@18.3.1))(react@18.3.1):
+  motion@14.14.0(react-dom@18.3.1(react@18.3.1))(react@18.3.1):
     dependencies:
-      framer-motion: 12.26.1(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
+      framer-motion: 14.14.0(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
       tslib: 2.8.1
     optionalDependencies:
       react: 18.3.1
@@ -46220,7 +46220,7 @@ snapshots:
     optionalDependencies:
       '@types/react': 18.3.31
 
-  react-resizable-panels@4.16.1(@types/react@18.3.31)(react-dom@18.3.1(react@18.3.1))(react@18.3.1):
+  react-resizable-panels@4.24.1(@types/react@18.3.31)(react-dom@18.3.1(react@18.3.1))(react@18.3.1):
     dependencies:
       react: 18.3.1
       react-dom: 18.3.1(react@18.3.1)

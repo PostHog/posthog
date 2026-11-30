@@ -239,7 +239,7 @@ catalog:
     '@storybook/react-vite': ^10.6.1
     storybook: ^10.6.1
     # Common utilities
-    fast-equals: ^6.2.2
+    fast-equals: ^6.4.1
     fuse.js: ^7.1.0
     query-selector-shadow-dom: ^1.0.0
     '@types/query-selector-shadow-dom': ^1.0.4
