@@ -8,6 +8,8 @@ from django.test import override_settings
 
 from products.growth.dags.github_sdk_versions import (
     LOCAL_RELEASES_CACHE_TTL_SECONDS,
+    SDK_TYPES,
+    cache_github_sdk_versions_job,
     fetch_android_sdk_data,
     fetch_dotnet_sdk_data,
     fetch_elixir_sdk_data,
@@ -25,6 +27,7 @@ from products.growth.dags.github_sdk_versions import (
     fetch_releases_from_repo,
     fetch_ruby_sdk_data,
     fetch_web_sdk_data,
+    github_sdk_versions_key,
     local_releases_cache,
 )
 
@@ -829,3 +832,18 @@ class TestSupportsUnprefixedReleaseTags(TestFetchSdkDataBase):
         assert result["latestVersion"] == latest_tag
         assert result["releaseDates"][latest_tag] == latest_created_at
         assert result["releaseDates"][previous_version] == previous_created_at
+
+
+class TestCacheGithubSdkVersionsJob:
+    @patch("products.growth.dags.github_sdk_versions.fetch_github_data_for_sdk")
+    def test_caches_every_sdk_it_fetched(self, mock_fetch: MagicMock) -> None:
+        mock_fetch.side_effect = lambda lib_name: (
+            None if lib_name == "web" else {"latestVersion": "1.0.0", "releaseDates": {}}
+        )
+        redis_client = MagicMock()
+
+        result = cache_github_sdk_versions_job.execute_in_process(resources={"redis_client": redis_client})
+
+        assert result.success
+        cached_keys = {call.args[0] for call in redis_client.setex.call_args_list}
+        assert cached_keys == {github_sdk_versions_key(sdk_type) for sdk_type in SDK_TYPES if sdk_type != "web"}

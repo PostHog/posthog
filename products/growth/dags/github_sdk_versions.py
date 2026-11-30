@@ -152,7 +152,7 @@ def fetch_sdk_data_from_releases(repo: str, tag_prefixes: list[str | re.Pattern]
 
 
 # Dedupes fetches within a run for repos shared by several fetchers (PostHog/posthog-js serves
-# web, node, and react-native). Entries must expire well before the next hourly run: this module
+# web, node, and react-native). Entries must expire well before the next scheduled run: this module
 # lives in a long-running process, so an eternal cache would re-write Redis with the same
 # snapshot every run and freeze "latest version" until a redeploy.
 LOCAL_RELEASES_CACHE_TTL_SECONDS = 30 * 60
@@ -398,8 +398,7 @@ retry_policy = dagster.RetryPolicy(
 )
 
 
-@dagster.op(retry_policy=retry_policy)
-def fetch_github_sdk_versions_op(context: dagster.OpExecutionContext) -> dict[str, Optional[dict[str, Any]]]:
+def _fetch_github_sdk_versions(context: dagster.OpExecutionContext) -> dict[str, Optional[dict[str, Any]]]:
     """Fetch GitHub SDK version data for all SDK types."""
     sdk_data = {}
     fetched_count = 0
@@ -427,24 +426,15 @@ def fetch_github_sdk_versions_op(context: dagster.OpExecutionContext) -> dict[st
     context.log.info(f"Total SDKs: {len(SDK_TYPES)}")
     context.log.info(f"SDK data: {sdk_data}")
 
-    context.add_output_metadata(
-        {
-            "fetched_count": dagster.MetadataValue.int(fetched_count),
-            "failed_count": dagster.MetadataValue.int(failed_count),
-            "total_sdks": dagster.MetadataValue.int(len(SDK_TYPES)),
-        }
-    )
-
     return sdk_data  # type: ignore
 
 
-@dagster.op(retry_policy=retry_policy)
-def cache_github_sdk_versions_op(
+def _cache_github_sdk_versions(
     context: dagster.OpExecutionContext,
     sdk_data: dict[str, Optional[dict[str, Any]]],
-    redis_client: dagster.ResourceParam[redis.Redis],
-) -> None:
-    """Cache GitHub SDK version data to Redis."""
+    redis_client: redis.Redis,
+) -> int:
+    """Cache GitHub SDK version data to Redis and return how many SDKs were cached."""
     cached_count = 0
     skipped_count = 0
 
@@ -464,14 +454,25 @@ def cache_github_sdk_versions_op(
 
     context.log.info(f"Cached {cached_count} SDK versions")
     context.log.info(f"Skipped {skipped_count} SDK versions")
-    context.log.info(f"Total SDKs: {len(sdk_data)}")
-    context.log.info(f"SDK data: {sdk_data}")
+    return cached_count
+
+
+@dagster.op(retry_policy=retry_policy)
+def cache_github_sdk_versions_op(
+    context: dagster.OpExecutionContext,
+    redis_client: dagster.ResourceParam[redis.Redis],
+) -> None:
+    """Fetch the latest version of every SDK from GitHub and cache it in Redis."""
+    sdk_data = _fetch_github_sdk_versions(context)
+    cached_count = _cache_github_sdk_versions(context, sdk_data, redis_client)
+    fetched_count = sum(1 for github_data in sdk_data.values() if github_data is not None)
 
     context.add_output_metadata(
         {
+            "fetched_count": dagster.MetadataValue.int(fetched_count),
+            "failed_count": dagster.MetadataValue.int(len(SDK_TYPES) - fetched_count),
             "cached_count": dagster.MetadataValue.int(cached_count),
-            "skipped_count": dagster.MetadataValue.int(skipped_count),
-            "total_sdks": dagster.MetadataValue.int(len(sdk_data)),
+            "total_sdks": dagster.MetadataValue.int(len(SDK_TYPES)),
         }
     )
 
@@ -481,13 +482,14 @@ def cache_github_sdk_versions_op(
     tags={"owner": JobOwners.TEAM_GROWTH.value},
 )
 def cache_github_sdk_versions_job():
-    sdk_data = fetch_github_sdk_versions_op()
-    cache_github_sdk_versions_op(sdk_data)
+    cache_github_sdk_versions_op()
 
 
+# Every six hours, because Dagster+ bills each run and SDK releases are rarer than that. The cache
+# entries live for SDK_CACHE_EXPIRY, so a failed run leaves the previous versions in place.
 cache_github_sdk_versions_schedule = dagster.ScheduleDefinition(
     job=cache_github_sdk_versions_job,
-    cron_schedule="30 * * * *",  # Every hour at half past the hour
+    cron_schedule="30 */6 * * *",
     execution_timezone="UTC",
     name="cache_github_sdk_versions_schedule",
 )

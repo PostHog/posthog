@@ -2,7 +2,7 @@ from typing import Literal, TypedDict
 
 from django.conf import settings
 
-SDK_CACHE_EXPIRY = 60 * 60 * 24 * 7  # 7 days — used by the GitHub `latestVersion` cache (hourly Dagster job)
+SDK_CACHE_EXPIRY = 60 * 60 * 24 * 7  # 7 days, used by the GitHub `latestVersion` cache (Dagster job every 6 hours)
 
 TEAM_SDK_CACHE_EXPIRY = 60 * 60
 
