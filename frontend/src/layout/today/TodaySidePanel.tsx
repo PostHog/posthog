@@ -1,7 +1,6 @@
 import { useActions, useValues } from 'kea'
 
 import { useWindowSize } from 'lib/hooks/useWindowSize'
-import { Resizer } from 'lib/lemon-ui/Resizer/Resizer'
 import { resizerLogic } from 'lib/lemon-ui/Resizer/resizerLogic'
 import { cn } from 'lib/utils/css-classes'
 
@@ -9,6 +8,7 @@ import { SIDE_PANEL_MIN_WIDTH_COMPACT, useSidePanelFrame } from '~/layout/naviga
 
 import { TodayContextPanelCard } from './TodayContextPanelCard'
 import { TODAY_SIDE_PANEL_DEFAULT_WIDTH } from './todayContextPanelLogic'
+import { TodayResizeGrip } from './TodayResizeGrip'
 import { todayShellLogic } from './todayShellLogic'
 
 // Up to this width the panel pushes the scene aside. Wider, it covers the scene, which keeps its width and doesn't
@@ -76,7 +76,14 @@ export function TodaySidePanel(): JSX.Element | null {
             >
                 {activeTab && (
                     <>
-                        <Resizer {...resizerLogicProps} visible={false} className="left-0 top-0 h-full" />
+                        {/* Centered in the gap between the scene and the card, the panel's start padding. */}
+                        <TodayResizeGrip
+                            resizerProps={resizerLogicProps}
+                            tooltipSide="left"
+                            aria-label="Resize side panel"
+                            data-attr="today-side-panel-resize"
+                            className="start-0.5 -translate-x-1/2 rtl:translate-x-1/2"
+                        />
                         <TodayContextPanelCard docked tab={activeTab} className="h-full" />
                     </>
                 )}
