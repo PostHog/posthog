@@ -174,7 +174,7 @@ class TestDashboardQuerySharing(SimpleTestCase):
 
         shared = Mock()
         shared.execute.return_value = HogQLQueryResponse(
-            results=[(0, 1, 2)], columns=["a", "b", "c"], types=[(column, "UInt64") for column in "abc"]
+            results=[(7, 7, 7)], columns=["a", "b", "c"], types=[(column, "UInt64") for column in "abc"]
         )
         with (
             patch("products.dashboards.backend.query_sharing.MATCH_WINDOW_SECONDS", 30),
@@ -190,7 +190,7 @@ class TestDashboardQuerySharing(SimpleTestCase):
             finally:
                 stream._sharing.cancel()
         tiles = {event["tile"]["id"]: event["tile"].get("result") for event in events if event["type"] == "tile"}
-        self.assertEqual(tiles, {0: [[0]], 1: [[1]], 2: [[2]], 3: None})
+        self.assertEqual(tiles, {0: [[7]], 1: [[7]], 2: [[7]], 3: None})
         self.assertEqual(shared.execute.call_count, 1)
 
     @parameterized.expand([("normal", False), ("debug", True)])
