@@ -33,6 +33,7 @@ from posthog.hogql.parser import parse_select
 from posthog.hogql_queries.access_controlled_resources import (
     _TRANSITIVE_SYSTEM_TABLE_SCOPES,
     _references_data_warehouse,
+    legacy_result_read_scopes,
     queried_access_controlled_resources,
     shared_warehouse_lookups,
 )
@@ -89,6 +90,11 @@ class TestQueriedAccessControlledResources(BaseTest):
                 "subquery_in_a_join_constraint",
                 "select 1 from events e join persons p on e.person_id = p.id "
                 "and e.event in (select name from posthog.trace_spans)",
+                {"tracing"},
+            ),
+            (
+                "cte_shadowing_a_real_read",
+                "select * from posthog.trace_spans where 1 in (with `posthog.trace_spans` as (select 1 as a) select a from `posthog.trace_spans`)",
                 {"tracing"},
             ),
             ("placeholder_table", "select * from {table}", None),
@@ -356,6 +362,21 @@ class TestQueriedAccessControlledResources(BaseTest):
 
         result = queried_access_controlled_resources(HogQLQuery(query=f"select * from {queried_name}"), self.team)
         assert result == {"external_data_source", "warehouse_table"}
+
+    @parameterized.expand(
+        [
+            ("plain_events", "select count() from events", []),
+            ("trace_table", "select name from posthog.trace_spans", ["tracing"]),
+            # The view's definition may have changed since the entry was computed, so it can't vouch for it.
+            ("saved_view", "select * from legacy_view", ["tracing"]),
+            ("unparseable", "select from from", ["tracing"]),
+        ]
+    )
+    def test_legacy_result_read_scopes(self, _name, sql, expected):
+        DataWarehouseSavedQuery.objects.create(
+            team=self.team, name="legacy_view", query={"kind": "HogQLQuery", "query": "select 1 as a"}
+        )
+        assert legacy_result_read_scopes(HogQLQuery(query=sql), self.team) == expected
 
     def test_warehouse_view_scope(self):
         DataWarehouseSavedQuery.objects.create(

@@ -495,6 +495,23 @@ def _hogql_contains_insight_selection(value) -> bool:
     return True
 
 
+def legacy_result_read_scopes(query: BaseModel, team: "Team") -> list[str]:
+    """The gated product resources a result stored before read scopes were recorded may hold, judged from its query.
+
+    A saved view's definition can have changed since the result was computed, so a query that reads any saved
+    view is held to every gated resource, as is a query that can't be analysed. Only a principal denied one of
+    those resources pays for this, with a recompute.
+    """
+    # Deferred to break the query_runner -> this module -> hogql import cycle.
+    from posthog.hogql.database.database import access_controlled_posthog_tables  # noqa: PLC0415
+
+    gated = set(access_controlled_posthog_tables().values())
+    queried = queried_access_controlled_resources(query, team)
+    if queried is None or "warehouse_view" in queried:
+        return sorted(gated)
+    return sorted(queried & gated)
+
+
 def _with_fallback_parents(scopes: set[str], bypassed_scopes: frozenset[str]) -> set[str]:
     """Add the parent of every scope that resolves through one, since the parent's rules decide the
     child's access. A bypassed child's parent is not added: the principal never reaches its rules.

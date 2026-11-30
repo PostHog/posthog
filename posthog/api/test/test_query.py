@@ -71,7 +71,7 @@ from products.managed_warehouse.backend.facade.query_labels import (
     MANAGED_TRINO_RAW_QUERY_STATUS_LABEL,
     MANAGED_WAREHOUSE_QUERY_STATUS_LABEL_PREFIX,
 )
-from products.product_analytics.backend.facade.models import InsightVariable
+from products.product_analytics.backend.facade.models import Insight, InsightVariable
 from products.warehouse_sources.backend.facade.models import MANAGED_WAREHOUSE_SOURCE_PREFIX, ExternalDataSource
 from products.warehouse_sources.backend.facade.types import ExternalDataSourceType
 
@@ -2162,6 +2162,34 @@ class TestTracingQueryStatusRetrieval(APIBaseTest):
     def test_a_span_result_is_readable_only_with_tracing_access(self, access_level: str, expected: int):
         AccessControl.objects.create(resource="tracing", team=self.team, access_level=access_level)
         assert self._retrieve().status_code == expected
+
+    def test_a_scoped_key_needs_the_tracing_scope_to_read_spans_through_an_insight(self):
+        AccessControl.objects.create(resource="tracing", team=self.team, access_level="viewer")
+        insight = Insight.objects.create(
+            team=self.team,
+            query={
+                "kind": "DataVisualizationNode",
+                "source": {"kind": "HogQLQuery", "query": "select name from posthog.trace_spans"},
+            },
+        )
+
+        def read_insight(scopes: list[str], refresh: str):
+            value = generate_random_token_personal()
+            PersonalAPIKey.objects.create(
+                label=",".join(scopes), user=self.user, secure_value=hash_key_value(value), scopes=scopes
+            )
+            with patch("posthog.hogql.query.sync_execute", return_value=([["GET /api"]], [("name", "String")])):
+                return self.client.get(
+                    f"/api/projects/{self.team.id}/insights/{insight.id}/?refresh={refresh}",
+                    headers={"Authorization": f"Bearer {value}"},
+                )
+
+        allowed = read_insight(["insight:read", "tracing:read"], "blocking")
+        assert "GET /api" in allowed.content.decode(), allowed.content
+        # The scoped key without `tracing:read` must not get the span rows, fresh or from the cache just warmed.
+        for refresh in ("false", "blocking"):
+            denied = read_insight(["insight:read"], refresh)
+            assert "GET /api" not in denied.content.decode(), (refresh, denied.content)
 
     @parameterized.expand([(["query:read"], False), (["query:read", "tracing:read"], True)])
     def test_a_span_query_needs_the_tracing_scope(self, scopes: list[str], allowed: bool):
