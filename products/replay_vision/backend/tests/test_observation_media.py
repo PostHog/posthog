@@ -390,6 +390,7 @@ class TestObservationMediaSerialization(BaseTest):
     [
         (0, None, 100.0, 3.0),
         (500, None, 100.0, 97.0),
+        (10**400, None, 100.0, 97.0),
         (None, {"summary_segments": [{"kind": "chip", "timestamp_ms": 0}]}, 100.0, 3.0),
         (1, None, 4.0, 2.0),
     ],
