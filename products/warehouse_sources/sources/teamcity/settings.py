@@ -7,9 +7,10 @@ from products.warehouse_sources.sources.sdk import IncrementalField, Incremental
 # but accepts larger counts. Occurrence rows are small, so we fetch them in bigger pages.
 DEFAULT_PAGE_SIZE = 100
 OCCURRENCE_PAGE_SIZE = 1000
-# Investigations and mutes shrink and grow while a walk pages by offset, which skips or repeats
-# rows. One page of 10000 (about 13 MB of mutes) holds the whole list on almost every server.
-OPEN_STATE_PAGE_SIZE = 10_000
+# Investigations and mutes change while a walk pages by offset, which can skip or repeat rows,
+# so they use large pages. One row can list hundreds of tests (tens of KB), so 2000 rows stay
+# well under MAX_RESPONSE_BYTES. A longer list still pages by offset.
+OPEN_STATE_PAGE_SIZE = 2_000
 
 # Hard cap on pages fetched per parent build during occurrence fan-out, to bound runaway
 # pagination. A structured warning is logged if the cap is reached.
@@ -258,8 +259,9 @@ TEAMCITY_ENDPOINTS: dict[str, TeamCityEndpointConfig] = {
         # roles lack; on by default it would fail the sync for those tokens with a 403.
         should_sync_default=False,
     ),
-    # Investigations and mutes are open state: TeamCity removes one when it is resolved or
-    # unmuted, and no locator filters on a change time, so they are full refresh.
+    # TeamCity deletes a mute when it is unmuted and an investigation when it is removed; a
+    # FIXED or GIVEN_UP investigation stays listed. No locator filters on a change time, so
+    # both are full refresh.
     "investigations": TeamCityEndpointConfig(
         name="investigations",
         path="/investigations",

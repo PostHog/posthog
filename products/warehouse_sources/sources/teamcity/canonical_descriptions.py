@@ -154,7 +154,7 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         },
     },
     "investigations": {
-        "description": "An open investigation: a user assigned to look into a failing build configuration, test or build problem.",
+        "description": "An investigation: a user assigned to look into a failing build configuration, test or build problem. Every investigation that still exists is listed; use state to find the open (TAKEN) ones.",
         "docs_url": "https://www.jetbrains.com/help/teamcity/rest/investigation.html",
         "columns": {
             "id": "Locator-style identifier of the investigation, built from its target and scope.",
