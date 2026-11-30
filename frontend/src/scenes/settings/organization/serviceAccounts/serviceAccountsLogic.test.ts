@@ -1,4 +1,3 @@
-import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 import posthog from 'posthog-js'
 
@@ -17,7 +16,6 @@ const account = {
 describe('serviceAccountsLogic', () => {
     beforeEach(() => {
         initKeaTests()
-        router.actions.push('/settings/organization-members#service-accounts')
     })
 
     it('includes accounts on later pages in search results', async () => {

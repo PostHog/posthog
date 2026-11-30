@@ -21,7 +21,6 @@ const meta: Meta<typeof ServiceAccountsTable> = {
     args: { organizationId: 'test-organization' },
     parameters: {
         mockDate: '2026-01-10',
-        pageUrl: '/settings/organization-service-accounts',
         testOptions: { snapshotBrowsers: [] },
     },
     decorators: [
