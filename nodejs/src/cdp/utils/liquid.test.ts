@@ -161,6 +161,11 @@ describe('LiquidRenderer', () => {
                 'parse length limit exceeded',
             ],
             ['an unclosed tag ahead of a large email body', `{{ person.name ${'a'.repeat(300_000)}`, 'not closed'],
+            [
+                'a malformed statement inside a liquid block on line 4',
+                'line1\nline2\n{% liquid\n  (unfinished)\n%}',
+                'line:4, col:3',
+            ],
         ])('names the broken leaf in %s', (_name, value, expected) => {
             expect(findLiquidTemplateError(value)).toContain(expected)
         })
@@ -174,6 +179,10 @@ describe('LiquidRenderer', () => {
                 `{% liquid\n${'assign x = 1\n'.repeat(9_999)}\u00A0\n\u180E\n-%}`,
             ],
             ['a raw block with literal braces beyond the tag limit', `{% raw %}${'{{x}}'.repeat(10_001)}{% endraw %}`],
+            [
+                'a commented-out liquid block with unfinished syntax',
+                '{% comment %}{% liquid\n  (unfinished)\n%}{% endcomment %}',
+            ],
             [
                 'a large email body whose bytes sit outside its Liquid tags',
                 `<img src="data:image/png;base64,${'A'.repeat(1_500_000)}" />{{ person.name }}`,
@@ -211,6 +220,10 @@ describe('LiquidRenderer', () => {
             [
                 'nested liquid statements on a single line beyond the tag limit',
                 { body: `{% liquid\n${'liquid '.repeat(10_000)}echo x\n%}` },
+            ],
+            [
+                'nested liquid statements whose rescanned arguments exceed the tag content budget',
+                { body: `{% liquid\n${'liquid '.repeat(4)}echo '${'a'.repeat(70_000)}'\n%}` },
             ],
             [
                 'valid tags counted before a tokenizer error plus tags in another value',

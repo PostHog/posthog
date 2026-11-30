@@ -408,10 +408,11 @@ export class LiquidCheckBudget {
         }
     }
 
-    private chargeLiquidBlock(initialArgs: string, options: Liquid['options']): void {
-        const pending = [initialArgs]
+    private chargeLiquidBlock(initialToken: TagToken, options: Liquid['options']): void {
+        const pending: TagToken[] = [initialToken]
         while (pending.length > 0) {
-            const tokenizer = new Tokenizer(pending.pop()!, options.operators)
+            const tokenizer = pending.pop()!.tokenizer
+            let inComment = false
             while (!tokenizer.end()) {
                 const statement = tokenizer.readLiquidTagToken(options)
                 if (!statement) {
@@ -421,8 +422,16 @@ export class LiquidCheckBudget {
                 if (this.tags < 0) {
                     throw new LiquidCheckBudgetExceeded('liquid check budget exceeded')
                 }
-                if (statement.name === 'liquid') {
-                    pending.push(statement.args)
+                if (statement.name === 'comment') {
+                    inComment = true
+                } else if (statement.name === 'endcomment') {
+                    inComment = false
+                } else if (statement.name === 'liquid' && !inComment) {
+                    this.tagChars -= statement.args.length
+                    if (this.tagChars < 0) {
+                        throw new LiquidCheckBudgetExceeded('liquid check budget exceeded')
+                    }
+                    pending.push(statement)
                 }
             }
         }
@@ -431,6 +440,7 @@ export class LiquidCheckBudget {
     chargeTags(decoded: string): void {
         const options = LiquidRenderer.parseOptions()
         const tokenizer = new Tokenizer(decoded, options.operators)
+        let inComment = false
         while (!tokenizer.end()) {
             const token = tokenizer.readTopLevelToken(options)
             if (token.kind === TokenKind.HTML) {
@@ -441,8 +451,15 @@ export class LiquidCheckBudget {
             if (this.tags < 0 || this.tagChars < 0) {
                 throw new LiquidCheckBudgetExceeded('liquid check budget exceeded')
             }
-            if (token.kind === TokenKind.Tag && (token as TagToken).name === 'liquid') {
-                this.chargeLiquidBlock((token as TagToken).args, options)
+            if (token.kind === TokenKind.Tag) {
+                const tagToken = token as TagToken
+                if (tagToken.name === 'comment') {
+                    inComment = true
+                } else if (tagToken.name === 'endcomment') {
+                    inComment = false
+                } else if (tagToken.name === 'liquid' && !inComment) {
+                    this.chargeLiquidBlock(tagToken, options)
+                }
             }
         }
     }
