@@ -1,5 +1,6 @@
 ---
 name: signals-scout-surveys
+disable-model-invocation: true
 scout-display-name: Surveys
 description: >
   Signals scout for PostHog surveys. Watches active surveys for score regressions, response-
@@ -15,6 +16,7 @@ allowed_tools:
   - emit_report
   - edit_report
 metadata:
+  audience: scout
   owner_team: signals
   scope: surveys
 scout-precheck-query: |

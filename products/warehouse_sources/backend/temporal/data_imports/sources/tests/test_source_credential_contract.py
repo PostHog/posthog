@@ -313,6 +313,7 @@ ACCEPTED: dict[str, dict[str, str]] = {
         "QualysVmdr": "scope",
         "Raygun": "scope",
         "RetellAI": "scope",
+        "RevolutBusiness": "scope",
         "RevolutMerchant": "scope",
         "Rippling": "scope",
         "Rootly": "scope",
