@@ -35,7 +35,6 @@ from products.warehouse_sources.sources.sdk.testing import (
 _fetch_page_unwrapped = payfit._fetch_page.__wrapped__  # type: ignore[attr-defined]
 _fetch_payslips_unwrapped = payfit._fetch_payslips.__wrapped__  # type: ignore[attr-defined]
 _introspect_unwrapped = payfit._introspect.__wrapped__  # type: ignore[attr-defined]
-_fetch_unpaginated_unwrapped = payfit._fetch_unpaginated.__wrapped__  # type: ignore[attr-defined]
 
 COMPANY_ID = "company-1"
 
@@ -345,7 +344,7 @@ class TestFetchPage(_ResponseSessionMixin):
         assert kwargs["params"] == {"maxResults": PAGE_SIZE, "nextPageToken": "tok-42"}
 
 
-class TestFetchUnpaginated(_ResponseSessionMixin):
+class TestUnpaginatedEnvelope:
     @parameterized.expand(
         [
             ("missing_data_key", {"meta": {}}),
@@ -355,11 +354,18 @@ class TestFetchUnpaginated(_ResponseSessionMixin):
         ]
     )
     def test_envelope_mismatch_is_retryable(self, _name: str, body: Any) -> None:
-        session = self._session_returning(200, body)
-        with pytest.raises(PayFitRetryableError):
-            _fetch_unpaginated_unwrapped(
-                session, "/companies/c/health-insurance-contracts", {}, MagicMock(), data_key="contracts"
-            )
+        result = _driver().run(
+            "health_insurance_contracts",
+            route(
+                {
+                    "/introspect": [_introspection_response()],
+                    "/health-insurance-contracts": [ScriptedResponse(json=body)] * 5,
+                }
+            ),
+        )
+
+        assert isinstance(result.raised, PayFitRetryableError)
+        assert result.rows == []
 
 
 class TestFetchPayslips(_ResponseSessionMixin):
