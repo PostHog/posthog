@@ -1,3 +1,5 @@
+import './TodayResizeGrip.scss'
+
 import { useActions, useValues } from 'kea'
 
 import { ResizeGrip, Tooltip, TooltipContent, TooltipTrigger } from '@posthog/quill'
@@ -48,8 +50,7 @@ export function TodayResizeGrip({
                         className={cn(
                             // Above the shell's seam lines, which draw at --z-layout-navbar-under, so no line
                             // crosses the pill.
-                            'absolute inset-y-0 z-[var(--z-layout-navbar)] select-none bg-transparent [--quill-resizable-hit-size:0.5rem]',
-                            'data-[resizing]:after:bg-[color-mix(in_oklab,var(--primary)_10%,transparent)] data-[resizing]:*:bg-[color-mix(in_oklab,var(--primary)_80%,transparent)]',
+                            'TodayResizeGrip absolute inset-y-0 z-[var(--z-layout-navbar)]',
                             PLACEMENT_CLASSES[placement]
                         )}
                         data-attr={dataAttr}
