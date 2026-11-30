@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from hogli_commands.depot_mirrors import mirror_violations, record_deltas
+from hogli_commands.depot_mirrors import mirror_violations, record_deltas, used_mirrors
 
 TREE = {
     ".depot/workflows/ci-backend.yml": "steps:\n  - uses: ./.depot/actions/setup-uv\n  - uses: './.github/actions/pnpm-install'\n",
@@ -71,6 +71,11 @@ class TestMirrorViolations:
                 "but .depot/actions/pnpm-install/ does not exist",
                 id="used-mirror-deleted",
             ),
+            pytest.param(
+                lambda root: (root / ".depot/mirror-deltas/semgrep-ci.diff").write_text("@@\n"),
+                ".depot/mirror-deltas/semgrep-ci.diff records a delta for an action no Depot file uses",
+                id="stale-delta-left-behind",
+            ),
         ],
     )
     def test_reports_drift(
@@ -85,7 +90,7 @@ class TestMirrorViolations:
             (tmp_path / relative).write_text(content)
         git(tmp_path, "init", "-q")
         git(tmp_path, "add", "-A")
-        record_deltas(tmp_path, {"setup-uv", "pnpm-install"})
+        record_deltas(tmp_path, used_mirrors(tmp_path))
         mutate(tmp_path)
 
         violations = mirror_violations(tmp_path)

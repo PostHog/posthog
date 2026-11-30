@@ -61,8 +61,13 @@ def _mirror_delta(texts: dict[str, str], name: str) -> str:
 
 def mirror_violations(root: Path) -> list[str]:
     texts = _tracked_action_texts(root)
-    violations: list[str] = []
-    for name in sorted(used_mirrors(root)):
+    names = used_mirrors(root)
+    violations = [
+        f"{DELTAS_DIR}/{stale.name} records a delta for an action no Depot file uses. Delete it."
+        for stale in sorted((root / DELTAS_DIR).glob("*.diff"))
+        if stale.stem not in names
+    ]
+    for name in sorted(names):
         canonical = f".github/actions/{name}/"
         mirror = f".depot/actions/{name}/"
         if not (root / mirror).is_dir():
@@ -81,12 +86,11 @@ def mirror_violations(root: Path) -> list[str]:
 
 def record_deltas(root: Path, names: set[str]) -> None:
     texts = _tracked_action_texts(root)
-    deltas = {name: _mirror_delta(texts, name) for name in names}
     deltas_dir = root / DELTAS_DIR
     deltas_dir.mkdir(exist_ok=True)
-    for name, delta in deltas.items():
+    for name in names:
         recorded = deltas_dir / f"{name}.diff"
-        if delta:
+        if delta := _mirror_delta(texts, name):
             recorded.write_text(delta)
         else:
             recorded.unlink(missing_ok=True)
@@ -95,11 +99,11 @@ def record_deltas(root: Path, names: set[str]) -> None:
 def main(args: list[str]) -> int:
     parser = argparse.ArgumentParser(description="Check the Depot action mirrors against their recorded deltas.")
     parser.add_argument("--record", nargs="+", metavar="MIRROR", help="rewrite these mirrors' recorded deltas")
-    names = parser.parse_args(args).record
+    names = set(parser.parse_args(args).record or ())
     if names:
-        if unknown := set(names) - used_mirrors(REPO_ROOT):
+        if unknown := names - used_mirrors(REPO_ROOT):
             parser.error(f"no Depot file uses these actions: {', '.join(sorted(unknown))}")
-        record_deltas(REPO_ROOT, set(names))
+        record_deltas(REPO_ROOT, names)
         return 0
     violations = mirror_violations(REPO_ROOT)
     sys.stdout.writelines(f"::error::{violation}\n" for violation in violations)
