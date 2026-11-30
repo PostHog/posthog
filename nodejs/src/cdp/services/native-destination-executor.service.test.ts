@@ -279,7 +279,10 @@ describe('NativeDestinationExecutorService', () => {
                 teamId: 1,
             })
 
-            expect(result.invocation.queueScheduledAt!.toMillis()).toBe(retryAfterAt)
+            expect(result.invocation.queueScheduledAt!.toMillis()).toBeGreaterThanOrEqual(retryAfterAt)
+            expect(result.invocation.queueScheduledAt!.toMillis()).toBeLessThan(
+                retryAfterAt + defaultConfig.CDP_FETCH_BACKOFF_BASE_MS
+            )
 
             // second fetch call
 
@@ -303,7 +306,10 @@ describe('NativeDestinationExecutorService', () => {
                 teamId: 1,
             })
 
-            expect(invocationResults2.invocation.queueScheduledAt!.toMillis()).toBe(retryAfterAt)
+            expect(invocationResults2.invocation.queueScheduledAt!.toMillis()).toBeGreaterThanOrEqual(retryAfterAt)
+            expect(invocationResults2.invocation.queueScheduledAt!.toMillis()).toBeLessThan(
+                retryAfterAt + defaultConfig.CDP_FETCH_BACKOFF_BASE_MS
+            )
 
             // third fetch call
 

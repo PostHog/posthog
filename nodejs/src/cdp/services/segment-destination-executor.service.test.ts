@@ -246,7 +246,9 @@ describe('SegmentDestinationExecutorService', () => {
             const result = await service.execute(createExampleSegmentInvocation(fn, amplitudeInputs))
 
             expect(result.finished).toBe(false)
-            expect(result.invocation.queueScheduledAt?.toISO()).toBe('2025-01-01T00:01:00.000Z')
+            const delayMs = result.invocation.queueScheduledAt!.toMillis() - Date.now()
+            expect(delayMs).toBeGreaterThanOrEqual(60_000)
+            expect(delayMs).toBeLessThan(60_000 + defaultConfig.CDP_FETCH_BACKOFF_BASE_MS)
         })
 
         it('sends each request of a multi-request destination in order', async () => {

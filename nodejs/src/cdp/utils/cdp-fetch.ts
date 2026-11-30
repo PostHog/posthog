@@ -274,19 +274,22 @@ export const isFetchResponseRetriable = (response: FetchResponse | null, error: 
     return canRetry
 }
 
-export const MAX_RETRY_AFTER_MS = 5 * 60 * 1000
+const MAX_RETRY_AFTER_MS = 5 * 60 * 1000
+
+const DELTA_SECONDS = /^\d+$/
+const IMF_FIXDATE = /^[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT$/
+
+function retryAfterDelayMs(header: string): number {
+    if (DELTA_SECONDS.test(header)) {
+        return Number(header) * 1000
+    }
+    return IMF_FIXDATE.test(header) ? Date.parse(header) - Date.now() : NaN
+}
 
 export function parseRetryAfterMs(response: FetchResponse | null | undefined): number | undefined {
-    const header = response?.headers?.['retry-after']
-    if (!header) {
-        return undefined
-    }
-    const seconds = Number(header)
-    const ms = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(header) - Date.now()
-    if (!Number.isFinite(ms) || ms <= 0) {
-        return undefined
-    }
-    return Math.min(ms, MAX_RETRY_AFTER_MS)
+    const header = response?.headers?.['retry-after']?.trim()
+    const delayMs = header ? retryAfterDelayMs(header) : NaN
+    return delayMs > 0 ? Math.min(delayMs, MAX_RETRY_AFTER_MS) : undefined
 }
 
 export const getNextRetryTime = (
@@ -295,6 +298,8 @@ export const getNextRetryTime = (
     tries: number,
     retryAfterMs?: number
 ): DateTime => {
-    const backoffMs = Math.min(backoffBaseMs * tries + Math.floor(Math.random() * backoffBaseMs), backoffMaxMs)
-    return DateTime.utc().plus({ milliseconds: Math.max(backoffMs, retryAfterMs ?? 0) })
+    const jitterMs = Math.floor(Math.random() * backoffBaseMs)
+    const backoffMs = Math.min(backoffBaseMs * tries + jitterMs, backoffMaxMs)
+    const retryAfterWithJitterMs = retryAfterMs === undefined ? 0 : retryAfterMs + jitterMs
+    return DateTime.utc().plus({ milliseconds: Math.max(backoffMs, retryAfterWithJitterMs) })
 }
