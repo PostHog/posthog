@@ -1,3 +1,5 @@
+import { router } from 'kea-router'
+
 import { MAX_SIDE_PANEL_ID } from '~/layout/ai/aiPanelIds'
 import { aiPromptLogic } from '~/layout/ai/aiPromptLogic'
 import { AI_PROMPT_HANDOFF_KEY } from '~/layout/ai/aiPromptRequest'
@@ -36,6 +38,27 @@ describe('composerSeedLogic', () => {
             kept: true,
         },
         {
+            shown: 'a handed-off seed when the page changes',
+            panelId: MAX_SIDE_PANEL_ID,
+            handoffRequestId: 'request-1',
+            act: () => router.actions.push('/insights/other'),
+            kept: false,
+        },
+        {
+            shown: 'a handed-off seed when only the hash changes',
+            panelId: MAX_SIDE_PANEL_ID,
+            handoffRequestId: 'request-1',
+            act: () => router.actions.replace(router.values.location.pathname, {}, { panel: 'max:task' }),
+            kept: true,
+        },
+        {
+            shown: 'a handed-off scene seed when the page changes',
+            panelId: undefined,
+            handoffRequestId: 'request-1',
+            act: () => router.actions.push('/insights/other'),
+            kept: false,
+        },
+        {
             shown: 'a scene seed when the panel closes',
             panelId: undefined,
             handoffRequestId: 'request-1',
@@ -43,6 +66,7 @@ describe('composerSeedLogic', () => {
             kept: true,
         },
     ])('keeps $shown: $kept', ({ panelId, handoffRequestId, act, kept }) => {
+        router.actions.push('/insights/first')
         aiPromptLogic.mount()
         sidePanelStateLogic.mount()
         sidePanelStateLogic.actions.openSidePanel(SidePanelTab.Max)

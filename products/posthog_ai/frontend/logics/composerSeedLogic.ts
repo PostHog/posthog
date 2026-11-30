@@ -1,4 +1,5 @@
 import { MakeLogicType, actions, kea, key, listeners, path, props, reducers } from 'kea'
+import { router } from 'kea-router'
 
 import { MAX_SIDE_PANEL_ID } from '~/layout/ai/aiPanelIds'
 import { aiPromptLogic } from '~/layout/ai/aiPromptLogic'
@@ -75,24 +76,37 @@ export const composerSeedLogic = kea<composerSeedLogicType>([
         ],
     }),
 
-    listeners(({ actions, values, props }) => {
+    listeners(({ actions, values, props, cache }) => {
         const dropHandoff = (): void => {
             const requestId = values.seed?.handoffRequestId
-            if (props.panelId !== MAX_SIDE_PANEL_ID || !requestId) {
+            if (!requestId) {
                 return
             }
             actions.consumeSeed()
             aiPromptLogic.findMounted()?.actions.acknowledgePrompt(requestId)
         }
+        const dropPanelHandoff = (): void => {
+            if (props.panelId === MAX_SIDE_PANEL_ID) {
+                dropHandoff()
+            }
+        }
         return {
+            setSeed: () => {
+                cache.seedPath = router.values.location.pathname
+            },
+            [router.actionTypes.locationChanged]: ({ pathname }) => {
+                if (pathname !== cache.seedPath) {
+                    dropHandoff()
+                }
+            },
             [sidePanelStateLogic.actionTypes.setSidePanelOpen]: ({ open }) => {
                 if (!open) {
-                    dropHandoff()
+                    dropPanelHandoff()
                 }
             },
             [sidePanelStateLogic.actionTypes.openSidePanel]: ({ tab }) => {
                 if (tab !== SidePanelTab.Max) {
-                    dropHandoff()
+                    dropPanelHandoff()
                 }
             },
         }
