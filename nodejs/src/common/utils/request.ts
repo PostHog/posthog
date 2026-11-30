@@ -515,8 +515,8 @@ type SecureRoute = 'proxy' | 'direct'
 const routeOf = (useProxy: boolean): SecureRoute => (useProxy ? 'proxy' : 'direct')
 
 // A proxied request goes through a CONNECT tunnel. The proxy handles SSRF blocking (private IP rejection) at the
-// network level, so we skip the DNS lookup (httpStaticLookup) which would be redundant. NOTE: undici's ProxyAgent
-// does not read NO_PROXY, so a carve-out set in the environment does not apply here.
+// network level, so we skip httpStaticLookup and look up the name only to key the connection limit. NOTE: undici's
+// ProxyAgent does not read NO_PROXY, so a carve-out set in the environment does not apply here.
 function makeSecureDispatcher({
     useProxy,
     allowH2,
@@ -578,19 +578,24 @@ function admittingConnector(allowH2: boolean): buildConnector.connector {
     }
 }
 
-// The proxy resolves the name itself, so this lookup only finds the address the proxy's new connection counts against.
-// A name it cannot resolve or rejects still goes to the proxy, which applies its own checks.
+// undici starts no timer and ignores the abort signal before CONNECT, so a lookup or Redis call that stalls lets the
+// tunnel through at the connect timeout, as a failed lookup does. The proxy checks the name itself.
 function admittingTunnel(connect: buildConnector.connector): buildConnector.connector {
     return (options, callback) => {
         if (!installedConnectionRateLimiter()) {
             connect(options, callback)
             return
         }
-        staticLookupAsync(options.hostname)
-            .then(
-                (addresses) => admitNewConnection(options.hostname, addresses),
-                () => undefined
-            )
+        let timer: NodeJS.Timeout | undefined
+        const deadline = new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, requestConfig.EXTERNAL_REQUEST_CONNECT_TIMEOUT_MS)
+        })
+        const admitted = staticLookupAsync(options.hostname).then(
+            (addresses) => admitNewConnection(options.hostname, addresses),
+            () => undefined
+        )
+        Promise.race([admitted, deadline])
+            .finally(() => clearTimeout(timer))
             .then(
                 () => connect(options, callback),
                 (error) => callback(error as Error, null)

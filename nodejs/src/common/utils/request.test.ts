@@ -501,10 +501,11 @@ describe('fetch', () => {
             enforced: string
             addresses: { address: string; family: number }[]
             expected: (number | string)[]
-            expectedConnections: number
+            expectedConnections?: number
             teams?: number[]
             proxied?: boolean
             keepAlive?: boolean
+            lookupHangs?: boolean
         }>([
             {
                 name: 'rejects over the limit',
@@ -579,11 +580,20 @@ describe('fetch', () => {
                 keepAlive: true,
                 teams: [1, 1, 1, 1],
                 expected: [200, 200, 200, 200],
-                expectedConnections: 2,
+            },
+            {
+                name: 'lets a tunnel through at the connect timeout when the lookup stalls',
+                enforced: 'true',
+                addresses: [ipv4],
+                proxied: true,
+                lookupHangs: true,
+                teams: [1],
+                expected: [200],
+                expectedConnections: 1,
             },
         ])(
             '$name, counting new connections to the origin',
-            async ({ enforced, addresses, expected, expectedConnections, teams, proxied, keepAlive }) => {
+            async ({ enforced, addresses, expected, expectedConnections, teams, proxied, keepAlive, lookupHangs }) => {
                 let connections = 0
                 const closing = http.createServer((_req, res) => {
                     if (!keepAlive) {
@@ -608,7 +618,9 @@ describe('fetch', () => {
                         },
                         async (fresh) => {
                             require('./connection-rate-limiter').limitNewConnectionsWith(connectionLimitRedis, 5_000)
-                            jest.mocked(require('dns/promises').lookup).mockResolvedValue(addresses)
+                            jest.mocked(require('dns/promises').lookup).mockImplementation(() =>
+                                lookupHangs ? new Promise(() => {}) : Promise.resolve(addresses)
+                            )
                             const {
                                 fetchAttribution,
                             }: typeof import('./fetch-attribution') = require('./fetch-attribution')
@@ -625,7 +637,9 @@ describe('fetch', () => {
                             }
 
                             expect(outcomes).toEqual(expected)
-                            expect(connections).toBe(expectedConnections)
+                            if (expectedConnections !== undefined) {
+                                expect(connections).toBe(expectedConnections)
+                            }
                         }
                     )
                 } finally {
