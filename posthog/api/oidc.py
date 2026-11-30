@@ -74,6 +74,7 @@ class MultitenantOIDCAuth(OpenIdConnectAuth):
         # Absent means the flow did not start here (for example a partial pipeline continuation), so
         # there is no leg to bound and the IdP's own code lifetime still applies.
         if isinstance(started_at, int) and time.time() - started_at >= OIDC_AUTHENTICATION_TTL_SECONDS:
+            self._log_validation_failure("authorization_expired")
             raise AuthFailed(self, "This sign-in took too long. Start it again.")
         self.authentication_started_at = int(time.time())
         if self.data.get("error") or "denied" in self.data:
@@ -100,11 +101,22 @@ class MultitenantOIDCAuth(OpenIdConnectAuth):
             else []
         )
         if initiated_issuer is not None and initiated_issuer != expected_issuer:
+            self._log_validation_failure("issuer_changed")
             raise AuthFailed(self, "Your sign-in provider changed. Start the sign-in again.")
         if not issuers and required:
+            self._log_validation_failure("issuer_missing")
             raise AuthFailed(self, "Your sign-in provider did not identify itself. Start the sign-in again.")
         if issuers and issuers != [expected_issuer]:
+            self._log_validation_failure("issuer_mismatch")
             raise AuthFailed(self, "The sign-in response came from a different provider. Start the sign-in again.")
+
+    def _log_validation_failure(self, reason: str) -> None:
+        logger.warning(
+            "oidc_validation_failed",
+            reason=reason,
+            identity_provider_config_id=self.strategy.session_get("oidc_config_id"),
+            organization_id=self.strategy.session_get("oidc_organization_id"),
+        )
 
     def _normalized_authorization_code(self) -> str | None:
         """Canonicalize the replay key while preserving the provider code's existing whitespace trim."""
@@ -132,6 +144,7 @@ class MultitenantOIDCAuth(OpenIdConnectAuth):
             logger.warning("oidc_authorization_code_cache_unavailable", exc_info=error)
             raise AuthFailed(self, "OIDC login is temporarily unavailable. Try again in a moment.") from error
         if not claimed:
+            self._log_validation_failure("authorization_code_already_claimed")
             raise AuthFailed(self, "This sign-in link has already been used. Start the sign-in again.")
 
     def auth_complete_params(self, state: str | None = None) -> dict[str, Any]:
@@ -208,6 +221,11 @@ class MultitenantOIDCAuth(OpenIdConnectAuth):
         self.strategy.session_set("oidc_authorization_issuer", self.discovery_document["issuer"])
         self.strategy.session_set(
             "oidc_authorization_iss_required", self.discovery_document.get(AUTHORIZATION_RESPONSE_ISS_SUPPORTED, False)
+        )
+        logger.info(
+            "oidc_sign_in_started",
+            identity_provider_config_id=str(configs[0].id),
+            organization_id=str(configs[0].organization_id),
         )
         return url
 

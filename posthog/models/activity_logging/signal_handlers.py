@@ -65,6 +65,7 @@ from posthog.session.models import Session
 from posthog.utils import get_ip_address, get_short_user_agent
 
 logger = structlog.get_logger(__name__)
+oidc_logger = structlog.get_logger("posthog.auth.oidc")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -181,6 +182,15 @@ def log_login_activity(
     _record_current_session_credential(request, impersonated_by_id=impersonated_by_id)
 
     organization_id = user.current_organization_id
+
+    if login_method == "OIDC":
+        oidc_logger.info(
+            "oidc_sign_in_succeeded",
+            user_id=user.id,
+            identity_provider_config_id=request.session.get("oidc_config_id"),
+            organization_id=request.session.get("oidc_organization_id"),
+            reauth=reauth,
+        )
 
     if organization_id is None:
         logger.info("Skipping login activity log - user has no organization", user_id=user.id)
