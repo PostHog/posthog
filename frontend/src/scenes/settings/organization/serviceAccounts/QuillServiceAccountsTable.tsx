@@ -56,7 +56,7 @@ export function QuillServiceAccountsTable(props: ServiceAccountsLogicProps): JSX
                                     size="icon"
                                     aria-label={`Actions for ${row.original.name}`}
                                     data-attr="service-account-actions"
-                                    className="my-1"
+                                    className="my-0.5"
                                 />
                             }
                         >
