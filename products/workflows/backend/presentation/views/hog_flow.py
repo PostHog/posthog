@@ -359,7 +359,7 @@ from products.workflows.backend.facade.validation import (
     realtime_audience_cohort,
     realtime_cohort_cant_finish_error,
 )
-from products.workflows.backend.facade.workflow_classification import STEP_TYPE_TEMPLATE_IDS, lifecycle_event_properties
+from products.workflows.backend.facade.workflow_classification import lifecycle_event_properties
 from products.workflows.backend.facade.workflows import (
     ADD_TO_STATIC_COHORT_TEMPLATE_ID,
     ALL_MARKETING_CATEGORY_ID,
@@ -719,7 +719,11 @@ def _first_error_string(detail: Any) -> Optional[str]:
 # A trigger config's `type` doubles as its filter source, so the two vocabularies are the same set.
 DATA_WAREHOUSE_TRIGGER_TYPES = DATA_WAREHOUSE_SOURCES
 
-_FIXED_TEMPLATE_IDS = STEP_TYPE_TEMPLATE_IDS
+_FIXED_TEMPLATE_IDS = {
+    "function_email": "template-email",
+    "function_sms": "template-twilio",
+    "function_push": "template-native-push",
+}
 
 # The "Create AI task" step. Its inputs name things (connectors, a model, a repository) that
 # only make sense checked against live state, so it gets extra save-time checks beyond the

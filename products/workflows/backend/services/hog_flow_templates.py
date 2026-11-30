@@ -17,7 +17,6 @@ from products.workflows.backend.facade.contracts import (
 from products.workflows.backend.facade.enums import HogFlowTemplateExitCondition, HogFlowTemplateScope
 from products.workflows.backend.models.hog_flow.hog_flow_template import HogFlowTemplate
 from products.workflows.backend.services.hog_flow_secrets import TemplateCache, strip_content_secrets
-from products.workflows.backend.services.workflow_classification import STEP_TYPE_TEMPLATE_IDS
 from products.workflows.backend.templates import get_global_template_by_id, load_global_templates
 
 WRITABLE_TEMPLATE_FIELDS = frozenset(
@@ -181,7 +180,7 @@ _BUILT_IN_STEP_TEMPLATE_IDS = frozenset(
 )
 
 # Email, SMS and push have step types of their own, so they are not catalog steps.
-_OWN_STEP_TYPE_TEMPLATE_IDS = frozenset(STEP_TYPE_TEMPLATE_IDS.values())
+_OWN_STEP_TYPE_TEMPLATE_IDS = frozenset({"template-email", "template-twilio", "template-native-push"})
 
 
 def list_step_templates(team: Team) -> list[StepTemplate]:
