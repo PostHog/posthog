@@ -80,6 +80,7 @@ from products.workflows.backend.presentation.views.hog_flow import (
 )
 from products.workflows.backend.services.workflow_test_runs import workflow_test_run_context
 from products.workflows.backend.tests.api.test_workflow_data_suggestions import _push_function_template
+from products.workflows.backend.tests.fakes.analytics_sink import analytics_sink
 
 from common.hogvm.python.execute import execute_bytecode
 
@@ -123,6 +124,19 @@ def _email_function_template() -> dict:
             "required": True,
             "templating": "liquid",
         }
+    ]
+    return template
+
+
+def _sms_function_template() -> dict:
+    template = deepcopy(webhook_template)
+    template["id"] = "template-twilio"
+    template["name"] = "Twilio"
+    template["inputs_schema"] = [
+        {"key": "twilio_account", "type": "integration", "integration": "twilio", "label": "Account", "required": True},
+        {"key": "from_number", "type": "string", "label": "From", "required": True},
+        {"key": "to_number", "type": "string", "label": "To", "required": True},
+        {"key": "message", "type": "string", "label": "Message", "required": True},
     ]
     return template
 
@@ -7498,48 +7512,41 @@ class TestHogFlowAPI(APIBaseTest):
         assert activated.status_code == 200, activated.json()
         assert HogFlow.objects.get(pk=response.json()["id"]).status == "active"
 
-    @patch("products.workflows.backend.presentation.views.hog_flow.report_user_action")
-    def test_delete_writes_deleted_activity_and_usage_event(self, mock_report):
+    def test_delete_writes_deleted_activity_and_usage_event(self):
         flow_id = self._create_flow(name="Doomed")
 
-        response = self.client.delete(f"/api/projects/{self.team.id}/hog_flows/{flow_id}")
+        with analytics_sink() as sink:
+            response = self.client.delete(f"/api/projects/{self.team.id}/hog_flows/{flow_id}")
         assert response.status_code == 204, response.content
         assert not HogFlow.objects.filter(id=flow_id).exists()
 
         entry = ActivityLog.objects.filter(scope="HogFlow", item_id=flow_id).order_by("-created_at").first()
         assert entry is not None and entry.activity == "deleted"
-        deleted_events = [c for c in mock_report.call_args_list if c.args[1] == "hog_flow_deleted"]
-        assert len(deleted_events) == 1
-        assert deleted_events[0].args[2]["workflow_id"] == flow_id
+        assert [event["workflow_id"] for event in sink.properties_of("hog_flow_deleted")] == [flow_id]
 
-    @parameterized.expand(
-        [
-            (
-                "broadcast",
-                "broadcasts",
-                None,
-                False,
-                {"has_messaging_step": False, "channels": [], "kind": "broadcast"},
-            ),
-            (
-                "workflow",
-                None,
-                "6f1c4a52-0d7e-4b8a-9c3d-2e5f8a1b7c90",
-                False,
-                {"has_messaging_step": False, "channels": [], "kind": "automation"},
-            ),
-            ("push", None, None, True, {"has_messaging_step": True, "channels": ["push"], "kind": "messaging"}),
-        ]
-    )
-    @patch("posthog.event_usage.posthoganalytics.capture")
-    def test_created_and_activated_usage_events_carry_origin_product_entry_attempt_and_class(
-        self, _name, origin_product, entry_attempt_id, push, workflow_class, capture
-    ):
-        if push:
-            sync_template_to_db(_push_function_template())
-            provider = Integration.objects.create(team=self.team, kind="firebase", config={})
-            hog_flow, _ = self._create_hog_flow_with_action(
-                {
+    def _lifecycle_step(self, channel: str) -> tuple[str, dict[str, Any]]:
+        match channel:
+            case "email":
+                sync_template_to_db(_email_function_template())
+                inputs = _valid_email_inputs()
+                inputs["email"]["value"]["from"] = {"integrationId": self._email_sender(verified=True).id}
+                return "function_email", {"template_id": "template-email", "inputs": inputs}
+            case "sms":
+                sync_template_to_db(_sms_function_template())
+                account = Integration.objects.create(team=self.team, kind="twilio", config={})
+                return "function_sms", {
+                    "template_id": "template-twilio",
+                    "inputs": {
+                        "twilio_account": {"value": account.id},
+                        "from_number": {"value": "+15550100"},
+                        "to_number": {"value": "{person.properties.phone}"},
+                        "message": {"value": "Hi"},
+                    },
+                }
+            case "push":
+                sync_template_to_db(_push_function_template())
+                provider = Integration.objects.create(team=self.team, kind="firebase", config={})
+                return "function_push", {
                     "template_id": "template-native-push",
                     "inputs": {
                         "distinctId": {"value": "{event.distinct_id}"},
@@ -7547,25 +7554,50 @@ class TestHogFlowAPI(APIBaseTest):
                         "title": {"value": "Hi"},
                     },
                 }
-            )
-            hog_flow["actions"][1]["type"] = "function_push"
-        else:
-            hog_flow, _ = self._create_hog_flow_with_action(
-                {"template_id": "template-webhook", "inputs": {"url": {"value": "https://example.com"}}},
-            )
+            case _:
+                return "function", {
+                    "template_id": "template-webhook",
+                    "inputs": {"url": {"value": "https://example.com"}},
+                }
+
+    @parameterized.expand(
+        [
+            (
+                "broadcast",
+                "broadcasts",
+                None,
+                "webhook",
+                {"has_messaging_step": False, "channels": [], "kind": "broadcast"},
+            ),
+            (
+                "workflow",
+                None,
+                "6f1c4a52-0d7e-4b8a-9c3d-2e5f8a1b7c90",
+                "webhook",
+                {"has_messaging_step": False, "channels": [], "kind": "automation"},
+            ),
+            ("email", None, None, "email", {"has_messaging_step": True, "channels": ["email"], "kind": "messaging"}),
+            ("sms", None, None, "sms", {"has_messaging_step": True, "channels": ["sms"], "kind": "messaging"}),
+            ("push", None, None, "push", {"has_messaging_step": True, "channels": ["push"], "kind": "messaging"}),
+        ]
+    )
+    def test_created_and_activated_usage_events_carry_origin_product_entry_attempt_and_class(
+        self, _name, origin_product, entry_attempt_id, channel, workflow_class
+    ):
+        step_type, step_config = self._lifecycle_step(channel)
+        hog_flow, action = self._create_hog_flow_with_action(step_config)
+        action["type"] = step_type
         if origin_product:
             hog_flow["origin_product"] = origin_product
         if entry_attempt_id:
             hog_flow["entry_attempt_id"] = entry_attempt_id
         expected = {**workflow_class, "trigger_type": "event"}
-
-        def captured(event: str) -> list[dict]:
-            return [c.kwargs["properties"] for c in capture.call_args_list if c.kwargs.get("event") == event]
+        sink = self.enterContext(analytics_sink())
 
         response = self.client.post(f"/api/projects/{self.team.id}/hog_flows", hog_flow)
         assert response.status_code == 201, response.json()
 
-        created_events = captured("hog_flow_created")
+        created_events = sink.properties_of("hog_flow_created")
         assert len(created_events) == 1
         assert created_events[0]["origin_product"] == origin_product
         assert created_events[0]["entry_attempt_id"] == entry_attempt_id
@@ -7575,13 +7607,13 @@ class TestHogFlowAPI(APIBaseTest):
             f"/api/projects/{self.team.id}/hog_flows/{response.json()['id']}", {"status": "active"}
         )
         assert activated.status_code == 200, activated.json()
-        activated_events = captured("hog_flow_activated")
+        activated_events = sink.properties_of("hog_flow_activated")
         assert [event["entry_attempt_id"] for event in activated_events] == [entry_attempt_id]
         assert [{key: event.get(key) for key in expected} for event in activated_events] == [expected]
 
         response = self.client.delete(f"/api/projects/{self.team.id}/hog_flows/{response.json()['id']}")
         assert response.status_code == 204
-        assert len(captured("hog_flow_deleted")) == 1
+        assert len(sink.properties_of("hog_flow_deleted")) == 1
 
     @parameterized.expand(
         [
