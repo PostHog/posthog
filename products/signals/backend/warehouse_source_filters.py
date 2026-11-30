@@ -27,7 +27,7 @@ from products.signals.backend.source_filter_guard import (
     emitter_fields,
     physical_columns,
 )
-from products.signals.backend.source_filters import source_filters_flag_enabled
+from products.signals.backend.source_filters import SourceFilterValidation, source_filters_flag_enabled
 from products.warehouse_sources.backend.facade import api as warehouse_sources
 
 
@@ -148,3 +148,25 @@ def validate_source_filters(
             located.start, located.end = error.start, error.end
             raise located from error
     return saved
+
+
+def check_source_filters(
+    *, team: Team, user: User | None, source_product: str, source_type: str, raw: object
+) -> SourceFilterValidation:
+    """Whether filters could be saved, and why not, without saving them.
+
+    Raises `FilterValidationError("not_available")` when the source takes no filters.
+    """
+    try:
+        validate_source_filters(team=team, user=user, source_product=source_product, source_type=source_type, raw=raw)
+    except FilterValidationError as error:
+        if error.code == "not_available":
+            raise
+        return SourceFilterValidation(
+            catalog_version=None,
+            error=str(error),
+            error_code=error.code,
+            error_start=error.start,
+            error_end=error.end,
+        )
+    return SourceFilterValidation(catalog_version=None)

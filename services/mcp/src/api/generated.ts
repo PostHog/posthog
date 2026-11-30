@@ -125854,22 +125854,34 @@ export namespace Schemas {
       results: SourceFilterCatalog[];
     }
 
+    export type SourceFilterExpressionRequestFiltersPropertiesItem = { [key: string]: unknown };
+
+    /**
+     * Filters to try, as they would be saved in `config.filters`: an object with a `properties` list. A property is `{"type": "data_warehouse", "key": <field>, "operator": <operator>, "value": <value>}` or `{"type": "hogql", "key": <boolean HogQL expression>}`, over the fields that `inbox-source-filter-fields-list` returns. A record must pass every property. Send this or `expression`.
+     */
+    export type SourceFilterExpressionRequestFilters = {
+      /** @maxItems 20 */
+      properties: SourceFilterExpressionRequestFiltersPropertiesItem[];
+    };
+
     export interface SourceFilterExpressionRequest {
       /**
-         * Source product of the filter, as listed by `inbox-source-filter-catalogs-list`.
+         * Source product of the filter, as listed by `inbox-source-filter-fields-list`.
          * @maxLength 100
          */
       source_product: string;
       /**
-         * Source type of the filter, as listed by `inbox-source-filter-catalogs-list`.
+         * Source type of the filter, as listed by `inbox-source-filter-fields-list`.
          * @maxLength 100
          */
       source_type: string;
+      /** Filters to try, as they would be saved in `config.filters`: an object with a `properties` list. A property is `{"type": "data_warehouse", "key": <field>, "operator": <operator>, "value": <value>}` or `{"type": "hogql", "key": <boolean HogQL expression>}`, over the fields that `inbox-source-filter-fields-list` returns. A record must pass every property. Send this or `expression`. */
+      filters?: SourceFilterExpressionRequestFilters;
       /**
-         * Filter expression to try, as it would be saved in `config.hogql_filter`: a boolean expression over the fields `inbox-source-filter-catalogs-list` returns, for example `project_name = 'Core' AND assignee_id IS NULL`. An empty expression lets every record through.
+         * Filter expression to try, as it would be saved in `config.hogql_filter`: a boolean expression over the fields `inbox-source-filter-catalogs-list` returns, for example `project_name = 'Core' AND assignee_id IS NULL`. An empty expression lets every record through. Send this or `filters`.
          * @maxLength 16384
          */
-      expression: string;
+      expression?: string;
       /**
          * The source's record allowlist as it would be saved, to preview it before saving. For Linear issues, these are the Linear team ids saved in `config.linear_team_ids`. Omit it or pass null to use the saved allowlist, pass an empty list to read every team, or pass a list of non-empty ids (at most 100) to read only those. Sources without an allowlist ignore it.
          * @maxItems 100
@@ -125889,9 +125901,9 @@ export namespace Schemas {
     }
 
     /**
-     * Each catalog field's value for this record. A malformed value reads as null, or an empty array.
+     * The record's value for each field the filters read, or for each catalog field when the request sent an `expression`. Long values are cut short. A malformed value reads as null, or an empty array.
      */
-    export type SourceFilterPreviewRecordFieldValues = {[key: string]: string | number | string[] | null};
+    export type SourceFilterPreviewRecordFieldValues = {[key: string]: string | number | boolean | string[] | null};
 
     export interface SourceFilterPreviewRecord {
       /** The record's id in the source. */
@@ -125918,8 +125930,13 @@ export namespace Schemas {
       created_at: string | null;
       /** True when a field the expression uses holds a value that cannot be read, so the record never passes. */
       malformed: boolean;
-      /** Each catalog field's value for this record. A malformed value reads as null, or an empty array. */
+      /** The record's value for each field the filters read, or for each catalog field when the request sent an `expression`. Long values are cut short. A malformed value reads as null, or an empty array. */
       field_values: SourceFilterPreviewRecordFieldValues;
+      /**
+         * For a record that `filters` exclude, the 0-based positions in `filters.properties` of the properties the record does not pass. Null for a record that passes, and when the request sent an `expression`.
+         * @nullable
+         */
+      failed_properties: number[] | null;
       /**
          * For an excluded record, the conditions of the expression that the record does not pass, as written in the expression and in expression order. The conditions are the operands of a top-level AND, or the whole expression when it is one condition. A condition that reads a malformed value fails. Null for records that pass, and for every record when the expression's top level is OR or the expression has more than 8 conditions.
          * @nullable
@@ -125927,22 +125944,34 @@ export namespace Schemas {
       failed_conditions: string[] | null;
     }
 
+    export type SourceFilterPreviewRequestFiltersPropertiesItem = { [key: string]: unknown };
+
+    /**
+     * Filters to try, as they would be saved in `config.filters`: an object with a `properties` list. A property is `{"type": "data_warehouse", "key": <field>, "operator": <operator>, "value": <value>}` or `{"type": "hogql", "key": <boolean HogQL expression>}`, over the fields that `inbox-source-filter-fields-list` returns. A record must pass every property. Send this or `expression`.
+     */
+    export type SourceFilterPreviewRequestFilters = {
+      /** @maxItems 20 */
+      properties: SourceFilterPreviewRequestFiltersPropertiesItem[];
+    };
+
     export interface SourceFilterPreviewRequest {
       /**
-         * Source product of the filter, as listed by `inbox-source-filter-catalogs-list`.
+         * Source product of the filter, as listed by `inbox-source-filter-fields-list`.
          * @maxLength 100
          */
       source_product: string;
       /**
-         * Source type of the filter, as listed by `inbox-source-filter-catalogs-list`.
+         * Source type of the filter, as listed by `inbox-source-filter-fields-list`.
          * @maxLength 100
          */
       source_type: string;
+      /** Filters to try, as they would be saved in `config.filters`: an object with a `properties` list. A property is `{"type": "data_warehouse", "key": <field>, "operator": <operator>, "value": <value>}` or `{"type": "hogql", "key": <boolean HogQL expression>}`, over the fields that `inbox-source-filter-fields-list` returns. A record must pass every property. Send this or `expression`. */
+      filters?: SourceFilterPreviewRequestFilters;
       /**
-         * Filter expression to try, as it would be saved in `config.hogql_filter`: a boolean expression over the fields `inbox-source-filter-catalogs-list` returns, for example `project_name = 'Core' AND assignee_id IS NULL`. An empty expression lets every record through.
+         * Filter expression to try, as it would be saved in `config.hogql_filter`: a boolean expression over the fields `inbox-source-filter-catalogs-list` returns, for example `project_name = 'Core' AND assignee_id IS NULL`. An empty expression lets every record through. Send this or `filters`.
          * @maxLength 16384
          */
-      expression: string;
+      expression?: string;
       /**
          * The source's record allowlist as it would be saved, to preview it before saving. For Linear issues, these are the Linear team ids saved in `config.linear_team_ids`. Omit it or pass null to use the saved allowlist, pass an empty list to read every team, or pass a list of non-empty ids (at most 100) to read only those. Sources without an allowlist ignore it.
          * @maxItems 100
@@ -125990,7 +126019,7 @@ export namespace Schemas {
          * @nullable
          */
       error_end: number | null;
-      /** `ok` when the counts and records are filled in. `invalid_expression` when the expression cannot be saved. `not_connected` when the project has no syncing import for the source. `not_synced` when the import has not finished a first sync. `access_denied` when you cannot read the source's warehouse table. `incompatible_table` when the table does not have the columns the filter fields read. `query_failed` when the preview query did not run.
+      /** `ok` when the counts and records are filled in. `invalid_expression` when the filter cannot be saved. `not_connected` when the project has no syncing import for the source. `not_synced` when the import has not finished a first sync. `access_denied` when you cannot read the source's warehouse table. `incompatible_table` when the table does not have the columns the filter reads. `query_failed` when the preview query did not run.
        *
        * * `ok` - ok
        * * `invalid_expression` - invalid_expression
@@ -126005,8 +126034,11 @@ export namespace Schemas {
          * @nullable
          */
       error: string | null;
-      /** Catalog version the expression was checked against. */
-      catalog_version: number;
+      /**
+         * Catalog version an `expression` was checked against. Null for `filters`.
+         * @nullable
+         */
+      catalog_version: number | null;
       /** The preview reads records created in this many past days. */
       lookback_days: number;
       /** Records in the window that emission would read before the filter. Leaves out records that never become signals, such as Linear issues without a description. 0 unless `status` is `ok`. */
@@ -126039,10 +126071,13 @@ export namespace Schemas {
          * @nullable
          */
       error_end: number | null;
-      /** True when the expression can be saved as the source's filter. */
+      /** True when the filter can be saved on the source. */
       valid: boolean;
-      /** Catalog version the expression was checked against. */
-      catalog_version: number;
+      /**
+         * Catalog version an `expression` was checked against. Null for `filters`.
+         * @nullable
+         */
+      catalog_version: number | null;
       /**
          * Why the expression is invalid, as a message for people. Null when it is valid.
          * @nullable

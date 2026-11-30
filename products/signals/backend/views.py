@@ -408,7 +408,11 @@ from products.signals.backend.slack_notification_targets import (
 )
 from products.signals.backend.source_filter_fields import filterable_sources
 from products.signals.backend.source_filter_guard import COLUMN_OPERATORS, SOURCE_FILTER_FUNCTIONS
-from products.signals.backend.source_filter_preview import preview_source_filter, preview_supported
+from products.signals.backend.source_filter_preview import (
+    preview_source_filter,
+    preview_source_filters,
+    preview_supported,
+)
 from products.signals.backend.source_filters import SourceKey, validate_source_filter, writable_sources
 from products.signals.backend.source_issues import source_issues_by_report
 from products.signals.backend.source_suggestions import current_source_suggestion
@@ -459,6 +463,7 @@ from products.signals.backend.tracker_issues import tracker_issue_completion_loc
 from products.signals.backend.transition_credit import TransitionCredit, resolve_transition_credit
 from products.signals.backend.trial.policy import TrialPolicy
 from products.signals.backend.trial.service import TrialService
+from products.signals.backend.warehouse_source_filters import check_source_filters
 from products.tasks.backend.facade import api as tasks_facade
 from products.tasks.backend.facade.access import code_access_required_response, usage_limit_response
 from products.tasks.backend.facade.repo_selection_types import RepoSelectionResult
@@ -838,15 +843,18 @@ class SignalSourceConfigViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         throttle_classes=[SourceFilterPreviewBurstThrottle, SourceFilterPreviewSustainedThrottle],
     )
     def filter_preview(self, request: ValidatedRequest, **kwargs: Any) -> Response:
+        source = {
+            "team": self.team,
+            "user": cast(User, request.user),
+            "source_product": request.validated_data["source_product"],
+            "source_type": request.validated_data["source_type"],
+            "scope_ids": request.validated_data.get("scope_ids"),
+        }
         try:
-            preview = preview_source_filter(
-                team=self.team,
-                user=cast(User, request.user),
-                source_product=request.validated_data["source_product"],
-                source_type=request.validated_data["source_type"],
-                expression=request.validated_data["expression"],
-                scope_ids=request.validated_data.get("scope_ids"),
-            )
+            if "filters" in request.validated_data:
+                preview = preview_source_filters(**source, filters=request.validated_data["filters"])
+            else:
+                preview = preview_source_filter(**source, expression=request.validated_data["expression"])
         except FilterValidationError as error:
             raise serializers.ValidationError({"source_type": str(error)})
         return Response(SourceFilterPreviewResponseSerializer(preview).data)
@@ -869,13 +877,24 @@ class SignalSourceConfigViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         throttle_classes=[SourceFilterValidateBurstThrottle, SourceFilterValidateSustainedThrottle],
     )
     def filter_validate(self, request: ValidatedRequest, **kwargs: Any) -> Response:
+        source_product = request.validated_data["source_product"]
+        source_type = request.validated_data["source_type"]
         try:
-            validation = validate_source_filter(
-                organization_id=str(self.team.organization_id),
-                source_product=request.validated_data["source_product"],
-                source_type=request.validated_data["source_type"],
-                expression=request.validated_data["expression"],
-            )
+            if "filters" in request.validated_data:
+                validation = check_source_filters(
+                    team=self.team,
+                    user=cast(User, request.user),
+                    source_product=source_product,
+                    source_type=source_type,
+                    raw=request.validated_data["filters"],
+                )
+            else:
+                validation = validate_source_filter(
+                    organization_id=str(self.team.organization_id),
+                    source_product=source_product,
+                    source_type=source_type,
+                    expression=request.validated_data["expression"],
+                )
         except FilterValidationError as error:
             raise serializers.ValidationError({"source_type": str(error)})
         return Response(SourceFilterValidateResponseSerializer(validation).data)

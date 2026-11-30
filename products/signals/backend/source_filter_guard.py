@@ -15,7 +15,7 @@ from posthog.hogql.database.models import DatabaseField, ExpressionField, FieldO
 from posthog.hogql.errors import BaseHogQLError
 from posthog.hogql.parser import parse_expr
 from posthog.hogql.property import property_to_expr
-from posthog.hogql.visitor import CloningVisitor
+from posthog.hogql.visitor import CloningVisitor, clone_expr
 
 from posthog.dataclasses import frozen
 from posthog.models import Team
@@ -290,6 +290,8 @@ class SavedSourceFilters:
 class BoundSourceFilters:
     # True for a record that passes every property. A result of null counts as not passing.
     matches: ast.Expr
+    # One predicate per saved property, in the saved order, for a caller that explains an exclusion.
+    conditions: tuple[ast.Expr, ...]
     referenced_fields: frozenset[str]
 
 
@@ -426,6 +428,10 @@ class _FilterBinder(_LambdaScope):
         raise FilterValidationError("unknown_field", f"{name} is not a field or column of this source.", node)
 
 
+def _null_fails(predicate: ast.Expr) -> ast.Expr:
+    return ast.Call(name="ifNull", args=[predicate, ast.Constant(value=0)])
+
+
 def bind_source_filters(
     saved: SavedSourceFilters, fields: SourceFilterFields, *, team: Team, source_alias: str
 ) -> BoundSourceFilters:
@@ -459,6 +465,7 @@ def bind_source_filters(
         referenced_fields |= binder.referenced_fields
     combined = conditions[0] if len(conditions) == 1 else ast.And(exprs=conditions)
     return BoundSourceFilters(
-        matches=ast.Call(name="ifNull", args=[combined, ast.Constant(value=0)]),
+        matches=_null_fails(combined),
+        conditions=tuple(_null_fails(clone_expr(condition)) for condition in conditions),
         referenced_fields=frozenset(referenced_fields),
     )

@@ -23,6 +23,7 @@ function issue(number: number, title: string, hoursAgo: number, malformed = fals
         malformed,
         field_values: {},
         failed_conditions: null,
+        failed_properties: null,
     }
 }
 

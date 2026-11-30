@@ -43,6 +43,13 @@ _COLUMNS: dict[str, dict[str, str | bool]] = {
     "state": _STRING,
     "labels": _STRING,
 }
+# The columns the Linear emitter selects, which a `filters` preview reads so that it can run the emitter.
+_EMITTER_COLUMNS: dict[str, dict[str, str | bool]] = {
+    **_COLUMNS,
+    "number": _INTEGER,
+    "priority_label": _STRING,
+    "updated_at": _STRING,
+}
 _ALLOWED_TEAM = "linear-team-a"
 
 
@@ -70,6 +77,22 @@ def _issue(
         assignee,
         json.dumps({"type": state_type}),
         json.dumps({"nodes": [{"name": "bug"}]}),
+    ]
+
+
+def _emitted_issue(issue_id: str, **overrides: str | int | None) -> list[object]:
+    return [*_issue(issue_id, **overrides), 7, "High", timezone.now().isoformat()]  # type: ignore[arg-type]
+
+
+def _jira_issue(status_name: str) -> list[object]:
+    # Relative to the real clock, because the preview window is bounded by ClickHouse's own `now()`.
+    return [
+        "10001",
+        "ENG-1",
+        "https://jira.example.com/rest/api/3/issue/10001",
+        (timezone.now() - timedelta(days=1)).isoformat(),
+        timezone.now().isoformat(),
+        json.dumps({"summary": "Exports time out", "status": {"name": status_name}}),
     ]
 
 
@@ -154,6 +177,138 @@ class TestSourceFilterPreview(ClickhouseTestMixin, _LinearSourceFilterTest):
             "other-project": (False, ["project_name = 'Core'"]),
             "malformed": (True, ["project_name = 'Core'"]),
         }
+
+    def _filters_request(
+        self,
+        action: str,
+        *properties: dict[str, object],
+        source_product: str = "linear",
+        source_type: str = "issue",
+        **extra_body: object,
+    ) -> dict:
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/signals/source_configs/{action}/",
+            {
+                "source_product": source_product,
+                "source_type": source_type,
+                "filters": {"properties": list(properties)},
+                **extra_body,
+            },
+            format="json",
+        )
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        return response.json()
+
+    def test_property_filters_preview_counts_records_and_names_the_failed_properties(self) -> None:
+        self._linear_issues(
+            [
+                _emitted_issue("passes"),
+                _emitted_issue("assigned", assignee='{"id": "u1"}'),
+                _emitted_issue("other-project", project='{"id": "p2", "name": "Web"}'),
+                _emitted_issue("completed", state_type="completed"),
+                _emitted_issue("too-old", days_ago=10),
+            ],
+            columns=_EMITTER_COLUMNS,
+        )
+
+        preview = self._filters_request(
+            "filter_preview",
+            {"type": "hogql", "key": "JSONExtractString(project, 'name') = 'Core'"},
+            {"type": "data_warehouse", "key": "assignee", "operator": "is_not_set"},
+            {"type": "data_warehouse", "key": "priority", "operator": "lt", "value": 3},
+        )
+
+        assert preview["status"] == "ok", preview
+        assert (preview["total_count"], preview["passing_count"], preview["excluded_count"]) == (3, 1, 2)
+        [passing] = preview["passing"]
+        assert (passing["id"], passing["title"], passing["url"]) == (
+            "passes",
+            "Issue passes",
+            "https://linear.example.com/issue/passes",
+        )
+        assert passing["field_values"] == {"project": '{"id": "p1", "name": "Core"}', "assignee": None, "priority": 2}
+        assert passing["failed_properties"] is None
+        assert {record["id"]: record["failed_properties"] for record in preview["excluded"]} == {
+            "assigned": [1],
+            "other-project": [0],
+        }
+
+    def test_property_filters_preview_works_for_a_source_without_declared_record_columns(self) -> None:
+        create_synced_table_from_rows(
+            self.team,
+            source_type=ExternalDataSourceType.JIRA,
+            schema_name="issues",
+            table_name="jira_issues",
+            columns=dict.fromkeys(("id", "key", "self", "created", "updated", "fields"), _STRING),
+            rows=[_jira_issue("To Do"), _jira_issue("In Review")],
+            descriptions={},
+            test_bucket="test_signal_source_filters_preview_jira",
+        )
+
+        preview = self._filters_request(
+            "filter_preview",
+            {"type": "data_warehouse", "key": "status", "operator": "exact", "value": "To Do"},
+            source_product="jira",
+        )
+
+        assert preview["status"] == "ok", preview
+        assert (preview["passing_count"], preview["excluded_count"]) == (1, 1)
+        [passing] = preview["passing"]
+        assert (passing["id"], passing["title"], passing["field_values"]) == (
+            "10001",
+            "Exports time out",
+            {"status": "To Do"},
+        )
+
+    @parameterized.expand(
+        [
+            (
+                "refused_expression",
+                "id IN (SELECT id FROM events)",
+                True,
+                "invalid_expression",
+                "unsupported_expression",
+            ),
+            ("column_the_table_lacks", "estimate > 3", True, "incompatible_table", None),
+            ("no_linear_import", "priority < 3", False, "not_connected", None),
+        ]
+    )
+    def test_property_filters_preview_reports_why_it_has_no_records(
+        self, _name: str, expression: str, synced: bool, expected_status: str, expected_code: str | None
+    ) -> None:
+        if synced:
+            self._linear_issues([_emitted_issue("passes")], columns=_EMITTER_COLUMNS)
+
+        preview = self._filters_request("filter_preview", {"type": "hogql", "key": expression})
+
+        assert (preview["status"], preview["error_code"]) == (expected_status, expected_code)
+        assert (preview["total_count"], preview["passing"], preview["excluded"]) == (0, [], [])
+
+    @parameterized.expand(
+        [
+            ("valid", "priority < 3", True, None),
+            ("unknown_field", "category = 'Core'", False, "unknown_field"),
+        ]
+    )
+    def test_validate_checks_property_filters_like_a_save(
+        self, _name: str, expression: str, valid: bool, error_code: str | None
+    ) -> None:
+        validation = self._filters_request("filter_validate", {"type": "hogql", "key": expression})
+
+        assert (validation["valid"], validation["error_code"], validation["catalog_version"]) == (
+            valid,
+            error_code,
+            None,
+        )
+
+    def test_preview_takes_filters_or_an_expression_but_not_both(self) -> None:
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/signals/source_configs/filter_preview/",
+            {"source_product": "linear", "source_type": "issue", "expression": "", "filters": {"properties": []}},
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
 
     def test_preview_lists_failed_conditions_only_for_a_top_level_and(self) -> None:
         self._linear_issues([_issue("assigned", assignee='{"id": "u1"}')])

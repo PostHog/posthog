@@ -2,9 +2,27 @@
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "properties": {
         "expression": {
-            "description": "Filter expression to try, as it would be saved in `config.hogql_filter`: a boolean expression over the fields `inbox-source-filter-catalogs-list` returns, for example `project_name = 'Core' AND assignee_id IS NULL`. An empty expression lets every record through.",
+            "description": "Filter expression to try, as it would be saved in `config.hogql_filter`: a boolean expression over the fields `inbox-source-filter-catalogs-list` returns, for example `project_name = 'Core' AND assignee_id IS NULL`. An empty expression lets every record through. Send this or `filters`.",
             "maxLength": 16384,
             "type": "string"
+        },
+        "filters": {
+            "description": "Filters to try, as they would be saved in `config.filters`: an object with a `properties` list. A property is `{\"type\": \"data_warehouse\", \"key\": <field>, \"operator\": <operator>, \"value\": <value>}` or `{\"type\": \"hogql\", \"key\": <boolean HogQL expression>}`, over the fields that `inbox-source-filter-fields-list` returns. A record must pass every property. Send this or `expression`.",
+            "properties": {
+                "properties": {
+                    "items": {
+                        "additionalProperties": {},
+                        "propertyNames": {
+                            "type": "string"
+                        },
+                        "type": "object"
+                    },
+                    "maxItems": 20,
+                    "type": "array"
+                }
+            },
+            "required": ["properties"],
+            "type": "object"
         },
         "scope_ids": {
             "anyOf": [
@@ -23,16 +41,16 @@
             "description": "The source's record allowlist as it would be saved, to preview it before saving. For Linear issues, these are the Linear team ids saved in `config.linear_team_ids`. Omit it or pass null to use the saved allowlist, pass an empty list to read every team, or pass a list of non-empty ids (at most 100) to read only those. Sources without an allowlist ignore it."
         },
         "source_product": {
-            "description": "Source product of the filter, as listed by `inbox-source-filter-catalogs-list`.",
+            "description": "Source product of the filter, as listed by `inbox-source-filter-fields-list`.",
             "maxLength": 100,
             "type": "string"
         },
         "source_type": {
-            "description": "Source type of the filter, as listed by `inbox-source-filter-catalogs-list`.",
+            "description": "Source type of the filter, as listed by `inbox-source-filter-fields-list`.",
             "maxLength": 100,
             "type": "string"
         }
     },
-    "required": ["source_product", "source_type", "expression"],
+    "required": ["source_product", "source_type"],
     "type": "object"
 }

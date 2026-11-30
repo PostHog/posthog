@@ -107,6 +107,7 @@ from products.signals.backend.reviewer_rules import ReviewerRules
 from products.signals.backend.scout_harness.tags import slugify_tag
 from products.signals.backend.scout_harness.tools.report import is_self_improvement_title
 from products.signals.backend.source_filter_fields import SourceFilterFieldType
+from products.signals.backend.source_filter_guard import MAX_PROPERTIES
 from products.signals.backend.source_filter_preview import PREVIEW_MAX_CONDITIONS
 from products.signals.backend.source_filters import (
     SourceFilterPreviewStatus,
@@ -847,23 +848,51 @@ class SourceFilterFieldsResponseSerializer(serializers.Serializer):
 _SOURCE_FILTER_REQUEST_MAX_LENGTH = 16384
 
 
+_SOURCE_FILTERS_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "properties": {
+            "type": "array",
+            "maxItems": MAX_PROPERTIES,
+            "items": {"type": "object", "additionalProperties": True},
+        }
+    },
+    "required": ["properties"],
+}
+
+
+@extend_schema_field(_SOURCE_FILTERS_SCHEMA)
+class _SourceFiltersField(serializers.JSONField):
+    pass
+
+
 class SourceFilterExpressionRequestSerializer(serializers.Serializer):
     source_product = serializers.CharField(
         max_length=100,
-        help_text="Source product of the filter, as listed by `inbox-source-filter-catalogs-list`.",
+        help_text="Source product of the filter, as listed by `inbox-source-filter-fields-list`.",
     )
     source_type = serializers.CharField(
         max_length=100,
-        help_text="Source type of the filter, as listed by `inbox-source-filter-catalogs-list`.",
+        help_text="Source type of the filter, as listed by `inbox-source-filter-fields-list`.",
+    )
+    filters = _SourceFiltersField(
+        required=False,
+        help_text=(
+            "Filters to try, as they would be saved in `config.filters`: an object with a `properties` list. A "
+            'property is `{"type": "data_warehouse", "key": <field>, "operator": <operator>, "value": <value>}` or '
+            '`{"type": "hogql", "key": <boolean HogQL expression>}`, over the fields that '
+            "`inbox-source-filter-fields-list` returns. A record must pass every property. Send this or `expression`."
+        ),
     )
     expression = serializers.CharField(
+        required=False,
         allow_blank=True,
         trim_whitespace=False,
         max_length=_SOURCE_FILTER_REQUEST_MAX_LENGTH,
         help_text=(
             "Filter expression to try, as it would be saved in `config.hogql_filter`: a boolean expression over the "
             "fields `inbox-source-filter-catalogs-list` returns, for example `project_name = 'Core' AND assignee_id IS NULL`. "
-            "An empty expression lets every record through."
+            "An empty expression lets every record through. Send this or `filters`."
         ),
     )
     scope_ids = serializers.ListField(
@@ -880,6 +909,11 @@ class SourceFilterExpressionRequestSerializer(serializers.Serializer):
             f"(at most {SCOPE_IDS_MAX_COUNT}) to read only those. Sources without an allowlist ignore it."
         ),
     )
+
+    def validate(self, attrs: dict) -> dict:
+        if ("filters" in attrs) == ("expression" in attrs):
+            raise serializers.ValidationError("Send either filters or expression.")
+        return attrs
 
     def validate_scope_ids(self, value: list[str] | None) -> list[str] | None:
         if value is None:
@@ -899,7 +933,8 @@ class SourceFilterPreviewRequestSerializer(SourceFilterExpressionRequestSerializ
     {
         "oneOf": [
             {"type": "string"},
-            {"type": "integer"},
+            {"type": "number"},
+            {"type": "boolean"},
             {"type": "array", "items": {"type": "string"}},
         ],
         "nullable": True,
@@ -923,7 +958,18 @@ class SourceFilterPreviewRecordSerializer(serializers.Serializer):
     field_values = serializers.DictField(
         source="fields",
         child=_SourceFilterFieldValueField(),
-        help_text="Each catalog field's value for this record. A malformed value reads as null, or an empty array.",
+        help_text=(
+            "The record's value for each field the filters read, or for each catalog field when the request sent "
+            "an `expression`. Long values are cut short. A malformed value reads as null, or an empty array."
+        ),
+    )
+    failed_properties = serializers.ListField(
+        child=serializers.IntegerField(),
+        allow_null=True,
+        help_text=(
+            "For a record that `filters` exclude, the 0-based positions in `filters.properties` of the properties "
+            "the record does not pass. Null for a record that passes, and when the request sent an `expression`."
+        ),
     )
     failed_conditions = serializers.ListField(
         child=serializers.CharField(),
@@ -967,15 +1013,17 @@ class SourceFilterPreviewResponseSerializer(FilterExpressionErrorSerializer):
     status = serializers.ChoiceField(
         choices=SourceFilterPreviewStatus.choices,
         help_text=(
-            "`ok` when the counts and records are filled in. `invalid_expression` when the expression cannot be saved. "
+            "`ok` when the counts and records are filled in. `invalid_expression` when the filter cannot be saved. "
             "`not_connected` when the project has no syncing import for the source. `not_synced` when the import has "
             "not finished a first sync. `access_denied` when you cannot read the source's warehouse table. "
-            "`incompatible_table` when the table does not have the columns the filter fields read. "
+            "`incompatible_table` when the table does not have the columns the filter reads. "
             "`query_failed` when the preview query did not run."
         ),
     )
     error = serializers.CharField(allow_null=True, help_text="Why the status is not `ok`, when there is a reason.")
-    catalog_version = serializers.IntegerField(help_text="Catalog version the expression was checked against.")
+    catalog_version = serializers.IntegerField(
+        allow_null=True, help_text="Catalog version an `expression` was checked against. Null for `filters`."
+    )
     lookback_days = serializers.IntegerField(help_text="The preview reads records created in this many past days.")
     total_count = serializers.IntegerField(
         help_text=(
@@ -997,8 +1045,10 @@ class SourceFilterPreviewResponseSerializer(FilterExpressionErrorSerializer):
 
 
 class SourceFilterValidateResponseSerializer(FilterExpressionErrorSerializer):
-    valid = serializers.BooleanField(help_text="True when the expression can be saved as the source's filter.")
-    catalog_version = serializers.IntegerField(help_text="Catalog version the expression was checked against.")
+    valid = serializers.BooleanField(help_text="True when the filter can be saved on the source.")
+    catalog_version = serializers.IntegerField(
+        allow_null=True, help_text="Catalog version an `expression` was checked against. Null for `filters`."
+    )
     error = serializers.CharField(
         allow_null=True, help_text="Why the expression is invalid, as a message for people. Null when it is valid."
     )
