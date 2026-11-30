@@ -2017,7 +2017,7 @@ class TestLiquidValidationOnSave(SimpleTestCase):
             if expect_error:
                 with pytest.raises(ValidationError) as ctx:
                     validate_inputs(schema, inputs, context_extra={"get_team": lambda: SimpleNamespace(id=7)})
-                assert cast(dict, ctx.value.detail)["inputs"] == {"email": broken_liquid_error("subject")}
+                assert cast(dict, ctx.value.detail)["inputs"] == {"email": broken_liquid_error("subject", col=7)}
             else:
                 saved = validate_inputs(schema, inputs, context_extra={"get_team": lambda: SimpleNamespace(id=7)})
                 assert saved["email"]["value"]["subject"] == subject
@@ -2025,3 +2025,62 @@ class TestLiquidValidationOnSave(SimpleTestCase):
         [sent] = api.received
         assert "design" not in sent.values["email"]
         assert sent.values["email"]["subject"] == subject
+
+    def test_streaming_response_exceeding_save_deadline_aborts_closes_and_pauses(self) -> None:
+        closed = False
+
+        class TricklingResponse(requests.Response):
+            def __init__(self, clock: Any) -> None:
+                super().__init__()
+                self.status_code = 200
+                self._clock = clock
+
+            def iter_content(self, chunk_size: int | None = 1, decode_unicode: bool = False):
+                yield b'{"errors":'
+                self._clock.advance(6.0)
+                yield b'{"body":"late"}}'
+
+            def close(self) -> None:
+                nonlocal closed
+                closed = True
+
+        with fake_liquid_validate_api() as api, fake_monotonic_clock() as clock:
+            api.fail_next(TricklingResponse(clock))
+            with capture_logs() as logs:
+                saved = self._save()
+            assert saved["body"]["value"] == self.inputs["body"]["value"]
+            assert closed is True
+            assert [entry.get("reason") for entry in logs if entry.get("event") == "liquid_validation_skipped"] == [
+                "request_failed"
+            ]
+            # The 60-second pause is now active, so the next save skips without calling cdp-api.
+            self._save()
+            assert len(api.received) == 1
+
+    def test_streaming_response_exceeding_byte_limit_aborts_closes_and_pauses(self) -> None:
+        closed = False
+
+        class OversizedResponse(requests.Response):
+            def __init__(self) -> None:
+                super().__init__()
+                self.status_code = 200
+
+            def iter_content(self, chunk_size: int | None = 1, decode_unicode: bool = False):
+                for _ in range(40):
+                    yield b"x" * 8192
+
+            def close(self) -> None:
+                nonlocal closed
+                closed = True
+
+        with fake_liquid_validate_api() as api, fake_monotonic_clock():
+            api.fail_next(OversizedResponse())
+            with capture_logs() as logs:
+                saved = self._save()
+            assert saved["body"]["value"] == self.inputs["body"]["value"]
+            assert closed is True
+            assert [entry.get("reason") for entry in logs if entry.get("event") == "liquid_validation_skipped"] == [
+                "request_failed"
+            ]
+            self._save()
+            assert len(api.received) == 1

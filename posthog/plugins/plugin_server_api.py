@@ -1,6 +1,7 @@
 import re
 import json
 from datetime import timedelta
+from time import monotonic
 from typing import Any, Optional, Union
 
 import requests
@@ -291,17 +292,40 @@ CDP_LIQUID_VALIDATE_JWT_PURPOSE = ScopedServiceJwtPurpose(
 )
 
 
+LIQUID_VALIDATE_MAX_RESPONSE_BYTES = 256 * 1024
+
+
 def validate_liquid_templates(
-    team_id: int, values: dict[str, Any], *, timeout: float | tuple[float, float] = 2
+    team_id: int,
+    values: dict[str, Any],
+    *,
+    timeout: float | tuple[float, float] = 2,
+    deadline: float | None = None,
 ) -> requests.Response:
     """Parse the Liquid in each value with the plugin server's LiquidJS, which renders it at send time.
     A 200 maps each input key with a broken template to its error. Raises when the key is unset."""
-    return internal_requests.post(
+    response = internal_requests.post(
         CDP_API_URL + f"/api/projects/{team_id}/liquid/validate",
         json={"values": values},
         headers={"Authorization": f"Bearer {CDP_LIQUID_VALIDATE_JWT_PURPOSE.mint({'team_id': team_id})}"},
         timeout=timeout,
+        stream=True,
     )
+    if getattr(response, "_content", None) is False:
+        chunks: list[bytes] = []
+        total = 0
+        try:
+            for chunk in response.iter_content(chunk_size=8192):
+                if deadline is not None and monotonic() > deadline:
+                    raise requests.ReadTimeout("Liquid validation response exceeded deadline")
+                total += len(chunk)
+                if total > LIQUID_VALIDATE_MAX_RESPONSE_BYTES:
+                    raise requests.exceptions.ContentDecodingError("Liquid validation response exceeded byte limit")
+                chunks.append(chunk)
+            response._content = b"".join(chunks)
+        finally:
+            response.close()
+    return response
 
 
 WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_PURPOSE = ScopedServiceJwtPurpose(

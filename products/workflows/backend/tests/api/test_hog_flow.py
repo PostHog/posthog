@@ -485,6 +485,48 @@ class TestHogFlowAPI(APIBaseTest):
         assert response.status_code == 200, response.json()
         assert api.received == []
 
+    def test_live_edit_switching_hog_step_to_liquid_step_under_same_id_rejects_broken_liquid(self) -> None:
+        hog_template = deepcopy(webhook_template)
+        hog_template["id"] = "template-hog-message-test"
+        hog_template["inputs_schema"] = [
+            {"key": "body", "type": "string", "label": "Body", "required": True, "templating": "hog"}
+        ]
+        liquid_template = deepcopy(webhook_template)
+        liquid_template["id"] = "template-liquid-message-test"
+        liquid_template["inputs_schema"] = [
+            {"key": "body", "type": "string", "label": "Body", "required": True, "templating": "liquid"}
+        ]
+        sync_template_to_db(hog_template)
+        sync_template_to_db(liquid_template)
+
+        hog_flow, _ = self._create_hog_flow_with_action(
+            {
+                "template_id": "template-hog-message-test",
+                "inputs": {"body": {"value": BROKEN_LIQUID}},
+            }
+        )
+        flow = HogFlow.objects.create(
+            team=self.team,
+            name="Active Hog step",
+            status=HogFlow.State.ACTIVE,
+            trigger=hog_flow["actions"][0]["config"],
+            actions=hog_flow["actions"],
+            edges=hog_flow.get("edges", []),
+        )
+        switched_actions = json.loads(json.dumps(flow.actions))
+        switched_actions[1]["config"]["template_id"] = "template-liquid-message-test"
+        switched_actions[1]["config"]["inputs"]["body"] = {"value": BROKEN_LIQUID, "templating": "liquid"}
+
+        with fake_liquid_validate_api() as api:
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/hog_flows/{flow.id}",
+                {"actions": switched_actions},
+            )
+
+        assert response.status_code == 400, response.json()
+        assert broken_liquid_error() in response.json()["detail"]
+        assert [sent.values for sent in api.received] == [{"body": BROKEN_LIQUID}]
+
     @patch("products.workflows.backend.presentation.views.hog_flow.publish_resource_edited")
     def test_emits_resource_edited_on_create_and_update(self, mock_emit):
         hog_flow, _ = self._create_hog_flow_with_action(

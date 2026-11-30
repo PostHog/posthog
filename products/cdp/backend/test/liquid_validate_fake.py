@@ -14,14 +14,12 @@ import requests
 
 LIQUID_VALIDATE_KEY = "test-liquid-validate-key-for-hmac-sha256"
 BROKEN_LIQUID = "{% invalid %}"
-_BROKEN_DETAIL = 'tag "invalid" not found, line:1, col:1'
 _PLAIN_KEY = re.compile(r"^[A-Za-z_$][\w$]*$")
 
 
-def broken_liquid_error(path: str | None = None) -> str:
-    return (
-        f'Liquid template error at "{path}": {_BROKEN_DETAIL}' if path else f"Liquid template error: {_BROKEN_DETAIL}"
-    )
+def broken_liquid_error(path: str | None = None, *, line: int = 1, col: int = 1) -> str:
+    detail = f'tag "invalid" not found, line:{line}, col:{col}'
+    return f'Liquid template error at "{path}": {detail}' if path else f"Liquid template error: {detail}"
 
 
 BROKEN_LIQUID_ERROR = broken_liquid_error()
@@ -34,7 +32,7 @@ def cdp_response(status_code: int, body: Any) -> requests.Response:
     return response
 
 
-@dataclass
+@dataclass(frozen=True)
 class RecordedLiquidRequest:
     url: str
     values: dict[str, Any]
@@ -52,7 +50,13 @@ def _join_leaf_path(parent: str, key: str | int) -> str:
 
 def _find_broken_leaf_error(value: Any, path: str = "") -> str | None:
     if isinstance(value, str):
-        return broken_liquid_error(path or None) if BROKEN_LIQUID in value else None
+        offset = value.find(BROKEN_LIQUID)
+        if offset == -1:
+            return None
+        prefix = value[:offset]
+        line = prefix.count("\n") + 1
+        col = offset - prefix.rfind("\n")
+        return broken_liquid_error(path or None, line=line, col=col)
     if isinstance(value, list):
         for index, item in enumerate(value):
             error = _find_broken_leaf_error(item, _join_leaf_path(path, index))
@@ -67,7 +71,7 @@ def _find_broken_leaf_error(value: Any, path: str = "") -> str | None:
     return None
 
 
-@dataclass
+@dataclass(frozen=False)
 class FakeLiquidValidateApi:
     received: list[RecordedLiquidRequest] = field(default_factory=list)
     queued: list[Exception | requests.Response] = field(default_factory=list)
@@ -77,7 +81,13 @@ class FakeLiquidValidateApi:
         self.queued.append(outcome)
 
     def __call__(
-        self, url: str, *, json: dict, headers: dict, timeout: float | tuple[float, float]
+        self,
+        url: str,
+        *,
+        json: dict,
+        headers: dict,
+        timeout: float | tuple[float, float],
+        stream: bool = False,
     ) -> requests.Response:
         self.received.append(RecordedLiquidRequest(url, json["values"], headers["Authorization"]))
         if self.on_call is not None:
@@ -98,7 +108,7 @@ class FakeLiquidValidateApi:
 _clock_starts = itertools.count(start=-1_000_000_000, step=10_000)
 
 
-@dataclass
+@dataclass(frozen=False)
 class FakeMonotonicClock:
     now: float = field(default_factory=lambda: float(next(_clock_starts)))
 
@@ -128,6 +138,7 @@ def fake_liquid_validate_api(key_provisioned: bool = True) -> Iterator[FakeLiqui
 def fake_monotonic_clock() -> Iterator[FakeMonotonicClock]:
     clock = FakeMonotonicClock()
     with (
+        patch("posthog.plugins.plugin_server_api.monotonic", new=lambda: clock.now),
         patch("products.cdp.backend.validation.monotonic", new=lambda: clock.now),
         patch("products.workflows.backend.presentation.views.hog_flow.monotonic", new=lambda: clock.now),
     ):

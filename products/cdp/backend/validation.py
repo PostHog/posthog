@@ -1295,6 +1295,13 @@ def liquid_template_errors(
     if email_design_keys is None:
         email_design_keys = email_design_input_keys(inputs_schema)
     unchanged_live = context.get("unchanged_live_liquid_inputs") or {}
+    live_schema = context.get("unchanged_live_liquid_schema")
+    live_email_design_keys = email_design_input_keys(live_schema) if live_schema is not None else email_design_keys
+    live_secret_keys = {
+        str(live_entry["key"])
+        for live_entry in (live_schema if isinstance(live_schema, list) else [])
+        if isinstance(live_entry, dict) and live_entry.get("key") is not None and live_entry.get("secret")
+    }
     values: dict[str, Any] = {}
     for schema in inputs_schema:
         key = str(schema["key"])
@@ -1306,12 +1313,10 @@ def liquid_template_errors(
         val = _liquid_value_for_validation(key, item.get("value"), email_design_keys)
         live_item = unchanged_live.get(key)
         if (
-            isinstance(live_item, dict)
-            and (
-                live_item.get("templating") == "liquid"
-                or (live_item.get("templating") is None and schema.get("templating") == "liquid")
-            )
-            and _liquid_value_for_validation(key, live_item.get("value"), email_design_keys) == val
+            key not in live_secret_keys
+            and isinstance(live_item, dict)
+            and live_item.get("templating") == "liquid"
+            and _liquid_value_for_validation(key, live_item.get("value"), live_email_design_keys) == val
         ):
             continue
         values[key] = val
@@ -1340,6 +1345,7 @@ def liquid_template_errors(
             team_id,
             values,
             timeout=(LIQUID_VALIDATION_CONNECT_TIMEOUT_SECONDS, LIQUID_VALIDATION_READ_TIMEOUT_SECONDS),
+            deadline=deadline,
         )
     except (
         requests.ConnectionError,

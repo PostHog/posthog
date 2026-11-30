@@ -610,7 +610,6 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
 
         # Set some context variables that are used in the sub validators
         self.context["function_type"] = data["type"]
-        self.context["top_level_email_input_keys"] = email_design_input_keys(data.get("inputs_schema"))
         # Uncompilable filters only block saves that leave the function enabled - disabling or
         # deleting must stay possible even when e.g. the team's test account filters have since
         # gained a cohort that real-time filters can't evaluate. Coerce via BooleanField so
@@ -679,6 +678,7 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
                     data["description"] = data.get("description") or template.description
                     data["name"] = data.get("name") or template.name
 
+        self.context["top_level_email_input_keys"] = email_design_input_keys(data.get("inputs_schema"))
         return super().to_internal_value(data)
 
     # A legacy destination is only ever written by the plugin config migration. One created here would

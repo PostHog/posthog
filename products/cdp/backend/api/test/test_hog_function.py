@@ -1205,6 +1205,51 @@ class TestHogFunctionAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
         assert response.status_code == status.HTTP_201_CREATED, response.json()
         assert "design" not in api.received[0].values["message"]
 
+    def test_create_by_template_id_strips_mapping_email_design_using_template_schema(self) -> None:
+        HogFunctionTemplate.objects.create(
+            template_id="template-email-mapping-create-test",
+            sha="abcdef",
+            name="Email Mapping Create Template",
+            description="Template with top-level email input",
+            code="return inputs.message",
+            code_language="hog",
+            inputs_schema=[{"key": "message", "type": "email", "required": False}],
+            type="destination",
+            status="stable",
+            category=[],
+        )
+        with fake_liquid_validate_api() as api:
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/hog_functions/",
+                data={
+                    "type": "destination",
+                    "name": "Template email mapping",
+                    "template_id": "template-email-mapping-create-test",
+                    "enabled": True,
+                    "mappings": [
+                        {
+                            "name": "Mapping",
+                            "inputs_schema": [{"key": "message", "type": "email", "required": True}],
+                            "inputs": {
+                                "message": {
+                                    "value": {
+                                        "subject": "Hi {{ person.name }}",
+                                        "html": "<p>Hi</p>",
+                                        "text": "Hi",
+                                        "to": {"email": "a@example.com", "name": ""},
+                                        "from": {"email": "b@example.com", "name": "PH"},
+                                        "design": {"raw": BROKEN_LIQUID},
+                                    },
+                                    "templating": "liquid",
+                                }
+                            },
+                        }
+                    ],
+                },
+            )
+        assert response.status_code == status.HTTP_201_CREATED, response.json()
+        assert "design" not in api.received[0].values["message"]
+
     def test_never_sends_a_stored_secret_whose_key_the_schema_repeats(self) -> None:
         function = HogFunction.objects.create(
             team=self.team,

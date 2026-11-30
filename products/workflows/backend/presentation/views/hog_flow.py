@@ -2351,13 +2351,15 @@ class HogFlowActionSerializer(serializers.Serializer):
         )
 
     def _liquid_validation_context(self, action_id: Any) -> dict[str, Any]:
+        live_inputs, live_schema = (self.context.get("live_action_liquid_state") or {}).get(action_id, ({}, None))
         return {
             "get_team": self.context.get("get_team"),
             "skip_liquid_validation": self._should_skip_liquid_validation(),
             "_liquid_validation_deadline": self.context.setdefault(
                 "_liquid_validation_deadline", monotonic() + LIQUID_VALIDATION_SAVE_BUDGET_SECONDS
             ),
-            "unchanged_live_liquid_inputs": (self.context.get("live_action_liquid_inputs") or {}).get(action_id) or {},
+            "unchanged_live_liquid_inputs": live_inputs,
+            "unchanged_live_liquid_schema": live_schema,
             "workflow_id": str(
                 getattr(self.context.get("instance") or getattr(self.root, "instance", None), "id", "") or ""
             ),
@@ -4326,13 +4328,37 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
                 instance.status == HogFlowState.ACTIVE
                 and getattr(self.context.get("view"), "action", None) != "publish"
             ):
-                self.context["live_action_liquid_inputs"] = {
-                    action["id"]: (action.get("config") or {}).get("inputs") or {}
-                    for action in (instance.actions or [])
-                    if isinstance(action, dict)
-                    and action.get("id")
-                    and isinstance((action.get("config") or {}).get("inputs"), dict)
-                }
+                template_cache = self.context.setdefault("_hogflow_template_cache", {})
+                schema_cache = self.context.setdefault("_liquid_template_schema_cache", {})
+                live_state: dict[str, tuple[dict[str, Any], list[dict[str, Any]]]] = {}
+                for action in instance.actions or []:
+                    if not isinstance(action, dict) or not action.get("id"):
+                        continue
+                    config = action.get("config")
+                    if not isinstance(config, dict):
+                        continue
+                    inputs = config.get("inputs")
+                    if not isinstance(inputs, dict):
+                        continue
+                    action_type = action.get("type") or ""
+                    if action_type == SANDBOX_EMAIL_ACTION_TYPE:
+                        live_schema: list[dict[str, Any]] = [{"key": "email", "type": "native_email"}]
+                    elif "function" in action_type or (
+                        action_type == "trigger" and config.get("type") in ("webhook", "manual", "tracking_pixel")
+                    ):
+                        template_id = config.get("template_id") or _FIXED_TEMPLATE_IDS.get(action_type) or ""
+                        if template_id in template_cache:
+                            cached = template_cache[template_id]
+                            live_schema = list(cached.inputs_schema or []) if cached else []
+                        else:
+                            if template_id not in schema_cache:
+                                schema_cache[template_id] = get_function_template_schema(template_id)
+                            cached_schema = schema_cache[template_id]
+                            live_schema = list(cached_schema.inputs_schema or []) if cached_schema else []
+                    else:
+                        live_schema = []
+                    live_state[action["id"]] = (inputs, live_schema)
+                self.context["live_action_liquid_state"] = live_state
 
         # Warehouse-table triggers are row-scoped: step inputs may use the `{record.x}` alias for the
         # synced row. Flag it before child action validation so function-input compilation rewrites it.

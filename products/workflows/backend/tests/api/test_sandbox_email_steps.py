@@ -213,7 +213,7 @@ class TestSandboxEmailSteps(APIBaseTest):
         with _flag(True), _runtime(True), fake_liquid_validate_api() as api:
             active_broken = self.client.post(self._url(), _flow(broken_step, status="active"), format="json")
             assert active_broken.status_code == 400, active_broken.json()
-            assert broken_liquid_error("subject") in active_broken.json()["detail"]
+            assert broken_liquid_error("subject", col=4) in active_broken.json()["detail"]
 
             active_design_only = self.client.post(
                 self._url(), _flow(valid_with_broken_design, status="active"), format="json"
@@ -229,7 +229,7 @@ class TestSandboxEmailSteps(APIBaseTest):
                 f"{self._url()}/{draft_broken.json()['id']}", {"status": "active"}, format="json"
             )
             assert activated.status_code == 400, activated.json()
-            assert broken_liquid_error("subject") in activated.json()["detail"]
+            assert broken_liquid_error("subject", col=4) in activated.json()["detail"]
             assert len(api.received) == calls_before_activate + 1
 
             staged = self.client.patch(
@@ -253,7 +253,7 @@ class TestSandboxEmailSteps(APIBaseTest):
                 format="json",
             )
             assert published.status_code == 400, published.json()
-            assert broken_liquid_error("subject") in published.json()["detail"]
+            assert broken_liquid_error("subject", col=4) in published.json()["detail"]
             assert len(api.received) == calls_before_publish + 1
 
     def test_live_edit_renaming_another_step_does_not_reject_unchanged_legacy_sandbox_email(self) -> None:
