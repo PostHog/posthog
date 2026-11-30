@@ -114,6 +114,11 @@ Size ceiling (hard gate)
     reads the merge base's copy. git evaluates the text in a scratch repository. A
     CLI run that cannot read it exempts nothing; a hosted run that cannot evaluate
     it fails, which takes the safe path (full review, no approval, or escalation).
+  - A hosted review also deletes every nested `.gitattributes` in the checkout, so
+    a PR's `-diff` mark cannot make git count a text file as binary with no lines.
+    A CLI run diffs in the PR head checkout and keeps that limit: git reads the
+    head's `.gitattributes` for the diff. git 2.42's `--attr-source` would close
+    it, but the hosted worker ships git 2.39.
   │
   ▼
 Tier classification

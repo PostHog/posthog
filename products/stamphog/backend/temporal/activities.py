@@ -2595,8 +2595,10 @@ def _review_payload_command(issuer_paths: tuple[str, ...] = ()) -> str:
     file (a repo with no steering.md) must not leave the PR head's planted copy behind for the engine
     to load, any more than a missing policy.yml would. The issuer manifests the policy names are wiped
     the same way, so a manifest the default branch lacks leaves its attestation entry unusable rather
-    than read from the PR head. So is the root .gitattributes, so the size gate never reads the PR
-    head's linguist-generated marks.
+    than read from the PR head. So is every .gitattributes in the checkout, nested ones included, so
+    the size gate never reads the PR head's linguist-generated marks, and a PR head's `-diff` mark
+    cannot make git report a text file as binary, which would hide its lines from the size count and
+    its content from the reviewer.
 
     The engine and owners directories are wiped whole: the PR head's checkout may carry
     attacker-controlled files beside our engine (e.g. tools/pr-approval-agent/yaml.py), which Python
@@ -2615,6 +2617,7 @@ def _review_payload_command(issuer_paths: tuple[str, ...] = ()) -> str:
     no_symlinked_parents = " && ".join(f"test ! -L {shlex.quote(parent)}" for parent in parent_dirs)
     return (
         f"cd {repo_dir} && {no_symlinked_parents} && rm -f {policy_paths} && "
+        "find . -path ./.git -prune -o -name .gitattributes \\( -type f -o -type l \\) -exec rm -f {} + && "
         f"rm -rf {shlex.quote(_ENGINE_RELATIVE_DIR)} {shlex.quote(_OWNERS_RELATIVE_DIR)} && "
         f"tar -xzf {shlex.quote(STAMPHOG_SANDBOX_PAYLOAD_PATH)} --no-same-owner && "
         f"rm -f {shlex.quote(STAMPHOG_SANDBOX_PAYLOAD_PATH)}"
