@@ -382,6 +382,7 @@ class SeriesValuesRewrite:
 
     mode: RewriteMode
     build_on_miss: bool = True
+    served_features: frozenset[Feature] = frozenset(Feature)
     # A `time.monotonic()` value. No build starts after it, and no INSERT of a build runs past it.
     deadline: float | None = None
     today_start: datetime = field(
@@ -441,6 +442,8 @@ class _Rewriter(CloningVisitor):
         return node
 
     def _blocker(self, query: _CountQuery, team: Team, stored_until: datetime) -> Blocker | None:
+        if not query.features <= self.request.served_features:
+            return Blocker.FEATURE_NOT_SERVED
         modifiers = self.context.modifiers
         # Stored rows are UTC hours, so they only add up into local hours and days in a zone that is a
         # whole hour from UTC.
@@ -529,12 +532,18 @@ class _Rewriter(CloningVisitor):
 
 @contextmanager
 def rewriting_series_values(
-    mode: RewriteMode, *, wait_timeout_seconds: float | None = None, build_on_miss: bool = True
+    mode: RewriteMode,
+    *,
+    wait_timeout_seconds: float | None = None,
+    build_on_miss: bool = True,
+    served_features: frozenset[Feature] = frozenset(Feature),
 ) -> Iterator[SeriesValuesRewrite]:
     # One deadline for every build the caller's queries start, so together they cannot outlast its budget.
     deadline = None if wait_timeout_seconds is None else time.monotonic() + wait_timeout_seconds
-    request = SeriesValuesRewrite(mode=mode, deadline=deadline, build_on_miss=build_on_miss)
-    variant = series_values_cache_variant.set(f":series_values_{mode}")
+    request = SeriesValuesRewrite(
+        mode=mode, deadline=deadline, build_on_miss=build_on_miss, served_features=served_features
+    )
+    variant = series_values_cache_variant.set(f":series_values_{mode}:{','.join(sorted(served_features))}")
     token = hogql_select_rewrite.set(request.rewrite)
     try:
         yield request
@@ -544,9 +553,9 @@ def rewriting_series_values(
 
 
 @contextmanager
-def serving_ready_series_values() -> Iterator[Callable[[], bool]]:
+def serving_ready_series_values(features: frozenset[Feature]) -> Iterator[Callable[[], bool]]:
     """Yield a probe that reports whether a query in this scope read stored values."""
-    with rewriting_series_values("serve", build_on_miss=False) as request:
+    with rewriting_series_values("serve", build_on_miss=False, served_features=features) as request:
         yield lambda: bool(request.built)
 
 

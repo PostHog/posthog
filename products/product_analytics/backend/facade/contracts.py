@@ -89,6 +89,7 @@ class SeriesValuesBlocker(StrEnum):
     SAMPLING = "sampling"
     UNSUPPORTED_CLAUSE = "unsupported_clause"
     UNSUPPORTED_FILTER = "unsupported_filter"
+    FEATURE_NOT_SERVED = "feature_not_served"
     UNSUPPORTED_TIME_RANGE = "unsupported_time_range"
     TIMEZONE = "timezone"
     PROPERTY_ACCESS_RULES = "property_access_rules"

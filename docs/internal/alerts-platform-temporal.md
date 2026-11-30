@@ -590,9 +590,11 @@ The stored series values shadow, behind the `alerts-series-values-precompute` fl
 
 The independent `alerts-series-values-serve` flag lets a Trends alert use ready stored hours for its decision. The pilot covers single-series time charts and skips queries with explicit modifiers. The Trends rewrite checks the compiled count and filters, so an action that counts a single event can use the same stored hours as that event.
 
+The serve flag's payload is a JSON list of the kinds of filter that may decide a check, for example `["event_name"]`. The kinds are the `SeriesValuesFeature` values, which shadow comparisons record as `features`. A query serves from stored hours only when the list names every kind it uses. Otherwise the check reads events for that query, and the shadow can still compare it. A count of all events with no filter uses no kind, so it serves whenever the list names at least one kind. An empty list serves nothing. A missing payload, a payload that is not a list, or a list with an unknown kind also serves nothing, and checks log `series_values_serve_payload_invalid`.
+
 ClickHouse still reads the recent tail from events. A check with incomplete coverage uses its ordinary query without starting or waiting for a build. With both flags enabled, a fresh raw result can still warm the store through the shadow. A result served from stored hours or from the serving cache is excluded from shadow comparisons.
 
-Keep serving at 0% while collecting shadow parity and latency. Before enrolling an organization, verify the alert query user can SELECT the stored table. Returning serving to 0% switches checks back to the ordinary result cache on the next flag refresh.
+Keep serving at 0% while collecting shadow parity and latency. Before enrolling an organization, verify the alert query user can SELECT the stored table. Add a kind to the payload only after its match rate on the rollout dashboard's feature breakdown holds. The serving cache key includes the listed kinds, so removing a kind stops it from deciding checks on the next flag refresh, cached results included. Returning serving to 0% switches checks back to the ordinary result cache on the next flag refresh.
 
 1. Copy one internal team with `--team-id`, then a small sample with `--sample-percent`, for example 5. The sample is chosen by alert id, so a rerun copies the same alerts and a larger percentage only adds alerts.
 2. Watch the parallel run's ClickHouse cost in `query_log`: its `client_query_id` starts with `alerts-platform-insight:`.

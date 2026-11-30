@@ -2,6 +2,7 @@ from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from datetime import datetime
 from typing import Any
+from uuid import uuid4
 
 import time_machine
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin, _create_event, flush_persons_and_events
@@ -11,6 +12,7 @@ from django.test import SimpleTestCase, override_settings
 
 from clickhouse_driver.errors import ServerException
 from parameterized import parameterized
+from posthoganalytics.types import FeatureFlagResult
 from temporalio.exceptions import CancelledError
 
 from posthog.schema import TrendsQuery
@@ -19,6 +21,7 @@ from posthog.caching.insight_result import InsightResult
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.query_tagging import tags_context
 from posthog.errors import CHQueryErrorQueryWasCancelled
+from posthog.models.team import Team
 
 from products.actions.backend.facade.testing import create_action
 from products.alerts.backend.evaluation.dispatcher import check_alert_for_insight
@@ -29,6 +32,7 @@ from products.alerts.backend.evaluation.series_values_shadow import (
     SHADOW_BUILD_BUDGET_SECONDS,
     SHADOW_COMPARISON_EVENT,
     SHADOW_READ_MAX_SECONDS,
+    _served_features,
     collecting_shadow_comparisons,
     compare_precomputed_values,
     compare_series_values_shadow,
@@ -37,7 +41,11 @@ from products.alerts.backend.evaluation.series_values_shadow import (
 from products.alerts.backend.models.alert import AlertConfiguration, Threshold
 from products.alerts.backend.platform_source_cycle import QUERY_ID_PREFIX
 from products.analytics_platform.backend.models.preaggregation_job import PreaggregationJob
-from products.product_analytics.backend.facade.contracts import PrecomputedSeriesValues, SeriesValuesBuildError
+from products.product_analytics.backend.facade.contracts import (
+    PrecomputedSeriesValues,
+    SeriesValuesBuildError,
+    SeriesValuesFeature,
+)
 from products.product_analytics.backend.facade.models import Insight
 
 _NOW = "2024-01-15T12:00:00Z"
@@ -45,6 +53,7 @@ _SHADOW = "products.alerts.backend.evaluation.series_values_shadow"
 
 _THRESHOLD_DETECTOR = {"type": "threshold", "upper_bound": 100.0}
 _ZSCORE_DETECTOR = {"type": "zscore", "window": 24}
+_ALL_KINDS = tuple(kind.value for kind in SeriesValuesFeature)
 
 
 def _shadow_events(capture: MagicMock) -> list[dict[str, Any]]:
@@ -146,11 +155,19 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
             ),
         )
 
-    def _enrolled(self, *flags: str) -> Any:
+    @contextmanager
+    def _enrolled(self, *flags: str, served: tuple[str, ...] = _ALL_KINDS) -> Iterator[None]:
         enabled = flags or (SERIES_VALUES_PRECOMPUTE_FLAG,)
-        return patch(
-            f"{_SHADOW}.posthoganalytics.feature_enabled", side_effect=lambda key, *args, **kwargs: key in enabled
+        serve = FeatureFlagResult.from_value_and_payload(
+            SERIES_VALUES_SERVE_FLAG, SERIES_VALUES_SERVE_FLAG in enabled, list(served)
         )
+        with (
+            patch(
+                f"{_SHADOW}.posthoganalytics.feature_enabled", side_effect=lambda key, *args, **kwargs: key in enabled
+            ),
+            patch(f"{_SHADOW}.posthoganalytics.get_feature_flag_result", return_value=serve),
+        ):
+            yield
 
     def _jobs(self) -> int:
         return PreaggregationJob.objects.filter(team_id=self.team.pk).count()
@@ -261,13 +278,20 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
 
     @parameterized.expand(
         [
-            ("threshold", None, False),
-            ("detector", _THRESHOLD_DETECTOR, False),
-            ("single_event_action", None, True),
+            ("threshold", None, False, _ALL_KINDS, 203, False),
+            ("detector", _THRESHOLD_DETECTOR, False, _ALL_KINDS, 203, False),
+            ("single_event_action", None, True, _ALL_KINDS, 203, False),
+            ("kind_not_in_payload", None, False, (SeriesValuesFeature.EVENT_PROPERTY_FILTERS.value,), 3, True),
         ]
     )
     def test_serving_changes_the_alert_verdict_only_while_enrolled(
-        self, _name: str, detector: dict[str, Any] | None, use_action: bool
+        self,
+        _name: str,
+        detector: dict[str, Any] | None,
+        use_action: bool,
+        served_kinds: tuple[str, ...],
+        value: int,
+        shadowed: bool,
     ) -> None:
         alert = self._alert(detector=detector)
         self._shadowed_check(alert)
@@ -290,13 +314,12 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
             {"team_id": self.team.pk, "job_id": str(job.pk)},
         )
         with (
-            self._enrolled(SERIES_VALUES_SERVE_FLAG, SERIES_VALUES_PRECOMPUTE_FLAG),
+            self._enrolled(SERIES_VALUES_SERVE_FLAG, SERIES_VALUES_PRECOMPUTE_FLAG, served=served_kinds),
             patch(f"{_SHADOW}.posthoganalytics.capture") as capture,
         ):
-            served = _platform_check(alert)
-            assert _shadow_events(capture) == []
-        assert served.breaches
-        assert served.value == 203
+            checked = _platform_check(alert)
+            shadow_events = _shadow_events(capture)
+        assert (checked.value, bool(checked.breaches), bool(shadow_events)) == (value, value > 100, shadowed)
         raw, comparison = self._shadowed_check(alert)
         assert not raw.breaches
         assert raw.value == 3
@@ -542,6 +565,25 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
             self.assertRaises(CancelledError),
         ):
             _platform_check(alert)
+
+
+class TestServedFeatures(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("listed", ["event_name"], frozenset({SeriesValuesFeature.EVENT_NAME})),
+            ("missing", None, frozenset()),
+            ("not_a_list", {"event_name": True}, frozenset()),
+            ("unknown_kind", ["event_name", "event_names"], frozenset()),
+        ]
+    )
+    def test_only_a_readable_payload_serves(
+        self, _name: str, payload: object, served: frozenset[SeriesValuesFeature]
+    ) -> None:
+        team = Team(id=1, uuid=uuid4(), organization_id=uuid4())
+        flag = FeatureFlagResult.from_value_and_payload(SERIES_VALUES_SERVE_FLAG, True, payload)
+
+        with patch(f"{_SHADOW}.posthoganalytics.get_feature_flag_result", return_value=flag):
+            assert _served_features(team) == served
 
 
 class TestCompareClosedValues(SimpleTestCase):

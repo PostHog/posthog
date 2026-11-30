@@ -26,7 +26,11 @@ from posthog.tasks.alerts.trends import _has_breakdown
 from products.alerts.backend.evaluation.attempt_budget import attempt_outlasts
 from products.alerts.backend.evaluation.query_slot import QuerySlotFull
 from products.alerts.backend.models.alert import AlertConfiguration
-from products.product_analytics.backend.facade.contracts import PrecomputedSeriesValues, SeriesValuesUnavailable
+from products.product_analytics.backend.facade.contracts import (
+    PrecomputedSeriesValues,
+    SeriesValuesFeature,
+    SeriesValuesUnavailable,
+)
 from products.product_analytics.backend.facade.queries import (
     TrendsQueryRunner,
     precomputed_series_values,
@@ -61,29 +65,44 @@ class ShadowComparison:
     features: tuple[str, ...] = ()
 
 
-def _flag_enabled(team: Team, key: str) -> bool:
+def _read_flag[T](team: Team, key: str, read: Callable[..., T]) -> T | None:
     try:
-        return bool(
-            posthoganalytics.feature_enabled(
-                key,
-                str(team.uuid),
-                groups={
-                    "organization": str(team.organization_id),
-                    "project": str(team.id),
-                },
-                group_properties={
-                    "organization": {"id": str(team.organization_id)},
-                    "project": {"id": str(team.id), "uuid": str(team.uuid)},
-                },
-                only_evaluate_locally=True,
-                send_feature_flag_events=False,
-            )
+        return read(
+            key,
+            str(team.uuid),
+            groups={
+                "organization": str(team.organization_id),
+                "project": str(team.id),
+            },
+            group_properties={
+                "organization": {"id": str(team.organization_id)},
+                "project": {"id": str(team.id), "uuid": str(team.uuid)},
+            },
+            only_evaluate_locally=True,
+            send_feature_flag_events=False,
         )
     except _CANCELLATION:
         raise
     except Exception as err:
         capture_exception(err, {"feature": "alerts", "phase": "series_values_flag_check", "team_id": team.pk})
-        return False
+        return None
+
+
+def _flag_enabled(team: Team, key: str) -> bool:
+    return bool(_read_flag(team, key, posthoganalytics.feature_enabled))
+
+
+def _served_features(team: Team) -> frozenset[SeriesValuesFeature]:
+    result = _read_flag(team, SERIES_VALUES_SERVE_FLAG, posthoganalytics.get_feature_flag_result)
+    if result is None or not result.enabled:
+        return frozenset()
+    try:
+        if not isinstance(result.payload, list):
+            raise TypeError("the payload is not a list")
+        return frozenset(SeriesValuesFeature(kind) for kind in result.payload)
+    except (TypeError, ValueError):
+        logger.warning("series_values_serve_payload_invalid", team_id=team.pk, payload=result.payload)
+        return frozenset()
 
 
 def _shadow_covers_result_shape(query: TrendsQuery) -> bool:
@@ -121,12 +140,8 @@ def calculate_alert_trends(
     if alert is None:
         return calculate()
 
-    if (
-        not query.modifiers
-        and _shadow_covers_result_shape(query)
-        and _flag_enabled(alert.team, SERIES_VALUES_SERVE_FLAG)
-    ):
-        with serving_ready_series_values() as used_stored_values:
+    if not query.modifiers and _shadow_covers_result_shape(query) and (served_features := _served_features(alert.team)):
+        with serving_ready_series_values(served_features) as used_stored_values:
             result = calculate()
             # A serving-cache hit may also contain stored values. Neither is an independent shadow baseline.
             if used_stored_values() or result.is_cached:
