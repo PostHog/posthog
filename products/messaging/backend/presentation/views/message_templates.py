@@ -75,6 +75,7 @@ from products.messaging.backend.facade.templates import (
     MessageTemplateMissing,
     MessageTemplateRow,
     create_template,
+    drop_stale_email_document,
     edit_template_content,
     get_template,
     list_basic_templates,
@@ -82,7 +83,6 @@ from products.messaging.backend.facade.templates import (
     save_template_draft,
     team_category_id,
     update_template,
-    without_stale_email_document,
 )
 from products.messaging.backend.facade.transactional_email import (
     SENDER_ADDRESS_MAX_LENGTH,
@@ -508,9 +508,9 @@ class MessageTemplateSerializer(serializers.Serializer):
         if email and email.get("from") and (error := sender_address_error(self.context["team_id"], email["from"])):
             raise serializers.ValidationError({"content": {"email": {"from": {"email": error}}}})
         if email and email.get("design"):
-            previous_email = (getattr(self.instance, "content", None) or {}).get("email")
-            email = without_stale_email_document(email, previous_email)
-            data["content"]["email"] = email
+            stored_email = (getattr(self.instance, "content", None) or {}).get("email")
+            previous_email = stored_email if isinstance(stored_email, dict) else None
+            drop_stale_email_document(email, previous_email)
         # Programmatically authored templates often supply html without a design, which the
         # visual editor can't open. Wrap the html in a single custom HTML block; the stored
         # html stays untouched, so nothing about the sent email changes.
