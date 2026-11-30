@@ -62,7 +62,11 @@ export function QuillServiceAccountPage(props: ServiceAccountLogicProps): JSX.El
                 header: 'Access',
                 cell: ({ row: { original: key } }) => (
                     <div className="flex flex-col gap-2">
-                        <QuillTagList tags={[...key.scopes]} />
+                        <QuillTagList
+                            tags={[...key.scopes].sort(
+                                (a, b) => Number(b.endsWith(':write')) - Number(a.endsWith(':write'))
+                            )}
+                        />
                         <Text size="xs" variant="muted">
                             {key.scoped_organizations?.length &&
                             !key.scoped_organizations.includes(props.organizationId)

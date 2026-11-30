@@ -6,6 +6,7 @@ import { LemonBanner, LemonButton, LemonSkeleton, LemonTable, LemonTag } from '@
 import { TZLabel } from 'lib/components/TZLabel'
 import { IconKey } from 'lib/lemon-ui/icons'
 import { organizationLogic } from 'scenes/organizationLogic'
+import { TagList } from 'scenes/settings/user/TagList'
 import { urls } from 'scenes/urls'
 
 import type { ServiceAccountAPIKeyApi } from '~/generated/core/api.schemas'
@@ -113,11 +114,12 @@ export function ServiceAccountPage(props: ServiceAccountLogicProps): JSX.Element
                                         key: 'scopes',
                                         render: (_, key) => (
                                             <div className="flex flex-col gap-2">
-                                                <div className="flex flex-wrap gap-1">
-                                                    {key.scopes.map((scope) => (
-                                                        <LemonTag key={scope}>{scope}</LemonTag>
-                                                    ))}
-                                                </div>
+                                                <TagList
+                                                    tags={[...key.scopes].sort(
+                                                        (a, b) =>
+                                                            Number(b.endsWith(':write')) - Number(a.endsWith(':write'))
+                                                    )}
+                                                />
                                                 <span className="text-muted text-xs">
                                                     {key.scoped_organizations?.length &&
                                                     !key.scoped_organizations.includes(props.organizationId)
