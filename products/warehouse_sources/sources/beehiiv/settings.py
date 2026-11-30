@@ -31,8 +31,8 @@ class BeehiivEndpointConfig:
     incremental_fields: list[IncrementalField] = field(default_factory=list)
     default_incremental_field: str | None = None
     page_size: int = PAGE_SIZE
-    # Fan-out resume state lists every finished parent, so only fan-outs with few parents and
-    # large children opt in.
+    # Saves the parent listing position and the child cursor, so an interrupted fan-out continues
+    # where it stopped instead of reading every parent again.
     resume_fanout: bool = False
 
 
@@ -106,7 +106,6 @@ _TOP_LEVEL_ENDPOINTS: dict[str, BeehiivEndpointConfig] = {
         path=f"/publications/{PUBLICATION_PATH_PLACEHOLDER}/paid_recommendations/partnerships",
         pagination="cursor",
         partition_key="created_at",
-        sort_mode="asc",
         params={"order_by": "created", "direction": "asc"},
     ),
     "Polls": BeehiivEndpointConfig(

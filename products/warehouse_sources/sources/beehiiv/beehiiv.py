@@ -31,7 +31,9 @@ REQUEST_TIMEOUT_SECONDS = 30.0
 @dataclasses.dataclass(frozen=False)
 class BeehiivResumeConfig:
     # Opaque paginator snapshot: `{"cursor": ...}` for cursor endpoints, `{"page": ...}` for
-    # paged ones. The manager is namespaced per endpoint so the two shapes can't cross over.
+    # paged ones, and the framework's fan-out state (finished parents, parent position, child
+    # cursor) for resumable fan-outs. The manager is namespaced per endpoint so the shapes can't
+    # cross over.
     paginator_state: dict[str, Any]
 
 
@@ -131,6 +133,7 @@ def beehiiv_source(
                 child_params_extra=endpoint_config.params,
                 resume_hook=save_checkpoint if resume_fanout else None,
                 initial_paginator_state=initial_paginator_state if resume_fanout else None,
+                resume_parent_pagination=resume_fanout,
             ),
         )
         return _source_response(endpoint, items)
