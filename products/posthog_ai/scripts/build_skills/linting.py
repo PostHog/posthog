@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -14,7 +15,9 @@ from . import (
     reference_links,
     rendering,
     reserved_names,
+    skill_audience,
     skill_manifest,
+    skill_size,
     source_files,
     tool_references,
 )
@@ -29,6 +32,7 @@ class SkillLinter:
     - Jinja2 syntax validation via parse-only (all .j2 files)
     - Frontmatter validation for product and project skill entry points
     - Tool/skill reference validation in markdown (against the MCP schema registries)
+    - Every product skill states its audience, and the MCP served-skills file matches the skill headers
     """
 
     def __init__(self, repo_root: Path, skills: list[skill_manifest.DiscoveredSkill]) -> None:
@@ -42,6 +46,8 @@ class SkillLinter:
     def run(self) -> bool:
         """Run every check and report. Returns True if all checks pass."""
         self._check_names()
+        self.errors.extend(skill_audience._check_skill_audience(self.repo_root, self.skills))
+        self._warn_about_large_served_skills()
         tool_names = tool_references._load_mcp_tool_names(self.repo_root)
         if tool_names is None:
             print("WARNING: MCP schema registries not found; skipping tool reference checks.", file=sys.stderr)
@@ -57,6 +63,20 @@ class SkillLinter:
         # heuristic that can misfire on prose.
         tool_references._emit_reference_findings(self.findings)
         return self._report()
+
+    def _warn_about_large_served_skills(self) -> None:
+        """Advisory only. `learn` loads a served skill's SKILL.md into a customer agent's context in one piece."""
+        for skill in self.skills:
+            if not skill_audience._is_served(skill):
+                continue
+            warning = skill_size.size_warning(skill_size.measure_entry(skill.source_file))
+            if warning is None:
+                continue
+            label = self._label(skill.source_file)
+            if os.environ.get("GITHUB_ACTIONS") == "true":
+                print(f"::warning file={label},line=1,title=Large served skill::{warning}")
+            else:
+                print(f"{label}: warning: {warning}", file=sys.stderr)
 
     def _label(self, path: Path) -> str:
         return str(path.relative_to(self.repo_root))
