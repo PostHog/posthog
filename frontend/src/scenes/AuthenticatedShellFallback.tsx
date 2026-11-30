@@ -3,8 +3,7 @@ import { useEffect, useState } from 'react'
 import { LemonButton } from 'lib/lemon-ui/LemonButton'
 import { Spinner } from 'lib/lemon-ui/Spinner/Spinner'
 
-import { TodayAppSkeleton } from '~/layout/today/skeleton/TodayAppSkeleton'
-import { todayBootSkeletonLayout } from '~/layout/today/todayBootLayout'
+import { TodayBootFallback } from '~/layout/today/skeleton/TodayBootFallback'
 
 // After this long the shell is almost certainly stuck (a stale-deploy chunk that
 // never resolves), so explain the wait and offer a reload.
@@ -23,14 +22,13 @@ const RETRY_PROMPT_DELAY_MS = 8000
  */
 export function AuthenticatedShellFallback({ showSpinner }: { showSpinner: boolean }): JSX.Element {
     const [showRetryPrompt, setShowRetryPrompt] = useState(false)
-    const [todayLayout] = useState(todayBootSkeletonLayout)
 
     useEffect(() => {
         const retryTimer = window.setTimeout(() => setShowRetryPrompt(true), RETRY_PROMPT_DELAY_MS)
         return () => clearTimeout(retryTimer)
     }, [])
 
-    const retryPrompt = showRetryPrompt && (
+    const retryPrompt = showRetryPrompt ? (
         <>
             <p className="max-w-100 text-secondary">
                 PostHog is taking longer than usual to load. This can happen right after a new version ships.
@@ -43,16 +41,17 @@ export function AuthenticatedShellFallback({ showSpinner }: { showSpinner: boole
                 Reload
             </LemonButton>
         </>
-    )
-
-    if (todayLayout) {
-        return <TodayAppSkeleton layout={todayLayout} notice={retryPrompt || undefined} />
-    }
+    ) : null
 
     return (
-        <div className="h-screen bg-primary flex flex-col items-center justify-center gap-3 text-center p-4">
-            {showSpinner && <Spinner className="text-5xl" />}
-            {retryPrompt}
-        </div>
+        <TodayBootFallback
+            notice={retryPrompt}
+            fallback={
+                <div className="h-screen bg-primary flex flex-col items-center justify-center gap-3 text-center p-4">
+                    {showSpinner && <Spinner className="text-5xl" />}
+                    {retryPrompt}
+                </div>
+            }
+        />
     )
 }

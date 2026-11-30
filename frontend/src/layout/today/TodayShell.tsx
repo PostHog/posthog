@@ -1,3 +1,4 @@
+import './TodayFrame.scss'
 import './TodayShell.scss'
 
 import { useActions, useMountedLogic, useValues } from 'kea'

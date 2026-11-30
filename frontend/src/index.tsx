@@ -9,8 +9,7 @@ import { markBootPhase } from 'lib/utils/bootTiming'
 import { applyDeferredAppContext, watchEarlyUserContextReads } from 'lib/utils/deferredAppContext'
 import { retryBootImport } from 'lib/utils/retryImport'
 
-import { TodayAppSkeleton } from '~/layout/today/skeleton/TodayAppSkeleton'
-import { todayBootSkeletonLayout } from '~/layout/today/todayBootLayout'
+import { TodayBootFallback } from '~/layout/today/skeleton/TodayBootFallback'
 
 import { RootErrorBoundary } from './RootErrorBoundary'
 import { ChunkLoadErrorBoundary } from './scenes/ChunkLoadErrorBoundary'
@@ -68,25 +67,23 @@ function getAppRoot(): Root | null {
     return (window.__posthogAppRoot ??= createRoot(rootElement))
 }
 
-const todayBootLayout = todayBootSkeletonLayout()
-
-function BootFallback(): JSX.Element {
-    return todayBootLayout ? (
-        <TodayAppSkeleton layout={todayBootLayout} />
-    ) : (
-        <div className="Preloader" role="status" aria-label="Loading PostHog">
-            <div className="Preloader__inner" />
-        </div>
-    )
-}
-
 function renderApp(): void {
     getAppRoot()?.render(
         <RootErrorBoundary>
             {/* Auto-reloads once on a chunk-load failure (stale deploy). Repeated or non-chunk
                 errors bubble to RootErrorBoundary, which reports them and shows the failure UI. */}
             <ChunkLoadErrorBoundary>
-                <Suspense fallback={<BootFallback />}>
+                <Suspense
+                    fallback={
+                        <TodayBootFallback
+                            fallback={
+                                <div className="Preloader" role="status" aria-label="Loading PostHog">
+                                    <div className="Preloader__inner" />
+                                </div>
+                            }
+                        />
+                    }
+                >
                     <App />
                 </Suspense>
             </ChunkLoadErrorBoundary>

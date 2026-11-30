@@ -7,7 +7,6 @@ const meta: Meta<typeof TodayAppSkeleton> = {
     component: TodayAppSkeleton,
     parameters: {
         layout: 'fullscreen',
-        testOptions: { snapshotBrowsers: [] },
     },
 }
 export default meta

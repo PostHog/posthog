@@ -57,7 +57,7 @@ export function railPanesThatFit(
 }
 
 export function TodayRail(): JSX.Element {
-    const { activePane, effectivePhaiView, featureFlags, mobileLayout, sidebarVisible, sidebarWidth } =
+    const { activePane, dockedSidebarWidth, effectivePhaiView, featureFlags, sidebarVisible } =
         useValues(todayShellLogic)
     const { clickRailPane } = useActions(todayShellLogic)
     const { tourActive } = useValues(todayTourLogic)
@@ -85,9 +85,9 @@ export function TodayRail(): JSX.Element {
         writeTodayBootLayout({
             railTiles: visiblePanes.length,
             footTile: footPaneShown,
-            sidebarWidth: sidebarVisible && !mobileLayout ? sidebarWidth : 0,
+            sidebarWidth: dockedSidebarWidth,
         })
-    }, [visiblePanes.length, footPaneShown, sidebarVisible, mobileLayout, sidebarWidth])
+    }, [visiblePanes.length, footPaneShown, dockedSidebarWidth])
 
     const renderTile = (pane: TodayRailPane): JSX.Element => {
         const tile = (

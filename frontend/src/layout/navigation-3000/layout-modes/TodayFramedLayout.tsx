@@ -1,5 +1,5 @@
 // The grid loads with the layout, not with the lazy shell: without it the content fills the window, then jumps.
-import '~/layout/today/TodayShell.scss'
+import '~/layout/today/TodayFrame.scss'
 
 import { useValues } from 'kea'
 import { CSSProperties, ReactNode, Suspense, useMemo, useState } from 'react'
@@ -11,9 +11,8 @@ import { SceneConfig } from 'scenes/sceneTypes'
 import { navigationLogic } from '../../navigation/navigationLogic'
 import { panelLayoutLogic } from '../../panel-layout/panelLayoutLogic'
 import { SceneLoadingFallbackContext } from '../../scenes/sceneLoadingFallbackContext'
-import { TodayRailSkeleton } from '../../today/skeleton/TodayRailSkeleton'
 import { TodaySceneSkeleton } from '../../today/skeleton/TodaySceneSkeleton'
-import { TodaySidebarSkeleton } from '../../today/skeleton/TodaySidebarSkeleton'
+import { TodayShellSkeleton } from '../../today/skeleton/TodayShellSkeleton'
 import { TodayTopBarSkeleton } from '../../today/skeleton/TodayTopBarSkeleton'
 import { TODAY_BOOT_LAYOUT_DEFAULT, readTodayBootLayout } from '../../today/todayBootLayout'
 import { todayShellLogic } from '../../today/todayShellLogic'
@@ -40,7 +39,7 @@ export function TodayFramedLayout({
 }): JSX.Element {
     const { mobileLayout } = useValues(navigationLogic)
     const { isLayoutNavCollapsed, navbarWidth, sidePanelWidth } = useValues(panelLayoutLogic)
-    const { leftNavWidth, onAiPage, sidebarVisible, sidebarWidth } = useValues(todayShellLogic)
+    const { dockedSidebarWidth, leftNavWidth, onAiPage, sidebarVisible } = useValues(todayShellLogic)
     const [railShape] = useState(() => readTodayBootLayout() ?? TODAY_BOOT_LAYOUT_DEFAULT)
 
     const drawerOpen = mobileLayout && sidebarVisible
@@ -73,16 +72,11 @@ export function TodayFramedLayout({
             </Suspense>
             <Suspense
                 fallback={
-                    <div className="TodayShell left-nav">
-                        <TodayRailSkeleton
-                            className="TodayShell__rail"
-                            tiles={railShape.railTiles}
-                            footTile={railShape.footTile}
-                        />
-                        {sidebarVisible && !mobileLayout && (
-                            <TodaySidebarSkeleton className="[grid-area:left]" width={sidebarWidth} />
-                        )}
-                    </div>
+                    <TodayShellSkeleton
+                        railTiles={railShape.railTiles}
+                        footTile={railShape.footTile}
+                        sidebarWidth={dockedSidebarWidth}
+                    />
                 }
             >
                 <TodayShell className="left-nav" />
