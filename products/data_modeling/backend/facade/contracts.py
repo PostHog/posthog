@@ -564,6 +564,12 @@ class IncrementalState:
     last_run_mode: Optional[str] = None
     has_incremental_history: bool = False
     table_uri: Optional[str] = None
+    # Set while a first build runs in windows, so a retry that finds the saved watermark knows it is
+    # finishing that build and not running an ordinary update.
+    first_build_in_progress: bool = False
+    # An integer key has no "now" to stop at, so an integer first build saves its end and span.
+    backfill_until: Optional[int] = None
+    backfill_span: Optional[int] = None
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True, slots=True)

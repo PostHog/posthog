@@ -17,7 +17,7 @@ import json
 import hashlib
 from collections.abc import Callable
 from datetime import date, datetime, timedelta
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from django.db import transaction
 
@@ -30,9 +30,14 @@ from products.data_modeling.backend.facade.contracts import (
     IncrementalState,
 )
 
+if TYPE_CHECKING:
+    from products.data_modeling.backend.models.datawarehouse_saved_query import DataWarehouseSavedQuery
+
 # Guards against a config that would make every run re-read most of history. Any larger window
 # is better served by a full refresh, which at least produces a table with no stale rows.
 MAX_LOOKBACK_SECONDS = 60 * 60 * 24 * 30
+
+FIRST_BUILD_STATE_KEYS = ("first_build_in_progress", "backfill_until", "backfill_span")
 
 # The incremental_state key under which the managed warehouse's Trino shadow keeps its own progress.
 TRINO_INCREMENTAL_SCOPE = "trino"
@@ -88,6 +93,9 @@ def get_incremental_state(saved_query, *, scope: Optional[str] = None) -> Increm
         last_run_mode=raw.get("last_run_mode"),
         has_incremental_history=raw.get("has_incremental_history") is True,
         table_uri=raw.get("table_uri"),
+        first_build_in_progress=raw.get("first_build_in_progress") is True,
+        backfill_until=raw.get("backfill_until"),
+        backfill_span=raw.get("backfill_span"),
     )
 
 
@@ -261,6 +269,41 @@ def clear_incremental_state(saved_query, *, scope: Optional[str] = None) -> None
         target.pop("watermark", None)
         target.pop("watermark_type", None)
         target.pop("definition_fingerprint", None)
+        for key in FIRST_BUILD_STATE_KEYS:
+            target.pop(key, None)
+        locked.incremental_state = state
+        locked.save(update_fields=["incremental_state"])
+    saved_query.incremental_state = state
+
+
+def start_first_build(
+    saved_query: "DataWarehouseSavedQuery", *, backfill_until: Optional[int] = None, backfill_span: Optional[int] = None
+) -> None:
+    """Both backfill fields are always written, so a temporal build clears a range an earlier
+    integer build left behind."""
+
+    def mark(state: dict[str, Any]) -> None:
+        state["first_build_in_progress"] = True
+        state["backfill_until"] = backfill_until
+        state["backfill_span"] = backfill_span
+
+    _mutate_state(saved_query, mark)
+
+
+def finish_first_build(saved_query: "DataWarehouseSavedQuery") -> None:
+    def unmark(state: dict[str, Any]) -> None:
+        for key in FIRST_BUILD_STATE_KEYS:
+            state.pop(key, None)
+
+    _mutate_state(saved_query, unmark)
+
+
+def _mutate_state(saved_query: "DataWarehouseSavedQuery", mutate: Callable[[dict[str, Any]], None]) -> None:
+    model = type(saved_query)
+    with transaction.atomic():
+        locked = model.objects.select_for_update().get(pk=saved_query.pk)
+        state = dict(locked.incremental_state or {})
+        mutate(state)
         locked.incremental_state = state
         locked.save(update_fields=["incremental_state"])
     saved_query.incremental_state = state
