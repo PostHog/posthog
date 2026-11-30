@@ -1,3 +1,4 @@
+import re
 from typing import TYPE_CHECKING, Optional, cast
 
 from django.db import close_old_connections, connection
@@ -23,6 +24,7 @@ from products.warehouse_sources.backend.facade.source_config import (
     SourceFieldSwitchGroupConfig,
     SuggestedTable,
 )
+from products.warehouse_sources.backend.temporal.data_imports.schema_flags import is_team_flag_enabled
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.base import (
     ExternalWebhookInfo,
     FieldType,
@@ -52,6 +54,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.stripe.con
     RESOURCE_TO_STRIPE_WEBHOOK_EVENT,
     STRIPE_API_VERSION_ACACIA,
     STRIPE_API_VERSION_ENDIVE,
+    STRIPE_HAS_PAYMENT_METHOD_FLAG,
     STRIPE_V2_MONEY_MANAGEMENT_VERSIONS,
     SUBSCRIPTION_RESOURCE_NAME,
 )
@@ -105,8 +108,24 @@ PERMISSIONS = [
     "rak_transfer_read",
     "rak_connected_account_read",
     "rak_payment_method_read",
+    "rak_event_read",
+    "rak_payment_intent_read",
+    "rak_setup_intent_read",
+    "rak_checkout_session_read",
+    "rak_promotion_code_read",
+    "rak_tax_rate_read",
+    "rak_quote_read",
+    "rak_billing_meter_read",
+    "rak_entitlement_read",
+    "rak_payment_links_read",
+    "rak_top_up_read",
+    "rak_review_read",
+    "rak_shipping_rate_read",
     "rak_webhook_write",
 ]
+# Stripe's 403 text names the scope that would allow the request, e.g. "Having the 'rak_event_read' permission..."
+STRIPE_PERMISSION_NAME_PATTERN = re.compile(r"\brak_[a-z0-9_]+")
+
 STRIPE_API_KEYS_URL = f"{STRIPE_BASE_URL}/apikeys/create?name=PostHog&{'&'.join([f'permissions[{i}]={permission}' for i, permission in enumerate(PERMISSIONS)])}"
 
 
@@ -272,9 +291,10 @@ class StripeSource(
             category=DataWarehouseSourceCategory.PAYMENTS___BILLING,
             caption=f"Connect your Stripe account to automatically sync your Stripe data into PostHog. You can choose between OAuth (recommended) or legacy RAK Stripe keys. If you choose the latter, you will need your [Stripe account ID]({STRIPE_ACCOUNT_URL}), and create a [restricted API key]({STRIPE_API_KEYS_URL})",
             permissionsCaption="""Currently, **read permissions are required** for the following resources:
-            - Under the **Core** resource type, select *read* for **Balance transaction sources**, **Charges**, **Customers**, **Disputes**, **Payment methods**, **Payouts**, and **Products**
+            - Under the **Core** resource type, select *read* for **Balance transaction sources**, **Charges**, **Customers**, **Disputes**, **Events**, **PaymentIntents**, **Payment methods**, **Payouts**, **Products**, and **SetupIntents**
             - Under the **Billing** resource type, select *read* for **Credit notes**, **Invoices**, **Prices**, and **Subscriptions**
             - Under the **Connect** resource type, select *read* for the **entire resource**
+            - Also select *read* for **Checkout Sessions**, **Coupons**, **Entitlements**, **Meters**, **Payment Links**, **Promotion codes**, **Quotes**, **Reviews**, **Shipping rates**, **Tax rates**, and **Top-ups**
             - Under the **Webhooks** resource type, select *write* for **Webhook endpoints** (required for automatic webhook creation)
             These permissions are automatically pre-filled in the API key creation form if you use the link above, so all you need to do is scroll down and click "Create Key".
             """,
@@ -404,6 +424,9 @@ If automatic creation failed with a permissions error, the fix depends on how yo
             "401 Client Error: Unauthorized for url: https://api.stripe.com": "Your Stripe credentials do not have permissions to access endpoint. Please check your configuration and permissions in Stripe, then try again.",
             "403 Client Error: Forbidden for url: https://api.stripe.com": "Your Stripe credentials do not have permissions to access endpoint. Please check your configuration and permissions in Stripe, then try again.",
             "Expired API Key provided": "Your Stripe credentials have expired. If you connected with OAuth, reconnect your Stripe account. If you use an API key, create a new key and update the source.",
+            # Stripe's generic 401, with none of the detail "Invalid"/"Expired API Key provided"
+            # carry and no named cause. Surface Stripe's own text (None) instead of asserting one.
+            "The request does not have valid authentication credentials": None,
             "Invalid API Key provided": None,
             # Stripe rejects the request when the restricted key has an IP allowlist that doesn't
             # include PostHog's egress IPs. This is a customer-side key configuration that retrying
@@ -417,10 +440,16 @@ If automatic creation failed with a permissions error, the fix depends on how yo
             # Publishable keys can't authenticate any of the read endpoints we sync, so every retry
             # fails identically — match Stripe's stable rejection text (the request id varies).
             "This API call cannot be made with a publishable API key": "Your Stripe API key is a publishable key, which cannot be used to sync data. Please use a secret or restricted key instead, then reconnect.",
+            # Stripe's API v2 endpoints (the money management tables in V2_LIST_PATHS) refuse a full
+            # access secret key (sk_...), while the v1 tables accept it. Every retry sends the same key,
+            # so it fails identically. The message `str(stripe.PermissionError)` gives inside the
+            # activity has no class name, so the "PermissionError" catch-all below does not match it.
+            "Full access secret keys aren't allowed for this API": "Stripe's Money Management tables (OutboundPayment, PayoutIntent, ReceivedCredit, and InboundTransfer) don't accept a full access secret key, so syncing for this table was turned off. To sync it, reconnect the source with a restricted API key, then turn syncing back on.",
             # The customer pasted an Organization API key, which Stripe scopes to no single account —
-            # every request needs a target account via a Stripe-Context header, which we never send.
-            # Every endpoint we sync fails identically, so retrying can't help; Stripe's own text is
-            # stable (no request id or account id embedded).
+            # every request needs a target account via a Stripe-Context header. Only the v2 money-
+            # management lists send one, and only when an "Account id" is configured (_stripe_v2_client),
+            # so every v1 endpoint this source syncs still fails identically; retrying can't help, and
+            # Stripe's own text is stable (no request id or account id embedded).
             "Please include the Stripe-Context header with your target account when using an Organization API key": "Your Stripe API key is an Organization API key, which isn't supported. Please use a secret or restricted API key scoped to a single Stripe account instead, then reconnect.",
             # A non-Connect key was sent with a `stripe_account` header (the source's "Account id"),
             # so Stripe rejects the whole request for the account rather than a specific scope.
@@ -590,13 +619,19 @@ If automatic creation failed with a permissions error, the fix depends on how yo
                 "Stripe rejected the API key. Double-check that you pasted a restricted key (rk_live_...) for the same Stripe account, with no extra whitespace, and that it has not been revoked.",
             )
         except StripePermissionError as e:
-            # 403s are self-explanatory — the resource name tells the customer which Stripe scope
-            # to enable. Stripe's verbose error (request id, status, headers) bloats the toast
-            # without adding signal, so render a plain resource list.
-            return (
-                False,
-                f"Stripe credentials lack permissions for {', '.join(e.missing_permissions.keys())}",
+            # Stripe's verbose error (request id, status, headers) bloats the toast, so keep only the
+            # resource names and the scope names Stripe says would allow the request.
+            message = f"Stripe credentials lack permissions for {', '.join(e.missing_permissions.keys())}."
+            scopes = sorted(
+                {
+                    scope
+                    for stripe_message in e.missing_permissions.values()
+                    for scope in STRIPE_PERMISSION_NAME_PATTERN.findall(stripe_message)
+                }
             )
+            if scopes:
+                message += f" In Stripe, add these permissions to your restricted API key: {', '.join(scopes)}."
+            return False, message
         except StripeTransientError:
             # Stripe was unreachable or 5xx'd during the probe. The key may be fine, so don't echo
             # Stripe's internal text as a validation failure — point the user at a retry.
@@ -766,6 +801,7 @@ If automatic creation failed with a permissions error, the fix depends on how yo
             include_zero_balance_customers=bool(
                 config.balance_history_all_customers and config.balance_history_all_customers.enabled
             ),
+            parent_gated_expand_enabled=lambda: is_team_flag_enabled(inputs.team_id, STRIPE_HAS_PAYMENT_METHOD_FLAG),
         )
 
     def get_required_parent_schemas(self, schema_name: str) -> list[str]:

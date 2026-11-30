@@ -216,6 +216,16 @@ APPSFLYER_ENDPOINTS: dict[str, AppsFlyerEndpointConfig] = {
         partition_format="day",
         should_sync_default=False,
     ),
+    "uninstall_events_organic": AppsFlyerEndpointConfig(
+        name="uninstall_events_organic",
+        report="organic_uninstall_events_report",
+        kind=AppsFlyerReportKind.RAW,
+        primary_keys=list(_RAW_EVENT_PRIMARY_KEYS),
+        incremental_fields=list(_EVENT_TIME_INCREMENTAL_FIELDS),
+        partition_key="event_time",
+        partition_format="day",
+        should_sync_default=False,
+    ),
     "blocked_installs": AppsFlyerEndpointConfig(
         name="blocked_installs",
         report="blocked_installs_report",
@@ -238,6 +248,19 @@ APPSFLYER_ENDPOINTS: dict[str, AppsFlyerEndpointConfig] = {
         extra_params={"additional_fields": ",".join(_BLOCKED_ADDITIONAL_FIELDS)},
         should_sync_default=False,
     ),
+    # A click comes before any install, so its row has no AppsFlyer ID to tell clicks apart. A merge
+    # would collapse clicks at the same second into one, so this report is full refresh only.
+    "blocked_clicks": AppsFlyerEndpointConfig(
+        name="blocked_clicks",
+        report="blocked_clicks_report",
+        kind=AppsFlyerReportKind.RAW,
+        primary_keys=list(_RAW_EVENT_PRIMARY_KEYS),
+        incremental_fields=[],
+        partition_key="event_time",
+        partition_format="day",
+        extra_params={"additional_fields": ",".join(_BLOCKED_ADDITIONAL_FIELDS)},
+        should_sync_default=False,
+    ),
     "post_attribution_installs": AppsFlyerEndpointConfig(
         name="post_attribution_installs",
         report="detection",
@@ -247,6 +270,18 @@ APPSFLYER_ENDPOINTS: dict[str, AppsFlyerEndpointConfig] = {
         # the report keeps growing backwards in event time. The from/to window filters on event
         # time, not detection date, so an event-time watermark would skip every late detection —
         # full refresh over the raw lookback is the only way to see them.
+        incremental_fields=[],
+        partition_key="event_time",
+        partition_format="day",
+        extra_params={"additional_fields": ",".join(_POST_ATTRIBUTION_ADDITIONAL_FIELDS)},
+        should_sync_default=False,
+    ),
+    # Full refresh for the same reason as post_attribution_installs: fraud is found after the event.
+    "post_attribution_in_app_events": AppsFlyerEndpointConfig(
+        name="post_attribution_in_app_events",
+        report="fraud-post-inapps",
+        kind=AppsFlyerReportKind.RAW,
+        primary_keys=list(_IN_APP_EVENT_PRIMARY_KEYS),
         incremental_fields=[],
         partition_key="event_time",
         partition_format="day",
@@ -359,6 +394,17 @@ APPSFLYER_ENDPOINTS: dict[str, AppsFlyerEndpointConfig] = {
         incremental_fields=[],
         partition_key="event_time",
         partition_format="day",
+        should_sync_default=False,
+    ),
+    "blocked_install_postbacks": AppsFlyerEndpointConfig(
+        name="blocked_install_postbacks",
+        report="blocked_install_postbacks",
+        kind=AppsFlyerReportKind.RAW,
+        primary_keys=list(_RAW_EVENT_PRIMARY_KEYS),
+        incremental_fields=[],
+        partition_key="event_time",
+        partition_format="day",
+        extra_params={"additional_fields": ",".join(_BLOCKED_ADDITIONAL_FIELDS)},
         should_sync_default=False,
     ),
     "skan_performance_report": AppsFlyerEndpointConfig(

@@ -1,15 +1,19 @@
+from datetime import UTC, datetime
 from typing import Any
 
+from posthog.test.base import APIBaseTest
 from unittest.mock import patch
 
 from django.utils import timezone
 
 import numpy as np
 
+from posthog.constants import AvailableFeature
 from posthog.dataclasses import frozen
 from posthog.models import Team, User
 from posthog.models.utils import uuid7
 
+from products.access_control.backend.models.access_control import AccessControl
 from products.experiments.backend.facade import testing as experiments_testing
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.replay_vision.backend import quota
@@ -20,7 +24,7 @@ from products.replay_vision.backend.models.replay_observation import (
 )
 from products.replay_vision.backend.models.replay_observation_rank import ReplayObservationRank
 from products.replay_vision.backend.models.replay_observation_usage import ReplayObservationUsage
-from products.replay_vision.backend.models.replay_scanner import ReplayScanner
+from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerType
 from products.replay_vision.backend.observation_ranks import NewRank, record_ranks
 from products.replay_vision.backend.temporal.activities.create_observation import _build_scanner_snapshot
 from products.replay_vision.backend.watch_rank import ANCHOR_VERSION, ANCHORS, WatchCategory
@@ -116,7 +120,7 @@ def update_experiment(experiment: SeededExperiment, **fields: Any) -> None:
 
 def axis_anchors() -> dict[WatchCategory, np.ndarray]:
     """Unit anchors in three dimensions: failure on x, struggle on y, revenue on -y, routine on z, one row per anchor
-    sentence so similarities come out keyed like real ones."""
+    sentence like real ones."""
     axes = {
         "failure": [1.0, 0.0, 0.0],
         "struggle": [0.0, 1.0, 0.0],
@@ -141,4 +145,51 @@ def set_rank(
     record_ranks(
         observation.team_id, anchor_version, {str(observation.id): NewRank(contrast=contrast, category=category)}
     )
-    ranks.filter(observation_id=observation.id).update(feed_group_id=group, search_theme_id=theme)
+    # The rank time comes from the test clock, not Postgres `now()`, so it agrees with the `as_of` a feed load reads.
+    ranks.filter(observation_id=observation.id).update(
+        feed_group_id=group, search_theme_id=theme, ranked_at=timezone.now()
+    )
+
+
+FROZEN_TIME = datetime(2026, 11, 18, 14, 0, tzinfo=UTC)
+
+
+class _VisionAPITestCase(APIBaseTest):
+    def setUp(self) -> None:
+        super().setUp()
+        # Scanner saves recompute the volume estimate against ClickHouse; keep CRUD tests off that path.
+        self.refresh_estimate_patcher = patch(
+            "products.replay_vision.backend.api.scanners.lifecycle.refresh_scanner_estimate"
+        )
+        self.mock_refresh_estimate = self.refresh_estimate_patcher.start()
+
+    def tearDown(self) -> None:
+        self.refresh_estimate_patcher.stop()
+        super().tearDown()
+
+    @property
+    def scanners_url(self) -> str:
+        return f"/api/environments/{self.team.id}/vision/scanners/"
+
+    def observations_url(self, scanner_id: str) -> str:
+        return f"/api/environments/{self.team.id}/vision/scanners/{scanner_id}/observations/"
+
+    def _create_scanner(self, **overrides) -> ReplayScanner:
+        defaults = {
+            "team": self.team,
+            "name": "my-scanner",
+            "scanner_type": ScannerType.MONITOR,
+            "scanner_config": {"prompt": "did the user check out?"},
+            "model": ScannerModel.GEMINI_3_8_FLASH,
+        }
+        defaults.update(overrides)
+        return ReplayScanner.objects.create(**defaults)
+
+    def _restrict_scanner(self, scanner: ReplayScanner, access_level: str) -> None:
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        AccessControl.objects.create(
+            team=self.team, resource="replay_scanner", resource_id=str(scanner.id), access_level=access_level
+        )

@@ -6,7 +6,7 @@ import express from 'ultimate-express'
 import { JWT, PosthogJwtAudience } from '~/cdp/utils/jwt-utils'
 import { IngestionOutputs } from '~/common/outputs/ingestion-outputs'
 import { PostgresRouter } from '~/common/utils/db/postgres'
-import { getBlockDecryptor, getBlockEncryptor } from '~/ingestion/pipelines/sessionreplay/shared/crypto'
+import { getBlockDecryptor } from '~/ingestion/pipelines/sessionreplay/shared/crypto'
 import { getKeyStore } from '~/ingestion/pipelines/sessionreplay/shared/keystore'
 import { ReplayEventsOutput } from '~/ingestion/pipelines/sessionreplay/shared/outputs'
 
@@ -45,7 +45,6 @@ jest.mock('~/ingestion/pipelines/sessionreplay/shared/keystore/cache', () => ({
 
 jest.mock('~/ingestion/pipelines/sessionreplay/shared/crypto', () => ({
     getBlockDecryptor: jest.fn(),
-    getBlockEncryptor: jest.fn(),
 }))
 
 jest.mock('~/common/utils/db/redis', () => ({
@@ -110,11 +109,9 @@ describe('RecordingApi', () => {
                 .mockImplementation((_s: string, _t: number, blocks: unknown) => Promise.resolve(blocks)),
             getBlockByRef: jest.fn(),
             deleteRecordings: jest.fn(),
-            encryptBlocks: jest.fn(),
         } as unknown as jest.Mocked<RecordingService>
         ;(getKeyStore as jest.Mock).mockReturnValue(mockKeyStore)
         ;(getBlockDecryptor as jest.Mock).mockReturnValue(mockDecryptor)
-        ;(getBlockEncryptor as jest.Mock).mockReturnValue({ start: jest.fn().mockResolvedValue(undefined) })
         ;(RecordingService as unknown as jest.Mock).mockImplementation(() => mockService)
     })
 
@@ -373,6 +370,111 @@ describe('RecordingApi', () => {
 
                 expect(res.status).toBe(500)
                 expect(res.body).toEqual({ error: 'Failed to fetch block from S3' })
+            })
+        })
+
+        describe('bytes in flight', () => {
+            const fetchBlock = (
+                target: express.Application,
+                endByte: number,
+                decompress = false
+            ): Promise<supertest.Response> =>
+                supertest(target)
+                    .get('/api/projects/1/recordings/session-123/block')
+                    .query({
+                        key: validKey,
+                        start_byte: '0',
+                        end_byte: String(endByte),
+                        decompress: String(decompress),
+                    })
+
+            const buildBudgetedApp = async (): Promise<{ target: express.Application; close: () => void }> => {
+                const recordingApi = new RecordingApi(
+                    { RECORDING_API_INTERNAL_BLOCK_BYTES_IN_FLIGHT: 100 } as RecordingApiConfig,
+                    mockPostgres,
+                    mockOutputs
+                )
+                await recordingApi.start(mockService)
+                const target = express()
+                target.use('/', recordingApi.router())
+                const budgetedServer = target.listen(0, () => {})
+                return { target, close: () => budgetedServer.close() }
+            }
+
+            it.each([
+                ['a stored block over the remaining budget', 59, false],
+                ['a decompressed block charged at its estimated size', 9, true],
+            ])('refuses %s while another read is held, then serves it', async (_, endByte, decompress) => {
+                const { target, close } = await buildBudgetedApp()
+                let releaseFirst!: () => void
+                let firstStarted!: () => void
+                const firstReading = new Promise<void>((resolve) => (firstStarted = resolve))
+                mockService.getBlock.mockImplementationOnce(
+                    () =>
+                        new Promise((resolve) => {
+                            releaseFirst = () => resolve({ ok: true, data: Buffer.from('first') })
+                            firstStarted()
+                        })
+                )
+                mockService.getBlock.mockResolvedValue({ ok: true, data: Buffer.from('second') })
+
+                try {
+                    const first = fetchBlock(target, 59).then((r) => r)
+                    await firstReading
+
+                    const refused = await fetchBlock(target, endByte, decompress)
+                    expect(refused.status).toBe(503)
+                    expect(refused.headers['retry-after']).toBe('1')
+
+                    releaseFirst()
+                    expect((await first).status).toBe(200)
+                    expect((await fetchBlock(target, endByte, decompress)).status).toBe(200)
+                } finally {
+                    close()
+                }
+            })
+
+            it('serves a block larger than the whole budget when nothing else is held', async () => {
+                const { target, close } = await buildBudgetedApp()
+                mockService.getBlock.mockResolvedValue({ ok: true, data: Buffer.from('big') })
+
+                try {
+                    expect((await fetchBlock(target, 499)).status).toBe(200)
+                } finally {
+                    close()
+                }
+            })
+
+            it.each([
+                ['not found', () => mockService.getBlock.mockResolvedValueOnce({ ok: false, error: 'not_found' }), 404],
+                ['a failed read', () => mockService.getBlock.mockRejectedValueOnce(new Error('S3 error')), 500],
+            ])('releases the budget after %s', async (_, failOnce, expectedStatus) => {
+                const { target, close } = await buildBudgetedApp()
+                failOnce()
+                let releaseHeld!: () => void
+                let heldStarted!: () => void
+                const heldReading = new Promise<void>((resolve) => (heldStarted = resolve))
+                mockService.getBlock.mockImplementationOnce(
+                    () =>
+                        new Promise((resolve) => {
+                            releaseHeld = () => resolve({ ok: true, data: Buffer.from('held') })
+                            heldStarted()
+                        })
+                )
+
+                try {
+                    expect((await fetchBlock(target, 59)).status).toBe(expectedStatus)
+                    const held = fetchBlock(target, 59).then((r) => r)
+                    await heldReading
+                    mockService.getBlock.mockResolvedValue({ ok: true, data: Buffer.from('next') })
+
+                    expect((await fetchBlock(target, 39)).status).toBe(200)
+                    releaseHeld()
+                    await held
+                } finally {
+                    releaseHeld?.()
+                    close()
+                }
             })
         })
     })
@@ -715,14 +817,13 @@ describe('RecordingApi', () => {
         })
     })
 
-    describe('encryptBlocks endpoint', () => {
+    describe('delete route scope', () => {
         const JWT_SECRET = 'recording-api-test-secret'
         let app: express.Application
         let server: Server
 
         const bearer = (op: string, teamId = 1): string =>
             `Bearer ${new JWT(JWT_SECRET).sign({ team_id: teamId, op }, PosthogJwtAudience.RECORDING_API, { expiresIn: '5m' })}`
-        const body = { blocks: [Buffer.from('block').toString('base64')], retention_days: 365 }
 
         beforeEach(async () => {
             const recordingApi = new RecordingApi(
@@ -737,7 +838,6 @@ describe('RecordingApi', () => {
             app.use(express.json())
             app.use('/', recordingApi.router())
             server = app.listen(0, () => {})
-            mockService.encryptBlocks.mockResolvedValue({ ok: true, blocks: [Buffer.from('sealed')] })
             mockService.deleteRecordings.mockResolvedValue([])
         })
 
@@ -746,46 +846,15 @@ describe('RecordingApi', () => {
         })
 
         it.each([
-            ['encrypt', 'write', 200],
-            ['encrypt', 'delete', 403],
-            ['encrypt', 'read', 403],
-            ['delete', 'write', 403],
-        ])('%s route with a %s token returns %s', async (route, op, expectedStatus) => {
-            const req =
-                route === 'encrypt'
-                    ? supertest(app).post('/api/projects/1/recordings/session-1/encrypt').send(body)
-                    : supertest(app)
-                          .post('/api/projects/1/recordings/delete')
-                          .send({ session_ids: ['session-1'], deleted_by: 'user@example.com' })
-
-            const res = await req.set('Authorization', bearer(op))
-
-            expect(res.status).toBe(expectedStatus)
-        })
-
-        it.each([
-            [
-                { ok: true, blocks: [Buffer.from('sealed')] },
-                200,
-                { blocks: [Buffer.from('sealed').toString('base64')] },
-            ],
-            [{ ok: false, error: 'recording_exists' }, 409, { error: 'recording_exists' }],
-            [
-                { ok: false, error: 'deleted', deletedAt: 1700000000, deletedBy: 'user@example.com' },
-                410,
-                { error: 'recording_deleted', deleted_at: 1700000000, deleted_by: 'user@example.com' },
-            ],
-        ])('maps service result %j to %s', async (result, expectedStatus, expectedBody) => {
-            mockService.encryptBlocks.mockResolvedValue(result as any)
-
+            ['delete', 200],
+            ['read', 403],
+        ])('a %s token gets %s', async (op, expectedStatus) => {
             const res = await supertest(app)
-                .post('/api/projects/1/recordings/session-1/encrypt')
-                .set('Authorization', bearer('write'))
-                .send(body)
+                .post('/api/projects/1/recordings/delete')
+                .set('Authorization', bearer(op))
+                .send({ session_ids: ['session-1'], deleted_by: 'user@example.com' })
 
             expect(res.status).toBe(expectedStatus)
-            expect(res.body).toEqual(expectedBody)
-            expect(mockService.encryptBlocks).toHaveBeenCalledWith('session-1', 1, [Buffer.from('block')], 365)
         })
     })
 
@@ -820,7 +889,6 @@ describe('RecordingApi', () => {
                 { key: KEY, start_byte: 0, end_byte: 999, start_timestamp: '', end_timestamp: '' },
             ])
             mockService.getBlockByRef.mockResolvedValue({ ok: true, data: Buffer.from('{"type":2}') })
-            mockService.encryptBlocks.mockResolvedValue({ ok: true, blocks: [Buffer.from('sealed')] })
         })
 
         afterEach(() => {
@@ -861,11 +929,7 @@ describe('RecordingApi', () => {
         })
 
         it.each([
-            [
-                'the encrypt route',
-                () => supertest(app).post('/api/projects/1/recordings/session-123/encrypt').send({}),
-                401,
-            ],
+            ['the delete route', () => supertest(app).post('/api/projects/1/recordings/delete').send({}), 401],
             [
                 'a GET route that is not a block route',
                 () => supertest(app).get('/api/projects/1/recordings/session-123'),
