@@ -18,7 +18,7 @@ from posthog.utils import pluralize
 
 from products.dashboards.backend.facade import api as dashboards_api
 from products.dashboards.backend.facade.contracts import DashboardInsightTileSummary, DashboardSummary
-from products.exports.backend.models.exported_asset import CREDENTIAL_DENIED_SCOPES_KEY, ExportedAsset
+from products.exports.backend.models.exported_asset import ExportedAsset
 from products.product_analytics.backend.facade.api import insights_including_soft_deleted_for_team
 from products.product_analytics.backend.facade.models import Insight
 from products.subscriptions.backend.logic import _capture_delivery_failed_event
@@ -39,6 +39,7 @@ from products.subscriptions.backend.logic.subscription_utils import (
     MAX_INSIGHTS,
     _has_asset_failed,
     delivery_export_context,
+    subscription_credential_denials,
 )
 from products.subscriptions.backend.logic.teams_subscriptions import build_teams_subscription_card
 from products.subscriptions.backend.models.subscription import Subscription, SubscriptionDelivery
@@ -373,16 +374,18 @@ async def create_export_assets(inputs: CreateExportAssetsInputs) -> CreateExport
 
     @database_sync_to_async(thread_sensitive=False)
     def build_insight_snapshots() -> list[dict[str, typing.Any]]:
-        return [
-            build_insight_delivery_snapshot(
-                insight=insight,
-                team=team,
-                dashboard=dashboard,
-                tile=tile,
-                user=subscription.created_by,
-            )
-            for tile, insight in export_pairs
-        ]
+        # These run each insight's query as the owner and keep the rows on the delivery record.
+        with subscription_credential_denials(subscription):
+            return [
+                build_insight_delivery_snapshot(
+                    insight=insight,
+                    team=team,
+                    dashboard=dashboard,
+                    tile=tile,
+                    user=subscription.created_by,
+                )
+                for tile, insight in export_pairs
+            ]
 
     insight_snapshots = await build_insight_snapshots()
 
@@ -495,12 +498,7 @@ async def _deliver_subscription(inputs: DeliverSubscriptionInputs) -> DeliverSub
     )
 
     if subscription.resource_type == Subscription.ResourceType.AI_PROMPT:
-        # The AI path runs its queries here, as the owner, rather than through an export asset.
-        from posthog.hogql.database.database import credential_denied_scopes  # noqa: PLC0415
-
-        delivery_config = subscription.delivery_config if isinstance(subscription.delivery_config, dict) else {}
-        with credential_denied_scopes(delivery_config.get(CREDENTIAL_DENIED_SCOPES_KEY) or ()):
-            return await _deliver_ai_subscription(subscription, inputs, recipient_results)
+        return await _deliver_ai_subscription(subscription, inputs, recipient_results)
 
     return await _deliver_insight_dashboard_subscription(
         subscription, inputs, recipient_results, send_only_to_new_recipients
