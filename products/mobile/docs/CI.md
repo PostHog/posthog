@@ -45,7 +45,7 @@ Details:
 
 - The checkout includes the mobile app and its imported generated Signals and Error Tracking API types. Keep new runtime dependencies inside the mobile workspace.
 - pnpm comes from `packageManager` in `products/mobile/package.json`, not from the repo root.
-- Node comes from `products/mobile/.node-version`. Keep it equal to the repo's `.nvmrc` and to `node` in `eas.json`.
+- Node comes from `products/mobile/.node-version`. EAS takes its Node and pnpm versions from `eas.json`, so `eas.json` repeats both. `pnpm release:test` fails when `node` in `eas.json` differs from `.node-version`. It also fails when `pnpm` in `eas.json` differs from `packageManager`. Renovate updates both files of a pair in one PR.
 - The pnpm store cache is keyed on `products/mobile/pnpm-lock.yaml`. Pull requests only restore it. Pushes to `master` save it.
 - Generated API type changes do not trigger a separate cache-warming run on `master`; they do not change the mobile dependencies.
 - Change detection uses the existing paths-filter GitHub App. Both reusable-workflow callers pass `GH_APP_POSTHOG_PATHS_FILTER_PRIVATE_KEY` by name. The workflow creates a token with pull-request read access only for same-repository PRs; fork and Dependabot PRs use `GITHUB_TOKEN` because they do not receive the app secret. No credential value belongs in the repository.

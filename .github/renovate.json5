@@ -79,6 +79,15 @@
       depNameTemplate: 'corepack',
       datasourceTemplate: 'npm',
     },
+    {
+      customType: 'regex',
+      description: 'Update the Node and pnpm versions that EAS builds the mobile app with',
+      // `eas.json` repeats the versions in `.node-version` and `packageManager`. Each match takes
+      // the dependency name of the pin it repeats, so that Renovate updates both files in one PR
+      managerFilePatterns: ['/^products/mobile/eas\\.json$/'],
+      matchStrings: ['"(?<depName>node|pnpm)": "(?<currentValue>\\d+\\.\\d+\\.\\d+)"'],
+      datasourceTemplate: "{{#if (equals depName 'node')}}node-version{{else}}npm{{/if}}",
+    },
   ],
   customDatasources: {
     'chrome-for-testing': {
@@ -228,9 +237,11 @@
       groupName: 'sandbox nodejs',
     },
     // A stale Node pin keeps known vulnerabilities in CI, so skip the dashboard approval
-    // for `.node-version` and `.nvmrc` updates. A major bump still waits for approval
+    // for `.node-version` and `.nvmrc` updates. A major bump still waits for approval.
+    // The rule matches the datasource so that it also covers the Node version in the mobile `eas.json`.
+    // A PR waits for approval when any update in it needs approval
     {
-      matchManagers: ['nodenv', 'nvm'],
+      matchDatasources: ['node-version'],
       matchUpdateTypes: ['minor', 'patch'],
       dependencyDashboardApproval: false,
     },
