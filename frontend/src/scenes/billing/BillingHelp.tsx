@@ -2,7 +2,7 @@ import { useActions, useValues } from 'kea'
 import { Suspense, useEffect } from 'react'
 
 import { IconArrowLeft, IconExternal } from '@posthog/icons'
-import { LemonButton, Link } from '@posthog/lemon-ui'
+import { LemonButton, Link, Spinner } from '@posthog/lemon-ui'
 
 import { RestrictionScope, useRestrictedArea } from 'lib/components/RestrictedArea'
 import { supportLogic } from 'lib/components/Support/supportLogic'
@@ -48,7 +48,7 @@ const COST_GUIDES: { key: string; label: string; url: string }[] = [
 ]
 
 export function BillingHelp(): JSX.Element {
-    const { accountOwner, billingPlan, minimumBillingAccessLevel } = useValues(billingLogic)
+    const { accountOwner, billing, billingError, billingPlan, minimumBillingAccessLevel } = useValues(billingLogic)
     const { openSupportForm } = useActions(supportLogic)
     const { reportBillingHelpViewed, reportBillingHelpLinkClicked, reportBillingHelpContactClicked } =
         useActions(billingHelpLogic)
@@ -60,10 +60,14 @@ export function BillingHelp(): JSX.Element {
     const contactName = accountOwner?.name?.trim() || null
     const contactEmail = accountOwner?.email?.trim() || null
     const hasAccountContact = !!(contactName || contactEmail)
+    // Billing loads lazily on first read, so the contact is unknown until it answers or fails.
+    const billingResolved = billing !== null || billingError !== null
 
     useEffect(() => {
-        reportBillingHelpViewed(hasAccountContact)
-    }, [hasAccountContact]) // oxlint-disable-line react-hooks/exhaustive-deps
+        if (billingResolved) {
+            reportBillingHelpViewed(hasAccountContact)
+        }
+    }, [billingResolved]) // oxlint-disable-line react-hooks/exhaustive-deps
 
     if (restrictionReason) {
         return <BillingNoAccess reason={restrictionReason} />
@@ -87,7 +91,9 @@ export function BillingHelp(): JSX.Element {
 
             <LemonCard hoverEffect={false} className="p-4" data-attr="billing-help-contact">
                 <h3 className="mb-1">Your account contact</h3>
-                {hasAccountContact ? (
+                {!billingResolved ? (
+                    <Spinner className="text-xl" />
+                ) : hasAccountContact ? (
                     <div className="flex flex-wrap items-center justify-between gap-4">
                         <p className="mb-0">
                             {contactName

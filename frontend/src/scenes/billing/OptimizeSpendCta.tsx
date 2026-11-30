@@ -1,20 +1,50 @@
 import { useActions, useValues } from 'kea'
+import { router } from 'kea-router'
+import { useEffect, useState } from 'react'
 
 import { IconSparkles } from '@posthog/icons'
 import { LemonButton } from '@posthog/lemon-ui'
 
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { preflightLogic } from 'lib/logic/preflightLogic'
 import { projectLogic } from 'scenes/projectLogic'
 import { userLogic } from 'scenes/userLogic'
 
-import { wizardSpendAuditLogic } from 'products/wizard/frontend/views/spend-audit/wizardSpendAuditLogic'
+import {
+    WIZARD_SPEND_AUDIT_URL_PARAM,
+    type WizardSpendAuditLogicProps,
+    wizardSpendAuditEnabled,
+    wizardSpendAuditLogic,
+} from 'products/wizard/frontend/views/spend-audit/wizardSpendAuditLogic'
 import { WizardSpendAuditModal } from 'products/wizard/frontend/views/spend-audit/WizardSpendAuditModal'
 
-function OptimizeSpendCtaForProject({ projectId, userId }: { projectId: string; userId: number }): JSX.Element | null {
-    const logic = wizardSpendAuditLogic({ projectId, userId })
-    const { enabled } = useValues(logic)
-    const { openModal } = useActions(logic)
+// Mounting the audit logic starts the user's Wizard run sync, so it mounts on the first click or on
+// a GitHub return, not with the page.
+function OptimizeSpendModal({
+    openRequests,
+    ...props
+}: WizardSpendAuditLogicProps & { openRequests: number }): JSX.Element {
+    const { openModal } = useActions(wizardSpendAuditLogic(props))
 
-    if (!enabled) {
+    useEffect(() => {
+        if (openRequests > 0) {
+            openModal('billing_button')
+        }
+    }, [openRequests]) // oxlint-disable-line react-hooks/exhaustive-deps
+
+    return <WizardSpendAuditModal {...props} />
+}
+
+export function OptimizeSpendCta(): JSX.Element | null {
+    const { currentProjectId } = useValues(projectLogic)
+    const { user } = useValues(userLogic)
+    const { featureFlags } = useValues(featureFlagLogic)
+    const { preflight } = useValues(preflightLogic)
+    const { searchParams } = useValues(router)
+    const [openRequests, setOpenRequests] = useState(0)
+    const returningFromGitHub = !!searchParams[WIZARD_SPEND_AUDIT_URL_PARAM]
+
+    if (!currentProjectId || !user || !wizardSpendAuditEnabled(featureFlags, preflight)) {
         return null
     }
 
@@ -34,24 +64,15 @@ function OptimizeSpendCtaForProject({ projectId, userId }: { projectId: string; 
                 <LemonButton
                     type="primary"
                     icon={<IconSparkles />}
-                    onClick={() => openModal('billing_button')}
+                    onClick={() => setOpenRequests((count) => count + 1)}
                     data-attr="billing-optimize-spend-button"
                 >
                     Optimize my spend
                 </LemonButton>
             </div>
-            <WizardSpendAuditModal projectId={projectId} userId={userId} />
+            {(openRequests > 0 || returningFromGitHub) && (
+                <OptimizeSpendModal projectId={String(currentProjectId)} userId={user.id} openRequests={openRequests} />
+            )}
         </>
     )
-}
-
-export function OptimizeSpendCta(): JSX.Element | null {
-    const { currentProjectId } = useValues(projectLogic)
-    const { user } = useValues(userLogic)
-
-    if (!currentProjectId || !user) {
-        return null
-    }
-
-    return <OptimizeSpendCtaForProject projectId={String(currentProjectId)} userId={user.id} />
 }
