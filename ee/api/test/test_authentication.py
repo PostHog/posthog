@@ -407,6 +407,11 @@ class TestOIDCAuthentication(APILicensedTest):
         self.assertEqual(self.client.session["_auth_user_id"], str(self.user.pk))
         # The session must stay on the provider's backend, or the SSO-only exemptions stop applying.
         self.assertEqual(self.client.session["_auth_user_backend"], "posthog.api.oidc.MultitenantOIDCAuth")
+        login_activity = ActivityLog.objects.filter(
+            organization_id=self.organization.id, user=self.user, scope="User", activity="logged_in"
+        ).latest("created_at")
+        self.assertEqual(login_activity.detail["context"]["identity_provider_config_id"], str(self.config.id))
+        self.assertEqual(login_activity.detail["context"]["issuer_url"], self.config.oidc_issuer_url)
         self.assertTrue(
             IdentityProviderEmailVerification.objects.filter(
                 user=self.user,
@@ -657,6 +662,15 @@ class TestOIDCAuthentication(APILicensedTest):
         self.assertNotIn(CODE_BASED_VERIFICATION_SSO_SESSION_KEY, self.client.session)
         self.assertEqual(self.client.session["_auth_user_id"], str(self.user.pk))
         self.assertFalse(IdentityProviderEmailVerification.objects.filter(user=self.user).exists())
+        login_activity = ActivityLog.objects.get(
+            organization_id=self.organization.id,
+            user=self.user,
+            scope="User",
+            activity="logged_in",
+            detail__context__reauth=True,
+        )
+        self.assertEqual(login_activity.detail["context"]["identity_provider_config_id"], str(self.config.id))
+        self.assertEqual(login_activity.detail["context"]["issuer_url"], self.config.oidc_issuer_url)
 
     @pytest.mark.disable_mock_code_based_verifier
     def test_idp_email_timeout_does_not_queue_an_unusable_code(self) -> None:

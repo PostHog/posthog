@@ -19,6 +19,7 @@ from prometheus_client import Counter
 
 from posthog.caching.login_device_cache import check_and_cache_login_device
 from posthog.constants import AUTH_BACKEND_DISPLAY_NAMES
+from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.impersonation import (
     get_original_user_from_session,
@@ -74,6 +75,12 @@ class UserLoginContext(ActivityContextBase):
     ip_address: str
     user_agent: str
     reauth: bool
+
+
+@frozen(slots=False)
+class OIDCUserLoginContext(UserLoginContext):
+    identity_provider_config_id: str
+    issuer_url: str
 
 
 @dataclasses.dataclass(frozen=True)
@@ -196,6 +203,22 @@ def log_login_activity(
         logger.info("Skipping login activity log - user has no organization", user_id=user.id)
         return
 
+    context = UserLoginContext(
+        login_method=login_method,
+        ip_address=get_ip_address(request),
+        user_agent=get_short_user_agent(request),
+        reauth=reauth,
+    )
+    oidc_config = getattr(request, "oidc_login_config", None)
+    if login_method == "OIDC" and isinstance(oidc_config, IdentityProviderConfig):
+        # Login rows belong to the user's current organization, which can differ from the provider's.
+        if oidc_config.organization_id == organization_id:
+            context = OIDCUserLoginContext(
+                **dataclasses.asdict(context),
+                identity_provider_config_id=str(oidc_config.id),
+                issuer_url=oidc_config.oidc_issuer_url,
+            )
+
     log_activity(
         organization_id=organization_id,
         team_id=None,
@@ -206,12 +229,7 @@ def log_login_activity(
         detail=Detail(
             name=user.email,
             changes=[],
-            context=UserLoginContext(
-                login_method=login_method,
-                ip_address=get_ip_address(request),
-                user_agent=get_short_user_agent(request),
-                reauth=reauth,
-            ),
+            context=context,
         ),
         was_impersonated=was_impersonated,
     )
