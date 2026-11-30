@@ -696,3 +696,113 @@ class AEOCheckKeyword(TeamScopedRootMixin, UUIDModel):
 
     def __str__(self) -> str:
         return f"{self.citation_check_id} {self.keyword_id} uses={self.uses}"
+
+
+class AEORun(TeamScopedRootMixin, models.Model):
+    """
+    One runner pass, and whether its rows in `posthog_aeo_run_stat` are current. It is the queue of the
+    run stats: a run waits for them while `stats_requested_at` is later than `stats_written_at`, or when
+    they were written in another timezone than the team's.
+    """
+
+    run_id = models.UUIDField(primary_key=True)
+    # db_constraint=False for the same reason as AEOPrompt. No index of its own: the ended index leads with team.
+    team = models.ForeignKey(
+        "posthog.Team", on_delete=models.CASCADE, related_name="+", db_constraint=False, db_index=False
+    )
+    ended_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="When the run finished, or when its checks were found without a live run. Null while it runs.",
+    )
+    stats_requested_at = models.DateTimeField(
+        help_text="When the run's stats were last asked for: the run ended or ran on, or a pass changed its checks."
+    )
+    stats_written_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="When the stats written last started reading the checks. Null until they are written.",
+    )
+    stats_timezone = models.CharField(
+        max_length=240, blank=True, default="", help_text="The team's timezone the stats' days were counted in."
+    )
+
+    class Meta:
+        db_table = "posthog_aeo_run"
+        indexes = [models.Index(fields=["team_id", "ended_at"], name="aeo_run_team_ended_idx")]
+
+    def __str__(self) -> str:
+        return f"run {self.run_id} of team {self.team_id}"
+
+
+class AEORunStat(TeamScopedRootMixin, UUIDModel):
+    """
+    Counts of one run's web-search checks for one day in the team's timezone, engine, topic and side of
+    the branded split. A row without a brand counts the checks; a row with one counts the answers that
+    name or cite that catalog brand. The rows of a run are replaced together, never added to, so the
+    set-level reads sum them over the runs in a window instead of counting checks and brand rows.
+    """
+
+    # db_constraint=False for the same reason as AEOPrompt. No index of its own: the unique index leads with team.
+    team = models.ForeignKey(
+        "posthog.Team", on_delete=models.CASCADE, related_name="+", db_constraint=False, db_index=False
+    )
+    run_id = models.UUIDField()
+    day = models.DateField(help_text="The day the checks ran, in the timezone of the run's `stats_timezone`.")
+    engine = models.CharField(max_length=64)
+    topic = models.CharField(max_length=PROMPT_TOPIC_MAX_LENGTH, help_text="The checks' `prompt_topic`.")
+    branded = models.BooleanField(null=True, help_text="The checks' `prompt_branded`.")
+    # No foreign key: a read joins the catalog, and a brand removed from it is never read again.
+    brand_id = models.UUIDField(null=True, help_text="Null on the row that counts the checks.")
+    checks = models.PositiveIntegerField(default=0)
+    failed = models.PositiveIntegerField(default=0)
+    cited = models.PositiveIntegerField(default=0, help_text="Checks whose answer cites an own domain.")
+    mentioned = models.PositiveIntegerField(
+        default=0,
+        help_text="Answered checks that name or cite the own brands, or with a brand, that name or cite it.",
+    )
+    own_mentioned = models.PositiveIntegerField(
+        default=0, help_text="Answered checks that cite the own domains or have a brand row of an own brand."
+    )
+    position_sum = models.PositiveIntegerField(default=0, help_text="Sum of the checks' `target_best_position`.")
+    position_count = models.PositiveIntegerField(default=0, help_text="Checks with a `target_best_position`.")
+
+    class Meta:
+        db_table = "posthog_aeo_run_stat"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["team_id", "run_id", "day", "engine", "topic", "branded", "brand_id"],
+                nulls_distinct=False,
+                name="aeo_run_stat_unique_slice",
+            ),
+        ]
+        indexes = [
+            # The counts of a window read only these columns, so they never touch the table.
+            models.Index(
+                fields=["team_id", "day"],
+                include=[
+                    "engine",
+                    "topic",
+                    "branded",
+                    "checks",
+                    "failed",
+                    "cited",
+                    "mentioned",
+                    "own_mentioned",
+                    "position_sum",
+                    "position_count",
+                ],
+                condition=models.Q(brand_id__isnull=True),
+                name="aeo_run_stat_checks_idx",
+            ),
+            # A ranking reads a handful of brands, so it leads with the brand.
+            models.Index(
+                fields=["team_id", "brand_id", "day"],
+                include=["engine", "topic", "branded", "mentioned"],
+                condition=models.Q(brand_id__isnull=False),
+                name="aeo_run_stat_brand_idx",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"run {self.run_id} {self.day} {self.engine} brand={self.brand_id}"

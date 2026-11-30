@@ -35,6 +35,7 @@ from products.aeo.backend.facade.contracts import (
     SuggestedCompetitor,
 )
 from products.aeo.backend.models import AEOBrand, AEOCheckCitation, AEOCitationCheck
+from products.aeo.backend.run_stats import request_all_run_stats, request_run_stats
 from products.aeo.backend.stored_results import bump_data_version_on_commit
 from products.ml_inference.backend.facade.contracts import DEFAULT_DECISION_MODEL
 
@@ -150,8 +151,11 @@ def _recompute_branded_prompts(team_id: int, domains: list[str], *, whole_histor
     read again only when those changed. Otherwise only the checks that have none are read, from the
     window index. Only the rows on the wrong side are written."""
     checks = AEOCitationCheck.objects.for_team(team_id, canonical=True)
-    if not whole_history:
+    if whole_history:
+        request_all_run_stats(team_id)
+    else:
         checks = checks.filter(prompt_branded__isnull=True)
+        request_run_stats(team_id, checks.values_list("run_id", flat=True).distinct())
     branded = branded_filter(domains)
     checks.filter(branded).exclude(prompt_branded=True).update(prompt_branded=True)
     checks.exclude(branded).exclude(prompt_branded=False).update(prompt_branded=False)
@@ -165,7 +169,16 @@ def _recompute_with(team_id: int, domains: list[str]) -> _Recomputed:
     stale = (
         checks.filter(check_failed=False)
         .exclude(own_domains_key=key, names_brand__isnull=False)
-        .only("id", "cited_urls", "cited", "target_urls", "target_best_position", "own_domains_key", "answer_text")
+        .only(
+            "id",
+            "run_id",
+            "cited_urls",
+            "cited",
+            "target_urls",
+            "target_best_position",
+            "own_domains_key",
+            "answer_text",
+        )
         .order_by("id")
     )
     changed = 0
@@ -195,6 +208,7 @@ def _recompute_with(team_id: int, domains: list[str]) -> _Recomputed:
             check.own_domains_key = key
             changed += citations_moved
         _write_recomputed(checks, rescored, kept)
+        request_run_stats(team_id, {check.run_id for check in page})
     return _Recomputed(changed=changed, rekeyed=rekeyed)
 
 

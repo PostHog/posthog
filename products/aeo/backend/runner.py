@@ -42,6 +42,7 @@ from products.aeo.backend.engines import AICreditsExhausted, CitationEngine, bui
 from products.aeo.backend.facade.contracts import CitationRunSummary
 from products.aeo.backend.facts import write_facts
 from products.aeo.backend.models import AEOCitationCheck, AEOPrompt
+from products.aeo.backend.run_stats import register_run, rollup_run
 from products.aeo.backend.stored_results import bump_data_version_on_commit
 from products.aeo.backend.temporal.brand_sentiment import start_brand_sentiment_workflow
 
@@ -104,6 +105,9 @@ def run_citation_checks(
     run_id = str(uuid.uuid4())
     # bulk_create skips RootTeamMixin.save(), so map a child environment to its parent here, as reads do.
     canonical_team_id = team.parent_team_id or team.id
+    if record:
+        with team_scope(canonical_team_id):
+            register_run(canonical_team_id, run_id)
     weekly_due = _weekly_due(team, prompts, checked_before, weekly_engines, periods or {}) if weekly_engines else {}
     engines_per_prompt = {prompt.id: [*engines, *weekly_due.get(prompt.id, [])] for prompt in prompts}
     idle = [prompt.id for prompt in prompts if not engines_per_prompt[prompt.id]]
@@ -215,6 +219,13 @@ def run_citation_checks(
         rows_written=summary.rows_written,
         write_failures=summary.write_failures,
     )
+    if record:
+        try:
+            with team_scope(canonical_team_id):
+                rollup_run(canonical_team_id, run_id)
+        except Exception as e:
+            # The run stays in the queue, so the pending-pass sweep writes its stats.
+            logger.exception("aeo_run_stats_write_failed", team_id=team.id, run_id=run_id, error=str(e)[:300])
     if record and rows_written:
         start_brand_sentiment_workflow(canonical_team_id, run_id)
     return summary, checks

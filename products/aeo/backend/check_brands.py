@@ -37,6 +37,7 @@ from products.aeo.backend.catalog import sync_brands_from_citations
 from products.aeo.backend.facade.contracts import BRAND_DOMAIN_MAX_LENGTH, MentionKind, is_findable_brand_name
 from products.aeo.backend.facts import backfill_facts, citation_rows, has_checks_without_facts
 from products.aeo.backend.models import AEOBrand, AEOCheckBrand, AEOCitationCheck
+from products.aeo.backend.run_stats import request_run_stats
 from products.aeo.backend.stored_results import bump_data_version_on_commit
 
 # How many text mentions a row keeps. The first one decides the position; the rest show how the answer
@@ -405,6 +406,7 @@ def write_check_brands(
 _RESOLVE_FIELDS = (
     "id",
     "team_id",
+    "run_id",
     "created_at",
     "check_failed",
     "answer_text",
@@ -622,6 +624,7 @@ def resolve_stale_brands(team_id: int) -> ResolveResult:
                     break
                 if page.checks:
                     written += write_check_brands(page.checks, matcher, brand_ids=brand_ids)
+                    request_run_stats(team_id, {check.run_id for check in page.checks})
                 brands.filter(resolving).update(
                     mentions_resolved_before=page.resume.created_at, mentions_resolved_before_id=page.resume.id
                 )
@@ -652,6 +655,7 @@ def _resolve(
     for page in _pages(checks):
         team_id = page.checks[0].team_id
         written += write_check_brands(page.checks, matcher, brand_ids=brand_ids)
+        request_run_stats(team_id, {check.run_id for check in page.checks})
         read += len(page.checks)
     if team_id is not None:
         bump_data_version_on_commit(team_id)

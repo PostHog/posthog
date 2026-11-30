@@ -1,0 +1,211 @@
+"""Per-run counts of the checks, written once when a run's data changes, so set-level reads sum a few
+rows per run instead of counting checks and brand rows.
+
+`AEORun` is the queue. A writer that changes a run's checks or brand rows asks for its stats with
+`request_run_stats`, and `write_run_stats` rewrites them from the fact rows: it deletes the run's rows
+and inserts fresh ones in one transaction, under a lock on the run's queue row. A call for a run that
+is partial, retried or already current writes the same rows again, so any step may call it, such as a
+parallel runner once its last shard finishes. Counters are never incremented per check, so a retried
+write cannot count a check twice and shards never contend on one row.
+"""
+
+from __future__ import annotations
+
+import uuid
+import datetime as dt
+from collections.abc import Iterable
+
+from django.db import connection, transaction
+from django.db.models import DateTimeField, F, Func, Q
+from django.utils import timezone
+
+from posthog.models.scoping.manager import resolve_effective_team_id
+from posthog.models.team import Team
+
+from products.aeo.backend.facade.contracts import BrandKind, BrandStatus
+from products.aeo.backend.models import AEOBrand, AEOCitationCheck, AEORun
+
+# `own_mentioned` counts what the ranking counts for the project: a citation of an own domain, or a
+# brand row of an own brand.
+_WRITE_SQL = """
+    WITH run_checks AS MATERIALIZED (
+        SELECT check_row.id, (check_row.created_at AT TIME ZONE %(timezone)s)::date AS day, check_row.engine,
+            check_row.prompt_topic AS topic, check_row.prompt_branded AS branded, check_row.check_failed,
+            check_row.cited, check_row.names_brand, check_row.target_best_position
+        FROM posthog_aeo_citation_check AS check_row
+        WHERE check_row.team_id = %(team_id)s AND check_row.run_id = %(run_id)s::uuid AND check_row.mode = 'web_search'
+    ),
+    brands AS MATERIALIZED (
+        SELECT check_brand.citation_check_id, check_brand.brand_id
+        FROM posthog_aeo_check_brand AS check_brand
+        JOIN run_checks ON run_checks.id = check_brand.citation_check_id
+        WHERE check_brand.team_id = %(team_id)s AND NOT run_checks.check_failed
+            AND (check_brand.mentioned OR check_brand.cited)
+    ),
+    own AS (
+        SELECT DISTINCT citation_check_id AS id FROM brands WHERE brand_id = ANY(%(own_brand_ids)s::uuid[])
+    )
+    INSERT INTO posthog_aeo_run_stat (id, team_id, run_id, day, engine, topic, branded, brand_id, checks, failed,
+        cited, mentioned, own_mentioned, position_sum, position_count)
+    SELECT gen_random_uuid(), %(team_id)s, %(run_id)s::uuid, day, engine, topic, branded, NULL, count(*),
+        count(*) FILTER (WHERE check_failed), count(*) FILTER (WHERE cited),
+        count(*) FILTER (WHERE NOT check_failed AND (cited OR names_brand)),
+        count(*) FILTER (WHERE NOT check_failed AND (cited OR id IN (SELECT id FROM own))),
+        coalesce(sum(target_best_position), 0), count(target_best_position)
+    FROM run_checks
+    GROUP BY day, engine, topic, branded
+    UNION ALL
+    SELECT gen_random_uuid(), %(team_id)s, %(run_id)s::uuid, run_checks.day, run_checks.engine, run_checks.topic,
+        run_checks.branded, brands.brand_id, 0, 0, 0, count(*), 0, 0, 0
+    FROM brands
+    JOIN run_checks ON run_checks.id = brands.citation_check_id
+    GROUP BY run_checks.day, run_checks.engine, run_checks.topic, run_checks.branded, brands.brand_id
+"""
+
+
+class _Clock(Func):
+    """The database's clock when the statement runs. A request and a write compare times from the same
+    clock, and `now()` would give every statement of a transaction the time the transaction began."""
+
+    function = "clock_timestamp"
+    template = "clock_timestamp()"
+    output_field = DateTimeField()
+
+
+def register_run(team_id: int, run_id: str) -> None:
+    """Enter a run in the queue as it starts. Its stats are asked for while it runs and when it ends."""
+    AEORun.objects.for_team(team_id, canonical=True).get_or_create(
+        run_id=run_id, defaults={"team_id": resolve_effective_team_id(team_id), "stats_requested_at": timezone.now()}
+    )
+
+
+def request_run_stats(team_id: int, run_ids: Iterable[uuid.UUID | str], *, ended: bool = False) -> None:
+    """Ask for the stats of these runs once the surrounding transaction commits, so the write that reads
+    them sees the change. A run from before the queue existed is entered in it."""
+    canonical_team_id = resolve_effective_team_id(team_id)
+    wanted = sorted({str(run_id) for run_id in run_ids})
+    if wanted:
+        transaction.on_commit(lambda: _request(canonical_team_id, wanted, ended=ended))
+
+
+def _request(team_id: int, run_ids: list[str], *, ended: bool) -> None:
+    now = timezone.now()
+    runs = AEORun.objects.for_team(team_id, canonical=True)
+    runs.bulk_create(
+        [AEORun(run_id=run_id, team_id=team_id, stats_requested_at=now, ended_at=now) for run_id in run_ids],
+        ignore_conflicts=True,
+    )
+    runs.filter(run_id__in=run_ids).update(stats_requested_at=_Clock())
+    if ended:
+        runs.filter(run_id__in=run_ids, ended_at__isnull=True).update(ended_at=now)
+
+
+def request_all_run_stats(team_id: int) -> None:
+    """Ask for the stats of every run of the team, after a change that touched its whole history."""
+    canonical_team_id = resolve_effective_team_id(team_id)
+    transaction.on_commit(
+        lambda: AEORun.objects.for_team(canonical_team_id, canonical=True).update(stats_requested_at=_Clock())
+    )
+
+
+def rollup_run(team_id: int, run_id: str) -> None:
+    """The step after a run's last check is written: mark it ended and write its stats. A parallel runner
+    calls it once its last shard finishes; calling it again for a partial or retried run is safe."""
+    _request(resolve_effective_team_id(team_id), [run_id], ended=True)
+    write_run_stats(team_id, run_id)
+
+
+def write_run_stats(team_id: int, run_id: str) -> bool:
+    """Replace the run's stats with ones counted from its checks and brand rows now. Returns False when
+    the run is not in the queue."""
+    team = Team.objects.only("id", "timezone").get(id=resolve_effective_team_id(team_id))
+    # The brands of `catalog.own_domains`, which the ranking counts as the project. The catalog and the
+    # reconcile ask for stats, so this module cannot import them.
+    own_brand_ids = list(
+        AEOBrand.objects.for_team(team.id, canonical=True)
+        .filter(kind=BrandKind.OWN)
+        .exclude(status=BrandStatus.IGNORED)
+        .values_list("id", flat=True)
+    )
+    with transaction.atomic():
+        # Two writes of one run wait for each other here, so neither inserts beside the other's rows.
+        run = AEORun.objects.for_team(team.id, canonical=True).select_for_update().filter(run_id=run_id).first()
+        if run is None:
+            return False
+        with connection.cursor() as cursor:
+            # Taken before the checks are read: a change that commits after it asks for the stats again later.
+            cursor.execute("SELECT clock_timestamp()")
+            started = cursor.fetchone()[0]
+            cursor.execute("DELETE FROM posthog_aeo_run_stat WHERE team_id = %s AND run_id = %s", [team.id, run_id])
+            cursor.execute(
+                _WRITE_SQL,
+                {"team_id": team.id, "run_id": run_id, "timezone": team.timezone, "own_brand_ids": own_brand_ids},
+            )
+        AEORun.objects.for_team(team.id, canonical=True).filter(run_id=run_id).update(
+            stats_written_at=started, stats_timezone=team.timezone
+        )
+    return True
+
+
+def _pending(team: Team) -> Q:
+    return (
+        Q(stats_written_at__isnull=True)
+        | Q(stats_written_at__lt=F("stats_requested_at"))
+        | ~Q(stats_timezone=team.timezone)
+    )
+
+
+def has_pending_run_stats(team_id: int) -> bool:
+    """Whether a run waits for its stats, or the runs from before the queue existed wait to enter it."""
+    team = Team.objects.only("id", "timezone").get(id=resolve_effective_team_id(team_id))
+    if _undiscovered(team.id):
+        return True
+    return AEORun.objects.for_team(team.id, canonical=True).filter(_pending(team)).exists()
+
+
+def _undiscovered(team_id: int) -> bool:
+    # Discovery enters every run at once, so the oldest check tells for the whole history.
+    oldest = list(
+        AEOCitationCheck.objects.for_team(team_id, canonical=True)
+        .order_by("created_at", "id")
+        .values_list("run_id", flat=True)[:1]
+    )
+    return bool(oldest) and not AEORun.objects.for_team(team_id, canonical=True).filter(run_id=oldest[0]).exists()
+
+
+def request_open_run_stats(team_id: int, *, run_live: bool) -> None:
+    """Ask again for the stats of the runs that have not ended, so a long run shows its checks before it
+    ends. Without a live run, such a run was stopped before its last step, and it is marked ended."""
+    team_id = resolve_effective_team_id(team_id)
+    now = timezone.now()
+    open_runs = AEORun.objects.for_team(team_id, canonical=True).filter(ended_at__isnull=True)
+    open_runs.update(stats_requested_at=_Clock(), **({} if run_live else {"ended_at": now}))
+
+
+def write_pending_run_stats(team_id: int, *, deadline: dt.datetime | None = None) -> int:
+    """Write the stats of every run that waits for them, oldest first, and return how many it wrote. Each
+    run is its own transaction, so a pass that its task's time limit stops resumes with the next run."""
+    team = Team.objects.only("id", "timezone").get(id=resolve_effective_team_id(team_id))
+    if _undiscovered(team.id):
+        _discover(team.id)
+    written = 0
+    pending = AEORun.objects.for_team(team.id, canonical=True).filter(_pending(team)).order_by("stats_requested_at")
+    for run_id in list(pending.values_list("run_id", flat=True)):
+        if deadline is not None and timezone.now() >= deadline:
+            break
+        written += write_run_stats(team.id, str(run_id))
+    return written
+
+
+def _discover(team_id: int) -> None:
+    """Enter every run of the team's history in the queue, as ended runs whose stats wait."""
+    with connection.cursor() as cursor:
+        cursor.execute(
+            """
+            INSERT INTO posthog_aeo_run (run_id, team_id, ended_at, stats_requested_at, stats_timezone)
+            SELECT DISTINCT run_id, team_id, now(), now(), ''
+            FROM posthog_aeo_citation_check WHERE team_id = %s
+            ON CONFLICT (run_id) DO NOTHING
+            """,
+            [team_id],
+        )

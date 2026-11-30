@@ -14,9 +14,11 @@ covered. A per-team lease stops two dispatches from running at once.
 from __future__ import annotations
 
 import time
+import datetime as dt
 import threading
 
 from django.db import InterfaceError, OperationalError
+from django.utils import timezone
 
 import structlog
 from celery import Task, shared_task
@@ -24,6 +26,7 @@ from redis.exceptions import LockError, LockNotOwnedError
 from redis.lock import Lock
 
 from posthog.celery_queues import CeleryQueue
+from posthog.models.scoping import team_scope
 from posthog.models.team import Team
 from posthog.ph_client import feature_enabled_or_false
 from posthog.redis import get_client
@@ -43,6 +46,7 @@ from products.aeo.backend.facade.contracts import (
 )
 from products.aeo.backend.facts import backfill_facts, has_checks_without_facts
 from products.aeo.backend.models import AEOCitationCheck, AEOPrompt
+from products.aeo.backend.run_stats import has_pending_run_stats, request_open_run_stats, write_pending_run_stats
 from products.aeo.backend.runner import run_citation_checks
 from products.aeo.backend.temporal.brand_sentiment import start_backlog_sentiment_scoring
 
@@ -153,8 +157,11 @@ def start_pending_aeo_passes_for_team_task(team_id: int) -> None:
     except Team.DoesNotExist:
         return
     # The task can wait in the queue behind long runs, so the gate may have closed since the beat checked it.
-    if citation_tracking_enabled(team):
-        _start_pending_pass(team.id)
+    if not citation_tracking_enabled(team):
+        return
+    # A long run shows its checks every sweep, and a run stopped before its last step gets its stats.
+    request_open_run_stats(team.id, run_live=run_stop.checks_running(team.id))
+    _start_pending_pass(team.id)
 
 
 @shared_task(ignore_result=True, queue=CeleryQueue.LONG_RUNNING.value)
@@ -191,6 +198,10 @@ def _start_pending_pass(team_id: int) -> bool:
     # A keyword whose history is not matched yet, or a check without its keyword rows, would read as unused.
     if has_pending_keyword_rows(team_id):
         enrich_aeo_check_keywords_task.delay(team_id)
+        return True
+    # A run whose checks or brand rows changed since its stats were written would count the old ones.
+    if has_pending_run_stats(team_id):
+        write_aeo_run_stats_task.delay(team_id)
         return True
     return False
 
@@ -513,3 +524,41 @@ def enrich_aeo_check_keywords_task(self: Task, team_id: int, run_id: str | None 
             lock.release()
         except LockError:
             logger.warning("aeo_check_keywords_enrich_lock_expired", team_id=team_id)
+
+
+class RunStatsAlreadyRunning(Exception):
+    pass
+
+
+@shared_task(
+    bind=True,
+    ignore_result=True,
+    autoretry_for=(OperationalError, InterfaceError, RunStatsAlreadyRunning),
+    retry_backoff=RECOMPUTE_RETRY_SECONDS,
+    max_retries=5,
+    queue=CeleryQueue.LONG_RUNNING.value,
+    soft_time_limit=RECOMPUTE_SOFT_TIME_LIMIT_SECONDS,
+    time_limit=RECOMPUTE_TIME_LIMIT_SECONDS,
+)
+@skip_team_scope_audit  # Team is the tenant; checks, brand rows and run stats are read and written via for_team
+def write_aeo_run_stats_task(self: Task, team_id: int) -> None:
+    """Write the stats of the team's runs that wait for them, the backfill of past runs included. Each run
+    is saved as it is written, so a pass that the time limit stops resumes with the next run."""
+    lock = get_client().lock(f"aeo_run_stats:{team_id}", timeout=RECOMPUTE_LOCK_SECONDS)
+    if not lock.acquire(blocking=False):
+        raise RunStatsAlreadyRunning()
+    try:
+        # Stops short of the soft limit, so the refresh below still runs.
+        deadline = timezone.now() + dt.timedelta(seconds=RECOMPUTE_SOFT_TIME_LIMIT_SECONDS - 60)
+        with team_scope(team_id):
+            written = write_pending_run_stats(team_id, deadline=deadline)
+        logger.info("aeo_run_stats_written", team_id=team_id, runs=written)
+        try:
+            refresh_aeo_stored_results_for_team_task.delay(team_id)
+        except Exception:
+            logger.exception("aeo_stored_results_refresh_enqueue_failed", team_id=team_id)
+    finally:
+        try:
+            lock.release()
+        except LockError:
+            logger.warning("aeo_run_stats_lock_expired", team_id=team_id)

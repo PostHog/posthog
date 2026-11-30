@@ -33,6 +33,7 @@ from products.aeo.backend.facade.contracts import (
     PromptUpdateError,
 )
 from products.aeo.backend.models import AEOCitationCheck, AEOPrompt
+from products.aeo.backend.run_stats import request_run_stats
 from products.aeo.backend.seeding import normalize_prompt
 from products.aeo.backend.stored_results import bump_data_version_on_commit
 
@@ -132,12 +133,9 @@ def _relabel(team_id: int, old: str, new: str) -> PromptTopicChange:
         raise PromptTopicNotFoundError(f'No prompt has the topic "{old}".')
     prompts = AEOPrompt.objects.for_team(team_id).filter(id__in=ids).update(topic=new, updated_at=timezone.now())
     # Rows that already read `new` are left alone, so a check is rewritten only when its label changes.
-    checks = (
-        AEOCitationCheck.objects.for_team(team_id)
-        .filter(prompt_topic__iexact=old)
-        .exclude(prompt_topic=new)
-        .update(prompt_topic=new)
-    )
+    relabeled = AEOCitationCheck.objects.for_team(team_id).filter(prompt_topic__iexact=old).exclude(prompt_topic=new)
+    request_run_stats(team_id, relabeled.values_list("run_id", flat=True).distinct())
+    checks = relabeled.update(prompt_topic=new)
     # A bulk update sends no post_save signal, so the stored results need the bump here.
     bump_data_version_on_commit(team_id)
     return PromptTopicChange(prompts=prompts, checks=checks)
