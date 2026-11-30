@@ -67,6 +67,16 @@ _INCOMPLETE_KEY_FILE_ERROR = (
     "exactly as you downloaded it, then try again."
 )
 
+# Shared between the "Not found: Project" (query-job path) and "Make sure it references valid GCP
+# project" (direct REST get_table path) keys below, which both name the same condition: the
+# configured GCP project doesn't exist. One constant keeps the two messages changing together.
+_BIGQUERY_PROJECT_NOT_FOUND_ERROR = (
+    "BigQuery couldn't find the Google Cloud project this source references. It may have been "
+    "deleted, or the Project ID in your service account key file (or the configured dataset "
+    "project) may be incorrect. Verify the project exists in Google Cloud and correct the project "
+    "details in your source configuration, then reconnect the source."
+)
+
 
 @SourceRegistry.register
 class BigQuerySource(SQLSource[BigQuerySourceConfig]):
@@ -451,10 +461,10 @@ class BigQuerySource(SQLSource[BigQuerySourceConfig]):
             # <id>; reason: notFound, message: Not found: Project <id>". This is the query-job-path
             # twin of "Make sure it references valid GCP project" (the direct REST `get_table` 404):
             # a wrong or deleted project id in the service account key file or the dataset-project
-            # override. Deterministic config error — the same project reference fails identically on
-            # every retry. Matched on the stable "Not found: Project" wording rather than the
-            # volatile project id.
-            "Not found: Project": "BigQuery couldn't find the Google Cloud project this source references — it may have been deleted, or the Project ID in your service account key file (or the configured dataset project) may be incorrect. Verify the project exists in Google Cloud and correct the project details in your source configuration, then reconnect the source.",
+            # override. This is a deterministic config error, so the same project reference fails
+            # identically on every retry. Matched on the stable "Not found: Project" wording rather
+            # than the volatile project id.
+            "Not found: Project": _BIGQUERY_PROJECT_NOT_FOUND_ERROR,
             # `bq_client.get_table(...)` in `_build_source_response` (see `bigquery.py`) issues a
             # direct REST GET rather than a query job, so a dataset deleted or renamed after schema
             # discovery surfaces as "GET .../tables/<table>?prettyPrint=false: Not found: Dataset
@@ -505,7 +515,7 @@ class BigQuerySource(SQLSource[BigQuerySourceConfig]):
             # it slips through and retries forever. Retrying can't conjure a missing project; the user
             # must fix the project reference. Matched on the stable guidance wording rather than the
             # volatile project id that appears earlier in the message.
-            "Make sure it references valid GCP project": "BigQuery couldn't find the Google Cloud project this source references — it may have been deleted, or the Project ID in your service account key file (or the configured dataset project) may be incorrect. Verify the project exists in Google Cloud and correct the project details in your source configuration, then reconnect the source.",
+            "Make sure it references valid GCP project": _BIGQUERY_PROJECT_NOT_FOUND_ERROR,
             # Raised as a 403 Forbidden by `bq_client.get_table(...)` in `_build_source_response` (and
             # other direct REST calls) when the GCP project the source runs against has been deleted,
             # e.g. "... Project #898288516447 has been deleted.". Unlike the "Make sure it references
