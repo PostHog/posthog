@@ -36,6 +36,8 @@ import type {
     ExportedAssetApi,
     ExportedAssetCreateApi,
     ExportsListParams,
+    FileSystemAgentRecentsPreviewApi,
+    FileSystemAgentRecentsPreviewRetrieveParams,
     FileSystemApi,
     FileSystemDestroyParams,
     FileSystemFrequentListParams,
@@ -2004,6 +2006,39 @@ export const fileSystemMoveCreate = async (
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(fileSystemMoveRequestApi),
     })
+}
+
+export const getFileSystemAgentRecentsPreviewRetrieveUrl = (
+    projectId: string,
+    params?: FileSystemAgentRecentsPreviewRetrieveParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/file_system/agent_recents_preview/?${stringifiedParams}`
+        : `/api/projects/${projectId}/file_system/agent_recents_preview/`
+}
+
+export const fileSystemAgentRecentsPreviewRetrieve = async (
+    projectId: string,
+    params?: FileSystemAgentRecentsPreviewRetrieveParams,
+    options?: RequestInit
+): Promise<FileSystemAgentRecentsPreviewApi> => {
+    return apiMutator<FileSystemAgentRecentsPreviewApi>(
+        getFileSystemAgentRecentsPreviewRetrieveUrl(projectId, params),
+        {
+            ...options,
+            method: 'GET',
+        }
+    )
 }
 
 export const getFileSystemCountByPathCreateUrl = (projectId: string) => {

@@ -3,7 +3,7 @@
  * MCP service uses these Zod schemas for generated tool handlers.
  * To regenerate: hogli build:openapi
  *
- * PostHog API - MCP 19 enabled ops
+ * PostHog API - MCP 20 enabled ops
  * OpenAPI spec version: 1.0.0
  */
 import * as zod from 'zod'
@@ -6302,6 +6302,26 @@ export const FileSystemMoveCreateBody = () => zod.object({
         .describe(
             "Full new path for the entry, including its own name as the last segment, such as 'Experiments\/Q4\/Weekly signups'. Missing parent folders are created. Escape a '\/' inside a name as '\\\/'."
         ),
+})
+
+export const FileSystemAgentRecentsPreviewRetrieveParams = () => zod.object({
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+export const fileSystemAgentRecentsPreviewRetrieveQueryLimitDefault = 8
+export const fileSystemAgentRecentsPreviewRetrieveQueryLimitMax = 20
+
+export const FileSystemAgentRecentsPreviewRetrieveQueryParams = () => zod.object({
+    limit: zod
+        .number()
+        .min(1)
+        .max(fileSystemAgentRecentsPreviewRetrieveQueryLimitMax)
+        .default(fileSystemAgentRecentsPreviewRetrieveQueryLimitDefault)
+        .describe('Maximum number of frequently viewed items to return.'),
 })
 
 export const ProductEnablementCreateParams = () => zod.object({

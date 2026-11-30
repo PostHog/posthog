@@ -70,6 +70,19 @@ tools:
                 - shortcut
                 - meta.tags
                 - meta.content_type
+    file-system-agent-recents-preview:
+        operation: file_system_agent_recents_preview_retrieve
+        enabled: true
+        annotations:
+            readOnly: true
+            destructive: false
+            idempotent: true
+        title: Compare browser and agent recent items
+        description: >
+            Compare the current user's browser recents with recents that include recorded agent accesses.
+            Uses the production access filters and queries. Frequent browser items are returned separately.
+            A null latest_agent_access_at means no agent accesses have been recorded for this user and project.
+            Browser pins are not included. This read does not change history or feature flag assignment.
     file-system-move:
         operation: file_system_move_create
         enabled: true

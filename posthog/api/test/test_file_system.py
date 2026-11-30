@@ -17,7 +17,7 @@ from parameterized import parameterized
 from rest_framework import status
 from rest_framework.test import APIRequestFactory
 
-from posthog.api.file_system.file_system_logging import log_api_file_system_view
+from posthog.api.file_system.file_system_logging import AGENT_RECENTS_RECORDING_FLAG, log_api_file_system_view
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.file_system.file_system import FileSystem
 from posthog.models.file_system.file_system_view_log import FileSystemAgentViewLog, FileSystemViewLog
@@ -489,7 +489,7 @@ class TestLogApiFileSystemView(APIBaseTest):
         super().setUp()
         self.factory = APIRequestFactory()
         flag_patch = patch(
-            "posthog.api.file_system.file_system_logging.posthoganalytics.get_feature_flag", return_value="test"
+            "posthog.api.file_system.file_system_logging.posthoganalytics.get_feature_flag", return_value=True
         )
         flag_patch.start()
         self.addCleanup(flag_patch.stop)
@@ -544,13 +544,23 @@ class TestFileSystemViewSetLogging(APIBaseTest):
     @parameterized.expand(
         [
             (action, variant)
-            for action in ("retrieve", "create", "partial_update", "list", "failed_update")
+            for action in (
+                "retrieve",
+                "retrieve_by_key",
+                "retrieve_by_upper_key",
+                "missing_key",
+                "create",
+                "partial_update",
+                "list",
+                "failed_update",
+            )
             for variant in ("test", "control", False)
         ]
     )
     def test_agent_object_access_updates_recents(self, action: str, variant: str | bool) -> None:
         flag_patch = patch(
-            "posthog.api.file_system.file_system_logging.posthoganalytics.get_feature_flag", return_value=variant
+            "posthog.api.file_system.file_system_logging.posthoganalytics.get_feature_flag",
+            side_effect=lambda key, *args, **kwargs: True if key == AGENT_RECENTS_RECORDING_FLAG else variant,
         )
         flag_patch.start()
         self.addCleanup(flag_patch.stop)
@@ -570,10 +580,15 @@ class TestFileSystemViewSetLogging(APIBaseTest):
             response = self.client.patch(detail_url, {"name": "Agent updated flag"})
         elif action == "failed_update":
             response = self.client.patch(detail_url, {"key": ""})
+        elif action in {"retrieve_by_key", "retrieve_by_upper_key", "missing_key"}:
+            key_filter = "missing-flag" if action == "missing_key" else flag.key
+            if action == "retrieve_by_upper_key":
+                key_filter = key_filter.upper()
+            response = self.client.get(base_url, {"key": key_filter})
         else:
             response = self.client.get(detail_url if action == "retrieve" else base_url)
 
-        if action in {"list", "failed_update"}:
+        if action in {"list", "failed_update", "missing_key"}:
             assert response.status_code == (400 if action == "failed_update" else 200)
             assert not FileSystemViewLog.objects.exists()
             assert not FileSystemAgentViewLog.objects.for_team(self.team.id).exists()
@@ -588,19 +603,63 @@ class TestFileSystemViewSetLogging(APIBaseTest):
         expected = [("feature_flag", str(flag_id))] if variant == "test" else []
         assert [(item["type"], item["ref"]) for item in response.json()["results"]] == expected
         assert not FileSystemViewLog.objects.exists()
-        if variant:
-            log = FileSystemAgentViewLog.objects.for_team(self.team.id).get()
-            assert log.user_id == self.user.id
-            assert log.team_id == self.team.id
-            with patch(
-                "posthog.api.file_system.file_system_logging.posthoganalytics.get_feature_flag", return_value=False
-            ):
-                response = self.client.get(
-                    f"/api/projects/{self.team.id}/file_system/", {"order_by": "-last_viewed_at"}
-                )
-            assert response.json()["results"] == []
-        else:
-            assert not FileSystemAgentViewLog.objects.for_team(self.team.id).exists()
+        log = FileSystemAgentViewLog.objects.for_team(self.team.id).get()
+        assert log.user_id == self.user.id
+        assert log.team_id == self.team.id
+        with patch("posthog.api.file_system.file_system_logging.posthoganalytics.get_feature_flag", return_value=False):
+            response = self.client.get(f"/api/projects/{self.team.id}/file_system/", {"order_by": "-last_viewed_at"})
+        assert response.json()["results"] == []
+
+    def test_recording_flag_stops_agent_history(self) -> None:
+        flag, detail_url = _create_feature_flag_case(self)
+        with patch("posthog.api.file_system.file_system_logging.posthoganalytics.get_feature_flag", return_value=False):
+            response = self.client.get(detail_url, HTTP_X_POSTHOG_CLIENT="mcp")
+        assert response.status_code == 200
+        assert not FileSystemAgentViewLog.objects.for_team(self.team.id).filter(ref=str(flag.id)).exists()
+
+    def test_preview_uses_production_queries_without_changing_history(self) -> None:
+        flag, detail_url = _create_feature_flag_case(self)
+        with patch(
+            "posthog.api.file_system.file_system_logging.posthoganalytics.get_feature_flag",
+            side_effect=lambda key, *args, **kwargs: key == AGENT_RECENTS_RECORDING_FLAG,
+        ):
+            response = self.client.get(detail_url, HTTP_X_POSTHOG_CLIENT="mcp")
+            assert response.status_code == 200
+            browser = self.client.get(
+                f"/api/projects/{self.team.id}/file_system/", {"order_by": "-last_viewed_at"}
+            ).json()["results"]
+            response = self.client.get(f"/api/projects/{self.team.id}/file_system/agent_recents_preview/")
+            assert response.status_code == 200, response.json()
+            preview = response.json()
+        with patch(
+            "posthog.api.file_system.file_system_logging.posthoganalytics.get_feature_flag", return_value="test"
+        ):
+            combined = self.client.get(
+                f"/api/projects/{self.team.id}/file_system/", {"order_by": "-last_viewed_at"}
+            ).json()["results"]
+
+        assert preview["browser_recents"] == browser == []
+        assert preview["combined_recents"] == combined
+        assert [row["ref"] for row in combined] == [str(flag.id)]
+        assert preview["latest_agent_access_at"] is not None
+        assert not FileSystemViewLog.objects.filter(user=self.user).exists()
+        assert FileSystemAgentViewLog.objects.for_team(self.team.id).filter(user=self.user).count() == 1
+
+    def test_preview_keeps_history_scoped_to_request_user(self) -> None:
+        flag, detail_url = _create_feature_flag_case(self)
+        with patch("posthog.api.file_system.file_system_logging.posthoganalytics.get_feature_flag", return_value=True):
+            assert self.client.get(detail_url, HTTP_X_POSTHOG_CLIENT="mcp").status_code == 200
+        other_user = self._create_user("other@example.com")
+        self.client.force_login(other_user)
+        response = self.client.get(
+            f"/api/projects/{self.team.id}/file_system/agent_recents_preview/", {"user_id": self.user.id}
+        )
+
+        assert response.status_code == 200, response.json()
+        assert response.json()["browser_recents"] == []
+        assert response.json()["combined_recents"] == []
+        assert response.json()["latest_agent_access_at"] is None
+        assert FileSystemAgentViewLog.objects.for_team(self.team.id).get(user=self.user).ref == str(flag.id)
 
 
 class TestFileSystemLogViewEndpoint(APIBaseTest):

@@ -20,6 +20,7 @@ from rest_framework.test import APIClient
 from posthog.constants import AvailableFeature
 from posthog.models import Comment, Integration
 from posthog.models.activity_logging.activity_log import ActivityLog, Detail, log_activity
+from posthog.models.file_system.file_system_view_log import FileSystemAgentViewLog, FileSystemViewLog
 from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.models.organization import OrganizationMembership
 from posthog.models.personal_api_key import PersonalAPIKey
@@ -165,6 +166,29 @@ class CanvasAPIBaseTest(APIBaseTest):
 
 
 class TestCanvasCrud(CanvasAPIBaseTest):
+    @parameterized.expand([("retrieve", ""), ("source", "source/"), ("create", None)])
+    def test_agent_access_records_canvas_without_serializer_instance(self, action: str, suffix: str | None) -> None:
+        canvas_id = self._create_canvas()
+        with patch("posthog.api.file_system.file_system_logging.posthoganalytics.get_feature_flag", return_value=True):
+            if action == "create":
+                response = self.client.post(
+                    f"/api/projects/{self.team.id}/canvases/",
+                    {"name": "Agent canvas", "channel_id": str(self.channel.id)},
+                    format="json",
+                    HTTP_X_POSTHOG_CLIENT="mcp",
+                )
+                assert response.status_code == 201, response.json()
+                canvas_id = response.json()["id"]
+            else:
+                response = self.client.get(
+                    f"/api/projects/{self.team.id}/canvases/{canvas_id}/{suffix}", HTTP_X_POSTHOG_CLIENT="mcp"
+                )
+                assert response.status_code == 200, response.json()
+
+        log = FileSystemAgentViewLog.objects.for_team(self.team.id).get(user=self.user, type="canvas")
+        assert log.ref == canvas_id
+        assert not FileSystemViewLog.objects.filter(team=self.team, user=self.user, type="canvas").exists()
+
     def test_missing_user_only_sees_public_channels(self):
         with team_scope(self.team.id):
             public = Channel.objects.create(team=self.team, name="public")

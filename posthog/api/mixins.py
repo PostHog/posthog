@@ -14,7 +14,7 @@ from rest_framework.exceptions import ParseError
 from rest_framework.request import Request
 from rest_framework.response import Response
 
-from posthog.api.file_system.file_system_logging import log_api_file_system_view
+from posthog.api.file_system.file_system_logging import log_api_agent_file_system_response
 from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
 from posthog.models.activity_logging.utils import ACTIVITY_LOG_CLIENT_HEADER
@@ -344,28 +344,37 @@ def validated_request(
 
 
 class FileSystemViewSetMixin:
-    request: Request
-
-    def get_serializer(self, *args: Any, **kwargs: Any) -> serializers.BaseSerializer:
-        parent = cast(Any, super())
-        serializer = parent.get_serializer(*args, **kwargs)
-        if self.request.headers.get(ACTIVITY_LOG_CLIENT_HEADER, "").strip().lower() == "mcp":
-            self._agent_file_system_serializer = serializer
-        return serializer
-
     def finalize_response(self, request: Request, response: Response, *args: Any, **kwargs: Any) -> Response:
         parent = cast(Any, super())
         response = cast(Response, parent.finalize_response(request, response, *args, **kwargs))
-        if response.status_code < 300 and getattr(self, "action", None) in {
+        if request.headers.get(ACTIVITY_LOG_CLIENT_HEADER, "").strip().lower() != "mcp":
+            return response
+        standard_action = getattr(self, "action", None) in {
             "retrieve",
             "create",
             "update",
             "partial_update",
-        }:
-            serializer = getattr(self, "_agent_file_system_serializer", None)
-            if serializer is not None and serializer.instance is not None:
+        }
+        detail_action = getattr(self, "detail", False) and request.method in {"GET", "POST", "PUT", "PATCH"}
+        key_lookup = (
+            getattr(self, "action", None) == "list"
+            and getattr(self, "scope_object", None) == "feature_flag"
+            and request.query_params.get("key")
+        )
+        if 200 <= response.status_code < 300 and (standard_action or detail_action or key_lookup):
+            view = cast(Any, self)
+            if view._is_team_view or view._is_project_view:
                 try:
-                    log_api_file_system_view(request, serializer.instance)
+                    object_ref = None
+                    if not standard_action:
+                        object_ref = view.kwargs.get(view.lookup_url_kwarg or view.lookup_field)
+                    log_api_agent_file_system_response(
+                        request,
+                        getattr(response, "data", None),
+                        team_id=view.team_id,
+                        scope_object=view.scope_object,
+                        object_ref=object_ref,
+                    )
                 except Exception as error:
                     capture_exception(error)
         return response

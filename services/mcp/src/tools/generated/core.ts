@@ -100,6 +100,31 @@ const fileSystemList = (): ToolBase<
     },
 })
 
+const FileSystemAgentRecentsPreviewSchema = () => {
+    const FileSystemAgentRecentsPreviewRetrieveQueryParams =
+        orvalSchemas.FileSystemAgentRecentsPreviewRetrieveQueryParams()
+    return FileSystemAgentRecentsPreviewRetrieveQueryParams
+}
+
+const fileSystemAgentRecentsPreview = (): ToolBase<
+    ReturnType<typeof FileSystemAgentRecentsPreviewSchema>,
+    Schemas.FileSystemAgentRecentsPreview
+> => ({
+    name: 'file-system-agent-recents-preview',
+    schema: FileSystemAgentRecentsPreviewSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof FileSystemAgentRecentsPreviewSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<Schemas.FileSystemAgentRecentsPreview>({
+            method: 'GET',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/file_system/agent_recents_preview/`,
+            query: {
+                limit: params.limit,
+            },
+        })
+        return result
+    },
+})
+
 const FileSystemMoveSchema = () => {
     const FileSystemMoveCreateBody = orvalSchemas.FileSystemMoveCreateBody()
     const FileSystemMoveCreateParams = orvalSchemas.FileSystemMoveCreateParams()
@@ -1245,6 +1270,7 @@ const userSettingsUpdate = (): ToolBase<ReturnType<typeof UserSettingsUpdateSche
 export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'domains-list': domainsList,
     'file-system-list': fileSystemList,
+    'file-system-agent-recents-preview': fileSystemAgentRecentsPreview,
     'file-system-move': fileSystemMove,
     'identity-provider-configs-create-prepare': identityProviderConfigsCreatePrepare,
     'identity-provider-configs-create-execute': identityProviderConfigsCreateExecute,

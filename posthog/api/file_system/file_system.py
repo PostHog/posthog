@@ -68,6 +68,7 @@ from posthog.models.file_system.file_system_home_folder import FileSystemHomeFol
 from posthog.models.file_system.file_system_representation import FileSystemRepresentation
 from posthog.models.file_system.file_system_shortcut import FileSystemShortcut
 from posthog.models.file_system.file_system_view_log import (
+    FileSystemAgentViewLog,
     FileSystemViewLog,
     get_recent_file_system_items,
     recent_view_logs,
@@ -361,6 +362,16 @@ class UnfiledFilesQuerySerializer(serializers.Serializer):
     type = serializers.CharField(required=False, allow_blank=True)
 
 
+class FileSystemAgentRecentsPreviewSerializer(serializers.Serializer):
+    browser_recents = FileSystemSerializer(many=True, help_text="Recent items from recorded browser views.")
+    combined_recents = FileSystemSerializer(many=True, help_text="Recent items from recorded browser and agent views.")
+    frequent = FileSystemSerializer(many=True, help_text="Frequent browser items used by both variants.")
+    latest_agent_access_at = serializers.DateTimeField(
+        allow_null=True, help_text="Latest recorded agent access for the current user and project, if one exists."
+    )
+    captured_at = serializers.DateTimeField(help_text="Time this comparison was generated.")
+
+
 class FileSystemViewLogSerializer(serializers.Serializer):
     type = serializers.CharField()
     ref = serializers.CharField()
@@ -488,6 +499,7 @@ class FileSystemViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         "retrieve",
         "search",
         "frequent",
+        "agent_recents_preview",
         "unfiled",
         "count",
         "count_by_path",
@@ -1074,6 +1086,33 @@ class FileSystemViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         )
         return Response(self.get_serializer(items, many=True).data)
 
+    @validated_request(
+        query_serializer=FileSystemFrequentQuerySerializer,
+        responses={200: FileSystemAgentRecentsPreviewSerializer},
+    )
+    @action(methods=["GET"], detail=False, pagination_class=None)
+    def agent_recents_preview(self, request: Request, **kwargs: object) -> Response:
+        latest_access = (
+            FileSystemAgentViewLog.objects.for_team(self.team.id)
+            .filter(user_id=cast(User, request.user).id, surface=self.file_system_surface)
+            .order_by("-viewed_at")
+            .values_list("viewed_at", flat=True)
+            .first()
+        )
+        return Response(
+            {
+                "browser_recents": self._list_recents(
+                    request, descending=True, include_agent=False, limit_override=20
+                ).data["results"],
+                "combined_recents": self._list_recents(
+                    request, descending=True, include_agent=True, limit_override=20
+                ).data["results"],
+                "frequent": self.frequent(request).data,
+                "latest_agent_access_at": latest_access,
+                "captured_at": timezone.now(),
+            }
+        )
+
     def _created_by_users(self, results: builtins.list[dict[str, Any]]) -> builtins.list[dict[str, Any]]:
         # Collect user IDs from the "created_by" meta field so the client can render avatars
         # without a second round-trip. Rows written before `meta` was validated can hold a
@@ -1091,7 +1130,14 @@ class FileSystemViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         users_qs = User.objects.filter(organization=self.organization, id__in=user_ids).distinct()
         return cast(builtins.list[dict[str, Any]], UserBasicSerializer(users_qs, many=True).data)
 
-    def _list_recents(self, request: Request, *, descending: bool) -> Response:
+    def _list_recents(
+        self,
+        request: Request,
+        *,
+        descending: bool,
+        include_agent: bool | None = None,
+        limit_override: int | None = None,
+    ) -> Response:
         """Serve the Recents widget view-log-first (see `get_recent_file_system_items`).
 
         Avoids both the un-indexable sort on a joined column and the pagination `COUNT(*)` — the
@@ -1108,9 +1154,11 @@ class FileSystemViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             limit = int(request.query_params.get("limit", FileSystemsLimitOffsetPagination.default_limit))
         except (TypeError, ValueError):
             limit = FileSystemsLimitOffsetPagination.default_limit
+        if limit_override is not None:
+            limit = limit_override
         limit = max(1, min(limit, 1000))
 
-        not_type_param = request.query_params.get("not_type")
+        not_type_param = request.query_params.get("not_type", "folder" if include_agent is not None else None)
         # Drop retired types before the view-log limit, or their views take slots that hydration then empties.
         exclude_types = [
             *RETIRED_FILE_SYSTEM_TYPES,
@@ -1141,7 +1189,11 @@ class FileSystemViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             exclude_types=exclude_types,
             file_system_queryset=base_queryset,
             descending=descending,
-            include_agent=descending and agent_recents_variant(cast(User, request.user), self.team.id) == "test",
+            include_agent=(
+                descending and agent_recents_variant(cast(User, request.user), self.team.id) == "test"
+                if include_agent is None
+                else include_agent
+            ),
         )
         # Ordering is handled at the view-log query level, so a search scan that widened the window
         # is the only reason to re-slice here — `descending` already picked the right end.

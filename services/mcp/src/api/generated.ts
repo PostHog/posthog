@@ -58605,6 +58605,22 @@ export namespace Schemas {
       readonly user_access_level: string | null;
     }
 
+    export interface FileSystemAgentRecentsPreview {
+      /** Recent items from recorded browser views. */
+      browser_recents: FileSystem[];
+      /** Recent items from recorded browser and agent views. */
+      combined_recents: FileSystem[];
+      /** Frequent browser items used by both variants. */
+      frequent: FileSystem[];
+      /**
+         * Latest recorded agent access for the current user and project, if one exists.
+         * @nullable
+         */
+      latest_agent_access_at: string | null;
+      /** Time this comparison was generated. */
+      captured_at: string;
+    }
+
     export interface FileSystemHomeFolder {
       /**
          * The user's home folder ID, or null if deleted.
@@ -150014,6 +150030,15 @@ export namespace Schemas {
      * Delete folder contents too (default: true). Set false to delete only empty folders. Nonempty folders return HTTP 409 with code directory_not_empty.
      */
     recursive?: boolean;
+    };
+
+    export type FileSystemAgentRecentsPreviewRetrieveParams = {
+    /**
+     * Maximum number of frequently viewed items to return.
+     * @minimum 1
+     * @maximum 20
+     */
+    limit?: number;
     };
 
     export type FileSystemFrequentListParams = {

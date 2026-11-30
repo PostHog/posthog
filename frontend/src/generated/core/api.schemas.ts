@@ -5539,6 +5539,22 @@ export interface FileSystemMoveRequestApi {
     new_path: string
 }
 
+export interface FileSystemAgentRecentsPreviewApi {
+    /** Recent items from recorded browser views. */
+    browser_recents: FileSystemApi[]
+    /** Recent items from recorded browser and agent views. */
+    combined_recents: FileSystemApi[]
+    /** Frequent browser items used by both variants. */
+    frequent: FileSystemApi[]
+    /**
+     * Latest recorded agent access for the current user and project, if one exists.
+     * @nullable
+     */
+    latest_agent_access_at: string | null
+    /** Time this comparison was generated. */
+    captured_at: string
+}
+
 export interface FileSystemHomeFolderApi {
     /**
      * The user's home folder ID, or null if deleted.
@@ -8000,6 +8016,15 @@ export type FileSystemDestroyParams = {
      * Delete folder contents too (default: true). Set false to delete only empty folders. Nonempty folders return HTTP 409 with code directory_not_empty.
      */
     recursive?: boolean
+}
+
+export type FileSystemAgentRecentsPreviewRetrieveParams = {
+    /**
+     * Maximum number of frequently viewed items to return.
+     * @minimum 1
+     * @maximum 20
+     */
+    limit?: number
 }
 
 export type FileSystemFrequentListParams = {
