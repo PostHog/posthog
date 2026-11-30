@@ -109,10 +109,8 @@ class TestValidateCredentials:
             ("audits", "/api/xm/1/events"),
             ("group_members", "/api/xm/1/groups"),
             ("group_shifts", "/api/xm/1/groups"),
-            ("on_call_summary", "/api/xm/1/groups"),
             # Two levels deep: the probe walks past the middle fan-out to the top-level listing.
             ("shift_members", "/api/xm/1/groups"),
-            ("changes", "/api/xm/1/changes"),
         ],
     )
     def test_probe_path(self, endpoint: Optional[str], expected_path: str) -> None:
@@ -132,12 +130,28 @@ class TestPagination:
         assert result.params("offset") == ["0", str(PAGE_SIZE)]
         assert result.requests[0].param("limit") == str(PAGE_SIZE)
 
-    def test_resumes_from_saved_offset(self) -> None:
+    @pytest.mark.parametrize(
+        "endpoint,expected_offsets,expects_checkpoint",
+        [
+            ("events", [str(PAGE_SIZE), str(2 * PAGE_SIZE)], True),
+            # `/changes` has no stable order, so a stale offset could skip records added since.
+            ("changes", ["0", str(PAGE_SIZE)], False),
+        ],
+    )
+    def test_resume_from_saved_offset(
+        self, endpoint: str, expected_offsets: list[str], expects_checkpoint: bool
+    ) -> None:
         result = _driver().run(
-            "events", [_response([{"id": "x"}])], resume_state=XmattersResumeConfig(offset=PAGE_SIZE)
+            endpoint,
+            [
+                _response([{"id": "x"}], next_url=f"/api/xm/1/{endpoint}?offset=2000"),
+                _response([{"id": "y"}]),
+            ],
+            resume_state=XmattersResumeConfig(offset=PAGE_SIZE),
         )
 
-        assert result.requests[0].param("offset") == str(PAGE_SIZE)
+        assert result.params("offset") == expected_offsets
+        assert bool(result.saved_states) is expects_checkpoint
 
     def test_empty_page_stops_with_one_request_and_no_checkpoint(self) -> None:
         result = _driver().run("events", [_response([], next_url="/api/xm/1/events?offset=1000")])

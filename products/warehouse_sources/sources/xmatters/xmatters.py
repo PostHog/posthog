@@ -418,7 +418,7 @@ def xmatters_source(
     }
 
     initial_paginator_state: Optional[dict[str, Any]] = None
-    if resumable_source_manager.can_resume():
+    if config.resumable and resumable_source_manager.can_resume():
         resume = resumable_source_manager.load_state()
         if resume is not None:
             initial_paginator_state = {"offset": resume.offset}
@@ -434,7 +434,7 @@ def xmatters_source(
         team_id,
         job_id,
         db_incremental_field_last_value,
-        resume_hook=save_checkpoint,
+        resume_hook=save_checkpoint if config.resumable else None,
         initial_paginator_state=initial_paginator_state,
     )
 

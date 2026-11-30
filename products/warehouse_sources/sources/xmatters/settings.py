@@ -37,6 +37,8 @@ class XmattersEndpointConfig:
     chained_fanout: Optional[XmattersChainedFanoutConfig] = None
     # False for endpoints that return a bare JSON array with no pagination.
     paginated: bool = True
+    # False when the list has no stable order, so a saved offset can point past unread rows.
+    resumable: bool = True
     default_incremental_field: Optional[str] = None
     page_size: int = PAGE_SIZE
 
@@ -258,6 +260,10 @@ XMATTERS_ENDPOINTS: dict[str, XmattersEndpointConfig] = {
         # cannot be edited after creation, so `changedAt` is a stable partition key.
         path="/changes",
         partition_key="changedAt",
+        # With no documented sort, records added after an offset was saved shift every later page,
+        # so a resume up to a day later would skip them. Records added during one run can still
+        # shift pages; the API offers no way to pin the order.
+        resumable=False,
     ),
 }
 
