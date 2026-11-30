@@ -29,7 +29,6 @@ from products.replay_vision.backend.api.observations import ScannerResultSeriali
 from products.replay_vision.backend.api.scanners.action_schemas import (
     BulkObserveResultSerializer,
     InlineScanConfigSerializer,
-    ScanOutcome,
 )
 from products.replay_vision.backend.consent import AI_CONSENT_REQUIRED_CODE, is_ai_data_processing_approved
 from products.replay_vision.backend.models.replay_observation import ObservationStatus, ReplayObservation
@@ -46,7 +45,9 @@ from products.replay_vision.backend.observation_requests import (
     RequestSessionState,
     create_observation_request,
     request_progress_many,
+    stored_scans,
 )
+from products.replay_vision.backend.scan_outcomes import ScanOutcome
 from products.replay_vision.backend.scanner_access import (
     accessible_observations,
     can_read_targeted_experiment,
@@ -428,7 +429,7 @@ class ObservationRequestViewSet(TeamAndOrgViewSetMixin, mixins.RetrieveModelMixi
 
     def _capture_created(self, request: Request, observation_request: ReplayObservationRequest, *, kind: str) -> None:
         # report_user_action drops synthetic users, so capture directly to count both auth paths alike.
-        outcomes = [o["scan_outcome"] for o in observation_request.start_outcomes]
+        scans = stored_scans(observation_request)
         posthoganalytics.capture(
             distinct_id=_distinct_id(request),
             event="replay_vision_observation_request_created",
@@ -436,7 +437,7 @@ class ObservationRequestViewSet(TeamAndOrgViewSetMixin, mixins.RetrieveModelMixi
                 "auth_method": observation_request.source,
                 "kind": kind,
                 "requested": len(observation_request.session_ids),
-                "started": outcomes.count("started"),
+                "started": sum(scan.scan_outcome is ScanOutcome.STARTED for scan in scans),
                 "has_idempotency_key": observation_request.idempotency_key is not None,
             },
             groups={"organization": str(self.team.organization_id), "project": str(self.team.uuid)},

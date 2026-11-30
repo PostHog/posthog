@@ -2,7 +2,7 @@ import os
 from datetime import UTC, datetime
 from typing import Any, Final, cast
 
-from django.db import connection, transaction
+from django.db import IntegrityError, connection, transaction
 from django.db.models import F, Q, QuerySet
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -319,6 +319,16 @@ class VisionAlertConfigurationSerializer(serializers.ModelSerializer):
                 raise ValidationError({"schedule_restriction": str(e)}) from e
 
         return attrs
+
+    def save(self, **kwargs: Any) -> VisionAlertConfiguration:
+        # `validate` checks the name before the write, so a concurrent request can take it in between.
+        try:
+            with transaction.atomic():
+                return super().save(**kwargs)
+        except IntegrityError as error:
+            if "vision_alert_unique_team_name" in str(error):
+                raise ValidationError({"name": "An alert with this name already exists."}) from error
+            raise
 
     def update(self, instance: VisionAlertConfiguration, validated_data: dict) -> VisionAlertConfiguration:
         snooze_data = validated_data.pop("snooze_until", _SENTINEL)
