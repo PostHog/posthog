@@ -653,7 +653,7 @@ class TestStripeSource:
                 "OutboundPayment",
             ),
             # An OAuth token whose app permissions don't cover the endpoint (seen on Event). Stripe's
-            # text names an app scope the user can't grant, and reconnecting gives the same scopes.
+            # text names an app scope the user can't grant on the token.
             (
                 "PermissionError: Request req_abc123: This application does not have the required permissions for "
                 "this endpoint on account 'acct_example'. Having the 'read_only' permission would allow this "
@@ -947,6 +947,14 @@ class TestStripeSource:
                 "oauth",
                 {"Event": "This application does not have the required permissions for this endpoint."},
                 "Stripe credentials lack permissions for Event.",
+            ),
+            (
+                "api_key",
+                {
+                    "OutboundPayment": "Request req_abc123: Full access secret keys aren't allowed for this API. "
+                    "Create a new key with limited access permissions instead."
+                },
+                "Stripe credentials lack permissions for OutboundPayment.",
             ),
         ],
     )
