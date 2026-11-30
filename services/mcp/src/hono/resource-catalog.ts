@@ -29,6 +29,8 @@ import {
 
 export type ContextMillRevalidationSource = 'warmup' | 'initialize' | 'discover'
 
+export const REVALIDATE_INTERVAL_MS = 30_000
+
 // A skill (`posthog://skills/<category>/…`) is in `skills` and its category, so clients can keep one category.
 function resourceGroups(uri: string): string[] {
     if (uri.startsWith('ui://')) {
@@ -49,6 +51,7 @@ export class ResourceCatalog {
     private uiAppReadEntries = new Map<string, TextResourceContents>()
     private allResources: Resource[] = []
     private contextMillEntriesByUri = new Map<string, SlimManifestEntry>()
+    private revalidatedAt = 0
 
     constructor(env: Env, redis: RedisLike, omnibusSkills?: OmnibusSkillsCache) {
         this.env = env
@@ -63,10 +66,15 @@ export class ResourceCatalog {
         return Array.from(this.contextMillEntriesByUri.values())
     }
 
+    // Every handshake calls this, so a pod reads and parses the shared manifest at most once per interval.
     async revalidateContextMillResources(source: ContextMillRevalidationSource): Promise<void> {
+        if (Date.now() - this.revalidatedAt < REVALIDATE_INTERVAL_MS) {
+            return
+        }
         const stop = contextMillRevalidationDurationSeconds.startTimer({ source })
         try {
             const result = await this.refreshContextMill()
+            this.revalidatedAt = Date.now()
             contextMillRevalidationsTotal.inc({ source, status: 'success', result })
             stop({ source, status: 'success' })
         } catch (error) {

@@ -289,15 +289,18 @@ export class RequestStateResolver {
         const flagAnalyticsContext = await timed('analytics_context', () => reqCtx.safelyGetAnalyticsContext(context))
         const flagGroups = flagAnalyticsContext ? buildMCPAnalyticsGroups(flagAnalyticsContext) : undefined
 
-        const [{ flags: allFlags, payloads, reportExposure }, _apiKey, distinctId] = await Promise.all([
-            timed('flags', () =>
-                usesProjectSecretKey
-                    ? Promise.resolve<FlagEvaluation>({ flags: {}, payloads: {} })
-                    : this.resolveAllFlags(reqCtx, allFlagKeys, flagGroups)
-            ),
-            timed('api_key', () => context.stateManager.getApiKey()),
-            timed('distinct_id', () => reqCtx.getDistinctId()),
-        ])
+        const [{ flags: allFlags, payloads, reportExposure }, _apiKey, distinctId, aiConsentGiven, availableFeatures] =
+            await Promise.all([
+                timed('flags', () =>
+                    usesProjectSecretKey
+                        ? Promise.resolve<FlagEvaluation>({ flags: {}, payloads: {} })
+                        : this.resolveAllFlags(reqCtx, allFlagKeys, flagGroups)
+                ),
+                timed('api_key', () => context.stateManager.getApiKey()),
+                timed('distinct_id', () => reqCtx.getDistinctId()),
+                timed('ai_consent', () => context.stateManager.getAiConsentGiven()),
+                timed('available_features', () => context.stateManager.getAvailableFeatures()),
+            ])
         const oauthClientId = await reqCtx.tokenCache.get('oauthClientId')
         props.suppressAnalytics = _apiKey?.suppress_analytics === true
         const liveClient = getEffectiveMCPClientIdentity(requestContext, sessionContext)
@@ -384,8 +387,6 @@ export class RequestStateResolver {
 
         const apiKeyScopes = _apiKey?.scopes ?? []
         const apiKeyScopedTeams = _apiKey?.scoped_teams ?? []
-        const aiConsentGiven = await timed('ai_consent', () => context.stateManager.getAiConsentGiven())
-        const availableFeatures = await timed('available_features', () => context.stateManager.getAvailableFeatures())
         const isCloud = isCloudApi()
 
         const excludeTools = [

@@ -11,8 +11,10 @@ const {
     mockGetApiKey,
     mockAnalyticsContext,
     mockDistinctId,
+    mockOrgLookups,
     flagsBoundary,
 } = vi.hoisted(() => ({
+    mockOrgLookups: { started: 0 },
     flagsBoundary: {
         response: {} as Record<string, unknown>,
         flagsRequests: [] as Record<string, unknown>[],
@@ -167,8 +169,14 @@ vi.mock('@/hono/request-context', async () => {
                         stateManager: {
                             setDefaultOrganizationAndProject: vi.fn(async () => {}),
                             getApiKey: mockGetApiKey,
-                            getAiConsentGiven: vi.fn(async () => undefined),
-                            getAvailableFeatures: vi.fn(async () => undefined),
+                            getAiConsentGiven: vi.fn(async () => {
+                                mockOrgLookups.started += 1
+                                return undefined
+                            }),
+                            getAvailableFeatures: vi.fn(async () => {
+                                mockOrgLookups.started += 1
+                                return undefined
+                            }),
                         },
                     }
                 }),
@@ -384,6 +392,22 @@ describe('RequestStateResolver MCP client contexts', () => {
             'stored_context',
             'tool_filter',
         ])
+    })
+
+    it('reads the organization while flags are still evaluating', async () => {
+        let releaseFlags: (() => void) | undefined
+        vi.mocked(evaluateFeatureFlags).mockImplementationOnce(
+            () =>
+                new Promise((resolve) => {
+                    releaseFlags = () => resolve({ flags: {}, payloads: {} })
+                })
+        )
+        mockOrgLookups.started = 0
+
+        const pending = makeResolver().resolve(makeProps())
+        await vi.waitFor(() => expect(mockOrgLookups.started).toBe(2))
+        releaseFlags!()
+        await pending
     })
 
     it('counts the catalog scan in the tool filter step', async () => {

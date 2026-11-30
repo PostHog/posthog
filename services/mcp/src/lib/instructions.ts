@@ -1,3 +1,5 @@
+import crypto from 'node:crypto'
+
 import { EXEC_READ_TOOL_NAME, EXEC_WRITE_TOOL_NAME } from '@/tools/exec-names'
 import type { CachedOrg, CachedProject } from '@/tools/types'
 
@@ -422,12 +424,35 @@ export class ToolDomainExtractor {
     }
 }
 
+const MAX_REMEMBERED_DOMAIN_INDEXES = 1_000
+const rememberedDomainIndexes = new Map<string, string>()
+
+// Every request renders this index from its tool set, and few distinct tool sets exist, so each pod remembers them.
+function rememberDomainIndex(tools: ToolInfo[], format: string, render: () => string): string {
+    const key = crypto
+        .createHash('sha256')
+        .update(JSON.stringify([format, tools.map(({ name, category }) => [name, category])]))
+        .digest('hex')
+    const remembered = rememberedDomainIndexes.get(key)
+    if (remembered !== undefined) {
+        return remembered
+    }
+    const rendered = render()
+    if (rememberedDomainIndexes.size >= MAX_REMEMBERED_DOMAIN_INDEXES) {
+        rememberedDomainIndexes.delete(rememberedDomainIndexes.keys().next().value!)
+    }
+    rememberedDomainIndexes.set(key, rendered)
+    return rendered
+}
+
 export function buildToolDomainsBlock(tools: ToolInfo[]): string {
-    return new ToolDomainExtractor(tools).toMarkdown()
+    return rememberDomainIndex(tools, 'markdown', () => new ToolDomainExtractor(tools).toMarkdown())
 }
 
 export function buildToolDomainsCompact(tools: ToolInfo[], maxChars?: number): string {
-    return new ToolDomainExtractor(tools).toCompact(maxChars)
+    return rememberDomainIndex(tools, `compact:${maxChars ?? ''}`, () =>
+        new ToolDomainExtractor(tools).toCompact(maxChars)
+    )
 }
 
 export interface QueryToolInfo {
