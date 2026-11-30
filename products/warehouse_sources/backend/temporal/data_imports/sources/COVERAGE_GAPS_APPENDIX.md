@@ -703,7 +703,7 @@ Note (2026-11-19): Read the Dashboard REST page as .md plus the Experiment Manag
 
 ## Anthropic — gaps
 
-Today (27): `analytics_artifact_activity`, `analytics_chat_project_usage`, `analytics_connector_usage`, `analytics_cost`, `analytics_plugin_usage`, `analytics_skill_usage`, `analytics_summaries`, `analytics_usage`, `analytics_user_activity`, `analytics_user_cost`, `analytics_user_usage`, `api_keys`, `claude_code_analytics`, `claude_code_model_breakdown`, `cost_report`, `invites`, `organization`, `rbac_group_members`, `rbac_groups`, `rbac_role_permissions`, `rbac_roles`, `spend_limits`, `spend_limits_effective`, `usage_report`, `users`, `workspace_members`, `workspaces`
+Today (31): `analytics_artifact_activity`, `analytics_chat_project_usage`, `analytics_connector_usage`, `analytics_cost`, `analytics_plugin_usage`, `analytics_skill_usage`, `analytics_summaries`, `analytics_usage`, `analytics_user_activity`, `analytics_user_cost`, `analytics_user_usage`, `api_keys`, `claude_code_analytics`, `claude_code_model_breakdown`, `cost_report`, `invites`, `organization`, `plugin_marketplaces`, `plugins`, `rate_limits`, `rbac_group_members`, `rbac_groups`, `rbac_role_permissions`, `rbac_roles`, `spend_limit_increase_requests`, `spend_limits`, `spend_limits_effective`, `usage_report`, `users`, `workspace_members`, `workspaces`
 
 Diffed against: <https://platform.claude.com/llms.txt>
 
@@ -728,11 +728,11 @@ Re-audited 2026-11-19 against: <https://platform.claude.com/llms.txt>
 - [x] `Spend limits (GET /v1/organizations/spend_limits)` — organization and workspace spend limit definitions behind the effective rows (medium) → `spend_limits` (full refresh, beta header `spend-limit-reads-2026-09-26`, off by default)
 - [x] `Cost by dimension (GET /v1/organizations/analytics/cost)` — USD cost over a date range broken out by dimension, beyond the legacy cost_report (medium) → `analytics_cost` (incremental per day, beta header `analytics-usage-cost-2026-08-24`, off by default)
 - [x] `Token usage by dimension (GET /v1/organizations/analytics/usage)` — token usage over a date range broken out by dimension (medium) → `analytics_usage` (incremental per day, beta header `analytics-usage-cost-2026-08-24`, off by default)
-- [ ] `Rate limits (GET /v1/organizations/rate_limits)` — Messages API rate-limit groups per model family, to compare with usage_report (medium)
+- [x] `Rate limits (GET /v1/organizations/rate_limits)` — Messages API rate-limit groups per model family, to compare with usage_report (medium) → `rate_limits` (full refresh, Admin API key, on by default)
 - [ ] `Workspace rate limits (GET /v1/organizations/workspaces/{workspace_id}/rate_limits)` — per-workspace overrides, fan-out over the synced workspaces (low)
-- [ ] `Spend limit increase requests (GET /v1/organizations/spend_limit_increase_requests)` — requests members raised to lift a limit, with a live spend summary when pending (low)
-- [ ] `Plugins (GET /v1/organizations/plugins)` — plugin inventory that analytics_plugin_usage rows refer to (low)
-- [ ] `Plugin marketplaces (GET /v1/organizations/plugin_marketplaces)` — marketplaces that the organization's plugins live in (low)
+- [x] `Spend limit increase requests (GET /v1/organizations/spend_limit_increase_requests)` — requests members raised to lift a limit, with a live spend summary when pending (low) → `spend_limit_increase_requests` (full refresh, Claude Enterprise `read:spend_limits`, off by default)
+- [x] `Plugins (GET /v1/organizations/plugins)` — plugin inventory that analytics_plugin_usage rows refer to (low) → `plugins` (full refresh, Claude Enterprise `read:plugins`, beta header `ce-plugins-2026-09-01`, off by default)
+- [x] `Plugin marketplaces (GET /v1/organizations/plugin_marketplaces)` — marketplaces that the organization's plugins live in (low) → `plugin_marketplaces` (full refresh, Claude Enterprise `read:plugins`, beta header `ce-plugins-2026-09-01`, off by default)
 
 Note (2026-11-19): Listed every page in llms.txt under beta/organization and analytics, read the list pages as .md, and diffed against the 23 tables. Paths are taken from each page's GET line. Spend limit, rate limit and plugin pages did not state their key scope in the fetched text, so an implementer must check whether the current Admin key reaches them. Federation, MCP tunnels, external keys, telemetry destinations, webhooks, Claude Tag and the Compliance API were excluded as config or a separate credential. Service accounts remain OAuth only, as noted before.
 
@@ -1249,7 +1249,7 @@ Note (2026-11-19): Parsed the live OpenAPI spec (api.attio.com/openapi/api, 55 p
 
 ## Auth0 — gaps
 
-Today (13): `actions`, `clients`, `connections`, `log_streams`, `logs`, `organization_member_roles`, `organization_members`, `organizations`, `resource_servers`, `roles`, `user_roles`, `user_sessions`, `users`
+Today (16): `actions`, `clients`, `connections`, `log_streams`, `logs`, `organization_invitations`, `organization_member_roles`, `organization_members`, `organizations`, `resource_servers`, `role_permissions`, `roles`, `user_permissions`, `user_roles`, `user_sessions`, `users`
 
 Diffed against: <https://raw.githubusercontent.com/auth0/node-auth0/master/reference.md>
 
@@ -1257,9 +1257,9 @@ Diffed against: <https://raw.githubusercontent.com/auth0/node-auth0/master/refer
 - [x] `User roles (GET /api/v2/users/{id}/roles)` — connects existing users to role IDs for access and user segment analysis (high)
 - [x] `Organization member roles (GET /api/v2/organizations/{id}/members/{user_id}/roles)` — shows which roles each user holds within each customer organization (high)
 - [x] `User sessions (GET /api/v2/users/{user_id}/sessions)` — measures active sessions and connects authentication activity to devices and application clients (high)
-- [ ] `User permissions (GET /api/v2/users/{id}/permissions)` — tracks direct permission assignments and their resource servers for access analysis (medium)
-- [ ] `Role permissions (GET /api/v2/roles/{id}/permissions)` — explains the permissions granted by each existing role (medium)
-- [ ] `Organization invitations (GET /api/v2/organizations/{id}/invitations)` — measures pending and expired invitations during customer organization onboarding (medium)
+- [x] `User permissions (GET /api/v2/users/{id}/permissions)` — tracks direct permission assignments and their resource servers for access analysis (medium)
+- [x] `Role permissions (GET /api/v2/roles/{id}/permissions)` — explains the permissions granted by each existing role (medium)
+- [x] `Organization invitations (GET /api/v2/organizations/{id}/invitations)` — measures pending and expired invitations during customer organization onboarding (medium)
 
 Note: Read the official Node SDK reference and checked GET paths in its generated management resource modules. The Swagger URL returned 404, so the SDK supplied the operation inventory. Missing relationships require requests for each user, organization, role, or organization member. Excluded credential collections, authentication plumbing, settings, and user logs already covered by the tenant logs table.
 
@@ -1371,7 +1371,7 @@ Note: The wiki.awin.com URLs in the source config are dead - they now 302 to the
 
 ## AWS Batch — gaps
 
-Today (9): `compute_environments`, `consumable_resources`, `job_children`, `job_definitions`, `job_queue_snapshots`, `job_queues`, `jobs`, `scheduling_policies`, `service_jobs`
+Today (12): `compute_environments`, `consumable_resource_jobs`, `consumable_resources`, `job_children`, `job_definitions`, `job_queue_snapshots`, `job_queues`, `jobs`, `quota_shares`, `scheduling_policies`, `service_environments`, `service_jobs`
 
 Diffed against: <https://raw.githubusercontent.com/boto/botocore/develop/botocore/data/batch/2016-08-10/service-2.json>
 
@@ -1385,9 +1385,9 @@ Note: Parsed read operations, request fields, and response shapes in the officia
 
 Re-audited 2026-11-19 against: <https://raw.githubusercontent.com/boto/botocore/develop/botocore/data/batch/2016-08-10/service-2.json>
 
-- [ ] `Quota shares (ListQuotaShares, POST /v1/listquotashares; DescribeQuotaShare, POST /v1/describequotashare)` — shows how queue capacity is split between teams and workloads, which job queues alone do not explain (medium)
-- [ ] `Service environments (DescribeServiceEnvironments, POST /v1/describeserviceenvironments)` — describes the environments that service jobs run in, so service_jobs can be tied to capacity limits (medium)
-- [ ] `Jobs by consumable resource (ListJobsByConsumableResource, POST /v1/listjobsbyconsumableresource)` — maps which jobs hold or wait on each consumable resource (low)
+- [x] `Quota shares (ListQuotaShares, POST /v1/listquotashares; DescribeQuotaShare, POST /v1/describequotashare)` — shows how queue capacity is split between teams and workloads, which job queues alone do not explain (medium) — the `quota_shares` table lists the quota shares of each job queue that has a scheduling policy; ListQuotaShares returns every DescribeQuotaShare field except tags, so DescribeQuotaShare is not called
+- [x] `Service environments (DescribeServiceEnvironments, POST /v1/describeserviceenvironments)` — describes the environments that service jobs run in, so service_jobs can be tied to capacity limits (medium) — the `service_environments` table
+- [x] `Jobs by consumable resource (ListJobsByConsumableResource, POST /v1/listjobsbyconsumableresource)` — maps which jobs hold or wait on each consumable resource (low) — the `consumable_resource_jobs` table has one row per consumable resource and job
 
 Note (2026-11-19): Parsed all List/Describe/Get operations in the botocore model and removed those already built or skipped in the existing section. Quota shares are listed per job queue, so they need a fan-out over queues (a job queue must use the fair-share or quota-share strategy). ListJobsByConsumableResource needs one call per consumable resource and overlaps jobs, so it is low value.
 
@@ -1461,14 +1461,14 @@ Note (2026-11-19): Parsed all List/Get/Describe/Select operations in the botocor
 
 ## AWS Cost and Usage Report — **thin**
 
-Today (1): `cost_and_usage`
+Today (3): `carbon_emissions`, `cost_and_usage`, `cost_optimization_recommendations`
 
 Diffed against: <https://docs.aws.amazon.com/cur/latest/userguide/dataexports-table-dictionary.html>
 
-- [ ] `Cost optimization recommendations export table (AWS Data Exports table, from Cost Optimization Hub, delivered to S3)` — rightsizing and savings recommendations with estimated savings per resource, next to the cost line items we sync (medium)
-- [ ] `Carbon emissions export table (AWS Data Exports table CARBON_EMISSIONS, delivered to S3 like CUR 2.0)` — estimated carbon emissions by account and region, next to the cost line items we sync (low)
+- [x] `COST_OPTIMIZATION_RECOMMENDATIONS` — recommendations from Cost Optimization Hub, with estimated savings per resource (medium)
+- [x] `CARBON_EMISSIONS` — estimated monthly carbon emissions by account, region, and service (low)
 
-Note: This source reads AWS Data Exports files from S3, so there is no endpoint list to diff. The Data Exports table dictionary documents a carbon emissions table that is delivered to S3 in the same layout. Cost and usage and FOCUS are already read through the single cost_and_usage table. The bcm-data-exports botocore model only has ListExports, GetTable and similar management calls, no data rows. An implementer would add a second table pointing at a separate export name. The table dictionary index also lists cost optimization recommendations (from Cost Optimization Hub), FOCUS 1.0 and 1.2, and a cost and usage dashboard table; I did not check their column layout.
+Note: This source reads AWS Data Exports files from S3. The `bcm-data-exports` API manages exports but does not return data rows. The `cost_and_usage` table reads CUR 2.0 or FOCUS. Each optional table reads a separate export. Carbon emissions retains all delivered months. Cost optimization recommendations retains the latest complete daily snapshot.
 
 ## AWS Cost Anomaly Detection — adequate
 
