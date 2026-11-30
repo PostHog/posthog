@@ -1,4 +1,4 @@
-import { CardFault, FaultHold, ProviderEdge, TruthHead, TruthPage, holdOf, startProviderEdge } from '.'
+import { CardFault, FaultHold, ProviderEdge, TruthHead, TruthPage, headWaitOf, holdOf, startProviderEdge } from '.'
 import { Destination, SESv2Client, SendEmailCommand } from '@aws-sdk/client-sesv2'
 import { createHash } from 'crypto'
 import http from 'http'
@@ -248,6 +248,39 @@ describe('provider edge', () => {
                 outcome === 'sent' ? undefined : 'ses.reject',
             ])
         )
+    })
+
+    it('holds the next send for an armed accept boundary before a seeded share sees it', async () => {
+        const hold = edge.hold(heldAnswerRule())
+        edge.addFault({
+            ...ruleOf({ name: 'ses.reject', params: { type: 'rejected' }, dose: { share: 1 } }),
+            pick: '1:0',
+        })
+
+        let answered = false
+        const answer = send(ALICE).finally(() => (answered = true))
+        const accepted = await hold.accepted!(AbortSignal.timeout(2000))
+        const pending = !answered
+        await hold.release()
+
+        expect({ accepted, pending, answer: await answer }).toEqual({ accepted: true, pending: true, answer: 'sent' })
+    })
+
+    it('gives a unit its own first draw when an earlier run sent the same ordinal first', async () => {
+        const seeded = {
+            ...ruleOf({ name: 'ses.reject', params: { type: 'rejected' }, dose: { share: 0.5 } }),
+            pick: '6:0',
+        }
+        const alone = edge.addFault(seeded)
+        const firstDraw = await send('run-2-7@www.example.com')
+        edge.removeFault(alone)
+        edge.addFault(seeded)
+        await send('run-1-7@www.example.com')
+
+        expect({ firstDraw, afterEarlierRun: await send('run-2-7@www.example.com') }).toEqual({
+            firstDraw: 'MessageRejected',
+            afterEarlierRun: 'MessageRejected',
+        })
     })
 
     it('stops applying a fault once its time window passes', async () => {
@@ -521,6 +554,69 @@ describe('provider edge', () => {
         }
     )
 
+    const observedUntil = (hold: FaultHold, holdEnds: AbortSignal): Promise<boolean> => hold.observed(holdEnds)
+    const acceptedUntil = (hold: FaultHold, holdEnds: AbortSignal): Promise<boolean> => hold.accepted!(holdEnds)
+
+    it.each<[string, string, string, (hold: FaultHold, holdEnds: AbortSignal) => Promise<boolean>, number, boolean]>([
+        ['keeps', 'observed', 'before', observedUntil, 0, true],
+        ['keeps', 'accepted', 'before', acceptedUntil, 0, true],
+        ['does not count', 'observed', 'after', observedUntil, 1_000, false],
+        ['does not count', 'accepted', 'after', acceptedUntil, 1_000, false],
+    ])(
+        '%s a fault %s that applied %s the hold ended, while a read was on its way back',
+        async (_, __, ___, waitOn, appliedFromEndMs, expected) => {
+            let answerFirstRead: (() => void) | undefined
+            const appliedAt = Date.now() + appliedFromEndMs
+            const held = holdOf({
+                firstAppliedAt: () =>
+                    answerFirstRead === undefined
+                        ? new Promise((resolve) => (answerFirstRead = () => resolve(undefined)))
+                        : Promise.resolve(appliedAt),
+                remove: () => Promise.resolve(),
+            })
+            const holdEnds = new AbortController()
+            const waiting = waitOn(held, holdEnds.signal)
+            holdEnds.abort()
+            answerFirstRead!()
+
+            expect(await waiting).toBe(expected)
+        }
+    )
+
+    it.each<[string, (hold: FaultHold, holdEnds: AbortSignal) => Promise<boolean>]>([
+        ['observed', observedUntil],
+        ['accepted', acceptedUntil],
+    ])(
+        'stops reading a fault %s after one more read once the hold ended, even within the same millisecond',
+        async (_, waitOn) => {
+            const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now())
+            try {
+                let answerFirstRead: (() => void) | undefined
+                let readsAfterTheEnd = 0
+                const held = holdOf({
+                    firstAppliedAt: () => {
+                        if (answerFirstRead === undefined) {
+                            return new Promise((resolve) => (answerFirstRead = () => resolve(undefined)))
+                        }
+                        readsAfterTheEnd += 1
+                        return readsAfterTheEnd > 5
+                            ? Promise.reject(new Error('still reading after the hold ended'))
+                            : Promise.resolve(undefined)
+                    },
+                    remove: () => Promise.resolve(),
+                })
+                const holdEnds = new AbortController()
+                const waiting = waitOn(held, holdEnds.signal)
+                holdEnds.abort()
+                answerFirstRead!()
+
+                expect({ applied: await waiting, readsAfterTheEnd }).toEqual({ applied: false, readsAfterTheEnd: 1 })
+            } finally {
+                clock.mockRestore()
+            }
+        }
+    )
+
     it('does not observe a fault for a drive that ended before its observation began', async () => {
         const held = edge.hold(ruleOf({ name: 'ses.reject', params: { type: 'rejected' }, dose: { count: 1 } }))
         const answer = await send(ALICE)
@@ -529,6 +625,14 @@ describe('provider edge', () => {
             answer: 'MessageRejected',
             observed: false,
         })
+    })
+
+    it.each<[string, string | null, number]>([
+        ['no wait when the head names none', null, 0],
+        ['the wait the head names', '5000', 5000],
+        ['the longest wait a timer holds when the head names more', String(2 ** 31), 2 ** 31 - 1],
+    ])('waits for feedback on a truth head read for %s', (_story, param, waitMs) => {
+        expect(headWaitOf(param)).toBe(waitMs)
     })
 
     it.each<[string, string, TruthPage | TruthHead]>([
@@ -543,7 +647,7 @@ describe('provider edge', () => {
             '?after=1&limit=0',
             { records: [expect.objectContaining({ seq: 2 }), expect.objectContaining({ seq: 3 })], next: 3 },
         ],
-        ['as only its head', '/head', { head: 3 }],
+        ['as only its head', '/head', { head: 3, feedbackInFlight: 0 }],
     ])('pages the truth %s', async (_name, query, page) => {
         await sendEach([ALICE, BOB, ALICE])
 
