@@ -75,6 +75,7 @@ from products.messaging.backend.facade.templates import (
     MessageTemplateMissing,
     MessageTemplateRow,
     create_template,
+    drop_stale_email_document,
     edit_template_content,
     get_template,
     list_basic_templates,
@@ -507,6 +508,10 @@ class MessageTemplateSerializer(serializers.Serializer):
         # Checked on publish only, so a draft still saves while someone types the address.
         if email and email.get("from") and (error := sender_address_error(self.context["team_id"], email["from"])):
             raise serializers.ValidationError({"content": {"email": {"from": {"email": error}}}})
+        if email and email.get("design"):
+            stored_email = (getattr(self.instance, "content", None) or {}).get("email")
+            previous_email = stored_email if isinstance(stored_email, dict) else None
+            drop_stale_email_document(email, previous_email)
         # Programmatically authored templates often supply html without a design, which the
         # visual editor can't open. Wrap the html in a single custom HTML block; the stored
         # html stays untouched, so nothing about the sent email changes.
@@ -1722,8 +1727,6 @@ class MessageTemplatesViewSet(
                 )
 
             new_design = apply_design_operations(design, operations)
-            # The new email editor's document describes the design from before these edits.
-            new_design.pop("emailDocument", None)
             for warning in validate_design(new_design):
                 logger.info("email_template_design_warning", warning=warning, template_id=str(template.id))
 

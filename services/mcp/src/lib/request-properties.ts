@@ -1,6 +1,7 @@
 // Shared request-properties extraction. Both runtimes parse the same headers
 // and query params into the same shape, so the logic lives here.
 
+import type { ClientConversation } from './client-conversation'
 import { resolveEffectiveClientName } from './client-detection'
 import { isGatewayToolName } from './gateway-tools'
 import { extractBearerToken, hash, parseMcpMode, sanitizeHeaderValue, type McpMode } from './utils'
@@ -33,6 +34,8 @@ export type RequestProperties = {
     transport?: Transport | undefined
     mcpSessionId?: string | undefined
     mcpConversationId?: string | undefined
+    // Read from a sessionless `tools/call` request's `_meta`, never from a header or query parameter.
+    clientConversation?: ClientConversation | undefined
     viaSseRedirect?: boolean | undefined
     requestStartTime?: number | undefined
     // Sandbox-provisioned task id: forwarded to the PostHog API as `X-PostHog-Task-Id` on every
