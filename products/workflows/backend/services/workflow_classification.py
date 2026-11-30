@@ -18,12 +18,16 @@ MESSAGING_ACTION_TYPES: Final[list[str]] = list(STEP_TYPE_CHANNELS)
 
 GENERIC_STEP_TYPE: Final = "function"
 
+STEP_TYPE_TEMPLATE_IDS: Final[Mapping[str, str]] = {
+    "function_email": "template-email",
+    "function_sms": "template-twilio",
+    "function_push": "template-native-push",
+}
+
 # The worker executes a step by its template, so a generic step that runs a messaging template sends like the
 # dedicated step type does.
 TEMPLATE_CHANNELS: Final[Mapping[str, MessageChannel]] = {
-    "template-email": MessageChannel.EMAIL,
-    "template-twilio": MessageChannel.SMS,
-    "template-native-push": MessageChannel.PUSH,
+    template_id: STEP_TYPE_CHANNELS[step_type] for step_type, template_id in STEP_TYPE_TEMPLATE_IDS.items()
 }
 
 # The trigger's own kinds, which live in the workflow's `trigger` field rather than on an action.
