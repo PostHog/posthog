@@ -505,6 +505,14 @@ class TestStripeLatestObjectsOldestFirst:
 
         assert sorted(loaded) == ["ch_0", "ch_1", "ch_2"]
 
+    def test_a_watermark_newer_than_the_bound_sends_no_request(self) -> None:
+        charge = {"id": "ch_1", "object": "charge", "created": NOW + 1}
+        with time_machine.travel(NOW + 5, tick=False):
+            result = self._sync(CHARGE_RESOURCE_NAME, [charge], "created", NOW)
+
+        assert result.requests == []
+        assert result.items == []
+
     def test_an_initial_webhook_sync_loads_an_object_created_seconds_ago(self) -> None:
         async def schema_is_webhook(_manager: WebhookSourceManager) -> bool:
             return True

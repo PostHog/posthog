@@ -1544,6 +1544,11 @@ def get_rows(
             yield from _batch_and_yield(_iter_cleaning_errors(stripe_objects.auto_paging_iter()), batcher)
             return
 
+        # A watermark that a run without the bound saved can be newer than the bound. Nothing between
+        # the two has settled yet, and Stripe does not document how it answers a reversed range.
+        if settled_params and watermark >= settled_params["created[lte]"]:
+            return
+
         latest_objects = _latest_objects_oldest_first(
             resource,
             # The anchor lookup replaces this `created[lte]` with the watermark.
