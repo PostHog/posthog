@@ -1,0 +1,230 @@
+import '../../../tests/helpers/mocks/consumer.mock'
+import { createMockJobQueue } from '../../../tests/helpers/mocks/job-queue.mock'
+
+import { randomUUID } from 'crypto'
+import { Pool } from 'pg'
+
+import { HogFlow } from '~/cdp/schema/hogflow'
+import { defaultConfig } from '~/common/config/config'
+import { closeHub, createHub } from '~/common/utils/db/hub'
+
+import { createCdpConsumerDeps } from '../../../tests/helpers/cdp'
+import { createTestTeamFixture, updateOrganizationAvailableFeatures } from '../../../tests/helpers/sql'
+import { PgFaults, PgProxy, startPgProxy } from '../../../tests/scenarios/provider-edge/postgres'
+import { Hub, RawClickHouseEvent, Team } from '../../types'
+import { FixtureHogFlowBuilder } from '../_tests/builders/hogflow.builder'
+import { HOG_FILTERS_EXAMPLES, HOG_FLOW_MASK_EXAMPLES } from '../_tests/examples'
+import { createIncomingEvent, createKafkaMessage } from '../_tests/fixtures'
+import { insertHogFlow } from '../_tests/fixtures-hogflows'
+import { CyclotronJobQueuePostgresV2 } from '../services/job-queue/job-queue-postgres-v2'
+import { CdpEventsConsumer } from './cdp-events.consumer'
+
+jest.setTimeout(20_000)
+
+const CYCLOTRON_TABLES = ['cyclotron_jobs', 'cyclotron_email_team_seq', 'conversion_watchers']
+const UNDEFINED_TABLE = '42P01'
+
+type EdgePlan = { refuses: (enqueue: number) => boolean; lostCommitReplies: number }
+
+describe('CdpEventsConsumer when Cyclotron refuses an enqueue', () => {
+    let hub: Hub
+    let team: Team
+    let admin: Pool
+    let schema: string
+    let edge: PgProxy
+    let plan: EdgePlan
+    let enqueuesSeen: number
+    let enqueuesRefused: number
+    let processor: CdpEventsConsumer | undefined
+
+    const faults: PgFaults = {
+        refusePg: () => {
+            if (!plan.refuses(enqueuesSeen++)) {
+                return undefined
+            }
+            enqueuesRefused++
+            return randomUUID().replace(/-/g, '')
+        },
+        pgRefusalAnswered: () => undefined,
+        losePgCommitReply: () => plan.lostCommitReplies-- > 0,
+    }
+
+    const schemaUrl = (): string => {
+        const url = new URL(defaultConfig.CYCLOTRON_NODE_DATABASE_URL!)
+        url.searchParams.set('options', `-c search_path=${schema},public`)
+        return url.toString()
+    }
+
+    beforeEach(async () => {
+        hub = await createHub()
+        const fixture = await createTestTeamFixture(hub.postgres)
+        team = fixture.team
+        await updateOrganizationAvailableFeatures(hub.postgres, fixture.organizationId, [
+            { key: 'data_pipelines', name: 'Data Pipelines' },
+        ])
+
+        admin = new Pool({ connectionString: defaultConfig.CYCLOTRON_NODE_DATABASE_URL })
+        schema = `refused_enqueue_${randomUUID().replace(/-/g, '')}`
+        await admin.query(`CREATE SCHEMA ${schema}`)
+        for (const table of CYCLOTRON_TABLES) {
+            await admin.query(`CREATE TABLE ${schema}.${table} (LIKE public.${table} INCLUDING ALL)`)
+        }
+
+        plan = { refuses: () => false, lostCommitReplies: 0 }
+        enqueuesSeen = 0
+        enqueuesRefused = 0
+        edge = await startPgProxy(schemaUrl(), faults)
+    })
+
+    afterEach(async () => {
+        await processor?.stop()
+        processor = undefined
+        await edge.close()
+        await admin.query(`DROP SCHEMA ${schema} CASCADE`)
+        await admin.end()
+        await closeHub(hub)
+    })
+
+    const startConsumer = async ({ chunkSize, retryBudgetMs }: { chunkSize: number; retryBudgetMs: number }) => {
+        const config = {
+            ...hub,
+            CYCLOTRON_NODE_DATABASE_URL: edge.url,
+            CDP_CYCLOTRON_INSERT_MAX_BATCH_SIZE: chunkSize,
+            CDP_CYCLOTRON_INSERT_PARALLEL_BATCHES: true,
+            CDP_EVENTS_ENQUEUE_RETRY_BUDGET_MS: retryBudgetMs,
+        }
+        processor = new CdpEventsConsumer(config, createCdpConsumerDeps(hub), {
+            hogQueue: createMockJobQueue(),
+            hogflowQueue: new CyclotronJobQueuePostgresV2(10, config),
+        })
+        await processor.start()
+        return processor
+    }
+
+    const insertEventFlow = (masking?: HogFlow['trigger_masking']) =>
+        insertHogFlow(
+            hub.postgres,
+            new FixtureHogFlowBuilder()
+                .withTeamId(team.id)
+                .withSimpleWorkflow({
+                    trigger: { type: 'event', filters: HOG_FILTERS_EXAMPLES.no_filters.filters ?? {} },
+                })
+                .withTriggerMasking(masking)
+                .build()
+        )
+
+    const eventsOfDistinctPeople = (count: number): RawClickHouseEvent[] =>
+        Array.from({ length: count }, () => createIncomingEvent(team.id, { person_id: randomUUID() }))
+
+    const queueBatch = async (consumer: CdpEventsConsumer, events: RawClickHouseEvent[]) => {
+        const globals = await consumer._parseKafkaBatch(
+            events.map((event, offset) => createKafkaMessage(event, { offset }))
+        )
+        const { backgroundTask, invocations } = await consumer.processBatch(globals)
+        const failure = await backgroundTask.then(
+            () => null,
+            (error: unknown) => error
+        )
+        return { globals, invocations, failure }
+    }
+
+    const queuedJobIds = async (): Promise<string[]> => {
+        const { rows } = await admin.query<{ id: string }>(
+            `SELECT id FROM ${schema}.cyclotron_jobs WHERE team_id = $1 ORDER BY id`,
+            [team.id]
+        )
+        return rows.map((row) => row.id)
+    }
+
+    it.each([
+        {
+            name: 'a refused enqueue',
+            events: 1,
+            chunkSize: 100,
+            edge: { refuses: (enqueue: number) => enqueue === 0, lostCommitReplies: 0 },
+        },
+        {
+            name: 'a refused chunk of a batch whose other chunk committed',
+            events: 4,
+            chunkSize: 2,
+            edge: { refuses: (enqueue: number) => enqueue === 1, lostCommitReplies: 0 },
+        },
+        {
+            name: 'an enqueue that committed but lost its reply',
+            events: 2,
+            chunkSize: 100,
+            edge: { refuses: () => false, lostCommitReplies: 1 },
+        },
+    ])('queues each run exactly once after $name', async ({ events, chunkSize, edge: edgePlan }) => {
+        await insertEventFlow()
+        const consumer = await startConsumer({ chunkSize, retryBudgetMs: 5_000 })
+        plan = edgePlan
+
+        const batch = await queueBatch(consumer, eventsOfDistinctPeople(events))
+
+        expect(batch.failure).toBeNull()
+        expect(batch.invocations).toHaveLength(events)
+        expect(await queuedJobIds()).toEqual(batch.invocations.map((invocation) => invocation.id).sort())
+    })
+
+    it.each([
+        { name: 'at once with the retry off', retryBudgetMs: 0, refusals: (refused: number) => refused === 1 },
+        { name: 'once the retry budget runs out', retryBudgetMs: 300, refusals: (refused: number) => refused > 1 },
+    ])('fails the batch $name while Cyclotron keeps refusing', async ({ retryBudgetMs, refusals }) => {
+        await insertEventFlow()
+        const consumer = await startConsumer({ chunkSize: 100, retryBudgetMs })
+        plan = { refuses: () => true, lostCommitReplies: 0 }
+
+        const batch = await queueBatch(consumer, eventsOfDistinctPeople(1))
+
+        expect(batch.failure).toMatchObject({ code: UNDEFINED_TABLE })
+        expect(refusals(enqueuesRefused)).toBe(true)
+        expect(await queuedJobIds()).toEqual([])
+    })
+
+    it.each([
+        { name: 'one chunk committed', lostCommitReplies: 0 },
+        { name: 'one chunk committed but lost its reply', lostCommitReplies: 1 },
+    ])(
+        'lets a replay run the masked runs that were never queued, and only those, after $name',
+        async ({ lostCommitReplies }) => {
+            await insertEventFlow(HOG_FLOW_MASK_EXAMPLES.oncePerTimePeriod.trigger_masking)
+            const consumer = await startConsumer({ chunkSize: 1, retryBudgetMs: 300 })
+            plan = { refuses: (enqueue) => enqueue > 0, lostCommitReplies }
+
+            const batch = await queueBatch(consumer, eventsOfDistinctPeople(2))
+            expect(batch.failure).toMatchObject({ code: UNDEFINED_TABLE })
+            const queued = await queuedJobIds()
+            expect(queued).toHaveLength(1)
+
+            const replay = await consumer.processBatch(batch.globals)
+            await replay.backgroundTask.catch(() => undefined)
+
+            const neverQueued = batch.invocations.filter((invocation) => !queued.includes(invocation.id))
+            expect(replay.invocations.map((invocation) => invocation.state?.event.uuid)).toEqual(
+                neverQueued.map((invocation) => invocation.state?.event.uuid)
+            )
+        }
+    )
+
+    it.each([
+        'CONSUMER_REBALANCE_TIMEOUT_MS',
+        'CONSUMER_BACKGROUND_TASK_TIMEOUT_MS',
+        'CYCLOTRON_NODE_JANITOR_CLEANUP_GRACE_MS',
+    ])('refuses to start with a retry budget that is not below %s', (limit) => {
+        const limits = {
+            CONSUMER_REBALANCE_TIMEOUT_MS: 60_000,
+            CONSUMER_BACKGROUND_TASK_TIMEOUT_MS: 60_000,
+            CYCLOTRON_NODE_JANITOR_CLEANUP_GRACE_MS: 60_000,
+            [limit]: 10_000,
+        }
+        expect(
+            () =>
+                new CdpEventsConsumer(
+                    { ...hub, ...limits, CDP_EVENTS_ENQUEUE_RETRY_BUDGET_MS: 10_000 },
+                    createCdpConsumerDeps(hub),
+                    { hogQueue: createMockJobQueue(), hogflowQueue: createMockJobQueue() }
+                )
+        ).toThrow(limit)
+    })
+})
