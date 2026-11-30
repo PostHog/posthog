@@ -13,6 +13,7 @@ from products.workflows.backend.services.blast_radius import (
     get_account_group_type_name,
     get_audience_person_page,
     get_audience_size,
+    reject_launch_reading_restricted_properties,
 )
 
 __all__ = [
@@ -26,5 +27,6 @@ __all__ = [
     "get_audience_size",
     "is_account_audience",
     "parse_account_audience_filters",
+    "reject_launch_reading_restricted_properties",
     "reject_unusable_audience_conditions",
 ]

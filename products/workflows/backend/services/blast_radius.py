@@ -26,6 +26,7 @@ from products.workflows.backend.services.account_audience import (
     get_account_audience_count,
     get_account_audience_page,
     get_account_group_type_name as _get_account_group_type_name,
+    is_account_audience,
 )
 from products.workflows.backend.services.audience_v2 import get_dedupe_audience_count_v2, get_person_audience_count_v2
 from products.workflows.backend.services.batch_audience import (
@@ -120,6 +121,17 @@ def _top_level_cohort_ids(filters: dict) -> list[int | str]:
         and condition.get("type") == "cohort"
         and isinstance(condition.get("value"), int | str)
     ]
+
+
+def reject_launch_reading_restricted_properties(team_id: int, filters: dict[str, Any], user: User) -> None:
+    """Refuse a batch run or schedule for an audience whose preview this user would be refused."""
+    # An account audience and a realtime cohort read no masked property, so their preview skips this check too.
+    if is_account_audience(filters):
+        return
+    team = Team.objects.get(id=team_id)
+    if realtime_audience_cohort(team.project_id, filters) is not None:
+        return
+    reject_audience_reading_restricted_properties(team, filters, user)
 
 
 def get_audience_size(

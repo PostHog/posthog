@@ -192,6 +192,7 @@ from products.workflows.backend.facade.blast_radius import (
     get_audience_size,
     is_account_audience,
     parse_account_audience_filters,
+    reject_launch_reading_restricted_properties,
     reject_unusable_audience_conditions,
 )
 from products.workflows.backend.facade.broadcast_conversion import (
@@ -8462,6 +8463,9 @@ class HogFlowViewSet(
             # two-step would be ceremony with no human to read the count - they stay token-free.
             if get_event_source(request) in AGENT_EVENT_SOURCES:
                 self._require_audience_confirm_token(request, hog_flow)
+            reject_launch_reading_restricted_properties(
+                self.team_id, hog_flow.trigger_filters, cast(User, request.user)
+            )
 
             serializer = HogFlowBatchJobSerializer(data={**request.data, "hog_flow": hog_flow.id})
             if not serializer.is_valid():
@@ -8621,6 +8625,10 @@ class HogFlowViewSet(
                         "schedule."
                     )
                 self._require_audience_confirm_token(request, hog_flow)
+            if trigger_has_audience({"type": hog_flow.trigger_type}):
+                reject_launch_reading_restricted_properties(
+                    self.team_id, hog_flow.trigger_filters, cast(User, request.user)
+                )
 
             serializer = HogFlowScheduleSerializer(data=request.data, context=self.get_serializer_context())
             serializer.is_valid(raise_exception=True)

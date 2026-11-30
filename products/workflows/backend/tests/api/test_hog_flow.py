@@ -6759,6 +6759,66 @@ class TestHogFlowAPI(APIBaseTest):
         mock_create_invocation.assert_called_once()
         assert mock_create_invocation.call_args.kwargs["max_audience_size"] == 50000
 
+    @parameterized.expand(
+        [
+            ("batch_run_restricted", "batch_jobs", {}, True, 400),
+            ("batch_run_unrestricted", "batch_jobs", {}, False, 200),
+            (
+                "schedule_restricted",
+                "schedules",
+                {"rrule": "FREQ=DAILY;INTERVAL=1", "starts_at": "2026-08-01T00:00:00Z"},
+                True,
+                400,
+            ),
+            (
+                "schedule_unrestricted",
+                "schedules",
+                {"rrule": "FREQ=DAILY;INTERVAL=1", "starts_at": "2026-08-01T00:00:00Z"},
+                False,
+                201,
+            ),
+        ]
+    )
+    @patch(
+        "products.workflows.backend.models.hog_flow_batch_job.hog_flow_batch_job.create_batch_hog_flow_job_invocation"
+    )
+    def test_launch_refuses_an_audience_on_a_property_the_member_cannot_read(
+        self, _name, endpoint, body, restricted, expected_status, mock_create_invocation
+    ):
+        hog_flow, _ = self._create_hog_flow_with_action(
+            {"template_id": "template-webhook", "inputs": {"url": {"value": "https://example.com"}}}
+        )
+        hog_flow["actions"][0]["config"] = {"type": "batch", "filters": {"properties": [_AUDIENCE_CONDITION]}}
+        hog_flow["status"] = "active"
+        created = self.client.post(f"/api/projects/{self.team.id}/hog_flows", hog_flow)
+        assert created.status_code == 201, created.json()
+
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.PROPERTY_ACCESS_CONTROL, "name": AvailableFeature.PROPERTY_ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        if restricted:
+            email = PropertyDefinition.objects.create(
+                team=self.team, name="email", property_type="String", type=PropertyDefinition.Type.PERSON
+            )
+            create_property_access_control(
+                team_id=self.team.pk,
+                property_definition_id=email.id,
+                access_level=PropertyAccessLevel.NONE.value,
+                organization_member_id=self.organization_membership.id,
+            )
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/hog_flows/{created.json()['id']}/{endpoint}", body, format="json"
+        )
+
+        assert response.status_code == expected_status, response.json()
+        if restricted:
+            assert "property you don't have access to" in str(response.json())
+        assert mock_create_invocation.called == (endpoint == "batch_jobs" and not restricted)
+
     def test_programmatic_schedule_on_schedule_trigger_needs_no_audience_token(self):
         hog_flow, _ = self._create_hog_flow_with_action(
             {"template_id": "template-webhook", "inputs": {"url": {"value": "https://example.com"}}}
