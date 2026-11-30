@@ -445,7 +445,11 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
                 const parsed = async (): Promise<number> =>
                     (await matcher._parseKafkaBatch([rawEvent({ team_id: 7, event: 'wuc_cancelled' })])).length
 
-                const started = matcher.start()
+                const startedAt = Date.now()
+                let startDoneAt = 0
+                const started = matcher.start().then(() => {
+                    startDoneAt = Date.now()
+                })
                 await jest.advanceTimersByTimeAsync(20_000)
                 expect(connect).not.toHaveBeenCalled()
 
@@ -460,10 +464,12 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
                     await jest.advanceTimersByTimeAsync(30_000)
                     expect(await parsed()).toBe(0)
                 } else {
-                    await jest.advanceTimersByTimeAsync(20_000)
-                    expect(connect).not.toHaveBeenCalled()
-                    await jest.advanceTimersByTimeAsync(10_000)
+                    // A read that starts late and then hangs must not hold the start past the deadline.
+                    await jest.advanceTimersByTimeAsync(18_000)
+                    matcher.goalsReadGate = new Promise(() => {})
+                    await jest.advanceTimersByTimeAsync(30_000)
                     await started
+                    expect(startDoneAt - startedAt).toBeLessThanOrEqual(45_000)
                     expect(connect).toHaveBeenCalled()
                     expect(await parsed()).toBe(0)
                 }

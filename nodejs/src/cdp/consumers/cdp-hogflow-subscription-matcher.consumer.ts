@@ -1787,12 +1787,15 @@ export class CdpHogflowSubscriptionMatcherConsumer<
     public override async start(): Promise<void> {
         await super.start()
         // Until the goals are read, the parse gate cannot see a team whose only goal flow is paused while its runs
-        // still wait to convert, and would drop that team's events. Kafka keeps them while this waits. No retry starts
-        // after 45 seconds, which keeps the wait inside the startup probe's budget: the HTTP server only listens once
-        // every service started.
+        // still wait to convert, and would drop that team's events. Kafka keeps them while this waits. A retry starts
+        // only when it can finish within 45 seconds, which keeps the wait inside the startup probe's budget: the HTTP
+        // server only listens once every service started.
         const waitUntil = Date.now() + PINNED_GOALS_STARTUP_WAIT_MS
         await this.refreshPinnedGoals()
-        while (this.pinnedGoalsReadAt === 0 && Date.now() < waitUntil) {
+        while (
+            this.pinnedGoalsReadAt === 0 &&
+            Date.now() + PINNED_GOALS_STARTUP_RETRY_MS + PINNED_GOALS_READ_TIMEOUT_MS <= waitUntil
+        ) {
             logger.warn('⚠️', 'Waiting for the first conversion goals read before consuming')
             await new Promise((resolve) => setTimeout(resolve, PINNED_GOALS_STARTUP_RETRY_MS))
             await this.refreshPinnedGoals()
