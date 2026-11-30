@@ -648,3 +648,29 @@ class ViewCadenceSnapshot:
 
     team_id: int
     cadences_by_dag: dict[str, dict[str, timedelta | None]]
+
+
+class LineageResyncOutcome(LabeledStrEnum):
+    CHANGED = "changed", "Changed"
+    SKIPPED_SUSPENDED = "skipped_suspended", "Skipped, suspended"
+    FAILED = "failed", "Failed"
+
+
+@frozen
+class LineageResyncLine:
+    saved_query_id: UUID
+    saved_query_name: str
+    outcome: LineageResyncOutcome
+    detail: str
+
+
+@frozen
+class TeamLineageResync:
+    team_id: int
+    checked: int
+    lines: tuple[LineageResyncLine, ...]
+    load_error: str | None = None
+    reconcile_error: str | None = None
+
+    def count(self, outcome: LineageResyncOutcome) -> int:
+        return sum(1 for line in self.lines if line.outcome == outcome)
