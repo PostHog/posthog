@@ -355,6 +355,12 @@ class TeamAndOrgViewSetMixin(_GenericViewSet):
             if token is not None:
                 reset_current_team_id(token)
                 self._team_scope_token = None
+            credential_token = getattr(self, "_credential_denied_token", None)
+            if credential_token is not None:
+                from posthog.hogql.database.database import reset_credential_denied_scopes  # noqa: PLC0415
+
+                reset_credential_denied_scopes(credential_token)
+                self._credential_denied_token = None
 
     def initial(self, request, *args, **kwargs):
         """
@@ -397,6 +403,14 @@ class TeamAndOrgViewSetMixin(_GenericViewSet):
         # which picks and saves a project for a user who has none selected.
         self._record_request_scope_shadow(request)
         self._parse_path_parameters()
+        # A scoped credential, such as a personal API key without `tracing:read`, is denied the gated product
+        # tables on every endpoint that runs a query (insights, dashboards, exports), cache hits included.
+        # Deferred: the hogql database module is heavy for this hot routing module.
+        from posthog.hogql.database.database import set_credential_denied_scopes  # noqa: PLC0415
+
+        from posthog.query_status_access import request_credential_denied_scopes  # noqa: PLC0415
+
+        self._credential_denied_token = set_credential_denied_scopes(request_credential_denied_scopes(request))
         self._team_scope_token = None
         if self._is_team_view or self._is_project_view:
             try:

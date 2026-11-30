@@ -254,7 +254,7 @@ def queried_access_controlled_resources(
     from posthog.hogql.database.database import access_controlled_posthog_tables  # noqa: PLC0415
     from posthog.hogql.database.schema.system import access_controlled_system_tables  # noqa: PLC0415
     from posthog.hogql.errors import BaseHogQLError  # noqa: PLC0415
-    from posthog.hogql.metadata import get_table_names  # noqa: PLC0415
+    from posthog.hogql.metadata import TableCollector  # noqa: PLC0415
     from posthog.hogql.parser import parse_expr, parse_select  # noqa: PLC0415
     from posthog.hogql.visitor import GetFieldsTraverser  # noqa: PLC0415
 
@@ -303,12 +303,16 @@ def queried_access_controlled_resources(
         if _has_placeholder_table(select):
             return None  # the table is unknown until the placeholder expands -> fail closed
 
-        table_names = set(get_table_names(select))
+        collector = TableCollector()
+        collector.visit(select)
+        table_names = collector.table_names - collector.ctes
         system_scopes = {
             **{f"system.{name}": scope for name, scope in access_controlled_system_tables().items()},
             **access_controlled_posthog_tables(),
         }
-        scopes: set[str] = {system_scopes[name] for name in table_names if name in system_scopes}
+        # CTE names are kept here: a CTE is scoped to its own select, so a CTE named like a gated table can
+        # sit beside a real read of that table elsewhere in the query. An extra match only adds a scope.
+        scopes: set[str] = {system_scopes[name] for name in collector.table_names if name in system_scopes}
         scopes_from_system_tables = set(scopes)
 
         # Cache partitioning runs before lazy joins resolve, so their resource scopes do not appear as table names yet.
@@ -480,6 +484,23 @@ def _hogql_contains_insight_selection(value) -> bool:
         except BaseHogQLError:
             pass
     return True
+
+
+def legacy_result_read_scopes(query: BaseModel, team: "Team") -> list[str]:
+    """The gated product resources a result stored before read scopes were recorded may hold, judged from its query.
+
+    A saved view's definition can have changed since the result was computed, so a query that reads any saved
+    view is held to every gated resource, as is a query that can't be analysed. Only a principal denied one of
+    those resources pays for this, with a recompute.
+    """
+    # Deferred to break the query_runner -> this module -> hogql import cycle.
+    from posthog.hogql.database.database import access_controlled_posthog_tables  # noqa: PLC0415
+
+    gated = set(access_controlled_posthog_tables().values())
+    queried = queried_access_controlled_resources(query, team)
+    if queried is None or "warehouse_view" in queried:
+        return sorted(gated)
+    return sorted(queried & gated)
 
 
 def _with_fallback_parents(scopes: set[str], bypassed_scopes: frozenset[str]) -> set[str]:

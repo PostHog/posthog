@@ -24,7 +24,7 @@ import structlog
 from posthog.schema import HogQLQuery
 
 from posthog.hogql import ast
-from posthog.hogql.database.database import READ_SCOPES_RECORDED_QUERY_STATUS_LABEL, access_controlled_posthog_tables
+from posthog.hogql.database.database import READ_SCOPES_RECORDED_QUERY_STATUS_LABEL
 from posthog.hogql.errors import ExposedHogQLError
 from posthog.hogql.parser import parse_select
 
@@ -35,7 +35,7 @@ from posthog.clickhouse.client.execute_async import (
     get_query_status,
 )
 from posthog.clickhouse.query_tagging import Feature, Product, tags_context
-from posthog.hogql_queries.access_controlled_resources import queried_access_controlled_resources
+from posthog.hogql_queries.access_controlled_resources import legacy_result_read_scopes
 from posthog.query_status_access import read_scopes_from_labels
 
 from products.notebooks.backend.models import NotebookNodeRun
@@ -278,10 +278,7 @@ def stored_run_read_scopes(run: NotebookNodeRun, team: Team) -> list[str]:
     recorded = (run.envelope or {}).get("read_scopes")
     if recorded is not None or run.node_type != NotebookNodeRun.NodeType.HOGQL:
         return list(recorded or [])
-    gated = set(access_controlled_posthog_tables().values())
-    queried = queried_access_controlled_resources(HogQLQuery(query=run.code), team)
-    # An unparseable query could read anything, so it is held to every gated resource.
-    return sorted(gated if queried is None else queried & gated)
+    return legacy_result_read_scopes(HogQLQuery(query=run.code), team)
 
 
 def sync_direct_run(run: NotebookNodeRun) -> list[list[Any]] | None:

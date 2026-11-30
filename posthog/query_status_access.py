@@ -6,7 +6,11 @@ from rest_framework.request import Request
 
 from posthog.schema import QueryStatus
 
-from posthog.hogql.database.database import READ_SCOPE_QUERY_STATUS_LABEL_PREFIX, denied_posthog_table_scopes
+from posthog.hogql.database.database import (
+    READ_SCOPE_QUERY_STATUS_LABEL_PREFIX,
+    access_controlled_posthog_tables,
+    denied_posthog_table_scopes,
+)
 
 from posthog.exceptions import InsufficientScope
 from posthog.permissions import scopes_caller_lacks
@@ -15,6 +19,16 @@ if TYPE_CHECKING:
     from posthog.models import Team, User
     from posthog.shared_link_user import SharedLinkUser
     from posthog.synthetic_user import SyntheticUser
+
+
+def request_credential_denied_scopes(request: Request) -> set[str]:
+    """The gated product resources the request's credential lacks the read scope for, such as a personal API key
+    without `tracing:read`. Empty for a session, which carries its user's access and nothing narrower."""
+    return {
+        scope
+        for scope in set(access_controlled_posthog_tables().values())
+        if scopes_caller_lacks(request, [f"{scope}:read"])
+    }
 
 
 def read_scopes_from_labels(labels: Optional[Iterable[str]]) -> set[str]:
