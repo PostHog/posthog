@@ -43,7 +43,7 @@ from products.growth.backend.product_push.service import (
     start_campaigns_for_org_batch,
 )
 
-MAX_BATCHES_PER_PHASE = 20
+MAX_BATCHES_PER_PHASE = 10
 
 _BATCH_OP_RETRY_POLICY = dagster.RetryPolicy(
     max_retries=3,

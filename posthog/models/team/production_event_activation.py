@@ -647,24 +647,20 @@ def evaluate_and_mark_team_batch(team_ids: Iterable[int], now: datetime) -> tupl
     """
     qualifying_total = marked_total = 0
     for chunk in batched(team_ids, SWEEP_CHUNK_SIZE, strict=False):
-        qualifying, marked = _evaluate_and_mark_team_chunk(list(chunk), now)
-        qualifying_total += qualifying
-        marked_total += marked
+        batch = list(chunk)
+        qualifying_signals = _teams_meeting_criterion(batch)
+        if qualifying_signals:
+            marked_total += _mark_teams_ingested_production_event(qualifying_signals, now=now)
+        qualifying_total += len(qualifying_signals)
+
+        # Stamp `_last_checked_at` for the rest — the candidate query uses it to
+        # skip recently-checked teams (RECHECK_BACKOFF), so this write is what
+        # keeps the sweep's recurring cost bounded. Qualifying teams already had
+        # it set inside the transition helper, so don't double-write them here.
+        non_qualifying = [tid for tid in batch if tid not in qualifying_signals]
+        if non_qualifying:
+            Team.objects.filter(id__in=non_qualifying).update(
+                ingested_production_event_last_checked_at=now,
+            )
+
     return qualifying_total, marked_total
-
-
-def _evaluate_and_mark_team_chunk(batch: list[int], now: datetime) -> tuple[int, int]:
-    qualifying_signals = _teams_meeting_criterion(batch)
-    marked = _mark_teams_ingested_production_event(qualifying_signals, now=now) if qualifying_signals else 0
-
-    # Stamp `_last_checked_at` for the rest — the candidate query uses it to
-    # skip recently-checked teams (RECHECK_BACKOFF), so this write is what
-    # keeps the sweep's recurring cost bounded. Qualifying teams already had
-    # it set inside the transition helper, so don't double-write them here.
-    non_qualifying = [tid for tid in batch if tid not in qualifying_signals]
-    if non_qualifying:
-        Team.objects.filter(id__in=non_qualifying).update(
-            ingested_production_event_last_checked_at=now,
-        )
-
-    return len(qualifying_signals), marked
