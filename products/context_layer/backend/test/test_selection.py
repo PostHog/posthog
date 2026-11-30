@@ -93,6 +93,9 @@ class TestSelection(SimpleTestCase):
                 return_value=flag_result("treatment"),
             )
         )
+        self.wiki_enabled = self.enterContext(
+            patch("products.context_layer.backend.selection.is_context_layer_enabled", return_value=False)
+        )
         self.client_factory = self.enterContext(
             patch("products.context_layer.backend.selection.build_system_one_client")
         )
@@ -365,6 +368,27 @@ class TestSelection(SimpleTestCase):
             [record["url"] for record in rendered if record["kind"] == "business_knowledge"],
             [] if injected_url is None else [injected_url],
         )
+
+    @parameterized.expand([("enabled", True), ("outside_the_rollout", False)])
+    def test_wiki_pages_are_searched_only_where_the_context_layer_is_enabled(self, _name: str, enabled: bool) -> None:
+        self.rows["context_layer/agent/search/"] = [
+            {"path": "decisions/2026-11-01-activation.md", "title": "Activation", "excerpt": "Activation means a run."}
+        ]
+        self.wiki_enabled.return_value = enabled
+        with patch("products.context_layer.backend.selection.posthoganalytics.capture") as capture:
+            result = self.selector.prepare(time.monotonic() + 60)
+
+        self.assertEqual(len(self.requests), 6 if enabled else 5)
+        rendered = {
+            record["kind"]: record
+            for record in (json.loads(line) for line in result.context.splitlines() if line.startswith("{"))
+        }
+        self.assertEqual("wiki" in rendered, enabled)
+        if enabled:
+            self.assertEqual(
+                rendered["wiki"]["reference"], "context-wiki-page-retrieve: path=decisions/2026-11-01-activation.md"
+            )
+        self.assertNotIn("2026-11-01-activation", json.dumps(capture.call_args.kwargs["properties"]["candidates"]))
 
     @parameterized.expand([(403,), (404,), (429,), (503,), (302,)])
     def test_denied_or_failed_sources_preserve_other_results(self, status: int) -> None:

@@ -26,6 +26,7 @@ from posthog.llm.system_one_client import build_system_one_client
 from posthog.models.scoping import team_scope
 from posthog.models.user import User
 
+from products.context_layer.backend.facade.api import is_context_layer_enabled
 from products.tasks.backend.facade.api import is_current_task_run_actor
 from products.tasks.backend.models import Task, TaskRun
 
@@ -39,7 +40,7 @@ MAX_PROMPT_CHARS = 20_000
 MAX_HISTORY_CHARS = 12_000
 MAX_CONTEXT_CHARS = 8_000
 MAX_SOURCE_TEXT = 2_800
-CONFIG_VERSION = "context-selection-v16"
+CONFIG_VERSION = "context-selection-v17"
 SELECTION_FLAG = "phai-context-selection"
 DEFAULT_DECISION_MODEL = settings.HOGQL_PROMPT_JEV_MODEL
 # The Slack app renders the thread in a tagged block before the request and puts the closing tag on a line of its
@@ -47,13 +48,14 @@ DEFAULT_DECISION_MODEL = settings.HOGQL_PROMPT_JEV_MODEL
 # first line that is exactly a closing tag is the real one.
 _SLACK_THREAD_CLOSINGS = ("</slack_thread_context>", "</slack_thread_context_update>")
 _SLACK_EMPTY_REQUEST = "Task from Slack"
-type SourceKind = Literal["skill", "metric", "certification", "relationship", "business_knowledge"]
+type SourceKind = Literal["skill", "metric", "certification", "relationship", "business_knowledge", "wiki"]
 SOURCE_ENDPOINTS: dict[SourceKind, tuple[str, int]] = {
     "skill": ("llm_skills/search/", 10),
     "metric": ("data_catalog/metrics/", 8),
     "certification": ("data_catalog/certifications/", 3),
     "relationship": ("data_catalog/relationship_proposals/", 3),
     "business_knowledge": ("business_knowledge/documents/search/", 8),
+    "wiki": ("context_layer/agent/search/", 5),
 }
 SOURCE_DESCRIPTIONS: dict[SourceKind, str] = {
     "skill": "A written procedure the organization's agents follow for one kind of task. Useful when the request is that task.",
@@ -64,6 +66,11 @@ SOURCE_DESCRIPTIONS: dict[SourceKind, str] = {
         "Documentation about the product or service the organization offers: how it works and how its customers use it, "
         "its policies and processes, and answers from its support. Useful for explaining, using or supporting that product. "
         "Not evidence about how the organization's own code, data or systems are built, even when the topic matches."
+    ),
+    "wiki": (
+        "A page of the organization's context wiki: its decisions, owners, product areas, and team or channel notes. "
+        "Useful when the request depends on why something was decided, who owns it, or how a team works. "
+        "Current code and data outrank it."
     ),
 }
 GATE = NoulQuestion(
@@ -327,6 +334,11 @@ class ContextSelector:
             payload = {"description": row["description"], "matches": row.get("matches", [])}
             reference = f"skill-get: skill_name={title}"
             url = f"{app_root}skills/{quote(title, safe='')}"
+        elif kind == "wiki":
+            identifier = str(row["path"])
+            title = str(row["title"])
+            payload = {"path": identifier, "excerpt": row["excerpt"]}
+            reference = f"context-wiki-page-retrieve: path={identifier}"
         elif kind == "business_knowledge":
             identifier = str(row["chunk_id"])
             title = str(row["document_title"])
@@ -379,6 +391,8 @@ class ContextSelector:
         candidates: list[Candidate] = []
         errors: dict[str, str] = {}
         for kind in SOURCE_ENDPOINTS:
+            if kind == "wiki" and not self.wiki_enabled():
+                continue
             if not _SOURCE_CAPACITY.acquire(blocking=False):
                 errors[kind] = "CapacityError"
                 continue
@@ -402,6 +416,12 @@ class ContextSelector:
         if errors:
             logger.info("context_selection_source_errors", selection_id=self.selection_id, errors=errors)
         return candidates
+
+    def wiki_enabled(self) -> bool:
+        # Without this, every organization outside the rollout would spend a request on a refused search.
+        return is_context_layer_enabled(
+            organization_id=str(self.run.team.organization_id), distinct_id=str(self.actor.distinct_id)
+        )
 
     def decision_client(self, deadline: float, step: Literal["gate", "rerank"]) -> "SystemOneClient":
         remaining = time_remaining(deadline)
@@ -555,9 +575,10 @@ class ContextSelector:
         return elapsed_ms(started)
 
     def candidate_ref(self, candidate: Candidate) -> str:
-        if candidate.kind != "skill":
+        if candidate.kind not in ("skill", "wiki"):
             return candidate.id
-        # A skill's id is its customer-written name, so only a team-scoped digest leaves the process.
+        # A skill's id is its customer-written name and a wiki page's is its path, so only a team-scoped digest
+        # leaves the process.
         digest = hashlib.sha256(f"{self.run.team_id}:{candidate.id}".encode()).hexdigest()
         return f"sha256:{digest[:16]}"
 

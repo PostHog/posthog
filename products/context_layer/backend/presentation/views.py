@@ -33,6 +33,8 @@ from products.context_layer.backend.presentation.serializers import (
     WikiPageQuerySerializer,
     WikiPageSerializer,
     WikiPageWriteSerializer,
+    WikiSearchQuerySerializer,
+    WikiSearchResultSerializer,
     WikiTreeSerializer,
 )
 from products.tasks.backend.facade import api as tasks_facade
@@ -602,7 +604,7 @@ class ContextLayerAgentViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     # `scoped_teams` enforcement. It also drops the default scope derivation, so
     # every action below states its scopes explicitly.
     scope_object = "INTERNAL"
-    read_actions = ["page", "channel_page"]
+    read_actions = ["page", "channel_page", "search"]
     write_actions = ["update_page", "commits", "propose_page"]
 
     # Each task scope must come with server-minted run provenance. The write path
@@ -611,6 +613,7 @@ class ContextLayerAgentViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         "commits": "task:write",
         "page": "task:read",
         "channel_page": "task:read",
+        "search": "task:read",
         "update_page": "task:write",
         "propose_page": "task:write",
     }
@@ -646,6 +649,26 @@ class ContextLayerAgentViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     @action(methods=["GET"], detail=False, url_path="pages", url_name="pages")
     def page(self, request: Request, **kwargs) -> Response:
         return _read_page(self.organization.id, request)
+
+    @extend_schema(
+        parameters=[WikiSearchQuerySerializer],
+        responses={200: WikiSearchResultSerializer},
+        summary="Search the wiki's content pages",
+        description="Pages ranked by how many of the search words they contain. Empty when the organization has no wiki.",
+    )
+    @action(methods=["GET"], detail=False, url_path="search", pagination_class=None)
+    def search(self, request: Request, **kwargs) -> Response:
+        query = WikiSearchQuerySerializer(data=request.query_params)
+        query.is_valid(raise_exception=True)
+        try:
+            hits = facade.search_pages(
+                self.organization.id, query.validated_data["search"], limit=query.validated_data["limit"]
+            )
+        except facade.RepoNotFoundError:
+            hits = []
+        except facade.ContextLayerStoreError as error:
+            return _store_error_response(error)
+        return Response(WikiSearchResultSerializer({"results": hits}).data)
 
     @extend_schema(
         responses={

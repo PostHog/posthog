@@ -61,6 +61,29 @@ class WikiPageSerializer(serializers.Serializer):
     )
 
 
+class WikiSearchQuerySerializer(serializers.Serializer):
+    search = serializers.CharField(
+        max_length=1000, allow_blank=True, help_text="Words to look for in the wiki's content pages."
+    )
+    limit = serializers.IntegerField(
+        required=False, default=5, min_value=1, max_value=20, help_text="Maximum number of pages to return."
+    )
+
+
+class WikiSearchHitSerializer(serializers.Serializer):
+    path = serializers.CharField(help_text="Repo-relative path of the page, for example `areas/analytics.md`.")
+    title = serializers.CharField(help_text="The page's first heading, or its path when it has none.")
+    excerpt = serializers.CharField(
+        allow_blank=True, help_text="The passage around the first match, without frontmatter."
+    )
+
+
+class WikiSearchResultSerializer(serializers.Serializer):
+    """Response shape for a wiki search."""
+
+    results = WikiSearchHitSerializer(many=True, help_text="Matching content pages, best match first.")
+
+
 class DreamRunSerializer(serializers.Serializer):
     """One dreaming run: the merge commit it landed as, plus what it changed."""
 

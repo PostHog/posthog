@@ -10,6 +10,7 @@ from posthog.storage.object_storage import UnavailableStorage
 
 from products.context_layer.backend import store
 from products.context_layer.backend.facade import api as facade
+from products.context_layer.backend.pages import rank_pages
 
 
 @override_settings(OBJECT_STORAGE_ENABLED=True)
@@ -66,3 +67,22 @@ class TestSlackChannelPagePath(SimpleTestCase):
     ) -> None:
         with self.assertRaises(facade.InvalidPagePathError):
             facade.slack_channel_page_path(team_id, slack_channel_id)  # type: ignore[arg-type]
+
+
+class TestRankPages(SimpleTestCase):
+    PAGES = {
+        "areas/replay.md": "---\nsummary: Replay hub\nstatus: active\n---\n# Session replay\nReplay owns recordings.",
+        "decisions/2026-11-01-recordings.md": "# Retention\nWe keep recordings for 90 days. Replay storage moved.",
+        "org/teams.md": "# Teams\nThe billing team owns invoices.",
+    }
+
+    def test_ranks_pages_by_matched_words_and_title(self) -> None:
+        hits = rank_pages(self.PAGES, "Who owns replay recordings?", limit=5)
+
+        assert [hit.path for hit in hits] == ["areas/replay.md", "decisions/2026-11-01-recordings.md", "org/teams.md"]
+        assert hits[0].title == "Session replay"
+        assert "summary:" not in hits[0].excerpt
+
+    @parameterized.expand([("only_common_words", "what is the use of this"), ("empty", "")])
+    def test_a_query_without_searchable_words_finds_nothing(self, _name: str, query: str) -> None:
+        assert rank_pages(self.PAGES, query, limit=5) == []

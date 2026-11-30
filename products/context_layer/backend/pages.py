@@ -7,6 +7,7 @@ sha's entries from one checkout.
 
 from __future__ import annotations
 
+import re
 import uuid
 import posixpath
 from datetime import UTC, datetime
@@ -47,6 +48,13 @@ class WikiPage:
 class WikiTree:
     head_sha: str
     paths: list[str]
+
+
+@frozen
+class WikiSearchHit:
+    path: str
+    title: str
+    excerpt: str
 
 
 @frozen
@@ -149,6 +157,53 @@ def get_page(organization_id: uuid.UUID | str, path: str) -> WikiPage:
     if page is None:
         raise PageNotFoundError(f"no page at {path}")
     return page
+
+
+SEARCH_EXCERPT_CHARS = 700
+_SEARCH_TERM_RE = re.compile(r"[a-z0-9][a-z0-9_-]{2,}")
+# Words this common match nearly every page, so they would rank pages by length rather than by subject.
+_SEARCH_STOPWORDS = frozenset(
+    "the and for with this that from what how why are was you our can does about into have has not all any use"
+    " who when where which will would should could there their them they its just also".split()
+)
+
+
+def search_pages(organization_id: uuid.UUID | str, query: str, *, limit: int) -> list[WikiSearchHit]:
+    """Content pages ranked by how many of the query's words they contain, title matches first."""
+    paths = [path for path in get_tree(organization_id).paths if is_run_content_path(path)]
+    return rank_pages({path: get_page(organization_id, path).content for path in paths}, query, limit=limit)
+
+
+def rank_pages(pages: dict[str, str], query: str, *, limit: int) -> list[WikiSearchHit]:
+    terms = list(dict.fromkeys(term for term in _SEARCH_TERM_RE.findall(query.lower()) if term not in _SEARCH_STOPWORDS))
+    if not terms:
+        return []
+    scored: list[tuple[int, WikiSearchHit]] = []
+    for path, content in pages.items():
+        body = _without_frontmatter(content)
+        title_match = repo_lint.H1_RE.search(body)
+        title = title_match.group(1) if title_match else path
+        lowered_title, lowered_body = title.lower(), body.lower()
+        matched = [term for term in terms if term in lowered_body]
+        if not matched:
+            continue
+        score = len(matched) * 10 + sum(3 for term in matched if term in lowered_title)
+        score += sum(min(lowered_body.count(term), 5) for term in matched)
+        first = min(lowered_body.index(term) for term in matched)
+        start = max(0, first - SEARCH_EXCERPT_CHARS // 4)
+        excerpt = body[start : start + SEARCH_EXCERPT_CHARS].strip()
+        scored.append((score, WikiSearchHit(path=path, title=title, excerpt=excerpt)))
+    scored.sort(key=lambda item: (-item[0], item[1].path))
+    return [hit for _, hit in scored[:limit]]
+
+
+def _without_frontmatter(content: str) -> str:
+    lines = content.splitlines()
+    if lines and lines[0].strip() == "---":
+        for index, line in enumerate(lines[1:], start=1):
+            if line.strip() == "---":
+                return "\n".join(lines[index + 1 :])
+    return content
 
 
 def get_health_report(organization_id: uuid.UUID | str) -> WikiHealthReport:

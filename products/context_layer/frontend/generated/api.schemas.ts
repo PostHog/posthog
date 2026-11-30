@@ -304,6 +304,23 @@ export interface WikiPageProposalWriteApi {
     base_head: string
 }
 
+export interface WikiSearchHitApi {
+    /** Repo-relative path of the page, for example `areas/analytics.md`. */
+    path: string
+    /** The page's first heading, or its path when it has none. */
+    title: string
+    /** The passage around the first match, without frontmatter. */
+    excerpt: string
+}
+
+/**
+ * Response shape for a wiki search.
+ */
+export interface WikiSearchResultApi {
+    /** Matching content pages, best match first. */
+    results: WikiSearchHitApi[]
+}
+
 export type ContextLayerPagesRetrieveParams = {
     /**
      * Head from the first chunk. Required for continuation. A changed head returns 409.
@@ -363,4 +380,18 @@ export type ContextLayerAgentPagesRetrieveParams = {
      * @minLength 1
      */
     path: string
+}
+
+export type ContextLayerAgentSearchRetrieveParams = {
+    /**
+     * Maximum number of pages to return.
+     * @minimum 1
+     * @maximum 20
+     */
+    limit?: number
+    /**
+     * Words to look for in the wiki's content pages.
+     * @maxLength 1000
+     */
+    search: string
 }
