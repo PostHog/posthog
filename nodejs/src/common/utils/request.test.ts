@@ -491,7 +491,7 @@ describe('fetch', () => {
         })
 
         beforeEach(async () => {
-            for (const key of ['127.0.0.1', '1:127.0.0.1', '2:127.0.0.1']) {
+            for (const key of ['127.0.0.1', '127.0.0.2', '1:127.0.0.1', '2:127.0.0.1']) {
                 await deleteKeysWithPrefix(connectionLimitRedis, `@posthog/new-connections/${key}`)
             }
         })
@@ -506,6 +506,7 @@ describe('fetch', () => {
             proxied?: boolean
             keepAlive?: boolean
             lookupHangs?: boolean
+            lookups?: { address: string; family: number }[][]
         }>([
             {
                 name: 'rejects over the limit',
@@ -582,8 +583,8 @@ describe('fetch', () => {
                 expected: [200, 200, 200, 200],
             },
             {
-                name: 'lets a tunnel through at the connect timeout when the lookup stalls',
-                enforced: 'true',
+                name: 'lets a tunnel through at the connect timeout when counting only and the lookup stalls',
+                enforced: 'false',
                 addresses: [ipv4],
                 proxied: true,
                 lookupHangs: true,
@@ -591,9 +592,38 @@ describe('fetch', () => {
                 expected: [200],
                 expectedConnections: 1,
             },
+            {
+                name: 'fails a tunnel at the connect timeout when enforced and the lookup stalls',
+                enforced: 'true',
+                addresses: [ipv4],
+                proxied: true,
+                lookupHangs: true,
+                teams: [1],
+                expected: ['UND_ERR_CONNECT_TIMEOUT'],
+                expectedConnections: 0,
+            },
+            {
+                name: 'fails an enforced tunnel when any address it may dial is over the limit',
+                enforced: 'true',
+                addresses: [],
+                lookups: [[deadIpv4First[0]], [deadIpv4First[0]], deadIpv4First],
+                proxied: true,
+                expected: [200, 200, 'ConnectionRateLimitError'],
+                expectedConnections: 2,
+            },
         ])(
             '$name, counting new connections to the origin',
-            async ({ enforced, addresses, expected, expectedConnections, teams, proxied, keepAlive, lookupHangs }) => {
+            async ({
+                enforced,
+                addresses,
+                expected,
+                expectedConnections,
+                teams,
+                proxied,
+                keepAlive,
+                lookupHangs,
+                lookups,
+            }) => {
                 let connections = 0
                 const closing = http.createServer((_req, res) => {
                     if (!keepAlive) {
@@ -618,8 +648,9 @@ describe('fetch', () => {
                         },
                         async (fresh) => {
                             require('./connection-rate-limiter').limitNewConnectionsWith(connectionLimitRedis, 5_000)
+                            const answers = [...(lookups ?? [])]
                             jest.mocked(require('dns/promises').lookup).mockImplementation(() =>
-                                lookupHangs ? new Promise(() => {}) : Promise.resolve(addresses)
+                                lookupHangs ? new Promise(() => {}) : Promise.resolve(answers.shift() ?? addresses)
                             )
                             const {
                                 fetchAttribution,
@@ -649,7 +680,7 @@ describe('fetch', () => {
             }
         )
 
-        test('skips the limit for a new tunnel once stalled lookups fill the backlog', async () => {
+        test('skips the lookup for a new tunnel once stalled lookups fill the backlog', async () => {
             const closing = http.createServer((_req, res) => {
                 res.setHeader('connection', 'close')
                 res.end('ok')
@@ -663,12 +694,83 @@ describe('fetch', () => {
                         require('./connection-rate-limiter').limitNewConnectionsWith(connectionLimitRedis, 5_000)
                         const lookup = jest.mocked(require('dns/promises').lookup)
                         lookup.mockReturnValue(new Promise(() => {}))
-                        const statuses = await Promise.all(range(65).map(() => fresh.fetch(url).then((r) => r.status)))
+                        await Promise.all(range(64).map(() => fresh.fetch(url)))
+                        const response = await fresh.fetch(url)
 
-                        expect(statuses).toEqual(range(65).map(() => 200))
+                        expect(response.status).toBe(200)
                         expect(lookup).toHaveBeenCalledTimes(64)
                     },
                     { EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_PER_SECOND: '1' }
+                )
+            } finally {
+                closing.closeAllConnections()
+                closing.close()
+            }
+        })
+
+        test('does not count lookups still inside the connect timeout toward the backlog', async () => {
+            const closing = http.createServer((_req, res) => {
+                res.setHeader('connection', 'close')
+                res.end('ok')
+            })
+            await new Promise<void>((resolve) => closing.listen(0, '127.0.0.1', resolve))
+            const url = `http://localhost:${(closing.address() as AddressInfo).port}/`
+            try {
+                await withIsolatedProxy(
+                    createTunnelingProxy(),
+                    async (fresh) => {
+                        require('./connection-rate-limiter').limitNewConnectionsWith(connectionLimitRedis, 5_000)
+                        const lookup = jest.mocked(require('dns/promises').lookup)
+                        let answer: (addresses: { address: string; family: number }[]) => void = () => {}
+                        lookup.mockReturnValue(new Promise((resolve) => (answer = resolve)))
+                        const responses = Promise.all(range(65).map(() => fresh.fetch(url)))
+                        for (let tick = 0; tick < 100 && lookup.mock.calls.length < 65; tick++) {
+                            await new Promise((resolve) => setImmediate(resolve))
+                        }
+                        answer([ipv4])
+                        await responses
+
+                        expect(lookup).toHaveBeenCalledTimes(65)
+                    },
+                    {
+                        EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_PER_SECOND: '1',
+                        EXTERNAL_REQUEST_CONNECT_TIMEOUT_MS: '5000',
+                    }
+                )
+            } finally {
+                closing.closeAllConnections()
+                closing.close()
+            }
+        })
+
+        test('takes no token for a lookup that answers after an enforced tunnel failed', async () => {
+            const closing = http.createServer((_req, res) => {
+                res.setHeader('connection', 'close')
+                res.end('ok')
+            })
+            await new Promise<void>((resolve) => closing.listen(0, '127.0.0.1', resolve))
+            const url = `http://localhost:${(closing.address() as AddressInfo).port}/`
+            try {
+                await withIsolatedProxy(
+                    createTunnelingProxy(),
+                    async (fresh) => {
+                        require('./connection-rate-limiter').limitNewConnectionsWith(connectionLimitRedis, 5_000)
+                        let answerLate: (addresses: { address: string; family: number }[]) => void = () => {}
+                        jest.mocked(require('dns/promises').lookup)
+                            .mockReturnValueOnce(new Promise((resolve) => (answerLate = resolve)))
+                            .mockResolvedValue([ipv4])
+                        const late = await fresh.fetch(url).catch((error) => error.code)
+                        answerLate([ipv4])
+                        await new Promise((resolve) => setImmediate(resolve))
+                        const next = await fresh.fetch(url)
+
+                        expect([late, next.status]).toEqual(['UND_ERR_CONNECT_TIMEOUT', 200])
+                    },
+                    {
+                        EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_PER_SECOND: '0.001',
+                        EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_BURST: '1',
+                        EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_ENFORCED: 'true',
+                    }
                 )
             } finally {
                 closing.closeAllConnections()

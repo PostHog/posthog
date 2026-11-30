@@ -382,7 +382,11 @@ function natAddress({ address, family }: LookupAddress): string | null {
 
 // Only a new connection resolves its hostname, so kept-alive requests never take a token. The socket may dial every
 // address it gets, so each IPv4 address takes one.
-async function admitNewConnection(hostname: string, addresses: LookupAddress[]): Promise<LookupAddress[]> {
+async function admitNewConnection(
+    hostname: string,
+    addresses: LookupAddress[],
+    needsEvery = false
+): Promise<LookupAddress[]> {
     const connectionRateLimiter = installedConnectionRateLimiter()
     if (!connectionRateLimiter) {
         return addresses
@@ -429,8 +433,8 @@ async function admitNewConnection(hostname: string, addresses: LookupAddress[]):
         const address = natAddresses[index]
         return address === null || admitted.has(address)
     })
-    if (kept.length === 0) {
-        throw new ConnectionRateLimitError(limited[0])
+    if (kept.length === 0 || (needsEvery && kept.length < unique.length)) {
+        throw new ConnectionRateLimitError(address ?? limited[0])
     }
     return kept
 }
@@ -578,35 +582,61 @@ function admittingConnector(allowH2: boolean): buildConnector.connector {
     }
 }
 
-// A lookup past the deadline keeps one of libuv's few DNS threads, so above this backlog a tunnel skips the limit.
-const MAX_TUNNEL_LOOKUPS_IN_FLIGHT = 64
-let tunnelLookupsInFlight = 0
+// A lookup past the deadline keeps one of libuv's few DNS threads, so above this many a tunnel skips the lookup.
+const MAX_STALLED_TUNNEL_LOOKUPS = 64
+let stalledTunnelLookups = 0
 
-// undici starts no timer and ignores the abort signal before CONNECT, so a lookup or Redis call that stalls lets the
-// tunnel through at the connect timeout, as a failed lookup does. The proxy checks the name itself.
+// undici starts no timer and ignores the abort signal before CONNECT, so admission carries the connect timeout itself.
+// Enforced, a tunnel with no decision fails as a stalled direct connection does. The proxy picks which address it
+// dials, so an enforced tunnel needs every address admitted.
 function admittingTunnel(connect: buildConnector.connector): buildConnector.connector {
     return (options, callback) => {
-        if (!installedConnectionRateLimiter() || tunnelLookupsInFlight >= MAX_TUNNEL_LOOKUPS_IN_FLIGHT) {
+        if (!installedConnectionRateLimiter()) {
             connect(options, callback)
             return
         }
-        tunnelLookupsInFlight++
+        const proceed = (decided: boolean): void => {
+            if (decided || !requestConfig.EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_ENFORCED) {
+                connect(options, callback)
+            } else {
+                callback(new undiciErrors.ConnectTimeoutError(), null)
+            }
+        }
+        if (stalledTunnelLookups >= MAX_STALLED_TUNNEL_LOOKUPS) {
+            proceed(false)
+            return
+        }
+        let settled = false
+        let expired = false
         let timer: NodeJS.Timeout | undefined
-        const deadline = new Promise<void>((resolve) => {
-            timer = setTimeout(resolve, requestConfig.EXTERNAL_REQUEST_CONNECT_TIMEOUT_MS)
+        const deadline = new Promise<boolean>((resolve) => {
+            timer = setTimeout(() => {
+                expired = true
+                if (!settled) {
+                    stalledTunnelLookups++
+                }
+                resolve(false)
+            }, requestConfig.EXTERNAL_REQUEST_CONNECT_TIMEOUT_MS)
         })
         const admitted = staticLookupAsync(options.hostname)
-            .finally(() => tunnelLookupsInFlight--)
+            .finally(() => {
+                settled = true
+                if (expired) {
+                    stalledTunnelLookups--
+                }
+            })
             .then(
-                (addresses) => admitNewConnection(options.hostname, addresses),
-                () => undefined
+                async (addresses) => {
+                    if (!expired) {
+                        await admitNewConnection(options.hostname, addresses, true)
+                    }
+                    return true
+                },
+                () => true
             )
         Promise.race([admitted, deadline])
             .finally(() => clearTimeout(timer))
-            .then(
-                () => connect(options, callback),
-                (error) => callback(error as Error, null)
-            )
+            .then(proceed, (error) => callback(error as Error, null))
     }
 }
 
