@@ -471,6 +471,7 @@ def _build_child_source(
     job_id: str,
     after: int | None,
     child_resource: EndpointResource,
+    finished_builds_only: bool = False,
 ) -> Resource:
     """Two-level fan-out: apps -> builds -> one listing per build.
 
@@ -479,6 +480,15 @@ def _build_child_source(
     watermark on it. With two dependent resources the framework disables resume; retries re-fetch and
     merge dedupes on the primary key.
     """
+    rename_app_slug = rename_parent_fields("apps", {"slug": "app_slug"})
+
+    def _builds_map(row: dict[str, Any]) -> dict[str, Any] | list[dict[str, Any]]:
+        # Status 0 is a build that has not finished yet; dropping it here means no child request is
+        # made for it.
+        if finished_builds_only and row.get("status") == 0:
+            return []
+        return rename_app_slug(row)
+
     builds_resource: EndpointResource = {
         "name": "builds",
         "include_from_parent": ["slug"],
@@ -489,7 +499,7 @@ def _build_child_source(
             "paginator": _cursor_paginator(),
             "response_actions": [{"status_code": 404, "action": "ignore"}],
         },
-        "data_map": rename_parent_fields("apps", {"slug": "app_slug"}),
+        "data_map": _builds_map,
     }
 
     rest_config: RESTAPIConfig = {
@@ -569,17 +579,16 @@ def _build_test_results_source(
             "params": {**_build_child_params(), "sort_by": "name"},
             # The body is one `{"test_suites": [...]}` object; data_map explodes it into test cases.
             "data_selector": "$",
+            # The endpoint has no paging params, and `limit` is only an optional cap, so one
+            # unlimited request returns every test case of the build.
             "paginator": SinglePagePaginator(),
-            # Bitrise answers 400 for a build that has not finished yet. A later sync re-reads it
-            # through the incremental lookback window.
-            "response_actions": [
-                {"status_code": 400, "action": "ignore"},
-                {"status_code": 404, "action": "ignore"},
-            ],
+            "response_actions": [{"status_code": 404, "action": "ignore"}],
         },
         "data_map": _explode_build_test_results,
     }
-    return _build_child_source(api_token, team_id, job_id, after, test_results_resource)
+    # Bitrise answers 400 for a build that has not finished yet, so those builds are not requested.
+    # A later sync reads them through the incremental lookback window.
+    return _build_child_source(api_token, team_id, job_id, after, test_results_resource, finished_builds_only=True)
 
 
 def bitrise_source(

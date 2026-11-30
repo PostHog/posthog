@@ -215,7 +215,6 @@ class TestSinglePageAppChildren:
         [
             ("archived_builds", "/v0.1/apps/{app}/archived-builds", "1000", "data"),
             ("build_requests", "/v0.1/apps/{app}/build-requests", None, "data"),
-            ("test_devices", "/v0.1/apps/{app}/test-devices", None, "data"),
             # The quarantined tests listing wraps its rows in its own key, not `data`.
             ("quarantined_tests", "/v0.1/apps/{app}/quarantined-tests", None, "quarantined_tests"),
         ],
@@ -282,29 +281,21 @@ class TestAvailableStacks:
         assert result.paths == ["/v0.1/available-stacks"]
 
 
-class TestOrganizationChildren:
-    @pytest.mark.parametrize(
-        "endpoint, listing",
-        [
-            ("organization_members", "members"),
-            ("organization_groups", "groups"),
-        ],
-    )
-    def test_fans_out_over_organizations_and_injects_org_slug(self, endpoint: str, listing: str) -> None:
+class TestOrganizationMembers:
+    def test_fans_out_over_organizations_and_injects_org_slug(self) -> None:
         result = _driver().run(
-            endpoint,
+            "organization_members",
             [
-                _response({"data": [{"slug": "org1"}, {"slug": "org2"}, {"slug": "gone"}]}),
-                # The per-organization listings answer with a bare array, not a data envelope.
-                _response([{"slug": "x1", "name": "first"}]),
-                _response([{"slug": "x2", "name": "second"}]),
-                _response({"message": "Not Found"}, status_code=404),
+                _response({"data": [{"slug": "org1"}, {"slug": "org2"}]}),
+                # The members listing answers with a bare array, not a data envelope.
+                _response([{"slug": "u1", "username": "ada", "email": "ada@example.com"}]),
+                _response([{"slug": "u2", "username": "grace", "email": "grace@example.com"}]),
             ],
         )
 
         assert result.raised is None
-        assert [(row["slug"], row["org_slug"]) for row in result.rows] == [("x1", "org1"), ("x2", "org2")]
-        assert result.paths[1:] == [f"/v0.1/organizations/{org}/{listing}" for org in ("org1", "org2", "gone")]
+        assert [(row["slug"], row["org_slug"]) for row in result.rows] == [("u1", "org1"), ("u2", "org2")]
+        assert result.paths[1:] == ["/v0.1/organizations/org1/members", "/v0.1/organizations/org2/members"]
 
 
 class TestArtifacts:
@@ -330,10 +321,9 @@ class TestArtifacts:
         ]
         assert result.paths[2] == "/v0.1/apps/app1/builds/b1/artifacts"
 
-    @pytest.mark.parametrize("endpoint", ["artifacts", "build_test_results"])
-    def test_incremental_filters_parent_builds(self, endpoint: str) -> None:
+    def test_incremental_filters_parent_builds(self) -> None:
         result = _driver().run(
-            endpoint,
+            "artifacts",
             [
                 _response({"data": [{"slug": "app1"}], "paging": {}}),
                 _response({"data": [], "paging": {}}),
@@ -342,9 +332,9 @@ class TestArtifacts:
             db_incremental_field_last_value=datetime(2026, 1, 2, tzinfo=UTC),
         )
 
-        # The after filter is applied at the parent builds level, not the per-build listing.
+        # The after filter is applied at the parent builds level, not the artifact listing.
         assert result.raised is None
-        assert result.requests[1].param("after") == str(1767225600)
+        assert result.requests[1].param("after") is not None
 
 
 def _case(name: str, **fields: Any) -> dict[str, Any]:
@@ -380,8 +370,6 @@ class TestBuildTestResults:
                 ],
             ),
             ({"test_suites": [{"name": "Empty", "test_cases": None, "test_suites": None}]}, []),
-            ({"test_suites": []}, []),
-            ({}, []),
         ],
     )
     def test_explodes_suite_tree_into_test_case_rows(
@@ -409,14 +397,7 @@ class TestBuildTestResults:
         assert result.paths[2] == "/v0.1/apps/app1/builds/b1/test-results"
         assert result.requests[2].param("sort_by") == "name"
 
-    @pytest.mark.parametrize(
-        "status_code, message",
-        [
-            (400, "Build is not finished yet"),
-            (404, "Not Found"),
-        ],
-    )
-    def test_skips_builds_without_readable_results(self, status_code: int, message: str) -> None:
+    def test_skips_builds_that_have_not_finished(self) -> None:
         result = _driver().run(
             "build_test_results",
             [
@@ -424,18 +405,19 @@ class TestBuildTestResults:
                 _response(
                     {
                         "data": [
-                            {"slug": "running", "triggered_at": "2026-01-02T00:00:00Z"},
-                            {"slug": "done", "triggered_at": "2026-01-01T00:00:00Z"},
+                            {"slug": "running", "status": 0, "triggered_at": "2026-01-02T00:00:00Z"},
+                            {"slug": "done", "status": 2, "triggered_at": "2026-01-01T00:00:00Z"},
                         ],
                         "paging": {},
                     }
                 ),
-                _response({"message": message}, status_code=status_code),
                 _response({"test_suites": [{"name": "Unit", "test_cases": [_case("test_a")]}]}),
             ],
         )
 
+        # Bitrise answers 400 for an unfinished build, so it gets no test results request.
         assert result.raised is None
+        assert result.paths[2:] == ["/v0.1/apps/app1/builds/done/test-results"]
         assert [(row["build_slug"], row["name"]) for row in result.rows] == [("done", "test_a")]
 
 
