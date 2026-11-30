@@ -45,6 +45,7 @@ from products.workflows.backend.services import email_utm_defaults
 from products.workflows.backend.services.batch_jobs import create_batch_job
 from products.workflows.backend.services.default_email_sender import (
     clear_default_email_sender,
+    pick_default_email_sender,
     set_default_email_sender_if_unset,
 )
 from products.workflows.backend.services.email_sending_controls import (
@@ -87,6 +88,7 @@ __all__ = [
     "get_hog_flows_referencing_template_input_keys",
     "list_owned_workflow_health",
     "max_email_sending_tier",
+    "pick_default_email_sender",
     "set_default_email_sender_if_unset",
     "set_email_sending_tier",
     "suspend_email_sending",
@@ -224,6 +226,18 @@ def get_workflow_vision_scan_daily_limits(*, team_id: int) -> WorkflowVisionScan
         per_workflow=config.replay_vision_scan_rate_limit_per_day,
         per_team=config.replay_vision_scan_team_rate_limit_per_day,
     )
+
+
+def is_email_workflow_run_link_tag_enabled(*, team_id: int) -> bool:
+    # `Team.workflows_config` creates the settings row when it is missing, so a read-only caller uses this instead.
+    enabled = (
+        TeamWorkflowsConfig.objects.filter(team_id=team_id)
+        .values_list("email_workflow_run_link_tag_enabled", flat=True)
+        .first()
+    )
+    if enabled is None:
+        return TeamWorkflowsConfig._meta.get_field("email_workflow_run_link_tag_enabled").default
+    return enabled
 
 
 def accept_github_event(delivery: WebhookDelivery) -> None:

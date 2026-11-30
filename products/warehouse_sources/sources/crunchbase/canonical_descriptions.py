@@ -149,4 +149,29 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             rank="Crunchbase rank of the ownership relationship.",
         ),
     },
+    "degrees": {
+        "description": "An education record linking a person to the school that awarded them a degree in Crunchbase.",
+        "docs_url": "https://data.crunchbase.com/reference/searchdegrees",
+        "columns": _columns(
+            person_identifier="The person that received the degree.",
+            school_identifier="The school that awarded the degree.",
+            type_name="Type of degree the person received.",
+            subject="Subject or major the person focused the degree on.",
+            started_on="Date the degree was started, with its precision.",
+            completed_on="Date the degree was completed, with its precision.",
+        ),
+    },
+    "press_references": {
+        "description": "A news article that mentions Crunchbase entities such as organizations or people.",
+        "docs_url": "https://data.crunchbase.com/reference/searchpressreferences",
+        "columns": _columns(
+            title="Title of the article.",
+            url="Link to the article.",
+            author="Author of the article.",
+            publisher="Publisher of the article.",
+            posted_on="Date the article was posted.",
+            language="Lowercase ISO 639-1 language code of the article.",
+            activity_entities="Entities mentioned in the article.",
+        ),
+    },
 }

@@ -28,8 +28,6 @@ from posthog.models.organization_invite import OrganizationInvite
 from posthog.tasks.email import (
     get_members_to_notify_for_pipeline_error,
     login_from_new_device_notification,
-    send_async_migration_complete_email,
-    send_async_migration_errored_email,
     send_batch_export_run_failure,
     send_canary_email,
     send_code_based_verification,
@@ -251,22 +249,26 @@ class TestEmail(APIBaseTest, ClickhouseTestMixin):
         assert len(mocked_email_messages) == 2
         assert (mocked_email_messages[0].campaign_key == mocked_email_messages[1].campaign_key) is deduped
 
-    @parameterized.expand([(True,), (False,)])
+    @parameterized.expand([(True, False), (False, True), (False, False)])
     def test_feature_flags_key_exposed_email_carries_signing_secret_replacement(
-        self, MockEmailMessage: MagicMock, replaced: bool
+        self, MockEmailMessage: MagicMock, replaced: bool, grace_window_ended: bool
     ) -> None:
         mocked_email_messages = mock_email_messages(MockEmailMessage)
         self.organization_membership.level = OrganizationMembership.Level.ADMIN
         self.organization_membership.save()
 
-        send_feature_flags_secure_api_key_exposed(self.team.id, "phs_...abc123", "", signing_secret_replaced=replaced)
+        send_feature_flags_secure_api_key_exposed(
+            self.team.id, "phs_...abc123", "", signing_secret_replaced=replaced, grace_window_ended=grace_window_ended
+        )
 
         assert len(mocked_email_messages) == 1
         message = mocked_email_messages[0]
         # Cloud sends render from message.properties alone (the Workflows template), so
-        # the flag must reach them, and the Django paragraph must track it too.
+        # the flags must reach them, and the Django paragraphs must track them too.
         assert message.properties["signing_secret_replaced"] is replaced
+        assert message.properties["grace_window_ended"] is grace_window_ended
         assert ("We replaced it" in message.html_body) is replaced
+        assert ("We removed it immediately" in message.html_body) is grace_window_ended
 
     @parameterized.expand(
         [
@@ -1621,26 +1623,6 @@ class TestEmail(APIBaseTest, ClickhouseTestMixin):
     def test_send_canary_email(self, MockEmailMessage: MagicMock) -> None:
         mocked_email_messages = mock_email_messages(MockEmailMessage)
         send_canary_email("test@posthog.com")
-
-        assert len(mocked_email_messages) == 1
-        assert mocked_email_messages[0].send.call_count == 1
-        assert mocked_email_messages[0].html_body
-
-    def test_send_async_migration_complete_email(self, MockEmailMessage: MagicMock) -> None:
-        mocked_email_messages = mock_email_messages(MockEmailMessage)
-
-        User.objects.create(email="staff-user@posthog.com", password="password", is_staff=True)
-        send_async_migration_complete_email("migration_1", "20:00")
-
-        assert len(mocked_email_messages) == 1
-        assert mocked_email_messages[0].send.call_count == 1
-        assert mocked_email_messages[0].html_body
-
-    def test_send_async_migration_errored_email(self, MockEmailMessage: MagicMock) -> None:
-        mocked_email_messages = mock_email_messages(MockEmailMessage)
-
-        User.objects.create(email="staff-user@posthog.com", password="password", is_staff=True)
-        send_async_migration_errored_email("migration_1", "20:00", "It exploded!")
 
         assert len(mocked_email_messages) == 1
         assert mocked_email_messages[0].send.call_count == 1

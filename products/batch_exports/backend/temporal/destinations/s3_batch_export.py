@@ -105,6 +105,8 @@ S3_WRITE_NON_RETRYABLE_ERROR_TYPES = (
     "InvalidKeyError",
     # Invalid S3 endpoint URL
     "InvalidS3EndpointError",
+    # Invalid response from the S3 API received. Likely a S3 compatible server that's not fully compatible.
+    "InvalidS3ResponseError",
     # Invalid file_format input
     "UnsupportedFileFormatError",
     # Invalid compression input
@@ -283,6 +285,13 @@ class InvalidS3EndpointError(Exception):
         super().__init__(message)
 
 
+class InvalidS3ResponseError(Exception):
+    def __init__(self) -> None:
+        super().__init__(
+            "The S3 API returned an invalid response. Is the configured destination compatible with AWS S3?"
+        )
+
+
 class InvalidCredentialsError(Exception):
     """Exception raised when the S3 credentials are invalid."""
 
@@ -392,6 +401,7 @@ class S3BatchExportWorkflow(PostHogWorkflow):
             backfill_details=inputs.backfill_details,
             is_backfill=is_backfill,
             batch_export_model=inputs.batch_export_model,
+            use_new_events_schema=inputs.use_new_events_schema,
             use_virtual_style_addressing=inputs.use_virtual_style_addressing,
             legacy_parquet_extension=inputs.legacy_parquet_extension,
             batch_export_id=inputs.batch_export_id,
@@ -426,6 +436,7 @@ async def get_credentials_using_user_aws_role(
     duration: int = 3600,
     max_attempts: int = 5,
     delay: int | float = 1.0,
+    external_role_arn: str | None = None,
 ) -> AWSCredentials:
     """Attempt to obtain credentials assuming a user-provided AWS role.
 
@@ -447,10 +458,13 @@ async def get_credentials_using_user_aws_role(
         max_attempts: How many times to attempt to connect. Useful for tests as
             roles and/or policies may not be immediately available.
         delay: Initial delay in between connection attempts.
+        external_role_arn: The external-access role to assume first. Another use case passes its own
+            dedicated role here. Defaults to the batch exports role.
     """
-    external_role_arn = await asyncio.to_thread(
-        get_or_settings, "BATCH_EXPORT_S3_EXTERNAL_ROLE_ARN", CredentialsCaller.BATCH_EXPORTS
-    )
+    if external_role_arn is None:
+        external_role_arn = await asyncio.to_thread(
+            get_or_settings, "BATCH_EXPORT_S3_EXTERNAL_ROLE_ARN", CredentialsCaller.BATCH_EXPORTS
+        )
     if not external_role_arn:
         raise ExternalRoleArnNotConfiguredError()
 
@@ -699,6 +713,8 @@ async def s3_client(
         if "Invalid endpoint" in str(err):
             raise InvalidS3EndpointError(str(err)) from err
         raise
+    except botocore.exceptions.EndpointResolutionError as err:
+        raise InvalidS3EndpointError from err
 
 
 async def _resolve_credentials_from_integration(inputs: S3InsertInputs) -> ResolvedS3Credentials:
@@ -1321,7 +1337,10 @@ class ConcurrentS3Consumer(Consumer):
                 Key=current_key,
                 **optional_kwargs,  # type: ignore
             )
-        self.upload_id = response["UploadId"]
+        try:
+            self.upload_id = response["UploadId"]
+        except KeyError as err:
+            raise InvalidS3ResponseError() from err
         self.logger.debug("Initialized multipart upload for key %s with upload id %s", current_key, self.upload_id)
 
     async def finalize(self):

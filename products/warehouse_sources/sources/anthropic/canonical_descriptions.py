@@ -555,4 +555,95 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "web_search_requests": "Web search requests made through server-side tool use.",
         },
     },
+    "spend_limit_increase_requests": {
+        "description": (
+            "Requests members raised in claude.ai for a higher spend limit, newest first, with who resolved "
+            "each one. A pending request carries the requester's live effective limit and spend."
+        ),
+        "docs_url": "https://platform.claude.com/docs/en/api/organization/spend_limits/increase_requests/list",
+        "columns": {
+            "id": "Unique identifier of the increase request.",
+            "status": "Request status: pending, approved or denied. Approved and denied are terminal.",
+            "period": "Period of the spend limit the member asked to raise: daily, weekly or monthly.",
+            "created_at": "When the member submitted the request, in RFC 3339 format.",
+            "resolved_at": "When the request was approved or denied, in RFC 3339 format. Null while pending.",
+            "actor_type": "Kind of requester: user_actor or scoped_api_key_actor.",
+            "actor_user_id": "Tagged ID of the member who submitted the request.",
+            "actor_email_address": "Email address of the requester. Null when the account is unavailable or deleted.",
+            "actor_name": "Display name of the requester. Null when unavailable, deleted or not set.",
+            "actor_deleted": "True only when the requester's account has been deleted.",
+            "resolved_by_type": "Kind of actor that resolved the request: user_actor or scoped_api_key_actor.",
+            "resolved_by_user_id": "Tagged ID of the member who approved or denied the request.",
+            "resolved_by_scoped_api_key_id": "ID of the scoped Admin API key that approved or denied the request.",
+            "spend_summary_amount": "Requester's effective limit at sync time, as an integer decimal string in the minor unit of currency. Only on pending requests; null means no limit applies.",
+            "spend_summary_currency": "ISO 4217 code of the organization's billing currency.",
+            "spend_summary_period_to_date_spend": "Requester's spend so far in the current period, as a decimal string in the minor unit of currency. Only on pending requests.",
+            "spend_summary_spend_limit_id": "ID of the spend limit that applies to the requester. Only on pending requests.",
+            "spend_summary_source_type": "Scope type the requester's effective limit was inherited from.",
+        },
+    },
+    "rate_limits": {
+        "description": (
+            "Messages API rate limits for the organization, one row per rate-limit group: a model family or "
+            "an API surface such as the Message Batches API or the web search tool."
+        ),
+        "docs_url": "https://platform.claude.com/docs/en/api/organization/rate_limits/list",
+        "columns": {
+            "id": "Identifier of the rate-limit entry. Stable within the organization; differs between organizations.",
+            "group_type": "Kind of group: model_group, batch, files, skills, token_count or web_search.",
+            "group_id": "Identifier of the rate-limit group. The same in every organization and never changes.",
+            "group_display_name": "Human-readable name of a model group, such as Claude Sonnet 4.x. For display only.",
+            "limits": "Limiter values for the group: a list of objects with a limiter type (such as requests_per_minute) and its value.",
+            "models": "Model names and aliases the limits apply to. Null when the group is not a model group.",
+        },
+    },
+    "plugins": {
+        "description": (
+            "Plugins created under the organization, in its own plugin marketplaces and in members' personal "
+            "ones, with the version claude.ai serves and its content scan."
+        ),
+        "docs_url": "https://platform.claude.com/docs/en/api/beta/organization/plugins/list",
+        "columns": {
+            "id": "The plugin's ID.",
+            "name": "Lowercase identifier, unique within its plugin marketplace.",
+            "display_name": "Display name of the served version.",
+            "description": "Description of the served version.",
+            "marketplace_id": "ID of the plugin marketplace the plugin lives in.",
+            "owner_type": "Who owns the plugin: organization, or user for a member's personal marketplace.",
+            "owner_user_id": "User ID of the member who owns a personal plugin.",
+            "created_by_type": "Kind of creator: user_actor or api_actor.",
+            "created_by_user_id": "User ID of the member who created the plugin.",
+            "created_by_email_address": "Email address of the member who created the plugin.",
+            "created_by_api_key_id": "ID of the Admin API key that created the plugin.",
+            "served_version_id": "ID of the version claude.ai serves to members.",
+            "latest_version_id": "ID of the newest version.",
+            "served_version_pinned": "True once the served version has been pinned.",
+            "manifest_version": "Manifest version of the served version, normalized for display.",
+            "components": "What the served version contains: a list of components with their type and name. Null when not enumerated.",
+            "reach": "How far the served version reaches: contained, privileged or remote. Null when not classified.",
+            "content_scan_status": "Content scan state of the served version: processing, completed or errored.",
+            "content_scan_assessment": "Content scan verdict: pass, warn, fail or unknown. Set only when the scan completed.",
+            "content_scan_reason": "Main mechanism behind a warn or fail verdict, or why an errored scan has no verdict.",
+            "organization_installation_preference": "Organization-wide installation setting of an organization-owned plugin: required, auto_install, available or not_available.",
+            "organization_installation_preference_inherited": "True while the plugin has no setting of its own and inherits its marketplace's default.",
+            "created_at": "When the plugin was created, in RFC 3339 format.",
+            "updated_at": "When the served version last changed, in RFC 3339 format.",
+        },
+    },
+    "plugin_marketplaces": {
+        "description": "Plugin marketplaces the organization's plugins live in: the organization's own and members' personal ones.",
+        "docs_url": "https://platform.claude.com/docs/en/api/beta/organization/plugin_marketplaces/list",
+        "columns": {
+            "id": "The plugin marketplace's ID, prefixed marketplace_.",
+            "name": "Name of the marketplace. Fixed for its lifetime.",
+            "source": "Where its plugins come from: manual for uploads, or github, gitlab or public_git for a synchronized repository.",
+            "owner_type": "Who owns the marketplace: organization, or user for a member's personal marketplace.",
+            "owner_user_id": "User ID of the member who owns a personal marketplace.",
+            "default_installation_preference": "Organization-wide setting every plugin in an organization marketplace gets when it has none of its own.",
+            "sync_status": "Outcome of the most recent repository synchronization. Null for a manual marketplace.",
+            "last_sync_ended_at": "When the most recent synchronization attempt finished, in RFC 3339 format.",
+            "last_sync_read_sha": "Commit the last synchronization attempt read from the repository.",
+            "created_at": "When the marketplace was created, in RFC 3339 format.",
+        },
+    },
 }
