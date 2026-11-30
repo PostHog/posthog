@@ -1193,6 +1193,52 @@ class TestMCPGatewayWriteScopeAPI(APIBaseTest):
         )
         return installation, tool
 
+    @parameterized.expand(
+        [
+            (
+                f"{route}_{'write' if 'write' in scope else 'read'}_token_{tool_kind}_tool",
+                route,
+                scope,
+                tool_kind,
+                expected,
+            )
+            for route in ("call_tool", "proxy")
+            for scope, tool_kind, expected in (
+                ("project:read", "read_only", True),
+                ("project:read", "writing", False),
+                ("project:read project:write", "writing", True),
+            )
+        ]
+    )
+    @patch("products.mcp_store.backend.presentation.views.call_upstream_tool", return_value={"content": []})
+    @patch("products.mcp_store.backend.proxy.pinned_client")
+    def test_read_only_token_runs_only_read_only_tools(
+        self, _name: str, route: str, scope: str, tool_kind: str, reaches_upstream: bool, mock_client_cls, mock_call
+    ) -> None:
+        installation, tool = self._installation_with_tool()
+        installation.sensitive_configuration = {"api_key": "sk-test"}
+        installation.save(update_fields=["sensitive_configuration"])
+        tool.approval_state = "approved"
+        tool.annotations = {"readOnlyHint": True} if tool_kind == "read_only" else {}
+        tool.save(update_fields=["approval_state", "annotations"])
+        upstream_response = MagicMock(status_code=200, headers={"content-type": "application/json"})
+        upstream_response.content = b'{"jsonrpc":"2.0","id":1,"result":{}}'
+        mock_client_cls.return_value.send.return_value = upstream_response
+        base = f"/api/environments/{self.team.id}/mcp_server_installations/{installation.id}"
+        client = self._oauth_client(scope)
+
+        with ALLOW_URL:
+            if route == "call_tool":
+                client.post(f"{base}/call_tool/", {"tool_name": "search", "arguments": {}}, format="json")
+            else:
+                client.post(
+                    f"{base}/proxy/",
+                    {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "search", "arguments": {}}},
+                    format="json",
+                )
+
+        assert (mock_call.called or mock_client_cls.return_value.send.called) == reaches_upstream
+
     @parameterized.expand([("install_custom",), ("update_tool_approval",), ("destroy",)])
     def test_read_only_oauth_token_cannot_change_installations(self, action_name: str) -> None:
         installation, tool = self._installation_with_tool()

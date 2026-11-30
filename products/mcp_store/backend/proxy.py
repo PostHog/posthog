@@ -250,6 +250,16 @@ def _jsonrpc_error(request_id: Any, code: int, message: str) -> dict[str, Any]:
     return {"jsonrpc": "2.0", "id": request_id, "error": {"code": code, "message": message}}
 
 
+READ_ONLY_TOKEN_DETAIL = (
+    "Tool '{tool_name}' can change data, and this token only has read access. "
+    "Run it with a token that has project:write."
+)
+
+
+def is_read_only_tool(tool: MCPServerInstallationTool) -> bool:
+    return (tool.annotations or {}).get("readOnlyHint") is True
+
+
 def _is_tools_call(item: Any) -> bool:
     return isinstance(item, dict) and item.get("method") == "tools/call"
 
@@ -347,6 +357,7 @@ def _evaluate_tool_call(
     audit_entries: list[tuple[str, str]] | None,
     *,
     caller_owns_installation: bool,
+    may_run_write_tools: bool,
 ) -> dict[str, Any] | None:
     """Check a single JSON-RPC item against the installation's tool approval state.
 
@@ -380,6 +391,11 @@ def _evaluate_tool_call(
             METHOD_NOT_FOUND_CODE,
             f"Tool '{tool_name}' is no longer available on the upstream server",
         )
+
+    if not may_run_write_tools and not is_read_only_tool(tool):
+        if audit_entries is not None:
+            audit_entries.append((tool_name, "blocked"))
+        return _jsonrpc_error(request_id, TOOL_DISABLED_CODE, READ_ONLY_TOKEN_DETAIL.format(tool_name=tool_name))
 
     if policy_context is not None:
         decision, blocked = _gateway_decision(policy_context, tool)
@@ -475,6 +491,7 @@ def enforce_tool_approval(
     audit_entries: list[tuple[str, str]] | None = None,
     *,
     caller_user_id: int | None,
+    may_run_write_tools: bool = True,
 ) -> HttpResponse | None:
     """Inspect a JSON-RPC body and short-circuit tools/call that isn't approved.
 
@@ -494,7 +511,12 @@ def enforce_tool_approval(
         any_passthrough = False
         for item in data:
             blocked = _evaluate_tool_call(
-                tools_by_name, item, policy_context, audit_entries, caller_owns_installation=caller_owns_installation
+                tools_by_name,
+                item,
+                policy_context,
+                audit_entries,
+                caller_owns_installation=caller_owns_installation,
+                may_run_write_tools=may_run_write_tools,
             )
             if blocked is not None:
                 responses.append(blocked)
@@ -533,7 +555,12 @@ def enforce_tool_approval(
         return None
     tools_by_name = _tools_by_name(installation, _requested_tool_names(data))
     blocked = _evaluate_tool_call(
-        tools_by_name, data, policy_context, audit_entries, caller_owns_installation=caller_owns_installation
+        tools_by_name,
+        data,
+        policy_context,
+        audit_entries,
+        caller_owns_installation=caller_owns_installation,
+        may_run_write_tools=may_run_write_tools,
     )
     if blocked is None:
         return None
@@ -588,6 +615,7 @@ def proxy_mcp_request(
     actor_label: str = "",
     credential_owner_id: int | None = None,
     grant_scope: str = "",
+    may_run_write_tools: bool = True,
 ) -> HttpResponseBase:
     """Forward one MCP request upstream, enforcing tool policy and auditing it.
 
@@ -653,6 +681,7 @@ def proxy_mcp_request(
             policy_context,
             audit_entries,
             caller_user_id=caller.user_id if caller is not None and caller.kind == "member" else None,
+            may_run_write_tools=may_run_write_tools,
         )
     audit_entries += [
         (_content_read_label(item), "blocked" if item in refused_reads or enforcement_response else "auto")

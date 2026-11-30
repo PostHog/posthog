@@ -174,7 +174,7 @@ class TestGatewayExecTools(APIBaseTest):
     @parameterized.expand([("available_tools",), ("call_tool",)])
     @patch("products.mcp_store.backend.presentation.views.call_upstream_tool", return_value=_UPSTREAM_RESULT)
     def test_agent_surfaces_reach_both_endpoints_with_a_read_scoped_token(self, endpoint, _mock_call):
-        self._tool()
+        self._tool(annotations={"readOnlyHint": True})
         client = self._read_scoped_token_client()
         base = f"/api/projects/{self.team.id}/mcp_server_installations/"
 

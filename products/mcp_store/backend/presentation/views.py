@@ -37,7 +37,7 @@ from posthog.event_usage import report_user_action
 from posthog.ip_restrictions import enforce_ip_restrictions
 from posthog.models import User
 from posthog.models.scoping.manager import resolve_effective_team_id
-from posthog.permissions import DenyMCPBuiltInAgentOAuth, DenyWorkloadAccessToken
+from posthog.permissions import DenyMCPBuiltInAgentOAuth, DenyWorkloadAccessToken, get_authenticator_scopes
 from posthog.rate_limit import (
     MCPOAuthBurstThrottle,
     MCPOAuthRedirectBurstThrottle,
@@ -85,8 +85,10 @@ from ..oauth import (
 )
 from ..policy import GatewayCaller, PolicyContext, ResolvedPolicy, is_policy_state_allowed
 from ..proxy import (
+    READ_ONLY_TOKEN_DETAIL,
     borrowed_refusal_detail,
     is_posthog_installation,
+    is_read_only_tool,
     proxy_mcp_request,
     record_tool_call_audit,
     resolve_call_decision,
@@ -712,6 +714,12 @@ class CallToolBlockedSerializer(serializers.Serializer):
 
 # Phrased for the agent reading the refusal: say what happened and where the human
 # fixes it, since approval lives in PostHog and not inline in the conversation.
+def _token_may_run_write_tools(request: Request) -> bool:
+    """A read-scoped token can call only the tools an upstream server marks read-only."""
+    scopes = get_authenticator_scopes(getattr(request, "successful_authenticator", None))
+    return scopes is None or "*" in scopes or "project:write" in scopes
+
+
 _BLOCKED_CALL_DETAIL = {
     "needs_approval": "Tool '{tool_name}' needs approval before it can run. "
     "Ask the user to approve it in PostHog under Settings → MCP servers.",
@@ -1312,6 +1320,7 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
             caller=caller,
             gateway_server=gateway_server,
             actor_label=cast(User, request.user).email or "",
+            may_run_write_tools=_token_may_run_write_tools(request),
         )
 
     @validated_request(
@@ -1378,6 +1387,7 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
         decision, block_reason = resolve_call_decision(
             tool, policy_context, caller_owns_installation=installation.user_id == request.user.id
         )
+        read_only_token_refused = not _token_may_run_write_tools(request) and not is_read_only_tool(tool)
 
         if gateway_server is not None:
             record_tool_call_audit(
@@ -1386,11 +1396,16 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
                 GatewayCaller(kind="member", user_id=request.user.id),
                 cast(User, request.user).email or "",
                 tool_name,
-                "blocked" if refusal_detail is not None else decision,
+                "blocked" if refusal_detail is not None or read_only_token_refused else decision,
             )
 
         if refusal_detail is not None:
             return Response({"detail": refusal_detail, "reason": "disabled"}, status=status.HTTP_403_FORBIDDEN)
+        if read_only_token_refused:
+            return Response(
+                {"detail": READ_ONLY_TOKEN_DETAIL.format(tool_name=tool_name), "reason": "disabled"},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         if block_reason is not None:
             return Response(
                 {"detail": _BLOCKED_CALL_DETAIL[block_reason].format(tool_name=tool_name), "reason": block_reason},
