@@ -14,6 +14,7 @@ from posthog.dataclasses import frozen
 from posthog.temporal.common.utils import close_db_connections
 
 from products.slack_app.backend.facade.api import slack_artifact_delivery_state_updates
+from products.slack_app.backend.logic.channel_context import channel_context_for_prompt
 from products.slack_app.backend.logic.politeness import POLITE_REQUEST_REACTION, is_polite_request
 from products.slack_app.backend.logic.reply_suggestions import clear_open_suggestions
 from products.slack_app.backend.logic.thread_join import ThreadJoinDecision, decide_thread_join
@@ -436,6 +437,7 @@ def _build_posthog_code_task_description(
     mentioner_slack_user_id: str | None = None,
     mentioner_display_name: str | None = None,
     channel_name: str | None = None,
+    channel_context: str | None = None,
 ) -> str:
     """Build the task description so the surrounding Slack thread is clearly delimited
     context up front and the initiator's @mention is the actionable prompt at the end.
@@ -508,9 +510,15 @@ def _build_posthog_code_task_description(
         else None
     )
 
+    # Channel members write this text. Escaping its angle brackets means no tag in it, whatever its shape,
+    # can close the block early.
+    channel_context = (channel_context or "").replace("<", "&lt;").replace(">", "&gt;").strip() or None
+    channel_lines = [line for line in (channel_line, channel_context) if line]
+
     if not context_entries:
-        if channel_line:
-            return f"<{_THREAD_CONTEXT_TAG}>\n{channel_line}\n</{_THREAD_CONTEXT_TAG}>\n\n{prompt}"
+        if channel_lines:
+            channel_block = "\n".join(channel_lines)
+            return f"<{_THREAD_CONTEXT_TAG}>\n{channel_block}\n</{_THREAD_CONTEXT_TAG}>\n\n{prompt}"
         return prompt
 
     # Fall back to deriving the mentioner from `mentioner_slack_user_id` when the
@@ -561,7 +569,7 @@ def _build_posthog_code_task_description(
         "reuse those mention tokens verbatim when you need to ping a participant back.",
     ]
 
-    header_lines = [*origin_lines, *([channel_line] if channel_line else []), _ASK_IN_PROSE_LINE]
+    header_lines = [*origin_lines, *channel_lines, _ASK_IN_PROSE_LINE]
     header = "\n".join(header_lines)
     roles_block = ("\n" + "\n".join(role_lines)) if role_lines else ""
     context_block = "\n".join(context_entries)
@@ -885,6 +893,7 @@ def create_posthog_code_task_for_repo_activity(
             mentioner_slack_user_id=slack_user_id,
             mentioner_display_name=mentioner_display_name,
             channel_name=resolve_channel_name(slack, channel),
+            channel_context=channel_context_for_prompt(integration, channel),
         )
 
     slack_thread_context = SlackThreadContext(

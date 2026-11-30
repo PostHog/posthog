@@ -391,8 +391,25 @@ class SlackChannel(UUIDModel):
         blank=True,
         help_text='Slack user groups tagged in the topic or purpose, as [{"id": "S…", "handle": "…"}].',
     )
+    description_refreshed_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="When the topic, purpose and owner groups were last read from Slack. Other saves leave it alone.",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+    @property
+    def owner_handles(self) -> tuple[str, ...]:
+        """The handles of the owner groups that Slack named, in the order the description tags them.
+
+        A handle can come from a label a member typed into the topic, so each one is kept to a single line.
+        """
+        return tuple(
+            " ".join(str(group["handle"]).split())
+            for group in self.owner_groups or []
+            if isinstance(group, dict) and str(group.get("handle") or "").strip()
+        )
 
     class Meta:
         constraints = [

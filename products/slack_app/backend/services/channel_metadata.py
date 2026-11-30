@@ -9,6 +9,7 @@ import html
 import dataclasses
 
 from django.core.cache import cache
+from django.utils import timezone
 
 import structlog
 
@@ -187,6 +188,7 @@ def refresh_channel_metadata(slack: SlackIntegration, *, slack_workspace_id: str
             "topic": html.unescape(raw_topic),
             "purpose": html.unescape(raw_purpose),
             "owner_groups": [dataclasses.asdict(group) for group in groups],
+            "description_refreshed_at": timezone.now(),
         },
     )
     if not lookup_answered:
