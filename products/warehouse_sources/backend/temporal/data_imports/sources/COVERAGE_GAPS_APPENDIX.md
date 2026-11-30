@@ -11351,7 +11351,7 @@ Note: Exact paths confirmed by fetching the per-operation .md pages, which embed
 
 ## PayMongo — **thin**
 
-Today (8): `invoices`, `links`, `payments`, `payout_transactions`, `payouts`, `refunds`, `subscriptions`, `webhooks`
+Today (11): `customers`, `invoices`, `ledger_transactions`, `links`, `payments`, `payout_transactions`, `payouts`, `refunds`, `subscription_plans`, `subscriptions`, `webhooks`
 
 Diffed against: <https://docs.paymongo.com/llms.txt>
 

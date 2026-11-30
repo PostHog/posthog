@@ -213,22 +213,33 @@ def test_broken_pagination_fails_instead_of_looping_or_truncating(
 
 
 @pytest.mark.parametrize("has_more", [False, True])
-def test_links_use_new_api_and_reject_truncation(has_more: bool) -> None:
-    result = driver().run(
-        "links",
-        [
-            ScriptedResponse(
-                json={"data": [{"id": "link_one", "created_at": "2026-01-01T00:00:00Z"}], "has_more": has_more}
-            )
-        ],
-    )
+@pytest.mark.parametrize(
+    "name,label,url,sampled",
+    [
+        ("links", "payment links", "https://api.paymongo.com/v1/payment_links", True),
+        ("customers", "customers", "https://api.paymongo.com/v1/customers", False),
+    ],
+)
+def test_single_page_lists_reject_truncation(name: str, label: str, url: str, sampled: bool, has_more: bool) -> None:
+    body: dict[str, Any] = {"data": [row("row_one", first_name="Ana")]}
+    if has_more:
+        body["has_more"] = True
+    result = driver().run(name, [ScriptedResponse(json=body)])
     if has_more:
         assert isinstance(result.raised, ValueError)
-        assert "more payment links" in str(result.raised)
+        assert f"more {label}" in str(result.raised)
     else:
         assert result.raised is None
-        assert result.rows[0]["id"] == "link_one"
-    assert result.urls == ["https://api.paymongo.com/v1/payment_links"]
+        assert result.rows == [
+            {
+                "id": "row_one",
+                "type": "payment",
+                "first_name": "Ana",
+                "created_at": datetime.fromtimestamp(1700000000, UTC),
+            }
+        ]
+    assert result.urls == [url]
+    assert [options.get("capture", True) for options in result.session_options] == [sampled]
 
 
 def test_subscription_plans_keep_plan_type_beside_resource_type() -> None:
@@ -249,7 +260,15 @@ def test_subscription_plans_keep_plan_type_beside_resource_type() -> None:
 
 def ledger_page(*identifiers: str) -> list[dict[str, Any]]:
     return [
-        {"id": identifier, "object": "ledger_transaction", "created_at": "2026-01-01T00:00:00Z", "ledger_entries": []}
+        {
+            "id": identifier,
+            "object": "ledger_transaction",
+            "created_at": "2026-01-01T00:00:00Z",
+            "ledger_entries": [
+                {"id": f"{identifier}_debit", "amount": 10000, "direction": "debit", "ledger_account_id": "la_cash"},
+                {"id": f"{identifier}_credit", "amount": 10000, "direction": "credit", "ledger_account_id": "la_sales"},
+            ],
+        }
         for identifier in identifiers
     ]
 
@@ -265,19 +284,28 @@ def test_ledger_transactions_walk_bare_arrays_until_short_page() -> None:
     saved = first.final_state
     assert isinstance(saved, PaymongoResumeConfig)
     assert saved.paginator_state == {"cursor": "ltx_9"}
-    resumed = driver().run("ledger_transactions", [ScriptedResponse(json=last)], resume_state=saved)
+    resumed = driver().run(
+        "ledger_transactions", [ScriptedResponse(json=second), ScriptedResponse(json=last)], resume_state=saved
+    )
     assert resumed.raised is None
-    assert [item["id"] for item in resumed.rows] == [item["id"] for item in last]
-    assert resumed.rows[:1] == last[:1]
+    assert resumed.rows == second + last
     assert first.urls[0].split("?")[0] == "https://api.paymongo.com/v1/ledger_transactions"
     assert first.queries[0] == {"per_page": ("10",)}
-    assert resumed.queries == [{"per_page": ("10",), "after": ("ltx_9",)}]
+    assert resumed.queries == [{"per_page": ("10",), "after": ("ltx_9",)}, {"per_page": ("10",), "after": ("ltx_19",)}]
 
 
 @pytest.mark.parametrize(
     "bodies,message",
     [
         ([ledger_page(*["ltx_same"] * 10)] * 2, "repeated"),
+        (
+            [
+                ledger_page(*(f"ltx_a{index}" for index in range(10))),
+                ledger_page(*(f"ltx_b{index}" for index in range(10))),
+            ]
+            * 2,
+            "repeated",
+        ),
         ([[*ledger_page(*(f"ltx_{index}" for index in range(9))), {"object": "ledger_transaction"}]], "no id"),
     ],
 )

@@ -38,6 +38,8 @@ if TYPE_CHECKING:
 
 PROBE_PARAMS: dict[str, dict[str, int]] = {"single": {}, "ledger": {"per_page": 1}}
 SINGLE_PAGE_LABELS = {"links": "payment links", "customers": "customers"}
+# Diagnostic samples store response bodies, and the scrubber does not detect secrets or customer names here.
+UNSAMPLED_SCHEMAS = frozenset({"webhooks", "customers"})
 
 
 @frozen
@@ -69,6 +71,12 @@ class PaymongoLedgerPaginator(JSONResponseCursorPaginator):
     # Ledger lists return a bare array with no has_more flag, so a short page is the last one.
     def __init__(self) -> None:
         super().__init__(cursor_param="after")
+        self._seen_cursors: set[str] = set()
+
+    def set_resume_state(self, state: dict[str, Any]) -> None:
+        super().set_resume_state(state)
+        if self._cursor_value is not None:
+            self._seen_cursors.add(self._cursor_value)
 
     def update_state(self, response: Response, data: list[Any] | None = None) -> None:
         rows = data or []
@@ -79,8 +87,9 @@ class PaymongoLedgerPaginator(JSONResponseCursorPaginator):
         cursor = last.get("id") if isinstance(last, dict) else None
         if not isinstance(cursor, str) or not cursor:
             raise ValueError("PayMongo returned a ledger page whose last row has no id. The sync cannot continue.")
-        if cursor == self._cursor_value:
+        if cursor in self._seen_cursors:
             raise ValueError("PayMongo repeated a pagination cursor. The sync cannot continue safely.")
+        self._seen_cursors.add(cursor)
         self._cursor_value = cursor
         self._has_next_page = True
 
@@ -164,7 +173,9 @@ def pull_rows(
 
     settings = schema_for_resource(ENDPOINTS, inputs.schema_name)
     auth = PaymongoAuth(username=api_key, password="")
-    with make_tracked_session(redact_values=auth.secret_values(), capture=inputs.schema_name != "webhooks") as session:
+    with make_tracked_session(
+        redact_values=auth.secret_values(), capture=inputs.schema_name not in UNSAMPLED_SCHEMAS
+    ) as session:
         config: RESTAPIConfig = {
             "client": {"base_url": settings.base_url, "auth": auth, "session": session, "request_timeout": 30},
             "resources": [get_resource(inputs.schema_name)],

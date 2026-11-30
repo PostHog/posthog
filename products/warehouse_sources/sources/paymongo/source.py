@@ -105,8 +105,8 @@ class PaymongoSource(ResumableSource[PaymongoSourceConfig, PaymongoResumeConfig]
             "401 Client Error: Unauthorized": "PayMongo rejected your API key. Replace the invalid or expired key and reconnect.",
             "403 Client Error: Forbidden": "Your PayMongo API key cannot access this table. Check your account permissions.",
             "than its list API can return": (
-                "PostHog turned off this table because PayMongo has more rows for it than its list API can return. "
-                "Contact PostHog support to import this table."
+                "PostHog paused syncing for this table because PayMongo has more rows for it than its list API can return. "
+                "Your other tables keep syncing. Contact PostHog support, then turn this table back on when the issue is fixed."
             ),
             # PayMongo sometimes rejects the refunds filter for a specific payment (e.g.
             # code=parameter_invalid). The payment ID is baked into the path, not a query param, and
