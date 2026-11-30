@@ -4,6 +4,8 @@ from django.db.models import Q
 from posthog.models.scoping.root_mixin import TeamScopedRootMixin
 from posthog.models.utils import UUIDModel
 
+from products.feature_flags.backend.facade.enums import FlagWindowReversibility, FlagWindowVerdict
+
 
 class FlagWindowState(models.TextChoices):
     OPEN = "open", "Open"
@@ -43,6 +45,13 @@ class FlagObservationWindow(TeamScopedRootMixin, UUIDModel):
     scored_until = models.DateTimeField(null=True, blank=True)
     score = models.FloatField(null=True, blank=True)
     suspicious_at = models.DateTimeField(null=True, blank=True)
+    verdict = models.CharField(max_length=16, choices=FlagWindowVerdict.choices, null=True, blank=True)
+    verdict_reason = models.TextField(null=True, blank=True)
+    reversibility = models.CharField(max_length=16, choices=FlagWindowReversibility.choices, null=True, blank=True)
+    reversibility_reason = models.TextField(null=True, blank=True)
+    # The commit of the code that the reversibility analysis read, to show whether the code changed since.
+    analyzed_commit = models.CharField(max_length=64, null=True, blank=True)
+    verdict_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         constraints = [

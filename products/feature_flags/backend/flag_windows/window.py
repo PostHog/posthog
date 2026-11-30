@@ -60,6 +60,8 @@ class CloseReason(StrEnum):
     EXCLUDED = "excluded"
     NO_REACH = "no_reach"
     NO_REGRESSION = "no_regression"
+    # The scout recorded its verdict on the suspicious window.
+    JUDGED = "judged"
 
 
 @frozen

@@ -9150,6 +9150,170 @@
           "row_count": null,
           "type": "system"
       },
+      "system.flag_observation_windows": {
+          "certification": null,
+          "description": "Flag observation windows; one row per flag edit that raised a flag's exposure, while the flags product watches the errors after it.",
+          "fields": {
+              "id": {
+                  "chain": null,
+                  "description": "Window UUID.",
+                  "fields": null,
+                  "hogql_value": "id",
+                  "id": null,
+                  "name": "id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "feature_flag_id": {
+                  "chain": null,
+                  "description": "The flag that the edit changed; joins to feature_flags.id.",
+                  "fields": null,
+                  "hogql_value": "feature_flag_id",
+                  "id": null,
+                  "name": "feature_flag_id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "integer"
+              },
+              "activity_log_id": {
+                  "chain": null,
+                  "description": "The activity log entry of the edit that the window watches.",
+                  "fields": null,
+                  "hogql_value": "activity_log_id",
+                  "id": null,
+                  "name": "activity_log_id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "edited_at": {
+                  "chain": null,
+                  "description": "When the edit happened.",
+                  "fields": null,
+                  "hogql_value": "edited_at",
+                  "id": null,
+                  "name": "edited_at",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "datetime"
+              },
+              "state": {
+                  "chain": null,
+                  "description": "open, suspicious (waits for a verdict), or closed.",
+                  "fields": null,
+                  "hogql_value": "state",
+                  "id": null,
+                  "name": "state",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "close_reason": {
+                  "chain": null,
+                  "description": "Why the window closed: reverted, superseded, expired, excluded, unreadable_config, no_reach, no_regression, or judged.",
+                  "fields": null,
+                  "hogql_value": "close_reason",
+                  "id": null,
+                  "name": "close_reason",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "score": {
+                  "chain": null,
+                  "description": "The score at the latest scored hour.",
+                  "fields": null,
+                  "hogql_value": "score",
+                  "id": null,
+                  "name": "score",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "float"
+              },
+              "scored_until": {
+                  "chain": null,
+                  "description": "The end of the latest hour that the score read.",
+                  "fields": null,
+                  "hogql_value": "scored_until",
+                  "id": null,
+                  "name": "scored_until",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "datetime"
+              },
+              "suspicious_at": {
+                  "chain": null,
+                  "description": "When the score found the errors suspicious.",
+                  "fields": null,
+                  "hogql_value": "suspicious_at",
+                  "id": null,
+                  "name": "suspicious_at",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "datetime"
+              },
+              "verdict": {
+                  "chain": null,
+                  "description": "The scout's verdict on a judged window: report or dismiss.",
+                  "fields": null,
+                  "hogql_value": "verdict",
+                  "id": null,
+                  "name": "verdict",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "reversibility": {
+                  "chain": null,
+                  "description": "Whether a revert is safe for the gated code: reversible, irreversible, or unknown.",
+                  "fields": null,
+                  "hogql_value": "reversibility",
+                  "id": null,
+                  "name": "reversibility",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "verdict_at": {
+                  "chain": null,
+                  "description": "When the scout recorded its verdict.",
+                  "fields": null,
+                  "hogql_value": "verdict_at",
+                  "id": null,
+                  "name": "verdict_at",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "datetime"
+              },
+              "closed_at": {
+                  "chain": null,
+                  "description": "When the window closed.",
+                  "fields": null,
+                  "hogql_value": "closed_at",
+                  "id": null,
+                  "name": "closed_at",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "datetime"
+              },
+              "created_at": {
+                  "chain": null,
+                  "description": "When the window opened.",
+                  "fields": null,
+                  "hogql_value": "created_at",
+                  "id": null,
+                  "name": "created_at",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "datetime"
+              }
+          },
+          "id": "system.flag_observation_windows",
+          "name": "system.flag_observation_windows",
+          "row_count": null,
+          "type": "system"
+      },
       "system.feature_request_account_links": {
           "certification": null,
           "description": "Active links between Customer analytics feature requests and affected accounts, one row per request and account pair.",
@@ -27074,6 +27238,170 @@
           },
           "id": "system.feature_flags",
           "name": "system.feature_flags",
+          "row_count": null,
+          "type": "system"
+      },
+      "system.flag_observation_windows": {
+          "certification": null,
+          "description": "Flag observation windows; one row per flag edit that raised a flag's exposure, while the flags product watches the errors after it.",
+          "fields": {
+              "id": {
+                  "chain": null,
+                  "description": "Window UUID.",
+                  "fields": null,
+                  "hogql_value": "id",
+                  "id": null,
+                  "name": "id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "feature_flag_id": {
+                  "chain": null,
+                  "description": "The flag that the edit changed; joins to feature_flags.id.",
+                  "fields": null,
+                  "hogql_value": "feature_flag_id",
+                  "id": null,
+                  "name": "feature_flag_id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "integer"
+              },
+              "activity_log_id": {
+                  "chain": null,
+                  "description": "The activity log entry of the edit that the window watches.",
+                  "fields": null,
+                  "hogql_value": "activity_log_id",
+                  "id": null,
+                  "name": "activity_log_id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "edited_at": {
+                  "chain": null,
+                  "description": "When the edit happened.",
+                  "fields": null,
+                  "hogql_value": "edited_at",
+                  "id": null,
+                  "name": "edited_at",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "datetime"
+              },
+              "state": {
+                  "chain": null,
+                  "description": "open, suspicious (waits for a verdict), or closed.",
+                  "fields": null,
+                  "hogql_value": "state",
+                  "id": null,
+                  "name": "state",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "close_reason": {
+                  "chain": null,
+                  "description": "Why the window closed: reverted, superseded, expired, excluded, unreadable_config, no_reach, no_regression, or judged.",
+                  "fields": null,
+                  "hogql_value": "close_reason",
+                  "id": null,
+                  "name": "close_reason",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "score": {
+                  "chain": null,
+                  "description": "The score at the latest scored hour.",
+                  "fields": null,
+                  "hogql_value": "score",
+                  "id": null,
+                  "name": "score",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "float"
+              },
+              "scored_until": {
+                  "chain": null,
+                  "description": "The end of the latest hour that the score read.",
+                  "fields": null,
+                  "hogql_value": "scored_until",
+                  "id": null,
+                  "name": "scored_until",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "datetime"
+              },
+              "suspicious_at": {
+                  "chain": null,
+                  "description": "When the score found the errors suspicious.",
+                  "fields": null,
+                  "hogql_value": "suspicious_at",
+                  "id": null,
+                  "name": "suspicious_at",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "datetime"
+              },
+              "verdict": {
+                  "chain": null,
+                  "description": "The scout's verdict on a judged window: report or dismiss.",
+                  "fields": null,
+                  "hogql_value": "verdict",
+                  "id": null,
+                  "name": "verdict",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "reversibility": {
+                  "chain": null,
+                  "description": "Whether a revert is safe for the gated code: reversible, irreversible, or unknown.",
+                  "fields": null,
+                  "hogql_value": "reversibility",
+                  "id": null,
+                  "name": "reversibility",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "verdict_at": {
+                  "chain": null,
+                  "description": "When the scout recorded its verdict.",
+                  "fields": null,
+                  "hogql_value": "verdict_at",
+                  "id": null,
+                  "name": "verdict_at",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "datetime"
+              },
+              "closed_at": {
+                  "chain": null,
+                  "description": "When the window closed.",
+                  "fields": null,
+                  "hogql_value": "closed_at",
+                  "id": null,
+                  "name": "closed_at",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "datetime"
+              },
+              "created_at": {
+                  "chain": null,
+                  "description": "When the window opened.",
+                  "fields": null,
+                  "hogql_value": "created_at",
+                  "id": null,
+                  "name": "created_at",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "datetime"
+              }
+          },
+          "id": "system.flag_observation_windows",
+          "name": "system.flag_observation_windows",
           "row_count": null,
           "type": "system"
       },

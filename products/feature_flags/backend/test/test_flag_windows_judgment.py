@@ -1,0 +1,105 @@
+import uuid
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from posthog.test.base import APIBaseTest
+
+from parameterized import parameterized
+from rest_framework import status
+
+from products.feature_flags.backend.models.feature_flag import FeatureFlag
+from products.feature_flags.backend.models.observation_window import FlagObservationWindow, FlagWindowState
+
+EDITED_AT = datetime(2026, 10, 1, 12, 0, tzinfo=UTC)
+VERDICT = {
+    "verdict": "report",
+    "reason": "Only the people with the new value hit the new checkout error.",
+    "reversibility": "reversible",
+    "reversibility_reason": "The flag only picks which checkout page renders.",
+    "analyzed_commit": "0123456789abcdef0123456789abcdef01234567",
+}
+
+
+def _config(rollout: int) -> dict[str, Any]:
+    return {
+        "active": True,
+        "filters": {"groups": [{"properties": [], "rollout_percentage": rollout}]},
+        "key": "new-checkout",
+        "bucketing_identifier": None,
+        "ensure_experience_continuity": False,
+        "deleted": False,
+    }
+
+
+class TestFlagWindowJudgment(APIBaseTest):
+    def setUp(self) -> None:
+        super().setUp()
+        self.flags = [
+            FeatureFlag.objects.create(team=self.team, key=f"flag-{index}", created_by=self.user) for index in range(3)
+        ]
+
+    def _window(self, flag: FeatureFlag, state: FlagWindowState, hours: int = 0) -> FlagObservationWindow:
+        return FlagObservationWindow.objects.for_team(self.team.pk).create(
+            team_id=self.team.pk,
+            feature_flag=flag,
+            activity_log_id=uuid.uuid4(),
+            edited_at=EDITED_AT + timedelta(hours=hours),
+            config_before=_config(10),
+            config_after=_config(25),
+            state=state,
+            suspicious_at=EDITED_AT + timedelta(hours=hours + 2) if state == FlagWindowState.SUSPICIOUS else None,
+        )
+
+    def _as_scout(self, scopes: list[str]) -> None:
+        self.client.logout()
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {self.create_personal_api_key_with_scopes(scopes)}")
+
+    def _url(self, suffix: str = "") -> str:
+        return f"/api/projects/{self.team.pk}/flag_windows/{suffix}"
+
+    def test_lists_the_oldest_suspicious_windows(self) -> None:
+        self._window(self.flags[0], FlagWindowState.SUSPICIOUS, hours=3)
+        older = self._window(self.flags[1], FlagWindowState.SUSPICIOUS)
+        self._window(self.flags[2], FlagWindowState.OPEN, hours=-1)
+
+        response = self.client.get(self._url(), {"limit": 1})
+
+        assert response.status_code == status.HTTP_200_OK, response.content
+        assert [window["id"] for window in response.json()["results"]] == [str(older.id)]
+
+    @parameterized.expand(
+        [
+            ("scout", ["feature_flag:read", "signal_scout_internal:write"], status.HTTP_200_OK),
+            ("api_key_with_flag_write", ["feature_flag:write"], status.HTTP_403_FORBIDDEN),
+            ("session", None, status.HTTP_403_FORBIDDEN),
+        ]
+    )
+    def test_only_the_scout_records_a_verdict(self, _name: str, scopes: list[str] | None, expected: int) -> None:
+        window = self._window(self.flags[0], FlagWindowState.SUSPICIOUS)
+        if scopes is not None:
+            self._as_scout(scopes)
+
+        response = self.client.post(self._url(f"{window.id}/record_verdict/"), VERDICT, format="json")
+
+        assert response.status_code == expected, response.content
+        window.refresh_from_db()
+        closed = expected == status.HTTP_200_OK
+        assert (window.state, window.verdict) == (
+            (FlagWindowState.CLOSED, "report") if closed else (FlagWindowState.SUSPICIOUS, None)
+        )
+
+    def test_a_window_takes_one_verdict(self) -> None:
+        window = self._window(self.flags[0], FlagWindowState.SUSPICIOUS)
+        self._as_scout(["feature_flag:read", "signal_scout_internal:write"])
+        url = self._url(f"{window.id}/record_verdict/")
+
+        first = self.client.post(url, VERDICT, format="json")
+        second = self.client.post(url, {**VERDICT, "verdict": "dismiss"}, format="json")
+
+        window.refresh_from_db()
+        assert (first.status_code, second.status_code, window.verdict, window.close_reason) == (
+            status.HTTP_200_OK,
+            status.HTTP_409_CONFLICT,
+            "report",
+            "judged",
+        )
