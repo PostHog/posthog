@@ -121,8 +121,8 @@ def _run(
         patch(f"{MODULE}.connect_managed_warehouse_trino", connect),
         patch(f"{MODULE}.bounded_trino_cursor", return_value=nullcontext((cursor, MagicMock()))),
         patch(
-            f"{MODULE}.get_table_data_bytes",
-            return_value={(t.schema, t.table): t.data_bytes for t in storage.tables},
+            f"{MODULE}.list_storage_table_usages",
+            return_value=storage.tables,
             side_effect=storage_error,
         ),
         patch(f"{MODULE}.get_max_scan_bytes_per_query", return_value=cap),
@@ -207,7 +207,7 @@ def test_variables_and_filters_reach_the_compile_step() -> None:
         ) as prepare,
         patch(f"{MODULE}.connect_managed_warehouse_trino", return_value=nullcontext(MagicMock())),
         patch(f"{MODULE}.bounded_trino_cursor", return_value=nullcontext((cursor, MagicMock()))),
-        patch(f"{MODULE}.get_table_data_bytes", return_value={("sales", "orders"): GIB}),
+        patch(f"{MODULE}.list_storage_table_usages", return_value=()),
         patch(f"{MODULE}.get_max_scan_bytes_per_query", return_value=None),
     ):
         estimate_managed_trino_query(

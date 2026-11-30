@@ -130,7 +130,7 @@ def _activity_by_principal(organization_id: str) -> tuple[dict[str, dict[str, in
 def list_logins(organization_id: str) -> list[WarehouseLogin]:
     users = call_control_plane(lambda: hogtower.list_users(organization_id)).get("users", [])
     activity, missing_is_unknown = _activity_by_principal(organization_id)
-    no_activity = None if missing_is_unknown else {}
+    no_activity: dict[str, int] | None = None if missing_is_unknown else {}
     with malformed_body_guard():
         team_names = _team_names(organization_id, users)
         return [_login(u, team_names, activity.get(str(u["username"]), no_activity)) for u in users]
