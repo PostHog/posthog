@@ -14,7 +14,9 @@
     }
 }
 
-.Playlist__main--stacked .SessionRecordingPlayerWrapper--watch .SessionRecordingPlayerWrapper__player {
+.Playlist__main--stacked
+    .SessionRecordingPlayerWrapper--watch
+    .SessionRecordingPlayerWrapper__player:not(.SessionRecordingPlayerWrapper__player--fullscreen) {
     height: clamp(14rem, 34vh, 32rem);
 }
 
