@@ -20,6 +20,9 @@ metadata with the cap that applied.
 The title and body pass the report safety judge before the message is queued. The report a message
 points at was judged on its own text, and the scout writes the message text separately, so text the
 judge would withhold from a report must not reach a person through a message instead.
+
+`list_messages` is the read side: every row the tool or the end-of-run send wrote, including dry runs
+and dropped messages, which leave no `$scout_message` event, with each Slack recipient's outcome.
 """
 
 from __future__ import annotations
@@ -29,7 +32,7 @@ import logging
 from datetime import datetime
 
 from django.db import models, transaction
-from django.db.models import Q
+from django.db.models import Prefetch, Q
 from django.utils import timezone
 
 import posthoganalytics
@@ -39,7 +42,13 @@ from posthog.dataclasses import frozen
 from posthog.event_usage import groups
 from posthog.models import Team
 
-from products.signals.backend.models import SignalReport, SignalScoutConfig, SignalScoutMessage, SignalScoutRun
+from products.signals.backend.models import (
+    SignalReport,
+    SignalScoutConfig,
+    SignalScoutMessage,
+    SignalScoutMessageDelivery,
+    SignalScoutRun,
+)
 from products.signals.backend.scout_harness.limits import SCOUT_TRIAL_METADATA_KEY
 from products.signals.backend.scout_harness.message_routes import (
     DEDUPE_WINDOW,
@@ -63,6 +72,8 @@ MAX_RECENT_DEDUPE_KEYS = 10
 # `SignalScoutRun.metadata` key holding the refused calls of the run, newest last.
 MESSAGE_REFUSALS_METADATA_KEY = "message_refusals"
 MAX_RECORDED_REFUSALS = 20
+DEFAULT_MESSAGES_LIST_LIMIT = 50
+MAX_MESSAGES_LIST_LIMIT = 200
 
 
 class SendMessageOutcome(models.TextChoices):
@@ -303,3 +314,100 @@ def _capture_requested(
             "signals_scout: failed to capture message analytics event",
             extra={"team_id": team.id, "run_id": str(run.id)},
         )
+
+
+@frozen
+class ScoutMessageDeliveryRow:
+    target_type: str
+    target_id: str
+    status: str
+    error_code: str | None
+    updated_at: datetime
+
+
+@frozen
+class ScoutMessageRow:
+    message_id: str
+    run_id: str
+    skill_name: str
+    report_id: str | None
+    route: str
+    dedupe_key: str
+    title: str
+    body: str
+    status: str
+    drop_reason: str | None
+    created_at: datetime
+    sent_at: datetime | None
+    deliveries: tuple[ScoutMessageDeliveryRow, ...]
+
+
+def list_messages(
+    *,
+    team_id: int,
+    skill_name: str | None = None,
+    route: str | None = None,
+    status: str | None = None,
+    run_id: uuid.UUID | None = None,
+    report_id: uuid.UUID | None = None,
+    date_from: datetime | None = None,
+    date_to: datetime | None = None,
+    text: str | None = None,
+    limit: int = DEFAULT_MESSAGES_LIST_LIMIT,
+) -> list[ScoutMessageRow]:
+    """Return a team's scout messages newest first, each with its Slack deliveries.
+
+    `date_from` / `date_to` are a half-open window on `created_at`, so a caller walks past the cap by
+    passing the oldest `created_at` it saw as `date_to`. `text` matches the title or the body.
+    """
+    qs = SignalScoutMessage.all_teams.filter(team_id=team_id)
+    if skill_name:
+        qs = qs.filter(skill_name=skill_name)
+    if route:
+        qs = qs.filter(route_key=route)
+    if status:
+        qs = qs.filter(status=status)
+    if run_id is not None:
+        qs = qs.filter(run_id=run_id)
+    if report_id is not None:
+        qs = qs.filter(report_id=report_id)
+    if date_from is not None:
+        qs = qs.filter(created_at__gte=date_from)
+    if date_to is not None:
+        qs = qs.filter(created_at__lt=date_to)
+    if text:
+        qs = qs.filter(Q(title__icontains=text) | Q(body__icontains=text))
+    clamped_limit = min(max(limit, 1), MAX_MESSAGES_LIST_LIMIT)
+    rows = qs.order_by("-created_at", "-id").prefetch_related(
+        Prefetch(
+            "deliveries",
+            queryset=SignalScoutMessageDelivery.all_teams.filter(team_id=team_id).order_by("created_at", "id"),
+        )
+    )[:clamped_limit]
+    return [
+        ScoutMessageRow(
+            message_id=str(row.id),
+            run_id=str(row.run_id),
+            skill_name=row.skill_name,
+            report_id=str(row.report_id) if row.report_id else None,
+            route=row.route_key,
+            dedupe_key=row.dedupe_key,
+            title=row.title,
+            body=row.body,
+            status=row.status,
+            drop_reason=row.drop_reason,
+            created_at=row.created_at,
+            sent_at=row.sent_at,
+            deliveries=tuple(
+                ScoutMessageDeliveryRow(
+                    target_type=delivery.target_type,
+                    target_id=delivery.target_id,
+                    status=delivery.status,
+                    error_code=delivery.error_code,
+                    updated_at=delivery.updated_at,
+                )
+                for delivery in row.deliveries.all()
+            ),
+        )
+        for row in rows
+    ]

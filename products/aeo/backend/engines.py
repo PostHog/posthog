@@ -57,7 +57,11 @@ EXA_ANSWER_URL = "https://api.exa.ai/answer"
 # blocks through unchanged on the native /messages path.
 ANTHROPIC_WEB_SEARCH_TOOL_TYPE = "web_search_20260209"
 MAX_WEB_SEARCHES_PER_PROMPT = 3
-MAX_ANSWER_TOKENS = 4096
+# A cap bounds what an engine may write, not what it usually writes, so a higher cap costs more only on an
+# answer that the lower cap would cut. A cut Claude answer that has not cited yet fails the check.
+# Target: room for a 40,000-character answer, plus OpenAI's reasoning tokens.
+CLAUDE_MAX_OUTPUT_TOKENS = 12000
+PERPLEXITY_MAX_OUTPUT_TOKENS = 4096
 # Reasoning models spend output budget on reasoning before emitting the annotated
 # answer; too small a cap yields incomplete, citation-less responses that would
 # otherwise read as "not cited".
@@ -67,7 +71,10 @@ OPENAI_MAX_OUTPUT_TOKENS = 12000
 MAX_URLS_PER_CHECK = 40
 MAX_QUERIES_PER_CHECK = 10
 MAX_ERROR_LENGTH = 500
-MAX_ANSWER_TEXT_LENGTH = 8000
+# Sized to what the largest output cap above lets an engine write, so an answer is stored whole and the
+# brand matching sees every brand it names. Postgres stores a long value out of line (TOAST), and no index
+# includes this column.
+MAX_ANSWER_TEXT_LENGTH = 60000
 # Longest prompt seeding will keep and a check event will record. Above the
 # signup free-text limit, so no real user-reported prompt is dropped, and far
 # below anything that would inflate an engine call. Seeding imports this, so the
@@ -581,7 +588,7 @@ class ClaudeWebSearchEngine:
     def run(self, prompt: str, *, trace_id: str, custom_properties: dict[str, str]) -> CitationCheck:
         payload: dict[str, Any] = {
             "model": self.model,
-            "max_tokens": MAX_ANSWER_TOKENS,
+            "max_tokens": CLAUDE_MAX_OUTPUT_TOKENS,
             "messages": [{"role": "user", "content": prompt}],
         }
         if self.mode == CheckMode.WEB_SEARCH:
@@ -767,7 +774,7 @@ class PerplexityWebSearchEngine:
             # One research step is what Perplexity's own fast effort level uses with web_search.
             # Each extra step can run another billed search.
             "max_steps": 1,
-            "max_output_tokens": MAX_ANSWER_TOKENS,
+            "max_output_tokens": PERPLEXITY_MAX_OUTPUT_TOKENS,
         }
         try:
             body = _post_gateway_responses(
