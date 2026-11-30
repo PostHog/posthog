@@ -19,21 +19,35 @@ from posthog.models.team import Team
 from posthog.models.user import User
 
 from products.replay_vision.backend.billing import observation_credits_for_model
+from products.replay_vision.backend.core.constants import (
+    MAX_IN_FLIGHT_APPLIES_PER_SCANNER,
+    MAX_IN_FLIGHT_APPLIES_PER_TEAM,
+    build_apply_scanner_workflow_id,
+)
 from products.replay_vision.backend.enqueue_claims import (
     pending_enqueue_claims_for_scanner,
     pending_enqueue_claims_for_team,
     release_enqueue_claim,
 )
 from products.replay_vision.backend.inline_scan import create_inline_scanner, find_inline_scanner, inline_scan_key
-from products.replay_vision.backend.models.replay_observation import TERMINAL_STATUSES, ReplayObservation
-from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerType
-from products.replay_vision.backend.quota import compute_scanner_budget, quota_state
-from products.replay_vision.backend.scanner_config import scanner_config_error
-from products.replay_vision.backend.temporal.constants import (
-    MAX_IN_FLIGHT_APPLIES_PER_SCANNER,
-    MAX_IN_FLIGHT_APPLIES_PER_TEAM,
-    build_apply_scanner_workflow_id,
+from products.replay_vision.backend.models.replay_observation import (
+    TERMINAL_STATUSES,
+    ObservationStatus,
+    ObservationTrigger,
+    ReplayObservation,
 )
+from products.replay_vision.backend.models.replay_observation_label import ReplayObservationLabel
+from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerType
+from products.replay_vision.backend.quota import BillingSyncPending, compute_scanner_budget, quota_state
+from products.replay_vision.backend.scan_trigger import (
+    WorkflowStartOutcome,
+    check_observation_quota,
+    check_scanner_quota,
+    check_team_in_flight_capacity,
+    claim_apply_scanner_slot,
+    start_apply_scanner_workflow,
+)
+from products.replay_vision.backend.scanner_config import scanner_config_error
 
 # One page of recordings. Above this the in-flight caps bind long before the batch does.
 MAX_SESSIONS_PER_SCAN = 200
@@ -113,6 +127,8 @@ def scan_headroom(*, team: Team, model: str, scanner: ReplayScanner | None) -> S
         ),
     )
     snapshot = quota_state(team.organization_id)
+    if snapshot.awaiting_billing_sync:
+        raise BillingSyncPending()
     cost = observation_credits_for_model(model)
     # None means nothing binds: an uncapped org (or scanner), or a free model that spends nothing.
     affordable = snapshot.affordable_count(cost)
@@ -175,13 +191,6 @@ def start_observations(
     Decrementing a local counter as we start models each new in-flight row without re-querying (a
     started scan consumes exactly one slot).
     """
-    # Imported here to break the cycle: trigger reaches the temporal package, whose activities import this module.
-    from products.replay_vision.backend.api.trigger import (  # noqa: PLC0415
-        WorkflowStartOutcome,
-        start_apply_scanner_workflow,
-    )
-    from products.replay_vision.backend.models.replay_observation import ObservationTrigger  # noqa: PLC0415
-
     max_starts, skip_reason = headroom.max_starts, headroom.skip_reason
     results: list[dict[str, str]] = []
     started = 0
@@ -306,20 +315,6 @@ def retry_observation(*, observation: ReplayObservation, user: User) -> tuple[Re
     and put back, timestamps and all, whenever the replacement run doesn't start: a retry that changes
     nothing must leave the recording exactly as it found it.
     """
-    from products.replay_vision.backend.api.trigger import (  # noqa: PLC0415
-        WorkflowStartOutcome,
-        check_observation_quota,
-        check_scanner_quota,
-        check_team_in_flight_capacity,
-        claim_apply_scanner_slot,
-        start_apply_scanner_workflow,
-    )
-    from products.replay_vision.backend.models.replay_observation import (  # noqa: PLC0415
-        ObservationStatus,
-        ObservationTrigger,
-    )
-    from products.replay_vision.backend.models.replay_observation_label import ReplayObservationLabel  # noqa: PLC0415
-
     scanner = observation.scanner
     session_id = observation.session_id
     original_pk = observation.pk

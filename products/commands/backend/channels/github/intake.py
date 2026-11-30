@@ -12,7 +12,7 @@ from typing import Literal
 from posthog.dataclasses import frozen
 
 from ...logic.commands import REPOSITORY_NAME_RE
-from .parsing import AmbiguousCommand, ParsedCommand, parse_command
+from .parsing import AmbiguousCommand, ParsedCommand, is_bare_command, parse_command
 
 # GitHub's `author_association` for people with a standing relationship to the repository.
 # Outside contributors never get past this filter, so they cannot spend the task queue.
@@ -23,7 +23,6 @@ DropReason = Literal[
     "not_pull_request",
     "no_command",
     "bot_author",
-    "app_authored",
     "untrusted_association",
     "malformed",
 ]
@@ -48,6 +47,7 @@ class CommentCommandRequest:
     verb: str
     argument: str
     ambiguous: bool = False
+    app_slug: str = ""
 
 
 @frozen
@@ -70,16 +70,16 @@ def read_comment_command(payload: Mapping[str, object]) -> CommentCommandRequest
     parsed = parse_command(body) if isinstance(body, str) else None
     if parsed is None:
         return Dropped(reason="no_command")
+    if comment.get("performed_via_github_app") and not (isinstance(body, str) and is_bare_command(body)):
+        # An agent's summary can mention a command on a line of its own. Only a comment that is the
+        # command alone counts as a request, and the rest is dropped without a reply.
+        return Dropped(reason="no_command")
 
     author = _mapping(comment.get("user"))
     login = author.get("login")
     if author.get("type") != "User" or (isinstance(login, str) and login.lower().endswith("[bot]")):
         # Our own replies and other bots' comments can repeat a command. They must never run one.
         return Dropped(reason="bot_author")
-    if comment.get("performed_via_github_app"):
-        # A GitHub App, coding agents included, posted this with a person's token. The person did
-        # not type it, so it is not their request.
-        return Dropped(reason="app_authored")
     if str(comment.get("author_association") or "").upper() not in TRUSTED_ASSOCIATIONS:
         return Dropped(reason="untrusted_association")
 
@@ -89,6 +89,7 @@ def read_comment_command(payload: Mapping[str, object]) -> CommentCommandRequest
     comment_id = _positive_int(comment.get("id"))
     comment_url = comment.get("html_url")
     commenter_id = _positive_int(author.get("id"))
+    app_slug = _app_slug(comment)
     if (
         installation_id is None
         or not isinstance(repository, str)
@@ -99,6 +100,7 @@ def read_comment_command(payload: Mapping[str, object]) -> CommentCommandRequest
         or commenter_id is None
         or not isinstance(login, str)
         or not login
+        or app_slug is None
     ):
         return Dropped(reason="malformed")
 
@@ -113,7 +115,23 @@ def read_comment_command(payload: Mapping[str, object]) -> CommentCommandRequest
         verb=parsed.verb if isinstance(parsed, ParsedCommand) else "",
         argument=parsed.argument if isinstance(parsed, ParsedCommand) else "",
         ambiguous=isinstance(parsed, AmbiguousCommand),
+        app_slug=app_slug,
     )
+
+
+def _app_slug(comment: Mapping[str, object]) -> str | None:
+    """The slug of the GitHub App that posted the comment with the commenter's token.
+
+    Blank when the commenter posted it themselves. None when an app posted it but names no slug,
+    because the channel needs the slug to drop PostHog's own apps.
+    """
+    app = comment.get("performed_via_github_app")
+    if not app:
+        return ""
+    slug = _mapping(app).get("slug")
+    if not isinstance(slug, str) or not slug:
+        return None
+    return slug
 
 
 def _mapping(value: object) -> Mapping[str, object]:

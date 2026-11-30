@@ -1,12 +1,16 @@
 import { dayjs } from 'lib/dayjs'
-import { percentage } from 'lib/utils/numbers'
 
 import type {
     AEOPromptDailyEngineStatsApi,
     AEOPromptStatsApi,
 } from 'products/web_analytics/frontend/generated/api.schemas'
 
-export type PromptVisibilityMetric = 'cited' | 'mentioned'
+import { formatShare, shareDelta } from './shares'
+import { isNoSearchEngine } from './utils'
+
+export type PromptVisibilityMetric = 'cited' | 'mentioned' | 'position'
+/** The metrics a single answer can only pass or fail, so the prompt page can count yes and no answers. */
+export type PromptOutcomeMetric = Exclude<PromptVisibilityMetric, 'position'>
 
 export interface PromptRateKpi {
     /** Pooled rate over the window: all answers that qualify over all answers. */
@@ -114,18 +118,8 @@ const rateKpi = (
     }
 }
 
-/** `delta` is in rate units (0.12 is 12 percentage points), shown as whole points. */
-export const pointsDelta = (delta: number, tooltip: string): KpiDelta => {
-    const points = Math.round(delta * 100)
-    return {
-        label: points === 0 ? 'No change' : `${points > 0 ? '+' : ''}${points} pts`,
-        direction: points === 0 ? 'flat' : points > 0 ? 'up' : 'down',
-        tooltip,
-    }
-}
-
 export const POSITION_DESCRIPTION =
-    'Where your site sits among the sources of an answer that cites it. #1 is the first source listed. Lower is better.'
+    'Where your link sits among the sources of answers that cite you, on average. #1 is first. Lower is better.'
 
 export const positionLabel = (position: number): string => `#${Math.round(position * 10) / 10}`
 
@@ -186,26 +180,28 @@ export const countDelta = (change: number, tooltip: string): KpiDelta => ({
 })
 
 export const rateKpiCard = (kpi: PromptRateKpi): KpiCardContent => ({
-    value: kpi.average === null ? 'No answers' : percentage(kpi.average, 0),
+    value: kpi.average === null ? 'No answers' : formatShare(kpi.average),
     note:
         kpi.latest === null || !kpi.latestDate
             ? 'Average over the last 30 days'
-            : `Average over the last 30 days. On ${dayjs(kpi.latestDate).format('MMM D')}: ${percentage(kpi.latest, 0)}`,
+            : `Average over the last 30 days. On ${dayjs(kpi.latestDate).format('MMM D')}: ${formatShare(kpi.latest)}`,
     delta:
-        kpi.delta === null
+        kpi.average === null || kpi.latest === null
             ? null
-            : pointsDelta(kpi.delta, 'The latest day against the 30-day average, in percentage points'),
+            : shareDelta(kpi.latest, kpi.average, 'The latest day against the 30-day average, in percentage points'),
 })
 
-/** Window-wide visibility and citation rates, with the latest day and how far it sits from the average. */
+/** Window-wide visibility and citation rates, with the latest day and how far it sits from the average.
+ *  They read web-search answers only, as the overview does: a no-search engine never cites, so it keeps its own row. */
 export const promptReportKpis = (stats: AEOPromptStatsApi): PromptReportKpis => {
     const dates = statsWindowDates(stats)
+    const daily = stats.daily.filter((row) => !isNoSearchEngine(row.engine))
     const byDate = new Map<string, AEOPromptDailyEngineStatsApi[]>()
-    for (const row of stats.daily) {
+    for (const row of daily) {
         byDate.set(row.date, [...(byDate.get(row.date) ?? []), row])
     }
     const days = dates.map((date) => ({ date, ...sumDaily(byDate.get(date) ?? []) }))
-    const totals = sumDaily(stats.daily)
+    const totals = sumDaily(daily)
     return {
         answers: totals.checks - totals.failed,
         days: dates.length,
@@ -217,7 +213,7 @@ export const promptReportKpis = (stats: AEOPromptStatsApi): PromptReportKpis => 
             days.map((day) => ({ ...day, count: day.cited })),
             { ...totals, count: totals.cited }
         ),
-        position: positionKpi(dates, byDate, stats.daily),
+        position: positionKpi(dates, byDate, daily),
     }
 }
 

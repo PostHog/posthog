@@ -8,6 +8,7 @@ from temporalio import activity
 
 from posthog.clickhouse.client.connection import ClickHouseUser
 
+from products.replay_vision.backend.core.metrics import record_estimate_outcome
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner
 from products.replay_vision.backend.queries import (
     ESTIMATE_STALE_AFTER,
@@ -17,7 +18,6 @@ from products.replay_vision.backend.queries import (
 from products.replay_vision.backend.queries.filter_errors import filter_error_message, filter_error_pending
 from products.replay_vision.backend.temporal.decorators import track_activity
 from products.replay_vision.backend.temporal.estimates_types import RefreshScannerEstimateInputs
-from products.replay_vision.backend.temporal.metrics import record_estimate_outcome
 
 
 @activity.defn
