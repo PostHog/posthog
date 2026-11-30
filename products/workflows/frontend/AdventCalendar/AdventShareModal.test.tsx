@@ -10,7 +10,6 @@ import { AdventShareModal } from './AdventShareModal'
 
 describe('AdventShareModal', () => {
     const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
-    const originalExecCommand = document.execCommand
     let clipboard: string | null
     let unmountLogic: () => void
 
@@ -33,7 +32,6 @@ describe('AdventShareModal', () => {
         unmountLogic()
         jest.useRealTimers()
         window.localStorage.clear()
-        document.execCommand = originalExecCommand
         if (originalClipboard) {
             Object.defineProperty(navigator, 'clipboard', originalClipboard)
         } else {
@@ -106,12 +104,11 @@ describe('AdventShareModal', () => {
         await screen.findByText('Message copied. Paste it into your LinkedIn post.')
     })
 
-    it('opens LinkedIn without claiming a copy when the browser refuses both clipboard routes', async () => {
-        Object.defineProperty(navigator, 'clipboard', {
-            configurable: true,
-            value: { writeText: () => Promise.reject(new Error('denied')) },
-        })
-        document.execCommand = () => false
+    it.each<[string, Partial<Clipboard> | undefined]>([
+        ['refuses the write', { writeText: () => Promise.reject(new Error('denied')) }],
+        ['has no Clipboard API', undefined],
+    ])('opens LinkedIn without claiming a copy when the browser %s', async (_, browserClipboard) => {
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: browserClipboard })
         renderWithTwoDoorsOpen()
 
         const event = await clickLinkedIn('click')

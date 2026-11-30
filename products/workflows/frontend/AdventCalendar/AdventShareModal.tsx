@@ -7,7 +7,6 @@ import { LemonButton, LemonModal, lemonToast } from '@posthog/lemon-ui'
 import { captureElementAsImage, copyElementImageToClipboard } from 'lib/utils/copyImageToClipboard'
 import { copyToClipboard } from 'lib/utils/copyToClipboard'
 import { downloadFile } from 'lib/utils/dom'
-import { writeToClipboard } from 'lib/utils/writeToClipboard'
 
 import { adventCalendarLogic } from './adventCalendarLogic'
 import { ADVENT_LAST_DAY } from './adventContent'
@@ -58,11 +57,12 @@ export function AdventShareModal({ isOpen, onClose }: AdventShareModalProps): JS
         }
     }
 
-    const shareOnLinkedIn = async (): Promise<void> => {
+    const shareOnLinkedIn = (): void => {
         share()
-        if ((await writeToClipboard(`${text} ${SHARE_URL}`)) === 'copied') {
-            lemonToast.success('Message copied. Paste it into your LinkedIn post.')
-        }
+        void navigator.clipboard?.writeText(`${text} ${SHARE_URL}`).then(
+            () => lemonToast.success('Message copied. Paste it into your LinkedIn post.'),
+            () => undefined
+        )
     }
 
     return (
@@ -79,10 +79,10 @@ export function AdventShareModal({ isOpen, onClose }: AdventShareModalProps): JS
                         targetBlank
                         data-attr="advent-share-linkedin"
                         tooltip="Copies a message to paste into your post"
-                        onClickCapture={() => void shareOnLinkedIn()}
+                        onClickCapture={shareOnLinkedIn}
                         onAuxClick={(event) => {
                             if (event.button === 1) {
-                                void shareOnLinkedIn()
+                                shareOnLinkedIn()
                             }
                         }}
                         to={`https://www.linkedin.com/sharing/share-offsite/?url=${encodeURIComponent(SHARE_URL)}`}
