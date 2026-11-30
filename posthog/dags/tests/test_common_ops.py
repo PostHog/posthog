@@ -1,9 +1,13 @@
+import os
+
 import pytest
+
+from django.test import override_settings
 
 from dagster import build_op_context
 from parameterized import parameterized
 
-from posthog.dags.common import bounded_batches
+from posthog.dags.common import bounded_batches, run_in_processes
 from posthog.dags.common.ops import get_all_team_ids_op
 
 
@@ -65,3 +69,16 @@ class TestBoundedBatches:
     def test_rejects_non_positive_bounds(self, _name: str, max_batches: int, min_batch_size: int) -> None:
         with pytest.raises(ValueError):
             bounded_batches([1, 2], max_batches=max_batches, min_batch_size=min_batch_size)
+
+
+def _square_with_pid(value: int) -> dict[str, int]:
+    return {"square": value * value, "pid": os.getpid()}
+
+
+class TestRunInProcesses:
+    def test_runs_each_item_in_a_spawned_process_in_item_order(self) -> None:
+        with override_settings(TEST=False):
+            results = run_in_processes(_square_with_pid, [1, 2, 3])
+
+        assert [result["square"] for result in results] == [1, 4, 9]
+        assert os.getpid() not in {result["pid"] for result in results}
