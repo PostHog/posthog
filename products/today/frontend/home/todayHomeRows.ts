@@ -5,6 +5,7 @@ import { Scene } from 'scenes/sceneTypes'
 import { urls } from 'scenes/urls'
 
 import { getNavProductPages } from '~/layout/panel-layout/navbar/tabs/navProductItems'
+import { productsItemName } from '~/layout/panel-layout/navbar/tabs/productsCatalog'
 import { TodayPaneProduct, isPaneProductShown, paneProductForPath } from '~/layout/today/todayPaneProducts'
 import { FileSystemImport } from '~/queries/schema/schema-general'
 
@@ -60,6 +61,20 @@ function shownHomeRows(
 
 export function homeItems(featureFlags: FeatureFlagsSet): TodayPaneProduct[] {
     return shownHomeRows(getNavProductPages(), homeTopSpecs(), featureFlags)
+}
+
+/** The starred products as Home rows, in star order, less the products Home already lists above them. */
+export function homeStarredRows(starred: FileSystemImport[], homeTop: TodayPaneProduct[]): TodayPaneProduct[] {
+    const homeHrefs = new Set(homeTop.map((row) => row.item.href))
+    return starred.flatMap((item) => {
+        if (!item.href || homeHrefs.has(item.href)) {
+            return []
+        }
+        const label = productsItemName(item)
+        // pinned: part of the row's `data-attr`, such as `home-sidebar-starred-session-replay`.
+        const key = label.toLowerCase().replace(/[^a-z0-9]+/g, '-')
+        return [{ key, label, href: item.href, item, matchPaths: [item.href] }]
+    })
 }
 
 export function homeProductForPath(path: string): TodayPaneProduct | undefined {

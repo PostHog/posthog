@@ -303,6 +303,8 @@ export interface WidgetFrameColumnApi {
 }
 
 export interface WidgetFrameApi {
+    /** Notebook cell authorized for this version and dataframe slot. */
+    sourceNodeId?: string
     /** Logical dataframe name. */
     name: string
     /** Completed notebook run used for every page in this iframe load. */
@@ -732,6 +734,7 @@ export const NotebookAppBlockKindEnumApi = {
  * * `auto` - Automatic
  * * `select` - Dropdown
  * * `slider` - Slider
+ * * `table` - Editable table
  */
 export type NotebookAppInputKindEnumApi = (typeof NotebookAppInputKindEnumApi)[keyof typeof NotebookAppInputKindEnumApi]
 
@@ -739,6 +742,7 @@ export const NotebookAppInputKindEnumApi = {
     Auto: 'auto',
     Select: 'select',
     Slider: 'slider',
+    Table: 'table',
 } as const
 
 /**
@@ -809,8 +813,15 @@ export interface NotebookAppBlockApi {
      *
      * * `auto` - Automatic
      * * `select` - Dropdown
-     * * `slider` - Slider */
+     * * `slider` - Slider
+     * * `table` - Editable table */
     input_kind?: NotebookAppInputKindEnumApi
+    /**
+     * Additional list variables displayed alongside the first column of a table input.
+     * @maxItems 9
+     * @items.maxLength 80
+     */
+    table_columns?: string[]
     /**
      * Allowed values for a dropdown.
      * @maxItems 100
@@ -972,7 +983,39 @@ export interface PatchedNotebookApi {
     _create_in_folder?: string
 }
 
+export interface NotebookAppDraftQueryRequestApi {
+    /** @minimum 0 */
+    revision: number
+    variables: NotebookVariableApi[]
+    layout: NotebookAppLayoutApi
+}
+
+export interface NotebookAppWidgetSlotApi {
+    /**
+     * Completed source run approved for this published widget slot.
+     * @nullable
+     */
+    run_id?: string | null
+    node_id: string
+    version_id: string
+    slot: string
+}
+
+export interface NotebookAppViewerQueryApi {
+    node_id: string
+    query: string
+    matches_defaults: boolean
+    widget_slots?: NotebookAppWidgetSlotApi[]
+}
+
+export interface NotebookAppCellDependenciesApi {
+    node_id: string
+    dataframe: string
+    upstream: string[]
+}
+
 export interface NotebookAppReleaseReviewApi {
+    dependencies?: NotebookAppCellDependenciesApi[]
     has_previous: boolean
     problems: string[]
     /** @nullable */
@@ -983,12 +1026,6 @@ export interface NotebookAppViewerRequestApi {
     /** @minimum 0 */
     revision: number
     variables: NotebookVariableApi[]
-}
-
-export interface NotebookAppViewerQueryApi {
-    node_id: string
-    query: string
-    matches_defaults: boolean
 }
 
 export interface NotebookAppReleaseApi {
@@ -2006,9 +2043,24 @@ export type NotebooksWidgetSnapshotFrameParams = {
 }
 
 export type NotebooksWidgetFrameParams = {
+    /**
+     * Maximum rows to return. Use zero to check the binding and schema only.
+     * @minimum 0
+     * @maximum 500
+     */
     limit?: number
+    /**
+     * Zero-based row offset.
+     * @minimum 0
+     */
     offset?: number
+    /**
+     * Completed run selected by the first page request.
+     */
     run_id?: string
+    /**
+     * Version requesting the data.
+     */
     version_id?: string
 }
 

@@ -1,9 +1,8 @@
 import { MakeLogicType, actions, connect, kea, listeners, path, reducers, selectors } from 'kea'
-import { router } from 'kea-router'
 import posthog from 'posthog-js'
 
+import { openAiPrompt } from 'lib/utils/openAiPrompt'
 import { maxGlobalLogic } from 'scenes/max/maxGlobalLogic'
-import { urls } from 'scenes/urls'
 
 import { MAX_SIDE_PANEL_ID, type PhaiViewMode } from '~/layout/ai/aiPanelIds'
 import { type ActiveCreation, runnerPanelLogic } from '~/layout/ai/runnerPanelLogic'
@@ -41,9 +40,6 @@ export interface anomalyInvestigateLogicActions {
     setSeed: (seed: ComposerSeed) => {
         seed: ComposerSeed
     } // composerSeedLogic
-    askSidePanelMax: (prompt: string) => {
-        prompt: string
-    } // maxGlobalLogic
     clearActiveCreation: () => {
         value: true
     } // runnerPanelLogic
@@ -101,8 +97,6 @@ export const anomalyInvestigateLogic = kea<anomalyInvestigateLogicType>([
             ['clearActiveCreation', 'setHistoryExpanded'],
             sidePanelStateLogic,
             ['openSidePanel'],
-            maxGlobalLogic,
-            ['askSidePanelMax'],
         ],
     })),
 
@@ -139,7 +133,7 @@ export const anomalyInvestigateLogic = kea<anomalyInvestigateLogicType>([
     }),
 
     listeners(({ actions, values }) => ({
-        startInvestigation: ({ series }) => {
+        startInvestigation: async ({ series }) => {
             const shortId = insightShortIdFromUrl(series.insight_url)
             if (!shortId) {
                 return
@@ -155,11 +149,11 @@ export const anomalyInvestigateLogic = kea<anomalyInvestigateLogicType>([
             posthog.capture('anomalies tab investigate clicked', { interval: series.interval, route })
             const contextItems = anomalyInvestigateContextItems(series, shortId)
             if (route === 'ai-scene') {
-                router.actions.push(urls.ai(undefined, anomalyInvestigateMessage(contextItems)))
+                await openAiPrompt(anomalyInvestigateMessage(contextItems), { target: 'scene' })
                 return
             }
             if (route === 'legacy-ask') {
-                actions.askSidePanelMax(anomalyInvestigateMessage(contextItems))
+                await openAiPrompt(anomalyInvestigateMessage(contextItems), { target: 'new-tab' })
                 return
             }
             if (route === 'side-panel-already-launching') {
