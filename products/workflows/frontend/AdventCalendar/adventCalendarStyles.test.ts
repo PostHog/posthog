@@ -1,7 +1,7 @@
 import fs from 'fs'
 import path from 'path'
 import postcss, { AtRule, Root } from 'postcss'
-import { createElement } from 'react'
+import { createElement, createRef } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { fileURLToPath, pathToFileURL } from 'url'
 
@@ -110,7 +110,9 @@ describe('advent calendar styles', () => {
             }
         })
         const container = document.createElement('div')
-        container.innerHTML = renderToStaticMarkup(createElement(AdventFlowSnow))
+        container.innerHTML = renderToStaticMarkup(
+            createElement(AdventFlowSnow, { stage: createRef(), isOpening: false })
+        )
 
         const running = container.querySelectorAll(animated.join(',')).length
         expect([container.querySelectorAll('.AdventFlowSnow__flake').length > 3, running > 0, running <= 3]).toEqual([

@@ -13,6 +13,7 @@ import { adventCalendarLogic } from '../adventCalendarLogic'
 import { ADVENT_LAST_DAY, ADVENT_QUESTION_DAYS, ADVENT_QUESTIONS } from '../adventContent'
 import { AdventFlowStage, AdventFlowStageProps } from './AdventFlowStage'
 import { AdventFlowStepProps } from './AdventFlowStep'
+import { ADVENT_FLOW_SNOW_QUIET_MS } from './useAdventFlowSnowPause'
 
 const UUID = '0190d8a2-1c4e-7b3a-9f21-5a6b7c8d9e01'
 
@@ -592,6 +593,37 @@ describe('AdventFlowStage', () => {
             doors.length > 0 &&
                 doors.every((door) => snow.compareDocumentPosition(door) === Node.DOCUMENT_POSITION_FOLLOWING),
         ]).toEqual(['true', true, true])
+    })
+
+    it.each([
+        [
+            'moves the pointer over the stage',
+            (): boolean => fireEvent.pointerMove(document.querySelector('[data-attr="advent-stage"]') as HTMLElement),
+        ],
+        [
+            'scrolls the stage',
+            (): boolean => fireEvent.scroll(document.querySelector('.AdventFlowStage__track') as HTMLElement),
+        ],
+    ])('stops the snow while someone %s and lets it fall again once they rest', (_, move) => {
+        renderStage({ width: 1200, height: 830 })
+        const snow = document.querySelector('.AdventFlowSnow') as HTMLElement
+        const isPaused = (): boolean => snow.classList.contains('AdventFlowSnow--paused')
+        const states = [isPaused()]
+
+        act(() => {
+            move()
+        })
+        states.push(isPaused())
+        act(() => jest.advanceTimersByTime(ADVENT_FLOW_SNOW_QUIET_MS - 200))
+        act(() => {
+            move()
+        })
+        act(() => jest.advanceTimersByTime(ADVENT_FLOW_SNOW_QUIET_MS - 200))
+        states.push(isPaused())
+        act(() => jest.advanceTimersByTime(400))
+        states.push(isPaused())
+
+        expect(states).toEqual([false, true, true, false])
     })
 
     it('keeps every branch label on a desktop stage short of the door it points at', () => {

@@ -1,6 +1,8 @@
 import './AdventFlowSnow.scss'
 
-import { memo } from 'react'
+import { memo, RefObject, useRef } from 'react'
+
+import { useAdventFlowSnowPause } from './useAdventFlowSnowPause'
 
 const SHEETS = [0, 1, 2]
 const FLAKES_PER_TILE = 14
@@ -12,9 +14,16 @@ function flakesOf(sheet: number): { left: string; top: string }[] {
     }))
 }
 
-export const AdventFlowSnow = memo(function AdventFlowSnow(): JSX.Element {
+export interface AdventFlowSnowProps {
+    stage: RefObject<HTMLElement>
+    isOpening: boolean
+}
+
+export const AdventFlowSnow = memo(function AdventFlowSnow({ stage, isOpening }: AdventFlowSnowProps): JSX.Element {
+    const ref = useRef<HTMLDivElement>(null)
+    useAdventFlowSnowPause(stage, ref, isOpening)
     return (
-        <div className="AdventFlowSnow" aria-hidden>
+        <div ref={ref} className="AdventFlowSnow" aria-hidden>
             {SHEETS.map((sheet) => (
                 <div key={sheet} className={`AdventFlowSnow__sheet AdventFlowSnow__sheet--${sheet}`}>
                     {['upper', 'lower'].map((tile) => (

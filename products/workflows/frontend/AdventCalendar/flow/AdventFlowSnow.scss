@@ -71,6 +71,10 @@ $sheets: (0.01, 23, 3px, 0.6), (0.02, 16, 5px, 0.8), (0.03, 11, 7px, 0.9);
     }
 }
 
+.AdventFlowSnow--paused .AdventFlowSnow__sheet {
+    animation-play-state: paused;
+}
+
 @media (prefers-reduced-motion: reduce) {
     .AdventFlowSnow__sheet {
         animation: none;

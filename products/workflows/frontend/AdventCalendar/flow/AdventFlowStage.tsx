@@ -120,7 +120,7 @@ export function AdventFlowStage({
             style={{ ...adventPaletteStyle(), ...gridOf(fit), ...OPENING_STYLE }}
             data-attr="advent-stage"
         >
-            <AdventFlowSnow />
+            <AdventFlowSnow stage={ref} isOpening={!!revealingDoor} />
             {zoom > 0 && (
                 <>
                     <div
