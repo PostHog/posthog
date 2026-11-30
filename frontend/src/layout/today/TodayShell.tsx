@@ -3,8 +3,6 @@ import './TodayShell.scss'
 import { useActions, useMountedLogic, useValues } from 'kea'
 import { ComponentType, Suspense, useEffect, useRef } from 'react'
 
-import { Skeleton } from '@posthog/quill'
-
 import 'scenes/project-homepage/today/Today.scss'
 import { keyBinds } from 'lib/components/Shortcuts/shortcuts'
 import { useShortcut } from 'lib/components/Shortcuts/useShortcut'
@@ -19,6 +17,7 @@ import { TodayCustomizeRailDialog } from './TodayCustomizeRailDialog'
 import { TodayDesignChangelogCard } from './TodayDesignChangelogCard'
 import { TodayNavSwitchDialog } from './TodayNavSwitchDialog'
 import { TodayPaneIntro } from './TodayPaneIntro'
+import { TodayPaneSkeleton } from './TodayPaneSkeleton'
 import { TodayPhoneHeader } from './TodayPhoneHeader'
 import { TodayPreviewCardProvider } from './TodayPreviewCardProvider'
 import { TodayRail } from './TodayRail'
@@ -143,7 +142,7 @@ export function TodayShell({ className }: { className?: string }): JSX.Element {
 
     const paneSidebar = paneHasSidebar ? PANE_SIDEBARS[activePane] : null
     const paneContent = (
-        <Suspense fallback={<Skeleton className="m-4 h-24" />}>
+        <Suspense fallback={<TodayPaneSkeleton />}>
             {paneSidebar &&
                 (paneSidebar.previews ? (
                     <TodayPreviewCardProvider disabled={phoneLayout}>
