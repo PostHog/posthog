@@ -27,7 +27,13 @@ from ..logic.metric_reads import (
     metric_names_for_ids,
     metric_reads_for_ids,
 )
-from ..logic.metric_search import SEARCH_DEFAULT_LIMIT, MetricSearchHit, MetricSearchResult, search_catalog
+from ..logic.metric_search import (
+    MAX_SEARCH_PHRASINGS,
+    SEARCH_DEFAULT_LIMIT,
+    MetricSearchHit,
+    MetricSearchResult,
+    search_catalog,
+)
 from ..logic.metrics import (
     BULK_SKIP_NOT_FOUND,
     METRIC_BULK_MAX,
@@ -87,6 +93,7 @@ __all__ = [
     "METRIC_NAME_MAX_LENGTH",
     "MetricSearchHit",
     "MetricSearchResult",
+    "MAX_SEARCH_PHRASINGS",
     "SEARCH_DEFAULT_LIMIT",
     "search_catalog",
     "HogQLMetricDefinition",

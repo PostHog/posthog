@@ -146220,7 +146220,7 @@ export namespace Schemas {
      */
     offset?: number;
     /**
-     * Find metrics for a measure instead of reading the whole catalog. Send up to 5 key terms, separated by commas: the measure's distinctive words, a common synonym, the likely metric name, and any acronym with its spelled-out form, such as 'mrr, monthly recurring revenue'. Each term matches on its own, so leave out words that fit most metrics, such as 'our', 'customer', 'user', or 'total', unless they are part of the measure's name. Results come best match first, 20 by default, and match_reason says why each one matched. Words match by stem in the name, display name, description, and definition. When the organization allows AI data processing, a metric with a similar meaning can also match, and its match_reason starts with 'similar meaning'.
+     * Find metrics for a measure instead of reading the whole catalog. Send up to 5 key terms that name the measure, separated by commas: its distinctive words, a common synonym, the likely metric name, and any acronym with its spelled-out form, such as 'mrr, monthly recurring revenue, subscription revenue'. Results come best match first, 20 by default, and match_reason says why each one matched. Words match by stem in the name, display name, description, and definition. Stop words such as 'the' or 'our' are ignored.
      */
     search?: string;
     /**
