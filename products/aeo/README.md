@@ -119,7 +119,8 @@ A project with no setting for an engine gets its default, so only the engines so
 
 - The web-search engines (Claude, OpenAI) default to on and daily. An engine the deployment cannot run (no gateway) never runs, whatever its setting says.
 - Checks from engines that no longer run (`exa-answer`, `perplexity-web-search`) stay stored and readable. Their old setting rows are ignored.
-- `claude-no-search` and `openai-no-search` send the same model the prompt without its web search tool, so the answer comes from training data alone. They default to off. They are their own engines, so they get their own column wherever engines are split.
+- `claude-no-search` and `openai-no-search` send the same model the prompt without its web search tool, so the answer comes from training data alone. They default to off.
+- Settings offers only Claude and OpenAI web search. It lists a no-search engine only while the project runs it, so a project that saved one on can still turn it off. The API still accepts every engine. They are their own engines, so they get their own column wherever engines are split.
 - A daily engine checks every due prompt. A weekly engine checks a prompt on the run day whose UTC weekday equals a SHA-256 hash of its id modulo 7, so about a seventh of the set runs each day and a prompt keeps its day. An engine set to every 72 hours does the same over a 3-day period, so about a third of the set runs each day. A dispatch that resumes a killed run skips the weekly engines a prompt already has a check from that run day.
 - A no-search check stores `mode = 'no_search'`, the answer text, and empty citations, retrieved URLs and searches. It is never `cited`, so only the mention rate and sentiment apply.
 - The overview, rankings, gaps, opportunities, the "needs improvement" filter and the prompt page KPIs read web-search checks only. A prompt's per-engine stats, check history and the prompts table show every engine, no-search ones included.

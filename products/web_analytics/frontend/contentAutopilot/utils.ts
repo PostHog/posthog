@@ -35,6 +35,14 @@ const NO_SEARCH_ENGINES = new Set(['claude-no-search', 'openai-no-search'])
 
 export const isNoSearchEngine = (engine: string): boolean => NO_SEARCH_ENGINES.has(engine)
 
+// Settings no longer offers these, but their past answers still show. A project that runs one keeps it listed,
+// so it can be switched off.
+const RETIRED_ENGINES = new Set(['perplexity-web-search', 'exa-answer', 'claude-no-search', 'openai-no-search'])
+
+export const settingsEngines = <T extends { engine: string; enabled: boolean; available: boolean }>(
+    engines: readonly T[]
+): T[] => engines.filter((setting) => !RETIRED_ENGINES.has(setting.engine) || (setting.enabled && setting.available))
+
 // Matched on the id's prefix, so a new engine from the same assistant (a no-search variant, say) gets
 // its mark and color without an entry here.
 const ENGINE_BRANDS: { prefix: string; mark: BrandMarkName; lab?: AiLab }[] = [

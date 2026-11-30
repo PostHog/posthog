@@ -1071,6 +1071,8 @@ class TestAEOPromptAPI(APIBaseTest):
         defaults = {row["engine"]: (row["mode"], row["enabled"], row["frequency"]) for row in listed}
         assert defaults["claude-web-search"] == ("web_search", True, "daily")
         assert defaults["claude-no-search"] == ("no_search", False, "daily")
+        assert defaults["perplexity-web-search"] == ("web_search", False, "daily")
+        assert defaults["exa-answer"] == ("web_search", False, "daily")
         assert updated.status_code == status.HTTP_200_OK, updated.json()
         assert (updated.json()["enabled"], updated.json()["frequency"]) == (True, "weekly")
         assert unknown.status_code == status.HTTP_404_NOT_FOUND
