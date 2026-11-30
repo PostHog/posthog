@@ -21,7 +21,8 @@ import { makeReport } from 'products/signals/frontend/inbox/__mocks__/inboxMocks
 import { SignalReportStatus } from 'products/signals/frontend/inbox/types'
 
 import { todayHighlightsLogic } from './todayHighlightsLogic'
-import { MORE_REPORTS_PAGE_SIZE, TOP_REPORT_COUNT, isTodayPath, reportIdFromPath, todayLogic } from './todayLogic'
+import { MORE_REPORTS_PAGE_SIZE, TOP_REPORT_COUNT, todayLogic } from './todayLogic'
+import { isTodayPath, reportIdFromPath } from './todayPaths'
 import { todayReportLogic } from './todayReportLogic'
 import { isSampleReportId } from './todaySampleReports'
 import { makeHighlightItem, makeHighlights } from './todayTestFixtures'

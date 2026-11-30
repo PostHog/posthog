@@ -17,7 +17,6 @@ import { preflightLogic } from 'lib/logic/preflightLogic'
 import { getProductAccessDisabledReason } from 'lib/utils/accessControlUtils'
 import { withTimeout } from 'lib/utils/async'
 import { isObject } from 'lib/utils/guards'
-import { removeProjectIdIfPresent } from 'lib/utils/kea-router'
 import { objectsEqual } from 'lib/utils/objects'
 import { openAiPrompt } from 'lib/utils/openAiPrompt'
 import { teamLogic } from 'scenes/teamLogic'
@@ -62,6 +61,7 @@ import type { TodayForYouSource, TodayPulseBrief } from './todayForYouSources'
 import { todayForYouSourcesLogic } from './todayForYouSourcesLogic'
 import { greetingFor } from './todayGreeting'
 import { todayHighlightsLogic } from './todayHighlightsLogic'
+import { isTodayPath, reportIdFromPath } from './todayPaths'
 import { JumpBackObject, jumpBackObjectsForHome, objectKey } from './todayRecentObjects'
 import { type TodayReportPreview, reportPreview } from './todayReportPreviews'
 import type { TodayReportState } from './todayReportState'
@@ -121,16 +121,6 @@ export interface TodayMoreReports {
     count: number
     hasMore: boolean
     rankerId?: string | null
-}
-
-/** The report a Today report page shows, read from a path such as `/project/1/home/reports/abc`. */
-export function reportIdFromPath(pathname: string): string | null {
-    const match = removeProjectIdIfPresent(pathname).match(/^\/home\/reports\/([^/]+)\/?$/)
-    return match ? decodeURIComponent(match[1]) : null
-}
-
-export function isTodayPath(pathname: string): boolean {
-    return /^\/(home(\/reports\/[^/]+)?\/?)?$/.test(removeProjectIdIfPresent(pathname))
 }
 
 /**
