@@ -1,3 +1,4 @@
+import itertools
 from typing import Any
 
 import pytest
@@ -113,15 +114,34 @@ class TestReadParquetClientReuse:
         with pytest.raises(aiohttp.ClientPayloadError):
             reader.read_parquet("s3://bucket/a.parquet")
 
-        # s3fs already retries this error class internally (fs.retries) before it ever reaches
-        # here, so the top-up only gets one extra attempt rather than a second full retry budget.
+        # A fast failure (the default here, with no simulated elapsed time) gets one extra
+        # attempt, bounded by stop_after_attempt(2).
         assert mock_read_table.call_count == 2
+
+    @patch("tenacity.time.monotonic", side_effect=itertools.count(0, 10))
+    @patch("tenacity.nap.time.sleep")
+    @patch(f"{_READER}.pq.read_table")
+    @patch(f"{_READER}.get_s3_client")
+    def test_slow_transient_read_error_does_not_retry(
+        self, mock_get_client: MagicMock, mock_read_table: MagicMock, _mock_sleep: MagicMock, _mock_monotonic: MagicMock
+    ) -> None:
+        # s3fs already retries this error class internally (fs.retries) before it ever reaches
+        # here, so a failure that took a while to surface already spent a comparable budget; a
+        # second attempt at the same cost isn't worth it. stop_after_delay(5) catches that case:
+        # the coarse fake clock makes every attempt look slow, so this must not retry at all.
+        mock_get_client.return_value = _client()
+        mock_read_table.side_effect = aiohttp.ClientPayloadError("Response payload is not completed")
+
+        with pytest.raises(aiohttp.ClientPayloadError):
+            reader.read_parquet("s3://bucket/a.parquet")
+
+        assert mock_read_table.call_count == 1
 
     @patch(f"{_READER}.pq.read_table")
     @patch(f"{_READER}.get_s3_client")
     def test_does_not_retry_ssl_error(self, mock_get_client: MagicMock, mock_read_table: MagicMock) -> None:
-        # SSLError is a ConnectionError subclass but usually means a bad/expired certificate, not a
-        # network blip - retrying just delays a failure that will happen on every attempt.
+        # SSLError is a ConnectionError subclass but usually means a bad or expired certificate,
+        # so retrying only delays a failure that happens on every attempt.
         mock_get_client.return_value = _client()
         mock_read_table.side_effect = botocore.exceptions.SSLError(
             endpoint_url="https://example.com/a.parquet", error=Exception("certificate verify failed")

@@ -8,7 +8,14 @@ import structlog
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 import botocore.exceptions
-from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential_jitter
+from tenacity import (
+    RetryCallState,
+    retry,
+    retry_if_exception,
+    stop_after_attempt,
+    stop_after_delay,
+    wait_exponential_jitter,
+)
 
 from products.data_warehouse.backend.facade.api import get_s3_client
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.s3.common import strip_s3_protocol
@@ -115,14 +122,29 @@ def _is_transient_s3_read_error(exc: BaseException) -> bool:
     return isinstance(exc, aiohttp.ClientPayloadError)
 
 
+def _log_transient_read_retry(retry_state: RetryCallState) -> None:
+    # Mirrors the "parquet_read_client_rebuilt" log below for the same kind of recovery, so a
+    # worsening S3/network problem is visible before it starts failing whole batches.
+    exception = retry_state.outcome.exception() if retry_state.outcome else None
+    logger.warning(
+        "parquet_read_retrying",
+        s3_path=retry_state.args[-1] if retry_state.args else None,
+        attempt=retry_state.attempt_number,
+        error=str(exception),
+    )
+
+
 @retry(
     retry=retry_if_exception(_is_transient_s3_read_error),
-    # s3fs already retries each range fetch up to `fs.retries` (5) times for this exact class of
-    # error before it ever reaches here, so a failure that does reach here already outlasted that
-    # budget. This is a small top-up, not a second full retry budget: one extra attempt, re-reading
-    # the whole file fresh, without compounding the cost the way matching s3fs's own count would.
-    stop=stop_after_attempt(2),
+    # s3fs already retries each range fetch internally for this exact class of error before it
+    # ever reaches here, so a failure that does reach here already outlasted that whole budget,
+    # which can itself run to several minutes under a sustained read timeout. Giving up once
+    # either attempt has run (stop_after_attempt) bounds the count, but a second attempt can still
+    # cost as much as the first; stop_after_delay cuts that short once the failure is already slow,
+    # so only a failure that was fast the first time around gets the extra attempt.
+    stop=stop_after_attempt(2) | stop_after_delay(5),
     wait=wait_exponential_jitter(initial=1, max=10),
+    before_sleep=_log_transient_read_retry,
     reraise=True,
 )
 def _retrying_read(read: Callable[[Any, str], pa.Table], s3: Any, path: str) -> pa.Table:
