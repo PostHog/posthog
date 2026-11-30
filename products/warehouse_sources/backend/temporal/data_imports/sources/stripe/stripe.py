@@ -1185,6 +1185,10 @@ def _lists_every_object(
     )
 
 
+def _settled() -> dict[str, int]:
+    return {"created[lte]": int(time.time()) - INCREMENTAL_SETTLE_SECONDS}
+
+
 def _webhook_fallback(
     api_key: str,
     endpoint: str,
@@ -1222,6 +1226,7 @@ def get_rows(
     resumable_source_manager: ResumableSourceManager[StripeResumeConfig],
     api_version: str,
     should_use_incremental_field: bool = False,
+    settle_full_listing: bool = False,
     warehouse_parent: Optional["ParentTableRef"] = None,
     include_zero_balance_customers: bool = False,
     warehouse_table_id: Optional[str] = None,
@@ -1460,7 +1465,9 @@ def get_rows(
             def _list_resource(params: dict[str, Any]) -> Any:
                 return _iter_cleaning_errors(_call_stripe(resource.method, params=params).auto_paging_iter())
 
-            list_params = {**default_params, **resource.params, **resume_params}
+            # The first sync of an incremental table sets the watermark to the newest value it reads.
+            base_params = {**default_params, **resource.params, **(_settled() if settle_full_listing else {})}
+            list_params = {**base_params, **resume_params}
             cursor_restarted = False
             while True:
                 try:
@@ -1487,7 +1494,7 @@ def get_rows(
                     )
                     resume_params = {}
                     cursor_restarted = True
-                    list_params = {**default_params, **resource.params}
+                    list_params = base_params
 
         def trailing_state(py_table: pa.Table) -> StripeResumeConfig:
             if isinstance(resource, StripeNestedResource):
@@ -1523,11 +1530,7 @@ def get_rows(
     if db_incremental_field_last_value is not None:
         logger.debug(f"Stripe: iterating latest objects from resource: created[gt] = {db_incremental_field_last_value}")
 
-        settled_params = {
-            **default_params,
-            **resource.params,
-            "created[lte]": int(time.time()) - INCREMENTAL_SETTLE_SECONDS,
-        }
+        settled_params = {**default_params, **resource.params, **_settled()}
         watermark = _coerce_incremental_cursor(db_incremental_field_last_value)
         if watermark is None:
             stripe_objects = _call_stripe(
@@ -1952,6 +1955,7 @@ def stripe_source(
         return api_key if isinstance(api_key, str) else api_key()
 
     polling_api_key = ""
+    settle_first_sync = False
     if not webhook_enabled:
         polling_api_key = resolve_api_key()
         warehouse_parent, warehouse_table_id = _reconcile_warehouse_resume(
@@ -1968,6 +1972,14 @@ def stripe_source(
             )
             if fallback is not None:
                 async_to_sync(webhook_source_manager.record_webhook_fallback)(fallback)
+        # A webhook-sync table takes rows newer than its seed listing from the webhook, and some of its
+        # endpoints take no `created` filter, so only the first sync of an incremental table is capped.
+        settle_first_sync = (
+            should_use_incremental_field
+            and db_incremental_field_last_value is None
+            and db_incremental_field_earliest_value is None
+            and not async_to_sync(webhook_source_manager.schema_is_webhook)()
+        )
 
     # Evaluated here, on the caller's thread, because the flag check reads the database. Only a
     # sweep that polls the API sends the expand, so other syncs skip the check.
@@ -2020,6 +2032,7 @@ def stripe_source(
             db_incremental_field_earliest_value=db_incremental_field_earliest_value,
             logger=logger,
             should_use_incremental_field=should_use_incremental_field,
+            settle_full_listing=settle_first_sync,
             resumable_source_manager=resumable_source_manager,
             api_version=api_version,
             warehouse_parent=warehouse_parent,

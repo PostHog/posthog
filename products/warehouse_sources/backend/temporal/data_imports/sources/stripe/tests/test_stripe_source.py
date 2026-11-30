@@ -438,7 +438,7 @@ class TestStripeLatestObjectsOldestFirst:
         resource: str,
         objects: list[dict[str, Any]],
         field: str,
-        watermark: int,
+        watermark: int | None,
         at: int = NOW + INCREMENTAL_SETTLE_SECONDS,
     ) -> DriveResult:
         with time_machine.travel(datetime.fromtimestamp(at, UTC), tick=False):
@@ -457,9 +457,9 @@ class TestStripeLatestObjectsOldestFirst:
         assert result.raised is None
         return result
 
-    def test_a_row_that_appears_late_in_the_newest_second_still_loads(self) -> None:
+    @pytest.mark.parametrize("watermark", [NOW - 3600, None], ids=["incremental_read", "first_sync"])
+    def test_a_row_that_appears_late_in_the_newest_second_still_loads(self, watermark: int | None) -> None:
         charges: list[dict[str, Any]] = [{"id": "ch_early", "object": "charge", "created": NOW}]
-        watermark = NOW - 3600
         loaded: list[str] = []
 
         def sync_at(at: int) -> None:
@@ -475,6 +475,14 @@ class TestStripeLatestObjectsOldestFirst:
         sync_at(NOW + INCREMENTAL_SETTLE_SECONDS)
 
         assert sorted(loaded) == ["ch_early", "ch_late"]
+
+    def test_a_webhook_seed_sync_reads_up_to_now(self) -> None:
+        charges = [{"id": "ch_new", "object": "charge", "created": NOW}]
+
+        with patch.object(WebhookSourceManager, "schema_is_webhook", mock.AsyncMock(return_value=True)):
+            result = self._sync(CHARGE_RESOURCE_NAME, charges, "created", None, at=NOW + 1)
+
+        assert [row["id"] for table in result.items for row in table.to_pylist()] == ["ch_new"]
 
     @pytest.mark.parametrize(
         "resource, object_type, field, run_seconds, several_runs",
