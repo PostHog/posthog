@@ -1,5 +1,6 @@
 ---
 name: signals-scout-ai-observability
+disable-model-invocation: true
 scout-display-name: AI observability
 description: >
   Signals scout for PostHog AI observability. Watches LLM traces for cost, latency, error,
@@ -17,6 +18,7 @@ allowed_tools:
 scout-tags:
   - ai-observability
 metadata:
+  audience: scout
   owner_team: signals
   scope: llm_analytics
 scout-precheck-query: |

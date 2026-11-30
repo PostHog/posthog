@@ -1,5 +1,6 @@
 ---
 name: signals-scout-web-analytics
+disable-model-invocation: true
 scout-display-name: Web analytics
 description: >
   Signals scout for PostHog web traffic. Watches per-channel session volume, attribution
@@ -17,6 +18,7 @@ allowed_tools:
   - emit_report
   - edit_report
 metadata:
+  audience: scout
   owner_team: signals
   scope: web_analytics
 scout-precheck-query: |

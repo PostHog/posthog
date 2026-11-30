@@ -22,7 +22,8 @@ import jwt
 import requests
 import structlog
 from requests import JSONDecodeError
-from rest_framework.exceptions import NotAuthenticated, NotFound, PermissionDenied, Throttled
+from rest_framework import status
+from rest_framework.exceptions import APIException, NotAuthenticated, NotFound, PermissionDenied, Throttled
 
 from posthog.cloud_utils import get_cached_instance_license
 from posthog.dataclasses import frozen
@@ -46,7 +47,7 @@ from posthog.models.team.logs_retention import reset_revoked_logs_retention
 from posthog.models.user import User
 
 from ee.billing.access_token import mint_billing_access_token
-from ee.billing.billing_types import BillingProvider, BillingStatus, CustomerInfo, RatedUsageItem
+from ee.billing.billing_types import BillingLimits, BillingProvider, BillingStatus, CustomerInfo, RatedUsageItem
 from ee.billing.grants import EffectiveBillingGrants
 from ee.billing.quota_limiting import BILLING_STATUS_STAMP_KEYS, set_org_usage_summary, update_org_billing_quotas
 from ee.models import License
@@ -276,6 +277,7 @@ def build_billing_token(
 
 
 DEACTIVATED_ORGANIZATIONS_SERVICE_ACTION = "deactivated_organizations"
+LIMITING_SERVICE_ACTION = "limiting"
 
 
 def build_billing_system_token(license: License, service_action: str) -> str:
@@ -321,22 +323,59 @@ def build_billing_provider_webhook_signature_headers(body: bytes) -> dict[str, s
 BILLING_ORGANIZATION_ACCESS_DENIED = "You do not have access to Billing for this organization."
 
 
+def public_billing_message(body: object) -> str | None:
+    match body:
+        case {"extra": {"public_message": str(message)}} if message.strip():
+            return message
+    return None
+
+
+class BillingServiceError(APIException):
+    """Billing failed or answered in a shape the proxy does not recognise."""
+
+    status_code = status.HTTP_502_BAD_GATEWAY
+    default_code = "billing_service_error"
+    default_detail = "Billing could not answer this request. Try again in a moment."
+
+
+class PublishedBillingError(APIException):
+    """A client error billing explicitly wrote for the PostHog caller."""
+
+    default_type = "invalid_request"
+    default_code = "billing_request_rejected"
+
+    def __init__(
+        self, *, status_code: int, message: str, billing_code: object = None, wait: float | None = None
+    ) -> None:
+        self.status_code = status_code
+        self.wait = math.ceil(wait) if wait is not None else None
+        code = self.default_code
+        if status_code == 400 and isinstance(billing_code, str):
+            from ee.api.billing import (  # noqa: PLC0415 - circular import
+                BILLING_GUIDANCE_ERRORS,
+                BillingManagedByProviderError,
+            )
+
+            # Keep the codes that PostHog clients already use to choose their next action.
+            if billing_code in BILLING_GUIDANCE_ERRORS or billing_code == BillingManagedByProviderError.default_code:
+                code = billing_code
+        elif status_code == 403:
+            self.default_type = "authentication_error"
+            code = "permission_denied"
+        elif status_code == 404:
+            code = "not_found"
+        elif status_code == 429:
+            self.default_type = "throttled_error"
+            code = BillingServiceRateLimited.default_code
+        super().__init__(detail=message, code=code)
+
+
 def _raise_for_organization_error(res: requests.Response, *, map_not_found: bool = True) -> None:
     """Turn billing's refusals on the organization routes into this API's own errors.
 
-    Only the machine-readable `code` crosses over, and it chooses one of the errors defined here.
-    Billing's body never reaches the caller: it is written for a different API, it renders through
-    the same error envelope this one uses, so re-raising it names billing's `type` field as the
-    offending parameter, and an upstream body can carry detail a caller should not see.
-
-    The body is read defensively for the same reason. A non-JSON error, from billing or from a
-    proxy in front of it, must not turn a mapped refusal into a 500.
+    Published guidance goes to the caller. Unmarked refusals use the local mapping below.
     """
-    from ee.api.billing import (  # noqa: PLC0415 - circular import
-        BILLING_GUIDANCE_ERRORS,
-        BillingQueryRejected,
-        BillingServiceError,
-    )
+    from ee.api.billing import BILLING_GUIDANCE_ERRORS, BillingQueryRejected  # noqa: PLC0415 - circular import
 
     if res.status_code >= 500:
         # A billing failure, including a response billing could not build. It is not the caller's
@@ -350,6 +389,8 @@ def _raise_for_organization_error(res: requests.Response, *, map_not_found: bool
     except JSONDecodeError:
         parsed = None
     code = parsed.get("code") if isinstance(parsed, dict) else None
+    if message := public_billing_message(parsed):
+        raise PublishedBillingError(status_code=res.status_code, message=message, billing_code=code)
     if res.status_code != 404 or map_not_found:
         logger.warning("billing_organization_error", upstream_status=res.status_code, code=code)
     if res.status_code == 403:
@@ -358,7 +399,7 @@ def _raise_for_organization_error(res: requests.Response, *, map_not_found: bool
         if not map_not_found:
             return
         raise NotFound("Not found.")
-    if code in BILLING_GUIDANCE_ERRORS:
+    if isinstance(code, str) and code in BILLING_GUIDANCE_ERRORS:
         raise BILLING_GUIDANCE_ERRORS[code]()
     raise BillingQueryRejected()
 
@@ -392,24 +433,46 @@ def _retry_after_seconds(res: requests.Response) -> Optional[float]:
     return seconds if math.isfinite(seconds) and seconds >= 0 else None
 
 
-def handle_billing_service_error(res: requests.Response, valid_codes=(200, 201, 404, 401)) -> None:
-    if res.status_code not in valid_codes:
-        if res.status_code == 429:
-            wait = _retry_after_seconds(res)
-            # A streamed response (see _get_csv) keeps its pooled connection until it is closed.
-            res.close()
-            # Keyword arguments only, so args stays empty: the legacy handlers in ee/api/billing.py turn an
-            # exception with more than two args into a 400.
-            raise BillingServiceRateLimited(wait=wait)
-        logger.error(f"Billing service returned bad status code: {res.status_code}, body: {res.text}")
-        try:
-            body: Any = res.json()
-        except JSONDecodeError:
-            # A body that is not JSON, such as the empty body of a proxy timeout, is still the
-            # answer the caller has to report. Read it as text, so the decode failure does not
-            # become the reported cause of the error.
-            body = res.text
+def handle_billing_service_error(
+    res: requests.Response, valid_codes=(200, 201, 404, 401), *, defer_field_errors: bool = False
+) -> None:
+    accepted = res.status_code in valid_codes
+    client_error = 400 <= res.status_code < 500
+    if accepted and not client_error:
+        return
 
+    try:
+        body: Any = res.json()
+    except JSONDecodeError:
+        body = res.text
+    except requests.RequestException:
+        if not accepted and res.status_code != 429:
+            raise
+        body = None
+
+    message = public_billing_message(body) if client_error else None
+    if res.status_code == 429 and (message or not accepted):
+        wait = _retry_after_seconds(res)
+        # Streamed exports hold a pooled connection until the response is closed.
+        res.close()
+        if message:
+            raise PublishedBillingError(status_code=429, message=message, wait=wait)
+        raise BillingServiceRateLimited(wait=wait)
+
+    if message:
+        if res.status_code == 401:
+            # PostHog minted the upstream credential. A 401 here would make clients refresh their own token.
+            raise BillingServiceError()
+        # The spending-limit view verifies that a validation error names a submitted field.
+        if not (
+            defer_field_errors
+            and res.status_code == 400
+            and body.get("type") == "validation_error"
+            and isinstance(body.get("attr"), str)
+        ):
+            raise PublishedBillingError(status_code=res.status_code, message=message, billing_code=body.get("code"))
+    if not accepted:
+        logger.error(f"Billing service returned bad status code: {res.status_code}, body: {res.text}")
         raise BillingServiceResponseError(res.status_code, body)
 
 
@@ -436,6 +499,13 @@ def _parse_funding_status(data: object) -> OrganizationFundingStatus:
         startup_program_label=startup_program_label,
         prepaid_credit_state=prepaid_credit_state,
     )
+
+
+_ORGANIZATION_FIELDS_BESIDES_FEATURES = [
+    field.attname
+    for field in Organization._meta.concrete_fields
+    if not field.primary_key and field.name != "available_product_features"
+]
 
 
 class BillingManager:
@@ -491,7 +561,7 @@ class BillingManager:
             products = self.get_default_products(organization, timeout=timeout)
             response["products"] = products["products"]
 
-        response["stripe_portal_url"] = f"{settings.SITE_URL}/api/billing/portal"
+        response["stripe_portal_url"] = f"{settings.SITE_URL}/api/organizations/{organization.id}/billing/portal"
 
         usage_summary = response.get("usage_summary") or {}
         if organization.usage:
@@ -571,26 +641,38 @@ class BillingManager:
             json=data,
         )
 
-        handle_billing_service_error(res)
+        handle_billing_service_error(
+            res, defer_field_errors="custom_limits_usd" in data or "reset_limit_next_period" in data
+        )
         return res
 
-    def update_available_product_features(self, organization: Organization) -> list[dict[str, Any]]:
+    def update_available_product_features(
+        self, organization: Organization, *, timeout: tuple[float, float] | None = None
+    ) -> list[dict[str, Any]]:
         res = http_session.get(
             f"{BILLING_SERVICE_URL}/api/billing/available_product_features",
             headers=self.get_auth_headers(organization),
+            timeout=timeout,
         )
 
-        handle_billing_service_error(res)
+        # Every plan, free included, carries features. Saving an empty list from an error or a
+        # partial answer would remove every entitlement the organization has, including access control.
+        handle_billing_service_error(res, valid_codes=(200,))
 
-        available_product_features_json = res.json()
-        available_product_features = available_product_features_json.get("available_product_features", [])
+        available_product_features = res.json().get("available_product_features")
+        if not available_product_features:
+            raise ValueError("Billing returned no available product features")
         previous_feature_keys = {
             feature.get("key") for feature in (organization.available_product_features or []) if feature
         }
         previous_retention_months = billed_events_retention_months(organization)
         previous_standard_retention = has_standard_retention(organization)
+        # The caller's instance can be older than the billing request. The save hooks publish the
+        # organization's other fields, such as the session lifetime, so they must read current values.
+        organization.refresh_from_db(fields=_ORGANIZATION_FIELDS_BESIDES_FEATURES)
         organization.available_product_features = available_product_features
-        organization.save()
+        # A full save could still overwrite a field another request changes after the reload.
+        organization.save(update_fields=["available_product_features", "updated_at"])
 
         if (
             available_product_features
@@ -1300,6 +1382,23 @@ class BillingManager:
         handle_billing_service_error(res, valid_codes=(200,))
 
         return res.json()["deactivated_organization_ids"]
+
+    def get_limiting(self, organization_ids: list[str]) -> BillingLimits:
+        """What billing's limiting holds, and when the usage behind it was reported.
+
+        `limits` has a row per finite limit, for every customer over one and for these organizations.
+        Only a 200 is an answer: the default valid_codes would pass the 404 of a billing without the endpoint.
+        """
+        res = http_session.post(
+            f"{BILLING_SERVICE_URL}/api/internal/limiting",
+            headers=self._system_auth_headers(LIMITING_SERVICE_ACTION),
+            json={"organization_ids": organization_ids},
+            timeout=30,
+        )
+
+        handle_billing_service_error(res, valid_codes=(200,))
+
+        return res.json()
 
     def activate_trial(self, organization: Organization, data: dict[str, Any]):
         res = http_session.post(

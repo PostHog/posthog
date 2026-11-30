@@ -8,46 +8,73 @@ import { LemonBanner, LemonTabs, Spinner } from '@posthog/lemon-ui'
 
 import { ApiConfig } from 'lib/api'
 import { cn } from 'lib/utils/css-classes'
+import { objectsEqual } from 'lib/utils/objects'
 import { urls } from 'scenes/urls'
 
 import type { NotebookAppReleaseApi } from '../generated/api.schemas'
-import { NotebookAppCanvas } from './NotebookAppCanvas'
+import { WidgetFrameSessionContext } from '../NotebookNodeGeneratedWidget/widgetFrameSession'
 import { appSourceCells } from './notebookAppLayout'
+import { NotebookAppTableCanvas } from './NotebookAppTableCanvas'
 import { notebookAppViewerLogic, type ViewerProps } from './notebookAppViewerLogic'
 import { PublishedNotebookAppControls } from './PublishedNotebookAppControls'
 import { PublishedNotebookQuery } from './PublishedNotebookQuery'
+import { viewerWidgetSession } from './viewerWidgetFrames'
 
-export default function PublishedNotebookApp({ shortId }: { shortId: string }): JSX.Element {
+export default function PublishedNotebookApp({
+    shortId,
+    initialInputs,
+    initialTab,
+    draft,
+}: {
+    shortId: string
+    initialInputs?: unknown
+    initialTab?: unknown
+    draft?: NotebookAppReleaseApi
+}): JSX.Element {
     const project = String(ApiConfig.getCurrentTeamId())
     const sessionId = useId()
-    const viewer = { project, shortId, sessionId }
+    const viewer = { project, shortId, sessionId, initialInputs, draft }
     const logic = notebookAppViewerLogic(viewer)
     const { release, releaseFailed: failed } = useValues(logic)
     const { loadRelease } = useActions(logic)
     if (failed) {
         return (
             <LemonBanner type="warning" action={{ children: 'Retry', onClick: loadRelease }}>
-                Could not open the published app. Check that it is published and that you have access.
+                Could not open the app. Check that you have access and try again.
             </LemonBanner>
         )
     }
-    return release ? <AppSession key={release.revision} viewer={viewer} release={release} /> : <Spinner />
+    return release ? (
+        <AppSession key={release.revision} viewer={viewer} release={release} initialTab={initialTab} />
+    ) : (
+        <Spinner />
+    )
 }
 
-function AppSession({ viewer, release }: { viewer: ViewerProps; release: NotebookAppReleaseApi }): JSX.Element {
+function AppSession({
+    viewer,
+    release,
+    initialTab,
+}: {
+    viewer: ViewerProps
+    release: NotebookAppReleaseApi
+    initialTab?: unknown
+}): JSX.Element {
     const { shortId, sessionId } = viewer
     const { layout } = release
     const logic = notebookAppViewerLogic(viewer)
-    const { variables, results, publishedResults, refreshFailed: error } = useValues(logic)
-    const { changeInput } = useActions(logic)
+    const { variables, chartFilterVariables, results, publishedResults, refreshFailed: error } = useValues(logic)
+    const { changeInput, changeInputs } = useActions(logic)
     const cells = useMemo(() => appSourceCells(release.markdown), [release.markdown])
-    const [activeTab, setActiveTab] = useState(layout.tabs[0]?.id || '')
+    const [activeTab, setActiveTab] = useState(
+        layout.tabs.find((tab) => tab.id === initialTab)?.id ?? layout.tabs[0]?.id ?? ''
+    )
     const chartInputFilters = Object.fromEntries(
-        variables.map((v) => [
+        chartFilterVariables.map((v) => [
             v.name,
             (value: unknown) => {
                 if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
-                    changeInput(v.name, value)
+                    changeInput(v.name, v.type === 'list' ? [String(value)] : value)
                 }
             },
         ])
@@ -60,17 +87,23 @@ function AppSession({ viewer, release }: { viewer: ViewerProps; release: Noteboo
         >
             <h1>{layout.title || release.title || 'Untitled app'}</h1>
             {layout.description && <p>{layout.description}</p>}
-            <PublishedNotebookAppControls viewer={viewer} release={release} cells={cells} />
+            <PublishedNotebookAppControls viewer={viewer} release={release} cells={cells} activeTab={activeTab} />
             {results?.variables.some(
-                (variable) => variable.value !== release.variables.find((v) => v.name === variable.name)?.value
+                (variable) =>
+                    !objectsEqual(variable.value, release.variables.find((v) => v.name === variable.name)?.value)
             ) &&
                 layout.blocks.some(
                     (block) =>
-                        block.kind === 'cell' && block.display !== 'source' && !results.outputs[block.node_id || '']
+                        block.kind === 'cell' &&
+                        block.display !== 'source' &&
+                        !results.outputs[block.node_id || ''] &&
+                        !Object.values(results.outputs).some((output) =>
+                            output.widgetSlots.some((slot) => slot.node_id === block.node_id)
+                        )
                 ) && (
                     <p className="text-secondary">
-                        Filters apply to connected native SQL outputs. Other components show their published
-                        configuration.
+                        Filters update native SQL and widgets connected to it. Other components use their published
+                        results.
                     </p>
                 )}
             {error && (
@@ -84,29 +117,34 @@ function AppSession({ viewer, release }: { viewer: ViewerProps; release: Noteboo
                 onChange={setActiveTab}
                 tabs={layout.tabs.map((tab) => ({ key: tab.id, label: tab.title }))}
             />
-            <NotebookAppCanvas
-                layout={layout}
-                activeTab={activeTab}
-                cells={cells}
-                staleNodeIds={{}}
-                variables={variables}
-                editing={false}
-                selectedId={null}
-                canInteract
-                onInput={changeInput}
-                renderOutput={(cell) =>
-                    cell.type === 'component' && cell.tagName === 'SQLV2' ? (
-                        <PublishedNotebookQuery
-                            cell={cell}
-                            sessionId={sessionId}
-                            current={results?.outputs[cell.id]}
-                            pinned={publishedResults[cell.id]}
-                            chartInputFilters={chartInputFilters}
-                        />
-                    ) : undefined
-                }
-                onSource={(node) => router.actions.push(urls.notebook(shortId), {}, { node })}
-            />
+            <WidgetFrameSessionContext.Provider
+                value={(nodeId, versionId) => viewerWidgetSession(results?.outputs ?? {}, nodeId, versionId)}
+            >
+                <NotebookAppTableCanvas
+                    layout={layout}
+                    activeTab={activeTab}
+                    cells={cells}
+                    staleNodeIds={{}}
+                    variables={variables}
+                    editing={false}
+                    selectedId={null}
+                    canInteract
+                    onInput={changeInputs}
+                    renderOutput={(cell) =>
+                        cell.type === 'component' && cell.tagName === 'SQLV2' ? (
+                            <PublishedNotebookQuery
+                                cell={cell}
+                                sessionId={sessionId}
+                                draft={!!viewer.draft}
+                                current={results?.outputs[cell.id]}
+                                pinned={publishedResults[cell.id]}
+                                chartInputFilters={chartInputFilters}
+                            />
+                        ) : undefined
+                    }
+                    onSource={(node) => router.actions.push(urls.notebook(shortId), {}, { node })}
+                />
+            </WidgetFrameSessionContext.Provider>
         </main>
     )
 }

@@ -1,5 +1,6 @@
 ---
 name: signals-scout-skills-store
+disable-model-invocation: true
 scout-display-name: Skills store
 description: >
   Skill-hygiene scout for the team's PostHog skills store. Watches recently-changed and most-
@@ -14,6 +15,7 @@ allowed_tools:
   - emit_report
   - edit_report
 metadata:
+  audience: scout
   owner_team: signals
   scope: skills_store
 ---

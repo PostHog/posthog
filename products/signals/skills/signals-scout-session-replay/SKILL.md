@@ -1,5 +1,6 @@
 ---
 name: signals-scout-session-replay
+disable-model-invocation: true
 scout-display-name: Session replay
 description: >
   Signals scout for PostHog session replay. Watches that sessions keep recording (capture
@@ -14,6 +15,7 @@ allowed_tools:
   - emit_report
   - edit_report
 metadata:
+  audience: scout
   owner_team: signals
   scope: session_replay
 scout-precheck-query: |

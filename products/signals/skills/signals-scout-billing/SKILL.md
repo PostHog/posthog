@@ -1,5 +1,6 @@
 ---
 name: signals-scout-billing
+disable-model-invocation: true
 scout-display-name: Billing
 description: >
   Signals scout for the organization's own PostHog bill. Watches this project's billed usage per
@@ -20,6 +21,7 @@ compatibility: >
   project has it. A missing tool is a close-out. A denial is not: the scout reports
   the access gap once and falls back to this project's event volume.
 metadata:
+  audience: scout
   owner_team: billing
   scope: billing
 scout-precheck-query: |

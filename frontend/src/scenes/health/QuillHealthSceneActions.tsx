@@ -12,10 +12,8 @@ import {
 
 import { supportLogic } from 'lib/components/Support/supportLogic'
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
+import { openAiPrompt } from 'lib/utils/openAiPrompt'
 import { urls } from 'scenes/urls'
-
-import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
-import { SidePanelTab } from '~/types'
 
 import { healthSceneLogic } from './healthSceneLogic'
 import { buildHealthOverviewPrompt, HEALTH_OVERVIEW_QUESTIONS } from './healthUtils'
@@ -34,7 +32,6 @@ export function QuillHealthSceneActions({
     const { showDismissed, healthIssuesLoading, isRefreshInFlight, issues } = useValues(healthSceneLogic)
     const { refreshHealthData, setShowDismissed } = useActions(healthSceneLogic)
     const { openSupportForm } = useActions(supportLogic)
-    const { openSidePanel } = useActions(sidePanelStateLogic)
 
     return (
         <div className="flex flex-wrap items-center gap-2">
@@ -59,9 +56,7 @@ export function QuillHealthSceneActions({
                         {HEALTH_OVERVIEW_QUESTIONS.map((question) => (
                             <DropdownMenuItem
                                 key={question}
-                                onClick={() =>
-                                    openSidePanel(SidePanelTab.Max, `!${buildHealthOverviewPrompt(issues, question)}`)
-                                }
+                                onClick={() => void openAiPrompt(`${buildHealthOverviewPrompt(issues, question)}`)}
                             >
                                 {question}
                             </DropdownMenuItem>

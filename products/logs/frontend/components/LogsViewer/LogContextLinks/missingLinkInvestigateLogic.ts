@@ -1,8 +1,7 @@
 import { MakeLogicType, actions, connect, kea, listeners, path, selectors } from 'kea'
-import { router } from 'kea-router'
 
+import { openAiPrompt } from 'lib/utils/openAiPrompt'
 import { maxGlobalLogic } from 'scenes/max/maxGlobalLogic'
-import { urls } from 'scenes/urls'
 
 import { MAX_SIDE_PANEL_ID, type PhaiViewMode } from '~/layout/ai/aiPanelIds'
 import { type ActiveCreation, runnerPanelLogic } from '~/layout/ai/runnerPanelLogic'
@@ -34,9 +33,6 @@ export interface missingLinkInvestigateLogicActions {
     closeLogsViewerModal: () => {
         value: true
     } // logsViewerModalLogic
-    askSidePanelMax: (prompt: string) => {
-        prompt: string
-    } // maxGlobalLogic
     clearActiveCreation: () => {
         value: true
     } // runnerPanelLogic
@@ -105,8 +101,6 @@ export const missingLinkInvestigateLogic = kea<missingLinkInvestigateLogicType>(
             ['clearActiveCreation', 'setHistoryExpanded'],
             sidePanelStateLogic,
             ['openSidePanel'],
-            maxGlobalLogic,
-            ['askSidePanelMax'],
             logsViewerModalLogic,
             ['closeLogsViewerModal'],
         ],
@@ -138,7 +132,7 @@ export const missingLinkInvestigateLogic = kea<missingLinkInvestigateLogicType>(
     }),
 
     listeners(({ actions, values }) => ({
-        startTask: ({ prompt, closeHost, eventContext }) => {
+        startTask: async ({ prompt, closeHost, eventContext }) => {
             const route: InvestigateRoute = !values.startsSidePanelTask
                 ? values.todayRailEnabled
                     ? 'ai-scene'
@@ -152,12 +146,12 @@ export const missingLinkInvestigateLogic = kea<missingLinkInvestigateLogicType>(
             actions.closeLogsViewerModal()
             if (route === 'ai-scene') {
                 // The rail keeps legacy PostHog AI in the /ai scene, in the same tab.
-                router.actions.push(urls.ai(undefined, prompt))
+                await openAiPrompt(prompt, { target: 'scene' })
                 return
             }
             if (route === 'legacy-ask') {
                 // The shared ask path opens the question in a new PostHog AI tab.
-                actions.askSidePanelMax(prompt)
+                await openAiPrompt(prompt, { target: 'new-tab' })
                 return
             }
             if (route === 'side-panel-already-launching') {
