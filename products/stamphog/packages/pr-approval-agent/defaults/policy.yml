@@ -127,6 +127,8 @@ deny:
                 # runs the previous engine needs this exact literal.
                 - 'tools/pr-approval-agent/'
                 - 'CODEOWNERS'
+                # Its linguist-generated marks decide which files the size gate skips.
+                - '^\.gitattributes$'
 allow:
     path_patterns:
         - 'docs/'
