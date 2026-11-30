@@ -18,6 +18,7 @@
  */
 import { describe, expect, it } from 'vitest'
 
+import type { Schemas } from '@/api/generated'
 import type { Experiment } from '@/schema/experiments'
 import {
     buildMetricEntries,
@@ -540,6 +541,58 @@ describe('transformExperimentResults', () => {
         expect(bdVariants[0]?.step_sessions).toBeUndefined()
         expect(bdVariants[0]?.sum).toBe(55)
         expect(bdVariants[0]?.step_counts).toEqual([55, 27])
+    })
+})
+
+describe('collectHealth', () => {
+    const finding = (
+        code: 'result_ready' | 'srm',
+        severity: 'warning' | 'info'
+    ): Schemas.ExperimentExposureHealthFinding | Schemas.ExperimentHealthFinding => ({
+        code,
+        check: code,
+        severity,
+        actions: [],
+        detail: 'detail',
+        diagnostic_ref: null,
+        evidence: {},
+        reason: null,
+        subcode: null,
+        title: 'title',
+    })
+    const resultCheck = {
+        key: 'result_ready' as const,
+        name: 'When to end the experiment',
+        description: 'Checks whether the primary metric has its answer.',
+        reason: null,
+        status: 'finding' as const,
+        values: {},
+        rule: null,
+        rows: [],
+    }
+
+    it.each([
+        {
+            name: 'drops the note that the result is ready next to a bias warning of the exposure query',
+            srmSeverity: 'warning' as const,
+            expected: { codes: ['srm'], check: 'not_applicable:A warning says that the results can be biased' },
+        },
+        {
+            name: 'keeps the note that the result is ready next to a small sample ratio mismatch',
+            srmSeverity: 'info' as const,
+            expected: { codes: ['result_ready', 'srm'], check: 'finding:null' },
+        },
+    ])('$name', ({ srmSeverity, expected }) => {
+        const health = collectHealth([
+            { findings: [finding('result_ready', 'info')], checks: [resultCheck] },
+            { findings: [finding('srm', srmSeverity)] },
+        ])
+
+        const check = health.checks.find(({ key }) => key === 'result_ready')
+        expect({
+            codes: health.findings.map(({ code }) => code),
+            check: `${check?.status}:${check?.reason}`,
+        }).toEqual(expected)
     })
 })
 
