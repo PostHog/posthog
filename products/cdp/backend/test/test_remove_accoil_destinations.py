@@ -4,7 +4,8 @@ from types import SimpleNamespace
 from posthog.test.base import BaseTest
 from unittest.mock import patch
 
-from django.apps import apps
+from django.db import connection
+from django.db.migrations.loader import MigrationLoader
 
 from posthog.models.file_system.file_system import FileSystem
 from posthog.models.file_system.file_system_shortcut import FileSystemShortcut
@@ -67,13 +68,14 @@ class TestRemoveAccoilDestinations(BaseTest):
                 type="hog_function/destination",
                 ref=str(rows[name].id),
             )
+        historical_apps = MigrationLoader(connection).project_state(("cdp", "0010_remove_accoil_destinations")).apps
         schema_editor = SimpleNamespace(connection=SimpleNamespace(alias="default"))
 
         with patch("posthog.plugins.plugin_server_api.publish_message") as publish:
             with self.captureOnCommitCallbacks(execute=True):
                 # Twice, because bin/migrate retries a migration that failed part of the way.
-                MIGRATION.remove_accoil_destinations(apps, schema_editor)
-                MIGRATION.remove_accoil_destinations(apps, schema_editor)
+                MIGRATION.remove_accoil_destinations(historical_apps, schema_editor)
+                MIGRATION.remove_accoil_destinations(historical_apps, schema_editor)
                 # A worker told before the commit would read and cache the old state.
                 publish.assert_not_called()
 
