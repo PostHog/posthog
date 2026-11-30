@@ -178,6 +178,7 @@ def test_findings_filter_and_hydration(config: AwsMacieSourceConfig, session: Mo
         ("members", "members", {"accountId": "111111111111", "updatedAt": "2025-01-01T00:00:00Z"}),
         ("usage_statistics", "records", {"accountId": "111111111111", "freeTrialStartDate": "2025-01-01T00:00:00Z"}),
         ("managed_data_identifiers", "items", {"id": "CREDIT_CARD_NUMBER", "category": "FINANCIAL_INFORMATION"}),
+        ("automated_discovery_accounts", "items", {"accountId": "111111111111", "status": "ENABLED"}),
     ],
 )
 @pytest.mark.parametrize("terminal_token", [None, ""])
