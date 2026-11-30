@@ -95,6 +95,7 @@ def test_transactions_walk_windows_and_pages_and_stage_the_next_position_before_
     assert [r.param("page") for r in data_requests] == ["1", "2", "1"]
     assert data_requests[0].param("start_date") == watermark.strftime("%Y-%m-%dT%H:%M:%S-0000")
     assert {r.headers["authorization"] for r in data_requests} == {"Bearer A21AAFake"}
+    assert {r.param("balance_affecting_records_only") for r in data_requests} == {"N"}
     assert [row["transaction_id"] for row in result.rows] == ["A", "B"]
     assert result.rows[0]["fee_amount"] == {"currency_code": "USD", "value": "-0.59"}
     assert "transaction_info" not in result.rows[0]
@@ -275,6 +276,7 @@ def test_page_number_listings_walk_to_total_pages() -> None:
     plans = [r for r in result.requests if r.path == "/v1/billing/plans"]
     assert [r.param("page") for r in plans] == ["1", "2"]
     assert {r.param("total_required") for r in plans} == {"true"}
+    assert {r.headers["prefer"] for r in plans} == {"return=representation"}
     assert result.saved_states == [PayPalResumeConfig(page=2)]
 
 

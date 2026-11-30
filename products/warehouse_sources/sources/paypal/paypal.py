@@ -32,6 +32,8 @@ REQUEST_TIMEOUT_SECONDS = 120
 # Probes run inside an interactive request, so they never retry and give up fast.
 PROBE_TIMEOUT_SECONDS = 10
 TOO_LARGE = "PayPal error: RESULTSET_TOO_LARGE"
+# Without `return=representation`, the plans list returns only ids, statuses and links.
+_HEADERS = {"Accept": "application/json", "Prefer": "return=representation"}
 MIN_TRANSACTION_WINDOW = timedelta(hours=1)
 
 
@@ -76,7 +78,7 @@ class PayPalClient:
     def __init__(self, environment: str, client_id: str, client_secret: str) -> None:
         self._base_url = base_url(environment)
         self._auth = (client_id, client_secret)
-        self._session = make_tracked_session(headers={"Accept": "application/json"}, redact_values=(client_secret,))
+        self._session = make_tracked_session(headers=_HEADERS, redact_values=(client_secret,))
         self._token: str | None = None
 
     def _mint_token(self) -> str:
@@ -168,6 +170,8 @@ def _transaction_rows(
                     "start_date": _format_reporting_datetime(window_start),
                     "end_date": _format_reporting_datetime(window_end),
                     "fields": "all",
+                    # The default (Y) leaves out denied and other non-balance-affecting transactions.
+                    "balance_affecting_records_only": "N",
                     "page_size": config.page_size,
                     "page": page,
                 },
@@ -320,9 +324,7 @@ def paypal_source(
 
 
 def _probe_session(client_secret: str) -> requests.Session:
-    return make_tracked_session(
-        retry=Retry(total=0), headers={"Accept": "application/json"}, redact_values=(client_secret,)
-    )
+    return make_tracked_session(retry=Retry(total=0), headers=_HEADERS, redact_values=(client_secret,))
 
 
 def _probe_token(session: requests.Session, environment: str, client_id: str, client_secret: str) -> requests.Response:
