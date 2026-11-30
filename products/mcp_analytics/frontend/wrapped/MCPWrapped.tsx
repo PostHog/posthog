@@ -26,7 +26,7 @@ function WrappedTeaser(): JSX.Element | null {
     }
     const Hoggie = CARD_THEMES.intro.hoggie
     return (
-        <div className="MCPWrapped__teaser relative overflow-hidden rounded-xl bg-surface-primary p-6 pr-44 text-primary">
+        <div className="MCPWrapped__teaser relative overflow-hidden rounded-xl bg-surface-primary p-8 pr-52 text-primary">
             <div className="MCPWrapped__rise flex flex-col gap-2">
                 <span className="font-mono text-xs uppercase tracking-wider text-secondary">MCP analytics recap</span>
                 <h2 className="m-0 text-2xl font-semibold leading-tight">Your MCP analytics recap is ready!</h2>
@@ -59,7 +59,7 @@ function WrappedTeaser(): JSX.Element | null {
             </div>
             {/* Sized from the card's height and run off its bottom edge, so it fills the space beside the text at any
                 text length and the card crops its feet and shadow. */}
-            <div className="MCPWrapped__pop absolute -bottom-[40%] -right-8 h-[138%]">
+            <div className="MCPWrapped__pop absolute -bottom-[58%] -right-10 h-[155%]">
                 <Hoggie className="relative h-full w-auto" loading="eager" />
             </div>
         </div>
@@ -78,7 +78,7 @@ function MCPWrappedOverlay(): JSX.Element | null {
             onClose={closeWrapped}
             simple
             hideCloseButton
-            width={view === 'teaser' ? 540 : 400}
+            width={view === 'teaser' ? 620 : 400}
             className="!border-none !bg-transparent !shadow-none"
             overlayClassName="MCPWrapped__overlay"
             data-attr="mcp-wrapped"
