@@ -36,6 +36,24 @@ describe('ConnectionRateLimiter', () => {
         expect(await podA.tryTake(['limiter-test:1.1.1.1'])).toEqual([false])
     })
 
+    it('answers a burst of checks from one pool client', async () => {
+        const single = createRedisV2PoolFromConfig({
+            connection: { url: config.REDIS_URL },
+            poolMinSize: 1,
+            poolMaxSize: 1,
+        })
+        const limiter = new ConnectionRateLimiter(single, { perSecond: 1, burst: 1, redisDeadlineMs: 50 })
+
+        const pending = Promise.all(Array.from({ length: 200 }, () => limiter.tryTake(['limiter-test:3.3.3.3'])))
+        // A busy worker runs nothing else for longer than the Redis deadline after it makes the checks.
+        const busyUntil = performance.now() + 100
+        while (performance.now() < busyUntil) {}
+        const answers = await pending
+
+        expect(answers.flat().filter((paid) => paid === true)).toHaveLength(1)
+        expect(answers.flat().filter((paid) => paid === false)).toHaveLength(199)
+    })
+
     it('lets every connection through when Redis does not answer', async () => {
         const unreachable = {
             usePipeline: () => Promise.reject(new Error('Redis pool redis: acquisition passed its deadline')),

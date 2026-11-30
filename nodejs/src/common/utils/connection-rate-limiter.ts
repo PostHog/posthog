@@ -18,13 +18,32 @@ const unavailableCounter = new Counter({
 // Each new connection holds one of ~55,000 NAT ports per destination IP for a while after it closes. The budget lives
 // in Redis because a per-pod budget grows with the pod count and the NAT's ports do not.
 export class ConnectionRateLimiter {
+    private queued: { key: string; cost: number; resolve: (paid: boolean | null) => void }[] = []
+
     constructor(
         private readonly redis: RedisV2,
         private readonly options: ConnectionRateLimiterOptions
     ) {}
 
     // A negative cost hands tokens back. null means Redis did not answer, so the connection goes through unpaid.
-    async tryTake(keys: string[], cost = 1): Promise<(boolean | null)[]> {
+    // The pool lets only a few calls wait for a client, so a burst of separate checks would mostly fail open. Checks
+    // made in the same turn of the event loop share one pipeline instead.
+    tryTake(keys: string[], cost = 1): Promise<(boolean | null)[]> {
+        return Promise.all(
+            keys.map(
+                (key) =>
+                    new Promise<boolean | null>((resolve) => {
+                        if (this.queued.push({ key, cost, resolve }) === 1) {
+                            setImmediate(() => void this.flush())
+                        }
+                    })
+            )
+        )
+    }
+
+    private async flush(): Promise<void> {
+        const batch = this.queued
+        this.queued = []
         const { perSecond, burst, redisDeadlineMs = 50 } = this.options
         const now = Math.round(Date.now() / 1000)
         const ttlSeconds = Math.ceil(burst / perSecond) + 60
@@ -33,7 +52,7 @@ export class ConnectionRateLimiter {
             .usePipeline(
                 { name: 'connection-rate-limiter', failOpen: true, deadlineMs: redisDeadlineMs },
                 (pipeline) => {
-                    for (const key of keys) {
+                    for (const { key, cost } of batch) {
                         pipeline.checkRateLimitV2(
                             `@posthog/new-connections/${key}`,
                             now,
@@ -47,13 +66,14 @@ export class ConnectionRateLimiter {
             )
             .catch(() => null)
         // The script returns -1 when the bucket could not pay, and 0 when it paid its last token.
-        return keys.map((_, index) => {
+        batch.forEach(({ resolve }, index) => {
             const [error, result] = res?.[index] ?? [null, null]
             if (error !== null || result === null) {
                 unavailableCounter.inc()
-                return null
+                resolve(null)
+                return
             }
-            return Number(result[1]) >= 0
+            resolve(Number(result[1]) >= 0)
         })
     }
 }
