@@ -426,7 +426,7 @@ class TestWizardRunViewSet(APIBaseTest):
             )
         )
 
-        self._authenticate_personal_api_key(["wizard_session:read", "wizard_session:write"])
+        self._authenticate_personal_api_key(["wizard_run:read", "wizard_run:write", "wizard_session:read"])
 
         for url in (
             self._url(),

@@ -57,7 +57,58 @@ const wizardInstallStatus = (): ToolBase<
     },
 })
 
+const WizardRunListSchema = () => {
+    const WizardRunsListQueryParams = orvalSchemas.WizardRunsListQueryParams()
+    return WizardRunsListQueryParams.extend({
+        status: WizardRunsListQueryParams.shape['status'].describe('Include runs that match any status in this list.'),
+    })
+}
+
+const wizardRunList = (): ToolBase<ReturnType<typeof WizardRunListSchema>, Schemas.PaginatedWizardRunList> => ({
+    name: 'wizard-run-list',
+    schema: WizardRunListSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof WizardRunListSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<Schemas.PaginatedWizardRunList>({
+            method: 'GET',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/wizard/runs/`,
+            query: {
+                created_after: params.created_after,
+                created_by_id: params.created_by_id,
+                limit: params.limit,
+                offset: params.offset,
+                status: Array.isArray(params.status) ? params.status.join(',') || undefined : params.status,
+            },
+        })
+        return result
+    },
+})
+
+const WizardRunGetSchema = () => {
+    const WizardRunsRetrieveParams = orvalSchemas.WizardRunsRetrieveParams()
+    return WizardRunsRetrieveParams.omit({ project_id: true }).extend({
+        run_id: WizardRunsRetrieveParams.shape['run_id'].describe(
+            'The run ID from wizard-run-list or wizard-install-start.'
+        ),
+    })
+}
+
+const wizardRunGet = (): ToolBase<ReturnType<typeof WizardRunGetSchema>, Schemas.WizardRun> => ({
+    name: 'wizard-run-get',
+    schema: WizardRunGetSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof WizardRunGetSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<Schemas.WizardRun>({
+            method: 'GET',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/wizard/runs/${encodeURIComponent(String(params.run_id))}/`,
+        })
+        return result
+    },
+})
+
 export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'wizard-install-start': wizardInstallStart,
     'wizard-install-status': wizardInstallStatus,
+    'wizard-run-list': wizardRunList,
+    'wizard-run-get': wizardRunGet,
 }

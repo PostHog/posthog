@@ -113,7 +113,7 @@ def render_oauth_scopes() -> str:
         "// clients can never request them (mirrors OAUTH_SCOPES_HIDDEN in posthog/scopes/exposure.py).\n"
         "// The MCP server shows a tool that requires one of these only to a staff user\n"
         "// whose personal API key carries it (plus `user:read` for the staff lookup);\n"
-        "// `*` does not match. The web app's scope pickers never show these objects.\n"
+        "// `*` does not match. The web app's scope pickers never show these scopes.\n"
         "export const OAUTH_SCOPES_HIDDEN = [\n"
         f"{hidden_body},\n"
         "] as const\n"

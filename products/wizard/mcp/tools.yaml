@@ -37,3 +37,19 @@ tools:
         param_overrides:
             run_id:
                 description: The run_id returned by wizard-install-start.
+    wizard-run-list:
+        operation: wizard_runs_list
+        enabled: true
+        title: List Wizard runs
+        description: List local and cloud runs of the setup agent in the current project, newest first.
+        param_overrides:
+            status:
+                description: Include runs that match any status in this list.
+    wizard-run-get:
+        operation: wizard_runs_retrieve
+        enabled: true
+        title: Get a Wizard run
+        description: Get the workspace, program, status, and timestamps for a local or cloud run in the current project.
+        param_overrides:
+            run_id:
+                description: The run ID from wizard-run-list or wizard-install-start.

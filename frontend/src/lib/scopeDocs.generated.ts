@@ -922,6 +922,13 @@ export const SCOPE_DOCS: Readonly<Record<string, ScopeObjectDoc>> = {
         actions: ['read', 'write'],
         docsUrl: 'https://posthog.com/docs/libraries/zapier',
     },
+    wizard_run: {
+        name: 'Wizard run',
+        plural: 'Wizard runs',
+        description: 'Local and cloud runs of the setup agent in this project.',
+        group: 'Setup & data management',
+        actions: ['read'],
+    },
     workload_trust_policy: {
         name: 'Workload trust policy',
         plural: 'workload trust policies',
