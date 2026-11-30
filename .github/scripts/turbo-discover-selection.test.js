@@ -258,7 +258,9 @@ test('a product cascade gets the lowest phase that covers every file it changed'
         ],
         ['non_isolated_product', ['products/tasks/backend/tests/test_api.py', 'products/tasks/backend/facade/temporal_types.py'], 3],
         ['non_isolated_product', ['products/tasks/backend/tests/test_api.py', 'products/tasks/backend/prompts/plan.md'], 3],
-        ['non_isolated_product', ['products/tasks/backend/tests/test_api.py', 'products/tasks/skills/building-loops/SKILL.md'], 3],
+        // Only product code reads skills, so a skills file other than Python cannot reach core.
+        ['non_isolated_product', ['products/tasks/backend/tests/test_api.py', 'products/tasks/skills/building-loops/SKILL.md'], 1],
+        ['non_isolated_product', ['products/tasks/backend/tests/test_api.py', 'products/tasks/skills/x/scripts/run.py'], 3],
         ['contract_cascade', ['products/logs/backend/logic.py'], 2],
         ['contract_cascade', ['products/logs/backend/migrations/0002_add_column.py'], 2],
         ['non_isolated_product', ['products/tasks/backend/logic.py', 'products/tasks/backend/tests/test_logic.py'], 3],
@@ -738,6 +740,28 @@ test('a changed product file reaches its product whatever Turbo reports, and fro
     for (const [overrides, expected] of cases) {
         const { products, runLegacy, runLegacyReason } = decideCanvas({ affectedProducts: [], ...overrides })
         assert.deepEqual({ products, runLegacy, runLegacyReason }, expected, JSON.stringify(overrides.changedFiles))
+    }
+})
+
+// The script adds productsWithUndeclaredInputChanges to the products decideProductChange picks,
+// without setting runLegacy, so together they are the matrix.
+test('a skills file other than Python runs the suites of the products that read it, and no Django', () => {
+    const allProducts = new Set([...ALL_PRODUCTS, 'skills'])
+    const cases = [
+        [
+            'products/tasks/skills/building-loops/SKILL.md',
+            { products: [], runLegacy: false, runLegacyReason: '', readers: ['skills', 'tasks'] },
+        ],
+        // A skills script is Python that Turbo sees, and tasks is not isolated.
+        [
+            'products/tasks/skills/analyzing-task-runs/scripts/summarize.py',
+            { products: ALL_PRODUCTS, runLegacy: true, runLegacyReason: 'non_isolated_product', readers: ['tasks'] },
+        ],
+    ]
+    for (const [file, expected] of cases) {
+        const { products, runLegacy, runLegacyReason } = decideCanvas({ affectedProducts: [], changedFiles: [file] })
+        const readers = productsWithUndeclaredInputChanges([file], allProducts)
+        assert.deepEqual({ products, runLegacy, runLegacyReason, readers }, expected, file)
     }
 })
 

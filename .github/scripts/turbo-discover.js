@@ -408,11 +408,14 @@ function isProductPromptMarkdown(file) {
 // LEGACY_CHANGED for these files.
 const CORE_MARKDOWN_READ_AT_RUNTIME = ['posthog/templates/llms_txt.md']
 
-// Backend code reads a product's skills/ files at runtime, so its Markdown is input, not documentation.
-const PRODUCT_SKILLS_FILE = /^products\/[^/]+\/skills\//
+// A file in a product's skills/ directory other than Python: Markdown, templates, data. Product code
+// reads these at runtime, and no code outside products/ reads them, so core cannot reach a change
+// to one. It runs the suites of the products that read it, its own and CROSS_PRODUCT_SKILLS_READERS,
+// and never Django. Python under skills/ is code that Turbo and the selector see like any other.
+const PRODUCT_SKILLS_DATA = /^products\/[^/]+\/skills\/.+(?<!\.py)$/
 
-function isProductSkillsFile(file) {
-    return PRODUCT_SKILLS_FILE.test(file)
+function isProductSkillsData(file) {
+    return PRODUCT_SKILLS_DATA.test(file)
 }
 
 // The products whose backend reads another product's skills at runtime, with the path each one reads.
@@ -430,7 +433,7 @@ const CROSS_PRODUCT_SKILLS_READERS = [
 ]
 
 function skillsReadersOf(file) {
-    if (!isProductSkillsFile(file)) {
+    if (!isProductSkillsData(file)) {
         return []
     }
     return CROSS_PRODUCT_SKILLS_READERS.filter(({ path }) => file.startsWith(path)).map(({ reader }) => reader)
@@ -879,11 +882,15 @@ function watchedPolicyChanges(changedFiles) {
 }
 
 // A file under a product that the product's code, or core's, can run or read: anything outside
-// its frontend and test directories, other than Markdown that is not a prompt.
+// its frontend and test directories, other than Markdown that is not a prompt. Skills data is not
+// one either: productsWithUndeclaredInputChanges adds its readers apart from any core cascade.
 const NOT_PRODUCT_INPUT_DIRS = ['frontend', 'tests', 'test', '__pycache__']
 
 function isProductInputFile(file) {
-    if (productOfFile(file) === null || (file.endsWith('.md') && !isProductPromptMarkdown(file))) {
+    if (productOfFile(file) === null || isProductSkillsData(file)) {
+        return false
+    }
+    if (file.endsWith('.md') && !isProductPromptMarkdown(file)) {
         return false
     }
     const directories = file.split('/').slice(2, -1)
@@ -900,13 +907,18 @@ function isProductDataFile(file) {
 // The products (dashed names, among allProducts) that a product input or a product test input of
 // the diff sits in. Turbo's affected query sees only a product's declared backend:test inputs,
 // and a product's own turbo.json can narrow those, so it can report none of these.
+// Skills data is left out: core cannot reach it, so it must not start a product's cascade into
+// Django. The script adds its readers' suites after the cascade.
 function productsReachedByFiles(changedFiles, allProducts, repoRoot = process.cwd()) {
     const allProductSet = new Set(allProducts)
     const inputProducts = (changedFiles ?? [])
         .filter(isProductInputFile)
         .map((file) => moduleToProduct(productOfFile(file)))
         .filter((product) => allProductSet.has(product))
-    const testInputProducts = productsWithUndeclaredInputChanges(changedFiles ?? [], allProductSet)
+    const testInputProducts = productsWithUndeclaredInputChanges(
+        (changedFiles ?? []).filter((file) => !isProductSkillsData(file)),
+        allProductSet
+    )
     const links = linksToChangedFiles(changedFiles ?? [], repoRoot)
     if (links === null) {
         console.error('::warning::git ls-files failed, so a changed symlink target is unknown — reaching every product')
@@ -1899,7 +1911,7 @@ function isProductTestFile(file) {
 //   2  an isolated product's contract cascade
 //   3  a non-isolated product change, while it touches no models or migrations
 // A changed file outside products/ that the backend can read leaves the cascade unclassified,
-// because the cascade logic cannot say what it reaches. Markdown other than a prompt or a skill,
+// because the cascade logic cannot say what it reaches. Markdown other than a prompt, skills data,
 // and frontend code, cannot.
 function productCascadePhase(runLegacyReason, changedFiles) {
     if (!PRODUCT_CASCADE_REASONS.has(runLegacyReason) || !Array.isArray(changedFiles)) {
@@ -1907,8 +1919,8 @@ function productCascadePhase(runLegacyReason, changedFiles) {
     }
     const productFiles = []
     for (const file of changedFiles) {
-        const isDocumentation = /\.mdx?$/.test(file) && !isProductPromptMarkdown(file) && !isProductSkillsFile(file)
-        if (isDocumentation || file.startsWith('frontend/') || PRODUCT_FRONTEND_FILE.test(file)) {
+        const isDocumentation = /\.mdx?$/.test(file) && !isProductPromptMarkdown(file)
+        if (isDocumentation || isProductSkillsData(file) || file.startsWith('frontend/') || PRODUCT_FRONTEND_FILE.test(file)) {
             continue
         }
         if (productOfFile(file) === null) {
