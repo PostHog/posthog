@@ -153,7 +153,6 @@ function AppSession({
                                 <ViewerComputeCell
                                     key={cell.id}
                                     viewer={viewer}
-                                    revision={release.revision}
                                     cell={cell}
                                     variables={variables}
                                     saved={savedOutput}
