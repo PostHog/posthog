@@ -18,13 +18,14 @@ from products.warehouse_sources.sources.sdk import (
     detect,
 )
 from products.warehouse_sources.sources.wordpress._config import WordpressSourceConfig
-from products.warehouse_sources.sources.wordpress.settings import ENDPOINTS, INCREMENTAL_FIELDS
+from products.warehouse_sources.sources.wordpress.settings import ENDPOINTS, INCREMENTAL_FIELDS, WORDPRESS_ENDPOINTS
 from products.warehouse_sources.sources.wordpress.wordpress import (
     CREDENTIALS_REQUIRED_ERROR,
     HOST_NOT_ALLOWED_ERROR,
     HTTP_NOT_ALLOWED_ERROR,
     TLS_CERTIFICATE_ERROR,
     WordpressResumeConfig,
+    _has_credentials,
     validate_credentials as validate_wordpress_credentials,
     wordpress_source,
 )
@@ -169,6 +170,20 @@ To sync private content or authenticate, create an [Application Password](https:
             names_set = set(names)
             schemas = [s for s in schemas if s.name in names_set]
         return schemas
+
+    def get_endpoint_permissions(
+        self, config: WordpressSourceConfig, team_id: int, endpoints: list[str], api_version: str | None = None
+    ) -> dict[str, str | None]:
+        # Without credentials these tables always fail, so they start switched off.
+        has_credentials = _has_credentials(config.username, config.application_password)
+        return {
+            endpoint: CREDENTIALS_REQUIRED_ERROR
+            if not has_credentials
+            and endpoint in WORDPRESS_ENDPOINTS
+            and WORDPRESS_ENDPOINTS[endpoint].requires_credentials
+            else None
+            for endpoint in endpoints
+        }
 
     def validate_credentials(
         self,

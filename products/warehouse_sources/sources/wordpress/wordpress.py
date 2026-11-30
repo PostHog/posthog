@@ -191,6 +191,8 @@ def _build_initial_params(
         params[filter_param] = _format_incremental_value(_apply_lookback(db_incremental_field_last_value))
 
     params["orderby"] = active_field or config.stable_order_by
+    if config.edit_context:
+        params["context"] = "edit"
     params["order"] = "asc"
     return params
 
@@ -453,6 +455,8 @@ def _get_fan_out_rows(
 ) -> Iterator[Any]:
     assert config.parent_path is not None
     parent_params: dict[str, Any] = {"per_page": PARENT_PAGE_SIZE, "_fields": "id", "orderby": "id", "order": "asc"}
+    if config.edit_context:
+        parent_params["context"] = "edit"
     # A parent's revisions list is never filtered by date, so an incremental run also drops the
     # revisions older than the cutoff itself rather than re-writing every revision of an edited parent.
     child_cutoff: str | None = None

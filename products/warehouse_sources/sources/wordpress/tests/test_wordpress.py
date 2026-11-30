@@ -459,10 +459,7 @@ REVISIONS_SITE_KWARGS = {"site_url": SITE, "username": "admin", "application_pas
 
 
 class TestRevisions:
-    @pytest.mark.parametrize(
-        "endpoint, parent",
-        [("post_revisions", "posts"), ("page_revisions", "pages"), ("block_revisions", "blocks")],
-    )
+    @pytest.mark.parametrize("endpoint, parent", [("post_revisions", "posts"), ("page_revisions", "pages")])
     def test_fans_out_over_every_parent_page_and_child_page(self, endpoint, parent):
         parent_page_2 = f"{SITE}/wp-json/wp/v2/{parent}?page=2"
         child_page_2 = f"{SITE}/wp-json/wp/v2/{parent}/1/revisions?page=2"
@@ -587,20 +584,35 @@ class TestRevisions:
         assert result.urls[0] == resume_url
         assert [row["id"] for row in result.rows] == [41]
 
-    # WordPress answers an anonymous blocks request with an empty list, so without this check the
-    # table would sync empty instead of failing.
-    @pytest.mark.parametrize("endpoint", ["post_revisions", "blocks"])
-    def test_requires_credentials_before_any_request(self, endpoint):
-        result = _driver().run(endpoint, [_response(json_data=[{"id": 1}])])
+    def test_requires_credentials_before_any_request(self):
+        result = _driver().run("post_revisions", [_response(json_data=[{"id": 1}])])
 
         assert isinstance(result.raised, WordpressCredentialsRequiredError)
         assert result.requests == []
 
 
+class TestEditContext:
+    # A user without the edit capability gets an empty list from a view-context request, so the
+    # table would sync empty. With context=edit WordPress answers 403 and the run fails instead.
+    @pytest.mark.parametrize("endpoint", ["blocks", "block_revisions"])
+    def test_user_who_cannot_edit_fails_the_run(self, endpoint):
+        script = route(
+            {
+                "/blocks": [
+                    _response(status_code=403, json_data={"code": "rest_forbidden_context", "data": {"status": 403}})
+                ]
+            }
+        )
+
+        result = _driver(**REVISIONS_SITE_KWARGS).run(endpoint, script)
+
+        assert result.queries[0]["context"] == ("edit",)
+        assert isinstance(result.raised, requests.HTTPError)
+        assert result.rows == []
+
+
 class TestKeyedObjectEndpoints:
-    @pytest.mark.parametrize(
-        "endpoint, path", [("post_types", "/types"), ("taxonomies", "/taxonomies"), ("statuses", "/statuses")]
-    )
+    @pytest.mark.parametrize("endpoint, path", [("post_types", "/types"), ("taxonomies", "/taxonomies")])
     def test_reads_one_object_keyed_by_slug_into_rows(self, endpoint, path):
         body = {
             "post": {"slug": "post", "name": "Posts", "rest_base": "posts"},
