@@ -26,18 +26,6 @@
     --advent-flow-edge: var(--color-text-tertiary);
 }
 
-.AdventFlowStage > .AdventSnow {
-    z-index: 0;
-
-    .AdventSnow__flake::before {
-        background: var(--advent-ice);
-    }
-}
-
-[theme='dark'] .AdventFlowStage > .AdventSnow .AdventSnow__flake::before {
-    background: var(--advent-snow);
-}
-
 .AdventFlowStage__track {
     position: absolute;
     inset: 0;

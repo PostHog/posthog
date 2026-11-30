@@ -1,0 +1,78 @@
+@use 'sass:list';
+@use 'sass:math';
+
+.AdventFlowSnow {
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    overflow: hidden;
+    pointer-events: none;
+}
+
+.AdventFlowSnow__sheet {
+    position: absolute;
+    top: -100%;
+    height: 200%;
+}
+
+.AdventFlowSnow__tile {
+    position: absolute;
+    left: 0;
+    width: 100%;
+    height: 50%;
+}
+
+.AdventFlowSnow__tile--lower {
+    top: 50%;
+}
+
+.AdventFlowSnow__flake {
+    position: absolute;
+    aspect-ratio: 1;
+    background: var(--advent-ice);
+    border-radius: 50%;
+}
+
+[theme='dark'] .AdventFlowSnow__flake {
+    background: var(--advent-snow);
+}
+
+$sheets: (0.01, 23, 3px, 0.6), (0.02, 16, 5px, 0.8), (0.03, 11, 7px, 0.9);
+
+@for $index from 0 to list.length($sheets) {
+    $drift: list.nth(list.nth($sheets, $index + 1), 1);
+    $seconds: list.nth(list.nth($sheets, $index + 1), 2);
+    $size: list.nth(list.nth($sheets, $index + 1), 3);
+    $opacity: list.nth(list.nth($sheets, $index + 1), 4);
+
+    .AdventFlowSnow__sheet--#{$index} {
+        left: math.percentage(math.div(-$drift, 1 - $drift));
+        width: math.percentage(math.div(1, 1 - $drift));
+        animation: AdventFlowSnow__fall-#{$index} #{$seconds}s linear infinite;
+
+        .AdventFlowSnow__tile--upper {
+            left: math.percentage(-$drift);
+        }
+
+        .AdventFlowSnow__flake {
+            width: $size;
+            opacity: $opacity;
+        }
+    }
+
+    @keyframes AdventFlowSnow__fall-#{$index} {
+        from {
+            transform: translate3d(0, 0, 0);
+        }
+
+        to {
+            transform: translate3d(math.percentage($drift), 50%, 0);
+        }
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .AdventFlowSnow__sheet {
+        animation: none;
+    }
+}

@@ -13,7 +13,7 @@ const FLAKES = Array.from({ length: 42 }, (_, index) => ({
 
 export const AdventSnow = memo(function AdventSnow(): JSX.Element {
     return (
-        <div className="AdventSnow pointer-events-none absolute inset-0 overflow-hidden" aria-hidden>
+        <div className="AdventSnow pointer-events-none absolute inset-0 z-[4] overflow-hidden" aria-hidden>
             {FLAKES.map((flake, index) => (
                 <span
                     key={index}

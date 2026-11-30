@@ -583,12 +583,12 @@ describe('AdventFlowStage', () => {
 
     it('draws the snow on the stage before every door, so the doors paint over it', () => {
         renderStage({ width: 1200, height: 830 })
-        const snow = document.querySelector('[data-attr="advent-stage"] > .AdventSnow') as HTMLElement
+        const snow = document.querySelector('[data-attr="advent-stage"] > .AdventFlowSnow') as HTMLElement
         const doors = Array.from(document.querySelectorAll('button[data-attr^="advent-"]'))
 
         expect([
             snow.getAttribute('aria-hidden'),
-            snow.querySelectorAll('.AdventSnow__flake').length > 0,
+            snow.querySelectorAll('.AdventFlowSnow__flake').length > 0,
             doors.length > 0 &&
                 doors.every((door) => snow.compareDocumentPosition(door) === Node.DOCUMENT_POSITION_FOLLOWING),
         ]).toEqual(['true', true, true])

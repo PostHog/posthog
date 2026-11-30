@@ -9,13 +9,13 @@ import { adventCalendarLogic } from '../adventCalendarLogic'
 import { ADVENT_LAST_DAY } from '../adventContent'
 import { AdventDoor, AdventPoint } from '../adventGraph'
 import { adventPaletteStyle } from '../adventPalette'
-import { AdventSnow } from '../AdventSnow'
 import { useAdventStageKeys } from '../useAdventStageKeys'
 import { useAdventStageSize } from '../useAdventStageSize'
 import { AdventFlowCard } from './AdventFlowCard'
 import { AdventFlowEdges } from './AdventFlowEdges'
 import { AdventFlowFit, adventFlowOrientation } from './adventFlowFit'
 import { AdventFlowEdge, AdventFlowLayout, adventFlowLayout, AdventFlowNode } from './adventFlowLayout'
+import { AdventFlowSnow } from './AdventFlowSnow'
 import { AdventFlowExitNote, AdventFlowStep, AdventFlowStepProps } from './AdventFlowStep'
 import { useAdventFlowHover } from './useAdventFlowHover'
 import { useAdventFlowViewport } from './useAdventFlowViewport'
@@ -120,7 +120,7 @@ export function AdventFlowStage({
             style={{ ...adventPaletteStyle(), ...gridOf(fit), ...OPENING_STYLE }}
             data-attr="advent-stage"
         >
-            <AdventSnow />
+            <AdventFlowSnow />
             {zoom > 0 && (
                 <>
                     <div
