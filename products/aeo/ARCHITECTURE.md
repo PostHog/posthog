@@ -75,9 +75,9 @@ Nothing increments a counter per check, so a retried write never counts a check 
 
 - **The run's last step writes them.** `rollup_run` marks the run ended and writes its stats, after the runner writes the last check. It is a step of its own, so a parallel runner can call it once its last shard finishes. A call for a partial, retried or current run writes the same rows.
 - **`posthog_aeo_run` is the queue.** The runner enters a run as it starts. A run waits for its stats while `stats_requested_at` is later than `stats_written_at`, or when its stats were counted in another timezone than the team's.
-- **A pass that changes a run asks for its stats again**, with `request_run_stats` once its transaction commits: the reconcile for the checks it rewrites, the brand passes for each page of checks they resolve, and a topic rename for the checks it relabels. A new writer of the checks or the brand rows needs the same call.
+- **A pass that changes a run asks for its stats again**, with `request_run_stats` in the transaction that makes the change: the reconcile for the checks it rewrites, the brand passes for each page of checks they resolve, and a topic rename for the checks it relabels. The request commits or rolls back with the change, and a stats write that locks the run waits for it. A new writer of the checks or the brand rows needs the same call.
 - **The stats pass writes what waits.** `write_aeo_run_stats_task` writes the waiting runs oldest first, one transaction each, so a pass that its time limit stops resumes with the next run. The refresh starts it, like the brand and keyword passes.
-- **Past runs fill themselves.** When the oldest check's run is not in the queue, the stats pass first enters every run of the history in it.
+- **Past runs fill themselves.** When the oldest check's run is not in the queue, the first request or stats pass enters every run of the history in it. A request never enters a past run alone, so the oldest run in the queue means the whole history is in it.
 - **A long run shows its checks before it ends.** The pending-pass sweep asks again for the stats of every run that has not ended, every 10 minutes. Without a live run, such a run was stopped before its last step, and the sweep marks it ended.
 
 Sentiment is not counted here: the scorer writes it after the run, on its own queue.

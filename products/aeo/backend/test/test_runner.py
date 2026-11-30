@@ -35,6 +35,8 @@ from products.aeo.backend.models import (
     AEOCitationCheck,
     AEOKeyword,
     AEOPrompt,
+    AEORun,
+    AEORunStat,
 )
 from products.aeo.backend.runner import period_day, run_citation_checks, run_period_day, select_prompts
 from products.aeo.backend.seeding import PromptCandidate, upsert_prompts
@@ -156,6 +158,11 @@ def test_run_records_checks_and_rotates_without_a_team_scope(
     assert set(cited) == {(c.id, c.created_at) for c in checks}
     keyword_rows = AEOCheckKeyword.objects.for_team(team.id).values_list("citation_check_id", "keyword_id", "in_prompt")
     assert set(keyword_rows) == {(checks.get(prompt_text="q1?").id, keyword.id, True)}
+    # Each recorded run ends with its stats written, so a read can sum them without the checks.
+    runs = AEORun.objects.for_team(team.id)
+    assert {run.run_id for run in runs} == {c.run_id for c in checks}
+    assert all(run.ended_at and run.stats_written_at for run in runs)
+    assert sum(AEORunStat.objects.for_team(team.id).filter(brand_id__isnull=True).values_list("checks", flat=True)) == 4
 
 
 def test_a_keyword_write_that_failed_with_the_run_is_recovered_by_the_keyword_pass(team: Team) -> None:

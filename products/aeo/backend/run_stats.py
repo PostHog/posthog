@@ -23,7 +23,7 @@ from posthog.models.scoping.manager import resolve_effective_team_id
 from posthog.models.team import Team
 
 from products.aeo.backend.facade.contracts import BrandKind, BrandStatus
-from products.aeo.backend.models import AEOBrand, AEOCitationCheck, AEORun
+from products.aeo.backend.models import AEOCitationCheck, AEORun
 
 # `own_mentioned` counts what the ranking counts for the project: a citation of an own domain, or a
 # brand row of an own brand.
@@ -42,8 +42,11 @@ _WRITE_SQL = """
         WHERE check_brand.team_id = %(team_id)s AND NOT run_checks.check_failed
             AND (check_brand.mentioned OR check_brand.cited)
     ),
+    -- The brands of `catalog.own_domains`, read in this statement, after the run is locked.
     own AS (
-        SELECT DISTINCT citation_check_id AS id FROM brands WHERE brand_id = ANY(%(own_brand_ids)s::uuid[])
+        SELECT DISTINCT brands.citation_check_id AS id FROM brands
+        JOIN posthog_aeo_brand AS brand ON brand.id = brands.brand_id
+        WHERE brand.team_id = %(team_id)s AND brand.kind = %(own_kind)s AND brand.status <> %(ignored)s
     )
     INSERT INTO posthog_aeo_run_stat (id, team_id, run_id, day, engine, topic, branded, brand_id, checks, failed,
         cited, mentioned, own_mentioned, position_sum, position_count)
@@ -65,13 +68,19 @@ _WRITE_SQL = """
 
 def _stamp_requested(team_id: int, run_ids: list[str] | None = None, *, end: bool = False) -> None:
     """Stamp the runs' `stats_requested_at` with the database's clock, which `write_run_stats` compares it
-    with. `now()` would give every statement of a transaction the time the transaction began."""
+    with. `now()` would give every statement of a transaction the time the transaction began. The rows are
+    locked in one order first, so two passes that stamp the same runs never deadlock."""
     with connection.cursor() as cursor:
         cursor.execute(
             """
-            UPDATE posthog_aeo_run SET stats_requested_at = clock_timestamp(),
-                ended_at = CASE WHEN %(end)s THEN coalesce(ended_at, clock_timestamp()) ELSE ended_at END
-            WHERE team_id = %(team_id)s AND (%(run_ids)s::uuid[] IS NULL OR run_id = ANY(%(run_ids)s::uuid[]))
+            WITH locked AS (
+                SELECT run_id FROM posthog_aeo_run
+                WHERE team_id = %(team_id)s AND (%(run_ids)s::uuid[] IS NULL OR run_id = ANY(%(run_ids)s::uuid[]))
+                ORDER BY run_id FOR UPDATE
+            )
+            UPDATE posthog_aeo_run AS run SET stats_requested_at = clock_timestamp(),
+                ended_at = CASE WHEN %(end)s THEN coalesce(run.ended_at, clock_timestamp()) ELSE run.ended_at END
+            FROM locked WHERE run.run_id = locked.run_id
             """,
             {"team_id": team_id, "run_ids": run_ids, "end": end},
         )
@@ -85,18 +94,20 @@ def register_run(team_id: int, run_id: str) -> None:
 
 
 def request_run_stats(team_id: int, run_ids: Iterable[uuid.UUID | str], *, ended: bool = False) -> None:
-    """Ask for the stats of these runs once the surrounding transaction commits, so the write that reads
-    them sees the change. A run from before the queue existed is entered in it."""
-    canonical_team_id = resolve_effective_team_id(team_id)
+    """Ask for the stats of these runs. Call it in the transaction that changes their checks or brand rows:
+    the request then commits with the change, and a stats write that locks the runs waits for both."""
     wanted = sorted({str(run_id) for run_id in run_ids})
     if wanted:
-        transaction.on_commit(lambda: _request(canonical_team_id, wanted, ended=ended))
+        _request(resolve_effective_team_id(team_id), wanted, ended=ended)
 
 
 def _request(team_id: int, run_ids: list[str], *, ended: bool) -> None:
+    # A run from before the queue existed must not enter it alone, or the oldest one would read as the
+    # whole history entered, and the runs no pass named would never get stats.
+    if _undiscovered(team_id):
+        _discover(team_id)
     now = timezone.now()
-    runs = AEORun.objects.for_team(team_id, canonical=True)
-    runs.bulk_create(
+    AEORun.objects.for_team(team_id, canonical=True).bulk_create(
         [AEORun(run_id=run_id, team_id=team_id, stats_requested_at=now, ended_at=now) for run_id in run_ids],
         ignore_conflicts=True,
     )
@@ -104,9 +115,11 @@ def _request(team_id: int, run_ids: list[str], *, ended: bool) -> None:
 
 
 def request_all_run_stats(team_id: int) -> None:
-    """Ask for the stats of every run of the team, after a change that touched its whole history."""
-    canonical_team_id = resolve_effective_team_id(team_id)
-    transaction.on_commit(lambda: _stamp_requested(canonical_team_id))
+    """Ask for the stats of every run of the team, in the transaction of a change to its whole history."""
+    team_id = resolve_effective_team_id(team_id)
+    if _undiscovered(team_id):
+        _discover(team_id)
+    _stamp_requested(team_id)
 
 
 def rollup_run(team_id: int, run_id: str) -> None:
@@ -120,14 +133,6 @@ def write_run_stats(team_id: int, run_id: str) -> bool:
     """Replace the run's stats with ones counted from its checks and brand rows now. Returns False when
     the run is not in the queue."""
     team = Team.objects.only("id", "timezone").get(id=resolve_effective_team_id(team_id))
-    # The brands of `catalog.own_domains`, which the ranking counts as the project. The catalog and the
-    # reconcile ask for stats, so this module cannot import them.
-    own_brand_ids = list(
-        AEOBrand.objects.for_team(team.id, canonical=True)
-        .filter(kind=BrandKind.OWN)
-        .exclude(status=BrandStatus.IGNORED)
-        .values_list("id", flat=True)
-    )
     with transaction.atomic():
         # Two writes of one run wait for each other here, so neither inserts beside the other's rows.
         run = AEORun.objects.for_team(team.id, canonical=True).select_for_update().filter(run_id=run_id).first()
@@ -140,7 +145,13 @@ def write_run_stats(team_id: int, run_id: str) -> bool:
             cursor.execute("DELETE FROM posthog_aeo_run_stat WHERE team_id = %s AND run_id = %s", [team.id, run_id])
             cursor.execute(
                 _WRITE_SQL,
-                {"team_id": team.id, "run_id": run_id, "timezone": team.timezone, "own_brand_ids": own_brand_ids},
+                {
+                    "team_id": team.id,
+                    "run_id": run_id,
+                    "timezone": team.timezone,
+                    "own_kind": BrandKind.OWN.value,
+                    "ignored": BrandStatus.IGNORED.value,
+                },
             )
         AEORun.objects.for_team(team.id, canonical=True).filter(run_id=run_id).update(
             stats_written_at=started, stats_timezone=team.timezone

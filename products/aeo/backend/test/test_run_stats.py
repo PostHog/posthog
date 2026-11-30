@@ -1,23 +1,36 @@
 import uuid
 import datetime as dt
 
+import pytest
 from posthog.test.base import BaseTest
+from unittest.mock import patch
+
+from django.db import OperationalError
 
 from parameterized import parameterized
 
 from posthog.models.scoping import team_scope
 
+from products.aeo.backend import catalog, run_stats
 from products.aeo.backend.catalog import recompute_own_citations
-from products.aeo.backend.check_brands import enrich_check_brands
+from products.aeo.backend.check_brands import enrich_check_brands, has_stale_brands
 from products.aeo.backend.facade.contracts import CheckMode
-from products.aeo.backend.models import AEOBrand, AEOCitationCheck, AEOPrompt, AEORunStat
-from products.aeo.backend.run_stats import has_pending_run_stats, rollup_run, write_pending_run_stats
+from products.aeo.backend.models import AEOBrand, AEOCheckBrand, AEOCitationCheck, AEOPrompt, AEORun, AEORunStat
+from products.aeo.backend.run_stats import (
+    has_pending_run_stats,
+    register_run,
+    request_open_run_stats,
+    rollup_run,
+    write_pending_run_stats,
+)
 from products.aeo.backend.test.factories import create_brand, create_own_brand, store_what_the_runner_stores
+from products.aeo.backend.topics import rename_topic
 
 STAT_FIELDS = (
     "day",
     "engine",
     "topic",
+    "branded",
     "brand_id",
     "checks",
     "failed",
@@ -50,16 +63,18 @@ class TestRunStats(BaseTest):
         text: str = "acme beats rival",
         cited_urls: list[str] | None = None,
         mode: CheckMode = CheckMode.WEB_SEARCH,
+        prompt: AEOPrompt | None = None,
+        run_id: str | None = None,
     ) -> uuid.UUID:
         label = uuid.uuid4().hex
         with team_scope(self.team.pk):
-            prompt = AEOPrompt.objects.create(
+            prompt = prompt or AEOPrompt.objects.create(
                 team=self.team, prompt=f"q {label}", prompt_hash=label, prompt_source=AEOPrompt.Source.MANUAL
             )
             check = AEOCitationCheck.objects.create(
                 team=self.team,
                 prompt=prompt,
-                run_id=self.run_id,
+                run_id=run_id or self.run_id,
                 prompt_text=prompt.prompt,
                 prompt_source=prompt.prompt_source,
                 prompt_hash=prompt.prompt_hash,
@@ -84,7 +99,7 @@ class TestRunStats(BaseTest):
     def test_a_runs_stats_count_its_web_search_checks_and_brand_rows_and_a_second_write_changes_nothing(self) -> None:
         late_evening = dt.datetime(2026, 11, 10, 3, tzinfo=dt.UTC)
         afternoon = dt.datetime(2026, 11, 10, 15, tzinfo=dt.UTC)
-        self._check(at=late_evening, cited=True, position=2)
+        self._check(at=late_evening, cited=True, position=2, prompt=self._prompt("does acme track events"))
         self._check(at=afternoon, topic="pricing")
         self._check(at=afternoon, failed=True)
         self._check(at=afternoon, mode=CheckMode.NO_SEARCH)
@@ -96,42 +111,116 @@ class TestRunStats(BaseTest):
 
         nov_9, nov_10 = dt.date(2026, 11, 9), dt.date(2026, 11, 10)
         assert self._stats() == {
-            (nov_9, "exa-answer", "Pricing", None, 1, 0, 1, 1, 1, 2, 1),
-            (nov_10, "exa-answer", "pricing", None, 1, 0, 0, 1, 1, 0, 0),
-            (nov_10, "exa-answer", "Pricing", None, 1, 1, 0, 0, 0, 0, 0),
-            (nov_9, "exa-answer", "Pricing", own_brand, 0, 0, 0, 1, 0, 0, 0),
-            (nov_9, "exa-answer", "Pricing", self.rival, 0, 0, 0, 1, 0, 0, 0),
-            (nov_10, "exa-answer", "pricing", own_brand, 0, 0, 0, 1, 0, 0, 0),
-            (nov_10, "exa-answer", "pricing", self.rival, 0, 0, 0, 1, 0, 0, 0),
+            (nov_9, "exa-answer", "Pricing", True, None, 1, 0, 1, 1, 1, 2, 1),
+            (nov_10, "exa-answer", "pricing", False, None, 1, 0, 0, 1, 1, 0, 0),
+            (nov_10, "exa-answer", "Pricing", False, None, 1, 1, 0, 0, 0, 0, 0),
+            (nov_9, "exa-answer", "Pricing", True, own_brand, 0, 0, 0, 1, 0, 0, 0),
+            (nov_9, "exa-answer", "Pricing", True, self.rival, 0, 0, 0, 1, 0, 0, 0),
+            (nov_10, "exa-answer", "pricing", False, own_brand, 0, 0, 0, 1, 0, 0, 0),
+            (nov_10, "exa-answer", "pricing", False, self.rival, 0, 0, 0, 1, 0, 0, 0),
         }
         assert not has_pending_run_stats(self.team.pk)
 
-    @parameterized.expand([("brand_pass",), ("reconcile",)])
-    def test_a_pass_that_changes_a_runs_checks_asks_for_its_stats_again(self, change: str) -> None:
+    def _prompt(self, text: str, topic: str = "Pricing") -> AEOPrompt:
+        with team_scope(self.team.pk):
+            return AEOPrompt.objects.create(
+                team=self.team, prompt=text, prompt_hash=text, prompt_source=AEOPrompt.Source.MANUAL, topic=topic
+            )
+
+    def _newco_check(self) -> None:
         self._check(
             at=dt.datetime(2026, 11, 10, 15, tzinfo=dt.UTC),
             text="newco beats rival",
-            cited_urls=["https://newco.example/pricing"],
+            cited_urls=["https://newco.com/pricing"],
+            prompt=self._prompt("is newco any good"),
         )
-        with self.captureOnCommitCallbacks(execute=True):
-            rollup_run(self.team.pk, self.run_id)
+        rollup_run(self.team.pk, self.run_id)
 
-        with self.captureOnCommitCallbacks(execute=True):
-            if change == "brand_pass":
-                newco = create_brand(self.team, "newco")
-                enrich_check_brands(self.team.pk)
-            else:
-                create_own_brand(self.team, "newco.example")
-                recompute_own_citations(self.team.pk)
+    @parameterized.expand([("brand_pass",), ("reconcile",), ("topic_rename",)])
+    def test_a_pass_that_changes_a_runs_checks_asks_for_its_stats_again(self, change: str) -> None:
+        self._newco_check()
+
+        if change == "brand_pass":
+            newco = create_brand(self.team, "newco")
+            enrich_check_brands(self.team.pk)
+        elif change == "reconcile":
+            create_own_brand(self.team, "newco.com")
+            recompute_own_citations(self.team.pk)
+        else:
+            rename_topic(self.team.pk, "Pricing", "Cost")
         assert has_pending_run_stats(self.team.pk)
         write_pending_run_stats(self.team.pk)
 
         stats = AEORunStat.objects.for_team(self.team.pk)
         if change == "brand_pass":
             assert stats.filter(brand_id=newco, mentioned=1).exists()
+        elif change == "reconcile":
+            row = stats.get(brand_id__isnull=True)
+            assert (row.cited, row.branded) == (1, True)
         else:
-            assert stats.get(brand_id__isnull=True).cited == 1
+            assert set(stats.values_list("topic", flat=True)) == {"Cost"}
         assert not has_pending_run_stats(self.team.pk)
+
+    def test_a_stats_write_right_after_the_reconcile_asks_sees_the_new_branded_split(self) -> None:
+        self._newco_check()
+        create_own_brand(self.team, "newco.com")
+        real_request, real_request_all = catalog.request_run_stats, catalog.request_all_run_stats
+
+        # A stats write that starts the moment the reconcile asks, as the stats pass or a run's last step can.
+        def request_then_write(team_id: int, run_ids) -> None:
+            real_request(team_id, list(run_ids))
+            write_pending_run_stats(team_id)
+
+        def request_all_then_write(team_id: int) -> None:
+            real_request_all(team_id)
+            write_pending_run_stats(team_id)
+
+        with (
+            patch.object(catalog, "request_run_stats", side_effect=request_then_write),
+            patch.object(catalog, "request_all_run_stats", side_effect=request_all_then_write),
+        ):
+            recompute_own_citations(self.team.pk)
+        write_pending_run_stats(self.team.pk)
+
+        assert AEORunStat.objects.for_team(self.team.pk).get(brand_id__isnull=True).branded is True
+
+    def test_a_brand_page_whose_stats_request_fails_is_not_committed(self) -> None:
+        self._newco_check()
+        newco = create_brand(self.team, "newco")
+
+        with (
+            patch.object(run_stats, "_stamp_requested", side_effect=OperationalError("connection lost")),
+            pytest.raises(OperationalError),
+        ):
+            enrich_check_brands(self.team.pk)
+
+        assert not AEOCheckBrand.objects.for_team(self.team.pk).filter(brand_id=newco).exists()
+        assert has_stale_brands(self.team.pk)
+
+    def test_a_pass_before_the_first_stats_pass_leaves_no_past_run_without_stats(self) -> None:
+        # The oldest run is the one the brand pass names, and the newer one has nothing for it to match.
+        self._check(at=dt.datetime(2026, 11, 1, 15, tzinfo=dt.UTC), text="newco beats rival")
+        untouched = str(uuid.uuid4())
+        self._check(at=dt.datetime(2026, 11, 8, 15, tzinfo=dt.UTC), text="nothing to see", run_id=untouched)
+
+        create_brand(self.team, "newco")
+        enrich_check_brands(self.team.pk)
+        write_pending_run_stats(self.team.pk)
+
+        assert AEORunStat.objects.for_team(self.team.pk).filter(run_id=untouched).exists()
+
+    def test_a_run_stopped_before_its_last_step_is_closed_and_gets_its_stats(self) -> None:
+        register_run(self.team.pk, self.run_id)
+        self._check(at=dt.datetime(2026, 11, 10, 15, tzinfo=dt.UTC))
+
+        request_open_run_stats(self.team.pk, run_live=True)
+        assert AEORun.objects.for_team(self.team.pk).get(run_id=self.run_id).ended_at is None
+
+        request_open_run_stats(self.team.pk, run_live=False)
+        write_pending_run_stats(self.team.pk)
+
+        assert AEORun.objects.for_team(self.team.pk).get(run_id=self.run_id).ended_at is not None
+        assert AEORunStat.objects.for_team(self.team.pk).get(brand_id__isnull=True).checks == 1
 
     def test_runs_from_before_the_queue_get_their_stats_and_get_them_again_in_a_new_timezone(self) -> None:
         self._check(at=dt.datetime(2026, 11, 10, 3, tzinfo=dt.UTC))

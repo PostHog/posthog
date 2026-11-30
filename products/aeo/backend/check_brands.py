@@ -654,8 +654,9 @@ def _resolve(
     team_id = None
     for page in _pages(checks):
         team_id = page.checks[0].team_id
-        written += write_check_brands(page.checks, matcher, brand_ids=brand_ids)
-        request_run_stats(team_id, {check.run_id for check in page.checks})
+        with transaction.atomic():
+            written += write_check_brands(page.checks, matcher, brand_ids=brand_ids)
+            request_run_stats(team_id, {check.run_id for check in page.checks})
         read += len(page.checks)
     if team_id is not None:
         bump_data_version_on_commit(team_id)
