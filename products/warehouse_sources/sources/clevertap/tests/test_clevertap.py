@@ -5,7 +5,12 @@ import time_machine
 
 from products.warehouse_sources.sources.clevertap._config import ClevertapSourceConfig
 from products.warehouse_sources.sources.clevertap.clevertap import ClevertapResumeConfig
-from products.warehouse_sources.sources.clevertap.settings import CURSOR_ERROR, EXPORT_ERROR
+from products.warehouse_sources.sources.clevertap.settings import (
+    CATALOG_NOT_FOUND_ERROR,
+    CATALOG_REQUEST_ERROR,
+    CURSOR_ERROR,
+    EXPORT_ERROR,
+)
 from products.warehouse_sources.sources.clevertap.source import ClevertapSource
 from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver
 
@@ -283,7 +288,8 @@ def test_catalogs_page_from_zero_until_the_total_pages() -> None:
     ("first", "raised"),
     [
         ({"status": "fail", "error": "Too many requests"}, None),
-        ({"status": "fail", "error": "Unexpected failure"}, "Required data_selector 'content' matched nothing"),
+        ({"status": "fail", "error": "Unexpected failure"}, CATALOG_REQUEST_ERROR),
+        ({"status": "success"}, "Required data_selector 'content' matched nothing"),
     ],
 )
 @time_machine.travel("2024-04-04T12:00:00Z", tick=False)
@@ -340,7 +346,7 @@ SKU_2 = {"identity": "SKU-2", "catalog_id": 7}
             [],
         ),
         (
-            ClevertapResumeConfig(cursor=None, catalog_id=6, catalog_created_at=200, page=3),
+            ClevertapResumeConfig(cursor=None, catalog_id=6, catalog_index=1, page=3),
             [("/v2/catalogs/8/products", "0"), ("/v2/catalogs/9/products", "0")],
             [],
         ),
@@ -372,4 +378,12 @@ def test_catalog_products_fan_out_over_catalogs_and_resume_inside_a_catalog(
     assert [(request.path, request.param("page")) for request in result.requests[1:]] == expected_requests
     assert {request.param("sortBy") for request in result.requests[1:]} == {"identity"}
     assert result.rows == expected_rows
-    assert result.committed_states[-1] == ClevertapResumeConfig(cursor=None, catalog_id=9, catalog_created_at=300)
+    assert result.committed_states[-1] == ClevertapResumeConfig(cursor=None, catalog_id=9, catalog_index=2)
+
+
+@time_machine.travel("2024-04-04T12:00:00Z", tick=False)
+def test_catalog_products_fail_when_every_catalog_returns_404() -> None:
+    not_found = ScriptedResponse(status=404, body=b"The specified catalog does not exist.")
+    result = driver().run("catalog_products", [CATALOG_LIST, not_found, not_found, not_found])
+    assert str(result.raised) == CATALOG_NOT_FOUND_ERROR
+    assert result.rows == []

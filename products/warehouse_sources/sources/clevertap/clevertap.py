@@ -1,6 +1,7 @@
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
+from urllib.parse import quote
 
 from requests import Request, Response
 
@@ -9,6 +10,7 @@ from products.warehouse_sources.sources.clevertap.settings import (
     CAMPAIGN_REPORT_RESPONSE_ACTIONS,
     CAMPAIGN_WINDOW_DAYS,
     CAMPAIGNS_PATH,
+    CATALOG_NOT_FOUND_ERROR,
     CATALOG_PAGE_SIZE,
     CATALOG_PRODUCT_RESPONSE_ACTIONS,
     CATALOG_RESPONSE_ACTIONS,
@@ -51,7 +53,7 @@ class ClevertapResumeConfig:
     window_from: str | None = None
     campaign_id: int | None = None
     catalog_id: int | None = None
-    catalog_created_at: int | None = None
+    catalog_index: int | None = None
 
 
 class ClevertapPaginator(BasePaginator):
@@ -371,15 +373,10 @@ def _catalogs_to_resume(
         if resume.page is None:
             return catalogs[index + 1 :], 0
         return catalogs[index:], resume.page
-    # The catalog was deleted: continue from its place in the createdTs order.
-    created_at = resume.catalog_created_at
-    if created_at is None:
+    # The catalog was deleted. New catalogs sort last by createdTs, so the next catalog now holds its index.
+    if resume.catalog_index is None:
         return catalogs, 0
-    return [
-        catalog
-        for catalog in catalogs
-        if not isinstance(catalog.get("createdAt"), int) or catalog["createdAt"] >= created_at
-    ], 0
+    return catalogs[resume.catalog_index :], 0
 
 
 def iter_catalog_products(
@@ -403,32 +400,32 @@ def iter_catalog_products(
             catalogs += [catalog for catalog in page if isinstance(catalog, dict) and "id" in catalog]
             manager.safe_point()
 
-        start_page = 0
+        first_index, start_page = 0, 0
         if resume is not None and resume.catalog_id is not None:
-            catalogs, start_page = _catalogs_to_resume(catalogs, resume)
+            remaining, start_page = _catalogs_to_resume(catalogs, resume)
+            first_index = len(catalogs) - len(remaining)
+            catalogs = remaining
 
-        for catalog in catalogs:
+        not_found = 0
+        for index, catalog in enumerate(catalogs, start=first_index):
             catalog_id = catalog["id"]
-            created_at = catalog.get("createdAt") if isinstance(catalog.get("createdAt"), int) else None
             manager.save_state(
-                ClevertapResumeConfig(
-                    cursor=None, catalog_id=catalog_id, catalog_created_at=created_at, page=start_page
-                )
+                ClevertapResumeConfig(cursor=None, catalog_id=catalog_id, catalog_index=index, page=start_page)
             )
+            answered = False
 
             def stage(
-                state: dict[str, Any] | None,
-                has_next_page: bool,
-                catalog_id: int = catalog_id,
-                created_at: int | None = created_at,
+                state: dict[str, Any] | None, has_next_page: bool, catalog_id: int = catalog_id, index: int = index
             ) -> None:
+                nonlocal answered
+                answered = True
                 page = state.get("page") if state is not None and has_next_page else None
                 manager.save_state(
-                    ClevertapResumeConfig(cursor=None, catalog_id=catalog_id, catalog_created_at=created_at, page=page)
+                    ClevertapResumeConfig(cursor=None, catalog_id=catalog_id, catalog_index=index, page=page)
                 )
 
             for page in client.paginate(
-                path=ENDPOINTS["catalog_products"].path.format(catalog_id=catalog_id),
+                path=ENDPOINTS["catalog_products"].path.format(catalog_id=quote(str(catalog_id), safe="")),
                 # identity is unique in a catalog, so pages do not split rows that share a timestamp.
                 params=catalog_list_params("identity"),
                 paginator=catalog_paginator(),
@@ -443,8 +440,12 @@ def iter_catalog_products(
                     yield rows
                 else:
                     manager.safe_point()
+            # A 404 means the catalog was deleted after the list was read. A 404 for every catalog is a real failure.
+            not_found += not answered
             start_page = 0
             manager.safe_point()
+        if catalogs and not_found == len(catalogs):
+            raise ValueError(CATALOG_NOT_FOUND_ERROR)
     finally:
         client.session.close()
 

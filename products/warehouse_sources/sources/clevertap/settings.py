@@ -19,6 +19,8 @@ CURSOR_ERROR = "CleverTap export cursor expired or became invalid. Reset the tab
 EXPORT_ERROR = "CleverTap rejected the export. Check the event name, date range, and API access."
 REPORT_ERROR = "CleverTap rejected the request. Check the start date and API access."
 CATALOG_ERROR = "CleverTap catalog access is unavailable. Check the credentials and that product catalogs are enabled."
+CATALOG_REQUEST_ERROR = "CleverTap rejected the catalog request. Check the API access."
+CATALOG_NOT_FOUND_ERROR = "CleverTap returned no product list for any catalog. Check the region and API access."
 EXCLUDED_EVENTS = {
     "Notification Sent",
     "Notification Bounce",
@@ -150,6 +152,8 @@ CATALOG_RESPONSE_ACTIONS: list[ResponseAction] = [
     {"status_code": 401, "action": "raise", "message": CATALOG_ERROR},
     {"status_code": 403, "action": "raise", "message": CATALOG_ERROR},
     *RETRY_ACTIONS,
+    *CREDENTIAL_ACTIONS,
+    {"json_field": "status", "json_values": ["fail"], "action": "raise", "message": CATALOG_REQUEST_ERROR},
 ]
 # A catalog can be deleted between the catalog list and its product list.
 CATALOG_PRODUCT_RESPONSE_ACTIONS: list[ResponseAction] = [

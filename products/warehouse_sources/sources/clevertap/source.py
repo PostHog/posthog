@@ -12,6 +12,8 @@ from products.warehouse_sources.sources.clevertap.clevertap import (
 from products.warehouse_sources.sources.clevertap.settings import (
     AUTH_ERROR,
     CATALOG_ERROR,
+    CATALOG_NOT_FOUND_ERROR,
+    CATALOG_REQUEST_ERROR,
     CURSOR_ERROR,
     ENDPOINTS,
     EXPORT_ERROR,
@@ -199,6 +201,8 @@ class ClevertapSource(ResumableSource[ClevertapSourceConfig, ClevertapResumeConf
             "403 Client Error": PERMISSION_ERROR,
             AUTH_ERROR: AUTH_ERROR,
             CATALOG_ERROR: CATALOG_ERROR,
+            CATALOG_NOT_FOUND_ERROR: CATALOG_NOT_FOUND_ERROR,
+            CATALOG_REQUEST_ERROR: CATALOG_REQUEST_ERROR,
             PERMISSION_ERROR: PERMISSION_ERROR,
             CURSOR_ERROR: CURSOR_ERROR,
             EXPORT_ERROR: EXPORT_ERROR,
