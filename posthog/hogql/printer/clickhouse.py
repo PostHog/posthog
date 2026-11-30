@@ -1145,6 +1145,19 @@ class ClickHousePrinter(BasePrinter):
         right_type = node.right.type.resolve_constant_type(self.context)
         return isinstance(left_type, ast.DecimalType) and isinstance(right_type, ast.DecimalType)
 
+    @staticmethod
+    def _check_type_name_arg(function_name: str, position: str, type_arg: ast.Expr) -> None:
+        # Only literals are checked: ClickHouse also accepts expressions that it folds to a constant string.
+        if (
+            isinstance(type_arg, ast.Constant)
+            and isinstance(type_arg.value, str)
+            and not looks_like_clickhouse_type_name(type_arg.value)
+        ):
+            raise QueryError(
+                f"The {position} argument of {function_name} must be a ClickHouse data type, such as 'String' or "
+                f"'Array(Int64)'. '{type_arg.value}' is not a data type."
+            )
+
     def visit_call(self, node: ast.Call):
         if is_decision_call(node.name):
             raise QueryError(f"{node.name} must run through the HogQL query executor. It cannot be embedded in SQL.")
@@ -1180,19 +1193,6 @@ class ClickHousePrinter(BasePrinter):
             self._check_type_name_arg(node.name, "first", node.args[0])
 
         return super().visit_call(node)
-
-    @staticmethod
-    def _check_type_name_arg(function_name: str, position: str, type_arg: ast.Expr) -> None:
-        if not isinstance(type_arg, ast.Constant) or not isinstance(type_arg.value, str):
-            raise QueryError(
-                f"The {position} argument of {function_name} must be a constant string with a ClickHouse data type, "
-                f"such as 'String' or 'Array(Int64)'."
-            )
-        if not looks_like_clickhouse_type_name(type_arg.value):
-            raise QueryError(
-                f"The {position} argument of {function_name} must be a ClickHouse data type, such as 'String' or "
-                f"'Array(Int64)'. '{type_arg.value}' is not a data type."
-            )
 
     def visit_array_slice(self, node: ast.ArraySlice):
         array_str = self.visit(node.array)

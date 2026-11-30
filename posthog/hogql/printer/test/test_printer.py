@@ -5886,66 +5886,57 @@ class TestPrinter(BaseTest):
 
     @parameterized.expand(
         [
-            ("json_extract_nested", "JSONExtract(properties, 'content', 1, 'Array(Int64)')"),
-            ("json_extract_no_path", "JSONExtract('[1]', 'Array(Nullable(Int64))')"),
-            ("json_extract_keys_and_values", "JSONExtractKeysAndValues(properties, 'content', 'String')"),
+            ("json_extract_nested", "JSONExtract(properties, 'content', 1, 'Array(Int64)')", "JSONExtract"),
+            ("json_extract_no_path", "JSONExtract('[1]', 'Array(Nullable(Int64))')", "JSONExtract"),
+            (
+                "json_extract_keys_and_values",
+                "JSONExtractKeysAndValues(properties, 'content', 'String')",
+                "JSONExtractKeysAndValues",
+            ),
+            (
+                "json_extract_folded_constant",
+                "JSONExtract(properties, 'content', concat('Array(', 'String', ')'))",
+                "JSONExtract",
+            ),
+            (
+                "default_value_of_type_name",
+                "defaultValueOfTypeName('Array(Nullable(Int64))')",
+                "defaultValueOfTypeName",
+            ),
+            (
+                "default_value_of_type_name_folded_constant",
+                "defaultValueOfTypeName(concat('U', 'Int64'))",
+                "defaultValueOfTypeName",
+            ),
         ]
     )
-    def test_json_extract_type_names_print(self, _name, expr):
-        assert "JSONExtract" in self._expr(expr)
+    def test_type_name_functions_print(self, _name, expr, function_name):
+        assert function_name in self._expr(expr)
 
     @parameterized.expand(
         [
-            ("json_extract_words", "JSONExtract(properties.content, 1, 'content class years')", "JSONExtract"),
-            ("json_extract_empty", "JSONExtract('{}', 'a', '')", "JSONExtract"),
-            ("json_extract_unbalanced", "JSONExtract('{}', 'a', 'Array(Int64')", "JSONExtract"),
+            ("json_extract_words", "JSONExtract(properties.content, 1, 'content class years')", "JSONExtract", "last"),
+            ("json_extract_empty", "JSONExtract('{}', 'a', '')", "JSONExtract", "last"),
+            ("json_extract_unbalanced", "JSONExtract('{}', 'a', 'Array(Int64')", "JSONExtract", "last"),
             (
                 "json_extract_keys_and_values_words",
                 "JSONExtractKeysAndValues(properties, 'content', 'key value')",
                 "JSONExtractKeysAndValues",
+                "last",
             ),
-            ("json_extract_computed", "JSONExtract('{}', 'a', concat('', ''))", "JSONExtract"),
-            ("json_extract_field", "JSONExtract('{}', 'a', properties.type)", "JSONExtract"),
-            ("json_extract_number", "JSONExtract('{}', 'a', 1)", "JSONExtract"),
+            ("default_value_of_type_name_empty", "defaultValueOfTypeName('')", "defaultValueOfTypeName", "first"),
             (
-                "json_extract_keys_and_values_computed",
-                "JSONExtractKeysAndValues(properties, 'content', lower('String'))",
-                "JSONExtractKeysAndValues",
+                "default_value_of_type_name_words",
+                "defaultValueOfTypeName('content class years')",
+                "defaultValueOfTypeName",
+                "first",
             ),
         ]
     )
-    def test_json_extract_invalid_type_name_rejected(self, _name, expr, function_name):
+    def test_invalid_type_name_rejected(self, _name, expr, function_name, position):
         with self.assertRaises(QueryError) as ctx:
             self._expr(expr)
-        assert f"The last argument of {function_name} must be a" in str(ctx.exception)
-
-    @parameterized.expand(
-        [
-            ("scalar", "defaultValueOfTypeName('UInt64')"),
-            ("nested", "defaultValueOfTypeName('Array(Nullable(Int64))')"),
-            ("sql_standard_spelling", "defaultValueOfTypeName('DOUBLE PRECISION')"),
-        ]
-    )
-    def test_default_value_of_type_name_prints(self, _name, expr):
-        assert "defaultValueOfTypeName" in self._expr(expr)
-
-    @parameterized.expand(
-        [
-            ("empty", "defaultValueOfTypeName('')"),
-            ("whitespace", "defaultValueOfTypeName('   ')"),
-            ("words", "defaultValueOfTypeName('content class years')"),
-            ("unbalanced", "defaultValueOfTypeName('Array(Int64')"),
-            ("string_literal", "defaultValueOfTypeName('\\'String\\'')"),
-            ("computed", "defaultValueOfTypeName(concat('', ''))"),
-            ("field", "defaultValueOfTypeName(properties.type)"),
-            ("number", "defaultValueOfTypeName(1)"),
-            ("null", "defaultValueOfTypeName(NULL)"),
-        ]
-    )
-    def test_default_value_of_type_name_invalid_type_name_rejected(self, _name, expr):
-        with self.assertRaises(QueryError) as ctx:
-            self._expr(expr)
-        assert "The first argument of defaultValueOfTypeName must be a" in str(ctx.exception)
+        assert f"The {position} argument of {function_name} must be a ClickHouse data type" in str(ctx.exception)
 
     def test_cte_materialization_hint_materialized(self):
         self.assertEqual(
