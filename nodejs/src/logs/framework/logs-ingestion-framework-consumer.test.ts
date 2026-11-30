@@ -10,7 +10,7 @@ import { SingleIngestionOutput } from '~/common/outputs/single-ingestion-output'
 import { UsageRecordBatch } from '~/common/usage-ingestion/usage-record-batch'
 import { DependencyUnavailableError } from '~/common/utils/db/error'
 import { closeHub, createHub } from '~/common/utils/db/hub'
-import { createTeam, createTestTeamFixture, getTeam } from '~/tests/helpers/sql'
+import { createTeam, createTestTeamFixture, getTeam, insertRow } from '~/tests/helpers/sql'
 import { Hub, Team } from '~/types'
 
 import { getDefaultTracesIngestionConsumerConfig } from '../config'
@@ -20,6 +20,7 @@ import { DEFAULT_LOGS_RETENTION_DAYS, LogsIngestionConsumer, logMessageDlqCounte
 import { LOGS_DLQ_OUTPUT, LOGS_OUTPUT, LogsDlqOutput, LogsOutput } from '../outputs/outputs'
 import { DEFAULT_TRACES_RETENTION_DAYS } from '../retention/tracing-config-cache'
 import { compileRuleSet } from '../sampling/compile-rules'
+import { SecretKeyTeams } from '../secret-key-teams'
 import { TracesIngestionConsumer } from '../traces-ingestion-consumer'
 import { createLogsIngestionConsumer, createTracesIngestionConsumer } from './create-consumer'
 import { LogsIngestionFrameworkConsumer } from './logs-ingestion-framework-consumer'
@@ -257,6 +258,67 @@ describe('LogsIngestionFrameworkConsumer', () => {
         expect(a.messages.map((m) => m.teamId)).toEqual([team.id, team.id])
         expect(b.messages.map((m) => m.teamId)).toEqual([team2.id])
         expect(producedTo(KAFKA_LOGS_CLICKHOUSE)).toHaveLength(3)
+    })
+
+    describe('a project secret API key as the token', () => {
+        const startWithKeyLookup = async (): Promise<void> => {
+            await consumer.stop()
+            consumer = withoutKafka(
+                new LogsIngestionFrameworkConsumer(hub, {
+                    ...consumerDeps(),
+                    secretKeyTeams: new SecretKeyTeams(hub.postgres, hub.teamManager),
+                })
+            )
+            await consumer.start()
+        }
+
+        it.each([
+            ['accepts a key with the logs:write scope', '{logs:read,logs:write}', true, true],
+            ['drops a key without the logs:write scope', '{logs:read}', true, false],
+            ['drops a key with no row', null, true, false],
+            ['drops a key on a consumer with no key lookup', '{logs:write}', false, false],
+        ])('%s', async (_, scopes, hasKeyLookup, accepted) => {
+            const digest = `sha256$key_of_team_${team.id}`
+            if (scopes) {
+                await insertRow(hub.postgres, 'posthog_projectsecretapikey', {
+                    id: `key_of_team_${team.id}`,
+                    team_id: team.id,
+                    label: 'logs',
+                    secure_value: digest,
+                    scopes,
+                    created_at: new Date().toISOString(),
+                })
+            }
+            if (hasKeyLookup) {
+                await startWithKeyLookup()
+            }
+            const record = jest.spyOn((consumer as any).unknownTokens, 'record')
+
+            await processAndWait(await createKafkaMessages(1, { token: digest, 'auth-type': 'from_sender' }))
+
+            expect(producedTo(KAFKA_LOGS_CLICKHOUSE).map((message) => message.headers)).toEqual(
+                accepted
+                    ? [
+                          expect.objectContaining({
+                              token: team.api_token,
+                              team_id: team.id.toString(),
+                              'auth-type': 'secret_key',
+                          }),
+                      ]
+                    : []
+            )
+            expect(record).not.toHaveBeenCalled()
+        })
+
+        it('sets no auth-type header for a public token', async () => {
+            await startWithKeyLookup()
+
+            await processAndWait(await createKafkaMessages(1, { token: team.api_token, 'auth-type': 'secret_key' }))
+
+            const produced = producedTo(KAFKA_LOGS_CLICKHOUSE)
+            expect(produced).toHaveLength(1)
+            expect(produced[0].headers).not.toHaveProperty('auth-type')
+        })
     })
 
     describe('logs produce errors', () => {

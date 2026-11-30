@@ -229,6 +229,7 @@ describe('LogsIngestionConsumer', () => {
                 | 'logsTransformer'
                 | 'patternMessageKeysCache'
                 | 'internalSourcePolicies'
+                | 'secretKeyTeams'
             >
         > = {}
     ) => {
@@ -480,6 +481,54 @@ describe('LogsIngestionConsumer', () => {
             expect(getProducedKafkaMessages()).toHaveLength(0)
             expect(record).toHaveBeenCalledTimes(1)
             expect(record).toHaveBeenCalledWith('phc_belongs_to_no_team')
+        })
+
+        it.each([
+            ['accepts the digest of a secret key that has a team', true, true],
+            ['drops the digest of a secret key that has no team', true, false],
+            ['drops a digest on a consumer with no key lookup', false, false],
+        ])('%s', async (_, hasKeyLookup, hasTeam) => {
+            if (hasKeyLookup) {
+                await consumer.stop()
+                consumer = await createLogsIngestionConsumer(
+                    hub,
+                    {},
+                    { secretKeyTeams: { getTeam: () => Promise.resolve(hasTeam ? team : null) } }
+                )
+            }
+            const record = jest.spyOn((consumer as any).unknownTokens, 'record')
+            const messages = await createKafkaMessages([createLogMessage()], {
+                token: 'sha256$example',
+                'auth-type': 'from_sender',
+            })
+
+            await waitForBackgroundTasks(consumer.processKafkaBatch(messages))
+
+            expect(getProducedKafkaMessages().map((message) => message.headers)).toEqual(
+                hasTeam
+                    ? [
+                          expect.objectContaining({
+                              token: team.api_token,
+                              team_id: team.id.toString(),
+                              'auth-type': 'secret_key',
+                          }),
+                      ]
+                    : []
+            )
+            expect(record).not.toHaveBeenCalled()
+        })
+
+        it('sets no auth-type header for a public token', async () => {
+            const messages = await createKafkaMessages([createLogMessage()], {
+                token: team.api_token,
+                'auth-type': 'secret_key',
+            })
+
+            await waitForBackgroundTasks(consumer.processKafkaBatch(messages))
+
+            const produced = getProducedKafkaMessages()
+            expect(produced).toHaveLength(1)
+            expect(produced[0].headers).not.toHaveProperty('auth-type')
         })
 
         it('should drop messages when team lookup fails and record unknown team_id', async () => {
