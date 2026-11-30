@@ -39,6 +39,7 @@ from products.logs.backend.presentation.filter_group_validation import (
     filter_group_depth,
     filter_group_has_oversized_value,
     filter_group_leaf_value_count,
+    filter_group_matcher_error,
     filter_group_node_count,
 )
 
@@ -81,7 +82,7 @@ def retention_filter_group_error(filter_group: Any) -> str | None:
         return f"filter_group has too many filter values (max {MAX_FILTER_GROUP_LEAF_VALUES} across all filters)."
     if filter_group_has_oversized_value(filter_group):
         return f"filter_group contains a value longer than {MAX_FILTER_GROUP_VALUE_LENGTH} characters."
-    return None
+    return filter_group_matcher_error(filter_group)
 
 
 class LogsRetentionRuleSerializer(serializers.ModelSerializer):

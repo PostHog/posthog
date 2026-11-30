@@ -29,6 +29,7 @@ from products.logs.backend.presentation.filter_group_validation import (
     MAX_FILTER_GROUP_NODES,
     filter_group_depth,
     filter_group_has_empty_group,
+    filter_group_matcher_error,
     filter_group_node_count,
 )
 
@@ -270,6 +271,9 @@ class LogsSamplingRuleSerializer(serializers.ModelSerializer):
                     }
                 }
             )
+        matcher_error = filter_group_matcher_error(filter_group)
+        if matcher_error:
+            raise ValidationError({"config": {"filter_group": matcher_error}})
 
     def validate_scope_attribute_filters(self, value: Any) -> Any:
         if not isinstance(value, list):

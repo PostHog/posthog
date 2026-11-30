@@ -184,6 +184,20 @@ class TestLogsSamplingRulesAPI(APIBaseTest):
         ("invalid_logical_operator", {"type": "XOR", "values": []}),
         ("values_is_not_list", {"type": "AND", "values": "oops"}),
         ("inner_group_is_list", {"type": "AND", "values": [[{"key": "x"}]]}),
+        (
+            "re2_incompatible_regex",
+            {
+                "type": "AND",
+                "values": [
+                    {
+                        "type": "AND",
+                        "values": [
+                            {"key": "message", "type": "log_attribute", "operator": "regex", "value": r"(?<=token=)\S+"}
+                        ],
+                    }
+                ],
+            },
+        ),
     ]
 
     @parameterized.expand([(label, payload) for label, payload in MALFORMED_FILTER_GROUPS])
@@ -194,7 +208,7 @@ class TestLogsSamplingRulesAPI(APIBaseTest):
             format="json",
         )
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
-        # The error attaches under config → filter_group; precise message comes from Pydantic.
+        # The error attaches under config → filter_group.
         body = response.json()
         assert "filter_group" in str(body), body
 

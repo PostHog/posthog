@@ -40,6 +40,7 @@ from products.logs.backend.presentation.filter_group_validation import (
     filter_group_has_empty_group,
     filter_group_has_oversized_value,
     filter_group_leaf_value_count,
+    filter_group_matcher_error,
     filter_group_node_count,
 )
 
@@ -237,6 +238,9 @@ class LogsMetricRuleSerializer(serializers.ModelSerializer):
                 "Every group in filter_group must contain at least one filter — an empty group never matches, "
                 "so the rule would never produce data points. Omit filter_group to match all logs."
             )
+        matcher_error = filter_group_matcher_error(value)
+        if matcher_error:
+            raise ValidationError(matcher_error)
         return value
 
     def _effective_source(self) -> str:

@@ -179,6 +179,28 @@ class TestLogsRetentionRulesAPI(APIBaseTest):
             ("missing_filter_group", {"retention_days": 14}),
             ("malformed_filter_group", {"retention_days": 14, "filter_group": ["not", "an", "object"]}),
             (
+                "re2_incompatible_regex",
+                {
+                    "retention_days": 14,
+                    "filter_group": {
+                        "type": "AND",
+                        "values": [
+                            {
+                                "type": "AND",
+                                "values": [
+                                    {
+                                        "key": "message",
+                                        "type": "log_attribute",
+                                        "operator": "regex",
+                                        "value": r"(?<=token=)\S+",
+                                    }
+                                ],
+                            }
+                        ],
+                    },
+                },
+            ),
+            (
                 "oversized_leaf_value",
                 {
                     "retention_days": 14,
