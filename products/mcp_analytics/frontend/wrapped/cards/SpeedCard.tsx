@@ -12,8 +12,8 @@ export function SpeedCard({ card }: { card: MCPWrappedSpeedCardApi }): JSX.Eleme
     return (
         <WrappedCard cardKey="speed" kicker="Response times" theme={SPEED_THEMES[speedTier(card.p95_duration_ms)]}>
             <div className="MCPWrapped__pop flex flex-wrap items-baseline gap-x-2">
-                <span className="text-6xl font-bold leading-none tabular-nums">{headline.value}</span>
-                <span className="text-2xl font-bold">{headline.longUnit}</span>
+                <span className="text-6xl font-semibold leading-none tabular-nums">{headline.value}</span>
+                <span className="text-2xl font-semibold">{headline.longUnit}</span>
             </div>
             <p className="MCPWrapped__rise m-0 text-base">
                 <strong className="block">{speedLine(card.p95_duration_ms)}</strong>
