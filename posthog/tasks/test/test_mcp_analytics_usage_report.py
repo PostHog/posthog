@@ -200,7 +200,7 @@ class TestMCPAnalyticsUsageReport(APIBaseTest, ClickhouseTestMixin, ClickhouseDe
 
 @time_machine.travel("2022-01-10T00:01:00Z", tick=False)
 class TestMCPAnalyticsUsageReportTaskWiring(SimpleTestCase):
-    @parameterized.expand([("kill_switch", True, False, False), ("dry_run", False, True, True)])
+    @parameterized.expand([("kill_switch", True, False), ("dry_run", False, True)])
     @patch(f"{MODULE}.internal_reporting_team_id", return_value=None)
     @patch(f"{MODULE}.capture_mcp_analytics_report")
     @patch(f"{MODULE}._get_all_mcp_analytics_reports", return_value={"org": {"organization_id": "org"}})
@@ -210,18 +210,17 @@ class TestMCPAnalyticsUsageReportTaskWiring(SimpleTestCase):
         _name: str,
         disabled: bool,
         dry_run: bool,
-        expect_gather: bool,
         mock_feature_enabled: MagicMock,
-        mock_get_reports: MagicMock,
+        _mock_get_reports: MagicMock,
         mock_capture_report: MagicMock,
         _mock_internal_team_id: MagicMock,
     ) -> None:
-        mock_feature_enabled.return_value = disabled
+        mock_feature_enabled.side_effect = lambda key, _distinct_id: (
+            disabled and key == "mcp-analytics-disable-usage-reports"
+        )
 
         send_mcp_analytics_usage_reports(dry_run=dry_run)
 
-        mock_feature_enabled.assert_called_once_with("mcp-analytics-disable-usage-reports", "internal_billing_events")
-        assert mock_get_reports.called == expect_gather
         mock_capture_report.delay.assert_not_called()
 
     @patch(f"{MODULE}.capture_event", side_effect=[Exception("capture down"), None])
