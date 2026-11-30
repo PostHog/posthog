@@ -773,7 +773,7 @@ class TestAEOPromptAPI(APIBaseTest):
         second = self.client.get(f"{self.url}{prompt_id}/checks/?limit=2&offset=2{filters}").json()
 
         assert first["count"] == len(expected)
-        answers = [row["answer_text"] for row in first["results"] + second["results"]]
+        answers = [row["answer_snippet"] for row in first["results"] + second["results"]]
         assert [answer.split("\n")[0] for answer in answers] == expected
         assert answers[0] == "c\nwith a line break"
 
@@ -785,16 +785,10 @@ class TestAEOPromptAPI(APIBaseTest):
                 status.HTTP_200_OK,
                 [("exa-answer", "c"), ("claude-web-search", "b")],
             ),
-            (
-                "without_answer_text",
-                "include_answer_text=false",
-                status.HTTP_200_OK,
-                [("exa-answer", None), ("claude-web-search", None), ("exa-answer", None)],
-            ),
             ("invalid_since", "since=yesterday", status.HTTP_400_BAD_REQUEST, None),
         ]
     )
-    def test_checks_list_filters_by_date_and_drops_answer_text_on_request(
+    def test_checks_list_filters_by_date(
         self, _name: str, query: str, expected_status: int, expected: list[tuple[str, str | None]] | None
     ) -> None:
         prompt_id = self._import_one_prompt()
@@ -808,7 +802,31 @@ class TestAEOPromptAPI(APIBaseTest):
         assert response.status_code == expected_status, response.json()
         if expected is not None:
             assert response.json()["count"] == len(expected)
-            assert [(row["engine"], row["answer_text"]) for row in response.json()["results"]] == expected
+            assert [(row["engine"], row["answer_snippet"]) for row in response.json()["results"]] == expected
+
+    def test_checks_list_returns_snippets_and_one_check_its_whole_answer(self) -> None:
+        ids = self._import_prompts([{"prompt": "best replay tool?"}, {"prompt": "best analytics tool?"}])
+        prompt_id = ids["best replay tool?"]
+        long_answer = "Example records every session. " * 2_000
+        long_id = self._record_check(prompt_id, "exa-answer", minutes_ago=10, answer_text=long_answer)
+        self._record_check(prompt_id, "exa-answer", minutes_ago=20, answer_text="Rival does replay.")
+        stored_id = self._record_check(prompt_id, "exa-answer", minutes_ago=30, answer_text="Rival is fine.")
+        AEOCitationCheck.objects.for_team(self.team.id).filter(id=stored_id).update(
+            answer_snippet="Stored when the check ran.", answer_truncated=True
+        )
+
+        listed = self.client.get(f"{self.url}{prompt_id}/checks/").json()["results"]
+        one = self.client.get(f"{self.url}{prompt_id}/checks/{long_id}/")
+        under_another_prompt = self.client.get(f"{self.url}{ids['best analytics tool?']}/checks/{long_id}/")
+
+        assert [(row["answer_text"], row["answer_snippet"], row["answer_truncated"]) for row in listed] == [
+            (None, long_answer[:300], True),
+            (None, "Rival does replay.", False),
+            (None, "Stored when the check ran.", True),
+        ]
+        assert one.status_code == status.HTTP_200_OK, one.json()
+        assert (one.json()["answer_text"], one.json()["answer_truncated"]) == (long_answer, True)
+        assert under_another_prompt.status_code == status.HTTP_404_NOT_FOUND
 
     @parameterized.expand([("default", "", 20), ("capped", "?limit=1000", 100)])
     def test_checks_page_size_is_bounded(self, _name: str, query: str, expected: int) -> None:
@@ -2004,7 +2022,7 @@ class TestAEOPromptAPI(APIBaseTest):
             assert row["prompt_id"] == ids[row["prompt_text"]]
             assert row["answer_text"] is None
 
-    def test_citations_flag_mentions_and_return_answers_on_request(self) -> None:
+    def test_citations_flag_mentions_and_return_answer_snippets(self) -> None:
         create_own_brand(self.team, "example.com")
         ids = self._import_prompts([{"prompt": "best replay tool?", "topic": "Replay"}])
         for minutes_ago, answer in ((10, "Example does replay."), (20, "Rival does replay.")):
@@ -2016,12 +2034,10 @@ class TestAEOPromptAPI(APIBaseTest):
                 cited_urls=["https://rival.example.org/replay"],
             )
 
-        rows = self.client.get(
-            f"{self.url}citations/?domain=rival.example.org&include_answer_text=true&limit=1&offset=1"
-        ).json()
+        rows = self.client.get(f"{self.url}citations/?domain=rival.example.org&limit=1&offset=1").json()
 
         assert rows["count"] == 2
-        assert [(row["answer_text"], row["mentioned"], row["prompt_topic"]) for row in rows["results"]] == [
+        assert [(row["answer_snippet"], row["mentioned"], row["prompt_topic"]) for row in rows["results"]] == [
             ("Rival does replay.", False, "Replay")
         ]
 
