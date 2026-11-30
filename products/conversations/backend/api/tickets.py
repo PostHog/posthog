@@ -60,7 +60,7 @@ from posthog.models.activity_logging.activity_log import Change, Detail, Trigger
 from posthog.models.comment import Comment
 from posthog.models.person.person import Person
 from posthog.models.person.util import get_person_by_distinct_id, get_persons_by_distinct_ids
-from posthog.permissions import APIScopePermission, is_scout_sandbox_request, is_service_auth
+from posthog.permissions import APIScopePermission, is_scout_sandbox_request, is_service_auth, request_subject
 from posthog.personhog_client.caller_tag import personhog_caller_tag
 from posthog.rate_limit import (
     ComposeTicketBurstThrottle,
@@ -76,6 +76,9 @@ from products.access_control.backend.presentation.access_control import (
     AccessControlViewSetMixin,
     UserAccessControlSerializerMixin,
 )
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.conversations.backend.ai.evidence import citations_for_ticket, hydrate_ai_sources
 from products.conversations.backend.ai.human_outcome import AiDraftHumanOutcome, record_human_outcome
 from products.conversations.backend.ai.rerun import ManualRerunRefused, start_manual_rerun
@@ -933,8 +936,10 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
     def _require_editor_access_to_all_tickets(self, request: Request) -> None:
         # The viewset permission also admits a person whose only editor grant is on one existing
         # ticket. A new ticket belongs to no such grant, so creating one needs editor access to all tickets.
-        if not is_service_auth(request) and not self.user_access_control.check_access_level_for_resource(
-            "ticket", "editor"
+        if not is_service_auth(request) and not authorization.check(
+            resource=Resource(type=ResourceType.TICKET, project_id=self.team_id),
+            action=Action.CREATE,
+            subject=request_subject(request),
         ):
             raise PermissionDenied("You do not have editor access to tickets.")
 

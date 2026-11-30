@@ -22,9 +22,7 @@ export function SupportSetupImports({ mode, preview, restrictionReason }: Suppor
 
     const sources: { key: SupportSetupImport; label: string }[] = [
         { key: 'zendesk', label: 'Zendesk' },
-        ...(featureFlags[FEATURE_FLAGS.PRODUCT_SUPPORT_INTERCOM_IMPORT]
-            ? [{ key: 'intercom' as const, label: 'Intercom' }]
-            : []),
+        { key: 'intercom', label: 'Intercom' },
         ...(featureFlags[FEATURE_FLAGS.PRODUCT_SUPPORT_PYLON_IMPORT]
             ? [{ key: 'pylon' as const, label: 'Pylon' }]
             : []),
