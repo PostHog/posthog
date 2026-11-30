@@ -1,12 +1,14 @@
 import re
 import base64
 import dataclasses
+from collections import Counter
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Optional, cast
 from urllib.parse import urlencode
 
 from requests import Response
+from structlog.types import FilteringBoundLogger
 
 from products.warehouse_sources.sources.sdk import (
     ClientConfig,
@@ -25,7 +27,12 @@ from products.warehouse_sources.sources.sdk import (
     unreachable_vendor_message,
     validate_via_probe,
 )
-from products.warehouse_sources.sources.xmatters.settings import PAGE_SIZE, XMATTERS_ENDPOINTS, XmattersEndpointConfig
+from products.warehouse_sources.sources.xmatters.settings import (
+    ON_CALL_SUMMARY_RECIPIENTS_PER_SHIFT,
+    PAGE_SIZE,
+    XMATTERS_ENDPOINTS,
+    XmattersEndpointConfig,
+)
 
 # xMatters is per-instance: every account lives at a customer-specific subdomain.
 BASE_URL_TEMPLATE = "https://{subdomain}.xmatters.com/api/xm/1"
@@ -153,6 +160,24 @@ _FANOUT_ROW_MAPS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
 }
 
 
+def _warn_on_capped_shifts(logger: FilteringBoundLogger) -> Callable[[dict[str, Any]], dict[str, Any]]:
+    rows_per_shift: Counter[tuple[Any, Any]] = Counter()
+
+    def count(item: dict[str, Any]) -> dict[str, Any]:
+        shift = (item.get("group_id"), item["shift_id"])
+        rows_per_shift[shift] += 1
+        if rows_per_shift[shift] == ON_CALL_SUMMARY_RECIPIENTS_PER_SHIFT:
+            logger.warning(
+                "xMatters: on-call summary hit the recipients-per-shift cap, later recipients were not synced",
+                group_id=shift[0],
+                shift_id=shift[1],
+                cap=ON_CALL_SUMMARY_RECIPIENTS_PER_SHIFT,
+            )
+        return item
+
+    return count
+
+
 def _historical_at(now: datetime) -> str:
     return (now - HISTORICAL_DATA_LAG).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -216,6 +241,7 @@ def _fanout_source(
     team_id: int,
     job_id: str,
     resumable_source_manager: ResumableSourceManager[XmattersResumeConfig],
+    logger: FilteringBoundLogger,
 ) -> SourceResponse:
     assert config.fanout is not None
 
@@ -265,6 +291,8 @@ def _fanout_source(
     row_map = _FANOUT_ROW_MAPS.get(config.name)
     if row_map is not None:
         resource = resource.add_map(row_map)
+    if config.name == "on_call_summary":
+        resource = resource.add_map(_warn_on_capped_shifts(logger))
 
     return SourceResponse(
         name=config.name,
@@ -383,6 +411,7 @@ def xmatters_source(
     team_id: int,
     job_id: str,
     resumable_source_manager: ResumableSourceManager[XmattersResumeConfig],
+    logger: FilteringBoundLogger,
     should_use_incremental_field: bool = False,
     db_incremental_field_last_value: Optional[Any] = None,
 ) -> SourceResponse:
@@ -400,7 +429,7 @@ def xmatters_source(
         return _chained_fanout_source(config, client_config, team_id, job_id)
 
     if config.fanout is not None:
-        return _fanout_source(config, client_config, team_id, job_id, resumable_source_manager)
+        return _fanout_source(config, client_config, team_id, job_id, resumable_source_manager, logger)
 
     rest_config: RESTAPIConfig = {
         "client": client_config,

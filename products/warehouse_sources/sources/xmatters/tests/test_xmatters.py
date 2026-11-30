@@ -3,6 +3,8 @@ from typing import Any, Optional
 
 import pytest
 
+from structlog.testing import capture_logs
+
 from products.warehouse_sources.sources.sdk.testing import (
     ScriptedResponse,
     SourceDriver,
@@ -386,6 +388,38 @@ class TestFanout:
         assert result.raised is None
         assert [row["id"] for row in result.rows] == ["s-1", "s-2"]
         assert [r.param("offset") for r in result.requests if r.path.endswith("/shifts")] == ["0", str(PAGE_SIZE)]
+
+    @pytest.mark.parametrize(
+        "recipients_per_shift,expected_capped_shifts",
+        [
+            ({"s-1": 100, "s-2": 99}, ["s-1"]),
+            ({"s-1": 99}, []),
+        ],
+    )
+    def test_on_call_summary_warns_when_a_shift_hits_the_recipient_cap(
+        self, recipients_per_shift: dict[str, int], expected_capped_shifts: list[str]
+    ) -> None:
+        summary = [
+            {
+                "group": {"id": "p-1"},
+                "shift": {"id": shift},
+                "recipient": {"id": f"{shift}-r-{n}"},
+                "escalationLevel": n,
+            }
+            for shift, count in recipients_per_shift.items()
+            for n in range(count)
+        ]
+        script = route({"/on-call-summary": [ScriptedResponse(json=summary)], "/groups": [_response([{"id": "p-1"}])]})
+
+        with capture_logs() as logs:
+            result = _driver().run("on_call_summary", script)
+
+        assert result.raised is None
+        assert len(result.rows) == len(summary)
+        capped = [log for log in logs if "recipients-per-shift cap" in log["event"]]
+        assert [(log["group_id"], log["shift_id"]) for log in capped] == [
+            ("p-1", shift) for shift in expected_capped_shifts
+        ]
 
 
 class TestShiftMembers:

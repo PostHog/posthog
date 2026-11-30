@@ -1,13 +1,21 @@
 from dataclasses import dataclass, field
 from typing import Optional
 
-from products.warehouse_sources.sources.sdk import DependentEndpointConfig, IncrementalField, IncrementalFieldType
+from products.warehouse_sources.sources.sdk import (
+    DependentEndpointConfig,
+    IncrementalField,
+    IncrementalFieldType,
+    frozen,
+)
 
 # xMatters caps `limit` at 1000; using the max reduces round-trips.
 PAGE_SIZE = 1000
 
+# The default is 3 recipients per shift; 100 is the documented maximum, and the summary has no paging.
+ON_CALL_SUMMARY_RECIPIENTS_PER_SHIFT = 100
 
-@dataclass(frozen=True)
+
+@frozen
 class XmattersChainedFanoutConfig:
     # A fan-out endpoint in this catalog; its own parent is the root of the chain.
     parent_name: str
@@ -234,8 +242,7 @@ XMATTERS_ENDPOINTS: dict[str, XmattersEndpointConfig] = {
             include_from_parent=["id"],
             parent_field_renames={"id": "group_id"},
             parent_params={"groupType": "ON_CALL"},
-            # The default is 3 recipients per shift; 100 is the documented maximum.
-            child_params={"recipientsPerShift": 100},
+            child_params={"recipientsPerShift": ON_CALL_SUMMARY_RECIPIENTS_PER_SHIFT},
             child_response_actions=[{"status_code": 404, "action": "ignore"}],
         ),
     ),
