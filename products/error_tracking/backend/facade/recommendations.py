@@ -61,3 +61,7 @@ def list_missing_symbols_examples(
     team_id: int, platform: contracts.SymbolsPlatform, *, user: User
 ) -> contracts.MissingSymbolsExamples:
     return _source_maps_examples.missing_symbols_examples(team_id, platform, user)
+
+
+def find_frames_missing_symbols(team_id: int, raw_ids: list[str]) -> list[contracts.FrameMissingSymbols]:
+    return _source_maps_examples.frames_missing_symbols(team_id, raw_ids)

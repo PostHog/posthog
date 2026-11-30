@@ -1455,6 +1455,76 @@ export interface ErrorTrackingTopFrameApi {
     in_app?: boolean
 }
 
+/**
+ * * `chunk_not_uploaded` - Source map not uploaded
+ * * `no_source_map_linked` - Script links no source map
+ * * `file_not_reachable` - Script or source map not reachable
+ * * `invalid_source_map` - Source map URL returns something else
+ * * `too_large_to_fetch` - Too large to fetch
+ * * `bundle_not_injected` - Bundle not processed by the PostHog CLI
+ * * `mapping_not_uploaded` - Mapping file not uploaded
+ * * `dsym_not_uploaded` - dSYM not uploaded
+ * * `debug_symbols_not_uploaded` - Debug symbols not uploaded
+ */
+export type MissingSymbolsReasonEnumApi = (typeof MissingSymbolsReasonEnumApi)[keyof typeof MissingSymbolsReasonEnumApi]
+
+export const MissingSymbolsReasonEnumApi = {
+    ChunkNotUploaded: 'chunk_not_uploaded',
+    NoSourceMapLinked: 'no_source_map_linked',
+    FileNotReachable: 'file_not_reachable',
+    InvalidSourceMap: 'invalid_source_map',
+    TooLargeToFetch: 'too_large_to_fetch',
+    BundleNotInjected: 'bundle_not_injected',
+    MappingNotUploaded: 'mapping_not_uploaded',
+    DsymNotUploaded: 'dsym_not_uploaded',
+    DebugSymbolsNotUploaded: 'debug_symbols_not_uploaded',
+} as const
+
+/**
+ * * `javascript` - JavaScript
+ * * `java` - Android
+ * * `native` - iOS and native
+ */
+export type SymbolsPlatformEnumApi = (typeof SymbolsPlatformEnumApi)[keyof typeof SymbolsPlatformEnumApi]
+
+export const SymbolsPlatformEnumApi = {
+    Javascript: 'javascript',
+    Java: 'java',
+    Native: 'native',
+} as const
+
+export interface ErrorTrackingMissingSymbolsReasonApi {
+    /** Why the frames miss symbols, as a code. Each code maps to one kind of setup gap.
+     *
+     * * `chunk_not_uploaded` - Source map not uploaded
+     * * `no_source_map_linked` - Script links no source map
+     * * `file_not_reachable` - Script or source map not reachable
+     * * `invalid_source_map` - Source map URL returns something else
+     * * `too_large_to_fetch` - Too large to fetch
+     * * `bundle_not_injected` - Bundle not processed by the PostHog CLI
+     * * `mapping_not_uploaded` - Mapping file not uploaded
+     * * `dsym_not_uploaded` - dSYM not uploaded
+     * * `debug_symbols_not_uploaded` - Debug symbols not uploaded */
+    reason: MissingSymbolsReasonEnumApi
+    /** The platform of the frames. 'javascript' frames need source maps, 'java' (Android) frames need mapping files, and 'native' (iOS and native) frames need debug symbols.
+     *
+     * * `javascript` - JavaScript
+     * * `java` - Android
+     * * `native` - iOS and native */
+    platform: SymbolsPlatformEnumApi
+    /** How many in-app frames miss symbols for this reason. */
+    frames: number
+}
+
+export interface ErrorTrackingIssueMissingSymbolsApi {
+    /** How many in-app frames stay minified or unsymbolicated until the symbols are uploaded. */
+    frames: number
+    /** How many in-app frames the stack traces of the event have. */
+    in_app_frames: number
+    /** Why the frames miss symbols, most frames first. */
+    reasons: ErrorTrackingMissingSymbolsReasonApi[]
+}
+
 export interface ErrorTrackingLatestReleaseApi {
     /** Release version. */
     version?: string
@@ -1618,6 +1688,8 @@ export interface ErrorTrackingIssueDetailApi {
     function?: string | null
     /** Top in_app application frame. */
     top_in_app_frame?: ErrorTrackingTopFrameApi
+    /** In-app frames of the latest event in dateRange that stay minified or unsymbolicated until the project uploads source maps, mapping files or debug symbols. Absent when no in-app frame misses symbols. */
+    missing_symbols?: ErrorTrackingIssueMissingSymbolsApi
     /** Latest release metadata. */
     latest_release?: ErrorTrackingLatestReleaseApi
     /** Release metadata from the issue's first event, found near first_seen and not limited by dateRange. Compare it with latest_release to see which release introduced the issue. Absent when the first event has no release metadata. */
@@ -2106,44 +2178,6 @@ export interface PaginatedErrorTrackingRecommendationListApi {
     previous?: string | null
     results: ErrorTrackingRecommendationApi[]
 }
-
-/**
- * * `javascript` - JavaScript
- * * `java` - Android
- * * `native` - iOS and native
- */
-export type SymbolsPlatformEnumApi = (typeof SymbolsPlatformEnumApi)[keyof typeof SymbolsPlatformEnumApi]
-
-export const SymbolsPlatformEnumApi = {
-    Javascript: 'javascript',
-    Java: 'java',
-    Native: 'native',
-} as const
-
-/**
- * * `chunk_not_uploaded` - Source map not uploaded
- * * `no_source_map_linked` - Script links no source map
- * * `file_not_reachable` - Script or source map not reachable
- * * `invalid_source_map` - Source map URL returns something else
- * * `too_large_to_fetch` - Too large to fetch
- * * `bundle_not_injected` - Bundle not processed by the PostHog CLI
- * * `mapping_not_uploaded` - Mapping file not uploaded
- * * `dsym_not_uploaded` - dSYM not uploaded
- * * `debug_symbols_not_uploaded` - Debug symbols not uploaded
- */
-export type MissingSymbolsReasonEnumApi = (typeof MissingSymbolsReasonEnumApi)[keyof typeof MissingSymbolsReasonEnumApi]
-
-export const MissingSymbolsReasonEnumApi = {
-    ChunkNotUploaded: 'chunk_not_uploaded',
-    NoSourceMapLinked: 'no_source_map_linked',
-    FileNotReachable: 'file_not_reachable',
-    InvalidSourceMap: 'invalid_source_map',
-    TooLargeToFetch: 'too_large_to_fetch',
-    BundleNotInjected: 'bundle_not_injected',
-    MappingNotUploaded: 'mapping_not_uploaded',
-    DsymNotUploaded: 'dsym_not_uploaded',
-    DebugSymbolsNotUploaded: 'debug_symbols_not_uploaded',
-} as const
 
 export interface MissingSymbolsIssueApi {
     /** The issue ID. */

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 import time_machine
@@ -42,6 +43,7 @@ from products.error_tracking.backend.models import (
     ErrorTrackingIssue,
     ErrorTrackingIssueAssignment,
     ErrorTrackingIssueFingerprintV2,
+    ErrorTrackingStackFrame,
     sync_issues_to_clickhouse,
 )
 from products.error_tracking.backend.tests.api.issue_summary_states import (
@@ -842,6 +844,51 @@ class TestErrorTrackingQueryAPI(ClickhouseTestMixin, APIBaseTest):
             "timestamp": "2026-03-31T09:00:00Z",
         }
 
+    @time_machine.travel("2026-04-24T12:00:00Z", tick=False)
+    def test_issue_detail_counts_the_in_app_frames_that_miss_symbols(self) -> None:
+        def frame(contents: dict[str, object], *, resolved: bool = False) -> dict[str, object]:
+            stored = ErrorTrackingStackFrame.objects.create(
+                team=self.team, raw_id=str(uuid4()), contents={"lang": "javascript", **contents}, resolved=resolved
+            )
+            return {"raw_id": f"{stored.raw_id}/{stored.part}", "resolved": resolved, **stored.contents}
+
+        chunk_not_uploaded = frame(
+            {"resolve_failure": "No sourcemap uploaded for chunk id: 0f1e2d", "column": 4321, "in_app": True}
+        )
+        frames = [
+            frame({"resolve_failure": "No sourcemap uploaded for chunk id: 9a8b", "column": 7, "in_app": False}),
+            frame({"resolve_failure": "Request timed out while fetching: https://example.com/a.js", "in_app": True}),
+            frame(
+                {"resolve_failure": "Could not find sourcemap for source url: https://example.com/b.js", "in_app": True}
+            ),
+            frame({"resolved_name": "main", "line": 3, "in_app": True}, resolved=True),
+            chunk_not_uploaded,
+            chunk_not_uploaded,
+        ]
+        self.create_issue()
+        self.create_exception_event(
+            properties={
+                "$exception_list": [{"type": "TypeError", "stacktrace": {"type": "resolved", "frames": frames}}]
+            }
+        )
+        flush_persons_and_events()
+
+        response = self.client.post(
+            f"/api/environments/{self.team.id}/error_tracking/query/issue",
+            data={"issueId": self.issue_id},
+            format="json",
+        )
+
+        assert response.status_code == 200
+        assert response.json()["missing_symbols"] == {
+            "frames": 3,
+            "in_app_frames": 5,
+            "reasons": [
+                {"reason": "chunk_not_uploaded", "platform": "javascript", "frames": 2},
+                {"reason": "no_source_map_linked", "platform": "javascript", "frames": 1},
+            ],
+        }
+
     @parameterized.expand(
         [
             (3, [0, 1, 1, 2], "2026-04-22T12:00:00+00:00"),
@@ -887,6 +934,7 @@ class TestErrorTrackingQueryAPI(ClickhouseTestMixin, APIBaseTest):
             ("context_query", "EventsQueryRunner", "top_in_app_frame"),
             ("summary_read", "summaries_facade.read_issue_summary", "summary"),
             ("external_issues", "facade_api.list_issue_external_references", "external_issues"),
+            ("missing_symbols", "recommendations_facade.find_frames_missing_symbols", "missing_symbols"),
         ]
     )
     @time_machine.travel("2026-04-24T12:00:00Z", tick=False)
@@ -894,7 +942,10 @@ class TestErrorTrackingQueryAPI(ClickhouseTestMixin, APIBaseTest):
         self, _name: str, failing: str, missing_key: str
     ) -> None:
         self.create_issue()
-        self.create_exception_event()
+        unresolved_frame = {"raw_id": "0f1e2d/0", "resolved": False, "in_app": True, "lang": "javascript"}
+        self.create_exception_event(
+            properties={"$exception_list": [{"type": "TypeError", "stacktrace": {"frames": [unresolved_frame]}}]}
+        )
         flush_persons_and_events()
 
         with patch(
@@ -997,6 +1048,7 @@ class TestErrorTrackingQueryAPI(ClickhouseTestMixin, APIBaseTest):
                     "include_breakdown": False,
                     "include_sparkline": True,
                     "summary_status": "unavailable",
+                    "missing_symbols_frames": 0,
                     "issue_created_at": "2026-04-01T00:00:00+00:00",
                     "issue_severity": "high",
                 },
@@ -1010,6 +1062,7 @@ class TestErrorTrackingQueryAPI(ClickhouseTestMixin, APIBaseTest):
                     "include_breakdown": False,
                     "include_sparkline": True,
                     "summary_status": "unavailable",
+                    "missing_symbols_frames": None,
                     "issue_created_at": "2026-04-01T00:00:00+00:00",
                     "issue_severity": None,
                 },

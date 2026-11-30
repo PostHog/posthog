@@ -1,5 +1,6 @@
 import re
 import json
+from collections.abc import Iterable
 from datetime import datetime, timedelta
 from time import monotonic
 from typing import Any
@@ -27,6 +28,7 @@ from products.access_control.backend.facade.api import (
     split_restricted_property_names,
 )
 from products.error_tracking.backend.facade.contracts import (
+    FrameMissingSymbols,
     MissingSymbolsExample,
     MissingSymbolsExampleException,
     MissingSymbolsExamples,
@@ -148,9 +150,12 @@ def missing_symbols_examples(team_id: int, platform: SymbolsPlatform, user: User
         else None
         for index, group in enumerate(groups)
     ]
-    missing_raw_ids = _missing_raw_ids(
-        team_id, [frame.get("raw_id") for example in examples if example for frame in example.frames]
-    )
+    missing_raw_ids = {
+        missing.raw_id
+        for missing in frames_missing_symbols(
+            team_id, [frame.get("raw_id") for example in examples if example for frame in example.frames]
+        )
+    }
 
     results = []
     for index, (group, example) in enumerate(zip(groups, examples)):
@@ -409,11 +414,11 @@ def _parsed_example(
     return None
 
 
-def _missing_raw_ids(team_id: int, raw_ids: list[str | None]) -> set[str]:
-    """The `hash/part` frame IDs among these that an upload of symbols would resolve."""
+def frames_missing_symbols(team_id: int, raw_ids: Iterable[str | None]) -> list[FrameMissingSymbols]:
+    """The frames among these `hash/part` frame IDs that an upload of symbols would resolve."""
     wanted = {raw_id for raw_id in raw_ids if raw_id}
     if not wanted:
-        return set()
+        return []
     rows = (
         ErrorTrackingStackFrame.objects.using(frames_database())
         .filter(
@@ -421,9 +426,20 @@ def _missing_raw_ids(team_id: int, raw_ids: list[str | None]) -> set[str]:
             team_id=team_id,
             raw_id__in={split_stack_frame_raw_id(raw_id)[0] for raw_id in wanted},
         )
-        .values_list("raw_id", "part")
+        .annotate(platform=PLATFORM, failure=KeyTextTransform("resolve_failure", "contents"))
+        .values("raw_id", "part", "platform", "failure")
     )
-    return {f"{raw_id}/{part}" for raw_id, part in rows} & wanted
+    frames = []
+    for row in rows:
+        frame_id = f"{row['raw_id']}/{row['part']}"
+        if frame_id not in wanted:
+            continue
+        # MISSING_SYMBOLS matched the row, so one of its rules matches the failure text.
+        rule = next(rule for rule in MISSING_SYMBOLS_RULES if row["failure"].startswith(rule.prefixes))
+        frames.append(
+            FrameMissingSymbols(raw_id=frame_id, platform=SymbolsPlatform(row["platform"]), reason=rule.reason)
+        )
+    return frames
 
 
 def _example_exception(

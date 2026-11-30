@@ -17,6 +17,7 @@ Returns sampled events with plural exception fields (`$exception_types`, `$excep
 # Stack traces
 
 - A stack trace keeps at most the 50 frames closest to the error. `frames_omitted` gives the number of older frames that were left out.
+- A frame with `resolved: false` keeps its minified or raw name and location, and `resolve_failure` says why. `query-error-tracking-issue` returns `missing_symbols` when frames like these need an upload of symbols, and says how to fix them.
 - When a stack trace is the same as one returned earlier on the page, its `stacktrace` is `{"same_as_event": "<uuid>", "same_as_exception": <index>}`. Read the frames from that event, at that index of its `$exception_list`. The event can be the same event, when two of its exceptions share a stack.
 
 # Session recordings
