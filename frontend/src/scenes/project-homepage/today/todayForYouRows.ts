@@ -79,12 +79,33 @@ export function forYouRows(input: TodayForYouInput): TodayForYouRows {
               done: input.doneHighlightKeys.includes(item.key),
           }))
         : []
-    const base = [...reportRows, ...monitoringRows, ...pulseRows, ...highlightRows]
+    const { visible, hidden } = visibleBySource([reportRows, monitoringRows, pulseRows, highlightRows])
     const moreRows = shown('reports')
         ? input.loadedMoreReports.map((report) => reportRow(report, 'more', input.reportStateOverrides))
         : []
-    const limit = base.length <= VISIBLE_ROWS + 1 ? base.length : VISIBLE_ROWS
-    return withProductPush({ rows: [...base, ...moreRows], limit }, input.productPush ?? null)
+    return withProductPush(
+        { rows: [...visible, ...hidden, ...moreRows], limit: visible.length },
+        input.productPush ?? null
+    )
+}
+
+function visibleBySource(groups: TodayForYouRow[][]): { visible: TodayForYouRow[]; hidden: TodayForYouRow[] } {
+    const total = groups.reduce((count, group) => count + group.length, 0)
+    // One row past the limit shows too, so "Show more" never hides a single row.
+    if (total <= VISIBLE_ROWS + 1) {
+        return { visible: groups.flat(), hidden: [] }
+    }
+    const shownCounts = groups.map((group) => Math.min(group.length, 1))
+    let spare = VISIBLE_ROWS - shownCounts.reduce((count, shownCount) => count + shownCount, 0)
+    groups.forEach((group, index) => {
+        const extra = Math.min(group.length - shownCounts[index], Math.max(spare, 0))
+        shownCounts[index] += extra
+        spare -= extra
+    })
+    return {
+        visible: groups.flatMap((group, index) => group.slice(0, shownCounts[index])),
+        hidden: groups.flatMap((group, index) => group.slice(shownCounts[index])),
+    }
 }
 
 // The push is an extra row: it never takes the place of a fact. It joins a list that has rows, and the
