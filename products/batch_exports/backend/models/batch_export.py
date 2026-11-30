@@ -10,11 +10,6 @@ from django.contrib.postgres.fields import ArrayField
 from django.db import models
 from django.db.models import Q
 
-# This import prevents a circular import during Django app loading.
-# The import chain: apps.py -> tasks -> async_migrations/definition.py -> models.utils
-# triggers models/__init__.py which imports batch_exports.models. Without this import,
-# ModelActivityMixin is loaded before Django apps are ready, causing AppRegistryNotReady.
-from posthog.clickhouse.client import sync_execute  # noqa: F401
 from posthog.helpers.encrypted_fields import EncryptedJSONField
 from posthog.models.activity_logging.model_activity import ModelActivityMixin
 from posthog.models.scoping.root_mixin import TeamScopedRootMixin
@@ -643,8 +638,10 @@ class BatchExportBackfill(UUIDTModel):
 class BatchExportFileDownload(ModelActivityMixin, UUIDTModel):
     """Represents a file made available to download by a batch export.
 
-    When creating a "file-download" batch export, the output is a row in this table
-    containing pre-signed URLs to access the data exported.
+    A file download batch export run gets one row for each file it writes to S3. The
+    workflow creates the rows after the run completes. A row stores the S3 key of the
+    file, not a URL: each download request generates a short-lived pre-signed URL from
+    the key.
     """
 
     class Meta:

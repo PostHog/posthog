@@ -4,7 +4,7 @@ use common_continuous_profiling::ContinuousProfilingConfig;
 use common_kafka::config::KafkaConfig;
 use envconfig::Envconfig;
 
-use crate::core::config::ResolverConfig;
+use crate::{core::config::ResolverConfig, error::UnhandledError};
 
 pub static BATCH_APPLY_CONCURRENCY: AtomicUsize = AtomicUsize::new(64);
 
@@ -102,6 +102,11 @@ pub struct ProcessingConfig {
     #[envconfig(default = "128")]
     pub process_max_in_flight_requests: usize,
 
+    /// Bounds the results a request that asks for per-event results can make cymbal build,
+    /// because each event of such a request gets a result even when it does not parse.
+    #[envconfig(default = "10000")]
+    pub process_max_events_per_request: usize,
+
     #[envconfig(default = "60000")]
     pub process_slow_log_threshold_ms: u64,
 
@@ -195,6 +200,24 @@ pub struct ProcessingConfig {
     )]
     pub error_tracking_rate_limiter_enabled_team_ids: String,
 
+    #[envconfig(from = "ADAPTIVE_INGESTION_MODE", default = "off")]
+    pub adaptive_ingestion_mode: String,
+
+    #[envconfig(from = "ADAPTIVE_INGESTION_ISSUE_HOUR_MULTIPLE", default = "12")]
+    pub adaptive_ingestion_issue_hour_multiple: f64,
+
+    #[envconfig(from = "ADAPTIVE_INGESTION_ISSUE_DAY_MULTIPLE", default = "2")]
+    pub adaptive_ingestion_issue_day_multiple: f64,
+
+    #[envconfig(from = "ADAPTIVE_INGESTION_PROJECT_DAY_MULTIPLE", default = "3")]
+    pub adaptive_ingestion_project_day_multiple: f64,
+
+    #[envconfig(from = "ADAPTIVE_INGESTION_SHADOW_TEAM_PERCENT", default = "0")]
+    pub adaptive_ingestion_shadow_team_percent: u8,
+
+    #[envconfig(from = "ADAPTIVE_INGESTION_MIN_HISTORY_DAYS", default = "7")]
+    pub adaptive_ingestion_min_history_days: usize,
+
     // Comma separated list of team IDs that can receive spike alerts.
     // If empty, all teams can receive alerts
     #[envconfig(default = "")]
@@ -203,6 +226,26 @@ pub struct ProcessingConfig {
     // Teams whose frame code variables are dropped, for old SDK senders we cannot upgrade.
     #[envconfig(from = "ERROR_TRACKING_DROP_CODE_VARIABLES_TEAM_IDS", default = "")]
     pub drop_code_variables_team_ids: String,
+
+    #[envconfig(from = "CYMBAL_TEAM_DB_SLOTS_MODE", default = "off")]
+    pub team_db_slots_mode: String,
+
+    // Each team's limit of Linking calls for issue-cache misses in flight on one pod.
+    #[envconfig(from = "CYMBAL_TEAM_DB_SLOTS", default = "8")]
+    pub team_db_slots: usize,
+
+    // Comma separated `team_id:limit` pairs that replace CYMBAL_TEAM_DB_SLOTS for those teams.
+    #[envconfig(from = "CYMBAL_TEAM_DB_SLOTS_OVERRIDES", default = "")]
+    pub team_db_slots_overrides: String,
+
+    #[envconfig(from = "CYMBAL_TEAM_HOT_WINDOW_SECS", default = "10")]
+    pub team_hot_window_secs: u64,
+
+    #[envconfig(from = "CYMBAL_MAIN_LANE_BUDGET_MODE", default = "off")]
+    pub main_lane_budget_mode: String,
+
+    #[envconfig(from = "CYMBAL_MAIN_LANE_BUDGET_MS", default = "5000")]
+    pub main_lane_budget_ms: u64,
 
     // ----------------------------------------------------------------------
     // Remote resolution (cymbal.resolution.v1).
@@ -319,4 +362,15 @@ impl ProcessingConfig {
 
 pub fn init_global_state(config: &ProcessingConfig) {
     BATCH_APPLY_CONCURRENCY.store(config.batch_apply_concurrency.max(1), Ordering::Relaxed);
+}
+
+/// Reads an `off | shadow` mode variable. Any other value stops startup.
+pub fn shadow_enabled(var: &str, value: &str) -> Result<bool, UnhandledError> {
+    match value {
+        "off" => Ok(false),
+        "shadow" => Ok(true),
+        other => Err(UnhandledError::Other(format!(
+            "invalid {var}: {other} (expected off or shadow)"
+        ))),
+    }
 }

@@ -10,15 +10,23 @@ import * as errorPng from '@posthog/brand/hoggies/png/error'
 import * as reaperPng from '@posthog/brand/hoggies/png/reaper'
 import * as stampDeniedPng from '@posthog/brand/hoggies/png/stamp-denied'
 import * as trafficControllerPng from '@posthog/brand/hoggies/png/traffic-controller'
-import { IconArchive, IconFunnels, IconInfo, IconLineGraph, IconPlusSmall, IconRefresh } from '@posthog/icons'
+import {
+    IconArchive,
+    IconClock,
+    IconFunnels,
+    IconInfo,
+    IconLineGraph,
+    IconPlusSmall,
+    IconRefresh,
+    IconWarning,
+} from '@posthog/icons'
 import { LemonButton } from '@posthog/lemon-ui'
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@posthog/quill'
+import { Button, Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@posthog/quill'
 
 import { CLICKHOUSE_MEMORY_LIMIT_ERROR_CODE, TABLE_ACCESS_DENIED_ERROR_CODE } from 'lib/api-error'
 import { pngHoggie } from 'lib/brand/hoggies'
 import { AccessControlAction } from 'lib/components/AccessControlAction'
 import { MCPUseCaseCard } from 'lib/components/MCPHint/MCPUseCaseCard'
-import { useQuillSurface } from 'lib/components/QuillSurface/quillSurfaceContext'
 import { supportLogic } from 'lib/components/Support/supportLogic'
 import { dayjs } from 'lib/dayjs'
 import { useInterval } from 'lib/hooks/useInterval'
@@ -32,20 +40,20 @@ import { Link } from 'lib/lemon-ui/Link'
 import { LoadingBar } from 'lib/lemon-ui/LoadingBar'
 import { preflightLogic } from 'lib/logic/preflightLogic'
 import posthog from 'lib/posthog-typed'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { inStorybook } from 'lib/utils/dom'
 import { GraphSeriesAddedSource, eventUsageLogic } from 'lib/utils/eventUsageLogic'
 import { getDefaultEventLabel, getDefaultEventName } from 'lib/utils/getAppContext'
 import { holidaysMatcher, isChristmas } from 'lib/utils/holidays'
 import { humanFriendlyNumber, humanizeBytes } from 'lib/utils/numbers'
+import { openAiPrompt } from 'lib/utils/openAiPrompt'
 import { renderDetailWithLinks } from 'lib/utils/renderDetailWithLinks'
 import { insightLogic, insightOverridesPresent } from 'scenes/insights/insightLogic'
-import { autoRunMaxPrompt } from 'scenes/max/maxPrompt'
 import { SavedInsightFilters } from 'scenes/saved-insights/savedInsightsLogic'
 import { AIConsentPopoverWrapper } from 'scenes/settings/organization/AIConsentPopoverWrapper'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
-import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
 import { isFunnelsDataWarehouseNode } from '~/queries/schema/node-guards'
 import { setLatestVersionsOnQuery } from '~/queries/schema/query-versions'
 import { EventsNode, Node, NodeKind, QueryStatus } from '~/queries/schema/schema-general'
@@ -55,7 +63,6 @@ import {
     DashboardPlacement,
     InsightLogicProps,
     SavedInsightsTabs,
-    SidePanelTab,
 } from '~/types'
 
 import { funnelDataLogic } from 'products/product_analytics/frontend/insights/funnels/funnelDataLogic'
@@ -63,8 +70,11 @@ import { funnelDataLogic } from 'products/product_analytics/frontend/insights/fu
 import { insightDataLogic } from '../insightDataLogic'
 import { insightVizDataLogic } from '../insightVizDataLogic'
 import { InsightErrorLayout } from './InsightErrorLayout'
+import { QuillFunnelSingleStepState } from './QuillFunnelSingleStepState'
 import { QuillInsightEmptyStateIcon } from './QuillInsightEmptyStateIcon'
 import { QuillInsightEmptyStateNextSteps } from './QuillInsightEmptyStateNextSteps'
+import { QuillQueryDebuggerButton } from './QuillQueryDebuggerButton'
+import { QuillRetryButton } from './QuillRetryButton'
 import { SampleDataState, SampleDataVariant, type SampleTableContent } from './SampleDataState'
 import { sampleDataStateLogic } from './sampleDataStateLogic'
 
@@ -74,9 +84,8 @@ const HedgehogReaper = pngHoggie(reaperPng)
 const HedgehogStampDenied = pngHoggie(stampDeniedPng)
 const HedgehogTrafficController = pngHoggie(trafficControllerPng)
 
-const MEMORY_LIMIT_AI_PROMPT = autoRunMaxPrompt(
+const MEMORY_LIMIT_AI_PROMPT =
     "This insight ran out of memory before it could finish. Help me work out why it's scanning so much data and how to fix it: a shorter date range, narrower filters, or materializing the data."
-)
 
 export function InsightEmptyState({
     heading,
@@ -137,12 +146,12 @@ export function InsightEmptyState({
                 {hasCustomCopy || !explainEmptyInsight ? (
                     <EmptyHeader>
                         <QuillInsightEmptyStateIcon icon={quillIcon ?? <IconLineGraph />} />
-                        <EmptyTitle>{heading}</EmptyTitle>
-                        {detail && <EmptyDescription>{detail}</EmptyDescription>}
+                        <EmptyTitle className="text-lg">{heading}</EmptyTitle>
+                        {detail && <EmptyDescription className="text-sm">{detail}</EmptyDescription>}
                     </EmptyHeader>
                 ) : (
                     <QuillInsightEmptyStateNextSteps defaultDetail={detail} icon={quillIcon}>
-                        <EmptyTitle>{heading}</EmptyTitle>
+                        <EmptyTitle className="text-lg">{heading}</EmptyTitle>
                     </QuillInsightEmptyStateNextSteps>
                 )}
             </Empty>
@@ -219,8 +228,12 @@ function QueryIdDisplay({ queryId }: { queryId?: string | null }): JSX.Element |
 }
 
 function QueryDebuggerButton({ query }: { query?: Record<string, any> | null }): JSX.Element | null {
+    const quillSurface = useQuillSurface()
     if (!query) {
         return null
+    }
+    if (quillSurface) {
+        return <QuillQueryDebuggerButton query={query} />
     }
 
     return (
@@ -249,6 +262,10 @@ const RetryButton = ({
     loading?: boolean
     disabledReason?: string
 }): JSX.Element => {
+    const quillSurface = useQuillSurface()
+    if (quillSurface) {
+        return <QuillRetryButton onRetry={onRetry} query={query} loading={loading} disabledReason={disabledReason} />
+    }
     const sideAction = query
         ? {
               dropdown: {
@@ -627,6 +644,7 @@ export function InsightValidationError({
     query,
     onRetry,
     cta,
+    fixWithAIComponent,
     excludeActions = false,
     placement,
 }: {
@@ -635,11 +653,12 @@ export function InsightValidationError({
     query?: Record<string, any> | null
     onRetry?: () => void
     cta?: JSX.Element
+    fixWithAIComponent?: JSX.Element
     excludeActions?: boolean
     placement?: DashboardPlacement | 'SavedInsightGrid'
 }): JSX.Element {
-    const { openSidePanel } = useActions(sidePanelStateLogic)
-    const debugWithAI = (): void => openSidePanel(SidePanelTab.Max, MEMORY_LIMIT_AI_PROMPT)
+    const quillSurface = useQuillSurface()
+    const debugWithAI = (): void => void openAiPrompt(MEMORY_LIMIT_AI_PROMPT)
     // Everything that reaches this panel is a validation status, so the kind stays invalid_query
     // unless the code says otherwise: a memory failure is not a broken query definition.
     const errorKind = getInsightErrorKind(400, validationErrorCode)
@@ -690,19 +709,32 @@ export function InsightValidationError({
                 (isMemoryLimitError && !cta ? (
                     <>
                         <AIConsentPopoverWrapper onApprove={debugWithAI}>
-                            <LemonButton
-                                type="primary"
-                                size="small"
-                                onClick={debugWithAI}
-                                data-attr="insight-memory-limit-debug-with-ai"
-                            >
-                                Debug with PostHog AI
-                            </LemonButton>
+                            {quillSurface ? (
+                                <Button
+                                    variant="primary"
+                                    onClick={debugWithAI}
+                                    data-attr="insight-memory-limit-debug-with-ai"
+                                >
+                                    Debug with PostHog AI
+                                </Button>
+                            ) : (
+                                <LemonButton
+                                    type="primary"
+                                    size="small"
+                                    onClick={debugWithAI}
+                                    data-attr="insight-memory-limit-debug-with-ai"
+                                >
+                                    Debug with PostHog AI
+                                </LemonButton>
+                            )}
                         </AIConsentPopoverWrapper>
                         {defaultCta}
                     </>
                 ) : (
-                    defaultCta
+                    <>
+                        {defaultCta}
+                        {fixWithAIComponent}
+                    </>
                 ))
             }
             footer={
@@ -763,8 +795,20 @@ const ERROR_HOGGIES: Partial<Record<InsightErrorKind, React.ComponentType<{ clas
 }
 
 function InsightErrorIllustration({ kind }: { kind: InsightErrorKind }): JSX.Element {
+    const quillSurface = useQuillSurface()
     const Hoggie = ERROR_HOGGIES[kind]
-    return Hoggie ? <Hoggie className="w-24 h-24" /> : <IconErrorOutline className="text-4xl shrink-0 text-danger" />
+    if (Hoggie) {
+        return <Hoggie className="w-24 h-24" />
+    }
+    if (quillSurface) {
+        return (
+            <QuillInsightEmptyStateIcon
+                icon={kind === 'transient' ? <IconClock /> : <IconWarning />}
+                color={kind === 'transient' ? 'var(--warning-foreground)' : 'var(--destructive-foreground)'}
+            />
+        )
+    }
+    return <IconErrorOutline className="text-4xl shrink-0 text-danger" />
 }
 
 function getInsightErrorKind(status?: number | null, code?: string | null): InsightErrorKind {
@@ -993,6 +1037,7 @@ export function FunnelSingleStepState({ actionable = true }: FunnelSingleStepSta
     const { series } = useValues(funnelDataLogic(insightProps))
     const { updateQuerySource } = useActions(funnelDataLogic(insightProps))
     const { reportInsightFilterAdded } = useActions(eventUsageLogic)
+    const quillSurface = useQuillSurface()
 
     const addFunnelStep = (): void => {
         const defaultStep: EventsNode = setLatestVersionsOnQuery({
@@ -1003,6 +1048,10 @@ export function FunnelSingleStepState({ actionable = true }: FunnelSingleStepSta
         const nextSeries = [...(series ?? []), defaultStep]
         updateQuerySource({ series: nextSeries })
         reportInsightFilterAdded(nextSeries.length, GraphSeriesAddedSource.Default)
+    }
+
+    if (quillSurface) {
+        return <QuillFunnelSingleStepState actionable={actionable} onAddStep={addFunnelStep} />
     }
 
     return (

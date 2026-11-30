@@ -3,6 +3,8 @@ import { Fragment } from 'react'
 
 import { Button, Skeleton, Text, TooltipProvider, cn } from '@posthog/quill'
 
+import { SidebarPinnedList } from '~/layout/today/sidebar/SidebarPinnedList'
+import { sessionPinKey } from '~/layout/today/sidebar/sidebarPinsLogic'
 import { SidebarSearchList } from '~/layout/today/sidebar/SidebarSearchList'
 import { SidebarSection, SidebarSectionProps } from '~/layout/today/sidebar/SidebarSection'
 
@@ -170,7 +172,16 @@ export function TodaySpacesSidebar(): JSX.Element {
         />
     )
 
-    const pinnedRows = shownPinnedItems.map((item) => renderItem(item, 'pinned', 'today-pinned-session', true))
+    // A chat pin keeps no order a drag could change.
+    const pinnedRows = (
+        <SidebarPinnedList
+            pane="spaces"
+            pins={shownPinnedItems.map((item) => ({ key: sessionPinKey(item.id), item }))}
+            searching={recentQuery.trim() !== ''}
+            renderPin={({ item }) => renderItem(item, 'pinned', 'today-pinned-session', true)}
+            reorderable={false}
+        />
+    )
 
     const recentBody =
         recentState === 'loading' ? (

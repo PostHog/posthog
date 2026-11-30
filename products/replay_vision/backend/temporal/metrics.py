@@ -121,7 +121,9 @@ REPLAY_VISION_SWEEP_OUTCOMES = Counter(
     "(settled spend, which skips the window for good, or in-flight reservations, which preserve the "
     "watermark), skipped because its experiment is paused, ended, or archived (experiment_over), disabled "
     "because its experiment was deleted (experiment_deleted), kept on because the deleted experiment's "
-    "scout could not be paused (experiment_deleted_pause_failed), skipped because an experiment scanner has "
+    "scout could not be paused (experiment_deleted_pause_failed), disabled because a free-only scanner used "
+    "the organization's free credits (free_credits_used), kept on because its scout could not be paused "
+    "(free_credits_used_pause_failed), skipped because an experiment scanner has "
     "no creator to authorize as (no_principal), no candidates, or "
     "candidates found",
     ["outcome"],
@@ -135,11 +137,6 @@ REPLAY_VISION_SCANNER_ADMISSION_BUSY = Counter(
     ["scanner_type"],
 )
 
-REPLAY_VISION_SCANNER_LIMIT_REACHED = Counter(
-    "replay_vision_scanner_limit_reached_total",
-    "Requests refused because a per-scanner credit limit left no room, by the API surface that refused",
-    ["surface"],
-)
 
 REPLAY_VISION_DEEP_SWEEP_FAILURES = Counter(
     "replay_vision_deep_sweep_failures_total",
@@ -186,38 +183,11 @@ REPLAY_VISION_CONSENT_SKIPS = Counter(
     ["scanner_type"],
 )
 
-REPLAY_VISION_ENQUEUE_CLAIM_FAILURES = Counter(
-    "replay_vision_enqueue_claim_failures_total",
-    "Redis enqueue-claim operations that failed (claims fail open, so failures over-admit)",
-    ["operation"],
-)
-
-REPLAY_VISION_ESTIMATE_OUTCOMES = Counter(
-    "replay_vision_estimate_outcomes_total",
-    "Estimate outcomes, recorded by scanner saves and the hourly refresher: refreshed, or skipped "
-    "because the scanner's experiment targeting can't resolve an exposed population. Most skips "
-    "are drafts that heal at launch; a rising unresolved count means scanners are stuck with no "
-    "estimate. Failures of the scanner's own query stay on the error path and are not counted",
-    ["outcome"],
-)
 
 REPLAY_VISION_GEMINI_CLEANUP_FILES = Counter(
     "replay_vision_gemini_cleanup_files_total",
     "Tracked Gemini files the cleanup sweep looked at, by result",
     ["result"],
-)
-
-
-REPLAY_VISION_SEARCH_RERANK = Counter(
-    "replay_vision_search_rerank_total",
-    "Observation searches by rerank outcome",
-    ["outcome"],
-)
-
-REPLAY_VISION_SEARCH_RERANK_LATENCY = Histogram(
-    "replay_vision_search_rerank_latency_seconds",
-    "Wall-clock time a search waited on the rerank model",
-    buckets=(0.1, 0.2, 0.3, 0.5, 0.75, 1.0, 1.5, 2.0, 2.5),
 )
 
 
@@ -296,12 +266,6 @@ def record_scanner_admission_busy(scanner_type: str) -> None:
     _otel.record_counter_twin(REPLAY_VISION_SCANNER_ADMISSION_BUSY, 1, {"scanner_type": scanner_type})
 
 
-def record_scanner_limit_reached(surface: str) -> None:
-    """`surface` is "on_demand", "bulk", "evaluation", "max_tool", or "admission": the path that refused the work."""
-    REPLAY_VISION_SCANNER_LIMIT_REACHED.labels(surface=surface).inc()
-    _otel.record_counter_twin(REPLAY_VISION_SCANNER_LIMIT_REACHED, 1, {"surface": surface})
-
-
 def record_credits_consumed(scanner_type: str, model: str, credits: int) -> None:
     labels = {"scanner_type": scanner_type, "model": model}
     REPLAY_VISION_CREDITS_CONSUMED.labels(**labels).inc(credits)
@@ -314,11 +278,6 @@ def record_sweep_outcome(outcome: str, candidates: int = 0) -> None:
     if candidates > 0:
         REPLAY_VISION_SWEEP_CANDIDATES.inc(candidates)
         _otel.record_counter_twin(REPLAY_VISION_SWEEP_CANDIDATES, candidates, {})
-
-
-def record_estimate_outcome(outcome: str) -> None:
-    REPLAY_VISION_ESTIMATE_OUTCOMES.labels(outcome=outcome).inc()
-    _otel.record_counter_twin(REPLAY_VISION_ESTIMATE_OUTCOMES, 1, {"outcome": outcome})
 
 
 def record_deep_candidates(count: int) -> None:
@@ -355,11 +314,6 @@ def record_side_effect_failure(effect: str) -> None:
 def record_consent_skip(scanner_type: str) -> None:
     REPLAY_VISION_CONSENT_SKIPS.labels(scanner_type=scanner_type).inc()
     _otel.record_counter_twin(REPLAY_VISION_CONSENT_SKIPS, 1, {"scanner_type": scanner_type})
-
-
-def record_enqueue_claim_failure(operation: str) -> None:
-    REPLAY_VISION_ENQUEUE_CLAIM_FAILURES.labels(operation=operation).inc()
-    _otel.record_counter_twin(REPLAY_VISION_ENQUEUE_CLAIM_FAILURES, 1, {"operation": operation})
 
 
 def record_gemini_cleanup_files(result: str, count: int) -> None:
@@ -411,10 +365,3 @@ def push_in_flight_observation_gauges(by_status: dict[str, tuple[int, float]]) -
             "Unix time the in-flight observation backlog was last measured",
             registry=registry,
         ).set(time.time())
-
-
-def record_search_rerank(outcome: str, seconds: float) -> None:
-    REPLAY_VISION_SEARCH_RERANK.labels(outcome=outcome).inc()
-    _otel.record_counter_twin(REPLAY_VISION_SEARCH_RERANK, 1, {"outcome": outcome})
-    REPLAY_VISION_SEARCH_RERANK_LATENCY.observe(seconds)
-    _otel.record_histogram_twin(REPLAY_VISION_SEARCH_RERANK_LATENCY, seconds, {})

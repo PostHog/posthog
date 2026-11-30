@@ -53,6 +53,7 @@ members = [
   "embedding-worker",
   "common/geoip",
   "common/hogvm",
+  "common/ingestion-response",
   "common/ingestion_warnings",
   "deltalite/core",
   "deltalite/python",
@@ -85,6 +86,7 @@ members = [
   "ai-research/replay-core-v4",
   "ai-research/replay-core-v4-node",
   "ai-research/replay-recorder-v4",
+  "ai-research/replay-parquet-sink-v4",
 ]
 
 # NOTE: cargo allows only one crate with `links = "python"` (i.e. one pyo3 version) per
@@ -243,7 +245,7 @@ thiserror = { version = "2.0" }
 tokio = { version = "1.51.1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["time"] }
 tower = { version = "0.4.13", features = ["limit", "timeout", "util"] }
-tower-http = { version = "0.5.2", features = ["cors", "decompression-br", "decompression-deflate", "decompression-gzip", "decompression-zstd", "limit", "trace"] }
+tower-http = { version = "0.5.2", features = ["cors", "decompression-br", "decompression-deflate", "decompression-gzip", "decompression-zstd", "limit", "sensitive-headers", "trace"] }
 tracing = "0.1.44"
 tracing-opentelemetry = "0.23.0"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
@@ -264,7 +266,7 @@ aws-smithy-runtime-api = { version = "1.11.5", features = ["client"] }
 aws-smithy-http-client = { version = "1.1.11", features = ["rustls-aws-lc"] }
 mockall = "0.15.0"
 moka = { version = "0.12.15", features = ["sync", "future"] }
-posthog-rs = { version = "0.31.3", features = ["async-client", "capture-v1"] }
+posthog = { version = "1.9.0", features = ["async-client"] }
 redis = { version = "0.32.7", features = [
   "tokio-comp",
   "cluster",

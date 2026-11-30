@@ -1,6 +1,6 @@
 use axum::body::Body;
 use axum::extract::{MatchedPath, RawQuery, State};
-use axum::http::{header, HeaderMap, Method};
+use axum::http::{HeaderMap, Method};
 use axum::response::IntoResponse;
 use axum_client_ip::InsecureClientIp;
 
@@ -30,12 +30,9 @@ pub async fn handle_request(
         method.clone(),
         static_path,
     )
-    .map_err(|err| {
-        log_and_return_header_error(err, &headers, &ip, raw_query.as_deref(), &method, &path)
-    })?;
+    .map_err(|err| log_and_return_header_error(err, &headers, &ip, &method, &path))?;
 
-    // TODO: purposely chatty, for now
-    ctx_log!(Level::INFO, context, "handle_request called");
+    ctx_log!(Level::DEBUG, context, "handle_request called");
 
     let skew_seconds = context.clock_skew().num_milliseconds().saturating_abs() as f64 / 1000.0;
     metrics::histogram!(CAPTURE_V1_CLOCK_SKEW_SECONDS).record(skew_seconds);
@@ -130,11 +127,9 @@ fn log_and_return_header_error(
     err: v1::Error,
     headers: &HeaderMap,
     ip: &InsecureClientIp,
-    raw_query: Option<&str>,
     method: &Method,
     path: &MatchedPath,
 ) -> v1::Error {
-    let token = raw_header_str(headers, header::AUTHORIZATION.as_str());
     let request_id = raw_header_str(headers, POSTHOG_REQUEST_ID);
     let sdk_info = raw_header_str(headers, POSTHOG_SDK_INFO);
     let attempt = raw_header_str(headers, POSTHOG_ATTEMPT);
@@ -146,7 +141,6 @@ fn log_and_return_header_error(
     let msg = format!("{}: {err:#}", err.tag());
     match err.log_level() {
         Level::WARN => tracing::warn!(
-            token = %token,
             request_id = %request_id,
             sdk_info = %sdk_info,
             attempt = %attempt,
@@ -156,12 +150,10 @@ fn log_and_return_header_error(
             content_encoding = %content_encoding,
             client_ip = %ip.0,
             method = %method,
-            query = ?raw_query,
             path = %path.as_str(),
             "{}", msg
         ),
         _ => tracing::error!(
-            token = %token,
             request_id = %request_id,
             sdk_info = %sdk_info,
             attempt = %attempt,
@@ -171,7 +163,6 @@ fn log_and_return_header_error(
             content_encoding = %content_encoding,
             client_ip = %ip.0,
             method = %method,
-            query = ?raw_query,
             path = %path.as_str(),
             "{}", msg
         ),

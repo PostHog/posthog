@@ -12,10 +12,15 @@ import { initKeaTests } from '~/test/init'
 
 import {
     tasksRunsCommandCreate,
+    tasksRunsComputeUsageRetrieve,
     tasksRunsRetrieve,
     tasksRunsStreamTokenRetrieve,
 } from 'products/tasks/frontend/generated/api'
-import type { TaskRunDetailDTOApi } from 'products/tasks/frontend/generated/api.schemas'
+import {
+    ComputeBillingMeterEnumApi,
+    type TaskRunComputeUsageResponseApi,
+    type TaskRunDetailDTOApi,
+} from 'products/tasks/frontend/generated/api.schemas'
 
 import logPageFixtures from '../../../tasks/backend/tests/fixtures/log_pages.json'
 import { lookupToolRenderer, toolRegistry } from '../components/tool/toolRegistry'
@@ -63,7 +68,15 @@ jest.mock('products/tasks/frontend/generated/api', () => ({
     tasksRunsRetrieve: jest.fn(),
     tasksRunsCommandCreate: jest.fn(),
     tasksRunsStreamTokenRetrieve: jest.fn(),
+    tasksRunsComputeUsageRetrieve: jest.fn(),
 }))
+
+function runComputeUsage(computeCostUsd: number): TaskRunComputeUsageResponseApi {
+    return {
+        compute_cost_usd: computeCostUsd,
+        billing_meter: computeCostUsd ? ComputeBillingMeterEnumApi.AiCredits : null,
+    }
+}
 
 function notification(method: string, params: Record<string, unknown>): StoredLogEntry {
     return {
@@ -261,6 +274,7 @@ describe('runStreamLogic', () => {
             }
         })
         jest.mocked(turnSuggestionsStateRetrieve).mockReset().mockResolvedValue({ muted: false, resolved_turns: [] })
+        jest.mocked(tasksRunsComputeUsageRetrieve).mockReset().mockResolvedValue(runComputeUsage(0))
         projectLogic.mount()
         projectLogic.actions.loadCurrentProjectSuccess({ id: 997 } as any)
         ;(tasksRunsCommandCreate as jest.Mock)
@@ -513,6 +527,51 @@ describe('runStreamLogic', () => {
             }).toFinishAllListeners()
 
             expect(logic.values.currentMode).toEqual('plan')
+        })
+
+        it.each([
+            [
+                'both values',
+                [
+                    { id: 'model', currentValue: 'claude-opus-4-8' },
+                    { id: 'effort', currentValue: 'high' },
+                ],
+                ['claude-opus-4-8', 'high'],
+            ],
+            [
+                'a model alone keeps the last effort',
+                [{ id: 'model', currentValue: 'claude-opus-4-8' }],
+                ['claude-opus-4-8', 'low'],
+            ],
+        ])(
+            'reads the confirmed model and effort off a config_option_update frame: %s',
+            async (_name, configOptions, expected) => {
+                logic.actions.setSessionConfig(null, 'low')
+                await expectLogic(logic, () => {
+                    logic.actions.ingestAcpFrame(
+                        sessionUpdate({ sessionUpdate: 'config_option_update', configOptions })
+                    )
+                }).toFinishAllListeners()
+
+                expect([logic.values.sessionModel, logic.values.sessionEffort]).toEqual(expected)
+            }
+        )
+
+        it('forgets the confirmed model and effort at the next run boundary', async () => {
+            await expectLogic(logic, () => {
+                logic.actions.ingestAcpFrame(
+                    sessionUpdate({
+                        sessionUpdate: 'config_option_update',
+                        configOptions: [
+                            { id: 'model', currentValue: 'claude-opus-4-8' },
+                            { id: 'effort', currentValue: 'high' },
+                        ],
+                    })
+                )
+                logic.actions.ingestAcpFrame(notification('_posthog/run_started', {}))
+            }).toFinishAllListeners()
+
+            expect([logic.values.sessionModel, logic.values.sessionEffort]).toEqual([null, null])
         })
 
         it('replaces availableCommands on each available_commands_update frame', async () => {
@@ -1560,6 +1619,77 @@ describe('runStreamLogic', () => {
             }).toFinishAllListeners()
 
             expect(logic.values.latestTurnTraceId).toBe(TRACE)
+        })
+    })
+
+    describe('billed compute cost', () => {
+        it('loads the compute after the history replay and again after each live turn', async () => {
+            jest.mocked(tasksRunsComputeUsageRetrieve).mockResolvedValue(runComputeUsage(0.1))
+            await expectLogic(logic, () => {
+                logic.actions.bootstrapRun({ taskId: 'task-1', runId: 'run-1' })
+            }).toFinishAllListeners()
+            expect(logic.values.billedComputeCostUsd).toBe(0.1)
+
+            jest.mocked(tasksRunsComputeUsageRetrieve).mockResolvedValue(runComputeUsage(0.3))
+            await expectLogic(logic, () => {
+                logic.actions.ingestAcpFrame(notification('_posthog/turn_complete', { stopReason: 'end_turn' }))
+            }).toFinishAllListeners()
+            expect(logic.values.billedComputeCostUsd).toBe(0.3)
+        })
+
+        it('loads the compute of the run that openSseForRun opened, then of its successor', async () => {
+            jest.mocked(tasksRunsComputeUsageRetrieve).mockImplementation(async (_project, _task, runId) =>
+                runComputeUsage(runId === 'run-2' ? 0.7 : 0.2)
+            )
+            logic.actions.openSseForRun({ taskId: 'task-1', runId: 'run-1' })
+            await flushPromises()
+            await expectLogic(logic, () => {
+                logic.actions.ingestAcpFrame(notification('_posthog/turn_complete', { stopReason: 'end_turn' }))
+            }).toFinishAllListeners()
+            expect(logic.values.billedComputeCostUsd).toBe(0.2)
+
+            logic.actions.openSseForRun({ taskId: 'task-1', runId: 'run-2' })
+            await flushPromises()
+            await expectLogic(logic, () => {
+                logic.actions.ingestAcpFrame(notification('_posthog/turn_complete', { stopReason: 'end_turn' }))
+            }).toFinishAllListeners()
+            expect(logic.values.billedComputeCostUsd).toBe(0.7)
+        })
+
+        it('keeps the run cost unknown until the run reports a model cost', async () => {
+            jest.mocked(tasksRunsComputeUsageRetrieve).mockResolvedValue(runComputeUsage(0.1))
+            await expectLogic(logic, () => {
+                logic.actions.bootstrapRun({ taskId: 'task-1', runId: 'run-1' })
+            }).toFinishAllListeners()
+            expect(logic.values.runCostUsd).toBeNull()
+
+            logic.actions.setContextUsage({ used: 10, size: 100, cost: 0.5 })
+            expect(logic.values.runCostUsd).toBeCloseTo(0.6)
+        })
+
+        it('drops a compute response that arrives after a reset', async () => {
+            await expectLogic(logic, () => {
+                logic.actions.bootstrapRun({ taskId: 'task-1', runId: 'run-1' })
+            }).toFinishAllListeners()
+            let resolveUsage: (usage: TaskRunComputeUsageResponseApi) => void = () => {}
+            let markRequested: () => void = () => {}
+            const requested = new Promise<void>((resolve) => {
+                markRequested = resolve
+            })
+            jest.mocked(tasksRunsComputeUsageRetrieve).mockImplementation(() => {
+                markRequested()
+                return new Promise((resolve) => {
+                    resolveUsage = resolve
+                })
+            })
+
+            logic.actions.ingestAcpFrame(notification('_posthog/turn_complete', { stopReason: 'end_turn' }))
+            await requested
+            logic.actions.reset()
+            resolveUsage(runComputeUsage(0.9))
+            await expectLogic(logic).toFinishAllListeners()
+
+            expect(logic.values.billedComputeCostUsd).toBe(0)
         })
     })
 
@@ -3675,6 +3805,23 @@ describe('runStreamLogic', () => {
             ).toBe(true)
         })
 
+        it('reconciles and deduplicates coalesced thought chunks', () => {
+            const thought = (text: string, id: string, first?: string): StoredLogEntry => ({
+                ...sessionUpdate({ sessionUpdate: 'agent_thought_chunk', content: { text } }),
+                event_id: id,
+                first_event_id: first,
+            })
+            const saved = thought('abc', 'boot-3', 'boot-1')
+            const chunks = [thought('a', 'boot-1'), thought('b', 'boot-2'), thought('c', 'boot-3')]
+            const result = reconcileRunLog([saved], [], [...chunks, saved])
+            expect(result.entries.map(({ entry }) => entry)).toEqual([saved])
+            const merged = mergeCoalescedRunLog(
+                { entries: chunks.map((entry) => ({ entry, source: 'live' as const })), toolUpdateIndex: {} },
+                saved
+            )
+            expect(merged.entries.map(({ entry }) => entry)).toEqual([saved])
+        })
+
         it('merges a coalesced frame into a long transcript without losing unrelated entries', () => {
             const entries = Array.from({ length: 2000 }, (_, index) => ({
                 entry: chunk(`Message ${index}`, `boot-${index * 2 + 2}`, `boot-${index * 2 + 1}`),
@@ -3740,10 +3887,12 @@ describe('runStreamLogic', () => {
                     'Saved output.'
                 )
                 await MockStream.latest().emitMessage(saved, '200-0')
+                await new Promise(requestAnimationFrame)
                 expect(logic.values.threadItems.find((item) => item.type === 'assistant_message')?.text).toBe(
                     'Saved output.Saved output.'
                 )
                 await MockStream.latest().emitMessage(saved, 'log-2')
+                await new Promise(requestAnimationFrame)
                 expect(logic.values.threadItems.find((item) => item.type === 'assistant_message')?.text).toBe(
                     'Saved output.Saved output.Saved output.'
                 )
@@ -4946,6 +5095,36 @@ describe('runStreamLogic', () => {
     })
 
     describe('wire frame parsing through the SSE reader', () => {
+        it.each(['turn completion', 'connection close', 'reset'])(
+            'batches live text safely across %s',
+            async (ending) => {
+                logic.actions.openSseForRun({ taskId: 'task-1', runId: 'run-1' })
+                await flushPromises()
+                const source = MockStream.latest()
+                await source.emitOpen()
+                const log = logic.values.log
+                await source.emitMessage(
+                    sessionUpdate({ sessionUpdate: 'agent_message_chunk', content: { text: 'Hello ' } })
+                )
+                await source.emitMessage(
+                    sessionUpdate({ sessionUpdate: 'agent_message_chunk', content: { text: 'world' } })
+                )
+                expect(logic.values.log).toBe(log)
+                if (ending === 'reset') {
+                    logic.actions.reset()
+                    expect(logic.values.log.entries).toHaveLength(0)
+                    return
+                }
+                if (ending === 'connection close') {
+                    logic.actions.closeSse()
+                } else {
+                    await source.emitMessage(notification('_posthog/turn_complete', {}))
+                    expect(logic.values.turnComplete).toBe(true)
+                }
+                expect(logic.values.threadItems.some((item) => item.text === 'Hello world')).toBe(true)
+            }
+        )
+
         it('reads the snake_case error_message off task_run_state frames', async () => {
             logic.actions.openSseForRun({ taskId: 'task-1', runId: 'run-1' })
             await flushPromises()
