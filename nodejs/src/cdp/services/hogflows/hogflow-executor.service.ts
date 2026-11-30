@@ -90,7 +90,6 @@ const PER_SEND_METADATA_KEYS = [
     'teamCappedAt',
     'suppressionLookupAttempts',
     'attachmentLoadRetries',
-    'ownershipCheckRetries',
     'teamBudgetClaimed',
     'workflowRateClaimed',
 ] as const
