@@ -149,13 +149,19 @@ export function boxPlotFromFrames(frames: DataFrame[]): { labels: string[]; seri
 
 export function slopeFromFrames(frames: DataFrame[]): { labels: string[]; series: Series[] } {
     const { labels, series } = timeSeriesFromFrames(frames)
-    if (labels.length < 2) {
+    // The ends are the first and last dates any series was measured at, so a range that starts before the data
+    // still draws. A series without a value at an end keeps the gap there, so no value is shown at a date it was not
+    // measured.
+    const measured = labels.flatMap((_, index) =>
+        series.some((one) => Number.isFinite(one.data[index])) ? [index] : []
+    )
+    if (measured.length < 2) {
         return { labels: [], series: [] }
     }
+    const [start, end] = [measured[0], measured[measured.length - 1]]
     return {
-        labels: [labels[0], labels[labels.length - 1]],
-        // A series without a value at an end keeps the gap there, so no value is shown at a date it was not measured.
-        series: series.map((one) => ({ ...one, data: [one.data[0] ?? NaN, one.data.at(-1) ?? NaN] })),
+        labels: [labels[start], labels[end]],
+        series: series.map((one) => ({ ...one, data: [one.data[start] ?? NaN, one.data[end] ?? NaN] })),
     }
 }
 
