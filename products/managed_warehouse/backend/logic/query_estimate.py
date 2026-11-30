@@ -28,7 +28,7 @@ from products.managed_warehouse.backend.facade.contracts import (
     WarehouseNotFoundError,
 )
 from products.managed_warehouse.backend.logic.console_pricing import COMPUTE_USD_PER_TIB, GIB, TIB
-from products.managed_warehouse.backend.logic.console_queries import get_table_data_bytes
+from products.managed_warehouse.backend.logic.console_queries import list_storage_table_usages
 from products.managed_warehouse.backend.logic.console_usage import get_max_scan_bytes_per_query
 from products.managed_warehouse.backend.query_execution import prepare_managed_trino_sql, validate_managed_trino_query
 from products.managed_warehouse.backend.trino_connection import connect_managed_warehouse_trino
@@ -122,8 +122,7 @@ def _explain_io(team: Team, user: User, sql: str, values: dict[str, Any] | None)
 def _table_sizes(organization_id: str) -> dict[_TableKey, int]:
     try:
         return {
-            _TableKey(schema=schema, table=table): data_bytes
-            for (schema, table), data_bytes in get_table_data_bytes(organization_id).items()
+            _TableKey(schema=t.schema, table=t.table): t.data_bytes for t in list_storage_table_usages(organization_id)
         }
     except _STORAGE_UNAVAILABLE as error:
         # The plan is still useful without sizes, so the estimate reports the tables with unknown sizes.
