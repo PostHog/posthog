@@ -99,7 +99,8 @@ function QuillActivityLogContents({
         )
     }
 
-    const total = pagination.entryCount ?? humanizedActivity.length
+    // The logic reports a missing count as 0, so fall back to the rows on this page.
+    const total = pagination.entryCount || humanizedActivity.length
     const pageSize = pagination.pageSize ?? humanizedActivity.length
 
     return (
@@ -114,15 +115,14 @@ function QuillActivityLogContents({
                     />
                 ))}
             </div>
-            {total > pageSize && (
-                <QuillTablePagination
-                    currentPage={pagination.currentPage ?? 1}
-                    pageCount={Math.ceil(total / pageSize)}
-                    pageSize={pageSize}
-                    total={total}
-                    onPageChange={setPage}
-                />
-            )}
+            {/* Shown on a single page too, so the count stays visible as it does in the Lemon log. */}
+            <QuillTablePagination
+                currentPage={pagination.currentPage ?? 1}
+                pageCount={Math.max(1, Math.ceil(total / pageSize))}
+                pageSize={pageSize}
+                total={total}
+                onPageChange={setPage}
+            />
         </div>
     )
 }

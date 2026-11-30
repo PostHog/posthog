@@ -48,7 +48,7 @@ export function QuillActivityLogDetails({
             onValueChange={(value) => onTabChange(value as QuillActivityLogTab)}
             className="min-w-0 gap-2 px-2 pb-2 [&_pre]:whitespace-pre-wrap [&_pre]:break-words"
         >
-            <TabsList>
+            <TabsList variant="line">
                 {tabs.map((tab) => (
                     <TabsTrigger key={tab.key} value={tab.key}>
                         {tab.label}
