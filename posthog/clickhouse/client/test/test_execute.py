@@ -337,3 +337,22 @@ def test_sync_execute_decodes_date32_outside_driver_default_range(raw_day_number
     assert rows == [(expected,)]
     # The lookup is shared by every query in the process, so out-of-range days must not be cached in it.
     assert len(DateColumn.date_lut) == lookup_size
+
+
+@pytest.mark.parametrize(
+    "select_expression,expected",
+    [
+        (
+            "if(number % 2 = 0, NULL, tuple('a', number))",
+            [(None, 0), (("a", 1), 1), (None, 2), (("a", 3), 3)],
+        ),
+        (
+            "[if(number % 2 = 0, NULL, tuple('a', number))]",
+            [([None], 0), ([("a", 1)], 1), ([None], 2), ([("a", 3)], 3)],
+        ),
+    ],
+)
+def test_sync_execute_decodes_nullable_tuple_columns(select_expression, expected):
+    rows = sync_execute(f"SELECT {select_expression}, number FROM numbers(4)", flush=False)
+
+    assert rows == expected
