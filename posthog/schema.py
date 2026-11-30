@@ -7597,6 +7597,12 @@ class MarketingAnalyticsRecommendationsSource(BaseModel):
         default=None,
         description=("Google Search Console table with one row per query, or per query and page."),
     )
+    recommendationSubscriptionTable: str | None = Field(
+        default=None,
+        description=(
+            "Google Ads recommendation types the account auto-applies, used to flag changes made without review."
+        ),
+    )
     searchTermConversionActionTable: str | None = Field(
         default=None,
         description=("Google Ads daily search term conversions split by conversion action."),

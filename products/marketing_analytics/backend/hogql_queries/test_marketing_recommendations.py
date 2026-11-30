@@ -1775,6 +1775,46 @@ class TestMarketingRecommendations(SimpleTestCase):
             assert (rec.identity.campaign_id, rec.identity.subject) == ("c1", "g1")
             validate_identity(rec.identity)
 
+    @parameterized.expand(
+        [
+            (
+                "lists_the_types",
+                ("CAMPAIGN_BUDGET", "KEYWORD"),
+                1000.0,
+                "Google Ads applies 2 recommendation types without review: raise your budgets and add new keywords. "
+                "These can add keywords, change bids or raise budgets",
+            ),
+            (
+                "names_spend_types_first_and_counts_the_rest",
+                ("CALLOUT_ASSET", "SITELINK_ASSET", "A", "B", "C", "KEYWORD"),
+                1000.0,
+                "Google Ads applies 6 recommendation types without review: add new keywords, callout asset, sitelink "
+                "asset, a, b and 1 more.",
+            ),
+            (
+                "assets_only_do_not_move_spend",
+                ("SITELINK_ASSET",),
+                1000.0,
+                "Google Ads applies 1 recommendation type without review: sitelink asset. These change your ads "
+                "without anyone checking them first.",
+            ),
+            ("nothing_auto_applied", (), 1000.0, None),
+            ("account_without_spend", ("KEYWORD",), 0.0, None),
+        ]
+    )
+    def test_auto_apply_lists_recommendation_types_applied_without_review(
+        self, _name: str, types: tuple[str, ...], cost: float, expected: str | None
+    ) -> None:
+        inputs = replace(_inputs((_campaign(cost=cost),)), auto_applied_types=types)
+
+        rows = [rec for rec in recommend(inputs) if rec.rule == "auto_apply"]
+
+        assert [(rec.level, rec.reason.startswith(expected or "")) for rec in rows] == (
+            [("account", True)] if expected else []
+        )
+        for rec in rows:
+            validate_identity(rec.identity)
+
 
 class TestHiddenSearchSpend(SimpleTestCase):
     @parameterized.expand(

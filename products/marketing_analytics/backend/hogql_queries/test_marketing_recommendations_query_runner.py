@@ -715,6 +715,56 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
             sourceType="GoogleAds", campaignTable=tables["campaign"], campaignStatsTable=tables["campaign_stats"]
         )
 
+    def test_auto_apply_reads_active_recommendation_subscriptions(self) -> None:
+        campaigns = self._table(
+            "campaign",
+            CAMPAIGN_COLUMNS,
+            ",".join(CAMPAIGN_COLUMNS) + "\n1,Search,SEARCH,100000000,0\n",
+        )
+        stats = self._table(
+            "campaign_stats",
+            {
+                "campaign_id": "Int64",
+                "segments_date": "Date",
+                "metrics_cost_micros": "Int64",
+                "metrics_conversions": "Float64",
+            },
+            "campaign_id,segments_date,metrics_cost_micros,metrics_conversions\n1,2026-01-15,1000000000,10\n",
+        )
+        subscription_columns = {
+            "recommendation_subscription_type": "String",
+            "recommendation_subscription_status": "String",
+        }
+        subscriptions = self._table(
+            "recommendation_subscription",
+            subscription_columns,
+            ",".join(subscription_columns) + "\n"
+            "USE_BROAD_MATCH_KEYWORD,ACTIVE\n"
+            "CAMPAIGN_BUDGET,ACTIVE\n"
+            # A type the account turned off stays listed as paused.
+            "KEYWORD,PAUSED\n",
+        )
+
+        response = MarketingAnalyticsRecommendationsQueryRunner(
+            query=MarketingAnalyticsRecommendationsQuery(
+                dateRange=DateRange(date_from="2026-01-01", date_to="2026-01-30"),
+                sources=[
+                    MarketingAnalyticsRecommendationsSource(
+                        sourceType="GoogleAds",
+                        campaignTable=campaigns,
+                        campaignStatsTable=stats,
+                        recommendationSubscriptionTable=subscriptions,
+                    )
+                ],
+            ),
+            team=self.team,
+            user=self.user,
+        ).calculate()
+
+        assert [rec.reason.split(". ")[0] for rec in response.results if rec.rule == "auto_apply"] == [
+            "Google Ads applies 2 recommendation types without review: raise your budgets and use broad match keywords"
+        ]
+
     def test_ad_copy_reads_enabled_search_ad_groups_with_their_ads_and_spend(self) -> None:
         campaigns = self._table(
             "campaign",

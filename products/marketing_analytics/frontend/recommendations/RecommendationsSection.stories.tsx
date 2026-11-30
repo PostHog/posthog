@@ -283,6 +283,25 @@ const RESULTS: MarketingAnalyticsRecommendation[] = [
         impactDirection: 'gain',
     }),
     recommendation({
+        rule: 'auto_apply',
+        level: 'account',
+        subject: 'Acme Ads',
+        action: 'Review the recommendations Google Ads applies on its own',
+        reason: 'Google Ads applies 3 recommendation types without review: raise your budgets, add new keywords and use broad match keywords. These can add keywords, change bids or raise budgets, so spend can move without anyone checking it first.',
+        impactDirection: 'gain',
+        steps: [
+            {
+                text: 'In Google Ads, open Auto-apply settings.',
+                url: 'https://ads.google.com/aw/recommendations/autoapply',
+                linkText: 'Auto-apply settings',
+            },
+            {
+                text: 'Expand Maintain your ads and Grow your business, clear each type you want to review before it applies, and save.',
+            },
+            { text: 'Open History and undo any applied change that hurt results.' },
+        ],
+    }),
+    recommendation({
         rule: 'conversion_mismatch',
         level: 'account',
         subject: 'Acme Ads',

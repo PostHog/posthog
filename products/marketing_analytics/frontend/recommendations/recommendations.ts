@@ -31,6 +31,7 @@ export const RECOMMENDATION_RULE_LABELS: Record<MarketingAnalyticsRecommendation
     conversion_mismatch: 'Conversion counts differ',
     search_settings: 'Search campaign settings',
     ad_copy: 'Ad copy',
+    auto_apply: 'Auto-applied recommendations',
 }
 
 export const RECOMMENDATION_RULE_DESCRIPTIONS: Record<MarketingAnalyticsRecommendationRule, string> = {
@@ -55,6 +56,7 @@ export const RECOMMENDATION_RULE_DESCRIPTIONS: Record<MarketingAnalyticsRecommen
         'Search campaigns that spend on search partners or the Display Network at 1.5 times or more the cost per conversion on Google Search, or that can show ads to people outside their locations.',
     ad_copy:
         'Search ad groups with at least 1% of spend that have no enabled responsive search ad, that have keywords Google rates below average for expected click-through rate or ad relevance, or, with 1,000 or more impressions a month, fewer than 2 ads rated Good or Excellent for ad strength.',
+    auto_apply: 'Google Ads accounts with spend that apply at least one type of Google recommendation without review.',
 }
 
 // Completes "Benchmark $40, ...".
@@ -91,6 +93,7 @@ const RULE_CATEGORIES: Record<
     conversion_mismatch: 'fix',
     search_settings: 'waste',
     ad_copy: 'fix',
+    auto_apply: 'fix',
 }
 
 export const RECOMMENDATION_CATEGORY_LABELS: Record<RecommendationCategory, string> = {
@@ -384,6 +387,11 @@ const DATA_GAP_TABLES: Omit<RecommendationDataGap, 'sourceId' | 'sourceName'>[] 
         rules: ['ad_copy'],
     },
     {
+        table: 'recommendation_subscription',
+        purpose: 'see which Google recommendations the account applies without review.',
+        rules: ['auto_apply'],
+    },
+    {
         table: 'campaign_impression_share_stats',
         purpose: 'tell budget limits from ad rank limits.',
         rules: ['budget_constrained', 'scale_campaign'],
@@ -472,6 +480,7 @@ export function recommendationsSource(source: ExternalDataSource): MarketingAnal
             adGroupTable: syncedTable(source, 'ad_group'),
             adGroupStatsTable: syncedTable(source, 'ad_group_stats'),
             keywordTable: syncedTable(source, 'keyword'),
+            recommendationSubscriptionTable: syncedTable(source, 'recommendation_subscription'),
         }
     }
     if (source.source_type === 'GoogleSearchConsole') {

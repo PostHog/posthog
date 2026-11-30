@@ -434,6 +434,7 @@ class MarketingAnalyticsRecommendationsQueryRunner(
                         ad_groups=tuple(self._ad_groups(source)),
                         customer_id=self._customer_id(source),
                         account_name=self._account_name(source),
+                        auto_applied_types=self._auto_applied_types(source),
                         search_term_conversions=posthog_by_campaign is None,
                         posthog_conversions_unmatched=bool(posthog and posthog.unmatched_campaigns),
                     )
@@ -1081,6 +1082,21 @@ class MarketingAnalyticsRecommendationsQueryRunner(
             if row[1] in spend and spend[row[1]][0]
         ]
 
+    def _auto_applied_types(self, source: MarketingAnalyticsRecommendationsSource) -> tuple[str, ...]:
+        table = source.recommendationSubscriptionTable
+        if not table or not self._readable(table):
+            return ()
+        rows = self._select(
+            """
+            SELECT DISTINCT toString(recommendation_subscription_type)
+            FROM {table}
+            WHERE toString(recommendation_subscription_status) = 'ACTIVE'
+            ORDER BY 1
+            """,
+            table,
+        )
+        return tuple(row[0] for row in rows if row[0])
+
     def _below_average_keywords(
         self, source: MarketingAnalyticsRecommendationsSource
     ) -> dict[str, tuple[tuple[str, ...], tuple[str, ...]]]:
@@ -1305,6 +1321,7 @@ def _recommendation_source(source_type: str, tables: dict[str, str]) -> Marketin
             adGroupTable=tables.get("ad_group"),
             adGroupStatsTable=tables.get("ad_group_stats"),
             keywordTable=tables.get("keyword"),
+            recommendationSubscriptionTable=tables.get("recommendation_subscription"),
             performanceMaxSearchTermTable=tables.get("performance_max_search_term_stats"),
             campaignConversionActionTable=tables.get("campaign_conversion_action_stats"),
             searchTermConversionActionTable=tables.get("search_term_conversion_action_stats"),

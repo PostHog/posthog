@@ -2305,6 +2305,7 @@ class MarketingAnalyticsRecommendationRule(StrEnum):
     CONVERSION_MISMATCH = "conversion_mismatch"
     SEARCH_SETTINGS = "search_settings"
     AD_COPY = "ad_copy"
+    AUTO_APPLY = "auto_apply"
 
 
 class MarketingAnalyticsRecommendationsConversionSourceKind(StrEnum):

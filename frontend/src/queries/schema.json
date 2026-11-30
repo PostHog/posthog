@@ -41080,7 +41080,8 @@
                 "keyword_tracking",
                 "conversion_mismatch",
                 "search_settings",
-                "ad_copy"
+                "ad_copy",
+                "auto_apply"
             ],
             "type": "string"
         },
@@ -41350,6 +41351,10 @@
                 },
                 "queryTable": {
                     "description": "Google Search Console table with one row per query, or per query and page.",
+                    "type": "string"
+                },
+                "recommendationSubscriptionTable": {
+                    "description": "Google Ads recommendation types the account auto-applies, used to flag changes made without review.",
                     "type": "string"
                 },
                 "searchTermConversionActionTable": {
