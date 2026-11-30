@@ -89,6 +89,7 @@ _LAZY = {
     "is_team_allowlisted_for_internal_hosts": "sources.common.mixins",
     "OAuthMixin": "sources.common.mixins",
     "pinned_host_kwargs": "sources.common.mixins",
+    "SSHTunnelMixin": "sources.common.mixins",
     "TemporaryHostResolutionError": "sources.common.mixins",
     "libpq_tls_kwargs": "sources.common.tls",
     "tls_options": "sources.common.tls",

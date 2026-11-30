@@ -11,14 +11,13 @@ import { SourceConfigResponseApi } from 'products/warehouse_sources/frontend/gen
 
 import SourceFormContainer from './SourceForm'
 
-const databaseSourceConfig = (name: string): SourceConfigResponseApi =>
-    ({
-        name,
-        fields: [
-            { type: 'text', name: 'host', label: 'Host', required: true, placeholder: '', secret: false },
-            { type: 'ssh-tunnel', name: 'ssh_tunnel', label: 'Use SSH tunnel?' },
-        ],
-    }) as unknown as SourceConfigResponseApi
+const MYSQL_CONFIG = {
+    name: 'MySQL',
+    fields: [
+        { type: 'text', name: 'host', label: 'Host', required: true, placeholder: '', secret: false },
+        { type: 'ssh-tunnel', name: 'ssh_tunnel', label: 'Use SSH tunnel?' },
+    ],
+} as unknown as SourceConfigResponseApi
 
 describe('SourceFormComponent', () => {
     beforeEach(() => {
@@ -30,24 +29,23 @@ describe('SourceFormComponent', () => {
         jest.restoreAllMocks()
     })
 
-    // A database in a private subnet is only reachable through a tunnel, and the direct-query
-    // adapters open one, so hiding the field in direct mode blocked those sources outright.
+    // A database in a private subnet is reachable only through an SSH tunnel, and the direct-query
+    // adapters open one, so every access mode offers the tunnel.
     it.each([
-        ['MySQL', 'direct'],
-        ['MySQL', 'warehouse'],
-        ['Postgres', 'direct'],
-        ['Postgres', 'warehouse'],
-    ] as const)('shows the SSH tunnel option for a %s source in %s mode', async (sourceName, accessMethod) => {
-        const sourceConfig = databaseSourceConfig(sourceName)
-        const availableSources = { [sourceName]: sourceConfig }
+        ['creating a direct source', 'direct', false],
+        ['editing a direct source', 'direct', true],
+        ['creating a synced source', 'warehouse', false],
+    ] as const)('shows the SSH tunnel option when %s', async (_name, accessMethod, isUpdate) => {
+        const availableSources = { MySQL: MYSQL_CONFIG }
         jest.spyOn(api.externalDataSources, 'wizard').mockResolvedValue(availableSources)
 
         render(
             <Provider>
                 <SourceFormContainer
-                    sourceConfig={sourceConfig}
+                    sourceConfig={MYSQL_CONFIG}
                     initialAccessMethod={accessMethod}
                     sourceWizardLogicProps={{ availableSources }}
+                    setSourceConfigValue={isUpdate ? jest.fn() : undefined}
                 />
             </Provider>
         )
