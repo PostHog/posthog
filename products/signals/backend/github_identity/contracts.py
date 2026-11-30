@@ -92,3 +92,4 @@ class GitHubIdentitySyncOutcome:
     proposed_roles: int
     orphaned_references: int
     skipped_missing_members_permission: bool
+    sync_queued: bool = False

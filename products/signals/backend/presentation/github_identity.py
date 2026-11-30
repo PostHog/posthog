@@ -31,9 +31,10 @@ from products.signals.backend.facade.github_identity import (
     confirm_github_member_mapping,
     delete_member_mapping,
     get_pending_member_mapping_for_user,
+    is_organization_github_identity_sync_in_progress,
     list_github_member_mappings,
     reject_github_member_mapping,
-    sync_organization_github_identity,
+    request_on_demand_organization_github_identity_sync,
     upsert_manual_github_member_mapping,
     user_can_manage_organization_github_identity,
 )
@@ -116,6 +117,11 @@ class GitHubMemberMappingListResponseSerializer(serializers.Serializer):
         read_only=True,
         help_text="GitHub member mappings in this organization (`verified`, `confirmed`, and `proposed`).",
     )
+    sync_in_progress = serializers.BooleanField(
+        read_only=True,
+        default=False,
+        help_text="True while a background GitHub identity and role sync is running for this organization.",
+    )
 
 
 class GitHubMemberMappingPendingSelfResponseSerializer(serializers.Serializer):
@@ -164,6 +170,11 @@ class GitHubIdentitySyncResponseSerializer(serializers.Serializer):
     skipped_missing_members_permission = serializers.BooleanField(
         read_only=True,
         help_text="True when at least one GitHub organization installation lacked `members: read` permission.",
+    )
+    sync_queued = serializers.BooleanField(
+        read_only=True,
+        default=False,
+        help_text="True when an on-demand background sandbox sync was queued for the organization.",
     )
 
 
@@ -242,7 +253,10 @@ class SignalGitHubIdentityViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSe
     def list(self, request: Request, *args: object, **kwargs: object) -> Response:
         org_id = self._canonical_organization_id()
         records = list_github_member_mappings(organization_id=org_id, include_unmatched=False)
-        payload = {"mappings": [dataclasses.asdict(record) for record in records]}
+        payload = {
+            "mappings": [dataclasses.asdict(record) for record in records],
+            "sync_in_progress": is_organization_github_identity_sync_in_progress(org_id),
+        }
         return Response(GitHubMemberMappingListResponseSerializer(payload).data)
 
     @extend_schema(
@@ -403,7 +417,7 @@ class SignalGitHubIdentityViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSe
     @action(detail=False, methods=["POST"], url_path="sync")
     def sync(self, request: Request, *args: object, **kwargs: object) -> Response:
         org_id = self._require_org_admin(request)
-        outcome = sync_organization_github_identity(organization_id=org_id, interactive=True)
+        outcome = request_on_demand_organization_github_identity_sync(organization_id=org_id)
         return Response(GitHubIdentitySyncResponseSerializer(dataclasses.asdict(outcome)).data)
 
     @extend_schema(

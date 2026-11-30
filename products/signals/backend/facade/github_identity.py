@@ -46,16 +46,40 @@ class ExternalRoleSyncUnavailableError(RuntimeError):
     """Raised when the external provider roster cannot be read to apply a role sync mode."""
 
 
+def is_organization_github_identity_sync_in_progress(organization_id: UUID | str) -> bool:
+    from products.signals.backend.github_identity.triggers import is_org_sync_in_progress  # noqa: PLC0415
+
+    return is_org_sync_in_progress(organization_id)
+
+
+def request_on_demand_organization_github_identity_sync(
+    *,
+    organization_id: UUID | str,
+) -> GitHubIdentitySyncOutcome:
+    from products.signals.backend.github_identity.triggers import (  # noqa: PLC0415
+        request_on_demand_organization_github_identity_sync as _request_sync,
+    )
+
+    return _request_sync(organization_id=organization_id)
+
+
 def sync_organization_github_identity(
     *,
     organization_id: UUID | str,
     interactive: bool = False,
+    force: bool = False,
+    allow_sandbox: bool = True,
 ) -> GitHubIdentitySyncOutcome:
-    from products.signals.backend.github_identity.service import (  # noqa: PLC0415 - keep GitHub and LLM clients off facade import path
+    from products.signals.backend.github_identity.service import (  # noqa: PLC0415 - keep GitHub and sandbox clients off facade import path
         sync_organization_github_identity as _sync,
     )
 
-    return _sync(organization_id=organization_id, interactive=interactive)
+    return _sync(
+        organization_id=organization_id,
+        interactive=interactive,
+        force=force,
+        allow_sandbox=allow_sandbox,
+    )
 
 
 def apply_role_external_reference_sync(
@@ -64,7 +88,7 @@ def apply_role_external_reference_sync(
     reference_id: UUID | str,
     mode: RoleSyncActionMode,
 ) -> ExternalRoleReference:
-    from products.signals.backend.github_identity.service import (  # noqa: PLC0415 - keep GitHub and LLM clients off facade import path
+    from products.signals.backend.github_identity.service import (  # noqa: PLC0415 - keep GitHub and sandbox clients off facade import path
         ExternalRoleSyncUnavailableError as _ServiceUnavailableError,
         apply_role_external_reference_sync as _apply_sync,
     )
@@ -175,6 +199,7 @@ __all__ = [
     "delete_member_mapping",
     "enqueue_github_identity_webhook",
     "get_pending_member_mapping_for_user",
+    "is_organization_github_identity_sync_in_progress",
     "likely_github_login",
     "likely_github_logins",
     "likely_member",
@@ -183,6 +208,7 @@ __all__ = [
     "likely_roles",
     "list_github_member_mappings",
     "reject_github_member_mapping",
+    "request_on_demand_organization_github_identity_sync",
     "sync_organization_github_identity",
     "upsert_manual_github_member_mapping",
     "user_can_manage_organization_github_identity",

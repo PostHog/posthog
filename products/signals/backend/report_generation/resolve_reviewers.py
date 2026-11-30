@@ -28,7 +28,6 @@ from posthog.models.user import User
 from posthog.models.user_integration import UserIntegration
 
 from products.signals.backend.contracts import RelevantCommit
-from products.signals.backend.facade.github_identity import likely_github_logins
 from products.signals.backend.report_generation.author_activity import without_inactive_authors
 from products.signals.backend.report_generation.repo_activity import (
     ACTIVITY_WINDOW_DAYS,
@@ -44,12 +43,10 @@ from products.signals.backend.report_generation.team_membership import (
     MembershipRoster,
     MemberTeam,
     resolve_membership_roster,
-    resolve_role_team,
-    resolve_user_mapped_teams,
 )
 from products.signals.backend.scout_harness.scout_naming import prettify_scout_skill_name
 
-from ..models import GitHubMemberMapping, SignalActorKind, SignalReportArtefact, SignalScoutConfig
+from ..models import SignalActorKind, SignalReportArtefact, SignalScoutConfig
 
 logger = logging.getLogger(__name__)
 
@@ -1005,8 +1002,15 @@ def get_org_member_github_logins_by_user_uuid(team_id: int, user_uuids: list[str
     if not org_member_user_ids:
         return {}
 
-    resolved = likely_github_logins(org_member_user_ids, organization_id=org_id, include_proposed=False)
-    return {str(entry.user_uuid): entry.github_login for entry in resolved.values()}
+    users = User.objects.filter(id__in=org_member_user_ids).prefetch_related(*_github_identity_prefetches())
+
+    user_uuid_to_login: dict[str, str] = {}
+    for user in _with_team_github_integrations(users):
+        login = user.get_github_login()
+        if login:
+            user_uuid_to_login[str(user.uuid)] = login.lower()
+
+    return user_uuid_to_login
 
 
 MAX_PROJECT_MEMBERS = 200
@@ -1039,24 +1043,8 @@ class ProjectMemberRoster:
     team_is_covered: bool
 
 
-def _merge_member_teams(primary: tuple[MemberTeam, ...], secondary: tuple[MemberTeam, ...]) -> tuple[MemberTeam, ...]:
-    if not secondary:
-        return primary
-    if not primary:
-        return secondary
-    by_slug: dict[str, MemberTeam] = {team.slug: team for team in primary}
-    for team in secondary:
-        by_slug.setdefault(team.slug, team)
-    return tuple(sorted(by_slug.values(), key=lambda item: item.slug))
-
-
 def list_project_members(
-    team: Team,
-    *,
-    search: str | None = None,
-    team_slug: str | None = None,
-    team_query: str | None = None,
-    limit: int = MAX_PROJECT_MEMBERS,
+    team: Team, *, search: str | None = None, team_slug: str | None = None, limit: int = MAX_PROJECT_MEMBERS
 ) -> ProjectMemberRoster:
     """Members with access to ``team`` — their UUID/email/name, resolved GitHub login, and teams.
 
@@ -1071,12 +1059,11 @@ def list_project_members(
     large org can't push its whole directory into the scout's context in one call.
 
     ``team_slug`` narrows to the people on one team and puts its maintainers first, so a caller that
-    takes the first few entries takes the people most likely to own the work. Resolves through a
-    mapped or matching PostHog role first, falling back to the synced GitHub team roster. Search and
-    the filter compose, and the cap applies after both.
+    takes the first few entries takes the people most likely to own the work. Teams are matched on
+    the GitHub login, so a member with no linked GitHub identity carries no teams and never matches
+    a filter. Search and the filter compose, and the cap applies after both.
     """
     roster = resolve_membership_roster(team)
-    role_team = resolve_role_team(team, team_query or team_slug, slug=team_slug) if team_slug is not None else None
     users = team.all_users_with_access()
     if search:
         # Match the search against email, each name part, AND the concatenated full name, so a
@@ -1088,40 +1075,16 @@ def list_project_members(
             | Q(last_name__icontains=search)
             | Q(_full_name__icontains=search)
         )
-    users = users.order_by("id")
+    users = users.prefetch_related(*_github_identity_prefetches()).order_by("id")
     if team_slug is None:
         users = users[:limit]
-    elif role_team is not None:
-        users = users.filter(id__in=role_team.user_ids)
     else:
         # Narrowed in SQL, so a team filter never pulls a whole org's roster into memory to keep a
         # handful of rows. The cap waits for the maintainer ordering, which needs the whole team.
         users = _users_holding_logins(users, team, _logins_on_team(roster, team_slug))
-
-    loaded_users = list(users)
-    loaded_user_ids = [user.id for user in loaded_users]
-    resolved_logins = likely_github_logins(
-        loaded_user_ids, organization_id=team.organization_id, include_proposed=False
-    )
-    mapped_teams_by_user = resolve_user_mapped_teams(team, loaded_user_ids) if team_slug is None else {}
-    role_member_team = (
-        (
-            MemberTeam(
-                provider=role_team.provider,
-                slug=role_team.slug,
-                name=role_team.role_name,
-                is_maintainer=False,
-            ),
-        )
-        if role_team is not None
-        else ()
-    )
-
     members: list[ProjectMemberIdentity] = []
-    for user in loaded_users:
-        mapped_login = resolved_logins.get(user.id)
-        login = mapped_login.github_login if mapped_login is not None else None
-        extra_teams = role_member_team if team_slug is not None else mapped_teams_by_user.get(user.id, ())
+    for user in _with_team_github_integrations(users):
+        login = raw.lower() if (raw := user.get_github_login()) else None
         members.append(
             ProjectMemberIdentity(
                 user_uuid=str(user.uuid),
@@ -1129,21 +1092,13 @@ def list_project_members(
                 first_name=user.first_name,
                 last_name=user.last_name,
                 github_login=login,
-                teams=_merge_member_teams(roster.teams_for(login), extra_teams),
+                teams=roster.teams_for(login),
             )
         )
     if team_slug is not None:
-        if role_team is None:
-            members = [member for member in members if _team_membership(member, team_slug) is not None]
+        members = [member for member in members if _team_membership(member, team_slug) is not None]
         # Stable, so members keep their id order inside each group and only the maintainer split moves.
         members.sort(key=lambda member: not _is_maintainer_of(member, team_slug))
-    if role_team is not None:
-        return ProjectMemberRoster(
-            members=tuple(members[:limit]),
-            membership_synced=True,
-            membership_read_failed=False,
-            team_is_covered=True,
-        )
     return ProjectMemberRoster(
         members=tuple(members[:limit]),
         membership_synced=roster.synced,
@@ -1197,32 +1152,15 @@ def resolve_org_github_login_to_users(team_id: int, github_logins: Iterable[str]
         return {}
 
     users = User.objects.filter(id__in=candidate_ids).prefetch_related(*_github_identity_prefetches()).order_by("id")
-    users_by_id: dict[int, User] = {}
+
     login_to_user: dict[str, User] = {}
     for user in _with_team_github_integrations(users):
-        users_by_id[user.id] = user
         gl = user.get_github_login()
         if not gl:
             continue
         k = gl.lower()
         if k in logins_normalized:
             login_to_user[k] = user
-
-    remaining = logins_normalized - set(login_to_user)
-    if remaining:
-        mapped_rows = (
-            GitHubMemberMapping.objects.annotate(_login_lc=Lower("github_login"))
-            .filter(
-                organization_id=org_id,
-                _login_lc__in=sorted(remaining),
-                organization_member__isnull=False,
-                status__in=[GitHubMemberMapping.Status.VERIFIED, GitHubMemberMapping.Status.CONFIRMED],
-            )
-            .values_list("_login_lc", "organization_member__user_id")
-        )
-        for login_lc, user_id in mapped_rows:
-            if login_lc not in login_to_user and (mapped_user := users_by_id.get(user_id)) is not None:
-                login_to_user[login_lc] = mapped_user
     return login_to_user
 
 
@@ -1232,16 +1170,6 @@ def _candidate_user_ids_for_org_and_logins(org_id: str, logins_lower: frozenset[
         return set()
     mid_sq = Subquery(OrganizationMembership.objects.filter(organization_id=org_id).values("user_id"))
     candidates: set[int] = set()
-    candidates.update(
-        GitHubMemberMapping.objects.annotate(_login_lc=Lower("github_login"))
-        .filter(
-            organization_id=org_id,
-            _login_lc__in=sorted(logins_lower),
-            organization_member__isnull=False,
-            status__in=[GitHubMemberMapping.Status.VERIFIED, GitHubMemberMapping.Status.CONFIRMED],
-        )
-        .values_list("organization_member__user_id", flat=True)
-    )
     candidates.update(
         _filter_github_login_field_lc(
             UserSocialAuth.objects.filter(provider="github", user_id__in=mid_sq),

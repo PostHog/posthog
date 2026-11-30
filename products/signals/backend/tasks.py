@@ -1860,21 +1860,36 @@ def sync_all_github_identity_mappings() -> None:
 
 @shared_task(
     ignore_result=True,
-    queue=CeleryQueue.DEFAULT.value,
+    queue=CeleryQueue.LONG_RUNNING.value,
     max_retries=1,
     default_retry_delay=120,
-    soft_time_limit=8 * 60,
-    time_limit=10 * 60,
+    soft_time_limit=22 * 60,
+    time_limit=25 * 60,
 )
 @skip_team_scope_audit
-def sync_organization_github_identity_task(organization_id: str) -> None:
+def sync_organization_github_identity_task(
+    organization_id: str,
+    force: bool = False,
+    allow_sandbox: bool = True,
+) -> None:
     from products.signals.backend.github_identity.service import sync_organization_github_identity  # noqa: PLC0415
-    from products.signals.backend.github_identity.triggers import release_org_sync_debounce_lock  # noqa: PLC0415
+    from products.signals.backend.github_identity.triggers import (  # noqa: PLC0415
+        clear_org_sync_in_progress,
+        mark_org_sync_in_progress,
+        release_org_sync_debounce_lock,
+    )
 
+    mark_org_sync_in_progress(organization_id)
     try:
-        sync_organization_github_identity(organization_id=organization_id, interactive=False)
+        sync_organization_github_identity(
+            organization_id=organization_id,
+            force=force,
+            allow_sandbox=allow_sandbox,
+        )
     finally:
-        release_org_sync_debounce_lock(organization_id)
+        clear_org_sync_in_progress(organization_id)
+        if allow_sandbox:
+            release_org_sync_debounce_lock(organization_id)
 
 
 @shared_task(

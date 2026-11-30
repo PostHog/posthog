@@ -1,9 +1,8 @@
-import json
 from datetime import timedelta
 from uuid import uuid4
 
 from posthog.test.base import APIBaseTest, BaseTest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from django.core.cache import cache
 from django.test import SimpleTestCase
@@ -31,105 +30,82 @@ from products.signals.backend.facade.github_identity import (
     likely_roles,
     sync_organization_github_identity,
 )
-from products.signals.backend.github_identity.evidence import GitHubTeamDossier, GitHubUserDossier, PostHogRoleDossier
-from products.signals.backend.github_identity.llm_matcher import (
-    _LLMMemberDecision,
-    _LLMTeamDecision,
+from products.signals.backend.github_identity.sandbox_matcher import (
+    AgentMemberDecision,
+    AgentTeamDecision,
+    GitHubIdentityAgentOutput,
+    GitHubTeamSnapshot,
+    PostHogRoleContext,
     enforce_member_match_invariants,
     enforce_team_role_invariants,
 )
+from products.signals.backend.github_identity.service import mark_org_sandbox_evaluated
 from products.signals.backend.github_identity.triggers import (
     handle_github_identity_webhook,
     maybe_enqueue_member_github_mapping_for_active_user,
 )
 from products.signals.backend.models import GitHubMemberMapping
+from products.signals.backend.tasks import sync_organization_github_identity_task
 from products.signals.backend.webhook_consumers import _handle_github_identity_delivery
 
 
+def _mock_sandbox_session(output: GitHubIdentityAgentOutput) -> tuple[MagicMock, GitHubIdentityAgentOutput]:
+    session = MagicMock()
+    session.end = AsyncMock()
+    return session, output
+
+
 class TestIdentityMatcherInvariants(SimpleTestCase):
-    def test_enforces_bipartite_uniqueness_and_negative_constraints(self) -> None:
+    def test_enforces_bipartite_uniqueness_negative_constraints_and_repo_discovered_logins(self) -> None:
         member_a = uuid4()
         member_b = uuid4()
+        member_c = uuid4()
         hallucinated = uuid4()
-        users = [
-            GitHubUserDossier(
-                github_login="alice-gh",
-                github_user_id=101,
-                display_name="Alice",
-                public_email=None,
-                bio=None,
-                company=None,
-                team_slugs=("team-growth",),
-                commit_count=12,
-                top_areas=("products/growth",),
-            ),
-            GitHubUserDossier(
-                github_login="alice-alt",
-                github_user_id=102,
-                display_name="Alice",
-                public_email=None,
-                bio=None,
-                company=None,
-                team_slugs=(),
-                commit_count=2,
-                top_areas=(),
-            ),
-            GitHubUserDossier(
-                github_login="bob-gh",
-                github_user_id=103,
-                display_name="Bob",
-                public_email=None,
-                bio=None,
-                company=None,
-                team_slugs=(),
-                commit_count=5,
-                top_areas=(),
-            ),
-            GitHubUserDossier(
-                github_login="contractor-gh",
-                github_user_id=104,
-                display_name="Contractor",
-                public_email=None,
-                bio=None,
-                company=None,
-                team_slugs=(),
-                commit_count=1,
-                top_areas=(),
-            ),
-        ]
         decisions = [
-            _LLMMemberDecision(
+            AgentMemberDecision(
                 github_login="alice-gh",
                 organization_member_id=member_a,
                 confidence=0.94,
-                reason="Commits in products/growth match Alice.",
+                reason="Commits in products/growth \u2014 match Alice.",
             ),
-            _LLMMemberDecision(
+            AgentMemberDecision(
                 github_login="alice-alt",
                 organization_member_id=member_a,
                 confidence=0.82,
                 reason="Duplicate assignment to member_a.",
             ),
-            _LLMMemberDecision(
+            AgentMemberDecision(
                 github_login="bob-gh",
                 organization_member_id=member_b,
                 confidence=0.91,
                 reason="Matches Bob.",
             ),
-            _LLMMemberDecision(
+            AgentMemberDecision(
                 github_login="contractor-gh",
                 organization_member_id=hallucinated,
                 confidence=0.99,
                 reason="Hallucinated UUID.",
             ),
+            AgentMemberDecision(
+                github_login="@repo-committer",
+                organization_member_id=member_c,
+                confidence=0.92,
+                reason="Discovered via git shortlog outside GitHub teams.",
+            ),
+            AgentMemberDecision(
+                github_login="verified-oauth",
+                organization_member_id=member_b,
+                confidence=0.99,
+                reason="Excluded OAuth login must be ignored.",
+            ),
         ]
 
         resolutions = enforce_member_match_invariants(
-            github_users=users,
+            candidate_logins=["alice-gh", "alice-alt", "bob-gh", "contractor-gh"],
             decisions=decisions,
-            valid_member_ids=frozenset({member_a, member_b}),
+            valid_member_ids=frozenset({member_a, member_b, member_c}),
+            excluded_logins=frozenset({"verified-oauth"}),
             rejected_by_login={"bob-gh": frozenset({member_b})},
-            evaluated_by_llm=True,
         )
         by_login = {r.github_login: r for r in resolutions}
 
@@ -138,59 +114,72 @@ class TestIdentityMatcherInvariants(SimpleTestCase):
         assert by_login["alice-alt"].organization_member_id is None
         assert by_login["bob-gh"].organization_member_id is None
         assert by_login["contractor-gh"].organization_member_id is None
+        assert by_login["repo-committer"].organization_member_id == member_c
+        assert "verified-oauth" not in by_login
 
-    def test_enforces_team_role_threshold_and_valid_role_ids(self) -> None:
+    def test_enforces_team_role_threshold_valid_ids_and_one_to_one_claiming(self) -> None:
         role_id = uuid4()
         teams = [
-            GitHubTeamDossier(
-                provider_organization_id="posthog",
+            GitHubTeamSnapshot(
+                provider_organization_id="acme-org",
                 provider_role_id="10",
                 slug="team-cymbal",
                 name="Team Cymbal",
                 description="",
-                owned_paths=("products/error_tracking/**",),
                 member_logins=("alice",),
-                top_commit_areas=("products/error_tracking",),
-                matched_member_ids=(),
             ),
-            GitHubTeamDossier(
-                provider_organization_id="posthog",
+            GitHubTeamSnapshot(
+                provider_organization_id="acme-org",
                 provider_role_id="11",
+                slug="team-cymbal-duplicate",
+                name="Cymbal Duplicate",
+                description="",
+                member_logins=(),
+            ),
+            GitHubTeamSnapshot(
+                provider_organization_id="acme-org",
+                provider_role_id="12",
                 slug="team-brand-new",
                 name="Brand New",
                 description="",
-                owned_paths=(),
                 member_logins=(),
-                top_commit_areas=(),
-                matched_member_ids=(),
             ),
         ]
         decisions = [
-            _LLMTeamDecision(
-                provider_organization_id="posthog",
+            AgentTeamDecision(
+                provider_organization_id="acme-org",
                 slug="team-cymbal",
                 matched_role_id=role_id,
                 preferred_new_role_name="Team Cymbal",
-                confidence=0.93,
-                reason="Owns products/error_tracking/** and matches Error Tracking.",
+                confidence=0.95,
+                reason="Owns products/error_tracking and matches Error Tracking.",
             ),
-            _LLMTeamDecision(
-                provider_organization_id="posthog",
+            AgentTeamDecision(
+                provider_organization_id="acme-org",
+                slug="team-cymbal-duplicate",
+                matched_role_id=role_id,
+                preferred_new_role_name="Cymbal Duplicate",
+                confidence=0.80,
+                reason="Lower-confidence duplicate claim on same role.",
+            ),
+            AgentTeamDecision(
+                provider_organization_id="acme-org",
                 slug="team-brand-new",
                 matched_role_id=uuid4(),
                 preferred_new_role_name="Brand New",
                 confidence=0.95,
-                reason="Invalid role id should fall back to creating a new role.",
+                reason="Unknown role UUID falls back to net-new role.",
             ),
         ]
         valid_roles = {
-            role_id: PostHogRoleDossier(role_id=role_id, name="Error Tracking", member_ids=(), member_names=())
+            role_id: PostHogRoleContext(role_id=role_id, name="Error Tracking", member_ids=(), member_names=())
         }
 
         resolutions = enforce_team_role_invariants(teams=teams, decisions=decisions, valid_roles=valid_roles)
         assert resolutions[0].matched_role_id == role_id
         assert resolutions[1].matched_role_id is None
-        assert resolutions[1].preferred_new_role_name == "Brand New"
+        assert resolutions[2].matched_role_id is None
+        assert resolutions[2].preferred_new_role_name == "Brand New"
 
 
 class TestGitHubIdentityLookupFacade(BaseTest):
@@ -233,11 +222,7 @@ class TestGitHubIdentityLookupFacade(BaseTest):
         assert strict_members["alice-confirmed"].status == IdentityMatchStatus.CONFIRMED
         assert strict_members["carol-oauth"].status == IdentityMatchStatus.VERIFIED
 
-        advisory_member = likely_member(
-            "bob-proposed",
-            team_id=self.team.id,
-            include_proposed=True,
-        )
+        advisory_member = likely_member("bob-proposed", team_id=self.team.id, include_proposed=True)
         assert advisory_member is not None
         assert advisory_member.user_id == bob.id
         assert advisory_member.status == IdentityMatchStatus.PROPOSED
@@ -256,7 +241,7 @@ class TestGitHubIdentityLookupFacade(BaseTest):
             organization=self.organization,
             role=orphaned_role,
             provider="github",
-            provider_organization_id="posthog",
+            provider_organization_id="acme-org",
             provider_role_id="100",
             provider_role_slug="team-cymbal",
             provider_role_name="Legacy Cymbal",
@@ -267,7 +252,7 @@ class TestGitHubIdentityLookupFacade(BaseTest):
             organization=self.organization,
             role=active_role,
             provider="github",
-            provider_organization_id="posthog",
+            provider_organization_id="acme-org",
             provider_role_id="200",
             provider_role_slug="team-cymbal-v2",
             provider_role_name="Team Cymbal",
@@ -276,10 +261,11 @@ class TestGitHubIdentityLookupFacade(BaseTest):
         )
 
         assert (
-            likely_role("@posthog/team-cymbal-v2", organization_id=self.organization.id, include_proposed=False) is None
+            likely_role("@acme-org/team-cymbal-v2", organization_id=self.organization.id, include_proposed=False)
+            is None
         )
         proposed_role = likely_role(
-            "@posthog/team-cymbal-v2", organization_id=self.organization.id, include_proposed=True
+            "@acme-org/team-cymbal-v2", organization_id=self.organization.id, include_proposed=True
         )
         assert proposed_role is not None
         assert proposed_role.id == active_role.id
@@ -300,7 +286,7 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
             self.team.id,
             external_id="778899",
             config={
-                "account": {"name": "PostHog", "type": "Organization"},
+                "account": {"name": "acme-org", "type": "Organization"},
                 "installation_id": 778899,
                 "permissions": {"members": "read"},
             },
@@ -325,14 +311,14 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
     def _api_url(self, suffix: str = "") -> str:
         return f"/api/projects/{self.team.id}/signals/github_identity/{suffix}"
 
-    def test_sync_seeds_oauth_proposes_llm_matches_and_preserves_existing_roles(self) -> None:
+    def test_sandbox_sync_seeds_oauth_proposes_matches_and_preserves_existing_roles(self) -> None:
         existing_role = Role.objects.create(name="Error Tracking", organization=self.organization)
         stale_role = Role.objects.create(name="Old Squad", organization=self.organization)
         stale_ref = RoleExternalReference.objects.create(
             organization=self.organization,
             role=stale_role,
             provider="github",
-            provider_organization_id="posthog",
+            provider_organization_id="acme-org",
             provider_role_id="901",
             provider_role_slug="team-retired",
             provider_role_name="Team Retired",
@@ -340,48 +326,39 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
             role_created_by_sync=True,
         )
 
-        member_llm_json = json.dumps(
-            {
-                "matches": [
-                    {
-                        "github_login": "jcymbal",
-                        "organization_member_id": str(self.unlinked_membership.id),
-                        "confidence": 0.96,
-                        "reason": "Commits in products/error_tracking match Jane Cymbal.",
-                    }
-                ]
-            }
-        )
-        team_llm_json = json.dumps(
-            {
-                "teams": [
-                    {
-                        "provider_organization_id": "posthog",
-                        "slug": "team-cymbal",
-                        "matched_role_id": str(existing_role.id),
-                        "preferred_new_role_name": "Team Cymbal",
-                        "confidence": 0.94,
-                        "reason": "Owns products/error_tracking and matches Error Tracking.",
-                    },
-                    {
-                        "provider_organization_id": "posthog",
-                        "slug": "team-workflows",
-                        "matched_role_id": None,
-                        "preferred_new_role_name": "Workflows",
-                        "confidence": 0.0,
-                        "reason": "",
-                    },
-                ]
-            }
+        agent_output = GitHubIdentityAgentOutput(
+            matches=[
+                AgentMemberDecision(
+                    github_login="jcymbal",
+                    organization_member_id=self.unlinked_membership.id,
+                    confidence=0.96,
+                    reason="Commits in products/error_tracking match Jane Cymbal.",
+                )
+            ],
+            teams=[
+                AgentTeamDecision(
+                    provider_organization_id="acme-org",
+                    slug="team-cymbal",
+                    matched_role_id=existing_role.id,
+                    preferred_new_role_name="Team Cymbal",
+                    confidence=0.94,
+                    reason="Owns products/error_tracking and matches Error Tracking.",
+                ),
+                AgentTeamDecision(
+                    provider_organization_id="acme-org",
+                    slug="team-workflows",
+                    matched_role_id=None,
+                    preferred_new_role_name="Workflows",
+                    confidence=0.0,
+                    reason="",
+                ),
+            ],
         )
 
         def fake_list_team_members(_gh: object, _org: str, slug: str) -> dict[str, object]:
             if slug == "team-cymbal":
                 return {"success": True, "logins": ["oauth-eng", "jcymbal"]}
             return {"success": True, "logins": ["oauth-eng", "jcymbal", "dependabot[bot]"]}
-
-        def fake_llm(*, stage: str, **_kwargs: object) -> str:
-            return member_llm_json if stage == "github_member_mapping" else team_llm_json
 
         with (
             patch.object(
@@ -396,17 +373,30 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
                 ),
             ),
             patch.object(GitHubIntegration, "list_team_members", autospec=True, side_effect=fake_list_team_members),
-            patch.object(GitHubIntegration, "list_all_cached_repositories", return_value=[]),
-            patch(
-                "products.signals.backend.github_identity.service.fetch_github_user_profiles",
-                return_value={"jcymbal": {"id": 6002, "name": "Jane Cymbal", "email": None}},
+            patch.object(
+                GitHubIntegration,
+                "list_all_cached_repositories",
+                return_value=[
+                    {"full_name": "acme-org/monorepo", "archived": False, "pushed_at": "2026-11-29T00:00:00Z"}
+                ],
             ),
             patch(
-                "products.signals.backend.github_identity.llm_matcher._call_structured_anthropic",
-                side_effect=fake_llm,
+                "products.signals.backend.github_identity.sandbox_matcher.get_or_create_signals_sandbox_env",
+                return_value="sandbox-env-1",
             ),
+            patch(
+                "products.signals.backend.github_identity.sandbox_matcher.MultiTurnSession.start",
+                new_callable=AsyncMock,
+                return_value=_mock_sandbox_session(agent_output),
+            ) as mock_start,
         ):
-            outcome = sync_organization_github_identity(organization_id=self.organization.id, interactive=True)
+            outcome = sync_organization_github_identity(organization_id=self.organization.id, force=True)
+
+        assert mock_start.await_count == 1
+        assert mock_start.await_args is not None
+        sandbox_ctx = mock_start.await_args.kwargs["context"]
+        assert sandbox_ctx.repositories == ("acme-org/monorepo",)
+        assert sandbox_ctx.github_read_access is True
 
         assert outcome.verified_members == 1
         assert outcome.proposed_members == 1
@@ -414,7 +404,6 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
         assert outcome.created_roles == 1
         assert outcome.orphaned_references == 1
 
-        # Pre-existing Error Tracking role gets a PROPOSED reference and zero silent RoleMembership mutations.
         cymbal_ref = RoleExternalReference.objects.get(organization=self.organization, provider_role_id="1001")
         assert cymbal_ref.role_id == existing_role.id
         assert cymbal_ref.sync_mode == RoleExternalReference.SyncMode.PROPOSED
@@ -422,7 +411,6 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
         assert cymbal_ref.match_reason == "Owns products/error_tracking and matches Error Tracking."
         assert RoleMembership.objects.filter(role=existing_role).count() == 0
 
-        # Newly created Workflows role is AUTO-synced, and includes ONLY verified/confirmed members (not unconfirmed proposed jcymbal).
         workflows_ref = RoleExternalReference.objects.get(organization=self.organization, provider_role_id="1002")
         assert workflows_ref.sync_mode == RoleExternalReference.SyncMode.AUTO
         assert workflows_ref.role_created_by_sync
@@ -430,12 +418,10 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
             self.oauth_user.id
         ]
 
-        # Deleted GitHub team marks reference orphaned while preserving the PostHog role.
         stale_ref.refresh_from_db()
         assert stale_ref.orphaned_at is not None
         assert Role.objects.filter(id=stale_role.id).exists()
 
-        # Jane sees her proposed mapping via pending_self, confirms it, and apply_role_sync now includes her!
         self.client.force_login(self.unlinked_user)
         pending_resp = self.client.get(self._api_url("pending_self/"))
         assert pending_resp.status_code == status.HTTP_200_OK
@@ -446,11 +432,9 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
         assert confirm_resp.status_code == status.HTTP_200_OK
         assert confirm_resp.json()["status"] == "confirmed"
 
-        # Non-admin cannot trigger org sync or apply role sync.
         forbidden_sync = self.client.post(self._api_url("sync/"))
         assert forbidden_sync.status_code == status.HTTP_403_FORBIDDEN
 
-        # Admin applies "auto" sync on Team Cymbal; both oauth_user and newly confirmed Jane join Error Tracking.
         self.client.force_login(self.user)
         with patch.object(
             GitHubIntegration,
@@ -489,13 +473,11 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
             reason="Proposed match.",
         )
 
-        # Regular member cannot reject someone else's mapping or another org's mapping.
         coworker = User.objects.create_and_join(self.organization, "coworker@example.com", None)
         self.client.force_login(coworker)
         assert self.client.post(self._api_url(f"{own_mapping.id}/reject/")).status_code == status.HTTP_404_NOT_FOUND
         assert self.client.post(self._api_url(f"{other_mapping.id}/reject/")).status_code == status.HTTP_404_NOT_FOUND
 
-        # Jane rejects her own proposal -> status becomes unmatched and her membership UUID is recorded in rejected_organization_member_ids.
         self.client.force_login(self.unlinked_user)
         reject_resp = self.client.post(self._api_url(f"{own_mapping.id}/reject/"))
         assert reject_resp.status_code == status.HTTP_200_OK
@@ -504,7 +486,6 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
         assert own_mapping.organization_member_id is None
         assert own_mapping.rejected_organization_member_ids == [self.unlinked_membership.id]
 
-        # Admin can manually link any GitHub login to Jane even without OAuth or commits.
         self.client.force_login(self.user)
         manual_resp = self.client.post(
             self._api_url(),
@@ -523,13 +504,23 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
             organization=self.organization,
             role=old_role,
             provider="github",
-            provider_organization_id="posthog",
+            provider_organization_id="acme-org",
             provider_role_id="1002",
             provider_role_slug="growth",
             provider_role_name="Growth",
             sync_mode=RoleExternalReference.SyncMode.AUTO,
             role_created_by_sync=True,
             orphaned_at=timezone.now() - timedelta(days=1),
+        )
+        agent_output = GitHubIdentityAgentOutput(
+            teams=[
+                AgentTeamDecision(
+                    provider_organization_id="acme-org",
+                    slug="growth",
+                    matched_role_id=None,
+                    preferred_new_role_name="New Growth",
+                )
+            ]
         )
 
         with (
@@ -541,24 +532,16 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
             patch.object(GitHubIntegration, "list_team_members", return_value={"success": True, "logins": []}),
             patch.object(GitHubIntegration, "list_all_cached_repositories", return_value=[]),
             patch(
-                "products.signals.backend.github_identity.llm_matcher._call_structured_anthropic",
-                return_value=json.dumps(
-                    {
-                        "teams": [
-                            {
-                                "provider_organization_id": "posthog",
-                                "slug": "growth",
-                                "matched_role_id": None,
-                                "preferred_new_role_name": "New Growth",
-                                "confidence": 0.0,
-                                "reason": "",
-                            }
-                        ]
-                    }
-                ),
+                "products.signals.backend.github_identity.sandbox_matcher.get_or_create_signals_sandbox_env",
+                return_value="sandbox-env-1",
+            ),
+            patch(
+                "products.signals.backend.github_identity.sandbox_matcher.MultiTurnSession.start",
+                new_callable=AsyncMock,
+                return_value=_mock_sandbox_session(agent_output),
             ),
         ):
-            sync_organization_github_identity(organization_id=self.organization.id, interactive=True)
+            sync_organization_github_identity(organization_id=self.organization.id, force=True)
 
         orphaned_ref.refresh_from_db()
         assert orphaned_ref.orphaned_at is not None
@@ -567,7 +550,7 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
         assert new_ref.role_id != old_role.id
         assert new_ref.provider_role_slug == "growth"
 
-    def test_llm_failure_does_not_create_duplicate_roles_when_unmapped_roles_exist(self) -> None:
+    def test_sandbox_failure_does_not_create_duplicate_roles_when_unmapped_roles_exist(self) -> None:
         Role.objects.create(name="Error Tracking", organization=self.organization)
         with (
             patch.object(
@@ -578,15 +561,16 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
             patch.object(GitHubIntegration, "list_team_members", return_value={"success": True, "logins": ["jcymbal"]}),
             patch.object(GitHubIntegration, "list_all_cached_repositories", return_value=[]),
             patch(
-                "products.signals.backend.github_identity.service.fetch_github_user_profiles",
-                return_value={"jcymbal": {"id": 6002, "name": "Jane Cymbal", "email": None}},
+                "products.signals.backend.github_identity.sandbox_matcher.get_or_create_signals_sandbox_env",
+                return_value="sandbox-env-1",
             ),
             patch(
-                "products.signals.backend.github_identity.llm_matcher._call_structured_anthropic",
-                side_effect=RuntimeError("gateway timeout"),
+                "products.signals.backend.github_identity.sandbox_matcher.MultiTurnSession.start",
+                new_callable=AsyncMock,
+                side_effect=RuntimeError("sandbox startup failed"),
             ),
         ):
-            outcome = sync_organization_github_identity(organization_id=self.organization.id, interactive=True)
+            outcome = sync_organization_github_identity(organization_id=self.organization.id, force=True)
 
         assert outcome.verified_members == 1
         assert outcome.proposed_members == 0
@@ -595,39 +579,83 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
         assert not RoleExternalReference.objects.filter(organization=self.organization).exists()
         assert not GitHubMemberMapping.objects.filter(organization=self.organization, github_login="jcymbal").exists()
 
-    def test_event_triggers_for_role_creation_active_user_and_team_membership_webhook(self) -> None:
-        enqueued_orgs: list[str] = []
+    def test_daily_debounce_suppresses_auto_triggers_while_on_demand_sync_bypasses_cooldown(self) -> None:
+        enqueued_calls: list[dict[str, object]] = []
 
-        def record_apply_async(*, kwargs: dict[str, str], **_rest: object) -> None:
-            enqueued_orgs.append(kwargs["organization_id"])
+        def record_apply_async(*, kwargs: dict[str, object], **_rest: object) -> None:
+            enqueued_calls.append(kwargs)
 
         with patch(
             "products.signals.backend.tasks.sync_organization_github_identity_task.apply_async",
             side_effect=record_apply_async,
         ):
             with self.captureOnCommitCallbacks(execute=True):
-                Role.objects.create(name="Brand New Role", organization=self.organization)
+                Role.objects.create(name="First Role", organization=self.organization)
+                Role.objects.create(name="Second Role Within Batch", organization=self.organization)
 
-        assert enqueued_orgs == [str(self.organization.id)]
+        assert enqueued_calls == [{"organization_id": str(self.organization.id), "force": False, "allow_sandbox": True}]
+
+        # Once the 24-hour sandbox cooldown is active, automatic triggers do not schedule another sandbox run.
         cache.clear()
-
-        # Active user without GitHub linked triggers debounced evaluation once per cooldown window; OAuth user does not.
+        mark_org_sandbox_evaluated(self.organization.id)
+        enqueued_calls.clear()
         with patch(
             "products.signals.backend.tasks.sync_organization_github_identity_task.apply_async",
             side_effect=record_apply_async,
         ):
-            assert not maybe_enqueue_member_github_mapping_for_active_user(
-                team_id=self.team.id, user_id=self.oauth_user.id
-            )
-            assert maybe_enqueue_member_github_mapping_for_active_user(
-                team_id=self.team.id, user_id=self.unlinked_user.id
-            )
-            cache.delete(f"signals:github_identity:sync_debounce:{self.organization.id}")
+            with self.captureOnCommitCallbacks(execute=True):
+                Role.objects.create(name="Role During Cooldown", organization=self.organization)
             assert not maybe_enqueue_member_github_mapping_for_active_user(
                 team_id=self.team.id, user_id=self.unlinked_user.id
             )
+        assert enqueued_calls == []
 
-        # Webhook consumer dispatches membership.added with member_login and resolves the newly added handle.
+        # On-demand POST /sync/ bypasses the 24-hour cooldown, queues force=True, and reports sync_in_progress.
+        on_demand_calls: list[dict[str, object]] = []
+        self.client.force_login(self.user)
+        with patch(
+            "products.signals.backend.tasks.sync_organization_github_identity_task.delay",
+            side_effect=lambda **kw: on_demand_calls.append(kw),
+        ):
+            sync_resp = self.client.post(self._api_url("sync/"))
+
+        assert sync_resp.status_code == status.HTTP_200_OK
+        assert sync_resp.json()["sync_queued"] is True
+        assert sync_resp.json()["verified_members"] == 1
+        assert on_demand_calls == [{"organization_id": str(self.organization.id), "force": True, "allow_sandbox": True}]
+
+        list_during_sync = self.client.get(self._api_url())
+        assert list_during_sync.json()["sync_in_progress"] is True
+
+        with patch(
+            "products.signals.backend.github_identity.service.sync_organization_github_identity",
+        ) as mock_run_sync:
+            sync_organization_github_identity_task(
+                organization_id=str(self.organization.id),
+                force=True,
+                allow_sandbox=True,
+            )
+        mock_run_sync.assert_called_once_with(
+            organization_id=str(self.organization.id),
+            force=True,
+            allow_sandbox=True,
+        )
+        assert self.client.get(self._api_url()).json()["sync_in_progress"] is False
+
+    def test_webhook_reconciles_auto_role_immediately_and_batches_unknown_team(self) -> None:
+        auto_role = Role.objects.create(name="Core", organization=self.organization)
+        RoleExternalReference.objects.create(
+            organization=self.organization,
+            role=auto_role,
+            provider="github",
+            provider_organization_id="acme-org",
+            provider_role_id="4444",
+            provider_role_slug="team-core",
+            provider_role_name="Core",
+            sync_mode=RoleExternalReference.SyncMode.AUTO,
+            role_created_by_sync=True,
+        )
+
         webhook_calls: list[dict[str, object]] = []
         with patch(
             "products.signals.backend.tasks.process_github_identity_webhook_task.delay",
@@ -644,7 +672,7 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
                         "scope": "team",
                         "member": {"login": "new-hire-gh", "id": 8888},
                         "team": {"id": 4444, "slug": "team-core", "name": "Core"},
-                        "organization": {"login": "PostHog"},
+                        "organization": {"login": "acme-org"},
                         "installation": {"id": 778899},
                     },
                     received_at=timezone.now(),
@@ -654,59 +682,29 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
         assert len(webhook_calls) == 1
         assert webhook_calls[0]["member_login"] == "new-hire-gh"
 
+        enqueued_syncs: list[dict[str, object]] = []
         with (
             patch.object(
                 GitHubIntegration,
                 "list_team_members",
-                return_value={"success": True, "logins": ["new-hire-gh"]},
-            ),
-            patch.object(GitHubIntegration, "list_all_cached_repositories", return_value=[]),
-            patch(
-                "products.signals.backend.github_identity.service.fetch_github_user_profiles",
-                return_value={"new-hire-gh": {"id": 8888, "name": "Jane Cymbal", "email": "jane@example.com"}},
+                return_value={"success": True, "logins": ["oauth-eng", "new-hire-gh"]},
             ),
             patch(
-                "products.signals.backend.github_identity.llm_matcher._call_structured_anthropic",
-                side_effect=[
-                    json.dumps(
-                        {
-                            "matches": [
-                                {
-                                    "github_login": "new-hire-gh",
-                                    "organization_member_id": str(self.unlinked_membership.id),
-                                    "confidence": 0.97,
-                                    "reason": "Public email matches Jane Cymbal.",
-                                }
-                            ]
-                        }
-                    ),
-                    json.dumps(
-                        {
-                            "teams": [
-                                {
-                                    "provider_organization_id": "posthog",
-                                    "slug": "team-core",
-                                    "matched_role_id": None,
-                                    "preferred_new_role_name": "Core",
-                                    "confidence": 0.0,
-                                    "reason": "",
-                                }
-                            ]
-                        }
-                    ),
-                ],
+                "products.signals.backend.tasks.sync_organization_github_identity_task.apply_async",
+                side_effect=lambda *, kwargs, **_rest: enqueued_syncs.append(kwargs),
             ),
         ):
             handle_github_identity_webhook(
                 installation_id="778899",
                 action="added",
-                github_org_login="PostHog",
+                github_org_login="acme-org",
                 github_team_id=4444,
                 github_team_slug="team-core",
                 github_team_name="Core",
                 member_login="new-hire-gh",
             )
 
-        proposed = GitHubMemberMapping.objects.get(organization=self.organization, github_login="new-hire-gh")
-        assert proposed.status == GitHubMemberMapping.Status.PROPOSED
-        assert proposed.organization_member_id == self.unlinked_membership.id
+        assert list(RoleMembership.objects.filter(role=auto_role).values_list("user_id", flat=True)) == [
+            self.oauth_user.id
+        ]
+        assert enqueued_syncs == [{"organization_id": str(self.organization.id), "force": False, "allow_sandbox": True}]

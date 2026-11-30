@@ -85,13 +85,22 @@ describe('githubRoleMappingsLogic', () => {
         let appliedPayloads: unknown[] = []
         let createdPayloads: unknown[] = []
         let deletedIds: string[] = []
+        let syncInProgress = false
 
         beforeEach(() => {
             appliedPayloads = []
             createdPayloads = []
             deletedIds = []
+            syncInProgress = false
             useMocks({
                 get: {
+                    '/api/projects/:team_id/signals/github_identity/': () => [
+                        200,
+                        {
+                            mappings: [],
+                            sync_in_progress: syncInProgress,
+                        },
+                    ],
                     '/api/projects/:team_id/integrations/': {
                         count: 1,
                         results: [
@@ -132,12 +141,13 @@ describe('githubRoleMappingsLogic', () => {
                         200,
                         {
                             verified_members: 2,
-                            proposed_members: 1,
-                            created_roles: 1,
+                            proposed_members: 0,
+                            created_roles: 0,
                             updated_roles: 0,
-                            proposed_roles: 1,
+                            proposed_roles: 0,
                             orphaned_references: 0,
                             skipped_missing_members_permission: false,
+                            sync_queued: true,
                         },
                     ],
                     '/api/projects/:team_id/signals/github_identity/apply_role_sync/': async ({ request }) => {
@@ -225,6 +235,16 @@ describe('githubRoleMappingsLogic', () => {
             await expectLogic(logic).toFinishAllListeners()
             expect(deletedIds).toEqual(['ref-created'])
             expect(logic.values.rows).toHaveLength(1)
+
+            syncInProgress = true
+            logic.actions.syncGithubTeams()
+            await expectLogic(logic).toFinishAllListeners()
+            expect(logic.values.backgroundSyncActive).toBe(true)
+
+            syncInProgress = false
+            logic.actions.pollBackgroundSync()
+            await expectLogic(logic).toFinishAllListeners()
+            expect(logic.values.backgroundSyncActive).toBe(false)
         })
     })
 })

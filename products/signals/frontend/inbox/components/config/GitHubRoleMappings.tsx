@@ -242,8 +242,16 @@ function AddMappingRow(): JSX.Element {
 
 export function GitHubRoleMappings(): JSX.Element {
     const { githubIntegrations } = useValues(integrationsLogic)
-    const { roles, rows, initialLoading, loadError, syncOutcome, syncOutcomeLoading, canManageMappings } =
-        useValues(githubRoleMappingsLogic)
+    const {
+        roles,
+        rows,
+        initialLoading,
+        loadError,
+        syncOutcome,
+        syncOutcomeLoading,
+        backgroundSyncActive,
+        canManageMappings,
+    } = useValues(githubRoleMappingsLogic)
     const { reloadAll, syncGithubTeams } = useActions(githubRoleMappingsLogic)
     const pagination = usePagination(rows, { pageSize: MAPPINGS_PAGE_SIZE, useUrl: false })
     const hasGitHub = githubIntegrations.length > 0
@@ -264,14 +272,14 @@ export function GitHubRoleMappings(): JSX.Element {
                         size="xsmall"
                         type="secondary"
                         icon={<IconRefresh />}
-                        loading={syncOutcomeLoading}
+                        loading={syncOutcomeLoading || backgroundSyncActive}
                         disabledReason={
                             !canManageMappings ? 'Only organization admins can sync GitHub teams' : undefined
                         }
                         onClick={syncGithubTeams}
                         data-attr="signals-github-teams-sync-now"
                     >
-                        Sync GitHub teams
+                        {backgroundSyncActive ? 'Syncing teams' : 'Sync GitHub teams'}
                     </LemonButton>
                 )}
             </div>

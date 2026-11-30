@@ -59768,6 +59768,8 @@ export namespace Schemas {
       readonly orphaned_references: number;
       /** True when at least one GitHub organization installation lacked `members: read` permission. */
       readonly skipped_missing_members_permission: boolean;
+      /** True when an on-demand background sandbox sync was queued for the organization. */
+      readonly sync_queued: boolean;
     }
 
     /**
@@ -59938,6 +59940,8 @@ export namespace Schemas {
     export interface GitHubMemberMappingListResponse {
       /** GitHub member mappings in this organization (`verified`, `confirmed`, and `proposed`). */
       readonly mappings: readonly GitHubMemberMapping[];
+      /** True while a background GitHub identity and role sync is running for this organization. */
+      readonly sync_in_progress: boolean;
     }
 
     export interface GitHubMemberMappingPendingSelfResponse {

@@ -20,6 +20,7 @@ import { rolesList } from 'products/platform_features/frontend/generated/api'
 import type { RoleApi } from 'products/platform_features/frontend/generated/api.schemas'
 import {
     signalsGithubIdentityApplyRoleSyncCreate,
+    signalsGithubIdentityList,
     signalsGithubIdentitySyncCreate,
 } from 'products/signals/frontend/generated/api'
 import type {
@@ -32,6 +33,7 @@ import { githubMemberMappingsLogic } from './githubMemberMappingsLogic'
 
 const GITHUB_ORG_RE = /^[a-z0-9][a-z0-9-]{0,38}$/
 const GITHUB_SLUG_RE = /^[a-z0-9][a-z0-9._-]*$/
+const BACKGROUND_SYNC_POLL_MS = 4000
 
 export interface ParsedGitHubTeamInput {
     providerOrganizationId: string
@@ -145,6 +147,7 @@ export interface githubRoleMappingsLogicValues {
     currentTeamId: number | null // teamLogic
     addMappingDisabledReason: string | null
     addingMapping: boolean
+    backgroundSyncActive: boolean
     canManageMappings: boolean
     defaultGithubOrganization: string | null
     draftRoleId: string | null
@@ -227,6 +230,12 @@ export interface githubRoleMappingsLogicActions {
     }
     reloadAll: () => {
         value: true
+    }
+    pollBackgroundSync: () => {
+        value: true
+    }
+    setBackgroundSyncActive: (active: boolean) => {
+        active: boolean
     }
     setDraftRoleId: (draftRoleId: string | null) => {
         draftRoleId: string | null
@@ -313,6 +322,8 @@ export const githubRoleMappingsLogic = kea<githubRoleMappingsLogicType>([
     })),
     actions({
         reloadAll: true,
+        pollBackgroundSync: true,
+        setBackgroundSyncActive: (active: boolean) => ({ active }),
         setDraftTeamHandle: (draftTeamHandle: string) => ({ draftTeamHandle }),
         setDraftRoleId: (draftRoleId: string | null) => ({ draftRoleId }),
         setTeamRole: (row: GitHubRoleMappingRow, roleId: string | null) => ({ row, roleId }),
@@ -408,6 +419,13 @@ export const githubRoleMappingsLogic = kea<githubRoleMappingsLogicType>([
                 addManualMappingFinished: () => false,
             },
         ],
+        backgroundSyncActive: [
+            false,
+            {
+                setBackgroundSyncActive: (_, { active }) => active,
+                syncGithubTeamsFailure: () => false,
+            },
+        ],
         draftTeamHandle: [
             '',
             {
@@ -496,7 +514,7 @@ export const githubRoleMappingsLogic = kea<githubRoleMappingsLogicType>([
             },
         ],
     }),
-    listeners(({ actions, values }) => ({
+    listeners(({ actions, values, cache }) => ({
         loadCurrentOrganizationSuccess: () => {
             actions.reloadAll()
         },
@@ -507,27 +525,55 @@ export const githubRoleMappingsLogic = kea<githubRoleMappingsLogicType>([
             actions.loadRoles()
             actions.loadReferences()
         },
+        pollBackgroundSync: async () => {
+            if (values.currentTeamId == null) {
+                cache.disposables.dispose('githubSyncPoll')
+                actions.setBackgroundSyncActive(false)
+                return
+            }
+            try {
+                const statusResponse = await signalsGithubIdentityList(String(values.currentTeamId))
+                if (cache.disposables.isDisposed || statusResponse.sync_in_progress) {
+                    return
+                }
+                cache.disposables.dispose('githubSyncPoll')
+                actions.setBackgroundSyncActive(false)
+                actions.loadRoles()
+                actions.loadReferences()
+                githubMemberMappingsLogic.findMounted()?.actions.loadMappings()
+                lemonToast.success('Synced GitHub teams and member mappings')
+            } catch {
+                cache.disposables.dispose('githubSyncPoll')
+                actions.setBackgroundSyncActive(false)
+            }
+        },
         syncGithubTeamsSuccess: ({ syncOutcome }) => {
             actions.loadRoles()
             actions.loadReferences()
             githubMemberMappingsLogic.findMounted()?.actions.loadMappings()
-            if (syncOutcome) {
-                if (syncOutcome.skipped_missing_members_permission) {
-                    lemonToast.warning(
-                        'GitHub App lacks organization Members: Read permission. Grant it in GitHub to sync team rosters.'
-                    )
-                } else {
-                    lemonToast.success(
-                        `Synced GitHub teams (${syncOutcome.created_roles} created, ${syncOutcome.updated_roles} updated, ${syncOutcome.proposed_roles} proposed)`
-                    )
-                }
-                captureInboxSettingsChanged({
-                    setting: 'github_teams_synced',
-                    newValue: syncOutcome.created_roles + syncOutcome.updated_roles,
-                    success: true,
-                    scope: 'team',
-                })
+            if (!syncOutcome) {
+                return
             }
+            if (syncOutcome.skipped_missing_members_permission && !syncOutcome.sync_queued) {
+                lemonToast.warning(
+                    'GitHub App lacks organization Members: Read permission. Grant it in GitHub to sync team rosters.'
+                )
+            } else if (syncOutcome.sync_queued) {
+                actions.setBackgroundSyncActive(true)
+                cache.disposables.add(() => {
+                    const timerId = setInterval(() => actions.pollBackgroundSync(), BACKGROUND_SYNC_POLL_MS)
+                    return () => clearInterval(timerId)
+                }, 'githubSyncPoll')
+                lemonToast.info('Syncing GitHub teams and repository history in the background')
+            } else {
+                lemonToast.info('Synced personal GitHub OAuth links. Connect a GitHub organization to sync teams.')
+            }
+            captureInboxSettingsChanged({
+                setting: 'github_teams_synced',
+                newValue: syncOutcome.sync_queued ? 1 : syncOutcome.created_roles + syncOutcome.updated_roles,
+                success: true,
+                scope: 'team',
+            })
         },
         syncGithubTeamsFailure: () => {
             lemonToast.error("Couldn't sync GitHub teams")
