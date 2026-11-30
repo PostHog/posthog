@@ -15,7 +15,7 @@ from posthog.llm.gateway_internal_client import (
     OrgSpend,
     Wallet,
 )
-from posthog.models.team.team import Team
+from posthog.models.team import Team
 
 from products.ai_gateway.backend.facade.contracts import TeamCreditAdded, TeamCreditRefused
 
@@ -91,6 +91,7 @@ class TestAIGatewayConsole(BaseTest):
     def test_the_organization_page_counts_enrolled_teams_and_links_to_the_wallet(self) -> None:
         self.team.llm_gateway_enabled_at = datetime(2026, 1, 1, tzinfo=UTC)
         self.team.save()
+        Team.objects.create(organization=self.organization, name="Never enrolled")
         revoked = Team.objects.create(organization=self.organization, name="Revoked")
         Team.objects.filter(pk=revoked.pk).update(
             llm_gateway_enabled_at=datetime(2026, 1, 1, tzinfo=UTC),
@@ -99,42 +100,44 @@ class TestAIGatewayConsole(BaseTest):
 
         content = self.client.get(f"/admin/console/organizations/{self.organization.pk}/").content.decode()
 
-        assert "1 of 2 teams enrolled" in content
-        assert f"/admin/console/tools/ai-gateway-wallet/?organization={self.organization.pk}" in content
+        assert "1 of 3 teams enrolled" in content
+        assert self._organization_wallet_url() in content
+
+    def _organization_wallet_url(self) -> str:
+        return f"/admin/console/organizations/{self.organization.pk}/tools/ai-gateway-organization-wallet/"
 
     @parameterized.expand(
         [
-            ("no_period", "", date(2026, 2, 14), date(2026, 3, 16), "Feb 14, 2026 to Mar 15, 2026"),
-            ("last_30_days", "last-30-days", date(2026, 2, 14), date(2026, 3, 16), "Feb 14, 2026 to Mar 15, 2026"),
-            ("this_month", "this-month", date(2026, 3, 1), date(2026, 3, 16), "Mar 1, 2026 to Mar 15, 2026"),
-            ("last_month", "last-month", date(2026, 2, 1), date(2026, 3, 1), "Feb 1, 2026 to Feb 28, 2026"),
-            ("unknown_period", "all-time", date(2026, 2, 14), date(2026, 3, 16), "Feb 14, 2026 to Mar 15, 2026"),
+            ("no_period", {}, date(2026, 2, 14), date(2026, 3, 16), "Feb 14, 2026 to Mar 15, 2026"),
+            (
+                "this_month",
+                {"period": "this-month"},
+                date(2026, 3, 1),
+                date(2026, 3, 16),
+                "Mar 1, 2026 to Mar 15, 2026",
+            ),
+            ("last_month", {"period": "last-month"}, date(2026, 2, 1), date(2026, 3, 1), "Feb 1, 2026 to Feb 28, 2026"),
         ]
     )
     @time_machine.travel("2026-03-15T12:00:00Z", tick=False)
     def test_the_organization_wallet_shows_balance_and_spend_by_product(
-        self, _name: str, period: str, start: date, end: date, days: str
+        self, _name: str, query: dict[str, str], start: date, end: date, days: str
     ) -> None:
-        org_id = str(self.organization.pk)
         spend = OrgSpend(
             balance_usd="-1234.500000",
             spend_usd="80.250000",
             free_usd="5.000000",
             products=[
                 OrgProductSpend(product="posthog_code", spend_usd="80.000000", free_usd="5.000000"),
-                OrgProductSpend(product="unattributed", spend_usd="0.250000", free_usd="0.000000"),
                 OrgProductSpend(product="signals", spend_usd="0.004000", free_usd="0.000000"),
             ],
             truncated=True,
         )
         with patch("posthog.llm.gateway_internal_client.get_org_spend", return_value=spend) as get_org_spend:
-            content = self.client.get(
-                "/admin/console/tools/ai-gateway-wallet/", {"organization": org_id, "period": period}
-            ).content.decode()
+            content = self.client.get(self._organization_wallet_url(), query).content.decode()
 
-        get_org_spend.assert_called_once_with(org_id, start, end)
+        get_org_spend.assert_called_once_with(str(self.organization.pk), start, end)
         for text in [
-            self.organization.name,
             days,
             "-$1,234.50",
             "$80.25",
@@ -144,7 +147,7 @@ class TestAIGatewayConsole(BaseTest):
             "$85.00",
             # signals: charged under one cent.
             "&lt;$0.01",
-            "50 products with the most spend",
+            "2 products with the most spend",
         ]:
             assert text in content, text
 
@@ -163,28 +166,12 @@ class TestAIGatewayConsole(BaseTest):
         self, _name: str, spend: OrgSpend | Exception, expected: str
     ) -> None:
         with patch("posthog.llm.gateway_internal_client.get_org_spend", side_effect=[spend]):
-            response = self.client.get(
-                "/admin/console/tools/ai-gateway-wallet/", {"organization": str(self.organization.pk)}
-            )
+            response = self.client.get(self._organization_wallet_url())
 
         assert response.status_code == 200
         content = response.content.decode()
         assert expected in content
         assert "Back to the organization" in content
-
-    @parameterized.expand(
-        [
-            ("no_organization", {}, "Enter an organization ID"),
-            ("unknown_organization", {"organization": "0190b3a1-1111-7000-8000-000000000001"}, "No organization has"),
-            ("malformed_organization", {"organization": "not-a-uuid"}, "No organization has"),
-            ("unknown_team", {"team": "999999999"}, "No team has this ID."),
-        ]
-    )
-    def test_the_wallet_tool_asks_for_a_record_it_can_find(self, _name: str, query: dict, expected: str) -> None:
-        response = self.client.get("/admin/console/tools/ai-gateway-wallet/", query)
-
-        assert response.status_code == 200
-        assert expected in response.content.decode()
 
     @patch(
         "products.ai_gateway.backend.facade.api.add_team_credit",

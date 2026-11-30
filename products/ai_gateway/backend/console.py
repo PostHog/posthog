@@ -27,7 +27,6 @@ from posthog.admin.console.tools import (
 )
 from posthog.dataclasses import frozen
 from posthog.helpers.impersonation import is_impersonated
-from posthog.models.organization import Organization
 from posthog.models.team.team import Team
 from posthog.models.user import User
 
@@ -43,10 +42,10 @@ from products.ai_gateway.backend.facade.enums import TeamAccessAction
 AI_GATEWAY = Owner(name="AI gateway", crest="ai-gateway")
 RECENT_TOP_UPS = 3
 WALLET_TOOL_KEY = "ai-gateway-wallet"
+ORGANIZATION_WALLET_TOOL_KEY = "ai-gateway-organization-wallet"
 LAST_30_DAYS = "last-30-days"
 THIS_MONTH = "this-month"
 LAST_MONTH = "last-month"
-# The first period is the default: the form shows it when the link names none.
 WALLET_PERIODS = {
     LAST_30_DAYS: "Last 30 days",
     THIS_MONTH: "This calendar month",
@@ -133,7 +132,7 @@ class AIGatewayPanel(Panel):
             Fact(
                 label="Wallet",
                 value="Balance and recent ledger",
-                href=f"{reverse('admin_console_tool', kwargs={'tool_key': WALLET_TOOL_KEY})}?team={obj.pk}",
+                href=AIGatewayWalletTool.url_for(obj),
             )
         )
         for top_up in api.recent_team_credits(obj.pk, RECENT_TOP_UPS):
@@ -197,6 +196,49 @@ def _wallet_balance(wallet: TeamWallet) -> str:
     return f"Balance: ${wallet.balance_usd}"
 
 
+@console.register_tool
+class AIGatewayWalletTool(ConsoleTool):
+    key = WALLET_TOOL_KEY
+    title = "AI gateway wallet"
+    owner = AI_GATEWAY
+    group = "Billing"
+    description = "The gateway balance and recent ledger entries of one team."
+    subject = "team"
+
+    def page(self, request: HttpRequest) -> Page:
+        team = self.subject_of(request)
+        if team is None:
+            return Page(blocks=(Notice(text="Open a team's wallet from the AI gateway panel on the team's page."),))
+        team_id = team.pk
+        team_url = reverse("admin_console_team", kwargs={"pk": team_id})
+        try:
+            wallet = api.team_wallet(team_id)
+        except TeamWalletUnavailable as unavailable:
+            return Page(blocks=(Notice(text=unavailable.detail, link_text="Back to the team", href=team_url),))
+        blocks: list[Notice | Table] = [
+            Notice(text=f"Team {team_id}. {_wallet_balance(wallet)}", link_text="Back to the team", href=team_url)
+        ]
+        if wallet.has_ledger:
+            blocks.append(
+                Table(
+                    columns=("When", "Kind", "Amount", "Reference"),
+                    rows=tuple(
+                        Row(
+                            cells=(
+                                Cell(text=entry.when),
+                                Cell(text=entry.kind),
+                                Cell(text=entry.amount),
+                                Cell(text=entry.reference, mono=True),
+                            )
+                        )
+                        for entry in wallet.recent
+                    ),
+                    empty_text="No ledger entries yet.",
+                )
+            )
+        return Page(blocks=tuple(blocks))
+
+
 @console.register_panel
 class AIGatewayOrganizationPanel(Panel):
     record = "organization"
@@ -210,13 +252,18 @@ class AIGatewayOrganizationPanel(Panel):
         return [
             Fact(label="Access", value=f"{access.enrolled} of {access.teams} {teams} enrolled"),
             # The balance is a blocking call to the gateway, so the organization page links to it.
-            Fact(label="Wallet", value="Balance and spend by product", href=AIGatewayWalletTool.url_for(obj)),
+            Fact(
+                label="Wallet",
+                value="Balance and spend by product",
+                href=AIGatewayOrganizationWalletTool.url_for(obj),
+            ),
         ]
 
 
-class WalletFilterForm(forms.Form):
-    organization = forms.UUIDField(label="Organization ID")
-    period = forms.ChoiceField(label="Period", choices=list(WALLET_PERIODS.items()), required=False)
+class WalletPeriodForm(forms.Form):
+    period = forms.ChoiceField(
+        label="Period", choices=list(WALLET_PERIODS.items()), required=False, initial=LAST_30_DAYS
+    )
 
 
 @frozen
@@ -246,47 +293,34 @@ def _usd(amount: Decimal) -> str:
 
 
 @console.register_tool
-class AIGatewayWalletTool(ConsoleTool):
-    key = WALLET_TOOL_KEY
-    title = "AI gateway wallet"
+class AIGatewayOrganizationWalletTool(ConsoleTool):
+    key = ORGANIZATION_WALLET_TOOL_KEY
+    title = "AI gateway organization wallet"
     owner = AI_GATEWAY
     group = "Billing"
     description = "One organization's AI balance and spend."
     subject = "organization"
 
     def page(self, request: HttpRequest) -> Page:
-        # Links to one team's wallet predate the organization wallet, and staff keep bookmarks to them.
-        if request.GET.get("team") and not request.GET.get("organization"):
-            return self._team_page(request)
-        form = WalletFilterForm(request.GET if "organization" in request.GET else None)
-        filters = Filters(
-            form=form,
-            groups=(FieldGroup(title="Wallet", field_names=("organization", "period")),),
-            submit_label="Show wallet",
-            compact=True,
-        )
         organization = self.subject_of(request)
         if organization is None:
-            if request.GET.get("organization"):
-                return Page(blocks=(filters, Notice(text="No organization has this ID.")))
-            return Page(
-                blocks=(
-                    filters,
-                    Notice(
-                        text="Enter an organization ID, or open the wallet from the AI gateway panel on the "
-                        "organization's page."
-                    ),
-                )
-            )
-        assert isinstance(organization, Organization)
-        period = request.GET.get("period", "")
-        if period not in WALLET_PERIODS:
-            period = LAST_30_DAYS
+            return Page(blocks=(Notice(text="Open an organization's wallet from the AI gateway panel on its page."),))
+        form = WalletPeriodForm(request.GET if "period" in request.GET else None)
+        filters = Filters(
+            form=form,
+            groups=(FieldGroup(title="Period", field_names=("period",)),),
+            submit_label="Show period",
+            compact=True,
+        )
+        period = LAST_30_DAYS
+        if form.is_bound:
+            if not form.is_valid():
+                return Page(blocks=(filters,))
+            period = form.cleaned_data["period"] or LAST_30_DAYS
         days = _period_days(period, datetime.now(UTC).date())
-        start, end = days.start, days.end
         organization_url = RECORD_TYPES["organization"].url(organization)
         try:
-            wallet = api.organization_wallet(str(organization.pk), start, end)
+            wallet = api.organization_wallet(str(organization.pk), days.start, days.end)
         except OrganizationWalletUnavailable as unavailable:
             return Page(
                 blocks=(
@@ -294,11 +328,11 @@ class AIGatewayWalletTool(ConsoleTool):
                     Notice(text=unavailable.detail, link_text="Back to the organization", href=organization_url),
                 )
             )
-        last_day = end - timedelta(days=1)
+        last_day = days.end - timedelta(days=1)
         blocks: list[Block] = [
             filters,
             Notice(
-                text=f"{organization.name}. {WALLET_PERIODS[period]}: {start.strftime('%b %-d, %Y')} to "
+                text=f"{WALLET_PERIODS[period]}: {days.start.strftime('%b %-d, %Y')} to "
                 f"{last_day.strftime('%b %-d, %Y')}, in UTC days. The balance is the balance now.",
                 link_text="Back to the organization",
                 href=organization_url,
@@ -337,41 +371,8 @@ class AIGatewayWalletTool(ConsoleTool):
         if wallet.truncated:
             blocks.append(
                 Notice(
-                    text="The table shows the 50 products with the most spend. "
+                    text=f"The table shows the {len(wallet.products)} products with the most spend. "
                     "Charged and Free allocation used cover every product."
-                )
-            )
-        return Page(blocks=tuple(blocks))
-
-    def _team_page(self, request: HttpRequest) -> Page:
-        team = RECORD_TYPES["team"].find(request.GET["team"])
-        if team is None:
-            return Page(blocks=(Notice(text="No team has this ID."),))
-        team_id = team.pk
-        team_url = reverse("admin_console_team", kwargs={"pk": team_id})
-        try:
-            wallet = api.team_wallet(team_id)
-        except TeamWalletUnavailable as unavailable:
-            return Page(blocks=(Notice(text=unavailable.detail, link_text="Back to the team", href=team_url),))
-        blocks: list[Notice | Table] = [
-            Notice(text=f"Team {team_id}. {_wallet_balance(wallet)}", link_text="Back to the team", href=team_url)
-        ]
-        if wallet.has_ledger:
-            blocks.append(
-                Table(
-                    columns=("When", "Kind", "Amount", "Reference"),
-                    rows=tuple(
-                        Row(
-                            cells=(
-                                Cell(text=entry.when),
-                                Cell(text=entry.kind),
-                                Cell(text=entry.amount),
-                                Cell(text=entry.reference, mono=True),
-                            )
-                        )
-                        for entry in wallet.recent
-                    ),
-                    empty_text="No ledger entries yet.",
                 )
             )
         return Page(blocks=tuple(blocks))
