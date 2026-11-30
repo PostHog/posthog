@@ -35,8 +35,8 @@ export function FilterBar({
     // a filter back does not count as added here.
     const [pendingId, setPendingId] = useState<string | null>(null)
     const addedHere = useRef(false)
-    // oxlint-disable-next-line react-doctor/rerender-lazy-ref-init
-    const knownIds = useRef(new Set(filters.map((filter) => filter.id)))
+    const [initialIds] = useState(() => new Set(filters.map((filter) => filter.id)))
+    const knownIds = useRef(initialIds)
     useLayoutEffect(() => {
         if (addedHere.current) {
             const added = filters.find((filter) => !knownIds.current.has(filter.id))

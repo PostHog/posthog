@@ -318,10 +318,10 @@ const Component = ({
     // a manual resize. Sized to the rows that came back — a scalar stays compact, a wide result
     // grows up to a cap. Only grows, and only for a run we haven't sized yet, so a deliberate
     // resize is left untouched.
-    const sizedRunIdRef = useRef<string | null | undefined>(
-        // oxlint-disable-next-line react-doctor/rerender-lazy-ref-init
+    const [firstSizedRunId] = useState(() =>
         initialSizedRunId({ hasResult: !!result, height: attributes.height, runId: attributes.runId ?? null })
     )
+    const sizedRunIdRef = useRef<string | null | undefined>(firstSizedRunId)
     useEffect(() => {
         const runId = attributes.runId ?? null
         // A read-only notebook lays the node out from its content, so there is no fixed height to

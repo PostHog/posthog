@@ -304,12 +304,8 @@ export function LemonInputSelect<T = string>({
         [optionMaps]
     )
 
-    const fuseRef = useRef<Fuse<LemonInputSelectOption<T>>>(
-        // oxlint-disable-next-line react-doctor/rerender-lazy-ref-init
-        createFuse(options, {
-            keys: ['label', 'key'],
-        })
-    )
+    const [initialFuse] = useState(() => createFuse(options, { keys: ['label', 'key'] }))
+    const fuseRef = useRef<Fuse<LemonInputSelectOption<T>>>(initialFuse)
 
     const separateOnComma = allowCustomValues && mode === 'multiple' && !disableCommaSplitting
 

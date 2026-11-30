@@ -142,8 +142,7 @@ export const DateFilter = forwardRef<HTMLButtonElement, RawDateFilterProps>(func
     ref
 ) {
     const effectiveShowCustomRelativeRange = allowSingleAndRange ? true : showCustomRelativeRange
-    // oxlint-disable-next-line react-doctor/rerender-lazy-ref-init
-    const key = useRef(uuid()).current
+    const [key] = useState(uuid)
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
     const logicProps: DateFilterLogicProps = {
         key,
