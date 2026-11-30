@@ -305,9 +305,8 @@ class TestPrepareS3FilesForQuerying:
         assert cp_file.await_count == 2
 
     async def test_does_not_recopy_a_file_that_already_succeeded(self):
-        # Regression: pending_copies() used to return every live file on every attempt, so a
-        # transient failure on one file in a batch re-copied every file the batch already finished,
-        # not just the one that failed.
+        # A retry must copy only the files the failed attempt left uncopied, not the whole batch
+        # again, or a transient failure on one file re-copies every file the batch already finished.
         calls: list[str] = []
 
         async def _cp_file(source: str, destination: str) -> None:

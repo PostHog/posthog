@@ -664,19 +664,17 @@ async def prepare_s3_files_for_querying(
             try:
                 with post_load_phase("copy_files"):
                     note_post_load_phase(files_copied=len(files_to_copy), live_files=len(file_uris))
-                    tasks = [asyncio.ensure_future(copy_file(file)) for file in files_to_copy]
-                    try:
-                        await asyncio.gather(*tasks)
-                    except BaseException:
-                        # gather raises on the first failed task but leaves the rest running. Left
-                        # alone, they keep holding the semaphore while the next attempt starts a
-                        # fresh batch behind them. During a connection outage, most of a batch fails
-                        # the same way, so each retry would stack another full batch of requests on
-                        # top of the leftovers from the one before it.
-                        for task in tasks:
-                            task.cancel()
-                        await asyncio.gather(*tasks, return_exceptions=True)
-                        raise
+                    # return_exceptions lets every task run to completion instead of leaving
+                    # whichever ones are still in flight when the first failure raises. A file
+                    # above s3fs's MANAGED_COPY_THRESHOLD copies through a multipart upload with no
+                    # abort on early exit, so cancelling it mid-copy would orphan the uploaded parts
+                    # and lose that file's progress on the next attempt. copy_file already records
+                    # each success in copied_files, so draining the batch this way costs only time,
+                    # not the next attempt's starting point.
+                    results = await asyncio.gather(*[copy_file(file) for file in files_to_copy], return_exceptions=True)
+                    errors = [result for result in results if isinstance(result, BaseException)]
+                    if errors:
+                        raise errors[0]
                 break
             except FileNotFoundError as e:
                 if refresh_file_uris is None or attempt >= _COPY_FILES_MAX_ATTEMPTS:
