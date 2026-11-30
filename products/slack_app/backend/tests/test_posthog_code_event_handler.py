@@ -1,5 +1,6 @@
 import json
 import time
+from datetime import timedelta
 from typing import Any, cast
 
 from unittest.mock import MagicMock, patch
@@ -8,6 +9,7 @@ from django.core.cache import cache
 from django.db import OperationalError
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.test.client import RequestFactory
+from django.utils import timezone
 
 import posthoganalytics
 from parameterized import parameterized
@@ -334,6 +336,9 @@ class TestRoutePostHogCodeEventToRelevantRegion(TestCase):
             integration_id="T12345",
             sensitive_config={"access_token": "xoxb-second"},
         )
+        Integration.objects.filter(id=self.posthog_code_integration.id).update(
+            created_at=timezone.now() - timedelta(days=40, hours=1)
+        )
 
         from products.slack_app.backend.api import route_posthog_code_event_to_relevant_region
 
@@ -343,6 +348,7 @@ class TestRoutePostHogCodeEventToRelevantRegion(TestCase):
         mock_capture.assert_called_once()
         assert mock_capture.call_args.args[1] == "slack app uninstalled"
         assert mock_capture.call_args.kwargs["linked_project_count"] == 2
+        assert mock_capture.call_args.kwargs["days_since_install"] == 40
 
     @patch("products.slack_app.backend.api._proxy_event_to_region")
     @patch("products.slack_app.backend.services.slack_user_info.SlackUserProfileCache.objects.filter")
