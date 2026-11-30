@@ -156,8 +156,11 @@ def _fetch_page(
     data = response.json()
     if response_list_key and isinstance(data, dict):
         data = data.get(response_list_key) or []
+    if data is None:
+        # An empty listing can come back as JSON `null` instead of `[]`.
+        return []
     if not isinstance(data, list):
-        raise ValueError(f"Render API returned a non-list response for url={url}")
+        raise ValueError(f"Render API returned a non-list response ({type(data).__name__}) for url={url}")
     return data
 
 
