@@ -2383,7 +2383,6 @@ no-new-package-cycles	customer_analytics	product_analytics	1
 no-new-package-cycles	customer_analytics	warehouse_sources	1
 no-new-package-cycles	customer_analytics	workflows	1
 no-new-package-cycles	dashboards	ai_observability	1
-no-new-package-cycles	dashboards	alerts	1
 no-new-package-cycles	dashboards	canvas	1
 no-new-package-cycles	dashboards	conversations	1
 no-new-package-cycles	dashboards	error_tracking	1
