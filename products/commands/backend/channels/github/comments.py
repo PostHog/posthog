@@ -3,23 +3,29 @@
 A comment passes these silent checks, in this order, before the shared steps in
 ``logic/dispatcher.py``:
 
-1. A project on this installation is in the rollout. Until one is, nothing below runs and the bot
+1. No PostHog GitHub App posted the comment. PostHog's own agents post with a person's token
+   through these apps, and a command in their text must not start more PostHog work.
+2. A project on this installation is in the rollout. Until one is, nothing below runs and the bot
    says nothing.
-2. The comment is new to us. Ingress dedups the delivery, and this claims the comment itself, so
+3. The comment is new to us. Ingress dedups the delivery, and this claims the comment itself, so
    a redelivery or a second consumer path cannot run one comment twice.
-3. The commenter is within their rate limit. This runs before any GitHub call, so a flood of
+4. The commenter is within their rate limit. This runs before any GitHub call, so a flood of
    comments costs no GitHub quota.
-4. GitHub says the commenter's account, matched by its numeric id, can write to the repository.
+5. GitHub says the commenter's account, matched by its numeric id, can write to the repository.
    The webhook's `author_association` only filtered noise; organization members can lack write
    access to a given repository.
 
 The commenter's PostHog accounts come from ``posthog.github.requesters``, which matches them on
-GitHub's numeric user id.
+GitHub's numeric user id. When a GitHub App posted the comment, the commenter is the person whose
+token it used, and every check runs on that person.
 """
+
+from django.conf import settings
 
 import structlog
 
 from posthog.github.requesters import GITHUB_WRITE_PERMISSIONS, users_linked_to_github_account
+from posthog.models.instance_setting import get_instance_setting
 from posthog.models.user import User
 
 from ...logic.admission import claim, release, rolled_out_team_ids, within_rate_limit
@@ -36,6 +42,20 @@ ROLLOUT_FLAG = "github-commands"
 
 def _claim_key(comment_id: int) -> str:
     return f"commands:github_comment:{comment_id}"
+
+
+def _is_posthog_app(app_slug: str) -> bool:
+    """Whether the comment came through the PostHog GitHub App or the Stamphog App.
+
+    Without the PostHog App's slug, no app can be told apart from it, so every app counts as PostHog's.
+    """
+    posthog_app_slug = get_instance_setting("GITHUB_APP_SLUG")
+    if not posthog_app_slug:
+        return True
+    own_slugs = {posthog_app_slug.lower()}
+    if settings.STAMPHOG_GITHUB_APP_SLUG:
+        own_slugs.add(settings.STAMPHOG_GITHUB_APP_SLUG.lower())
+    return app_slug.lower() in own_slugs
 
 
 class GitHubCommentChannel:
@@ -61,10 +81,13 @@ class GitHubCommentChannel:
             requested_via="a pull request comment",
             channel="github",
             github_login=comment.commenter_login,
+            posted_by_app=bool(comment.app_slug),
         )
 
     def admit(self) -> Admission | DispatchOutcome:
         comment = self._comment
+        if comment.app_slug and _is_posthog_app(comment.app_slug):
+            return "posthog_app"
         # Before any GitHub call: the App is installed on repositories of organizations that never
         # turned commands on, and the bot must stay silent there.
         team_ids = rolled_out_team_ids(ROLLOUT_FLAG, self.request.subject)

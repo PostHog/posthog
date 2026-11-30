@@ -736,7 +736,7 @@ export namespace Schemas {
       /** Checks that day where the engine did not answer. */
       failed: number;
       /**
-         * Mean 1-based rank of the first target-domain URL among the cited URLs, over the checks that cited one. Lower is better. Null when no check cited a target domain.
+         * Citation position: mean 1-based rank of the first target-domain URL among the cited URLs, over the checks that cited one. Lower is better. Null when no check cited a target domain. For the order in which the answer text names brands, see 'avg_mention_place' on the overview.
          * @nullable
          */
       avg_position: number | null;
@@ -788,7 +788,7 @@ export namespace Schemas {
       /** Checks where the engine did not answer. */
       failed: number;
       /**
-         * Mean 1-based rank of the first target-domain URL among the cited URLs, over the checks that cited one. Lower is better. Null when no check cited a target domain.
+         * Citation position: mean 1-based rank of the first target-domain URL among the cited URLs, over the checks that cited one. Lower is better. Null when no check cited a target domain. For the order in which the answer text names brands, see 'avg_mention_place' on the overview.
          * @nullable
          */
       avg_position: number | null;
@@ -861,7 +861,7 @@ export namespace Schemas {
       /** Distinct prompts cited at least once in the window. 'prompts' minus this is how many prompts were never cited. */
       prompts_cited: number;
       /**
-         * Mean 1-based rank of the first target-domain URL among the cited URLs, over the checks that cited one. Lower is better. Null when no check cited a target domain.
+         * Citation position: mean 1-based rank of the first target-domain URL among the cited URLs, over the checks that cited one. Lower is better. Null when no check cited a target domain. For the order in which the answer text names brands, see 'avg_mention_place' on the overview.
          * @nullable
          */
       avg_position: number | null;
@@ -902,7 +902,7 @@ export namespace Schemas {
       /** Distinct prompts cited at least once in the window. 'prompts' minus this is how many prompts were never cited. */
       prompts_cited: number;
       /**
-         * Mean 1-based rank of the first target-domain URL among the cited URLs, over the checks that cited one. Lower is better. Null when no check cited a target domain.
+         * Citation position: mean 1-based rank of the first target-domain URL among the cited URLs, over the checks that cited one. Lower is better. Null when no check cited a target domain. For the order in which the answer text names brands, see 'avg_mention_place' on the overview.
          * @nullable
          */
       avg_position: number | null;
@@ -1000,7 +1000,7 @@ export namespace Schemas {
       /** Distinct prompts cited at least once in the window. 'prompts' minus this is how many prompts were never cited. */
       prompts_cited: number;
       /**
-         * Mean 1-based rank of the first target-domain URL among the cited URLs, over the checks that cited one. Lower is better. Null when no check cited a target domain.
+         * Citation position: mean 1-based rank of the first target-domain URL among the cited URLs, over the checks that cited one. Lower is better. Null when no check cited a target domain. For the order in which the answer text names brands, see 'avg_mention_place' on the overview.
          * @nullable
          */
       avg_position: number | null;
@@ -1081,6 +1081,13 @@ export namespace Schemas {
       branded_answers: number;
       /** Answered checks in the current window whose prompt did not name the brand, whatever 'branded' selects. The sample size behind the non-branded numbers. */
       non_branded_answers: number;
+      /**
+         * The project's average place among the tracked brands an answer's text names, by first mention, over the answers in the current window whose text names it. The tracked brands are the own brands and the competitors in the catalog that are not ignored, and the own brands count as one. 1 means it was named before every tracked competitor. Lower is better. Null when no answer names it in its text. Unlike 'avg_position', which ranks cited links, this ranks names in the answer text.
+         * @nullable
+         */
+      avg_mention_place: number | null;
+      /** Competitors in the catalog that are not ignored, which 'avg_mention_place' ranks the project against. With none, every answer that names the project is at place 1. */
+      tracked_competitors: number;
     }
 
     export interface AEORankedBrand {
@@ -45770,6 +45777,130 @@ export namespace Schemas {
       code?: string;
     }
 
+    export interface ErrorFirstSeen {
+      /** The error's id, as requested. */
+      key: string;
+      /** The time of the error's earliest occurrence from the checked date to the end of the range, whatever day it falls on. Null when it has none there. */
+      firstSeen: string | null;
+      /** Whether the error is new to the range: it occurred in the range and not in the 30 days before it. */
+      isNew: boolean;
+    }
+
+    export interface ErrorFirstSeenList {
+      /** One item per requested key, once each, in the order first requested. */
+      items: ErrorFirstSeen[];
+      /** The lookback bound: the date 30 days before the range starts. Nothing before it was read, so an error first seen on it may have occurred earlier. */
+      checkedFrom: string;
+    }
+
+    export interface ErrorFirstSeenRequest {
+      /**
+         * Up to 100 error keys, as the errors list hands them out.
+         * @minItems 1
+         * @maxItems 100
+         * @items.maxLength 65536
+         */
+      keys: string[];
+    }
+
+    export type TraceMetricChangeTone = typeof TraceMetricChangeTone[keyof typeof TraceMetricChangeTone];
+
+
+    export const TraceMetricChangeTone = {
+      Good: 'good',
+      Bad: 'bad',
+      Neutral: 'neutral',
+    } as const;
+
+    export type ErrorTrend = typeof ErrorTrend[keyof typeof ErrorTrend];
+
+
+    export const ErrorTrend = {
+      Increasing: 'increasing',
+      Decreasing: 'decreasing',
+      Steady: 'steady',
+    } as const;
+
+    export interface ErrorListItem {
+      /** The error's id, to read it on its own or ask when it was first seen. */
+      key: string;
+      /** The normalized error message every occurrence in the group shares. */
+      message: string;
+      /** How many events raised the error in the date range. */
+      occurrences: number;
+      /** How far occurrences moved from the period of the same length before the date range, such as `+40%` or `was 0`. Null when the range has no previous period. */
+      changeLabel: string | null;
+      /** `bad` when the error is increasing, `good` when it is decreasing, `neutral` otherwise. */
+      changeTone: TraceMetricChangeTone;
+      /** `increasing` or `decreasing` when occurrences moved past the trend thresholds against the previous period, `steady` otherwise. */
+      trend: ErrorTrend;
+      /** How many traces raised the error in the date range. */
+      traces: number;
+      /** How many identified people have an event in the traces that count for the error, as the person scope of the traces list finds them. */
+      users: number;
+      /** Up to three models that raised the error most often. */
+      models: string[];
+      /** The latest occurrence in the date range. */
+      lastSeen: string;
+      /** The occurrences in each bucket of `bucketStarts`. */
+      series: number[];
+    }
+
+    export interface ErrorGroupDetail {
+      /** The error as the errors list shows it. */
+      item: ErrorListItem;
+      /** The start of each hour or day of the date range in the project's time zone, oldest first. */
+      bucketStarts: string[];
+      /** The occurrences in each bucket of the period of the same length before the date range, one per bucket of `bucketStarts` in the same position. When the period's bounds give it a bucket more, its last bucket is left out. Empty when the range has no previous period. */
+      previousSeries: number[];
+    }
+
+    export interface ErrorListCounts {
+      /** How many errors the selection holds, ignoring the view. */
+      total: number;
+      /** How many of them are increasing. */
+      increasing: number;
+      /** How many of them are decreasing. */
+      decreasing: number;
+      /** The most occurrences of any one error in the selection, ignoring the view, so every page can scale its rows against the same largest error. 0 when the selection holds none. */
+      maxOccurrences: number;
+    }
+
+    export type ErrorOrder = typeof ErrorOrder[keyof typeof ErrorOrder];
+
+
+    export const ErrorOrder = {
+      Occurrences: 'occurrences',
+      Change: 'change',
+      Traces: 'traces',
+      Users: 'users',
+      LastSeen: 'last_seen',
+    } as const;
+
+    export interface ErrorList {
+      /** How many errors the view holds. */
+      count: number;
+      /** The URL of the next page, or null on the last one. */
+      next: string | null;
+      /** The URL of the previous page, or null on the first one. */
+      previous: string | null;
+      /** A page of errors. */
+      results: ErrorListItem[];
+      /** How many errors the selection holds, and how many of them are increasing or decreasing. */
+      counts: ErrorListCounts;
+      /** The start of each hour or day of the date range in the project's time zone, oldest first. */
+      bucketStarts: string[];
+      /** Whether the project captured no error from 30 days before the date range to its end. Sent on the first page only, and false on the others. */
+      nothingCaptured: boolean;
+      /** The order the errors are sorted by: the one the request asked for, or occurrences when it asked for none. */
+      order: ErrorOrder;
+    }
+
+    export interface ErrorNewCount {
+      /** How many errors of the selection are new to the range: they occurred in the range and not in the 30 days before it. */
+      count: number;
+    }
+
     export interface ErrorResponse {
       /** Error message */
       error: string;
@@ -67600,6 +67731,16 @@ export namespace Schemas {
       warnings_omitted: number;
       /** How many more objects there were than `items` holds. In the list of runs, this counts every object. */
       items_omitted: number;
+      /**
+         * While the step runs, about how many records it reads in all, when an earlier step of the run read the same records. Null otherwise.
+         * @nullable
+         */
+      total: number | null;
+      /**
+         * While the step runs, an estimate of the seconds it needs to read the rest of `total`, from its pace so far. Null until the step has a pace and a total.
+         * @nullable
+         */
+      seconds_left: number | null;
       /** True when the step completed without reading anything, because the key can't read it. `warnings` says why. */
       skipped: boolean;
     }
@@ -115538,6 +115679,28 @@ export namespace Schemas {
       integration_id: number;
     }
 
+    /**
+     * * `public` - Public
+     * * `private` - Private
+     */
+    export type RepositoryVisibilityEnum = typeof RepositoryVisibilityEnum[keyof typeof RepositoryVisibilityEnum];
+
+
+    export const RepositoryVisibilityEnum = {
+      Public: 'public',
+      Private: 'private',
+    } as const;
+
+    export interface RepositoryVisibility {
+      /** Lowercased owner/repo name of a selected repository. */
+      full_name: string;
+      /** Whether GitHub reports the repository as public or private.
+       *
+       * * `public` - Public
+       * * `private` - Private */
+      visibility: RepositoryVisibilityEnum;
+    }
+
     export interface RepositoryConnection {
       /** True when a GitHub installation is connected for this environment. */
       connected: boolean;
@@ -115550,6 +115713,8 @@ export namespace Schemas {
       integration_name: string;
       /** Lowercased owner/repo names business knowledge is allowed to read. */
       repos: string[];
+      /** Visibility of each selected repository. A repository is missing when its visibility is not known yet. */
+      repo_visibility: RepositoryVisibility[];
     }
 
     export interface RepositoryFile {
@@ -122976,6 +123141,14 @@ export namespace Schemas {
       EmailTemplate: 'email-template',
       FirstWorkflow: 'first-workflow',
     } as const;
+
+    export interface SetupTestTicket {
+      /**
+         * First customer message of the test ticket. Defaults to a short sample message.
+         * @maxLength 5000
+         */
+      message?: string;
+    }
 
     /**
      * * `covered` - Covered
@@ -131074,6 +131247,146 @@ export namespace Schemas {
       generated_at: string;
     }
 
+    export type ToolFailureState = typeof ToolFailureState[keyof typeof ToolFailureState];
+
+
+    export const ToolFailureState = {
+      Captured: 'captured',
+      NotCaptured: 'not_captured',
+    } as const;
+
+    export interface ToolListItem {
+      /** The tool's id, to read it on its own. */
+      key: string;
+      /** The tool's name, as generations call it. */
+      name: string;
+      /** How many times generations called the tool in the date range. */
+      calls: number;
+      /** How far calls moved from the period of the same length before the date range, such as `+40%` or `was 0`. Null when the range has no previous period. */
+      changeLabel: string | null;
+      /** Always `neutral`, as more calls are neither good nor bad. */
+      changeTone: TraceMetricChangeTone;
+      /** How many traces called the tool in the date range. */
+      traces: number;
+      /** The share of the tool's captured results that failed, from 0 to 1. Null when no result of the tool was captured in the date range. */
+      failureRate: number | null;
+      /** How many of the tool's captured results failed in the date range. Null when no result of the tool was captured. */
+      failures: number | null;
+      /** `captured` when results of the tool were captured in the date range, so failures can be counted, `not_captured` otherwise. */
+      failureState: ToolFailureState;
+      /** Whether enough of the tool's captured results failed to pass the failing thresholds. */
+      isFailing: boolean;
+      /** The share of calls from generations that made exactly one tool call, from 0 to 1. */
+      onlyToolShare: number;
+      /** The latest call in the date range. */
+      lastSeen: string;
+      /** The calls in each bucket of `bucketStarts`. */
+      series: number[];
+    }
+
+    export interface ToolGroupDetail {
+      /** The tool as the tools list shows it. */
+      item: ToolListItem;
+      /** The start of each hour or day of the date range in the project's time zone, oldest first. */
+      bucketStarts: string[];
+      /** The calls in each bucket of the period of the same length before the date range, one per bucket of `bucketStarts` in the same position. When the period's bounds give it a bucket more, its last bucket is left out. Empty when the range has no previous period. */
+      previousSeries: number[];
+    }
+
+    export interface ToolListCounts {
+      /** How many tools the selection holds, ignoring the view. */
+      total: number;
+      /** How many of them are failing. */
+      failing: number;
+      /** The most calls of any one tool in the selection, ignoring the view, so every page can scale its rows against the same busiest tool. 0 when the selection holds none. */
+      maxCalls: number;
+    }
+
+    export type ToolOrder = typeof ToolOrder[keyof typeof ToolOrder];
+
+
+    export const ToolOrder = {
+      Calls: 'calls',
+      Change: 'change',
+      Traces: 'traces',
+      FailureRate: 'failure_rate',
+      LastSeen: 'last_seen',
+    } as const;
+
+    export interface ToolList {
+      /** How many tools the view holds. */
+      count: number;
+      /** The URL of the next page, or null on the last one. */
+      next: string | null;
+      /** The URL of the previous page, or null on the first one. */
+      previous: string | null;
+      /** A page of tools. */
+      results: ToolListItem[];
+      /** How many tools the selection holds, and how many of them are failing. */
+      counts: ToolListCounts;
+      /** The start of each hour or day of the date range in the project's time zone, oldest first. */
+      bucketStarts: string[];
+      /** Whether no generation called a tool from 30 days before the date range to its end. Sent on the first page only, and false on the others. */
+      nothingCaptured: boolean;
+      /** The order the tools are sorted by: the one the request asked for, or calls when it asked for none. */
+      order: ToolOrder;
+    }
+
+    export interface ToolTraceCalls {
+      /** The trace's id, as requested. */
+      traceId: string;
+      /** How many times the trace's generations in the date range called the tool. */
+      calls: number;
+      /** The latest of those calls, null without one. */
+      lastCallAt: string | null;
+      /** How many of the tool's results in the trace in the date range failed. */
+      failures: number;
+      /** The latest of those failures, null without one. */
+      lastFailureAt: string | null;
+    }
+
+    export interface ToolTraceCallList {
+      /** One item per requested trace id, once each, in the order first requested. */
+      items: ToolTraceCalls[];
+    }
+
+    export interface ToolTraceCallsRequest {
+      /**
+         * The tool's key, as the tools list hands it out.
+         * @maxLength 65536
+         */
+      key: string;
+      /**
+         * Up to 100 trace ids, as the traces list hands them out.
+         * @minItems 1
+         * @maxItems 100
+         * @items.maxLength 65536
+         */
+      trace_ids: string[];
+    }
+
+    export interface ToolTraceShare {
+      /** The tool's id, as requested. */
+      key: string;
+      /** The share of the date range's traces that called the tool, from 0 to 1. 0 when the range has no trace or no trace called the tool. The range's trace count can be a few minutes old. */
+      traceShare: number;
+    }
+
+    export interface ToolTraceShareList {
+      /** One item per requested key, once each, in the order first requested. */
+      items: ToolTraceShare[];
+    }
+
+    export interface ToolTraceSharesRequest {
+      /**
+         * Up to 100 tool keys, as the tools list hands them out.
+         * @minItems 1
+         * @maxItems 100
+         * @items.maxLength 65536
+         */
+      keys: string[];
+    }
+
     /**
      * Whether the current organization has each toolbar plan entitlement, keyed by feature name.
      */
@@ -131629,15 +131942,6 @@ export namespace Schemas {
     export const TraceMetricBucketSize = {
       Hour: 'hour',
       Day: 'day',
-    } as const;
-
-    export type TraceMetricChangeTone = typeof TraceMetricChangeTone[keyof typeof TraceMetricChangeTone];
-
-
-    export const TraceMetricChangeTone = {
-      Good: 'good',
-      Bad: 'bad',
-      Neutral: 'neutral',
     } as const;
 
     export type TraceMetricChangeUnit = typeof TraceMetricChangeUnit[keyof typeof TraceMetricChangeUnit];
@@ -142031,6 +142335,188 @@ export namespace Schemas {
       NonBranded: 'non_branded',
     } as const;
 
+    export type AiObservabilityErrorsListParams = {
+    /**
+     * Start of the date range, as an ISO 8601 date or datetime, a relative date such as -24h or -7d, or all for the past year. Defaults to seven days ago.
+     * @minLength 1
+     */
+    date_from?: string;
+    /**
+     * End of the date range, as an ISO 8601 date or datetime or a relative date. A date without a time includes that whole day. Defaults to now.
+     * @minLength 1
+     */
+    date_to?: string;
+    /**
+     * Whether to leave out events from the project's test accounts. Defaults to the project's own setting for filtering test accounts.
+     * @nullable
+     */
+    filter_test_accounts?: boolean | null;
+    /**
+     * Lists only errors from traces whose events belong to the group with this key. Send it with group_type_index.
+     * @minLength 1
+     * @maxLength 65536
+     */
+    group_key?: string;
+    /**
+     * The index of the group type that group_key belongs to, from 0 to 4. Send it with group_key.
+     * @minimum 0
+     * @maximum 4
+     */
+    group_type_index?: number;
+    /**
+     * How many errors a page holds, from 1 to 100. Defaults to 50.
+     * @minimum 1
+     * @maximum 100
+     */
+    limit?: number;
+    /**
+     * How many errors to skip before the page starts, from 0 to 16777115. Defaults to 0.
+     * @minimum 0
+     * @maximum 16777115
+     */
+    offset?: number;
+    /**
+     * Sorts the errors, largest first, by occurrences, by change from the previous period, by traces, by users, or by the latest occurrence. Defaults to occurrences.
+     *
+     * * `occurrences` - Occurrences
+     * * `change` - Change
+     * * `traces` - Traces
+     * * `users` - Users
+     * * `last_seen` - Last seen
+     * @minLength 1
+     */
+    order?: AiObservabilityErrorsListOrder;
+    /**
+     * Up to 50 property filters as a JSON-encoded list. Errors are read from the traces where one event matches every filter. Supported types are event, event_metadata, person, session, group, cohort and element, plus hogql, data_warehouse and data_warehouse_person_property, which need the query:read scope.
+     */
+    properties?: string;
+    /**
+     * Text to look for in the error message, ignoring case. It narrows the counts too. Leading and trailing spaces are ignored, and a blank value searches nothing.
+     * @maxLength 1000
+     */
+    search?: string;
+    /**
+     * Lists only the increasing, the decreasing or the new errors. The counts ignore it.
+     *
+     * * `increasing` - Increasing
+     * * `decreasing` - Decreasing
+     * * `new` - New
+     * @minLength 1
+     */
+    view?: AiObservabilityErrorsListView;
+    };
+
+    export type AiObservabilityErrorsListOrder = typeof AiObservabilityErrorsListOrder[keyof typeof AiObservabilityErrorsListOrder];
+
+
+    export const AiObservabilityErrorsListOrder = {
+      Occurrences: 'occurrences',
+      Change: 'change',
+      Traces: 'traces',
+      Users: 'users',
+      LastSeen: 'last_seen',
+    } as const;
+
+    export type AiObservabilityErrorsListView = typeof AiObservabilityErrorsListView[keyof typeof AiObservabilityErrorsListView];
+
+
+    export const AiObservabilityErrorsListView = {
+      Increasing: 'increasing',
+      Decreasing: 'decreasing',
+      New: 'new',
+    } as const;
+
+    export type AiObservabilityErrorsRetrieveParams = {
+    /**
+     * Start of the date range, as an ISO 8601 date or datetime, a relative date such as -24h or -7d, or all for the past year. Defaults to seven days ago.
+     * @minLength 1
+     */
+    date_from?: string;
+    /**
+     * End of the date range, as an ISO 8601 date or datetime or a relative date. A date without a time includes that whole day. Defaults to now.
+     * @minLength 1
+     */
+    date_to?: string;
+    /**
+     * Whether to leave out events from the project's test accounts. Defaults to the project's own setting for filtering test accounts.
+     * @nullable
+     */
+    filter_test_accounts?: boolean | null;
+    /**
+     * Lists only errors from traces whose events belong to the group with this key. Send it with group_type_index.
+     * @minLength 1
+     * @maxLength 65536
+     */
+    group_key?: string;
+    /**
+     * The index of the group type that group_key belongs to, from 0 to 4. Send it with group_key.
+     * @minimum 0
+     * @maximum 4
+     */
+    group_type_index?: number;
+    /**
+     * Up to 50 property filters as a JSON-encoded list. Errors are read from the traces where one event matches every filter. Supported types are event, event_metadata, person, session, group, cohort and element, plus hogql, data_warehouse and data_warehouse_person_property, which need the query:read scope.
+     */
+    properties?: string;
+    };
+
+    export type AiObservabilityErrorsFirstSeenCreateParams = {
+    /**
+     * Start of the date range, as an ISO 8601 date or datetime, a relative date such as -24h or -7d, or all for the past year. Defaults to seven days ago.
+     * @minLength 1
+     */
+    date_from?: string;
+    /**
+     * End of the date range, as an ISO 8601 date or datetime or a relative date. A date without a time includes that whole day. Defaults to now.
+     * @minLength 1
+     */
+    date_to?: string;
+    /**
+     * Whether to leave out events from the project's test accounts. Defaults to the project's own setting for filtering test accounts.
+     * @nullable
+     */
+    filter_test_accounts?: boolean | null;
+    };
+
+    export type AiObservabilityErrorsNewCountRetrieveParams = {
+    /**
+     * Start of the date range, as an ISO 8601 date or datetime, a relative date such as -24h or -7d, or all for the past year. Defaults to seven days ago.
+     * @minLength 1
+     */
+    date_from?: string;
+    /**
+     * End of the date range, as an ISO 8601 date or datetime or a relative date. A date without a time includes that whole day. Defaults to now.
+     * @minLength 1
+     */
+    date_to?: string;
+    /**
+     * Whether to leave out events from the project's test accounts. Defaults to the project's own setting for filtering test accounts.
+     * @nullable
+     */
+    filter_test_accounts?: boolean | null;
+    /**
+     * Lists only errors from traces whose events belong to the group with this key. Send it with group_type_index.
+     * @minLength 1
+     * @maxLength 65536
+     */
+    group_key?: string;
+    /**
+     * The index of the group type that group_key belongs to, from 0 to 4. Send it with group_key.
+     * @minimum 0
+     * @maximum 4
+     */
+    group_type_index?: number;
+    /**
+     * Up to 50 property filters as a JSON-encoded list. Errors are read from the traces where one event matches every filter. Supported types are event, event_metadata, person, session, group, cohort and element, plus hogql, data_warehouse and data_warehouse_person_property, which need the query:read scope.
+     */
+    properties?: string;
+    /**
+     * Text to look for in the error message, ignoring case. It narrows the counts too. Leading and trailing spaces are ignored, and a blank value searches nothing.
+     * @maxLength 1000
+     */
+    search?: string;
+    };
+
     export type AiObservabilityInstrumentationChecklistRetrieveParams = {
     /**
      * Grade the checks against a fresh read instead of a recent cached one. Use it after changing instrumentation, when a cached verdict would still describe the old code.
@@ -142442,6 +142928,7 @@ export namespace Schemas {
     /**
      * Lists only sessions with a trace whose events belong to the group with this key. Send it with group_type_index.
      * @minLength 1
+     * @maxLength 65536
      */
     group_key?: string;
     /**
@@ -142457,7 +142944,7 @@ export namespace Schemas {
      */
     limit?: number;
     /**
-     * Lists only sessions with a trace whose events belong to the person with this UUID.
+     * Lists only sessions with a trace where any event belongs to the person with this UUID. A listed trace keeps the events of other people.
      */
     person_id?: string;
     /**
@@ -142507,6 +142994,195 @@ export namespace Schemas {
     timestamp_hint?: string;
     };
 
+    export type AiObservabilityToolsListParams = {
+    /**
+     * Start of the date range, as an ISO 8601 date or datetime, a relative date such as -24h or -7d, or all for the past year. Defaults to seven days ago.
+     * @minLength 1
+     */
+    date_from?: string;
+    /**
+     * End of the date range, as an ISO 8601 date or datetime or a relative date. A date without a time includes that whole day. Defaults to now.
+     * @minLength 1
+     */
+    date_to?: string;
+    /**
+     * Whether to leave out events from the project's test accounts. Defaults to the project's own setting for filtering test accounts.
+     * @nullable
+     */
+    filter_test_accounts?: boolean | null;
+    /**
+     * Lists only tools from traces whose events belong to the group with this key. Send it with group_type_index.
+     * @minLength 1
+     * @maxLength 65536
+     */
+    group_key?: string;
+    /**
+     * The index of the group type that group_key belongs to, from 0 to 4. Send it with group_key.
+     * @minimum 0
+     * @maximum 4
+     */
+    group_type_index?: number;
+    /**
+     * How many tools a page holds, from 1 to 100. Defaults to 50.
+     * @minimum 1
+     * @maximum 100
+     */
+    limit?: number;
+    /**
+     * How many tools to skip before the page starts, from 0 to 16777115. Defaults to 0.
+     * @minimum 0
+     * @maximum 16777115
+     */
+    offset?: number;
+    /**
+     * Sorts the tools, largest first, by calls, by change from the previous period, by traces, by failure rate, or by the latest call. Tools with no captured result sort last by failure rate. Defaults to calls.
+     *
+     * * `calls` - Calls
+     * * `change` - Change
+     * * `traces` - Traces
+     * * `failure_rate` - Failure rate
+     * * `last_seen` - Last seen
+     * @minLength 1
+     */
+    order?: AiObservabilityToolsListOrder;
+    /**
+     * Up to 50 property filters as a JSON-encoded list. Tools are read from the traces where one event matches every filter. Supported types are event, event_metadata, person, session, group, cohort and element, plus hogql, data_warehouse and data_warehouse_person_property, which need the query:read scope.
+     */
+    properties?: string;
+    /**
+     * Text to look for in the tool name, ignoring case. It narrows the counts too. Leading and trailing spaces are ignored, and a blank value searches nothing.
+     * @maxLength 1000
+     */
+    search?: string;
+    /**
+     * Lists only the failing tools. The counts ignore it.
+     *
+     * * `failing` - Failing
+     * @minLength 1
+     */
+    view?: AiObservabilityToolsListView;
+    };
+
+    export type AiObservabilityToolsListOrder = typeof AiObservabilityToolsListOrder[keyof typeof AiObservabilityToolsListOrder];
+
+
+    export const AiObservabilityToolsListOrder = {
+      Calls: 'calls',
+      Change: 'change',
+      Traces: 'traces',
+      FailureRate: 'failure_rate',
+      LastSeen: 'last_seen',
+    } as const;
+
+    export type AiObservabilityToolsListView = typeof AiObservabilityToolsListView[keyof typeof AiObservabilityToolsListView];
+
+
+    export const AiObservabilityToolsListView = {
+      Failing: 'failing',
+    } as const;
+
+    export type AiObservabilityToolsRetrieveParams = {
+    /**
+     * Start of the date range, as an ISO 8601 date or datetime, a relative date such as -24h or -7d, or all for the past year. Defaults to seven days ago.
+     * @minLength 1
+     */
+    date_from?: string;
+    /**
+     * End of the date range, as an ISO 8601 date or datetime or a relative date. A date without a time includes that whole day. Defaults to now.
+     * @minLength 1
+     */
+    date_to?: string;
+    /**
+     * Whether to leave out events from the project's test accounts. Defaults to the project's own setting for filtering test accounts.
+     * @nullable
+     */
+    filter_test_accounts?: boolean | null;
+    /**
+     * Lists only tools from traces whose events belong to the group with this key. Send it with group_type_index.
+     * @minLength 1
+     * @maxLength 65536
+     */
+    group_key?: string;
+    /**
+     * The index of the group type that group_key belongs to, from 0 to 4. Send it with group_key.
+     * @minimum 0
+     * @maximum 4
+     */
+    group_type_index?: number;
+    /**
+     * Up to 50 property filters as a JSON-encoded list. Tools are read from the traces where one event matches every filter. Supported types are event, event_metadata, person, session, group, cohort and element, plus hogql, data_warehouse and data_warehouse_person_property, which need the query:read scope.
+     */
+    properties?: string;
+    };
+
+    export type AiObservabilityToolsTraceCallsCreateParams = {
+    /**
+     * Start of the date range, as an ISO 8601 date or datetime, a relative date such as -24h or -7d, or all for the past year. Defaults to seven days ago.
+     * @minLength 1
+     */
+    date_from?: string;
+    /**
+     * End of the date range, as an ISO 8601 date or datetime or a relative date. A date without a time includes that whole day. Defaults to now.
+     * @minLength 1
+     */
+    date_to?: string;
+    /**
+     * Whether to leave out events from the project's test accounts. Defaults to the project's own setting for filtering test accounts.
+     * @nullable
+     */
+    filter_test_accounts?: boolean | null;
+    /**
+     * Lists only tools from traces whose events belong to the group with this key. Send it with group_type_index.
+     * @minLength 1
+     * @maxLength 65536
+     */
+    group_key?: string;
+    /**
+     * The index of the group type that group_key belongs to, from 0 to 4. Send it with group_key.
+     * @minimum 0
+     * @maximum 4
+     */
+    group_type_index?: number;
+    /**
+     * Up to 50 property filters as a JSON-encoded list. Tools are read from the traces where one event matches every filter. Supported types are event, event_metadata, person, session, group, cohort and element, plus hogql, data_warehouse and data_warehouse_person_property, which need the query:read scope.
+     */
+    properties?: string;
+    };
+
+    export type AiObservabilityToolsTraceSharesCreateParams = {
+    /**
+     * Start of the date range, as an ISO 8601 date or datetime, a relative date such as -24h or -7d, or all for the past year. Defaults to seven days ago.
+     * @minLength 1
+     */
+    date_from?: string;
+    /**
+     * End of the date range, as an ISO 8601 date or datetime or a relative date. A date without a time includes that whole day. Defaults to now.
+     * @minLength 1
+     */
+    date_to?: string;
+    /**
+     * Whether to leave out events from the project's test accounts. Defaults to the project's own setting for filtering test accounts.
+     * @nullable
+     */
+    filter_test_accounts?: boolean | null;
+    /**
+     * Lists only tools from traces whose events belong to the group with this key. Send it with group_type_index.
+     * @minLength 1
+     * @maxLength 65536
+     */
+    group_key?: string;
+    /**
+     * The index of the group type that group_key belongs to, from 0 to 4. Send it with group_key.
+     * @minimum 0
+     * @maximum 4
+     */
+    group_type_index?: number;
+    /**
+     * Up to 50 property filters as a JSON-encoded list. Tools are read from the traces where one event matches every filter. Supported types are event, event_metadata, person, session, group, cohort and element, plus hogql, data_warehouse and data_warehouse_person_property, which need the query:read scope.
+     */
+    properties?: string;
+    };
+
     export type AiObservabilityTracesListParams = {
     /**
      * The nextCursor of the previous page, to read the page after it. Leave it out for the first page.
@@ -142524,6 +143200,16 @@ export namespace Schemas {
      */
     date_to?: string;
     /**
+     * Lists only traces where any event has this normalized error message, as the errors list shows it. A listed trace keeps its other events.
+     * @maxLength 65536
+     */
+    error?: string;
+    /**
+     * Lists only traces where a call to the tool with this name failed. A listed trace keeps its other events.
+     * @maxLength 65536
+     */
+    failed_tool?: string;
+    /**
      * Whether to leave out events from the project's test accounts. Defaults to the project's own setting for filtering test accounts.
      * @nullable
      */
@@ -142531,6 +143217,7 @@ export namespace Schemas {
     /**
      * Lists only traces whose events belong to the group with this key. Send it with group_type_index.
      * @minLength 1
+     * @maxLength 65536
      */
     group_key?: string;
     /**
@@ -142546,7 +143233,7 @@ export namespace Schemas {
      */
     limit?: number;
     /**
-     * Lists only traces whose events belong to the person with this UUID.
+     * Lists only traces where any event belongs to the person with this UUID. A listed trace keeps the events of other people.
      */
     person_id?: string;
     /**
@@ -142558,6 +143245,11 @@ export namespace Schemas {
      * @maxLength 1000
      */
     search?: string;
+    /**
+     * Lists only traces where any event called the tool with this name. A listed trace keeps its other events.
+     * @maxLength 65536
+     */
+    tool?: string;
     /**
      * Lists only traces with an error, or only traces with user feedback. The counts ignore it.
      *
