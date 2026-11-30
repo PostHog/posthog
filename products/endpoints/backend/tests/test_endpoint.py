@@ -1427,7 +1427,7 @@ class TestEndpointTags(ClickhouseTestMixin, APIBaseTest):
         with self.captureOnCommitCallbacks(execute=True):
             merge_tags(self.team.id, source.id, target.id, self.user)
 
-        changes = []
+        changes: list[tuple[str, object, object]] = []
         for log in ActivityLog.objects.filter(scope="Endpoint", item_id=endpoint_id):
             assert log.detail is not None
             changes.extend((c["field"], c["before"], c["after"]) for c in log.detail["changes"])
