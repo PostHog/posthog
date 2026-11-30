@@ -48,7 +48,7 @@ export function NotebookAppCanvas({
     onSource?: (id: string) => void
     onInput: (changes: Record<string, NotebookVariableValue>) => void
     onCellOutput?: (nodeId: string, markdown: string) => void
-    renderOutput?: (cell: NotebookBlockNode, saved: JSX.Element) => JSX.Element | undefined
+    renderOutput?: (cell: NotebookBlockNode) => JSX.Element | undefined
 }): JSX.Element {
     const cellsById = useMemo(() => {
         const index = new Map<string, NotebookBlockNode>()
