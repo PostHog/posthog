@@ -24,6 +24,7 @@ from posthog.clickhouse.client.connection import NodeRole
 from posthog.clickhouse.cluster import ClickhouseCluster, LightweightDeleteMutationRunner, MutationWaiter
 from posthog.clickhouse.replay_metadata_purge import REPLAY_METADATA_PURGE_WORKLIST_TABLE
 from posthog.clickhouse.workload import Workload
+from posthog.cloud_utils import is_cloud
 from posthog.dags.clickhouse_cleanup import (
     MUTATION_POLL_SECONDS,
     MutationProgress,
@@ -107,6 +108,11 @@ MAX_RUNTIME_SECONDS = 6 * 3600
 
 _RUN_ID = re.compile(r"[0-9a-f_]+")
 _RUN_DICTIONARY = re.compile(rf"{REPLAY_METADATA_PURGE_WORKLIST_TABLE}_([0-9a-f_]+)_dictionary")
+
+
+def _background_workload() -> Workload:
+    # Only cloud clusters split replicas by workload. Elsewhere no host is labelled offline.
+    return Workload.OFFLINE if is_cloud() else Workload.DEFAULT
 
 
 def _worklist_for(dagster_run_id: str) -> WorklistTable:
@@ -295,7 +301,7 @@ def snapshot_deleted_sessions(
             log_settings=settings_with_log_comment(context),
         ),
         NodeRole.DATA,
-        Workload.OFFLINE,
+        _background_workload(),
     ).result()
     context.add_output_metadata(
         {"sessions": dagster.MetadataValue.int(count), "dry_run": dagster.MetadataValue.bool(config.dry_run)}
@@ -388,7 +394,7 @@ def _delete_and_verify(
             query_settings=_verify_settings(context, run),
         ),
         NodeRole.DATA,
-        Workload.OFFLINE,
+        _background_workload(),
     ).result()
     if surviving:
         raise dagster.Failure(
@@ -440,7 +446,7 @@ def delete_deleted_sessions(
         restored = cluster.any_host_by_role(
             partial(_count_restored_sessions, dictionary=dictionary, query_settings=_verify_settings(context, run)),
             NodeRole.DATA,
-            Workload.OFFLINE,
+            _background_workload(),
         ).result()
         if restored:
             raise dagster.Failure(f"{restored} worklist session(s) were restored after the snapshot")
@@ -455,7 +461,7 @@ def delete_deleted_sessions(
                 _count_sessions_with_live_rows, dictionary=dictionary, query_settings=_verify_settings(context, run)
             ),
             NodeRole.DATA,
-            Workload.OFFLINE,
+            _background_workload(),
         ).result()
         if live:
             context.log.warning(
