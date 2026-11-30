@@ -2191,7 +2191,7 @@ class HogFunctionViewSet(
         return Response(serializer.data)
 
     @action(detail=True, methods=["POST"])
-    def enable_backfills(self, request: Request, *args, **kwargs):
+    def enable_backfills(self, request: Request, *args, **kwargs) -> Response:
         hog_function = self.get_object()
 
         if not settings.BATCH_EXPORTS_ENABLED:
