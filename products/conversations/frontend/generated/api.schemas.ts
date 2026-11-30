@@ -830,6 +830,14 @@ export interface TicketErrorApi {
     error_type?: string
 }
 
+/**
+ * Returned when a Support AI run was started for a ticket.
+ */
+export interface AiRerunResponseApi {
+    /** ID of the Support AI run that was started. */
+    workflow_id: string
+}
+
 export interface TicketAttachmentApi {
     /** ID of the stored file. */
     id: string
@@ -1064,6 +1072,14 @@ export interface ComposeTicketResponseApi {
     id: string
     /** Human-readable ticket number. */
     ticket_number: number
+}
+
+export interface SetupTestTicketApi {
+    /**
+     * First customer message of the test ticket. Defaults to a short sample message.
+     * @maxLength 5000
+     */
+    message?: string
 }
 
 export interface TicketUnreadCountResponseApi {
