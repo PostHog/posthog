@@ -898,6 +898,13 @@ class OrganizationMembership(ModelActivityMixin, UUIDTModel):
     def __str__(self):
         return str(self.Level(self.level))
 
+    def save(self, *args: Any, **kwargs: Any) -> None:
+        if self.level > OrganizationMembership.Level.MEMBER and self.user.is_service_account:
+            raise exceptions.ValidationError(
+                {"level": "Service accounts can only have the member level."}, code="service_account_level"
+            )
+        super().save(*args, **kwargs)
+
     @property
     def effective_level(self) -> Level:
         return self.Level(self.level)
@@ -929,12 +936,6 @@ class OrganizationMembership(ModelActivityMixin, UUIDTModel):
             if new_level == OrganizationMembership.Level.ADMIN and not can_edit:
                 raise exceptions.PermissionDenied(
                     "You can only change access level of others to lower or equal to your current one."
-                )
-            # After the permission checks, so that a caller who may not make this change gets the same
-            # refusal whatever the account type.
-            if new_level > OrganizationMembership.Level.MEMBER and membership_being_updated.user.is_service_account:
-                raise exceptions.ValidationError(
-                    {"level": "Service accounts can only have the member level."}, code="service_account_level"
                 )
             if new_level == OrganizationMembership.Level.OWNER:
                 self.save()
