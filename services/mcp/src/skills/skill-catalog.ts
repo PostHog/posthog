@@ -42,6 +42,7 @@ export interface SkillHeader {
     name: string
     audience?: string
     featureFlag?: string
+    consumers?: readonly string[]
 }
 
 export interface SkillManifestEntry {
@@ -172,10 +173,11 @@ export class SkillCatalog {
     }
 
     listHeaders(): SkillHeader[] {
-        return [...this.skillsByName.values()].map(({ name, audience, featureFlag }) => ({
+        return [...this.skillsByName.values()].map(({ name, audience, featureFlag, consumers }) => ({
             name,
             audience,
             featureFlag,
+            consumers,
         }))
     }
 
@@ -293,14 +295,23 @@ export function parseFrontmatter(content: string, source: string): SkillHeader &
     const metadata = isRecord(parsed.metadata) ? parsed.metadata : {}
     const flag = metadata.feature_flag
     const hasFlag = typeof flag === 'string' && flag !== ''
-    // A flag that is present but unreadable must not read as "no flag", which would serve a gated skill
-    // to everyone. Dropping the audience leaves the skill unserved instead.
-    const flagIsUnreadable = 'feature_flag' in metadata && !hasFlag
+    const consumers =
+        typeof metadata.consumers === 'string'
+            ? metadata.consumers
+                  .split(',')
+                  .map((consumer) => consumer.trim())
+                  .filter(Boolean)
+            : []
+    // A flag or consumer limit that is present but unreadable must not read as "no limit", which would
+    // serve a gated skill to everyone. Dropping the audience leaves the skill unserved instead.
+    const limitIsUnreadable =
+        ('feature_flag' in metadata && !hasFlag) || ('consumers' in metadata && consumers.length === 0)
     return {
         name,
         description,
-        ...(typeof metadata.audience === 'string' && !flagIsUnreadable ? { audience: metadata.audience } : {}),
+        ...(typeof metadata.audience === 'string' && !limitIsUnreadable ? { audience: metadata.audience } : {}),
         ...(hasFlag ? { featureFlag: flag } : {}),
+        ...(consumers.length > 0 ? { consumers } : {}),
     }
 }
 

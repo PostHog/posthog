@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest'
 
 import {
     getServedSkillFeatureFlags,
+    isHeaderServedToCli,
     isSkillServed,
-    isSkillServedWithoutFlags,
     parseServedSkills,
     servedSkillsFromHeaders,
 } from '@/skills/served-skills'
@@ -67,12 +67,23 @@ describe('served skills', () => {
     })
 
     it.each([
-        { name: 'open-skill', expected: true },
-        { name: 'gated-skill', expected: true },
-        { name: 'slack-skill', expected: false },
-        { name: 'internal-overlay-skill', expected: false },
-        { name: 'unlisted-skill', expected: false },
-    ])('serves $name to a caller with no flag evaluation: $expected', ({ name, expected }) => {
-        expect(isSkillServedWithoutFlags(name, served)).toBe(expected)
+        { label: 'a customer skill', header: { audience: 'customer' }, expected: true },
+        { label: 'a scout skill', header: { audience: 'scout' }, expected: true },
+        { label: 'a flagged customer skill', header: { audience: 'customer', featureFlag: 'gate' }, expected: true },
+        {
+            label: 'a skill limited to one consumer',
+            header: { audience: 'customer', consumers: ['slack'] },
+            expected: false,
+        },
+        { label: 'an internal skill', header: { audience: 'internal' }, expected: false },
+        { label: 'a skill with no audience', header: {}, expected: false },
+    ])('the CLI serves $label from its header: $expected', ({ header, expected }) => {
+        expect(isHeaderServedToCli({ name: 'some-skill', ...header }, ['customer', 'scout'])).toBe(expected)
+    })
+
+    it('does not serve a context-mill skill that names a consumer, because context-mill cannot name one', () => {
+        const fromHeaders = servedSkillsFromHeaders([{ name: 'odd-skill', audience: 'customer', consumers: ['slack'] }])
+
+        expect(fromHeaders.has('odd-skill')).toBe(false)
     })
 })

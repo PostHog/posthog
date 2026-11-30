@@ -3300,7 +3300,7 @@
         }
     },
     "cdp-functions-invocations-create": {
-        "description": "Test-invoke a function with a mock event payload. Sends the function configuration and test data to the plugin server for execution and returns logs and status. Use 'mock_async_functions: true' (default) to simulate external calls like fetch() without making real HTTP requests. To test config that is staged for review, pass 'use_draft: true' instead of a 'configuration' — staged secret inputs are used, so the test exercises exactly what publishing would ship.",
+        "description": "Test-invoke a function with a mock event payload. Sends the function configuration and test data to the plugin server for execution and returns logs and status. Use 'mock_async_functions: true' (default) to simulate external calls like fetch() without making real HTTP requests. Omit 'configuration' to test the saved function as it runs now. To test config that is staged for review, pass 'use_draft: true' instead so the test uses the staged secret inputs and exercises exactly what publishing would ship.",
         "category": "Functions",
         "feature": "hog_functions",
         "summary": "Test-invoke function",
@@ -19146,6 +19146,36 @@
         "title": "Get PostHog setup run status",
         "required_scopes": ["task:read"],
         "api_operations": ["GET /api/projects/{project_id}/wizard/installs/{run_id}/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+        }
+    },
+    "wizard-run-get": {
+        "description": "Get the workspace, program, status, and timestamps for a local or cloud run in the current project.",
+        "category": "Wizard",
+        "feature": "wizard",
+        "summary": "Get a Wizard run",
+        "title": "Get a Wizard run",
+        "required_scopes": ["wizard_run:read"],
+        "api_operations": ["GET /api/projects/{project_id}/wizard/runs/{run_id}/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+        }
+    },
+    "wizard-run-list": {
+        "description": "List local and cloud runs of the setup agent in the current project, newest first.",
+        "category": "Wizard",
+        "feature": "wizard",
+        "summary": "List Wizard runs",
+        "title": "List Wizard runs",
+        "required_scopes": ["wizard_run:read"],
+        "api_operations": ["GET /api/projects/{project_id}/wizard/runs/"],
         "annotations": {
             "destructiveHint": false,
             "idempotentHint": true,

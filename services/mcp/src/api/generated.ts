@@ -38199,6 +38199,17 @@ export namespace Schemas {
       Incremental: 'incremental',
     } as const;
 
+    export type MaterializationRunTriggerEnum = typeof MaterializationRunTriggerEnum[keyof typeof MaterializationRunTriggerEnum];
+
+
+    export const MaterializationRunTriggerEnum = {
+      Manual: 'manual',
+      Scheduled: 'scheduled',
+      Endpoint: 'endpoint',
+      PropertySync: 'property_sync',
+      Unknown: 'unknown',
+    } as const;
+
     export interface DataModelingJob {
       readonly id: string;
       /** @nullable */
@@ -38226,6 +38237,8 @@ export namespace Schemas {
          * @nullable
          */
       readonly full_refresh_reason: string | null;
+      /** What started this run: scheduled for a run from the model's refresh schedule, manual for a run a person started. Null when neither applies, for example a run another product started. */
+      readonly trigger: MaterializationRunTriggerEnum | null;
       readonly rows_materialized: number;
       /** @nullable */
       readonly error: string | null;
@@ -52781,8 +52794,8 @@ export namespace Schemas {
       filters?: unknown;
       /** Whether the experiment is archived. */
       archived?: boolean;
-      /** @nullable */
-      deleted?: boolean | null;
+      /** Whether the experiment is deleted. Set it to true to delete the experiment, or to false to restore it. */
+      deleted?: boolean;
       readonly created_by: UserBasic;
       readonly created_at: string;
       readonly updated_at: string;
@@ -52923,8 +52936,8 @@ export namespace Schemas {
       excluded_variants?: string[] | null;
       /** Whether the experiment is archived. */
       archived?: boolean;
-      /** @nullable */
-      deleted?: boolean | null;
+      /** Whether the experiment is deleted. Set it to true to delete the experiment, or to false to restore it. */
+      deleted?: boolean;
       readonly created_by: UserBasic;
       readonly created_at: string;
       readonly updated_at: string;
@@ -55535,8 +55548,8 @@ export namespace Schemas {
       filters?: unknown;
       /** Whether the experiment is archived. */
       archived?: boolean;
-      /** @nullable */
-      deleted?: boolean | null;
+      /** Whether the experiment is deleted. Set it to true to delete the experiment, or to false to restore it. */
+      deleted?: boolean;
       readonly created_by: UserBasic;
       readonly created_at: string;
       readonly updated_at: string;
@@ -63397,7 +63410,7 @@ export namespace Schemas {
     export type HogFunctionInvocationClickhouseEvent = { [key: string]: unknown };
 
     export interface HogFunctionInvocation {
-      /** Full function configuration to test. Omit when use_draft is true. */
+      /** Function configuration to test. Omit it to test the saved function, or set use_draft to test its staged draft. */
       configuration?: HogFunction;
       /** Test the function's staged draft instead of passing a configuration. Staged secret inputs are used; secrets the draft doesn't change fall back to the live values. 400 when nothing is staged. */
       use_draft?: boolean;
@@ -95924,8 +95937,8 @@ export namespace Schemas {
       filters?: unknown;
       /** Whether the experiment is archived. */
       archived?: boolean;
-      /** @nullable */
-      deleted?: boolean | null;
+      /** Whether the experiment is deleted. Set it to true to delete the experiment, or to false to restore it. */
+      deleted?: boolean;
       readonly created_by?: UserBasic;
       readonly created_at?: string;
       readonly updated_at?: string;

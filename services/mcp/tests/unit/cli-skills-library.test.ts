@@ -2,7 +2,7 @@ import { strToU8, unzipSync, zipSync } from 'fflate'
 import * as fs from 'node:fs/promises'
 import * as os from 'node:os'
 import * as path from 'node:path'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 
 import type {
     SkillCommands,
@@ -16,19 +16,18 @@ import { createSkillsLibrary, rewriteLearnCommands } from '@/cli/skills-library'
 import { CONTEXT_MILL_URL } from '@/resources/internals'
 import { PRODUCT_SKILL_ARCHIVE_URL } from '@/skills/skill-catalog'
 
-vi.mock('@/generated/served-skills.json', () => ({
-    default: { skills: { funnels: { audience: 'customer' } } },
-}))
-
 const MIB = 1024 * 1024
 
-function skillFile(name: string, description: string, body: string, audience?: string): Uint8Array {
-    const metadata = audience ? `metadata:\n  audience: ${audience}\n` : ''
+function skillFile(name: string, description: string, body: string, audience?: string, consumers?: string): Uint8Array {
+    const limit = consumers ? `  consumers: ${consumers}\n` : ''
+    const metadata = audience ? `metadata:\n  audience: ${audience}\n${limit}` : ''
     return strToU8(`---\nname: ${name}\ndescription: ${description}\n${metadata}---\n\n${body}`)
 }
 
 function productSkills(body = 'Build a conversion funnel.'): Uint8Array {
-    return zipSync({ 'funnels/SKILL.md': skillFile('funnels', 'Analyze conversion funnels.', `# Funnels\n\n${body}`) })
+    return zipSync({
+        'funnels/SKILL.md': skillFile('funnels', 'Analyze conversion funnels.', `# Funnels\n\n${body}`, 'customer'),
+    })
 }
 
 const AUDIT_SKILL = skillFile('audit', 'Audit an install.', '# Audit\n\nCheck every event.')
@@ -162,7 +161,7 @@ describe('CLI skills library', () => {
         ])
     })
 
-    it('leaves out a product skill that is not listed and an omnibus skill whose header names no audience', async () => {
+    it('serves each skill by the audience in its own header, read from the downloaded bundle', async () => {
         const release = unzipSync(contextMill())
         release['omnibus-instrument-draft.zip'] = zipSync({
             'SKILL.md': skillFile('omnibus-instrument-draft', 'A draft.', '# Draft'),
@@ -173,7 +172,10 @@ describe('CLI skills library', () => {
         })
         const product = zipSync({
             ...unzipSync(productSkills()),
-            'staff-runbook/SKILL.md': skillFile('staff-runbook', 'For staff.', '# Staff'),
+            'staff-runbook/SKILL.md': skillFile('staff-runbook', 'For staff.', '# Staff', 'internal'),
+            'unlabeled/SKILL.md': skillFile('unlabeled', 'No audience.', '# Unlabeled'),
+            'slack-only/SKILL.md': skillFile('slack-only', 'For Slack.', '# Slack', 'customer', 'slack'),
+            'scout-guide/SKILL.md': skillFile('scout-guide', 'A scout skill.', '# Scout', 'scout'),
         })
         const library = createSkillsLibrary({
             fetch: fakeFetch({ [PRODUCT_SKILL_ARCHIVE_URL]: product, [CONTEXT_MILL_URL]: zipSync(release) }).fetch,
@@ -184,6 +186,7 @@ describe('CLI skills library', () => {
 
         expect(listing.ok && listing.value.skills.map(({ name }) => name)).toEqual([
             'funnels',
+            'scout-guide',
             'audit',
             'instrument-integration',
         ])

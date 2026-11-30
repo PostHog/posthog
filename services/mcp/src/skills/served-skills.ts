@@ -39,9 +39,10 @@ export const PRODUCT_SERVED_SKILLS = parseServedSkills(servedSkillsJson)
 // own header who it is for, and a skill whose header does not say `customer` is not served.
 export function servedSkillsFromHeaders(headers: Iterable<SkillHeader>): ServedSkills {
     const served = new Map<string, z.infer<typeof ServedSkillSchema>>()
-    for (const { name, audience, featureFlag } of headers) {
-        if (audience === 'customer') {
-            served.set(name, { audience, ...(featureFlag ? { feature_flag: featureFlag } : {}) })
+    for (const { name, audience, featureFlag, consumers } of headers) {
+        // Context-mill has no way to name a consumer, so a header that does is not one this server can honor.
+        if (audience !== undefined && CONTEXT_MILL_AUDIENCES.includes(audience) && consumers === undefined) {
+            served.set(name, { audience: 'customer', ...(featureFlag ? { feature_flag: featureFlag } : {}) })
         }
     }
     return served
@@ -55,10 +56,15 @@ export function isSkillListed(name: string, served: ServedSkills = PRODUCT_SERVE
     return served.has(name)
 }
 
-// For a caller that cannot evaluate feature flags, such as the CLI. It leaves out a skill limited to one consumer.
-export function isSkillServedWithoutFlags(name: string, served: ServedSkills = PRODUCT_SERVED_SKILLS): boolean {
-    const entry = served.get(name)
-    return entry !== undefined && entry.consumers === undefined
+// The audiences each archive may serve: context-mill skills to customers only, product skills also to scouts.
+export const CONTEXT_MILL_AUDIENCES: readonly string[] = ['customer']
+export const PRODUCT_AUDIENCES: readonly string[] = ['customer', 'scout']
+
+// The CLI reads this from the bundle it downloads, not from a list built into its binary, so a newly
+// published skill is served without an upgrade. It cannot evaluate feature flags, so it does not apply
+// a skill's flag. It names no consumer, so it leaves out a skill limited to one.
+export function isHeaderServedToCli(header: SkillHeader, audiences: readonly string[]): boolean {
+    return header.audience !== undefined && audiences.includes(header.audience) && header.consumers === undefined
 }
 
 export function isSkillServed(
