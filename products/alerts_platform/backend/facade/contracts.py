@@ -423,6 +423,7 @@ class PlatformAlertRuntime:
     grouping: Grouping
     labels: dict[str, str]
     annotations: dict[str, str]
+    send_resolved: bool
 
 
 @frozen

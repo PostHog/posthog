@@ -63,6 +63,7 @@ const MOCK_ALERT: LogsAlertConfigurationApi = {
     evaluation_periods: 2,
     datapoints_to_alarm: 1,
     cooldown_minutes: 10,
+    send_resolved: false,
     state: LogsAlertConfigurationStateEnumApi.NotFiring,
     check_interval_minutes: 5,
     next_check_at: null,
@@ -102,6 +103,7 @@ const VALID_FORM_VALUES: LogsAlertFormType = {
     evaluationPeriods: 1,
     datapointsToAlarm: 1,
     cooldownMinutes: 0,
+    sendResolved: false,
     scheduleRestriction: null,
     groupBy: 'none',
     maxInstances: 20,
@@ -477,6 +479,7 @@ describe('logsAlertFormLogic', () => {
                     evaluation_periods: 1,
                     datapoints_to_alarm: 1,
                     cooldown_minutes: 0,
+                    send_resolved: false,
                 })
             )
         })
@@ -519,6 +522,7 @@ describe('logsAlertFormLogic', () => {
             expect(logic.values.alertForm.evaluationPeriods).toBe(MOCK_ALERT.evaluation_periods)
             expect(logic.values.alertForm.datapointsToAlarm).toBe(MOCK_ALERT.datapoints_to_alarm)
             expect(logic.values.alertForm.cooldownMinutes).toBe(MOCK_ALERT.cooldown_minutes)
+            expect(logic.values.alertForm.sendResolved).toBe(false)
         })
 
         it('shows error toast when partial update API throws', async () => {

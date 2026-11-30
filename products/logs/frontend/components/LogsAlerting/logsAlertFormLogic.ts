@@ -68,6 +68,7 @@ export interface LogsAlertFormType {
     evaluationPeriods: number
     datapointsToAlarm: number
     cooldownMinutes: number
+    sendResolved: boolean
     scheduleRestriction: ScheduleRestriction | null
     groupBy: LogsAlertGroupBy
     maxInstances: number
@@ -112,6 +113,7 @@ export function buildFormDefaults(alert: LogsAlertConfigurationApi | null): Logs
         evaluationPeriods: alert?.evaluation_periods ?? 1,
         datapointsToAlarm: alert?.datapoints_to_alarm ?? 1,
         cooldownMinutes: alert?.cooldown_minutes ?? 0,
+        sendResolved: alert?.send_resolved ?? true,
         scheduleRestriction: alert?.schedule_restriction ?? null,
         groupBy,
         // An ungrouped alert stores the platform's ceiling, which is too many groups to notify on.
@@ -492,6 +494,7 @@ export const logsAlertFormLogic = kea<logsAlertFormLogicType>([
                     evaluation_periods: form.evaluationPeriods,
                     datapoints_to_alarm: form.datapointsToAlarm,
                     cooldown_minutes: form.cooldownMinutes,
+                    send_resolved: form.sendResolved,
                     schedule_restriction: form.scheduleRestriction,
                 }
 

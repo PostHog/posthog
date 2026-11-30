@@ -35993,6 +35993,10 @@
                 {
                     "param": "annotations",
                     "key": "annotations"
+                },
+                {
+                    "param": "send_resolved",
+                    "key": "send_resolved"
                 }
             ],
             "injectBody": {},
@@ -36021,6 +36025,7 @@
                     "grouping",
                     "labels",
                     "annotations",
+                    "send_resolved",
                     "platform_owned",
                     "next_check_at",
                     "last_notified_at",
@@ -36295,6 +36300,7 @@
                     "grouping",
                     "labels",
                     "annotations",
+                    "send_resolved",
                     "platform_owned",
                     "created_at",
                     "updated_at"
@@ -36384,6 +36390,10 @@
                 {
                     "param": "annotations",
                     "key": "annotations"
+                },
+                {
+                    "param": "send_resolved",
+                    "key": "send_resolved"
                 }
             ],
             "injectBody": {},
@@ -36412,6 +36422,7 @@
                     "grouping",
                     "labels",
                     "annotations",
+                    "send_resolved",
                     "platform_owned",
                     "next_check_at",
                     "last_notified_at",
@@ -36474,6 +36485,7 @@
                     "grouping",
                     "labels",
                     "annotations",
+                    "send_resolved",
                     "platform_owned",
                     "next_check_at",
                     "last_notified_at",

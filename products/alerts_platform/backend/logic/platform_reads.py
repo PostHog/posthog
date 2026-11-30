@@ -650,6 +650,7 @@ def runtime_by_public_id(*, team_id: int, public_ids: Collection[UUID]) -> dict[
             "grouping",
             "labels",
             "annotations",
+            "send_resolved",
         )
     )
     return {
@@ -668,8 +669,9 @@ def runtime_by_public_id(*, team_id: int, public_ids: Collection[UUID]) -> dict[
             grouping=Grouping.from_stored(grouping),
             labels=labels,
             annotations=annotations,
+            send_resolved=send_resolved,
         )
-        for public_id, state, check_status, last_notified_at, consecutive_failures, next_check_at, grouping, labels, annotations in rows
+        for public_id, state, check_status, last_notified_at, consecutive_failures, next_check_at, grouping, labels, annotations, send_resolved in rows
     }
 
 
