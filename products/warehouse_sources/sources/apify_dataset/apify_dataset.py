@@ -9,10 +9,14 @@ from products.warehouse_sources.sources.apify_dataset.settings import (
     DATASET_STATISTICS_ENDPOINT,
     PLATFORM_ENDPOINTS,
     PRIMARY_KEYS,
+    SCHEDULE_LOG_PATH,
+    SCHEDULE_LOGS_ENDPOINT,
+    SCHEDULES_ENDPOINT,
     USAGE_MONTHLY_ENDPOINT,
     ApifyPlatformEndpointConfig,
 )
 from products.warehouse_sources.sources.sdk import (
+    ClientConfig,
     EndpointResource,
     OffsetPaginator,
     RESTAPIConfig,
@@ -21,7 +25,9 @@ from products.warehouse_sources.sources.sdk import (
     SourceResponse,
     frozen,
     make_tracked_session,
+    rename_parent_fields,
     rest_api_resource,
+    rest_api_resources,
     validate_via_probe,
 )
 
@@ -158,6 +164,49 @@ def _dataset_items_resource(name: str, dataset_id: str) -> EndpointResource:
     }
 
 
+def _client_config(api_token: str) -> ClientConfig:
+    return {
+        "base_url": APIFY_BASE_URL,
+        "auth": {"type": "bearer", "token": api_token},
+    }
+
+
+def _schedule_logs_source(api_token: str, team_id: int, job_id: str) -> SourceResponse:
+    schedules = _platform_resource(SCHEDULES_ENDPOINT, PLATFORM_ENDPOINTS[SCHEDULES_ENDPOINT], False, "")
+    schedule_logs: EndpointResource = {
+        "name": SCHEDULE_LOGS_ENDPOINT,
+        "table_name": SCHEDULE_LOGS_ENDPOINT,
+        "write_disposition": "replace",
+        "include_from_parent": ["id"],
+        "endpoint": {
+            "path": SCHEDULE_LOG_PATH,
+            "params": {"scheduleId": {"type": "resolve", "resource": SCHEDULES_ENDPOINT, "field": "id"}},
+            "paginator": SinglePagePaginator(),
+            "data_selector": "data",
+            "data_selector_required": True,
+            # A schedule deleted between the listing and its log request is skipped, not a failed sync.
+            "response_actions": [{"status_code": 404, "action": "ignore"}],
+        },
+        "table_format": "delta",
+    }
+    rest_config: RESTAPIConfig = {
+        "client": _client_config(api_token),
+        "resource_defaults": {},
+        "resources": [schedules, schedule_logs],
+    }
+    resource = rest_api_resources(rest_config, team_id, job_id, None)[-1].add_map(
+        rename_parent_fields(SCHEDULES_ENDPOINT, {"id": "scheduleId"})
+    )
+    # Not resumable: schedules are a short, user-defined list and each log is one request, so a
+    # restarted run reads them all again quickly. Rows arrive per schedule, not as one ordered series.
+    return SourceResponse(
+        name=SCHEDULE_LOGS_ENDPOINT,
+        items=lambda: resource,
+        primary_keys=PRIMARY_KEYS[SCHEDULE_LOGS_ENDPOINT],
+        column_hints=resource.column_hints,
+    )
+
+
 def apify_dataset_source(
     api_token: str,
     dataset_id: str,
@@ -168,6 +217,9 @@ def apify_dataset_source(
     db_incremental_field_last_value: Optional[Any] = None,
     should_use_incremental_field: bool = False,
 ) -> SourceResponse:
+    if endpoint == SCHEDULE_LOGS_ENDPOINT:
+        return _schedule_logs_source(api_token, team_id, job_id)
+
     platform_config = PLATFORM_ENDPOINTS.get(endpoint)
     if platform_config is not None:
         use_incremental = should_use_incremental_field and platform_config.incremental_param is not None
@@ -182,10 +234,7 @@ def apify_dataset_source(
         raise ValueError(f"Unknown Apify endpoint: {endpoint}")
 
     rest_config: RESTAPIConfig = {
-        "client": {
-            "base_url": APIFY_BASE_URL,
-            "auth": {"type": "bearer", "token": api_token},
-        },
+        "client": _client_config(api_token),
         "resource_defaults": {},
         "resources": [resource_config],
     }

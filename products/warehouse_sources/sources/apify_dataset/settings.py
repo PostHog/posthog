@@ -21,6 +21,9 @@ USAGE_MONTHLY_ENDPOINT = "usage_monthly"
 ACTOR_TASKS_ENDPOINT = "actor_tasks"
 ACTOR_BUILDS_ENDPOINT = "actor_builds"
 REQUEST_QUEUES_ENDPOINT = "request_queues"
+SCHEDULES_ENDPOINT = "schedules"
+SCHEDULE_LOGS_ENDPOINT = "schedule_logs"
+KEY_VALUE_STORES_ENDPOINT = "key_value_stores"
 
 ENDPOINTS = (
     DATASET_ITEMS_ENDPOINT,
@@ -32,6 +35,9 @@ ENDPOINTS = (
     ACTOR_TASKS_ENDPOINT,
     ACTOR_BUILDS_ENDPOINT,
     REQUEST_QUEUES_ENDPOINT,
+    SCHEDULES_ENDPOINT,
+    SCHEDULE_LOGS_ENDPOINT,
+    KEY_VALUE_STORES_ENDPOINT,
 )
 
 # Dataset rows have no field the API guarantees to be present or unique (the shape is defined by the
@@ -49,6 +55,11 @@ PRIMARY_KEYS: dict[str, list[str] | None] = {
     ACTOR_TASKS_ENDPOINT: ["id"],
     ACTOR_BUILDS_ENDPOINT: ["id"],
     REQUEST_QUEUES_ENDPOINT: ["id"],
+    SCHEDULES_ENDPOINT: ["id"],
+    # Log entries carry no id, and one invocation can log several messages at the same instant, so
+    # no field set is guaranteed unique. The table is replaced on every sync instead of merged.
+    SCHEDULE_LOGS_ENDPOINT: None,
+    KEY_VALUE_STORES_ENDPOINT: ["id"],
 }
 
 # Only `/actor-runs` carries a server-side lower-bound filter (`startedAfter`), so it is the only
@@ -124,4 +135,18 @@ PLATFORM_ENDPOINTS: dict[str, ApifyPlatformEndpointConfig] = {
         params={"unnamed": "true"},
         partition_key="createdAt",
     ),
+    SCHEDULES_ENDPOINT: ApifyPlatformEndpointConfig(
+        path="/schedules",
+        partition_key="createdAt",
+    ),
+    KEY_VALUE_STORES_ENDPOINT: ApifyPlatformEndpointConfig(
+        path="/key-value-stores",
+        # Each run writes its INPUT and OUTPUT records to an unnamed default store, listed only when asked.
+        params={"unnamed": "true"},
+        partition_key="createdAt",
+    ),
 }
+
+# GET /schedules/{scheduleId}/log answers `{"data": [...]}` with up to the last 1000 invocations of
+# one schedule, in a single unpaginated response. The table fans out over every schedule.
+SCHEDULE_LOG_PATH = "/schedules/{scheduleId}/log"
