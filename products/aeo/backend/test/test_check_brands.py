@@ -25,7 +25,12 @@ from posthog.models.team import Team
 
 from products.aeo.backend import check_brands
 from products.aeo.backend.check_brands import (
+    MAX_MENTION_PLACE,
+    BrandIdentity,
+    BrandMatch,
     BrandMatcher,
+    Mention,
+    PlaceRole,
     brand_identity,
     catalog_identities,
     enrich_check_brands,
@@ -53,6 +58,28 @@ def _mentions(matcher: BrandMatcher, text: str) -> list[tuple[str, MentionKind, 
 
 
 class TestBrandMatcher(SimpleTestCase):
+    def test_mention_place_stays_inside_its_column_when_more_competitors_come_first(self) -> None:
+        competitors = [uuid.uuid4() for _ in range(MAX_MENTION_PLACE + 1)]
+        own = uuid.uuid4()
+        matcher = BrandMatcher(
+            [
+                BrandIdentity(
+                    brand_id=brand_id, domain=f"{brand_id}.example.com", terms=(), role=role, key=str(brand_id)
+                )
+                for brand_id, role in [(own, PlaceRole.OWN), *((c, PlaceRole.COMPETITOR) for c in competitors)]
+            ]
+        )
+
+        def named_at(brand_id: uuid.UUID, start: int) -> BrandMatch:
+            mention = Mention(surface="Globex", kind=MentionKind.NAME, start=start)
+            return BrandMatch(
+                brand_id=brand_id, mentions=(mention,), cited=False, retrieved=False, citation_position=None
+            )
+
+        place = matcher.mention_place([named_at(own, 10), *(named_at(c, 0) for c in competitors)])
+
+        assert place == MAX_MENTION_PLACE
+
     @parameterized.expand(
         [
             ("case_ignored", "Acme", "We like ACME a lot", [("ACME", MentionKind.NAME, 8)]),

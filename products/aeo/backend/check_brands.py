@@ -95,6 +95,11 @@ def normalize_name(name: str) -> str:
     return name.strip().lower()
 
 
+# The largest value AEOCitationCheck.mention_place's smallint column holds. Brand names are not unique, so one
+# answer can name more competitors than that before an own brand.
+MAX_MENTION_PLACE = 32767
+
+
 class PlaceRole(StrEnum):
     """How a brand counts for a check's mention place. An ignored brand never counts."""
 
@@ -333,7 +338,8 @@ class BrandMatcher:
         if not own:
             return None
         first_own = min(own)
-        return 1 + sum(1 for role, position in positions if role == PlaceRole.COMPETITOR and position < first_own)
+        place = 1 + sum(1 for role, position in positions if role == PlaceRole.COMPETITOR and position < first_own)
+        return min(place, MAX_MENTION_PLACE)
 
     def match(self, check: AEOCitationCheck) -> list[BrandMatch]:
         """The brands one check names, cites or retrieved. A failed check has none."""
