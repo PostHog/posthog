@@ -131,15 +131,17 @@ def _with_shared_s3(read: Callable[[Any, str], pa.Table], s3_path: str) -> pa.Ta
         return read(_get_shared_s3(), s3_path_without_protocol)
     except _TRUNCATED_READ_ERRORS as e:
         logger.warning("parquet_read_truncated_retrying", s3_path=s3_path, error=str(e))
-        # A new client also drops a pooled connection that the failed read can leave broken.
-        _discard_shared_s3(s3)
-        time.sleep(_TRUNCATED_READ_RETRY_DELAY_SECONDS)
-        try:
-            return read(_get_shared_s3(), s3_path_without_protocol)
-        except _TRUNCATED_READ_ERRORS as retry_error:
-            # NonReportable, so the batch consumer still retries the batch but a long outage does not
-            # open an error tracking issue when the batch uses all of its attempts.
-            raise TransientObjectStoreError(OBJECT_STORE_TRANSIENT_MESSAGE) from retry_error
+
+    # The retry runs after the except block, so the first error's traceback is released before the
+    # second read. A new client also drops a pooled connection that the failed read can leave broken.
+    _discard_shared_s3(s3)
+    time.sleep(_TRUNCATED_READ_RETRY_DELAY_SECONDS)
+    try:
+        return read(_get_shared_s3(), s3_path_without_protocol)
+    except _TRUNCATED_READ_ERRORS as retry_error:
+        # NonReportable, so the batch consumer still retries the batch but a long outage does not
+        # open an error tracking issue when the batch uses all of its attempts.
+        raise TransientObjectStoreError(OBJECT_STORE_TRANSIENT_MESSAGE) from retry_error
 
 
 def read_parquet(s3_path: str) -> pa.Table:

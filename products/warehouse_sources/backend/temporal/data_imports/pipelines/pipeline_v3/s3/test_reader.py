@@ -1,3 +1,4 @@
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
@@ -22,14 +23,14 @@ _READER = "products.warehouse_sources.backend.temporal.data_imports.pipelines.pi
 
 
 @pytest.fixture(autouse=True)
-def _fresh_shared_client():
+def _fresh_shared_client() -> Iterator[None]:
     reader._shared_s3 = None
     yield
     reader._shared_s3 = None
 
 
 @pytest.fixture(autouse=True)
-def _no_retry_delay():
+def _no_retry_delay() -> Iterator[None]:
     with patch(f"{_READER}._TRUNCATED_READ_RETRY_DELAY_SECONDS", 0):
         yield
 
