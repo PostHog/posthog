@@ -43,23 +43,40 @@ def _tracked_action_texts(root: Path) -> dict[str, str]:
     return {path: (root / path).read_bytes().decode() for path in paths}
 
 
+def _anchored_diff(canonical: list[str], mirror: list[str], canonical_path: str, mirror_path: str) -> list[str]:
+    """Returns the diff with the least context that makes each hunk's canonical lines occur once in the canonical file.
+    The hunk headers carry no line numbers, so that unique context is what ties each delta line to its place."""
+    context = 1
+    while True:
+        diff = list(difflib.unified_diff(canonical, mirror, canonical_path, mirror_path, n=context, lineterm=""))
+        anchors: list[list[str]] = []
+        for line in diff[2:]:
+            if line.startswith("@@"):
+                anchors.append([])
+            elif line[:1] in " -":
+                anchors[-1].append(line[1:])
+        if context >= len(canonical) or all(_occurrences(canonical, anchor) <= 1 for anchor in anchors):
+            return ["@@" if line.startswith("@@") else line for line in diff]
+        context += 1
+
+
+def _occurrences(lines: list[str], block: list[str]) -> int:
+    return sum(lines[start : start + len(block)] == block for start in range(len(lines) - len(block) + 1))
+
+
 def _mirror_delta(texts: dict[str, str], name: str) -> str:
-    """Returns the mirror's diff from its canonical action without line numbers, so a change made in both copies
-    leaves it the same. One line of context ties each delta line to its place, so moving it changes the delta.
+    """Returns the mirror's diff from its canonical action, which a change made in both copies leaves the same.
     Lines split only on `\\n`: `str.splitlines()` also splits on `\\r` and `\\f`, which JavaScript reads differently."""
     canonical_dir, mirror_dir = f".github/actions/{name}/", f".depot/actions/{name}/"
     relative_paths = {path.removeprefix(d) for path in texts for d in (canonical_dir, mirror_dir) if path.startswith(d)}
     lines: list[str] = []
     for path in sorted(relative_paths):
-        diff = difflib.unified_diff(
+        lines += _anchored_diff(
             texts.get(canonical_dir + path, "").split("\n"),
             texts.get(mirror_dir + path, "").split("\n"),
             canonical_dir + path,
             mirror_dir + path,
-            n=1,
-            lineterm="",
         )
-        lines.extend("@@" if line.startswith("@@") else line for line in diff)
     return "".join(f"{line}\n" for line in lines)
 
 

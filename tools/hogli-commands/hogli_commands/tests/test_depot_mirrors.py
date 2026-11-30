@@ -15,6 +15,10 @@ TREE = {
     ".github/actions/pnpm-install/action.yml": "name: pnpm\nsteps:\n  - restore\n  - install\n",
     ".depot/actions/pnpm-install/action.yml": "name: pnpm\nsteps:\n  - restore\n  - install\n  - save\n",
     ".github/actions/semgrep-ci/action.yml": "name: not used by depot\n",
+    ".github/actions/twin-steps/action.yml": "- name: verify\n  echo ready\n  echo done\n- name: log\n  echo ready\n  echo done\n",
+    ".depot/actions/twin-steps/action.yml": (
+        "- name: verify\n  echo ready\n  check-signature\n  echo done\n- name: log\n  echo ready\n  echo done\n"
+    ),
 }
 
 
@@ -80,6 +84,13 @@ class TestMirrorViolations:
                 ),
                 ".depot/actions/pnpm-install/ differs from .github/actions/pnpm-install/ by more than",
                 id="delta-line-moves",
+            ),
+            pytest.param(
+                lambda root: (root / ".depot/actions/twin-steps/action.yml").write_text(
+                    "- name: verify\n  echo ready\n  echo done\n- name: log\n  echo ready\n  check-signature\n  echo done\n"
+                ),
+                ".depot/actions/twin-steps/ differs from .github/actions/twin-steps/ by more than",
+                id="delta-line-moves-between-identical-steps",
             ),
             pytest.param(
                 lambda root: shutil.rmtree(root / ".depot/actions/pnpm-install"),
