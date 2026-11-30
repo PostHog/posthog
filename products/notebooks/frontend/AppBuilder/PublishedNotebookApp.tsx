@@ -67,8 +67,7 @@ function AppSession({
     const { changeInput, changeInputs } = useActions(logic)
     const cells = useMemo(() => appSourceCells(release.markdown), [release.markdown])
     const [activeTab, setActiveTab] = useState(
-        // oxlint-disable-next-line react-doctor/rerender-lazy-state-init
-        layout.tabs.find((tab) => tab.id === initialTab)?.id ?? layout.tabs[0]?.id ?? ''
+        () => layout.tabs.find((tab) => tab.id === initialTab)?.id ?? layout.tabs[0]?.id ?? ''
     )
     const chartInputFilters = Object.fromEntries(
         chartFilterVariables.map((v) => [

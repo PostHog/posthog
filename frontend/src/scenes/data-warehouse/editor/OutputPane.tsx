@@ -675,8 +675,7 @@ export function OutputPane({ tabId, showToolbar = true, biMode = false, onShareT
 
     const [progressCache, setProgressCache] = useState<Record<string, number>>({})
 
-    // oxlint-disable-next-line react-doctor/no-usememo-simple-expression
-    const vizKey = useMemo(() => `SQLEditorScene`, [])
+    const vizKey = 'SQLEditorScene'
 
     const [selectedRow, setSelectedRow] = useState<Record<string, any> | null>(null)
     const [selectedJson, setSelectedJson] = useState<object | null>(null)
