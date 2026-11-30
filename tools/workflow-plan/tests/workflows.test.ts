@@ -584,6 +584,21 @@ const EXPECTATIONS: Expectation[] = [
             },
         }
     ),
+    llmAnalyticsImage(
+        {
+            name: 'failed dispatch',
+            github: push(),
+            vars: { CD_DEPLOY_ENABLED: 'true' },
+            steps: { deploy_dispatch: { deployer: { outcome: 'failure' } } },
+        },
+        {
+            results: {
+                posthog_llm_analytics_build: 'success',
+                deploy_dispatch: 'failure',
+                ordered_image_alias: 'success',
+            },
+        }
+    ),
     deltalite({ name: 'ready PR' }, { runs: ['check-version', 'build-wheels'], skipped: ['publish'] }),
     deltalite(
         { name: 'fork PR', github: pullRequest({ fork: true }) },
