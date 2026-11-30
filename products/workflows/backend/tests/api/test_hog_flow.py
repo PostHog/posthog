@@ -41,7 +41,7 @@ from products.cdp.backend.flag_gated_templates import gated_template_enabled
 from products.cdp.backend.models.hog_functions.hog_function import HogFunction
 from products.cdp.backend.templates.fixtures import template_slack
 from products.cdp.backend.templates.hog_function_template import sync_template_to_db
-from products.cdp.backend.test.liquid_validate_fake import BROKEN_LIQUID, BROKEN_LIQUID_ERROR, fake_liquid_validate_api
+from products.cdp.backend.test.liquid_validate_fake import BROKEN_LIQUID, broken_liquid_error, fake_liquid_validate_api
 from products.cohorts.backend.models.backfill import (
     CohortBackfillChunk,
     CohortBackfillChunkStatus,
@@ -349,7 +349,7 @@ class TestHogFlowAPI(APIBaseTest):
         assert response.status_code == expected_status, response.json()
         flow.refresh_from_db()
         if expected_status == status.HTTP_400_BAD_REQUEST:
-            assert BROKEN_LIQUID_ERROR in response.json()["detail"]
+            assert broken_liquid_error("event") in response.json()["detail"]
             assert flow.status == stored_status
         else:
             assert flow.status == new_status
@@ -357,9 +357,12 @@ class TestHogFlowAPI(APIBaseTest):
 
     def test_a_staged_draft_saves_its_liquid_unchecked_and_publish_checks_it(self) -> None:
         flow = self._flow_with_stored_broken_liquid(HogFlow.State.ACTIVE)
+        live_actions = flow.actions
+        staged_actions = json.loads(json.dumps(live_actions))
+        staged_actions[1]["name"] = "Renamed in staged draft"
         with fake_liquid_validate_api() as api:
             staged = self.client.patch(
-                f"/api/projects/{self.team.id}/hog_flows/{flow.id}", {"actions": flow.actions, "stage_draft": True}
+                f"/api/projects/{self.team.id}/hog_flows/{flow.id}", {"actions": staged_actions, "stage_draft": True}
             )
             assert staged.status_code == 200, staged.json()
             assert api.received == []
@@ -377,11 +380,43 @@ class TestHogFlowAPI(APIBaseTest):
             )
 
         assert published.status_code == 400, published.json()
-        assert BROKEN_LIQUID_ERROR in published.json()["detail"]
+        assert broken_liquid_error("event") in published.json()["detail"]
         assert [sent.values for sent in api.received] == [{"body": {"event": BROKEN_LIQUID}}]
         flow.refresh_from_db()
         assert flow.draft is not None
-        assert "bytecode" in flow.draft["actions"][1]["config"]["inputs"]["url"]
+        assert flow.draft["actions"][1]["name"] == "Renamed in staged draft"
+        assert flow.draft["actions"][1]["config"]["inputs"]["url"]["value"] == "https://example.com/{event.event}"
+        assert flow.actions[1]["name"] == live_actions[1]["name"]
+
+    def test_mcp_graph_edit_stages_draft_without_checking_liquid_and_publish_checks_it(self) -> None:
+        flow = self._flow_with_stored_broken_liquid(HogFlow.State.ACTIVE)
+        with fake_liquid_validate_api() as api:
+            edited = self.client.patch(
+                f"/api/projects/{self.team.id}/hog_flows/{flow.id}/graph",
+                {"operations": [{"op": "update_action", "id": flow.actions[1]["id"], "patch": {"name": "MCP rename"}}]},
+                HTTP_X_POSTHOG_CLIENT="mcp",
+            )
+            assert edited.status_code == 200, edited.json()
+            assert api.received == []
+
+            with patch(
+                "products.workflows.backend.presentation.views.hog_flow.get_hog_flow_in_flight_count",
+                side_effect=Exception("down"),
+            ):
+                token = self.client.post(f"/api/projects/{self.team.id}/hog_flows/{flow.id}/publish", {}).json()[
+                    "confirm_token"
+                ]
+            published = self.client.post(
+                f"/api/projects/{self.team.id}/hog_flows/{flow.id}/publish",
+                {"confirm": True, "confirm_token": token},
+            )
+
+        assert published.status_code == 400, published.json()
+        assert broken_liquid_error("event") in published.json()["detail"]
+        assert [sent.values for sent in api.received] == [{"body": {"event": BROKEN_LIQUID}}]
+        flow.refresh_from_db()
+        assert flow.draft is not None
+        assert flow.draft["actions"][1]["name"] == "MCP rename"
 
     @patch("products.workflows.backend.presentation.views.hog_flow.publish_resource_edited")
     def test_emits_resource_edited_on_create_and_update(self, mock_emit):

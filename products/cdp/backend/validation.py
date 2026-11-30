@@ -10,6 +10,7 @@ from django.db import models
 
 import requests
 from drf_spectacular.utils import extend_schema_field
+from prometheus_client import Counter
 from rest_framework import serializers
 from rest_framework.exceptions import ValidationError
 
@@ -1228,6 +1229,12 @@ LIQUID_VALIDATED_INPUT_TYPES = ("string", "json", "dictionary", "email", "native
 LIQUID_VALIDATION_PAUSE_SECONDS = 60
 _liquid_validation_paused_until = float("-inf")
 
+CDP_LIQUID_VALIDATION_SKIPPED = Counter(
+    "cdp_liquid_validation_skipped_total",
+    "Save-time Liquid validation checks skipped by reason.",
+    labelnames=["reason"],
+)
+
 
 def _liquid_value_for_validation(schema: dict, value: Any) -> Any:
     if schema.get("type") in ("email", "native_email") and isinstance(value, dict):
@@ -1235,10 +1242,24 @@ def _liquid_value_for_validation(schema: dict, value: Any) -> Any:
     return value
 
 
-def _pause_liquid_validation(reason: str, **details: Any) -> None:
+def _record_liquid_validation_skip(
+    reason: str, context: dict, *, team_id: int | None = None, level: str = "warning", **details: Any
+) -> None:
+    CDP_LIQUID_VALIDATION_SKIPPED.labels(reason=reason).inc()
+    extra: dict[str, Any] = {"reason": reason, **details}
+    if team_id is not None:
+        extra["team_id"] = team_id
+    if workflow_id := context.get("workflow_id"):
+        extra["workflow_id"] = workflow_id
+    if action_id := context.get("action_id"):
+        extra["action_id"] = action_id
+    getattr(logger, level)("liquid_validation_skipped", extra=extra)
+
+
+def _pause_liquid_validation(reason: str, context: dict, *, team_id: int | None = None, **details: Any) -> None:
     global _liquid_validation_paused_until
     _liquid_validation_paused_until = monotonic() + LIQUID_VALIDATION_PAUSE_SECONDS
-    logger.warning("liquid_validation_skipped", extra={"reason": reason, **details})
+    _record_liquid_validation_skip(reason, context, team_id=team_id, **details)
 
 
 def liquid_template_errors(inputs_schema: list[dict], inputs: dict[str, dict], context: dict) -> dict[str, str]:
@@ -1247,7 +1268,6 @@ def liquid_template_errors(inputs_schema: list[dict], inputs: dict[str, dict], c
         key: _liquid_value_for_validation(schema, inputs[key]["value"])
         for schema in inputs_schema
         if schema.get("type") in LIQUID_VALIDATED_INPUT_TYPES
-        and schema.get("templating", True)
         and (key := str(schema["key"])) not in secret_keys
         and key in inputs
         and inputs[key].get("templating") == "liquid"
@@ -1260,25 +1280,26 @@ def liquid_template_errors(inputs_schema: list[dict], inputs: dict[str, dict], c
         or context.get("skip_liquid_validation")
     ):
         return {}
+    team_id = get_team().id
     if not CDP_LIQUID_VALIDATE_JWT_PURPOSE.enabled():
-        logger.info("liquid_validation_skipped", extra={"reason": "key_unset"})
+        _record_liquid_validation_skip("key_unset", context, team_id=team_id, level="info")
         return {}
     if monotonic() < _liquid_validation_paused_until:
-        logger.info("liquid_validation_skipped", extra={"reason": "paused"})
+        _record_liquid_validation_skip("paused", context, team_id=team_id, level="info")
         return {}
     try:
-        response = validate_liquid_templates(get_team().id, values)
-    except (requests.ConnectionError, requests.Timeout) as e:
-        _pause_liquid_validation("request_failed", error=str(e))
+        response = validate_liquid_templates(team_id, values)
+    except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError) as e:
+        _pause_liquid_validation("request_failed", context, team_id=team_id, error=str(e))
         return {}
     except Exception as e:
-        logger.warning("liquid_validation_skipped", extra={"reason": "request_error", "error": str(e)})
+        _record_liquid_validation_skip("request_error", context, team_id=team_id, error=str(e))
         return {}
     if response.status_code >= 500:
-        _pause_liquid_validation("server_error", status=response.status_code)
+        _pause_liquid_validation("server_error", context, team_id=team_id, status=response.status_code)
         return {}
     if response.status_code != 200:
-        logger.warning("liquid_validation_skipped", extra={"reason": "request_refused", "status": response.status_code})
+        _record_liquid_validation_skip("request_refused", context, team_id=team_id, status=response.status_code)
         return {}
     try:
         body = response.json()
@@ -1286,7 +1307,7 @@ def liquid_template_errors(inputs_schema: list[dict], inputs: dict[str, dict], c
         body = None
     errors = body.get("errors") if isinstance(body, dict) else None
     if not isinstance(errors, dict):
-        logger.warning("liquid_validation_skipped", extra={"reason": "unexpected_response"})
+        _record_liquid_validation_skip("unexpected_response", context, team_id=team_id)
         return {}
     return {key: message for key, message in errors.items() if key in values and isinstance(message, str)}
 

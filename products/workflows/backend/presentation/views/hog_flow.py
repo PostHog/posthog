@@ -2630,8 +2630,15 @@ class HogFlowActionSerializer(serializers.Serializer):
                     # list validates one action at a time (mirrors _message_template_cache).
                     "email_integration_domain_cache": self.context.setdefault("_email_integration_domain_cache", {}),
                     "skip_liquid_validation": bool(
-                        self.context.get("is_draft") or self.context.get("skip_liquid_validation")
+                        self.context.get("is_draft")
+                        or self.context.get("stages_draft")
+                        or self.context.get("utm_defaults_apply")
+                        or self.context.get("skip_liquid_validation")
                     ),
+                    "workflow_id": str(
+                        getattr(self.context.get("instance") or getattr(self.root, "instance", None), "id", "") or ""
+                    ),
+                    "action_id": str(data.get("id") or ""),
                 }
                 function_config_serializer = HogFlowConfigFunctionInputsSerializer(
                     data={

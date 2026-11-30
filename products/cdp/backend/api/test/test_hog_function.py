@@ -42,8 +42,8 @@ from products.cdp.backend.templates.helpers import mock_transpile
 from products.cdp.backend.templates.hog_function_template import sync_template_to_db
 from products.cdp.backend.test.liquid_validate_fake import (
     BROKEN_LIQUID,
-    BROKEN_LIQUID_ERROR,
     LIQUID_VALIDATE_KEY,
+    broken_liquid_error,
     fake_liquid_validate_api,
 )
 from products.cohorts.backend.models.cohort import Cohort
@@ -1017,7 +1017,7 @@ class TestHogFunctionAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
         assert response.status_code == expected_status, response.json()
         if expected_status == status.HTTP_400_BAD_REQUEST:
             assert response.json()["attr"] == "inputs__body"
-            assert response.json()["detail"] == BROKEN_LIQUID_ERROR
+            assert response.json()["detail"] == broken_liquid_error("event.name")
         assert HogFunction.objects.filter(team=self.team, name="Liquid destination").exists() == (
             expected_status == status.HTTP_201_CREATED
         )
@@ -1067,7 +1067,7 @@ class TestHogFunctionAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
         else:
             assert function.enabled is False
         if expected_status == status.HTTP_400_BAD_REQUEST:
-            assert response.json()["detail"] == BROKEN_LIQUID_ERROR
+            assert response.json()["detail"] == broken_liquid_error("event")
         else:
             assert api.received == []
 

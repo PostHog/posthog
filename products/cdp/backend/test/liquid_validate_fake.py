@@ -1,3 +1,4 @@
+import re
 import json
 import itertools
 from collections.abc import Iterator
@@ -13,7 +14,17 @@ import requests
 
 LIQUID_VALIDATE_KEY = "test-liquid-validate-key-for-hmac-sha256"
 BROKEN_LIQUID = "{% invalid %}"
-BROKEN_LIQUID_ERROR = 'Liquid template error: tag "invalid" not found, line:1, col:1'
+_BROKEN_DETAIL = 'tag "invalid" not found, line:1, col:1'
+_PLAIN_KEY = re.compile(r"^[A-Za-z_$][\w$]*$")
+
+
+def broken_liquid_error(path: str | None = None) -> str:
+    return (
+        f'Liquid template error at "{path}": {_BROKEN_DETAIL}' if path else f"Liquid template error: {_BROKEN_DETAIL}"
+    )
+
+
+BROKEN_LIQUID_ERROR = broken_liquid_error()
 
 
 def cdp_response(status_code: int, body: Any) -> requests.Response:
@@ -28,6 +39,32 @@ class RecordedLiquidRequest:
     url: str
     values: dict[str, Any]
     authorization: str
+
+
+def _join_leaf_path(parent: str, key: str | int) -> str:
+    if isinstance(key, int):
+        return f"{parent}[{key}]"
+    if not _PLAIN_KEY.match(key):
+        escaped = key.replace("\\", "\\\\").replace("'", "\\'")
+        return f"{parent}['{escaped}']"
+    return f"{parent}.{key}" if parent else key
+
+
+def _find_broken_leaf_error(value: Any, path: str = "") -> str | None:
+    if isinstance(value, str):
+        return broken_liquid_error(path or None) if BROKEN_LIQUID in value else None
+    if isinstance(value, list):
+        for index, item in enumerate(value):
+            error = _find_broken_leaf_error(item, _join_leaf_path(path, index))
+            if error:
+                return error
+        return None
+    if isinstance(value, dict):
+        for key, item in value.items():
+            error = _find_broken_leaf_error(item, _join_leaf_path(path, str(key)))
+            if error:
+                return error
+    return None
 
 
 @dataclass
@@ -45,12 +82,10 @@ class FakeLiquidValidateApi:
             if isinstance(outcome, Exception):
                 raise outcome
             return outcome
-        errors = {key: BROKEN_LIQUID_ERROR for key, value in json["values"].items() if BROKEN_LIQUID in _as_text(value)}
+        errors = {
+            key: error for key, value in json["values"].items() if (error := _find_broken_leaf_error(value)) is not None
+        }
         return cdp_response(200, {"errors": errors})
-
-
-def _as_text(value: Any) -> str:
-    return value if isinstance(value, str) else json.dumps(value)
 
 
 # Each clock starts later than the one before and before any real monotonic reading, so a pause that one

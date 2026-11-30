@@ -19,12 +19,13 @@ from posthog.models.integration import ANY, WAREHOUSE_SOURCE_TYPE_CONFIG_KEY, In
 from products.cdp.backend.filters import RUNTIME_CONTRACT
 from products.cdp.backend.test.liquid_validate_fake import (
     BROKEN_LIQUID,
-    BROKEN_LIQUID_ERROR,
+    broken_liquid_error,
     cdp_response,
     fake_liquid_validate_api,
     fake_monotonic_clock,
 )
 from products.cdp.backend.validation import (
+    CDP_LIQUID_VALIDATION_SKIPPED,
     MAX_TASK_REPOSITORIES,
     FunctionInputsSerializer,
     HogFunctionFiltersSerializer,
@@ -1853,12 +1854,13 @@ class TestLiquidValidationOnSave(SimpleTestCase):
     def _assert_rejected(self) -> None:
         with pytest.raises(ValidationError) as ctx:
             self._save()
-        assert cast(dict, ctx.value.detail)["inputs"] == {"body": BROKEN_LIQUID_ERROR}
+        assert cast(dict, ctx.value.detail)["inputs"] == {"body": broken_liquid_error("event.name")}
 
     @parameterized.expand(
         [
             ("timeout", requests.Timeout("read timed out"), "request_failed", True),
             ("connection_refused", requests.ConnectionError("connection refused"), "request_failed", True),
+            ("truncated_response", requests.exceptions.ChunkedEncodingError("truncated"), "request_failed", True),
             ("server_without_its_key", cdp_response(503, {"error": "not configured"}), "server_error", True),
             ("server_error", cdp_response(500, {"error": "internal"}), "server_error", True),
             ("body_over_parse_budget", cdp_response(413, {"error": "Too large"}), "request_refused", False),
@@ -1871,14 +1873,17 @@ class TestLiquidValidationOnSave(SimpleTestCase):
     def test_a_failed_check_saves_and_pauses_only_while_the_server_is_unavailable(
         self, _name: str, failure: Exception | requests.Response, reason: str, pauses: bool
     ) -> None:
+        before = CDP_LIQUID_VALIDATION_SKIPPED.labels(reason=reason)._value.get()
         with fake_liquid_validate_api() as api, fake_monotonic_clock() as clock:
             api.fail_next(failure)
             with self.assertLogs("products.cdp.backend.validation", level="WARNING") as logs:
                 saved = self._save()
             assert saved["body"]["value"] == self.inputs["body"]["value"]
-            assert [(record.getMessage(), getattr(record, "reason", None)) for record in logs.records] == [
-                ("liquid_validation_skipped", reason)
-            ]
+            assert [
+                (record.getMessage(), getattr(record, "reason", None), getattr(record, "team_id", None))
+                for record in logs.records
+            ] == [("liquid_validation_skipped", reason, 7)]
+            assert CDP_LIQUID_VALIDATION_SKIPPED.labels(reason=reason)._value.get() == before + 1
 
             clock.advance(30)
             if pauses:
@@ -1888,6 +1893,16 @@ class TestLiquidValidationOnSave(SimpleTestCase):
             self._assert_rejected()
 
         assert len(api.received) == 2
+
+    def test_validates_liquid_input_even_when_schema_disables_templating(self) -> None:
+        schema: list[dict[str, Any]] = [{"key": "body", "type": "json", "required": True, "templating": False}]
+        inputs: dict[str, dict[str, Any]] = {
+            "body": {"value": {"event": {"name": BROKEN_LIQUID}}, "templating": "liquid"}
+        }
+        with fake_liquid_validate_api():
+            with pytest.raises(ValidationError) as ctx:
+                validate_inputs(schema, inputs, context_extra={"get_team": lambda: SimpleNamespace(id=7)})
+        assert cast(dict, ctx.value.detail)["inputs"] == {"body": broken_liquid_error("event.name")}
 
     def test_makes_no_call_until_the_key_is_provisioned(self) -> None:
         with fake_liquid_validate_api(key_provisioned=False) as api:
@@ -1924,7 +1939,7 @@ class TestLiquidValidationOnSave(SimpleTestCase):
             if expect_error:
                 with pytest.raises(ValidationError) as ctx:
                     validate_inputs(schema, inputs, context_extra={"get_team": lambda: SimpleNamespace(id=7)})
-                assert cast(dict, ctx.value.detail)["inputs"] == {"email": BROKEN_LIQUID_ERROR}
+                assert cast(dict, ctx.value.detail)["inputs"] == {"email": broken_liquid_error("subject")}
             else:
                 saved = validate_inputs(schema, inputs, context_extra={"get_team": lambda: SimpleNamespace(id=7)})
                 assert saved["email"]["value"]["subject"] == subject
