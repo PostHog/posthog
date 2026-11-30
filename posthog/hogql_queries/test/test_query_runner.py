@@ -1039,6 +1039,7 @@ class TestQueryRunner(BaseTest):
         assert hit_props["modifiers"]["useNewEventsSchema"] is True
         assert fresh_props["modifiers"]["typeAwareCastSimplification"] is True
         assert "typeAwareCastSimplification" not in hit_props["modifiers"]
+        assert "computed_query_duration_ms" not in hit_props
 
     def test_fresh_event_carries_clickhouse_counters_with_the_scan_flag_off(self) -> None:
         TestQueryRunner = self.setup_test_query_runner_class()
