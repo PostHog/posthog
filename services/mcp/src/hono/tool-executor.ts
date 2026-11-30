@@ -41,6 +41,8 @@ import { observedNames } from '@/lib/request-properties'
 import { byteLength } from '@/lib/response-budget'
 import { hasSqlFilters, isPrivateScoutTrialTool } from '@/lib/tool-privacy'
 import type { UiAppKey } from '@/resources/ui-apps.generated'
+import { isSkillServed } from '@/skills/served-skills'
+import type { SkillCatalog } from '@/skills/skill-catalog'
 import {
     createExecTool,
     describeApiValidationError,
@@ -79,7 +81,7 @@ import {
     trackToolsList,
     type ToolCallAnalyticsMeta,
 } from './analytics'
-import { MCP_TIME_SERIES_CHARTS_FLAG } from './constants'
+import { MCP_SERVED_SKILLS_LIST_FLAG, MCP_TIME_SERIES_CHARTS_FLAG } from './constants'
 import {
     type GuidanceEngine,
     type GuidanceNotice,
@@ -227,8 +229,9 @@ export class ToolExecutor {
             return [...this.instructionsBuilder.buildExecToolEntries(state), ...(renderUiEntry ? [renderUiEntry] : [])]
         }
 
-        const nameSet = new Set(state.allTools.map((t) => t.name))
-        const filteredTools = this.catalog.getPreBuiltEntries().filter((e) => nameSet.has(e.name))
+        // The resolver can rewrite a description for this request, so it wins over the catalog's static entry.
+        const descriptions = new Map(state.allTools.map((t) => [t.name, t.description]))
+        const filteredTools = this.catalog.getPreBuiltEntries().filter((e) => descriptions.has(e.name))
 
         const tools = filteredTools.map((entry) => {
             if (entry.name === EXECUTE_SQL_TOOL_NAME) {
@@ -237,7 +240,8 @@ export class ToolExecutor {
                     description: this.instructionsBuilder.formatExecuteSqlDescription(state, { inlineReference: true }),
                 }
             }
-            return entry
+            const description = descriptions.get(entry.name)
+            return description === undefined || description === entry.description ? entry : { ...entry, description }
         })
         return this.instructionsBuilder.isLearnToolEnabled(state)
             ? [...tools, this.instructionsBuilder.buildLearnToolEntry()]
@@ -1033,6 +1037,15 @@ export class ToolExecutor {
         }
     }
 
+    private servedSkillCatalog(state: ResolvedState): SkillCatalog | undefined {
+        const catalog = this.skillCatalogService?.getCatalog()
+        if (!catalog || state.toolFeatureFlags?.[MCP_SERVED_SKILLS_LIST_FLAG] !== true) {
+            return catalog
+        }
+        const consumer = getEffectiveMCPClientContext(state.requestContext, state.sessionContext).mcpConsumer
+        return catalog.filter((name) => isSkillServed(name, { featureFlags: state.toolFeatureFlags, consumer }))
+    }
+
     /**
      * What this connection knows about the built-in PostHog skill catalog.
      *
@@ -1041,12 +1054,17 @@ export class ToolExecutor {
      * is the case where an agent told to load a built-in skill has nowhere else to
      * go. A catalog that never loaded reports every name as absent, so the message
      * falls back to the store's own.
+     *
+     * A connection with `learn` is told to run it, so only a skill `learn` serves
+     * counts as built-in there. A connection without `learn` reads its installed
+     * copy, which holds every skill in the release.
      */
     private builtInSkillHint(state: ResolvedState): BuiltInSkillHint {
-        const catalog = this.skillCatalogService?.getCatalog()
+        const learnAvailable = this.instructionsBuilder.execSkillsEnabled(state)
+        const catalog = learnAvailable ? this.servedSkillCatalog(state) : this.skillCatalogService?.getCatalog()
         return {
             isBuiltIn: (name) => catalog?.has(name) === true,
-            learnAvailable: this.instructionsBuilder.execSkillsEnabled(state),
+            learnAvailable,
         }
     }
 
@@ -1134,10 +1152,7 @@ export class ToolExecutor {
                 mcpClientName: getEffectiveMCPClientIdentity(state.requestContext, state.sessionContext).mcpClientName,
                 toolResultTokenLimit: state.clientProfile.capabilities.toolResultTokenLimit,
                 guidanceBytes,
-                learnCatalog: this.instructionsBuilder.buildExecLearnCatalog(
-                    state,
-                    this.skillCatalogService?.getCatalog()
-                ),
+                learnCatalog: this.instructionsBuilder.buildExecLearnCatalog(state, this.servedSkillCatalog(state)),
                 flagGatedTools: state.flagGatedTools,
                 ...(state.heldTools ? { heldTools: state.heldTools } : {}),
                 builtInSkillHint: this.builtInSkillHint(state),

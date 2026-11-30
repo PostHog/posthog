@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use futures::FutureExt;
+use metrics::counter;
 use redis::aio::{ConnectionLike, MultiplexedConnection};
 use redis::{
     AsyncConnectionConfig, Client, Cmd, ConnectionAddr, ConnectionInfo, Pipeline, RedisFuture,
@@ -65,10 +66,11 @@ impl ReconnectingRedis {
         })
     }
 
-    async fn connection(&self) -> redis::RedisResult<MultiplexedConnection> {
+    /// The flag is true when the connection was cached, so a dropped one is worth one retry.
+    async fn connection(&self) -> redis::RedisResult<(MultiplexedConnection, bool)> {
         let mut guard = self.conn.lock().await;
         if let Some(c) = guard.as_ref() {
-            return Ok(c.clone());
+            return Ok((c.clone(), true));
         }
         let config = AsyncConnectionConfig::new()
             .set_connection_timeout(Duration::from_secs(5))
@@ -78,7 +80,7 @@ impl ReconnectingRedis {
             .get_multiplexed_async_connection_with_config(&config)
             .await?;
         *guard = Some(c.clone());
-        Ok(c)
+        Ok((c, false))
     }
 
     async fn on_error(&self, error: &redis::RedisError) {
@@ -90,17 +92,37 @@ impl ReconnectingRedis {
             *self.conn.lock().await = None;
         }
     }
+
+    /// A Redis restart leaves the cached connection dead, so its next request fails. Like ioredis, send it again on a new connection.
+    async fn request<T, F, Fut>(&self, send: F) -> redis::RedisResult<T>
+    where
+        F: Fn(MultiplexedConnection) -> Fut,
+        Fut: std::future::Future<Output = redis::RedisResult<T>>,
+    {
+        let (c, cached) = self.connection().await?;
+        let result = send(c).await;
+        let Err(e) = &result else {
+            return result;
+        };
+        self.on_error(e).await;
+        if !cached || e.is_timeout() || !e.is_connection_dropped() {
+            return result;
+        }
+        counter!("logs_redis_reconnect_retries_total").increment(1);
+        let (c, _) = self.connection().await?;
+        let result = send(c).await;
+        if let Err(e) = &result {
+            self.on_error(e).await;
+        }
+        result
+    }
 }
 
 impl ConnectionLike for ReconnectingRedis {
     fn req_packed_command<'a>(&'a mut self, cmd: &'a Cmd) -> RedisFuture<'a, Value> {
         async move {
-            let mut c = self.connection().await?;
-            let result = c.req_packed_command(cmd).await;
-            if let Err(e) = &result {
-                self.on_error(e).await;
-            }
-            result
+            self.request(|mut c| async move { c.req_packed_command(cmd).await })
+                .await
         }
         .boxed()
     }
@@ -112,12 +134,8 @@ impl ConnectionLike for ReconnectingRedis {
         count: usize,
     ) -> RedisFuture<'a, Vec<Value>> {
         async move {
-            let mut c = self.connection().await?;
-            let result = c.req_packed_commands(cmd, offset, count).await;
-            if let Err(e) = &result {
-                self.on_error(e).await;
-            }
-            result
+            self.request(|mut c| async move { c.req_packed_commands(cmd, offset, count).await })
+                .await
         }
         .boxed()
     }
