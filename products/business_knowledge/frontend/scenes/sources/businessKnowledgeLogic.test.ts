@@ -14,6 +14,7 @@ jest.mock('posthog-js', () => ({
 jest.mock('../../api', () => ({
     listSources: jest.fn(),
     listLibraries: jest.fn(),
+    getSource: jest.fn(),
     updateSource: jest.fn(),
     createTextSource: jest.fn(),
     createUrlSource: jest.fn(),
@@ -27,6 +28,7 @@ jest.mock('lib/lemon-ui/LemonToast/LemonToast', () => ({
         success: jest.fn(),
         error: jest.fn(),
         info: jest.fn(),
+        warning: jest.fn(),
     },
 }))
 
@@ -195,6 +197,31 @@ describe('businessKnowledgeLogic', () => {
         await expectLogic(logic).toFinishAllListeners()
 
         expect(mockedApi.updateSource).toHaveBeenCalledWith(MOCK_SOURCE.id, { library_ids: [libraryId] })
+    })
+
+    it('adds the selected sources to a library, keeps their other libraries, and returns the ones that failed', async () => {
+        const libraryId = '22222222-2222-2222-2222-222222222222'
+        const otherLibraryId = '33333333-3333-3333-3333-333333333333'
+        const failingId = '55555555-5555-5555-5555-555555555555'
+        mockedApi.getSource.mockImplementation(async (id) => {
+            if (id === failingId) {
+                throw new Error('network')
+            }
+            return { ...MOCK_SOURCE, id, library_ids: [otherLibraryId] }
+        })
+        mockedApi.updateSource.mockResolvedValue(MOCK_SOURCE)
+        const onDone = jest.fn()
+
+        await expectLogic(logic, () => {
+            logic.actions.addSourcesToLibrary([MOCK_SOURCE.id, failingId], libraryId, onDone)
+        }).toFinishAllListeners()
+
+        expect(mockedApi.updateSource).toHaveBeenCalledTimes(1)
+        expect(mockedApi.updateSource).toHaveBeenCalledWith(MOCK_SOURCE.id, {
+            library_ids: [otherLibraryId, libraryId],
+        })
+        expect(onDone).toHaveBeenCalledWith([failingId])
+        expect(logic.values.isAddingToLibrary).toBe(false)
     })
 
     it('fills the file source name from the file only until the user types one', () => {
