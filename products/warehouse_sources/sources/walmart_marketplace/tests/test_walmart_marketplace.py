@@ -83,6 +83,8 @@ def test_orders_walk_each_fulfillment_type_and_window_and_keep_the_filters_on_cu
     assert all(r.param("createdStartDate") for r in orders)
     assert {r.headers["wm_sec.access_token"] for r in orders} == {"eyJraWQiOiJmYWtl"}
     assert {r.headers["wm_svc.name"] for r in orders} == {"Walmart Marketplace"}
+    # The token header would otherwise reach HTTP sample captures unredacted.
+    assert [options.get("capture") for options in result.session_options] == [False]
     assert [row["purchaseOrderId"] for row in result.rows] == ["PO-1", "PO-2"]
     assert result.saved_states[:2] == [
         WalmartResumeConfig(

@@ -89,8 +89,11 @@ def _raise_for_walmart_error(response: requests.Response) -> None:
 class WalmartClient:
     def __init__(self, client_id: str, client_secret: str) -> None:
         self._auth = (client_id, client_secret)
+        # Capture is off: the minted token rides in WM_SEC.ACCESS_TOKEN, which the sample scrubbers don't know.
         self._session = make_tracked_session(
-            headers={"Accept": "application/json", "WM_SVC.NAME": SERVICE_NAME}, redact_values=(client_secret,)
+            headers={"Accept": "application/json", "WM_SVC.NAME": SERVICE_NAME},
+            redact_values=(client_secret,),
+            capture=False,
         )
         self._token: str | None = None
         self._minted_at = 0.0
