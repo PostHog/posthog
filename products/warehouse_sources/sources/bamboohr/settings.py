@@ -18,7 +18,7 @@ DataShape = Literal["list", "dict", "object"]
 #   "page_links"       — ``page`` query param, taken from the ``_links.next.href`` object the
 #                        newer ``/api/v1`` collection endpoints return
 #   "next_page"        — ``page`` query param, taken from the ``pagination.next_page`` URL of the
-#                        custom reports and datasets endpoints
+#                        custom reports endpoint
 PaginationStyle = Literal["links", "single", "page_number", "ats_applications", "page_links", "next_page"]
 
 # The employee-table history endpoints group their rows under a map of employee id, and only that
@@ -82,7 +82,8 @@ class BambooHREndpointConfig:
     # Parent field to percent-encode before the fan-out binds it into the child path, for ids
     # that are not known to be numeric. The fan-out must resolve on ENCODED_PARENT_ID.
     encode_parent_field: str | None = None
-    # Set when the endpoint is two fan-out levels deep, which the single-hop helper cannot express.
+    # Set when the dependent-resource helper cannot express the fan-out: the endpoint is two levels
+    # deep, or the parent id goes in a JSON body instead of the path.
     custom_iterator: Literal["goal_comments", "employee_benefits"] | None = None
     # Static query params every request for this endpoint carries.
     params: dict[str, Any] = field(default_factory=dict)
@@ -117,8 +118,6 @@ _EMPLOYEE_GOALS_FANOUT = DependentEndpointConfig(
     child_params={"filter": "status-all"},
 )
 
-# The defaults narrow the funnel to open positions and active applications, which would leave
-# hired and rejected applications — the outcomes the funnel is measured by — out of the table.
 _EMPLOYEE_TRAININGS_FANOUT = DependentEndpointConfig(
     parent_name="employees",
     resolve_param="employeeId",
@@ -129,6 +128,8 @@ _EMPLOYEE_TRAININGS_FANOUT = DependentEndpointConfig(
     child_response_actions=[{"status_code": 404, "action": "ignore", "message": None}],
 )
 
+# The defaults narrow the funnel to open positions and active applications, which would leave
+# hired and rejected applications — the outcomes the funnel is measured by — out of the table.
 _ATS_APPLICATION_PARAMS: dict[str, Any] = {
     "applicationStatus": "ALL",
     "jobStatusGroups": "ALL",
@@ -442,6 +443,7 @@ BAMBOOHR_ENDPOINTS: dict[str, BambooHREndpointConfig] = {
         path="v1_2/datasets",
         data_key="datasets",
         primary_keys=["name"],
+        pagination="single",
     ),
 }
 

@@ -1,4 +1,5 @@
 import base64
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from typing import Any
 
@@ -27,7 +28,15 @@ from products.warehouse_sources.sources.bamboohr.settings import (
     LOCATIONS_PAGE_SIZE,
 )
 from products.warehouse_sources.sources.bamboohr.source import BambooHRSource
-from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver, scripted_network
+from products.warehouse_sources.sources.sdk.testing import (
+    RecordedRequest,
+    ScriptedResponse,
+    SourceDriver,
+    activate_safe_point,
+    error_message_matches,
+    scripted_network,
+    source_inputs,
+)
 
 
 def _driver(subdomain: str = "acme") -> SourceDriver:
@@ -99,6 +108,32 @@ class TestRows:
                     {"id": "pretax", "deductionTypeName": "Pre-Tax", "parentId": None},
                     {"id": "7", "deductionTypeName": "Health", "parentId": "pretax"},
                 ],
+            ),
+            (
+                "nested_deduction_sub_types_point_at_their_direct_parent",
+                "benefit_deduction_types",
+                [
+                    {
+                        "id": "pretax",
+                        "subTypes": [
+                            {"id": "medical", "subTypes": [{"id": 9}, {"id": 10}]},
+                            {"id": 11},
+                        ],
+                    },
+                ],
+                [
+                    {"id": "pretax", "parentId": None},
+                    {"id": "medical", "parentId": "pretax"},
+                    {"id": "9", "parentId": "medical"},
+                    {"id": "10", "parentId": "medical"},
+                    {"id": "11", "parentId": "pretax"},
+                ],
+            ),
+            (
+                "deduction_type_without_id_is_skipped",
+                "benefit_deduction_types",
+                [{"deductionTypeName": "No id", "subTypes": [{"id": 3}]}, {"id": 1}],
+                [{"id": "1", "parentId": None}],
             ),
         ]
     )
@@ -558,6 +593,37 @@ class TestEmployeeBenefits:
             ("GET", "/api/gateway.php/acme/v1/benefit/employee_benefit", {"filters": {"companyBenefitId": 10}}),
             ("GET", "/api/gateway.php/acme/v1/benefit/employee_benefit", {"filters": {"companyBenefitId": 11}}),
         ]
+
+    def test_refused_filter_is_a_non_retryable_error(self) -> None:
+        responses = [
+            ScriptedResponse(json={"companyBenefits": [{"id": "10"}]}),
+            ScriptedResponse(status=400, json={"message": "filters is required"}),
+        ]
+
+        result = _driver().run("employee_benefits", responses)
+
+        assert result.raised is not None
+        assert error_message_matches(str(result.raised), BambooHRSource().get_non_retryable_errors())
+
+    def test_plans_without_enrollments_reach_a_safe_point(self) -> None:
+        def respond(request: RecordedRequest) -> ScriptedResponse:
+            if request.path.endswith("/v1/benefit/company_benefit"):
+                return ScriptedResponse(json={"companyBenefits": [{"id": str(i)} for i in range(6)]})
+            return ScriptedResponse(json={"employeeBenefits": []})
+
+        source = BambooHRSource()
+        inputs = source_inputs("employee_benefits")
+        manager = source.get_resumable_source_manager(inputs)
+        config = BambooHRSourceConfig(subdomain="acme", api_key="key")
+        with (
+            scripted_network(respond) as network,
+            activate_safe_point(network.note_progress, covers_framework_checkpoints=False),
+        ):
+            items = source.source_for_pipeline(config, manager, inputs).items()
+            assert isinstance(items, Iterator)
+            assert list(items) == []
+            assert len(network.requests_log) == 7
+            assert network.longest_run_without_progress <= 3
 
 
 class TestLocationsPagination:

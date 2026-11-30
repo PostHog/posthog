@@ -6,6 +6,7 @@ from typing import Any, Optional, cast
 from urllib.parse import parse_qs, quote, urlsplit
 
 from requests import Request, Response
+from requests.exceptions import HTTPError
 
 from products.warehouse_sources.sources.bamboohr.settings import (
     BAMBOOHR_ENDPOINTS,
@@ -32,6 +33,7 @@ from products.warehouse_sources.sources.sdk import (
     build_dependent_resource,
     make_tracked_session,
     parse_datetime_value,
+    reach_safe_point,
     rest_api_resource,
     validate_via_probe,
 )
@@ -57,6 +59,9 @@ EMPLOYEE_TABLE_HISTORY_START = datetime(2000, 1, 1, tzinfo=UTC)
 FIRST_PAGE_NUMBER = 0
 # Endpoint whose rows the goal-comment iterator walks to reach each goal.
 GOAL_COMMENTS_PARENT = "employee_goals"
+# The employee benefits endpoint reads its filter from a GET body, and BambooHR warns that a
+# gateway can strip that body. The endpoint then refuses the request with a 400.
+EMPLOYEE_BENEFITS_FILTER_REJECTED = "BambooHR refused the plan filter of the employee benefits request"
 
 # A BambooHR company subdomain is the "<company>" slug from <company>.bamboohr.com — letters, digits,
 # and hyphens only. It's an editable, non-secret field spliced straight into the request path, so pin
@@ -217,7 +222,7 @@ class BambooHRApplicationsPaginator(BambooHRPageLinksPaginator):
 
 
 class BambooHRNextPagePaginator(BambooHRPageLinksPaginator):
-    """Walks the ``pagination.next_page`` URL of the custom reports and datasets endpoints.
+    """Walks the ``pagination.next_page`` URL of the custom reports endpoint.
 
     These endpoints clamp an out-of-range page to the last page instead of answering empty, so
     only a null ``next_page`` can end the walk.
@@ -307,22 +312,19 @@ def _training_type_row(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def _deduction_type_rows(row: dict[str, Any]) -> list[dict[str, Any]]:
-    """Give each grouped sub-type a row of its own, pointing at its parent.
+    """Give each grouped sub-type a row of its own, pointing at its direct parent.
 
     Grouped parent ids are string slugs and leaf ids are integers, so every id is kept as a string.
     """
-    parent_id = str(row["id"])
-    sub_types = row.get("subTypes") or []
-    rows = [{**{k: v for k, v in row.items() if k != "subTypes"}, "id": parent_id, "parentId": None}]
-    for sub_type in sub_types:
-        if isinstance(sub_type, dict) and sub_type.get("id") is not None:
-            rows.append(
-                {
-                    **{k: v for k, v in sub_type.items() if k != "subTypes"},
-                    "id": str(sub_type["id"]),
-                    "parentId": parent_id,
-                }
-            )
+    rows: list[dict[str, Any]] = []
+    pending: list[tuple[Any, str | None]] = [(row, None)]
+    while pending:
+        item, parent_id = pending.pop()
+        if not isinstance(item, dict) or item.get("id") is None:
+            continue
+        item_id = str(item["id"])
+        rows.append({**{k: v for k, v in item.items() if k != "subTypes"}, "id": item_id, "parentId": parent_id})
+        pending.extend((sub_type, item_id) for sub_type in reversed(item.get("subTypes") or []))
     return rows
 
 
@@ -489,18 +491,26 @@ def _employee_benefit_pages(client: RESTClient, config: BambooHREndpointConfig) 
         except (TypeError, ValueError):
             continue
         rows: list[dict[str, Any]] = []
-        for page in client.paginate(
-            path=config.path,
-            # The filter goes in a JSON body even though the method is GET.
-            json={"filters": {"companyBenefitId": company_benefit_id}},
-            paginator=SinglePagePaginator(),
-            data_selector=config.data_key,
-            data_selector_required=True,
-        ):
-            for group in page:
-                rows.extend(_employee_benefit_rows(group))
+        try:
+            for page in client.paginate(
+                path=config.path,
+                # The filter goes in a JSON body even though the method is GET.
+                json={"filters": {"companyBenefitId": company_benefit_id}},
+                paginator=SinglePagePaginator(),
+                data_selector=config.data_key,
+                data_selector_required=True,
+            ):
+                for group in page:
+                    rows.extend(_employee_benefit_rows(group))
+        except HTTPError as err:
+            if err.response is not None and err.response.status_code == 400:
+                raise ValueError(f"{EMPLOYEE_BENEFITS_FILTER_REJECTED}: {err}") from err
+            raise
         if rows:
             yield rows
+        else:
+            # Nothing is buffered between plans, so a plan with no enrollments is a safe point.
+            reach_safe_point()
 
 
 def _employee_table_since(should_use_incremental_field: bool, db_incremental_field_last_value: Any) -> datetime:

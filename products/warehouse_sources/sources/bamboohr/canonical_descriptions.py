@@ -507,7 +507,7 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         "description": "A payroll deduction type for benefits, such as 401(k) or HSA. Grouped sub-types have their own rows.",
         "docs_url": "https://documentation.bamboohr.com/reference/list-benefit-deduction-types",
         "columns": {
-            "id": "Identifier of the deduction type. A string slug for a grouped parent, a number otherwise.",
+            "id": "Identifier of the deduction type, always a string: a slug for a grouped parent, the numeric ID as text otherwise.",
             "parent_id": "ID of the grouped parent deduction type, or null for a top-level type.",
             "deduction_type_name": "Display name of the deduction type.",
             "default_deduction_code": "Default payroll deduction code of the type.",
