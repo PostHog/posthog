@@ -223,7 +223,8 @@ def get_integration_error_redaction_values(integration: IntegrationRecord | None
     """The secret values of a destination's integration, to mask wherever they appear in its delivery errors.
 
     Every value in `sensitive_config` is a secret, so each one is masked whatever its length. In `config`,
-    only keys named like a secret are, and short values there are left alone like a source's.
+    only keys named like a secret are, and short values there are left alone like a source's values found
+    only by their key name.
 
     Raises `UndecryptedIntegrationSecretError` when a secret cannot be read, so it cannot be masked.
     """
