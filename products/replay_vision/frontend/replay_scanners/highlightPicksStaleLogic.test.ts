@@ -67,9 +67,9 @@ describe('highlightPicksStaleLogic', () => {
     )
 
     it.each([
-        ['starts it capped at the price shown beside the button', 201, { s1: 5 }],
-        ['does not report a failed start as nothing matched', 500, {}],
-    ])('a backfill from the quiet state %s', async (_name, createStatus, expectedTotals) => {
+        ['starts it capped at the price shown beside the button', 201, { s1: 5 }, 50],
+        ['shows a refused start as a failure and fetches the current price', 400, {}, 900],
+    ])('a backfill from the quiet state %s', async (_name, createStatus, expectedTotals, priceShownAfter) => {
         const credits = [50, 900]
         const created: Record<string, unknown>[] = []
         useMocks({
@@ -110,6 +110,8 @@ describe('highlightPicksStaleLogic', () => {
 
         expect(created.map((body) => body.max_total_credits)).toEqual([50])
         expect(logic.values.backfillTotals).toEqual(expectedTotals)
+        await expectLogic(logic).toFinishAllListeners()
+        expect(logic.values.backfillEstimate?.credits).toBe(priceShownAfter)
         logic.unmount()
     })
 })

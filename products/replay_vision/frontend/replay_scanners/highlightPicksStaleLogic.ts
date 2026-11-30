@@ -629,6 +629,10 @@ export const highlightPicksStaleLogic: LogicWrapper<highlightPicksStaleLogicType
                 } catch {
                     // Not reported as started with zero recordings, which reads as "nothing matched".
                     lemonToast.error("Couldn't start the scan. Try again.")
+                    if (shown) {
+                        // The server refuses a cap below the current cost, so a retry needs the current price.
+                        actions.loadBackfillEstimate()
+                    }
                 } finally {
                     actions.scannerActionDone(scannerId)
                 }
