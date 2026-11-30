@@ -21,17 +21,19 @@ pub const FORM_MIME_TYPE: &str = "application/x-www-form-urlencoded";
 
 const MAX_LOGGED_FORWARDED_FOR_BYTES: usize = 256;
 
-/// Returns the `X-Forwarded-For` chain for logs, cut to a fixed length.
+/// Returns the end of the `X-Forwarded-For` chain for logs, cut to a fixed length.
 ///
 /// The sender controls the leftmost entries, so `client_ip` (the leftmost entry) can be
-/// spoofed. The entries that our own proxies append cannot, so the chain identifies the
-/// peer that actually connected even when the sender forges the start of the header.
+/// spoofed. The entries that our own proxies append cannot, and they are at the end, so
+/// the cut keeps the end: a sender cannot push them out by padding the header.
 pub fn forwarded_for_for_logs(headers: &HeaderMap) -> &str {
     let chain = headers
         .get("x-forwarded-for")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    chain.get(..MAX_LOGGED_FORWARDED_FOR_BYTES).unwrap_or(chain)
+    chain
+        .get(chain.len().saturating_sub(MAX_LOGGED_FORWARDED_FOR_BYTES)..)
+        .unwrap_or(chain)
 }
 
 #[derive(PartialEq, Eq)]
@@ -261,7 +263,7 @@ mod tests {
     }
 
     #[test]
-    fn forwarded_for_for_logs_keeps_the_chain_and_caps_its_length() {
+    fn forwarded_for_for_logs_keeps_the_end_of_the_chain() {
         let mut headers = HeaderMap::new();
         assert_eq!(forwarded_for_for_logs(&headers), "");
 
@@ -274,8 +276,13 @@ mod tests {
             "203.0.113.7, 198.51.100.2"
         );
 
-        let long_chain = vec!["198.51.100.2"; 40].join(", ");
-        headers.insert("x-forwarded-for", long_chain.parse().unwrap());
-        assert_eq!(forwarded_for_for_logs(&headers), &long_chain[..256]);
+        let padded_chain = format!(
+            "{}, 192.0.2.10, 10.0.0.1",
+            vec!["198.51.100.2"; 40].join(", ")
+        );
+        headers.insert("x-forwarded-for", padded_chain.parse().unwrap());
+        let logged = forwarded_for_for_logs(&headers);
+        assert_eq!(logged.len(), 256);
+        assert!(logged.ends_with("198.51.100.2, 192.0.2.10, 10.0.0.1"));
     }
 }
