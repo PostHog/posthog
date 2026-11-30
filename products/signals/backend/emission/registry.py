@@ -102,6 +102,9 @@ class SignalSourceTableConfig(BaseModel):
     # `scope_config_key` names the list of allowed ids on `SignalSourceConfig.config`.
     scope_field: str | None = None
     scope_config_key: str | None = None
+    # HogQL expressions that show a team how to filter this source's records, for the `hogql` property of
+    # a saved filter. They may read only the names in `fields`, so they hold before the first sync.
+    filter_examples: tuple[str, ...] = ()
 
     @model_validator(mode="after")
     def _validate_prompt_placeholders(self) -> SignalSourceTableConfig:
