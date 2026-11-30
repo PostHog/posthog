@@ -607,9 +607,12 @@ const PRINTABLE_ASCII = /^[\x20-\x7E]*$/
 const RFC_2047_MAX_ENCODED_WORD_LENGTH = 75
 
 // A header the send path sets itself wins, so a caller's List-Unsubscribe can't replace the one marketing mail needs.
-function customMessageHeaders(headers: Record<string, string> | undefined, own: MessageHeader[]): MessageHeader[] {
+function withCallerHeaders(own: MessageHeader[], headers: Record<string, string> | undefined): MessageHeader[] {
+    if (!headers) {
+        return own
+    }
     const ownNames = new Set(own.map(({ Name }) => Name?.toLowerCase()))
-    return Object.entries(headers ?? {})
+    const callerHeaders = Object.entries(headers)
         .filter(([name]) => !ownNames.has(name.toLowerCase()))
         .map(([Name, value]) => ({
             Name,
@@ -617,6 +620,7 @@ function customMessageHeaders(headers: Record<string, string> | undefined, own: 
                 ? value
                 : mimeFuncs.encodeWords(value, 'Q', RFC_2047_MAX_ENCODED_WORD_LENGTH),
         }))
+    return [...callerHeaders, ...own]
 }
 
 function cleanDisplayName(name: string | undefined): string {
@@ -1654,17 +1658,15 @@ export class EmailService {
     ): Promise<void> {
         // This can timeout but there is no native timeout so we do our own one
         const text = this.textPart(params, result.invocation.teamId)
-        const ownHeaders = [AUTO_SUBMITTED_HEADER, ...threadHeaders(params.thread)]
         const mailOptions: SendMailOptions = {
             from: toNodemailerAddress(from.name, from.email),
             to: toNodemailerAddress(params.to.name, params.to.email),
             subject: sanitizeEmailSubject(params.subject),
             ...(text ? { text } : {}),
             headers: Object.fromEntries(
-                [...customMessageHeaders(params.headers, ownHeaders), ...ownHeaders].map(({ Name, Value }) => [
-                    Name!,
-                    Value!,
-                ])
+                withCallerHeaders([AUTO_SUBMITTED_HEADER, ...threadHeaders(params.thread)], params.headers).map(
+                    ({ Name, Value }) => [Name!, Value!]
+                )
             ),
             ...(params.html
                 ? {
@@ -1836,17 +1838,16 @@ export class EmailService {
                       preferencesTokenSourceForInvocation(result.invocation)
                   )
                 : []
-            const ownHeaders = [
-                ...unsubscribeHeaders,
-                trackingHeader,
-                ...messageCreatedHeaders,
-                AUTO_SUBMITTED_HEADER,
-                ...threadHeaders(params.thread),
-            ]
-            sendEmailParams.Content.Simple.Headers = [
-                ...customMessageHeaders(params.headers, ownHeaders),
-                ...ownHeaders,
-            ]
+            sendEmailParams.Content.Simple.Headers = withCallerHeaders(
+                [
+                    ...unsubscribeHeaders,
+                    trackingHeader,
+                    ...messageCreatedHeaders,
+                    AUTO_SUBMITTED_HEADER,
+                    ...threadHeaders(params.thread),
+                ],
+                params.headers
+            )
         }
 
         const replyToAddresses = parseAddressList(params.replyTo)

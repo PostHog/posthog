@@ -53,7 +53,7 @@ MAX_CUSTOM_HEADERS = 10
 MAX_CUSTOM_HEADER_VALUE_LENGTH = 998
 CUSTOM_HEADER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,76}")
 LIST_HEADERS = frozenset({"in-reply-to", "references", "list-unsubscribe", "list-unsubscribe-post", "list-id"})
-# PostHog reads these to attribute delivery, so a caller must not set them.
+# PostHog reads these to attribute delivery, so a caller must not set them. The CDP API checks the same rules.
 RESERVED_HEADER_PREFIXES = ("x-posthog-", "x-ses-")
 
 
@@ -254,42 +254,44 @@ class AttachmentListField(LengthFirstListField):
         )
 
 
-def _custom_header_allowed(name: str) -> bool:
-    lowered = name.lower()
-    return (
-        CUSTOM_HEADER_NAME.fullmatch(name) is not None
-        and not lowered.startswith(RESERVED_HEADER_PREFIXES)
-        and (lowered in LIST_HEADERS or lowered.startswith("x-"))
-    )
+class _NamedStringsField(serializers.DictField):
+    """An object of names to strings, refused whole with one code when an entry or the count is wrong."""
+
+    max_items: int
+    noun: str
+    code: str
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(child=serializers.CharField(trim_whitespace=False), **kwargs)
+
+    def entry_allowed(self, name: str, value: str) -> bool:
+        raise NotImplementedError
+
+    def to_internal_value(self, data: Any) -> dict[str, str]:
+        entries = super().to_internal_value(data)
+        if len(entries) > self.max_items or len({name.lower() for name in entries}) < len(entries):
+            raise serializers.ValidationError(f"PostHog can't send these {self.noun}s.", code=self.code)
+        for name, value in entries.items():
+            if not self.entry_allowed(name, value):
+                raise serializers.ValidationError(f"PostHog can't send the `{name[:80]}` {self.noun}.", code=self.code)
+        return entries
 
 
 @extend_schema_field(
     {"type": "object", "additionalProperties": {"type": "string"}, "maxProperties": MAX_CUSTOM_HEADERS}
 )
-class CustomHeadersField(serializers.DictField):
-    def __init__(self, **kwargs: Any) -> None:
-        super().__init__(child=serializers.CharField(trim_whitespace=False), **kwargs)
+class CustomHeadersField(_NamedStringsField):
+    max_items, noun, code = MAX_CUSTOM_HEADERS, "header", "invalid_header"
 
-    def to_internal_value(self, data: Any) -> dict[str, str]:
-        headers = super().to_internal_value(data)
-        names = [name.lower() for name in headers]
-        refused = next(
-            (
-                name
-                for name, value in headers.items()
-                if not _custom_header_allowed(name)
-                or not value
-                or len(value) > MAX_CUSTOM_HEADER_VALUE_LENGTH
-                or CONTROL_CHARACTERS.search(value)
-            ),
-            None,
+    def entry_allowed(self, name: str, value: str) -> bool:
+        lowered = name.lower()
+        return (
+            CUSTOM_HEADER_NAME.fullmatch(name) is not None
+            and not lowered.startswith(RESERVED_HEADER_PREFIXES)
+            and (lowered in LIST_HEADERS or lowered.startswith("x-"))
+            and 0 < len(value) <= MAX_CUSTOM_HEADER_VALUE_LENGTH
+            and not CONTROL_CHARACTERS.search(value)
         )
-        if len(headers) > MAX_CUSTOM_HEADERS or len(set(names)) < len(names) or refused is not None:
-            message = (
-                f"PostHog can't send the `{refused[:80]}` header." if refused else "PostHog can't send these headers."
-            )
-            raise serializers.ValidationError(message, code="invalid_header")
-        return headers
 
 
 @frozen
@@ -415,6 +417,8 @@ def template_send_refusal(field: str) -> serializers.ValidationError:
     )
 
 
+_REASONS_BY_FIELD = {"attachments": _ATTACHMENT_REASON, "headers": _REASONS_BY_CODE["invalid_header"]}
+
 # An SDK tells these refusals apart by their code. Any other refusal of these fields answers `invalid_request`.
 _OWN_CODES = frozenset(
     {
@@ -447,10 +451,7 @@ def with_code_send_reason(body: dict[str, Any]) -> dict[str, Any]:
     elif code == "unknown_attachment_field" and path[-1] == "content":
         reason = _INLINE_CONTENT_REASON
     else:
-        fallback = {"attachments": _ATTACHMENT_REASON, "headers": _REASONS_BY_CODE["invalid_header"]}.get(
-            path[0], _ADDRESS_REASON
-        )
-        reason = _REASONS_BY_CODE.get(code, fallback)
+        reason = _REASONS_BY_CODE.get(code, _REASONS_BY_FIELD.get(path[0], _ADDRESS_REASON))
     attr = "__".join(path)
     return {
         **body,

@@ -150,7 +150,8 @@ const LIST_HEADERS: ReadonlySet<string> = new Set([
     'list-unsubscribe-post',
     'list-id',
 ])
-// PostHog reads X-PostHog- and X-SES- headers to attribute delivery, so a caller can't set them.
+// PostHog reads X-PostHog- and X-SES- headers to attribute delivery, so a caller can't set them. Django
+// checks the same rules in products/messaging/backend/presentation/views/code_send_fields.py.
 const isCustomHeaderAllowed = (name: string): boolean => {
     const lowered = name.toLowerCase()
     return (
