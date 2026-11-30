@@ -77,7 +77,7 @@ const BUILDERS_WITH_REQUIRED_QUERY = new Set([
     'experimentSettingsTab',
 ])
 // Flag-gated surfaces for PostHog staff only: a link an agent hands a customer would land on a scene that refuses them.
-const INTERNAL_BUILDERS = new Set(['decisionPlayground', 'library', 'todayReport'])
+const INTERNAL_BUILDERS = new Set(['decisionPlayground', 'library', 'todayReport', 'workflowsAdventCalendar'])
 
 const sentinel = (name) => `:${name}`
 

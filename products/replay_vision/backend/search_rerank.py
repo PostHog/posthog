@@ -22,7 +22,7 @@ from posthog.llm.gateway_client import team_distinct_id
 from posthog.llm.system_one import JsonValue, NoulAnswer, NoulQuestion, SystemOneNotConfigured
 from posthog.llm.system_one_client import SystemOneClient, build_system_one_client
 
-from products.replay_vision.backend.temporal.metrics import record_search_rerank
+from products.replay_vision.backend.core.metrics import record_search_rerank
 
 logger = structlog.get_logger(__name__)
 
