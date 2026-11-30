@@ -416,7 +416,7 @@ function compare(metric, current, previous, format) {
 function spendRows({ lastWeek: last, priorWeek: prior }, overview) {
     const perPr = (week, merges) => (merges ? (week.repoRunners + week.repoDepotCi) / merges : null)
     return [
-        compare('Depot spend', last.total, prior.total, fmtUsd),
+        compare('Depot spend, list price', last.total, prior.total, fmtUsd),
         compare('└ runners', last.runners, prior.runners, fmtUsd),
         compare('└ Depot CI', last.depotCi, prior.depotCi, fmtUsd),
         compare('└ container builds', last.containerBuilds, prior.containerBuilds, fmtUsd),
