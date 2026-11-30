@@ -21,6 +21,12 @@ on:
             - 'playwright/mock-app.config.ts'
             - 'playwright/package.json'
             - 'pnpm-lock.yaml'
+            - 'pnpm-workspace.yaml'
+            - 'package.json'
+            - 'turbo.json'
+            - 'common/replay-shared/**'
+            - 'common/tailwind/**'
+            - 'common/esbuilder/**'
     workflow_dispatch:
 
 concurrency:

@@ -1,6 +1,7 @@
 import { cpSync, createReadStream, existsSync, readFileSync, renameSync, statSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { basename, dirname, extname, join, resolve } from 'node:path'
+import { pipeline } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import type { Connect, Plugin } from 'vite'
 
@@ -73,11 +74,20 @@ export function mockAppPlugin(): Plugin {
             }
             server.middlewares.use(async (request: Connect.IncomingMessage, response: ServerResponse, next) => {
                 const url = request.url ?? '/'
-                const { pathname } = new URL(url, 'http://localhost')
+                let pathname: string
+                try {
+                    pathname = new URL(url, 'http://localhost').pathname
+                } catch {
+                    return notFound(response)
+                }
                 const file = findFile(pathname)
                 if (file) {
                     response.setHeader('Content-Type', CONTENT_TYPES[extname(file)] ?? 'application/octet-stream')
-                    createReadStream(file).pipe(response)
+                    pipeline(createReadStream(file), response, (error) => {
+                        if (error) {
+                            response.destroy()
+                        }
+                    })
                     return
                 }
                 // Vite would answer a missing file with the shell, which hides it from the browser.

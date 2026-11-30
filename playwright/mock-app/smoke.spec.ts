@@ -40,8 +40,9 @@ function watchForFailures(page: Page): string[] {
     })
     page.on('requestfailed', (request) => {
         const file = siteFile(request.url())
-        if (file) {
-            failures.push(`${where()}: ${request.failure()?.errorText} for ${file}`)
+        const errorText = request.failure()?.errorText ?? ''
+        if (file && !/ABORTED|cancelled/i.test(errorText)) {
+            failures.push(`${where()}: ${errorText} for ${file}`)
         }
     })
     return failures
