@@ -6,6 +6,7 @@ from typing import Any, cast
 from urllib.parse import urlsplit
 
 from django.core.exceptions import ValidationError
+from django.http import QueryDict
 
 import jwt
 import idna
@@ -137,42 +138,62 @@ class MultitenantOIDCAuth(OpenIdConnectAuth):
     def identity_provider_config(self) -> IdentityProviderConfig:
         config_id = self.strategy.session_get("oidc_config_id")
         email = self.strategy.session_get("oidc_email")
+        issuer = self.strategy.session_get("oidc_login_issuer")
         organization_id = self.strategy.session_get("oidc_organization_id")
-        if not isinstance(email, str) or organization_id is None:
+        if organization_id is None or (issuer is None and not isinstance(email, str)):
             raise AuthFailed(self, "OIDC email is not available.")
+        configs = IdentityProviderConfig.objects.get_queryset()
+        configs = configs.oidc_for_issuer(issuer) if issuer is not None else configs.oidc_for_email(email)
         try:
-            config = (
-                IdentityProviderConfig.objects.get_queryset()
-                .oidc_for_email(email)
-                .select_related("organization")
-                .get(id=config_id, organization_id=organization_id)
-            )
+            config = configs.select_related("organization").get(id=config_id, organization_id=organization_id)
         except (IdentityProviderConfig.DoesNotExist, ValidationError, ValueError):
             raise AuthFailed(self, "OIDC configuration is not available.")
         if not config.has_oidc or not config.organization.is_feature_available(AvailableFeature.OIDC):
             raise AuthFailed(self, "OIDC is not available for this organization.")
-        if not self._email_matches_config(email, config):
+        if issuer is None and not self._email_matches_config(email, config):
             raise AuthFailed(self, "The OIDC email domain does not belong to this identity provider configuration.")
         return config
 
+    def _login_issuer(self) -> str | None:
+        if "iss" not in self.data:
+            return None
+        issuer = self.data.get("iss")
+        if (
+            not isinstance(issuer, str)
+            or not issuer.lower().startswith("https://")
+            or any(character in issuer for character in ("\x00", "?", "#"))
+            or (isinstance(self.data, QueryDict) and len(self.data.getlist("iss")) != 1)
+        ):
+            raise AuthFailed(self, "The sign-in request must include one HTTPS issuer URL.")
+        return issuer
+
     def auth_url(self) -> str:
-        email = self.data.get("email")
-        if not email or not isinstance(email, str):
-            raise AuthMissingParameter(self, "email")
-        configs = [
+        issuer = self._login_issuer()
+        email = None
+        configs = IdentityProviderConfig.objects.get_queryset()
+        if issuer is not None:
+            configs = configs.oidc_for_issuer(issuer)
+        else:
+            email = self.data.get("email")
+            if not email or not isinstance(email, str):
+                raise AuthMissingParameter(self, "email")
+            configs = configs.oidc_for_email(email)
+        eligible_configs = [
             config
-            for config in IdentityProviderConfig.objects.get_queryset()
-            .oidc_for_email(email)
-            .select_related("organization")
+            for config in configs.select_related("organization")
             if config.has_oidc
             and config.organization.is_feature_available(AvailableFeature.OIDC)
-            and self._email_matches_config(email, config)
+            and (email is None or self._email_matches_config(email, config))
         ]
-        if len(configs) != 1:
+        if len(eligible_configs) != 1:
+            if issuer is not None:
+                raise AuthFailed(self, "OIDC requires one configured identity provider for this issuer.")
             raise AuthFailed(self, "OIDC requires one configured identity provider for this email domain.")
-        self.strategy.session_set("oidc_config_id", str(configs[0].id))
+        config = eligible_configs[0]
+        self.strategy.session_set("oidc_config_id", str(config.id))
         self.strategy.session_set("oidc_email", email)
-        self.strategy.session_set("oidc_organization_id", str(configs[0].organization_id))
+        self.strategy.session_set("oidc_login_issuer", issuer)
+        self.strategy.session_set("oidc_organization_id", str(config.organization_id))
         self.strategy.session_set("oidc_started_at", int(time.time()))
         return super().auth_url()
 

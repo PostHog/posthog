@@ -46,7 +46,7 @@ from posthog.api.test.test_code_based_verification import enable_code_sending, w
 from posthog.constants import AvailableFeature
 from posthog.helpers.sso import GITHUB_EMAIL_LOOKUP_ERROR, IDP_AUTHENTICATION_TTL_SECONDS, UNVERIFIED_SOCIAL_EMAIL_ERROR
 from posthog.helpers.two_factor_session import CODE_BASED_VERIFICATION_SSO_SESSION_KEY
-from posthog.models import OrganizationInvite, OrganizationMembership, Team, User
+from posthog.models import Organization, OrganizationInvite, OrganizationMembership, Team, User
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.identity_provider_config import IdentityProviderConfig
 from posthog.models.identity_provider_email_verification import IdentityProviderEmailVerification
@@ -195,6 +195,7 @@ class TestOIDCAuthentication(APILicensedTest):
         invite_id: str | None = None,
         code: str | None = None,
         callback_delay_seconds: int = 0,
+        issuer_initiated: bool = False,
     ) -> HttpResponse:
         private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         public_key = {**json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(private_key.public_key())), "kid": "example-key"}
@@ -235,9 +236,9 @@ class TestOIDCAuthentication(APILicensedTest):
         callback_clock = time_machine.travel(timezone.now(), tick=False) if callback_delay_seconds else nullcontext()
         with patch.object(MultitenantOIDCAuth, "request", side_effect=oidc_response), callback_clock as clock:
             response = self.client.get(
-                "/login/oidc/",
+                "/login/oidc" if issuer_initiated else "/login/oidc/",
                 {
-                    "email": email,
+                    **({"iss": self.config.oidc_issuer_url.rstrip("/")} if issuer_initiated else {"email": email}),
                     **({"reauth": "true"} if reauth else {}),
                     **({"invite_id": invite_id} if invite_id else {}),
                 },
@@ -265,20 +266,70 @@ class TestOIDCAuthentication(APILicensedTest):
             )
             return self.client.get("/complete/oidc/", {"state": params["state"][0], "code": code or uuid.uuid4().hex})
 
-    @parameterized.expand([("verified", True), ("unverified", False), ("missing", None)])
-    def test_oidc_login_completes_without_storing_tokens(self, _name: str, email_verified: bool | None) -> None:
+    @parameterized.expand(
+        [("verified", True), ("unverified", False), ("missing", None), ("issuer_initiated", True, True)]
+    )
+    def test_oidc_login_completes_without_storing_tokens(
+        self, _name: str, email_verified: bool | None, issuer_initiated: bool = False
+    ) -> None:
         self.user.email = "member@example.com"
         self.user.save()
         self.client.logout()
+        if issuer_initiated:
+            self.config.oidc_issuer_url = "https://idp.example.com/oauth2/default/"
+            self.config.save(update_fields=["oidc_issuer_url"])
 
-        response = self._complete_oidc_login("member@example.com", email_verified=email_verified)
+        response = self._complete_oidc_login(
+            "member@example.com", email_verified=email_verified, issuer_initiated=issuer_initiated
+        )
 
         self.assertEqual(response.status_code, 302)
         self.assertEqual(self.client.session["_auth_user_id"], str(self.user.pk))
         self.assertEqual(response.cookies["ph_last_login_method"].value, "oidc")
         social_auth = UserSocialAuth.objects.get(user=self.user, provider="oidc")
-        self.assertEqual(social_auth.uid, f"{self.config.oidc_issuer_url}:example-user")
+        self.assertEqual(social_auth.uid, f"{self.config.oidc_issuer_url.rstrip('/')}:example-user")
         self.assertEqual(social_auth.extra_data, {})
+
+    @parameterized.expand(
+        [
+            ("unknown", ["https://unknown.example.com"]),
+            ("repeated", ["https://idp.example.com", "https://idp.example.com"]),
+            ("ambiguous", ["https://idp.example.com"]),
+        ]
+    )
+    def test_oidc_issuer_initiation_rejects_unusable_issuers(self, name: str, issuers: list[str]) -> None:
+        if name == "ambiguous":
+            other_organization = Organization.objects.create(
+                name="Other organization", available_product_features=self.organization.available_product_features
+            )
+            OrganizationDomain.objects.create(
+                organization=other_organization, domain="other.example", verified_at=timezone.now()
+            )
+            IdentityProviderConfig.objects.create(
+                organization=other_organization,
+                config_scope="oidc",
+                domain_scope="all",
+                oidc_issuer_url="https://idp.example.com/",
+                oidc_client_id="another-client",
+                oidc_credentials={"client_secret": "another-secret"},
+            )
+        with patch.object(MultitenantOIDCAuth, "request", side_effect=AssertionError("Unexpected request to an IdP")):
+            response = self.client.get("/login/oidc", {"iss": issuers, "email": "member@example.com"})
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(urlparse(response["Location"]).path, "/login")
+        self.assertEqual(parse_qs(urlparse(response["Location"]).query)["error_code"], ["improperly_configured_sso"])
+
+    def test_oidc_issuer_initiation_rejects_email_outside_verified_domains(self) -> None:
+        self.user.email = "member@other.example"
+        self.user.save()
+        self.client.logout()
+
+        response = self._complete_oidc_login(self.user.email, issuer_initiated=True)
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(urlparse(response["Location"]).path, "/login")
+        self.assertNotIn("_auth_user_id", self.client.session)
 
     @parameterized.expand([("identical", ""), ("trailing_space", " ")])
     def test_a_replayed_authorization_code_is_rejected(self, _name: str, padding: str) -> None:
