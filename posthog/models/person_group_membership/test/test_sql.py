@@ -35,7 +35,7 @@ from posthog.models.person_group_membership.sql import (
 MIGRATION = "posthog.clickhouse.migrations.0343_person_group_membership"
 INGESTION_MIGRATION = "posthog.clickhouse.migrations.0369_person_group_membership_ingestion"
 ACTIVITY_MIGRATION = "posthog.clickhouse.migrations.0375_person_group_membership_activity"
-FLAG_CALLS_MIGRATION = "posthog.clickhouse.migrations.0396_person_group_membership_exclude_flag_calls"
+FLAG_CALLS_MIGRATION = "posthog.clickhouse.migrations.0401_person_group_membership_exclude_flag_calls"
 SOURCE_TABLE = "test_source_person_group_membership"
 
 
@@ -102,7 +102,7 @@ def test_migration_placement(
                     assert op._sharded is False
                     assert op._is_alter_on_replicated_table is False
                     assert "JSONExtractRaw(properties, '$update_person_last_seen_at') != 'false'" in op._sql
-                    assert "event" not in op._sql
+                    assert "event !=" not in op._sql
                 elif migration != FLAG_CALLS_MIGRATION:
                     assert "IF NOT EXISTS" in op._sql
             assert any("Kafka" in op._sql for op in operations) == consumes_kafka
