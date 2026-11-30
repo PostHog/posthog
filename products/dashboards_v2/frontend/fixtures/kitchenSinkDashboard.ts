@@ -531,13 +531,13 @@ export const kitchenSinkDashboard: Dashboard = {
                 ]),
                 tile('mk-trend', 0, 8, 16, 16, chart('Ad clicks and signups', SQL.clicksAndSignups, { type: 'combo' })),
                 tile('mk-funnel', 16, 8, 8, 16, chart('Click to signup', SQL.clicksAndSignups, { type: 'funnel' })),
-                tile('mk-share', 0, 24, 24, 6, chart('Clicks by network', SQL.clicksAndSignups, { type: 'proportion' })),
-                section('mk-google', 0, 30, 12, 'Google Ads', [
+                tile('mk-share', 0, 24, 24, 8, chart('Clicks by network', SQL.clicksAndSignups, { type: 'proportion' })),
+                section('mk-google', 0, 32, 12, 'Google Ads', [
                     ...metricRow('mk-g', 0, 12, [metric('Clicks', SQL.googleClicks), metric('Visitors', SQL.googleVisitors)]),
                     tile('mk-g-bar', 0, 8, 12, 8, chart('Campaigns', SQL.googleCampaigns, { type: 'bar-list' })),
                     tile('mk-g-slope', 0, 16, 12, 12, chart('Campaign change', SQL.googleCampaigns, { type: 'slope' })),
                 ]),
-                section('mk-meta', 12, 30, 12, 'Meta Ads', [
+                section('mk-meta', 12, 32, 12, 'Meta Ads', [
                     ...metricRow('mk-m', 0, 12, [metric('Clicks', SQL.metaClicks), metric('Visitors', SQL.metaVisitors)]),
                     tile('mk-m-bar', 0, 8, 12, 8, chart('Campaigns', SQL.metaCampaigns, { type: 'bar-list' })),
                     tile('mk-m-slope', 0, 16, 12, 12, chart('Campaign change', SQL.metaCampaigns, { type: 'slope' })),
@@ -564,7 +564,7 @@ export const kitchenSinkDashboard: Dashboard = {
                     tile('kind-pie', 0, 0, 8, 14, chart('Pie', SQL.devices, { type: 'pie' })),
                     tile('kind-bar-list', 8, 0, 8, 14, chart('Bar list', SQL.sources, { type: 'bar-list' })),
                     tile('kind-funnel', 16, 0, 8, 14, chart('Funnel', SQL.paths, { type: 'funnel' })),
-                    tile('kind-proportion', 0, 14, 24, 6, chart('Proportion bar', SQL.devices, { type: 'proportion' })),
+                    tile('kind-proportion', 0, 14, 24, 8, chart('Proportion bar', SQL.devices, { type: 'proportion' })),
                 ]),
                 section('kind-distribution', 0, 66, 24, 'Distribution and change', [
                     tile('kind-heatmap', 0, 0, 12, 14, chart('Heatmap', SQL.countries, { type: 'heatmap' })),

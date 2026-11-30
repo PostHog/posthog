@@ -8,6 +8,7 @@ import { ErrorBoundary, PANEL_ERROR_TAG } from '../core/ErrorBoundary'
 import { type ContentPanel } from '../core/panelSchema'
 import { HoldsLoad, PanelCrashed, PanelLoading, PanelMessage } from '../core/PanelView'
 import { useTileBackground } from '../core/tileBackground'
+import { type TileWarning, useTileWarning } from '../core/tileWarning'
 import {
     CLICK_NONE,
     type ChartClick,
@@ -42,18 +43,36 @@ function DefaultError({ message }: { message: string }): JSX.Element {
     return <PanelMessage problem="failedQuery" title="Couldn't run this query" description={message} />
 }
 
-function TargetFailures({ failures }: { failures: TargetFailure[] }): JSX.Element | null {
+// The tile's warning icon carries the whole message, which the error state cuts short.
+function QueryFailed({ message, children }: { message: string; children: JSX.Element }): JSX.Element {
+    const warning = useMemo(
+        () => ({ title: "Couldn't run this query", items: [{ label: 'Error', detail: message }] }),
+        [message]
+    )
+    useTileWarning(warning)
+    return children
+}
+
+function failureWarning(failures: TargetFailure[]): TileWarning | null {
     if (failures.length === 0) {
         return null
     }
+    return {
+        title: failures.length === 1 ? "1 query couldn't run" : `${failures.length} queries couldn't run`,
+        items: failures.map(({ refId, message }) => ({ label: `Query ${refId}`, detail: message })),
+    }
+}
+
+function TargetFailures({ failures }: { failures: TargetFailure[] }): JSX.Element | null {
+    const warning = useMemo(() => failureWarning(failures), [failures])
+    const shownByTile = useTileWarning(warning)
+    if (!warning || shownByTile) {
+        return null
+    }
     return (
-        <ul className="m-0 flex list-none flex-col gap-0.5 p-0 text-xs text-danger">
-            {failures.map(({ refId, message }) => (
-                <li key={refId} className="truncate" title={message}>
-                    {`Query ${refId} couldn't run. ${message}`}
-                </li>
-            ))}
-        </ul>
+        <p className="m-0 line-clamp-2 text-xs text-danger">
+            {warning.items.map(({ label, detail }) => `${label} couldn't run. ${detail}`).join(' ')}
+        </p>
     )
 }
 
@@ -206,7 +225,11 @@ function ChartData({
         return <Loading options={options} />
     }
     if (result.status === 'error') {
-        return <ErrorState message={result.message} options={options} />
+        return (
+            <QueryFailed message={result.message}>
+                <ErrorState message={result.message} options={options} />
+            </QueryFailed>
+        )
     }
     return (
         <div
