@@ -23,7 +23,6 @@
         // Standalone package with its own Oxlint config; excluded from the parent lint pass.
         "src/ingestion/pipelines/sessionreplay/ml-mirror-image-scrub-sidecar",
         "**/dev/**",
-        // Match ESLint's default file extensions and hidden-file exclusions.
         "**/.*",
         "**/*.mjs",
         "**/*.cjs",
