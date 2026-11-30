@@ -6,7 +6,7 @@ from collections import defaultdict
 from copy import deepcopy
 from dataclasses import asdict, replace
 from datetime import datetime
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Literal, cast
 from uuid import UUID
 
 from django.db import connections
@@ -345,6 +345,7 @@ class OfflineEvaluationReadService:
                     experiment_score=scores.get(experiment.id),
                     tags=tuple(ResourceTags.names(experiment)),
                     created_by=OfflineExperimentAuthor(
+                        type=cast(Literal["human", "service_account"], author.type),
                         id=author.id,
                         uuid=author.uuid,
                         distinct_id=author.distinct_id,

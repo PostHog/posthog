@@ -79,6 +79,7 @@ class OfflineResultCellQuery:
 
 @frozen
 class OfflineExperimentAuthor:
+    type: Literal["human", "service_account"]
     id: int
     uuid: UUID
     distinct_id: str | None
