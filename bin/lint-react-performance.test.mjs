@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
+const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')))
 const script = join(dirname(fileURLToPath(import.meta.url)), 'lint-react-performance.mjs')
 
 for (const [name, source, expected] of [
@@ -19,7 +20,7 @@ for (const [name, source, expected] of [
     test(name, () => {
         const root = mkdtempSync(join(tmpdir(), 'react-performance-'))
         try {
-            execFileSync('git', ['init', '--quiet', root])
+            execFileSync('git', ['init', '--quiet', root], { env })
             writeFileSync(
                 join(root, 'package.json'),
                 JSON.stringify({ name: 'performance-test', private: true, dependencies: { react: '18.3.1' } })
@@ -33,6 +34,7 @@ for (const [name, source, expected] of [
             const result = spawnSync(process.execPath, [script, 'frontend/src/changed.tsx'], {
                 cwd: root,
                 encoding: 'utf8',
+                env,
             })
             assert.equal(result.status, expected, result.stdout + result.stderr)
             assert.doesNotMatch(result.stdout + result.stderr, /untouched\.tsx/)
