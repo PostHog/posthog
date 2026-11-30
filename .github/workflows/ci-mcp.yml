@@ -831,6 +831,7 @@ jobs:
             # migrations, and let migrate_clickhouse apply only what it lacks. The hourly master run
             # migrates from scratch, proves a restore of the result reproduces it, and publishes it;
             # PR runs only download it. Any miss or error falls back to the full migrate.
+            # TEMPORARY verification commit, reverted before merge: build and verify on the PR, never publish.
             - name: Fingerprint ClickHouse migrations
               id: ch-fingerprint
               if: github.event_name == 'pull_request' || github.event_name == 'schedule'
@@ -854,7 +855,7 @@ jobs:
               id: ch-cache
               # A scheduled master run supplies the artifact; PR runs cannot publish into that run.
               # The scheduled run itself migrates from scratch to refresh the snapshot.
-              if: steps.ch-fingerprint.outputs.digest != '' && github.event_name != 'schedule'
+              if: false
               timeout-minutes: 4
               continue-on-error: true
               env:
@@ -899,7 +900,6 @@ jobs:
               id: ch-before
               if: >-
                   steps.ch-fingerprint.outputs.digest != ''
-                  && github.event_name == 'schedule' && github.ref == 'refs/heads/master'
               continue-on-error: true
               run: python .github/scripts/clickhouse_schema_cache.py --database default snapshot --out .ci-clickhouse-schema/before.tsv
 
