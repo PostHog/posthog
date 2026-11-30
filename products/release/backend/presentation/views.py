@@ -280,6 +280,7 @@ class ReleaseViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     )
     def partial_update(self, request: TypedRequest[dict[str, Any]], pk: UUID, **kwargs) -> Response:
         """Change the name, description, owner or linked flags, broadcasts, surveys and insights of a release."""
+        before = self._summary_before_rename(pk) if "name" in request.validated_data else None
         try:
             dto = api.update(self.team_id, pk, request.validated_data, self._lookups)
         except api.ReleaseNotFoundError:
@@ -294,7 +295,26 @@ class ReleaseViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                     )
                 }
             )
+        if before is not None and before.name != dto.name:
+            report_user_action(
+                request.user,
+                "release renamed",
+                {
+                    "release_id": str(pk),
+                    "was_auto_named": before.auto_named,
+                    "feature_flag_count": len(dto.feature_flag_ids),
+                },
+                team=self.team,
+                organization=self.organization,
+                request=request,
+            )
         return Response(ReleaseSerializer(dto).data)
+
+    def _summary_before_rename(self, pk: UUID) -> contracts.ReleaseSummary | None:
+        try:
+            return api.get_summary(self.team_id, pk)
+        except api.ReleaseNotFoundError:
+            return None
 
     @validated_request(
         query_serializer=BroadcastSearchQuerySerializer,

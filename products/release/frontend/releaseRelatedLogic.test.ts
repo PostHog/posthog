@@ -2,6 +2,7 @@ import { expectLogic } from 'kea-test-utils'
 
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import posthog from 'lib/posthog-typed'
 
 import { initKeaTests } from '~/test/init'
 
@@ -124,5 +125,35 @@ describe('releaseRelatedLogic', () => {
         expect(mockedSurveysCreate).toHaveBeenCalledTimes(1)
         expect(mockedPartialUpdate).toHaveBeenCalledWith(expect.any(String), 'r1', { survey_ids: ['s1', 's2'] })
         expect(logic.values.creatingSurvey).toBe(false)
+    })
+    it.each([
+        ["counts an accepted suggestion that uses this release's flags", 'found' as const],
+        ['counts an accepted suggestion matched only by name', 'maybe' as const],
+    ])('%s', async (_name, group) => {
+        const capture = jest.mocked(posthog.capture)
+        capture.mockClear()
+
+        logic.actions.linkRelated('r1', 'survey', 's2', group)
+        await expectLogic(releaseLogic).toFinishAllListeners()
+
+        expect(mockedPartialUpdate).toHaveBeenCalledWith(expect.any(String), 'r1', { survey_ids: ['s1', 's2'] })
+        expect(capture.mock.calls.filter(([event]) => event === 'release suggestion accepted')).toEqual([
+            ['release suggestion accepted', { release_id: 'r1', kind: 'survey', group }],
+        ])
+    })
+
+    it('counts a dismissed suggestion without linking anything', async () => {
+        const capture = jest.mocked(posthog.capture)
+        capture.mockClear()
+        mockedPartialUpdate.mockClear()
+
+        logic.actions.dismissSuggestion('r1', 'survey:s2', 'survey', 'maybe')
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(mockedPartialUpdate).not.toHaveBeenCalled()
+        expect(logic.values.dismissed['r1:survey:s2']).toBe(true)
+        expect(capture.mock.calls.filter(([event]) => event === 'release suggestion dismissed')).toEqual([
+            ['release suggestion dismissed', { release_id: 'r1', kind: 'survey', group: 'maybe' }],
+        ])
     })
 })

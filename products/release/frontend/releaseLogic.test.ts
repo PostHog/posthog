@@ -241,4 +241,38 @@ describe('releaseLogic', () => {
         }
         expect(capture.mock.calls.filter(([event]) => event === 'release broadcasts auto linked')).toEqual(events)
     })
+
+    it.each([
+        ['counts an accepted suggestion with the group it came from', 'maybe' as const, [{ group: 'maybe' }]],
+        ['counts nothing when the same link comes from search', undefined, []],
+    ])('%s', async (_name, suggestionGroup, expected) => {
+        const capture = jest.mocked(posthog.capture)
+        capture.mockClear()
+        const release = {
+            id: 'r1',
+            name: 'Quiet theme',
+            feature_flag_ids: [],
+            broadcast_ids: [],
+            broadcasts: [],
+            has_hidden_flags: false,
+            created_at: '2026-11-01T00:00:00Z',
+        }
+        mockedReleasesList.mockResolvedValue({ results: [release], count: 1, next: null } as never)
+        mockedPartialUpdate.mockReset()
+        mockedPartialUpdate.mockImplementation(async (_project, _id, changes) => ({ ...release, ...changes }) as never)
+        featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.RELEASE_OBJECTS], {
+            [FEATURE_FLAGS.RELEASE_OBJECTS]: true,
+        })
+        const logic = releaseLogic()
+        logic.mount()
+        await expectLogic(logic).toFinishAllListeners()
+
+        logic.actions.addLink('r1', { key: 'flag:7', kind: 'flag', id: '7', label: 'quiet-theme' }, suggestionGroup)
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(mockedPartialUpdate).toHaveBeenCalledWith(expect.any(String), 'r1', { feature_flag_ids: [7] })
+        expect(capture.mock.calls.filter(([event]) => event === 'release suggestion accepted')).toEqual(
+            expected.map(({ group }) => ['release suggestion accepted', { release_id: 'r1', kind: 'flag', group }])
+        )
+    })
 })

@@ -4,6 +4,7 @@ import { router } from 'kea-router'
 
 import api from 'lib/api'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
+import posthog from 'lib/posthog-typed'
 import { hogql } from 'lib/utils/hogql'
 import { urls } from 'scenes/urls'
 
@@ -12,7 +13,7 @@ import { surveysCreate, surveysList } from 'products/surveys/frontend/generated/
 import type { SurveyApi } from 'products/surveys/frontend/generated/api.schemas'
 
 import type { ReleaseDTOApi } from './generated/api.schemas'
-import { releaseLogic } from './releaseLogic'
+import { type SuggestionGroup, releaseLogic } from './releaseLogic'
 import {
     INSIGHT_COLUMNS,
     RelatedInsight,
@@ -71,8 +72,9 @@ interface ReleaseRelatedLogicActions {
     linkRelated: (
         releaseId: string,
         kind: RelatedKind,
-        id: string
-    ) => { releaseId: string; kind: RelatedKind; id: string }
+        id: string,
+        suggestionGroup?: SuggestionGroup
+    ) => { releaseId: string; kind: RelatedKind; id: string; suggestionGroup?: SuggestionGroup }
     unlinkRelated: (
         releaseId: string,
         kind: RelatedKind,
@@ -81,7 +83,12 @@ interface ReleaseRelatedLogicActions {
     searchRelated: (query: string) => string
     searchRelatedSuccess: (relatedSearch: RelatedSearch) => { relatedSearch: RelatedSearch }
     searchRelatedFailure: (error: string) => { error: string }
-    dismissSuggestion: (releaseId: string, key: string) => { releaseId: string; key: string }
+    dismissSuggestion: (
+        releaseId: string,
+        key: string,
+        kind: RelatedKind | 'flag' | 'broadcast',
+        group: SuggestionGroup
+    ) => { releaseId: string; key: string; kind: RelatedKind | 'flag' | 'broadcast'; group: SuggestionGroup }
     createReleaseSurvey: (row: ReleaseRow) => { row: ReleaseRow }
     createReleaseSurveyDone: () => { done: true }
     rememberLinked: (
@@ -114,9 +121,19 @@ export const releaseRelatedLogic = kea<releaseRelatedLogicType>([
         values: [releaseLogic, ['currentProjectId', 'releases']],
     })),
     actions({
-        linkRelated: (releaseId: string, kind: RelatedKind, id: string) => ({ releaseId, kind, id }),
+        linkRelated: (releaseId: string, kind: RelatedKind, id: string, suggestionGroup?: SuggestionGroup) => ({
+            releaseId,
+            kind,
+            id,
+            suggestionGroup,
+        }),
         unlinkRelated: (releaseId: string, kind: RelatedKind, id: string) => ({ releaseId, kind, id }),
-        dismissSuggestion: (releaseId: string, key: string) => ({ releaseId, key }),
+        dismissSuggestion: (
+            releaseId: string,
+            key: string,
+            kind: RelatedKind | 'flag' | 'broadcast',
+            group: SuggestionGroup
+        ) => ({ releaseId, key, kind, group }),
         createReleaseSurvey: (row: ReleaseRow) => ({ row }),
         createReleaseSurveyDone: () => ({ done: true as const }),
         rememberLinked: (surveys: RelatedSurvey[], insights: RelatedInsight[]) => ({ surveys, insights }),
@@ -303,6 +320,9 @@ export const releaseRelatedLogic = kea<releaseRelatedLogicType>([
         ],
     }),
     listeners(({ actions, values, cache }) => ({
+        dismissSuggestion: ({ releaseId, kind, group }) => {
+            posthog.capture('release suggestion dismissed', { release_id: releaseId, kind, group })
+        },
         createReleaseSurvey: async ({ row }) => {
             if (cache.creatingSurvey) {
                 return
@@ -348,10 +368,17 @@ export const releaseRelatedLogic = kea<releaseRelatedLogicType>([
                 actions.createReleaseSurveyDone()
             }
         },
-        linkRelated: ({ releaseId, kind, id }) => {
+        linkRelated: ({ releaseId, kind, id, suggestionGroup }) => {
             const release = values.releases.find((item) => item.id === releaseId)
             if (!release) {
                 return
+            }
+            if (suggestionGroup) {
+                posthog.capture('release suggestion accepted', {
+                    release_id: releaseId,
+                    kind,
+                    group: suggestionGroup,
+                })
             }
             const field = kind === 'survey' ? 'survey_ids' : 'insight_ids'
             const current = (release[field] ?? []) as (string | number)[]

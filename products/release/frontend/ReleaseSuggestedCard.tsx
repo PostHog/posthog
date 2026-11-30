@@ -1,10 +1,11 @@
 import { useActions, useValues } from 'kea'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { IconX } from '@posthog/icons'
 import { Button, Card, CardContent, CardDescription, CardHeader, CardTitle, Skeleton, Text } from '@posthog/quill'
 
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
+import posthog from 'lib/posthog-typed'
 import { urls } from 'scenes/urls'
 
 import { iconForType } from '~/layout/panel-layout/ProjectTree/defaultTree'
@@ -19,6 +20,7 @@ const GROUP_LIMIT = 3
 
 interface Suggestion {
     key: string
+    kind: 'flag' | 'broadcast' | 'survey' | 'insight'
     icon: 'feature_flag' | 'broadcasts' | 'survey' | 'insight/trends'
     label: string
     reason: string
@@ -80,7 +82,7 @@ function Group({
 }: {
     title: string
     items: Suggestion[]
-    onDismiss: (key: string) => void
+    onDismiss: (item: Suggestion) => void
     dataAttr: string
 }): JSX.Element | null {
     const [visible, setVisible] = useState(GROUP_LIMIT)
@@ -93,7 +95,7 @@ function Group({
                 {`${title} · ${items.length}`}
             </Text>
             {items.slice(0, visible).map((item) => (
-                <SuggestionRow key={item.key} item={item} onDismiss={() => onDismiss(item.key)} />
+                <SuggestionRow key={item.key} item={item} onDismiss={() => onDismiss(item)} />
             ))}
             <div className="px-2">
                 <ReleaseShowMore
@@ -124,10 +126,6 @@ export function ReleaseSuggestedCard({ row }: { row: ReleaseRow }): JSX.Element 
         loadRelatedSuggestions(row)
     }, [row.id, row.name, flagKeys, canEditReleases])
 
-    if (!canEditReleases) {
-        return null
-    }
-
     const related = relatedByRelease[row.id]
     const linked = linkedKeys(row, related)
     const visible = (key: string): boolean => !dismissed[`${row.id}:${key}`] && !linked.has(key)
@@ -136,6 +134,7 @@ export function ReleaseSuggestedCard({ row }: { row: ReleaseRow }): JSX.Element 
         relatedSuggestions?.releaseId === row.id
             ? relatedSuggestions.items.map((item) => ({
                   key: item.key,
+                  kind: item.kind,
                   icon: item.kind === 'survey' ? 'survey' : 'insight/trends',
                   label: item.label,
                   reason: item.reason,
@@ -146,15 +145,16 @@ export function ReleaseSuggestedCard({ row }: { row: ReleaseRow }): JSX.Element 
                           : insightsById[Number(item.id)]
                             ? urls.insightView(insightsById[Number(item.id)].shortId as never)
                             : undefined,
-                  add: () => linkRelated(row.id, item.kind, item.id),
+                  add: () => linkRelated(row.id, item.kind, item.id, item.detected ? 'found' : 'maybe'),
               }))
             : []
     const linkItems: Suggestion[] = (linkSuggestionsFor === linkSuggestionsKey(row) ? loaded : []).map((candidate) => ({
         key: candidate.key,
+        kind: candidate.kind,
         icon: candidate.kind === 'flag' ? 'feature_flag' : 'broadcasts',
         label: candidate.label,
         reason: 'Name matches this release',
-        add: () => addLink(row.id, candidate),
+        add: () => addLink(row.id, candidate, 'maybe'),
     }))
 
     const found = relatedItems.filter((item) => item.detected && visible(item.key))
@@ -163,7 +163,23 @@ export function ReleaseSuggestedCard({ row }: { row: ReleaseRow }): JSX.Element 
 
     const failed = relatedSuggestions?.releaseId === row.id && relatedSuggestions.failed
 
-    if (!loading && !found.length && !maybe.length && !failed) {
+    const foundCount = found.length
+    const maybeCount = maybe.length
+    const shownRef = useRef<string | null>(null)
+    useEffect(() => {
+        const key = `${row.id}:${foundCount}:${maybeCount}`
+        if (!canEditReleases || loading || (!foundCount && !maybeCount) || shownRef.current === key) {
+            return
+        }
+        shownRef.current = key
+        posthog.capture('release suggestions shown', {
+            release_id: row.id,
+            found_count: foundCount,
+            maybe_count: maybeCount,
+        })
+    }, [row.id, foundCount, maybeCount, loading, canEditReleases])
+
+    if (!canEditReleases || (!loading && !found.length && !maybe.length && !failed)) {
         return null
     }
 
@@ -185,14 +201,14 @@ export function ReleaseSuggestedCard({ row }: { row: ReleaseRow }): JSX.Element 
                             key={`found-${row.id}`}
                             title="Uses this release's flags"
                             items={found}
-                            onDismiss={(key) => dismissSuggestion(row.id, key)}
+                            onDismiss={(item) => dismissSuggestion(row.id, item.key, item.kind, 'found')}
                             dataAttr="release-suggested-found"
                         />
                         <Group
                             key={`maybe-${row.id}`}
                             title="Similar name"
                             items={maybe}
-                            onDismiss={(key) => dismissSuggestion(row.id, key)}
+                            onDismiss={(item) => dismissSuggestion(row.id, item.key, item.kind, 'maybe')}
                             dataAttr="release-suggested-maybe"
                         />
                         {failed && (

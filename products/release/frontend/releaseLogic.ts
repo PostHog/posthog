@@ -187,10 +187,16 @@ interface ReleaseLogicActions {
     loadLinkSuggestions: (releaseId: string) => string
     loadLinkSuggestionsSuccess: (linkSuggestions: LinkCandidate[]) => { linkSuggestions: LinkCandidate[] }
     loadLinkSuggestionsFailure: (error: string) => { error: string }
-    addLink: (id: string, candidate: LinkCandidate) => { id: string; candidate: LinkCandidate }
+    addLink: (
+        id: string,
+        candidate: LinkCandidate,
+        suggestionGroup?: SuggestionGroup
+    ) => { id: string; candidate: LinkCandidate; suggestionGroup?: SuggestionGroup }
 }
 
 type releaseLogicType = MakeLogicType<ReleaseLogicValues, ReleaseLogicActions, { id?: string }>
+
+export type SuggestionGroup = 'found' | 'maybe'
 
 export interface ReleaseUsageEvent {
     event:
@@ -361,7 +367,11 @@ export const releaseLogic = kea<releaseLogicType>([
         unlinkFlag: (id: string, flagId: number) => ({ id, flagId }),
         linkBroadcast: (id: string, broadcastId: string) => ({ id, broadcastId }),
         autoLinkBroadcasts: (id: string) => ({ id }),
-        addLink: (id: string, candidate: LinkCandidate) => ({ id, candidate }),
+        addLink: (id: string, candidate: LinkCandidate, suggestionGroup?: SuggestionGroup) => ({
+            id,
+            candidate,
+            suggestionGroup,
+        }),
         unlinkBroadcast: (id: string, broadcastId: string) => ({ id, broadcastId }),
     }),
     loaders(({ values, actions }) => ({
@@ -1084,7 +1094,14 @@ export const releaseLogic = kea<releaseLogicType>([
                 )
             }
         },
-        addLink: ({ id, candidate }) => {
+        addLink: ({ id, candidate, suggestionGroup }) => {
+            if (suggestionGroup) {
+                posthog.capture('release suggestion accepted', {
+                    release_id: id,
+                    kind: candidate.kind,
+                    group: suggestionGroup,
+                })
+            }
             if (candidate.kind === 'flag') {
                 actions.linkFlag(id, Number(candidate.id))
             } else {
