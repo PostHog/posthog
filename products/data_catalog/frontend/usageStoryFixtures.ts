@@ -1,4 +1,6 @@
-import type { UsageSnapshotApi } from './generated/api.schemas'
+import type { MockResolverInfo } from '~/mocks/utils'
+
+import type { SuggestedMetricApi, SuggestedMetricsPageApi, UsageSnapshotApi } from './generated/api.schemas'
 
 const MORE_METRICS = [
     'Activation rate',
@@ -239,4 +241,103 @@ export const USAGE_STORY_METRICS = {
         })),
     ],
     next: null,
+}
+
+const SUGGESTION_DEFAULTS = {
+    measure: null,
+    measures: 1,
+    outcome: 'uncovered' as const,
+    matched_metric_id: null,
+    complexity: 2,
+    priority: 0,
+    charts: [],
+    other_charts: 0,
+    surfaces: [],
+    agents: null,
+}
+
+// The scan ranks the rows, so the fixture lists them in rank order.
+export const SUGGESTED_METRICS: SuggestedMetricApi[] = [
+    {
+        ...SUGGESTION_DEFAULTS,
+        key: 'proposal-purchase_revenue',
+        name: 'purchase_revenue',
+        description: 'Total purchase amount across all customers.',
+        sql: "SELECT sum(properties.amount) FROM events WHERE event = 'purchase'",
+        measures: 2,
+        people: 14,
+        views: 40,
+        built: 212,
+        charts: [
+            {
+                insight_short_id: 'abc123',
+                insight_name: 'Revenue this month',
+                dashboard_id: 7,
+                dashboard_name: 'Company KPIs',
+                people: 9,
+            },
+            {
+                insight_short_id: 'def456',
+                insight_name: 'Purchases by plan',
+                dashboard_id: null,
+                dashboard_name: null,
+                people: 3,
+            },
+        ],
+        other_charts: 2,
+        surfaces: [{ product: 'sql_editor', people: 2, runs: 9 }],
+        agents: { people: 6, sessions: 11, runs: 31 },
+    },
+    {
+        ...SUGGESTION_DEFAULTS,
+        key: 'digest-slice',
+        name: null,
+        measure: "count() on events where event = 'signup' and properties.plan = 'pro'",
+        description: '',
+        sql: "SELECT count() FROM events WHERE event = 'signup' AND properties.plan = 'pro'",
+        outcome: 'slice',
+        matched_metric_id: 'metric-1',
+        people: 6,
+        views: 3,
+        built: 40,
+    },
+    ...MORE_DRAFTED_MEASURES.map(({ name, description, definition }, index) => ({
+        ...SUGGESTION_DEFAULTS,
+        key: `proposal-${name}`,
+        name,
+        description,
+        sql: definition,
+        people: 5,
+        views: 3,
+        built: 30 - index,
+    })),
+    {
+        ...SUGGESTION_DEFAULTS,
+        key: 'proposal-trial_starts',
+        name: 'trial_starts',
+        description: 'How many teams start a trial.',
+        sql: "SELECT count() FROM events WHERE event = 'trial started'",
+        people: 1,
+        views: 40,
+        built: 3,
+        agents: { people: 1, sessions: 1, runs: 3 },
+    },
+]
+
+/** Answers the suggested metrics endpoint the way the server does: the rows that match the search, one page at a time. */
+export function suggestedMetricsPage({ request }: MockResolverInfo): SuggestedMetricsPageApi {
+    const params = new URL(request.url).searchParams
+    const search = (params.get('search') ?? '').toLowerCase()
+    const matching = SUGGESTED_METRICS.filter((row) =>
+        [row.name, row.measure, row.description].some((text) => text?.toLowerCase().includes(search))
+    )
+    const offset = Number(params.get('offset') ?? 0)
+    return {
+        window_start: USAGE_SNAPSHOT.window_start,
+        window_end: USAGE_SNAPSHOT.window_end,
+        computed_at: USAGE_SNAPSHOT.computed_at,
+        count: matching.length,
+        results: matching.slice(offset, offset + Number(params.get('limit') ?? matching.length)),
+        failure_reason: null,
+    }
 }

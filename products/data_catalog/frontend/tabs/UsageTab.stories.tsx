@@ -2,7 +2,12 @@ import type { Meta, StoryObj } from '@storybook/react'
 
 import { useStorybookMocks } from '~/mocks/browser'
 
-import { PARTLY_FAILED_USAGE_SNAPSHOT, USAGE_SNAPSHOT, USAGE_STORY_METRICS } from '../usageStoryFixtures'
+import {
+    PARTLY_FAILED_USAGE_SNAPSHOT,
+    USAGE_SNAPSHOT,
+    USAGE_STORY_METRICS,
+    suggestedMetricsPage,
+} from '../usageStoryFixtures'
 import { UsageTab } from './UsageTab'
 
 interface StoryProps {
@@ -22,6 +27,9 @@ const meta: Meta<StoryProps> = {
                 '/api/projects/:team_id/data_catalog/usage/': hasScan ? [snapshot] : [],
                 '/api/projects/:team_id/data_catalog/usage/latest/': hasScan
                     ? snapshot
+                    : () => [404, { detail: 'No usage scan has finished for this project yet.' }],
+                '/api/projects/:team_id/data_catalog/usage/suggested_metrics/': hasScan
+                    ? suggestedMetricsPage
                     : () => [404, { detail: 'No usage scan has finished for this project yet.' }],
             },
         })

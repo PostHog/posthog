@@ -8,11 +8,14 @@ import { QuillSuggestionsBanner } from 'products/warehouse_suggestions/frontend/
 import { warehouseSuggestionsLogic } from 'products/warehouse_suggestions/frontend/warehouseSuggestionsLogic'
 
 import { CatalogToReviewList } from './CatalogToReviewList'
-import { usageLogic } from './usageLogic'
+import { suggestedMetricsLogic } from './suggestedMetricsLogic'
 
 interface SuggestedMetricsProps {
     suggestedMetricCount: number
 }
+
+// The Overview shows only the count, so one row is enough.
+const OVERVIEW_SUGGESTIONS = { listKey: 'overview', pageSize: 1 }
 
 function CatalogToReviewWithSuggestions({ suggestedMetricCount }: SuggestedMetricsProps): JSX.Element | null {
     const { stripState } = useValues(warehouseSuggestionsLogic)
@@ -40,15 +43,15 @@ function CatalogToReviewRows({ suggestedMetricCount }: SuggestedMetricsProps): J
 }
 
 function CatalogToReviewWithSuggestedMetrics(): JSX.Element | null {
-    const { proposedRows } = useValues(usageLogic)
+    const { count } = useValues(suggestedMetricsLogic(OVERVIEW_SUGGESTIONS))
 
-    return <CatalogToReviewRows suggestedMetricCount={proposedRows.length} />
+    return <CatalogToReviewRows suggestedMetricCount={count} />
 }
 
 export function CatalogToReview(): JSX.Element | null {
     const { featureFlags } = useValues(featureFlagLogic)
 
-    // The usage logic loads the latest scan when it mounts, so it mounts only when the usage flag is on.
+    // The suggestions logic loads the list when it mounts, so it mounts only when the usage flag is on.
     if (!featureFlags[FEATURE_FLAGS.DATA_CATALOG_USAGE]) {
         return <CatalogToReviewRows suggestedMetricCount={0} />
     }

@@ -14,7 +14,6 @@ import type {
     UsageSnapshotSummaryApi,
 } from './generated/api.schemas'
 import { MetricsLoadState, metricsLogic } from './metricsLogic'
-import { ProposedRow, buildProposedRows } from './proposedRows'
 import { SourceRow, buildSourceRows, describeTopicSessions } from './usageRows'
 
 // A scan takes minutes to hours, so a slow poll is enough to show its results without a refresh.
@@ -50,7 +49,6 @@ export interface usageLogicValues {
     metricNames: Record<string, string>
     metricsById: Record<string, DataCatalogMetricApi>
     newestScan: UsageSnapshotSummaryApi | null
-    proposedRows: ProposedRow[]
     recomputeDisabledReason: string | null
     recomputed: UsageSnapshotSummaryApi | null
     recomputedLoading: boolean
@@ -131,7 +129,6 @@ export interface usageLogicMeta {
         hiddenTopicsMessage: (latest: LatestScan) => string | null
         topicsEmptyMessage: (hiddenTopicsMessage: string | null) => string
         metricsById: (allMetrics: DataCatalogMetricApi[]) => Record<string, DataCatalogMetricApi>
-        proposedRows: (latest: LatestScan) => ProposedRow[]
         topicSessionsSummary: (latest: LatestScan) => string | null
         failureReasons: (latest: LatestScan) => Partial<Record<UsageSectionEnumApi, string>>
     }
@@ -248,11 +245,6 @@ export const usageLogic = kea<usageLogicType>([
             (s) => [s.allMetrics],
             (allMetrics: DataCatalogMetricApi[]): Record<string, DataCatalogMetricApi> =>
                 Object.fromEntries(allMetrics.map((metric) => [metric.id, metric])),
-        ],
-        proposedRows: [
-            (s) => [s.latest],
-            (latest: LatestScan): ProposedRow[] =>
-                latest && latest !== 'none' ? buildProposedRows(latest.payload) : [],
         ],
         topicSessionsSummary: [
             (s) => [s.latest],

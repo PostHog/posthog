@@ -12,7 +12,7 @@ import { AccessControlLevel, AccessControlResourceType } from '~/types'
 
 import { DataCatalogScene } from './DataCatalogScene'
 import { METRICS_INTRO_SEEN_KEY } from './metricsIntroLogic'
-import { USAGE_SNAPSHOT } from './usageStoryFixtures'
+import { USAGE_SNAPSHOT, suggestedMetricsPage } from './usageStoryFixtures'
 
 const nodes = [
     {
@@ -413,6 +413,7 @@ const usageScanParameters = {
             get: {
                 '/api/projects/:team_id/data_catalog/usage/': [USAGE_SNAPSHOT],
                 '/api/projects/:team_id/data_catalog/usage/latest/': USAGE_SNAPSHOT,
+                '/api/projects/:team_id/data_catalog/usage/suggested_metrics/': suggestedMetricsPage,
             },
         },
     },
