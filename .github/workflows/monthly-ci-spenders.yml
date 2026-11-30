@@ -1,0 +1,44 @@
+name: Monthly CI spenders
+
+on:
+    schedule:
+        - cron: '0 14 1 * *'
+    workflow_dispatch:
+        inputs:
+            dry_run:
+                description: 'Print the report blocks instead of posting to Slack'
+                type: boolean
+                default: true
+
+permissions:
+    contents: read
+
+jobs:
+    report:
+        runs-on: ubuntu-24.04
+        timeout-minutes: 12
+        if: >-
+            github.repository == 'PostHog/posthog' &&
+            (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master')
+        steps:
+            # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
+            - uses: actions/checkout@v6.0.2
+              with:
+                  sparse-checkout: |
+                      .github/scripts/monthly-ci-spenders.mjs
+                      .github/scripts/weekly-report-common.mjs
+                      .nvmrc
+                  sparse-checkout-cone-mode: false
+
+            # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
+            - uses: actions/setup-node@v6.2.0
+              with:
+                  node-version-file: .nvmrc
+
+            - name: Build and post monthly CI spenders
+              env:
+                  POSTHOG_PROJECT_ID: ${{ vars.ENG_ANALYTICS_PROJECT_ID }}
+                  POSTHOG_API_KEY: ${{ secrets.ENG_ANALYTICS_POSTHOG_API_KEY }}
+                  SLACK_BOT_TOKEN: ${{ secrets.SLACK_DEVEX_BOT_TOKEN }}
+                  DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+              run: node .github/scripts/monthly-ci-spenders.mjs

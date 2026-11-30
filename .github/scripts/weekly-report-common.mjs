@@ -1,6 +1,6 @@
-// Shared machinery for the weekly report scripts (weekly-flaky-report.mjs,
-// weekly-slow-tests-report.mjs, weekly-mcp-tool-health-report.mjs): PostHog API plumbing,
-// HogQL, repo path and owner resolution, Slack table cells, the Slack post, and the per-team
+// Shared machinery for the report scripts (weekly-flaky-report.mjs, weekly-slow-tests-report.mjs,
+// weekly-mcp-tool-health-report.mjs, monthly-ci-spenders.mjs): PostHog API plumbing, HogQL, repo
+// path and owner resolution, Slack table cells, Slack user lookup, the Slack post, and the per-team
 // delivery. Everything here reads the same environment every workflow sets, so each report owns
 // only its signal and its table.
 
@@ -201,6 +201,71 @@ export async function slackPermalink({ channel, ts }) {
         throw new Error(`Slack chat.getPermalink failed: ${data.error}`)
     }
     return data.permalink
+}
+
+async function defaultSlackFetch(apiPath) {
+    const res = await fetch(`https://slack.com/api/${apiPath}`, {
+        headers: { Authorization: `Bearer ${SLACK_BOT_TOKEN}` },
+        signal: AbortSignal.timeout(30_000),
+    })
+    const body = await res.text()
+    if (!res.ok) {
+        // The path can carry a commit author's email (lookupByEmail) - keep it out of logs.
+        throw new Error(`Slack ${apiPath.split('?')[0]} -> ${res.status}: ${body.slice(0, 200)}`)
+    }
+    return JSON.parse(body)
+}
+
+// Slack mention ids for the editors, cheapest lookup first: one directory page-march
+// matches GitHub logins against each member's Slack login field (which PostHog's profile
+// convention sets), then users.lookupByEmail covers the rest. Both need scopes the DevEx
+// bot may not have, so every miss degrades to a plain GitHub link, never a failed post.
+export async function resolveSlackUsers(editors, slackFetch = defaultSlackFetch) {
+    const bySlackLogin = new Map()
+    let cursor = ''
+    for (;;) {
+        const page = await slackFetch(`users.list${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`)
+        if (!page.ok) {
+            throw new Error(`Slack users.list failed: ${page.error}`)
+        }
+        for (const member of page.members || []) {
+            if (member.deleted) {
+                continue
+            }
+            // `login` is a custom profile field some workspaces set to the GitHub handle; `name`
+            // is Slack's built-in username. Either earns a mention if it matches a GitHub login.
+            for (const slackLogin of [member.profile?.login, member.name]) {
+                if (slackLogin && !bySlackLogin.has(slackLogin.toLowerCase())) {
+                    bySlackLogin.set(slackLogin.toLowerCase(), member.id)
+                }
+            }
+        }
+        cursor = page.response_metadata?.next_cursor || ''
+        if (!cursor) {
+            break
+        }
+    }
+    let emailLookupBroken = false
+    return Promise.all(
+        editors.map(async (editor) => {
+            const slackId = bySlackLogin.get(editor.login.toLowerCase())
+            if (slackId) {
+                return { ...editor, slackId }
+            }
+            if (!editor.email || emailLookupBroken) {
+                return { ...editor, slackId: null }
+            }
+            const byEmail = await slackFetch(`users.lookupByEmail?email=${encodeURIComponent(editor.email)}`)
+            if (!byEmail.ok) {
+                if (byEmail.error === 'missing_scope') {
+                    emailLookupBroken = true
+                    console.warn('Slack users.lookupByEmail missing_scope - remaining editors keep GitHub links')
+                }
+                return { ...editor, slackId: null }
+            }
+            return { ...editor, slackId: byEmail.user.id }
+        })
+    )
 }
 
 export const teamLabel = (owner) => owner.replace(/^team-/, '')
