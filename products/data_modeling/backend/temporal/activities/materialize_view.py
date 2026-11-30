@@ -432,12 +432,16 @@ class LiveFiles:
     sizes_by_relative_path: dict[str, int]
 
 
+def _logged_file_sizes(delta_table: deltalake.DeltaTable) -> dict[str, int]:
+    try:
+        sizes = delta_table._table.get_add_file_sizes()
+    except Exception:
+        return {}
+    return {path: size for path, size in sizes.items() if isinstance(size, int)}
+
+
 def live_files(delta_table: deltalake.DeltaTable) -> LiveFiles:
-    sizes = delta_table._table.get_add_file_sizes()
-    return LiveFiles(
-        uris=delta_table.file_uris(),
-        sizes_by_relative_path={path: size for path, size in sizes.items() if isinstance(size, int)},
-    )
+    return LiveFiles(uris=delta_table.file_uris(), sizes_by_relative_path=_logged_file_sizes(delta_table))
 
 
 @frozen

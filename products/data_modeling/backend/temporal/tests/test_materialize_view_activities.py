@@ -102,6 +102,7 @@ from products.data_modeling.backend.temporal.activities.materialize_view import 
     get_aws_storage_options,
     get_s3_client,
     hogql_table,
+    live_files,
 )
 from products.data_modeling.backend.temporal.activities.materialize_view_managed_warehouse import (
     ManagedWarehouseShadowEligibilityInputs,
@@ -1598,6 +1599,16 @@ class TestSucceedMaterializationActivity:
         )
         result = await activity_environment.run(succeed_materialization_activity, inputs)
         assert result.enrichment_needed is True
+
+
+def test_a_failed_size_lookup_leaves_the_files_without_sizes():
+    delta_table = unittest.mock.MagicMock()
+    delta_table.file_uris.return_value = ["s3://bucket/model/part-0.parquet"]
+    delta_table._table.get_add_file_sizes.side_effect = OSError("log read failed")
+
+    files = live_files(delta_table)
+
+    assert (files.uris, files.sizes_by_relative_path) == (["s3://bucket/model/part-0.parquet"], {})
 
 
 @pytest.mark.parametrize(
