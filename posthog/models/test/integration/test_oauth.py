@@ -128,6 +128,7 @@ class TestOauthIntegrationModel(BaseTest):
 
     @parameterized.expand(
         [
+            ("google-ads", {"consent", "select_account"}, "offline"),
             ("google-search-console", {"consent", "select_account"}, "offline"),
             ("bing-ads", {"select_account"}, None),
         ]
