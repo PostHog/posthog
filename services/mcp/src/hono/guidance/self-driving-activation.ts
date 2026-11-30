@@ -46,22 +46,47 @@ export async function fetchSelfDrivingSetupNotStarted(
     return status.success ? status.data.setup_state === SETUP_NOT_STARTED : undefined
 }
 
-// Mirrors EVAL_INTERACTION_ORIGIN in products/tasks/backend/constants.py. The eval harness runs the agent as a
-// sandboxed task, so its token and headers fail the customer-caller checks below. The caller can set this header
-// itself, which is safe only because the rule runs in development and test alone.
+// Mirrors EVAL_INTERACTION_ORIGIN in products/tasks/backend/constants.py. The eval harness runs the agent as a sandboxed task, so its token and headers fail the customer-caller checks below. Any caller can send this consumer header, so it counts only together with a sandbox task token, because token introspection reports `sandbox_task_id` only for a token that the server minted for a task run.
 const EVAL_HARNESS_CONSUMER = 'eval'
 
-function isCustomerCaller(state: ResolvedState): boolean {
+// The resolver checks the caller before it builds `ResolvedState`, so this holds only the fields that the check reads.
+export interface SelfDrivingGuidanceCaller extends Pick<
+    ResolvedState,
+    | 'aiConsentGiven'
+    | 'isImpersonated'
+    | 'suppressAnalytics'
+    | 'isTaskBound'
+    | 'sandboxTaskId'
+    | 'apiKeyScopes'
+    | 'oauthClientId'
+    | 'clientProfile'
+    | 'requestContext'
+> {}
+
+function isEvalHarnessRun(caller: SelfDrivingGuidanceCaller): boolean {
+    return caller.clientProfile.consumer === EVAL_HARNESS_CONSUMER && Boolean(caller.sandboxTaskId)
+}
+
+function isCustomerCaller(caller: SelfDrivingGuidanceCaller): boolean {
     return (
-        !state.isTaskBound &&
-        !state.sandboxTaskId &&
-        resolveScopePreset(state.apiKeyScopes) === 'user' &&
+        !caller.isTaskBound &&
+        !caller.sandboxTaskId &&
+        resolveScopePreset(caller.apiKeyScopes) === 'user' &&
         isCustomerAgentCaller({
-            mcpConsumer: state.clientProfile.consumer,
-            clientUserAgent: state.requestContext.clientUserAgent,
-            apiKeyScopes: state.apiKeyScopes,
-            oauthClientId: state.oauthClientId,
+            mcpConsumer: caller.clientProfile.consumer,
+            clientUserAgent: caller.requestContext.clientUserAgent,
+            apiKeyScopes: caller.apiKeyScopes,
+            oauthClientId: caller.oauthClientId,
         })
+    )
+}
+
+export function isSelfDrivingGuidanceCaller(caller: SelfDrivingGuidanceCaller): boolean {
+    return (
+        !caller.isImpersonated &&
+        !caller.suppressAnalytics &&
+        caller.aiConsentGiven === true &&
+        (isEvalHarnessRun(caller) || isCustomerCaller(caller))
     )
 }
 
@@ -70,10 +95,7 @@ function isEligibleCall(state: ResolvedState, call: GuidanceCall): boolean {
         (call.toolName === 'query-error-tracking-issues-list' ||
             (call.toolName === 'query-error-tracking-issue' && typeof call.args?.issueId === 'string')) &&
         !call.isError &&
-        !state.isImpersonated &&
-        !state.suppressAnalytics &&
-        state.aiConsentGiven === true &&
-        (state.clientProfile.consumer === EVAL_HARNESS_CONSUMER || isCustomerCaller(state)) &&
+        isSelfDrivingGuidanceCaller(state) &&
         typeof state.toolFeatureFlags?.[MCP_GUIDANCE_SELF_DRIVING_ACTIVATION_FLAG] === 'boolean' &&
         REQUIRED_TOOLS.every((name) => state.allTools.some((tool) => tool.name === name))
     )

@@ -23,6 +23,7 @@ import { MCP_GUIDANCE_SELF_DRIVING_ACTIVATION_FLAG } from '@/hono/guidance/rules
 import { MCP_GUIDANCE_REPLAY_VISION_FLAG, MCP_GUIDANCE_SQL_SCHEMA_FLAG } from '@/hono/guidance/rules/sql'
 import { withSelfDrivingStatusNotes } from '@/hono/guidance/self-driving-status-note'
 import { InstructionsBuilder } from '@/hono/instructions'
+import type { ResolvedState } from '@/hono/request-state-resolver'
 import { ToolCatalog } from '@/hono/tool-catalog'
 import { ToolExecutor } from '@/hono/tool-executor'
 import { getPostHogClient } from '@/lib/posthog'
@@ -45,6 +46,16 @@ function makeTool(name: string, handler: (args: unknown) => unknown): any {
 
 describe('ToolExecutor guidance notices', () => {
     let catalog: ToolCatalog
+
+    const evalHarnessRun: Partial<ResolvedState> = {
+        clientProfile: {
+            ...makeToolExecutorState([]).clientProfile,
+            consumer: 'eval',
+        } as ResolvedState['clientProfile'],
+        isTaskBound: true,
+        sandboxTaskId: 'synthetic-task',
+        apiKeyScopes: ['task:write', 'internal_run:read'],
+    }
 
     beforeAll(async () => {
         catalog = new ToolCatalog()
@@ -343,16 +354,44 @@ describe('ToolExecutor guidance notices', () => {
             nodeEnv: 'production',
             request: () => ({ setup_state: 'not_started' }),
         },
+        ...(
+            [
+                ['impersonated', { isImpersonated: true }, false],
+                ['suppressing analytics', { suppressAnalytics: true }, false],
+                ['without AI consent', { aiConsentGiven: false }, false],
+                ['task-bound', { isTaskBound: true }, false],
+                ['a sandbox task', { sandboxTaskId: 'synthetic-task' }, false],
+                ['an internal token', { apiKeyScopes: ['internal_run:read'] }, false],
+                ['a first-party assistant', { oauthClientId: 'N6UgOECSl98ag1xajxPphGApQXYEVvJIwzCXotKu' }, false],
+                [
+                    'an eval consumer header without a sandbox task token',
+                    { ...evalHarnessRun, sandboxTaskId: undefined },
+                    false,
+                ],
+                ['an eval harness run', evalHarnessRun, true],
+            ] satisfies [string, Partial<ResolvedState>, boolean][]
+        ).map(([callerKind, caller, eligible]) => ({
+            status: 'not_started',
+            mode: 'exec',
+            flag: true,
+            request: () => ({ setup_state: 'not_started' }),
+            callerKind,
+            caller,
+            eligible,
+        })),
     ] as const)(
-        'shows the Self-driving status note in $mode mode when the project is $status, the flag is $flag and NODE_ENV is $nodeEnv',
+        'shows the Self-driving status note in $mode mode when the project is $status, the flag is $flag, NODE_ENV is $nodeEnv and the caller is $callerKind',
         async ({ status, mode, flag, request, ...row }) => {
             const nodeEnv = 'nodeEnv' in row ? row.nodeEnv : 'test'
-            const expectNote = status === 'not_started' && flag && nodeEnv === 'test'
+            const eligible = 'eligible' in row ? row.eligible : true
+            const expectNote = status === 'not_started' && flag && nodeEnv === 'test' && eligible
             const issueTools = ['query-error-tracking-issues-list', 'query-error-tracking-issue']
             const baseTools = [...issueTools, 'self-driving-status-get'].map((name) => makeTool(name, () => ({})))
             const state = makeToolExecutorState(baseTools, {
                 useSingleExec: mode === 'exec',
+                aiConsentGiven: true,
                 toolFeatureFlags: { [MCP_GUIDANCE_SELF_DRIVING_ACTIVATION_FLAG]: flag },
+                ...('caller' in row ? row.caller : {}),
             })
             state.context.api.request = stubSelfDrivingRequests({ status: request }) as typeof state.context.api.request
             state.context.api.config = { baseUrl: 'https://example.com', apiToken: 'phx_test' } as any
@@ -368,7 +407,8 @@ describe('ToolExecutor guidance notices', () => {
                     makeGuidanceRedis(),
                     state.context,
                     state.toolFeatureFlags,
-                    baseTools
+                    baseTools,
+                    state
                 )
                 if (status === 'slow') {
                     await vi.runAllTimersAsync()
@@ -398,6 +438,7 @@ describe('ToolExecutor guidance notices', () => {
             ])
             expect(descriptions[0]).toContain(expectNote ? 'reports from agents on these issues' : 'Synthetic')
             expect(descriptions[1]).toContain(expectNote ? 'reports from agents on this issue' : 'Synthetic')
+            expect(inboxStatusReads(state.context.api.request) > 0).toBe(flag && nodeEnv === 'test' && eligible)
         }
     )
 })

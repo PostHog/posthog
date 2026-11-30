@@ -685,6 +685,7 @@ describe('Self-driving activation guidance', () => {
         ['an eval run without consent', { ...evalHarnessRun, aiConsentGiven: false }],
         ['an eval run without the experiment flag', { ...evalHarnessRun, toolFeatureFlags: {} }],
         ['an eval run without reports tools', { ...evalHarnessRun, allTools: [] }],
+        ['an eval consumer header without a sandbox task token', { ...evalHarnessRun, sandboxTaskId: undefined }],
     ] satisfies [string, Partial<ResolvedState>][])('does not fetch readiness for %s', async (_label, overrides) => {
         const state = activationState(overrides)
         expect(await new GuidanceEngine(makeGuidanceRedis()).evaluate(state, issueCall)).toBeUndefined()

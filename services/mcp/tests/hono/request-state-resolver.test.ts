@@ -11,6 +11,7 @@ const {
     mockGetApiKey,
     mockAnalyticsContext,
     mockDistinctId,
+    mockAiConsent,
     flagsBoundary,
     mockContextApi,
 } = vi.hoisted(() => ({
@@ -26,6 +27,7 @@ const {
     mockGetApiKey: vi.fn(),
     mockAnalyticsContext: { current: undefined as MCPAnalyticsContext | undefined },
     mockDistinctId: { current: 'distinct-id' },
+    mockAiConsent: { current: undefined as boolean | undefined },
     mockSessionStore: new Map<string, unknown>(),
     mockTokenStore: new Map<string, unknown>(),
     mockApiKey: {
@@ -174,7 +176,7 @@ vi.mock('@/hono/request-context', async () => {
                             setDefaultOrganizationAndProject: vi.fn(async () => {}),
                             getProjectId: vi.fn(async () => '1'),
                             getApiKey: mockGetApiKey,
-                            getAiConsentGiven: vi.fn(async () => undefined),
+                            getAiConsentGiven: vi.fn(async () => mockAiConsent.current),
                             getAvailableFeatures: vi.fn(async () => undefined),
                         },
                     }
@@ -257,6 +259,7 @@ describe('RequestStateResolver MCP client contexts', () => {
         mockPinned.last = undefined
         mockAnalyticsContext.current = undefined
         mockDistinctId.current = 'distinct-id'
+        mockAiConsent.current = undefined
         mockGetApiKey.mockReset().mockImplementation(async () => mockApiKey)
         mockApiKey.scopes = ['*']
         mockApiKey.scoped_organizations = []
@@ -912,6 +915,7 @@ describe('RequestStateResolver MCP client contexts', () => {
             .mockReturnValueOnce({ [MCP_GUIDANCE_SELF_DRIVING_ACTIVATION_FLAG]: true })
             .mockReturnValueOnce({ [MCP_GUIDANCE_SELF_DRIVING_ACTIVATION_FLAG]: true })
         mockContextApi.request.mockReset().mockImplementation(stubSelfDrivingRequests())
+        mockAiConsent.current = true
         const tools = ['query-error-tracking-issue', 'self-driving-status-get'].map((name) => ({
             name,
             description: `Synthetic ${name}`,

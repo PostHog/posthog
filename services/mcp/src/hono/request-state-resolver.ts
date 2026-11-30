@@ -45,6 +45,7 @@ import {
     MCP_TIME_SERIES_CHARTS_FLAG,
 } from './constants'
 import { GUIDANCE_RULE_FLAGS } from './guidance/rules'
+import type { SelfDrivingGuidanceCaller } from './guidance/self-driving-activation'
 import { withSelfDrivingStatusNotes } from './guidance/self-driving-status-note'
 import { MCP_INTENT_PROMPT_FLAG, resolveIntentPrompt } from './intent-prompt'
 import {
@@ -425,9 +426,20 @@ export class RequestStateResolver {
                 )
             )
         ).filter(isHeld)
+        const caller = {
+            apiKeyScopes,
+            isImpersonated: _apiKey?.is_impersonated === true,
+            suppressAnalytics: props.suppressAnalytics,
+            aiConsentGiven: aiConsentGiven ?? undefined,
+            oauthClientId: oauthClientId || undefined,
+            clientProfile,
+            requestContext,
+            sandboxTaskId: _apiKey?.sandbox_task_id,
+            isTaskBound: Boolean(props.taskId || props.taskOriginProduct),
+        } satisfies SelfDrivingGuidanceCaller
         // Every surface that shows a tool description reads it from `allTools`, so the note reaches tools mode and exec `info` and `search` alike.
         const [allTools, businessKnowledgeContent, metricCatalog] = await Promise.all([
-            withSelfDrivingStatusNotes(this.redis, context, toolFeatureFlags, filteredTools),
+            withSelfDrivingStatusNotes(this.redis, context, toolFeatureFlags, filteredTools, caller),
             filteredTools.some(({ name }) => BUSINESS_KNOWLEDGE_SEARCH_TOOLS.has(name))
                 ? timed('business_knowledge', () => this.resolveBusinessKnowledgeContent(context))
                 : undefined,
@@ -463,16 +475,10 @@ export class RequestStateResolver {
             interviewRecruitmentConfig,
             intentPrompt,
             interviewRecruitmentUnavailableReason,
-            apiKeyScopes,
-            isImpersonated: _apiKey?.is_impersonated === true,
-            suppressAnalytics: props.suppressAnalytics,
+            ...caller,
             analyticsContext: flagAnalyticsContext,
-            aiConsentGiven: aiConsentGiven ?? undefined,
             businessKnowledgeContent,
             metricCatalog,
-            oauthClientId: oauthClientId || undefined,
-            clientProfile,
-            requestContext,
             suppliedHandleHadNoSavedSelection: pinned?.hasSavedSelection === false,
             sessionContext,
             allTools,
@@ -481,9 +487,7 @@ export class RequestStateResolver {
             flagGatedTools,
             gatewayToolFilter: { tools, features, excludeTools },
             heldTools,
-            sandboxTaskId: _apiKey?.sandbox_task_id,
             supportsStepUp: _apiKey?.supports_step_up === true,
-            isTaskBound: Boolean(props.taskId || props.taskOriginProduct),
             gatewayToolsEnabled:
                 useSingleExec &&
                 !readOnly &&

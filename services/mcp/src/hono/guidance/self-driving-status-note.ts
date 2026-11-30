@@ -5,7 +5,11 @@ import type { Context, Tool, ZodObjectAny } from '@/tools/types'
 
 import type { RedisLike } from '../cache/RedisCache'
 import { MCP_GUIDANCE_SELF_DRIVING_ACTIVATION_FLAG } from './rules'
-import { fetchSelfDrivingSetupNotStarted } from './self-driving-activation'
+import {
+    fetchSelfDrivingSetupNotStarted,
+    isSelfDrivingGuidanceCaller,
+    type SelfDrivingGuidanceCaller,
+} from './self-driving-activation'
 
 const STATUS_TOOL = 'self-driving-status-get'
 const STATUS_TTL_SECONDS = 60
@@ -80,16 +84,19 @@ function withDescription(tool: Tool<ZodObjectAny>, description: string): Tool<Zo
 
 /**
  * Appends the Self-driving status note to the error tracking tool descriptions when the project has not started Self-driving setup.
+ * Only a caller that could get the activation notice gets the note, and the inbox status is read only for that caller.
  * The tools stay unchanged when the status is unknown, so a failed or slow lookup never adds the note.
  */
 export async function withSelfDrivingStatusNotes(
     redis: RedisLike,
     context: Context,
     flags: EvaluatedFlags | undefined,
-    tools: Tool<ZodObjectAny>[]
+    tools: Tool<ZodObjectAny>[],
+    caller: SelfDrivingGuidanceCaller
 ): Promise<Tool<ZodObjectAny>[]> {
     if (
         !isSelfDrivingStatusNoteEnabled(flags) ||
+        !isSelfDrivingGuidanceCaller(caller) ||
         !tools.some(({ name }) => name === STATUS_TOOL) ||
         !tools.some(({ name }) => STATUS_NOTES.has(name))
     ) {
