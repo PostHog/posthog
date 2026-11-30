@@ -9,6 +9,8 @@ import type { NoOptions } from '../../vizTypes'
 type Row = Record<string, unknown>
 type ColumnDef<T> = DataTableProps<T, unknown>['columns'][number]
 
+const PAGE_SIZE = 50
+
 const NUMBER = new Intl.NumberFormat()
 const PERCENT = new Intl.NumberFormat(undefined, { style: 'percent', maximumFractionDigits: 1 })
 
@@ -25,8 +27,11 @@ function numberColumn(key: string, header: string, format: Intl.NumberFormat): C
 
 function tableFromFrames(frames: DataFrame[]): { columns: ColumnDef<Row>[]; rows: Row[] } {
     const first = frames[0]
-    if (!first || !first.fields.some((field) => field.type === 'string')) {
-        const categories = categoriesFromFrames(frames).sort((a, b) => b.data[0] - a.data[0])
+    const hasField = (type: string): boolean => !!first?.fields.some((field) => field.type === type)
+    // Series results are summed per series. A query's own table, even one of only numbers, keeps its columns.
+    if (!first || (!hasField('string') && (hasField('time') || frames.length > 1))) {
+        // Every category, not only the largest a chart draws, so the shares add up to the whole.
+        const categories = categoriesFromFrames(frames, Infinity).sort((a, b) => b.data[0] - a.data[0])
         const total = categories.reduce((sum, category) => sum + category.data[0], 0)
         return {
             columns: [
@@ -72,5 +77,7 @@ function seriesHeader(frames: DataFrame[]): string {
 
 export function TableViz({ frames }: { frames: DataFrame[]; options: NoOptions }): JSX.Element {
     const { columns, rows } = useMemo(() => tableFromFrames(frames), [frames])
-    return <DataTable columns={columns} data={rows} size="sm" fullWidth className="min-h-0 flex-1" />
+    return (
+        <DataTable columns={columns} data={rows} size="sm" fullWidth pageSize={PAGE_SIZE} className="min-h-0 flex-1" />
+    )
 }
