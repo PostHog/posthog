@@ -69,9 +69,11 @@ function TargetFailures({ failures }: { failures: TargetFailure[] }): JSX.Elemen
     if (!warning || shownByTile) {
         return null
     }
+    const lines = warning.items.map(({ label, detail }) => `${label} couldn't run. ${detail}`)
+    // Clamped to keep the chart in view, so hovering shows every message in full.
     return (
-        <p className="m-0 line-clamp-2 text-xs text-danger">
-            {warning.items.map(({ label, detail }) => `${label} couldn't run. ${detail}`).join(' ')}
+        <p className="m-0 line-clamp-2 text-xs text-danger" title={lines.join('\n')}>
+            {lines.join(' ')}
         </p>
     )
 }

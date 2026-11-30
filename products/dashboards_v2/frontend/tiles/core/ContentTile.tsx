@@ -70,7 +70,10 @@ function WarningIcon({ warning }: { warning: TileWarning }): JSX.Element {
             >
                 <IconWarning />
             </PopoverTrigger>
-            <PopoverContent align="start" className="flex w-80 flex-col gap-2 p-3 text-xs">
+            <PopoverContent
+                align="start"
+                className="flex max-h-[min(24rem,var(--available-height))] w-80 flex-col gap-2 overflow-y-auto p-3 text-xs"
+            >
                 <span className="font-medium">{warning.title}</span>
                 <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
                     {warning.items.map(({ label, detail }) => (
