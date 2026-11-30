@@ -11,6 +11,11 @@ on:
     schedule:
         - cron: '17 9 * * 1'
     workflow_dispatch:
+        inputs:
+            post_to_slack:
+                description: 'Also post the counts to Slack'
+                type: boolean
+                default: false
     pull_request:
         paths:
             - '.github/workflows/ci-served-skills-upkeep.yml'
@@ -89,11 +94,12 @@ jobs:
                   } >> "$GITHUB_OUTPUT"
 
     # The Slack token stays off the runner that installs packages from PyPI: this job reads only the
-    # counts. A pull request run has an author who reads the run summary, so only the weekly run posts.
+    # counts. A pull request run has an author who reads the run summary, so it never posts. A manual run
+    # posts only when asked, to check the message without waiting for the weekly run.
     notify:
         name: Post the counts to Slack
         needs: report
-        if: github.event_name == 'schedule'
+        if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.post_to_slack)
         runs-on: ubuntu-24.04
         timeout-minutes: 5
         permissions: {}
