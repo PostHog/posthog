@@ -87,6 +87,8 @@ class CostExplorerEndpointConfig:
     # "items" only: string maps kept uncoerced and flattened under a prefix, as (member, prefix).
     label_members: tuple[tuple[str, str], ...] = ()
     detail_member: str | None = None
+    # "records" with a `detail_member`: the summary that totals the details, left out of each row.
+    summary_member: str | None = None
     # Records with no ID of their own get a `recommendation_key` hashed from their identifying fields.
     synthetic_key: bool = False
 
@@ -98,6 +100,8 @@ RESERVATION_SERVICES = (
     "Amazon ElastiCache",
     "Amazon Redshift",
 )
+
+SAVINGS_PLANS_TYPES = ("COMPUTE_SP", "EC2_INSTANCE_SP", "SAGEMAKER_SP", "DATABASE_SP")
 
 FORECAST_METRICS = (
     "AMORTIZED_COST",
@@ -276,6 +280,29 @@ AWS_COST_EXPLORER_ENDPOINTS: dict[str, CostExplorerEndpointConfig] = {
         },
         row_shape="records",
         detail_member="RecommendationDetails",
+        summary_member="RecommendationSummary",
+        synthetic_key=True,
+    ),
+    "savings_plans_purchase_recommendations": CostExplorerEndpointConfig(
+        name="savings_plans_purchase_recommendations",
+        operation="GetSavingsPlansPurchaseRecommendation",
+        granularity=None,
+        # A single recommendation object, not a list.
+        result_key="SavingsPlansPurchaseRecommendation",
+        primary_key=["recommendation_key"],
+        page_token_key="NextPageToken",
+        time_scope="snapshot",
+        slice_member="SavingsPlansType",
+        slice_values=SAVINGS_PLANS_TYPES,
+        static_payload={
+            "TermInYears": "ONE_YEAR",
+            "PaymentOption": "NO_UPFRONT",
+            "LookbackPeriodInDays": "THIRTY_DAYS",
+            "PageSize": 1000,
+        },
+        row_shape="records",
+        detail_member="SavingsPlansPurchaseRecommendationDetails",
+        summary_member="SavingsPlansPurchaseRecommendationSummary",
         synthetic_key=True,
     ),
 }
@@ -312,4 +339,22 @@ ENDPOINT_DESCRIPTIONS: dict[str, str] = {
     "cost_forecast_daily": "Forecast spend for each of the next 89 days, per cost metric, with an 80% prediction interval.",
     "rightsizing_recommendations": "Current recommendations to downsize or terminate idle and underused EC2 instances. Requires rightsizing recommendations to be turned on in Cost Explorer preferences.",
     "reservation_purchase_recommendations": "Current Reserved Instance purchase recommendations for EC2, RDS, ElastiCache and Redshift, for a 1-year No Upfront term based on the last 30 days of usage.",
+    "savings_plans_purchase_recommendations": "Current Compute, EC2 Instance, SageMaker and Database Savings Plans purchase recommendations, for a 1-year No Upfront term based on the last 30 days of usage.",
 }
+
+
+# The IAM actions this source calls. A role session can use only these.
+AWS_SESSION_ACTIONS = (
+    "ce:GetCostAndUsage",
+    "ce:GetCostAndUsageWithResources",
+    "ce:GetCostForecast",
+    "ce:GetDimensionValues",
+    "ce:GetReservationCoverage",
+    "ce:GetReservationPurchaseRecommendation",
+    "ce:GetReservationUtilization",
+    "ce:GetRightsizingRecommendation",
+    "ce:GetSavingsPlansCoverage",
+    "ce:GetSavingsPlansPurchaseRecommendation",
+    "ce:GetSavingsPlansUtilization",
+    "ce:GetSavingsPlansUtilizationDetails",
+)

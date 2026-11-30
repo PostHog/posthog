@@ -52,6 +52,7 @@ export const urls = {
     currentProject: (path = ''): string => urls.project(getCurrentTeamId(), path),
     newTab: () => '/search',
     eventDefinitions: (): string => '/data-management/events',
+    tagDefinitions: (): string => '/data-management/tags',
     eventDefinition: (id: string | number): string => `/data-management/events/${id}`,
     eventDefinitionEdit: (id: string | number): string => `/data-management/events/${id}/edit`,
     propertyDefinitions: (type?: string): string => combineUrl('/data-management/properties', type ? { type } : {}).url,
@@ -312,12 +313,6 @@ export const urls = {
     instanceKafkaInspector: (): string => '/instance/kafka_inspector',
     instanceSettings: (): string => '/instance/settings',
     instanceMetrics: (): string => `/instance/metrics`,
-    // nosemgrep: frontend-url-hyphen -- shipped app URL, existing links point here
-    asyncMigrations: (): string => '/instance/async_migrations',
-    // nosemgrep: frontend-url-hyphen -- shipped app URL, existing links point here
-    asyncMigrationsFuture: (): string => '/instance/async_migrations/future',
-    // nosemgrep: frontend-url-hyphen -- shipped app URL, existing links point here
-    asyncMigrationsSettings: (): string => '/instance/async_migrations/settings',
     // nosemgrep: frontend-url-hyphen -- shipped app URL, existing links point here
     deadLetterQueue: (): string => '/instance/dead_letter_queue',
     materializedColumns: (): string => '/data-management/materialized-columns',
