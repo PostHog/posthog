@@ -14,11 +14,14 @@ from parameterized import parameterized
 
 from posthog.models.organization import Organization
 from posthog.models.team.team import Team
+from posthog.redis import get_client
 from posthog.storage.team_llm_gateway_org_cache import (
+    LLM_GATEWAY_ORG_CACHE_EXPIRY_SORTED_SET,
     LLM_GATEWAY_ORG_WALLET_FLAG,
     _batch_load_llm_gateway_org,
     clear_team_llm_gateway_org_cache,
     get_team_llm_gateway_org,
+    refresh_expiring_caches,
     team_llm_gateway_org_hypercache,
     update_organization_llm_gateway_org_cache,
     update_team_llm_gateway_org_cache,
@@ -151,6 +154,20 @@ class TestLLMGatewayOrgEntry(BaseTest):
         with org_wallet_flag():
             write(self)
 
+        raw = team_llm_gateway_org_hypercache.cache_client.get(team_llm_gateway_org_hypercache.get_cache_key(self.team))
+        assert json.loads(raw) == self._expected(self.team)
+
+    @override_settings(AI_GATEWAY_REDIS_URL=GATEWAY_REDIS)
+    def test_the_refresh_stops_picking_a_team_without_the_flag(self):
+        update_team_llm_gateway_org_cache(self.team)
+        markers = get_client(team_llm_gateway_org_hypercache.redis_url)
+        member = str(team_llm_gateway_org_hypercache.get_cache_identifier(self.team))
+        assert markers.zscore(LLM_GATEWAY_ORG_CACHE_EXPIRY_SORTED_SET, member) is not None
+
+        with org_wallet_flag():
+            refresh_expiring_caches(ttl_threshold_hours=24 * 8)
+
+        assert markers.zscore(LLM_GATEWAY_ORG_CACHE_EXPIRY_SORTED_SET, member) is None
         raw = team_llm_gateway_org_hypercache.cache_client.get(team_llm_gateway_org_hypercache.get_cache_key(self.team))
         assert json.loads(raw) == self._expected(self.team)
 

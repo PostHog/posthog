@@ -22,7 +22,8 @@ Shape:
 PostHog writes an organization's entries only while the `ai-gateway-org-wallet` flag is on for it. The gateway
 charges the calls of a team with an entry to its organization's wallet. On the team's first call, it also moves
 the team's balance to that wallet. So the flag decides which organizations move to the org wallet. Turning the
-flag off stops the writes, and each entry stays until its TTL ends. After the first move, the gateway's ledger
+flag off stops the writes, and each entry stays until its TTL ends. The hourly refresh drops a team's expiry marker
+when its organization has the flag off, so it stops picking the team. After the first move, the gateway's ledger
 records the organization for the team, so the team stays on the org wallet without an entry.
 
 `version` is the entry's schema. The entry isn't signed. Every team of an organization carries the same
@@ -195,8 +196,11 @@ def get_team_llm_gateway_org(team: Team | int) -> dict[str, Any] | None:
 
 def update_team_llm_gateway_org_cache(team: Team | int, ttl: int | None = None) -> bool:
     """Writes nothing for an organization without the flag. That isn't a failure, so the refresh doesn't count it
-    as one."""
+    as one. The team's expiry marker goes, so the hourly refresh stops picking the team, and its entry stays until
+    its TTL ends."""
     if not publishes_llm_gateway_org(_team_organization_id(team)):
+        # A marker that stays due would come back in every refresh, and enough of them fill the refresh's limit.
+        team_llm_gateway_org_hypercache._remove_expiry_tracking(team)
         return True
     success = team_llm_gateway_org_hypercache.update_cache(team, ttl=ttl)
     if not success:
