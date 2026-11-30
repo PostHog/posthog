@@ -223,6 +223,36 @@ AIVEN_ENDPOINTS: dict[str, AivenEndpointConfig] = {
             top_parent="project",
         ),
     ),
+    # Two-level fan-out: per project, per service. One row per stored backup.
+    "service_backups": AivenEndpointConfig(
+        name="service_backups",
+        fan_out="two_level",
+        path_template="/project/{project}/service/{service_name}/backups",
+        data_key="backups",
+        # Backup rows carry neither the project nor the service, and `backup_name` is only unique
+        # within a service, so both parents are injected into the key.
+        primary_keys=["project_name", "service_name", "backup_name"],
+        partition_key="backup_time",
+        two_level=TwoLevelFanOut(
+            intermediate_name="services",
+            intermediate_path="/project/{project}/service",
+            intermediate_data_key="services",
+            child_params={"project": "project_name", "service_name": "service_name"},
+            top_parent="project",
+        ),
+    ),
+    # Active alerts for each project. The rows carry `service_name`, so this also covers the
+    # per-service alerts endpoint without one request per service.
+    "project_alerts": AivenEndpointConfig(
+        name="project_alerts",
+        fan_out="project",
+        path_template="/project/{project}/alerts",
+        data_key="alerts",
+        # Alerts carry no id. This composite is best-effort unique, and the table is full refresh
+        # (replace), so a collision cannot accumulate duplicates across syncs.
+        primary_keys=["project_name", "service_name", "node_name", "event", "create_time"],
+        partition_key="create_time",
+    ),
     # Per-project plan catalogue: resolves the `service_type`/`plan` identifiers carried on services.
     # `/project/{project}/service_types` returns every type with its plans in one response, which
     # avoids one `/service-types/{service_type}/plans` request per service type.
