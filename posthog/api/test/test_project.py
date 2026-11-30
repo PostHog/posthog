@@ -370,8 +370,7 @@ class TestProjectAPI(team_api_test_factory()):  # type: ignore
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
 
         # Cannot create third project
-        with self.is_cloud(True):
-            response = self.client.post("/api/projects/", {"name": "Third Project"})
+        response = self.client.post("/api/projects/", {"name": "Third Project"})
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
         self.assertEqual(
             response.json()["detail"],

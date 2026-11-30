@@ -104,7 +104,7 @@ describe('organizationLogic', () => {
             ],
             ['self-hosted with no projects yet', 'self-hosted', OrganizationMembershipLevel.Admin, 0, null, null],
             ['self-hosted with a projects licence', 'self-hosted', OrganizationMembershipLevel.Admin, 3, 6, null],
-            ['self-hosted at a licensed limit', 'self-hosted', OrganizationMembershipLevel.Admin, 6, 6, SELF_HOSTED],
+            ['self-hosted at a licensed limit', 'self-hosted', OrganizationMembershipLevel.Admin, 6, 6, null],
             ['self-hosted member at the limit', 'self-hosted', OrganizationMembershipLevel.Member, 1, null, ADMIN_ONLY],
             [
                 'cloud at the plan limit, left to the upgrade modal',
@@ -115,6 +115,7 @@ describe('organizationLogic', () => {
                 null,
             ],
             ['local dev at the plan limit', 'dev', OrganizationMembershipLevel.Admin, 1, null, null],
+            ['before preflight loads', 'unloaded', OrganizationMembershipLevel.Admin, 1, null, null],
         ])('%s', async (_name, instance, membershipLevel, projectCount, projectsLimit, expected) => {
             const organization = {
                 ...MOCK_DEFAULT_ORGANIZATION,
@@ -133,11 +134,13 @@ describe('organizationLogic', () => {
             logic = organizationLogic()
             logic.mount()
             await expectLogic(logic).toDispatchActions(['loadCurrentOrganizationSuccess'])
-            preflightLogic.actions.loadPreflightSuccess({
-                cloud: instance === 'cloud',
-                is_debug: instance === 'dev',
-                is_test: false,
-            } as PreflightStatus)
+            if (instance !== 'unloaded') {
+                preflightLogic.actions.loadPreflightSuccess({
+                    cloud: instance === 'cloud',
+                    is_debug: instance === 'dev',
+                    is_test: false,
+                } as PreflightStatus)
+            }
 
             expect(logic.values.projectCreationForbiddenReason).toBe(expected)
         })

@@ -2427,7 +2427,7 @@ class PremiumMultiProjectPermission(BasePermission):
             if view.action != "create":
                 return True
             self.message = ORGANIZATION_PROJECT_LIMIT_MESSAGE
-        elif is_hobby():
+        elif is_hobby() and not organization.get_available_feature(AvailableFeature.ORGANIZATIONS_PROJECTS):
             self.message = SELF_HOSTED_PROJECT_LIMIT_MESSAGE
 
         return False
