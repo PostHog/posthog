@@ -928,6 +928,7 @@ def _build_resources(
     logger: Optional[FilteringBoundLogger] = None,
     client_factory: Optional[ClientFactory] = None,
     include_zero_balance_customers: bool = False,
+    v2_client: Optional[StripeClient] = None,
 ) -> dict[str, Union[StripeResource, StripeNestedResource]]:
     """Single source of truth for the resources we sync from Stripe and how they relate.
 
@@ -938,6 +939,10 @@ def _build_resources(
     `logger` and `client_factory` are only consumed by the invoice and credit note line expansion;
     pass None when the caller doesn't need it (e.g. validation, which just probes the list
     endpoint). The factory gives each of its worker threads a client of its own.
+
+    `v2_client` carries the Stripe-Context account scoping the v2 money-management lists need
+    (see `_stripe_v2_client`); callers that pass no account scoping at all (validation, the
+    shape-only lookups) can omit it and fall back to `client`.
     """
     invoices = StripeResource(
         method=(
@@ -1112,7 +1117,7 @@ def _build_resources(
             parent_name=CREDIT_NOTE_RESOURCE_NAME,
             nested_from_parent=_embedded_lines,
         ),
-        **{name: StripeResource(method=_v2_lister(client, path)) for name, path in V2_LIST_PATHS.items()},
+        **{name: StripeResource(method=_v2_lister(v2_client or client, path)) for name, path in V2_LIST_PATHS.items()},
     }
 
 
@@ -1139,6 +1144,21 @@ def _stripe_client(
     return StripeClient(
         api_key,
         stripe_account=account_id,
+        stripe_version=api_version,
+        max_network_retries=2,
+        base_addresses=_stripe_base_addresses(),
+        http_client=http_client,
+    )
+
+
+def _stripe_v2_client(
+    api_key: str, account_id: Optional[str], api_version: str, http_client: RequestsClient
+) -> StripeClient:
+    # Stripe's v2 APIs scope a request to a connected account with the Stripe-Context header, a
+    # separate mechanism from v1's Stripe-Account that v2 does not recognize.
+    return StripeClient(
+        api_key,
+        stripe_context=account_id,
         stripe_version=api_version,
         max_network_retries=2,
         base_addresses=_stripe_base_addresses(),
@@ -1201,15 +1221,17 @@ def get_rows(
     include_zero_balance_customers: bool = False,
     warehouse_table_id: Optional[str] = None,
     use_parent_gated_expand: bool = False,
-):
+) -> Iterator[pa.Table]:
     new_client = _client_factory(api_key, account_id, api_version)
     client = new_client(None)
+    v2_client = _stripe_v2_client(api_key, account_id, api_version, _tracked_stripe_http_client())
     default_params = {"limit": DEFAULT_LIMIT}
     resources = _build_resources(
         client,
         logger=logger,
         client_factory=new_client,
         include_zero_balance_customers=include_zero_balance_customers,
+        v2_client=v2_client,
     )
 
     batcher = Batcher(logger=logger, chunk_size=STRIPE_CHUNK_SIZE)
@@ -1878,7 +1900,7 @@ def _reconcile_warehouse_resume(
 
 
 def stripe_source(
-    api_key: str,
+    api_key: str | Callable[[], str],
     account_id: Optional[str],
     endpoint: str,
     db_incremental_field_last_value: Optional[Any],
@@ -1913,14 +1935,22 @@ def stripe_source(
     webhook_enabled = async_to_sync(webhook_source_manager.webhook_enabled)(webhook_only=webhook_only)
     warehouse_parent = _resolve_warehouse_parent(endpoint, team_id, source_id, use_warehouse_parent)
     warehouse_table_id: Optional[str] = None
+
+    # A callable key is resolved only when the run calls the Stripe API. A webhook run that reads
+    # stored events keeps going while the OAuth connection needs a reconnect.
+    def resolve_api_key() -> str:
+        return api_key if isinstance(api_key, str) else api_key()
+
+    polling_api_key = ""
     if not webhook_enabled:
+        polling_api_key = resolve_api_key()
         warehouse_parent, warehouse_table_id = _reconcile_warehouse_resume(
             endpoint, warehouse_parent, resumable_source_manager, logger
         )
         # A webhook-only endpoint has no list to poll, so its run reads nothing and has no fallback.
         if webhook_source_manager.webhook_missing and not webhook_only:
             fallback = _webhook_fallback(
-                api_key,
+                polling_api_key,
                 endpoint,
                 should_use_incremental_field,
                 db_incremental_field_last_value,
@@ -1934,7 +1964,7 @@ def stripe_source(
     use_parent_gated_expand = (
         not webhook_enabled
         and parent_gated_expand_enabled is not None
-        and _parent_gated_expand_field(api_key, endpoint) is not None
+        and _parent_gated_expand_field(polling_api_key, endpoint) is not None
         and parent_gated_expand_enabled()
     )
 
@@ -1952,7 +1982,9 @@ def stripe_source(
                     refetch,
                     logger,
                     client_factory_provider=lambda: _refetch_client_factory(
-                        api_key_provider() if api_key_provider is not None else api_key, account_id, api_version
+                        api_key_provider() if api_key_provider is not None else resolve_api_key(),
+                        account_id,
+                        api_version,
                     ),
                 )
                 table_transformer = _refetching_webhook_table_transformer(refetcher)
@@ -1971,7 +2003,7 @@ def stripe_source(
             )
 
         return get_rows(
-            api_key=api_key,
+            api_key=polling_api_key,
             account_id=account_id,
             endpoint=endpoint,
             db_incremental_field_last_value=db_incremental_field_last_value,

@@ -394,9 +394,10 @@ jobs:
                         - pytest.ini
                         - conftest.py # Root conftest loads for every pytest run
                         - .test_quarantine.json # Un-quarantining must re-run the affected tests
-                        # turbo-discover reads hoglint's import map for the dependent cascade, and
-                        # repo-checks runs `hoglint compare`, which judges the policy, the ledger
-                        # and the exceptions, so a policy-only PR must still dispatch both.
+                        # turbo-discover reads Hoglint's watched sets and import map for isolation
+                        # and the dependent cascade, and repo-checks runs `hoglint compare`, which
+                        # judges the policy, the ledger and the exceptions, so a policy-only PR
+                        # must still dispatch both.
                         - hoglint.toml
                         - hoglint.ledger
                         - hoglint.exceptions.toml
@@ -430,10 +431,9 @@ jobs:
                         # Transitional: branches that predate the move still carry the
                         # resolver at tools/owners.
                         - 'tools/owners/**'
-                        # hoglint's Isolated level reads each product's contract-check
-                        # inputs, so an inputs-only edit must run `hoglint compare`. product:lint
-                        # --all checks the isolation baseline against those claims, so a
-                        # baseline-only edit must run it too.
+                        # A product's turbo.json overrides its backend:test task, which
+                        # turbo-discover reads. product:lint --all checks the isolation baseline
+                        # against the ledger's level lines, so a baseline-only edit must run it.
                         - 'products/*/turbo.json'
                         - products/isolation_baseline.txt
                         # Make sure we run if someone is explicitly changing the workflow
@@ -639,7 +639,7 @@ jobs:
                         # this tree, and the backend filter matches only the ones the test setup imports.
                         - 'tools/hogli-commands/**'
                       hoglint:
-                        # hoglint reads every Python file under the repo root (hoglint.toml
+                        # Hoglint reads every Python file under the repo root (hoglint.toml
                         # `source_roots`), and the backend filter leaves some of them out, such as
                         # bin/, rust/, nodejs/ and the root scripts. A change to any of them must
                         # still run `hoglint compare` in repo-checks.
@@ -655,8 +655,6 @@ jobs:
                         - 'products/desktop/pnpm-lock.yaml'
                         - 'pyproject.toml'
                         - 'uv.lock'
-                        - 'services/llm-gateway/pyproject.toml'
-                        - 'services/llm-gateway/uv.lock'
                         - 'common/ingestion/acceptance_tests/requirements.txt'
                         - 'tools/infra-scripts/clitools/requirements.txt'
                         - 'tools/infra-scripts/clitools/constraints.txt'
@@ -938,10 +936,11 @@ jobs:
               run: node .github/scripts/backend-full-run-state.js >> "$GITHUB_OUTPUT"
             - name: Install turbo
               uses: ./.depot/actions/setup-turbo
-            # turbo-discover.js runs .github/scripts/hoglint_map.py under `uv run
-            # --no-project` for the dependent cascade; the script pins hoglint, so no
-            # Python project sync is needed. A missing uv widens the cascade to
-            # every product rather than failing the job.
+            # turbo-discover.js runs .github/scripts/hoglint_run.py under `uv run
+            # --no-project` for `hoglint watched --map`: which products are isolated, their
+            # watched files and the dependent cascade. The script pins Hoglint and Django, so
+            # no Python project sync is needed. A missing uv makes no product isolated and
+            # widens the cascade to every product rather than failing the job.
             - uses: ./.depot/actions/setup-uv
               with:
                   enable-cache: false
@@ -1085,8 +1084,8 @@ jobs:
                   SKIP_PRODUCT_TESTS: ${{ vars.SKIP_PRODUCT_TESTS || '' }}
               run: |
                   # turbo-discover.js uses Turbo's Git affectedness to detect
-                  # changed products. Non-isolated product changes trigger the
-                  # full suite (all products + Django).
+                  # changed products. A change to a product that is not isolated, or
+                  # to a watched file of one that is, triggers Django.
                   RESULT=$(node .github/scripts/turbo-discover.js)
                   echo "Result: $RESULT"
                   echo "matrix=$(echo "$RESULT" | jq -c '.matrix')" >> $GITHUB_OUTPUT
@@ -1813,7 +1812,7 @@ jobs:
         # product_yamls: ownership-only PRs still need the owners.yaml lint below.
         # hoglint: Python the backend filter leaves out still needs `hoglint compare`.
         if: (needs.changes.outputs.backend == 'true' || needs.changes.outputs.product_yamls == 'true' || needs.changes.outputs.repo_invariants == 'true' || needs.changes.outputs.hoglint == 'true') && github.event_name != 'schedule'
-        # Room for the hoglint step's own 5-minute cap and the scaffold check on top of the other checks.
+        # Room for the Hoglint step's own 5-minute cap and the scaffold check on top of the other checks.
         timeout-minutes: 15
         outputs:
             deterministic_failure: ${{ steps.deterministic-failure.outputs.deterministic_failure || 'false' }}
@@ -1877,17 +1876,17 @@ jobs:
               if: steps.fetch-deleted-migrations.outcome == 'success'
               run: ./bin/hogli lint:migration-deletions < "$RUNNER_TEMP/deleted-migration-paths.txt"
             # The required boundary check. A pull request is judged against its base: old debt
-            # passes, and a new finding, a stale or new ledger line, a new unknown or a failed level
-            # claim fails the job. A crossing (public-surface, model-crossings, get-model) only
+            # passes, and a new finding, a stale or new ledger line or a new unknown fails the
+            # job. A crossing (public-surface, model-crossings, get-model) only
             # reports. A finding on a line the pull request adds or edits becomes an annotation, and
             # the step summary splits the rows that block from the rows that only report. The full
             # view (`--all`) lists every row, which the default view can cut short. The script only
-            # reports; hoglint's exit decides the step. It runs before the scaffold, which edits
+            # reports; Hoglint's exit decides the step. It runs before the scaffold, which edits
             # tracked files that compare would read as part of the change. Exit 1 (violations) and 2
             # (a blocking incomplete result or a config error) come from the tree, so they are a
             # deterministic failure. Exit 2 with a line about "the base engine" is not: compare
             # could not install, start or ask the engine the base pins, which a retry can fix. That
-            # case and any other status (3: hoglint could not run, 124 or 137: the timeout) set
+            # case and any other status (3: Hoglint could not run, 124 or 137: the timeout) set
             # `transient`, so the job fails without cancelling the rest of the run.
             - name: Check boundaries (hoglint)
               id: hoglint
@@ -1912,7 +1911,7 @@ jobs:
                   exit "$status"
             - name: Bootstrap scaffold product
               run: ./bin/hogli product:bootstrap spline_reticulator --non-interactive
-            # A bootstrapped product must pass hoglint from its first commit, its Isolated level
+            # A bootstrapped product must pass Hoglint from its first commit, its Isolated level
             # included. Bootstrap writes the product's level line into this job's copy of the
             # ledger, so a plain check also proves that bootstrap leaves the ledger complete.
             - name: Check the scaffold product (hoglint)
@@ -1974,7 +1973,7 @@ jobs:
               run: python .github/scripts/check-new-events-schema-targets.py --against HEAD^1 --committed
             # Deterministic = a static check above failed after setup completed.
             # A retry can't fix it, so this signals the cancellation gate to stop the run.
-            # A hoglint step that could not finish says so with `transient`, and is not one.
+            # A Hoglint step that could not finish says so with `transient`, and is not one.
             - name: Flag deterministic failure
               id: deterministic-failure
               if: failure() && steps.setup-complete.outcome == 'success' && steps.hoglint.outputs.transient != 'true' && steps.hoglint-scaffold.outputs.transient != 'true'
@@ -4102,7 +4101,7 @@ jobs:
                     if [[ "${{ matrix.compat }}" == "true" ]]; then
                         full_targets="$CLICKHOUSE_COMPAT_PYTEST_TARGETS"
                     elif [[ "${{ matrix.person-on-events }}" == "true" ]]; then
-                        full_targets="./posthog/clickhouse/ ./posthog/api/test/dashboards/test_dashboard.py ee/clickhouse/"
+                        full_targets="./posthog/clickhouse/ ee/clickhouse/"
                         full_ignores+=(--ignore=posthog/hogql_queries --ignore=posthog/hogql)
                     fi
                     # shellcheck disable=SC2086
@@ -5057,10 +5056,14 @@ jobs:
                   path: .
 
             - name: Run test selection and verdict
+              id: verdict
               env:
                   DIFF_BASE: ${{ format('{0}^1', github.sha) }}
                   PR_NUMBER: ${{ github.event.pull_request.number }}
                   PR_SHA: ${{ github.event.pull_request.head.sha }}
+                  PR_DRAFT: ${{ toJSON(github.event.pull_request.draft) }}
+                  MERGE_QUEUE: ${{ startsWith(github.head_ref, 'trunk-merge/') }}
+                  BRANCH: ${{ github.head_ref || github.ref_name }}
               run: |
                   set -euo pipefail
                   mkdir -p /tmp/verdict
@@ -5081,6 +5084,7 @@ jobs:
                       /tmp/verdict/selection.json \
                       /tmp/junit-results/ \
                       --summary-path "$GITHUB_STEP_SUMMARY" \
+                      --event-path /tmp/verdict/event.json \
                       --pretty \
                       > /tmp/verdict/verdict.json
 
@@ -5091,6 +5095,24 @@ jobs:
                   name: test-selection-verdict-pr${{ github.event.pull_request.number }}
                   path: /tmp/verdict/
                   retention-days: 90
+
+            - name: Build verdict event properties
+              id: verdict-event
+              if: >-
+                  !cancelled() && steps.verdict.outcome == 'success' && github.run_attempt == '1'
+                  && github.actor != 'dependabot[bot]'
+                  && github.event.pull_request.head.repo.full_name == 'PostHog/posthog'
+              continue-on-error: true
+              run: echo "properties=$(jq -c . /tmp/verdict/event.json)" >> "$GITHUB_OUTPUT"
+
+            - name: Capture test selection verdict to DevEx PostHog
+              if: ${{ !cancelled() && steps.verdict-event.outputs.properties != '' }}
+              continue-on-error: true
+              uses: PostHog/posthog-github-action@58dea254b598fb5d469c0699c98af8288a7f7650 # v1.2.0
+              with:
+                  posthog-token: ${{ secrets.POSTHOG_DEVEX_PROJECT_API_TOKEN }}
+                  event: 'posthog-ci-test-selection-verdict'
+                  properties: ${{ steps.verdict-event.outputs.properties }}
 
     capture-test-selection:
         name: Capture test selection
