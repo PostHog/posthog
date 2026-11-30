@@ -144,6 +144,19 @@ export interface PatchedAEOBrandUpdateRequestApi {
     aliases?: string[]
 }
 
+export interface AEOCompetitorCandidateApi {
+    /** Brand id. Confirm the brand as a competitor or ignore it with aeo_brands_partial_update. */
+    brand_id: string
+    /** Brand name. Starts as a guess from the domain until someone edits it. */
+    name: string
+    /** Registrable domain of the brand. */
+    domain: string
+    /** Answers to non-branded prompts whose text has the brand's name or one of its other names as a whole word. */
+    answers_naming: number
+    /** Answers to non-branded prompts that cite a page on the brand's domain or one of its subdomains. */
+    answers_citing: number
+}
+
 /**
  * * `web_search` - Web search
  * * `no_search` - No search
@@ -280,11 +293,11 @@ export interface AEOKeywordModifierApi {
 export interface AEOKeywordModifierReportApi {
     /** The 50 modifiers used by the most answers, most first. */
     modifiers: AEOKeywordModifierApi[]
-    /** Length of the window in days. */
+    /** Length of the window in days, from 'window_from' to 'window_to'. */
     days: number
     /** First day of the window, in the project's timezone. */
     window_from: string
-    /** Last day of the window (today), in the project's timezone. */
+    /** Last day of the window, in the project's timezone. */
     window_to: string
     /**
      * The keyword filter, normalized. Null when the report covers every answer.
@@ -361,11 +374,11 @@ export interface AEOKeywordReportRowApi {
 export interface AEOKeywordReportApi {
     /** One row per keyword in the project's list, by keyword, including keywords with no match. */
     keywords: AEOKeywordReportRowApi[]
-    /** Length of the window in days. */
+    /** Length of the window in days, from 'window_from' to 'window_to'. */
     days: number
     /** First day of the window, in the project's timezone. */
     window_from: string
-    /** Last day of the window (today), in the project's timezone. */
+    /** Last day of the window, in the project's timezone. */
     window_to: string
     /** Answered checks in the window. Answered checks are checks in the window where the engine answered; failed checks are left out. */
     answers: number
@@ -548,7 +561,20 @@ export interface PatchedAEOPromptUpdateRequestApi {
     archived?: boolean | null
 }
 
+export interface AEOBrandSentimentSentenceApi {
+    /** Offset of the sentence's first character in 'answer_text', counted in Unicode code points. */
+    start: number
+    /** Offset just past the sentence's last character, counted in Unicode code points. */
+    end: number
+    /** Sentiment of this sentence: 'positive', 'neutral' or 'negative'. */
+    label: string
+    /** Classifier confidence (0-1) in 'label'. */
+    score: number
+}
+
 export interface AEOPromptCheckApi {
+    /** The sentences of 'answer_text' that name the brand, each with its own sentiment, in answer order. 'brand_sentiment' is their average. Empty when 'brand_sentiment' is null, and on checks scored before sentences were stored. */
+    brand_sentiment_sentences: AEOBrandSentimentSentenceApi[]
     /** Check id. */
     id: string
     /** Groups the checks of one daily run across prompts and engines. */
@@ -798,6 +824,8 @@ export interface AEOPromptImportResultApi {
 }
 
 export interface AEOPromptCitationApi {
+    /** The sentences of 'answer_text' that name the brand, each with its own sentiment, in answer order. 'brand_sentiment' is their average. Empty when 'brand_sentiment' is null, and on checks scored before sentences were stored. */
+    brand_sentiment_sentences: AEOBrandSentimentSentenceApi[]
     /** Check id. */
     id: string
     /** Groups the checks of one daily run across prompts and engines. */
@@ -1024,7 +1052,7 @@ export const BrandedSegmentEnumApi = {
 } as const
 
 export interface AEOPromptSetOverviewApi {
-    /** Checks across the prompt set in the last 'days' days. */
+    /** Checks across the prompt set from 'window_from' to 'window_to'. */
     current: AEOPromptSetCountsApi
     /** The same counts for the 'days' days before 'window_from'. */
     previous: AEOPromptSetCountsApi
@@ -1042,7 +1070,7 @@ export interface AEOPromptSetOverviewApi {
     days: number
     /** First day of the current window, in the project's timezone. */
     window_from: string
-    /** Last day of the current window (today), in the project's timezone. */
+    /** Last day of the current window, in the project's timezone. */
     window_to: string
     /** Prompts that are on and not archived: the ones the next daily run takes. */
     prompts_tracked: number
@@ -1151,7 +1179,7 @@ export interface AEOPromptSetRankingsApi {
     days: number
     /** First day of the current window, in the project's timezone. */
     window_from: string
-    /** Last day of the current window (today), in the project's timezone. */
+    /** Last day of the current window, in the project's timezone. */
     window_to: string
     /** Which checks every count covers: 'all', 'branded' or 'non_branded' prompts, as requested.
      *
@@ -2284,18 +2312,6 @@ export interface AcknowledgeCelebrationResponseApi {
     acknowledged: boolean
 }
 
-/**
- * * `user` - user
- * * `team` - team
- */
-export type AchievementDefinitionScopeEnumApi =
-    (typeof AchievementDefinitionScopeEnumApi)[keyof typeof AchievementDefinitionScopeEnumApi]
-
-export const AchievementDefinitionScopeEnumApi = {
-    User: 'user',
-    Team: 'team',
-} as const
-
 export interface AchievementStageApi {
     /** Stage number within the track, 1-5. */
     stage: number
@@ -2312,11 +2328,6 @@ export interface AchievementDefinitionApi {
     display_name: string
     /** One-line description of what the track rewards. */
     description: string
-    /** Whether the track is tracked per user or per team.
-     *
-     * * `user` - user
-     * * `team` - team */
-    scope: AchievementDefinitionScopeEnumApi
     /** True for the streak track, whose thresholds vary by the streak-cadence experiment arm. */
     is_experiment_track: boolean
     /** The five stages of this track, in ascending threshold order. */
@@ -2356,10 +2367,8 @@ export interface PendingCelebrationApi {
 export interface AchievementsListResponseApi {
     /** All Wave-1 track definitions, thresholds resolved for the user's streak arm. */
     definitions: AchievementDefinitionApi[]
-    /** The requesting user's progress on per-user tracks. */
+    /** The requesting user's progress on each track. */
     user_progress: AchievementProgressApi[]
-    /** The team's progress on per-team tracks. */
-    team_progress: AchievementProgressApi[]
     /** Newly unlocked stages awaiting an in-session celebration; acknowledge each to clear it. */
     pending_celebrations: PendingCelebrationApi[]
 }
@@ -3143,6 +3152,15 @@ export const AeoBrandsListStatus = {
     Ignored: 'ignored',
 } as const
 
+export type AeoBrandsCompetitorCandidatesParams = {
+    /**
+     * How many candidates to return, at most 100.
+     * @minimum 1
+     * @maximum 100
+     */
+    limit?: number
+}
+
 export type AeoKeywordsModifiersParams = {
     /**
      * Which answers to count, by the prompt as it ran: 'all' (default), 'branded' (the prompt names the brand) or 'non_branded'. A prompt is branded when its text names the brand: the registrable name of a target domain as a word, case ignored, so 'example' and 'example.com' both name example.com. Branded prompts almost always get answers that mention the brand.
@@ -3154,11 +3172,17 @@ export type AeoKeywordsModifiersParams = {
      */
     branded?: AeoKeywordsModifiersBranded
     /**
-     * Length of the window in days, ending today in the project's timezone. Default 7, at most 90.
-     * @minimum 1
-     * @maximum 90
+     * First day of the window. Takes a date such as '2026-11-01' or a relative day such as '-30d' (30 days ago), '-2w', 'mStart' (first day of this month) or 'yStart'. Days are whole days in the project's timezone. Default '-7d'. The window from date_from to date_to can cover at most 91 days.
+     * @maxLength 32
+     * @nullable
      */
-    days?: number
+    date_from?: string | null
+    /**
+     * Last day of the window, included. Takes a date such as '2026-11-01' or a relative day such as '-30d' (30 days ago), '-2w', 'mStart' (first day of this month) or 'yStart'. Days are whole days in the project's timezone. Default today. A later day is read as today.
+     * @maxLength 32
+     * @nullable
+     */
+    date_to?: string | null
     /**
      * Only count checks from this answer engine, for example 'claude-web-search'. Omit to count every engine.
      * @maxLength 64
@@ -3198,11 +3222,17 @@ export type AeoKeywordsReportParams = {
      */
     branded?: AeoKeywordsReportBranded
     /**
-     * Length of the window in days, ending today in the project's timezone. Default 7, at most 90.
-     * @minimum 1
-     * @maximum 90
+     * First day of the window. Takes a date such as '2026-11-01' or a relative day such as '-30d' (30 days ago), '-2w', 'mStart' (first day of this month) or 'yStart'. Days are whole days in the project's timezone. Default '-7d'. The window from date_from to date_to can cover at most 91 days.
+     * @maxLength 32
+     * @nullable
      */
-    days?: number
+    date_from?: string | null
+    /**
+     * Last day of the window, included. Takes a date such as '2026-11-01' or a relative day such as '-30d' (30 days ago), '-2w', 'mStart' (first day of this month) or 'yStart'. Days are whole days in the project's timezone. Default today. A later day is read as today.
+     * @maxLength 32
+     * @nullable
+     */
+    date_to?: string | null
     /**
      * Only count checks from this answer engine, for example 'claude-web-search'. Omit to count every engine.
      * @maxLength 64
@@ -3237,11 +3267,17 @@ export type AeoPromptsListParams = {
      */
     branded?: boolean | null
     /**
-     * The window needs_improvement reads, in days ending now. Default 30, at most 90. Ignored unless needs_improvement is true.
-     * @minimum 1
-     * @maximum 90
+     * First day of the window. Takes a date such as '2026-11-01' or a relative day such as '-30d' (30 days ago), '-2w', 'mStart' (first day of this month) or 'yStart'. Days are whole days in the project's timezone. Default '-30d'. The window from date_from to date_to can cover at most 91 days.
+     * @maxLength 32
+     * @nullable
      */
-    days?: number
+    date_from?: string | null
+    /**
+     * Last day of the window, included. Takes a date such as '2026-11-01' or a relative day such as '-30d' (30 days ago), '-2w', 'mStart' (first day of this month) or 'yStart'. Days are whole days in the project's timezone. Default today. A later day is read as today.
+     * @maxLength 32
+     * @nullable
+     */
+    date_to?: string | null
     /**
      * With needs_improvement, only read the answers of this engine, for example 'claude-web-search'. Ignored unless needs_improvement is true.
      * @maxLength 64
@@ -3258,7 +3294,7 @@ export type AeoPromptsListParams = {
      */
     limit?: number
     /**
-     * Only list prompts that the engines answered in the last 'days' days without citing a target domain. Prompts with no answered check in that window are left out.
+     * Only list prompts that the engines answered from date_from to date_to without citing a target domain. Prompts with no answered check in that window are left out.
      */
     needs_improvement?: boolean
     /**
@@ -3314,11 +3350,17 @@ export type AeoPromptsCitationsParams = {
      */
     branded?: AeoPromptsCitationsBranded
     /**
-     * Length of the window in days, ending today in the project's timezone. Default 30, at most 90.
-     * @minimum 1
-     * @maximum 90
+     * First day of the window. Takes a date such as '2026-11-01' or a relative day such as '-30d' (30 days ago), '-2w', 'mStart' (first day of this month) or 'yStart'. Days are whole days in the project's timezone. Default '-30d'. The window from date_from to date_to can cover at most 91 days.
+     * @maxLength 32
+     * @nullable
      */
-    days?: number
+    date_from?: string | null
+    /**
+     * Last day of the window, included. Takes a date such as '2026-11-01' or a relative day such as '-30d' (30 days ago), '-2w', 'mStart' (first day of this month) or 'yStart'. Days are whole days in the project's timezone. Default today. A later day is read as today.
+     * @maxLength 32
+     * @nullable
+     */
+    date_to?: string | null
     /**
      * List the answers that cited a page on this domain or one of its subdomains, case ignored. Takes a host from the overview's top_domains (docs.example.com) or a domain from the rankings (example.com).
      * @minLength 1
@@ -3377,11 +3419,17 @@ export type AeoPromptsOverviewParams = {
      */
     branded?: AeoPromptsOverviewBranded
     /**
-     * Length of the window in days, ending today in the project's timezone. Default 30, at most 90.
-     * @minimum 1
-     * @maximum 90
+     * First day of the window. Takes a date such as '2026-11-01' or a relative day such as '-30d' (30 days ago), '-2w', 'mStart' (first day of this month) or 'yStart'. Days are whole days in the project's timezone. Default '-30d'. The window from date_from to date_to can cover at most 91 days.
+     * @maxLength 32
+     * @nullable
      */
-    days?: number
+    date_from?: string | null
+    /**
+     * Last day of the window, included. Takes a date such as '2026-11-01' or a relative day such as '-30d' (30 days ago), '-2w', 'mStart' (first day of this month) or 'yStart'. Days are whole days in the project's timezone. Default today. A later day is read as today.
+     * @maxLength 32
+     * @nullable
+     */
+    date_to?: string | null
     /**
      * Only count checks from this answer engine, for example 'claude-web-search'. Omit to count every engine.
      * @maxLength 64
@@ -3415,11 +3463,17 @@ export type AeoPromptsRankingsParams = {
      */
     branded?: AeoPromptsRankingsBranded
     /**
-     * Length of the window in days, ending today in the project's timezone. Default 30, at most 90.
-     * @minimum 1
-     * @maximum 90
+     * First day of the window. Takes a date such as '2026-11-01' or a relative day such as '-30d' (30 days ago), '-2w', 'mStart' (first day of this month) or 'yStart'. Days are whole days in the project's timezone. Default '-30d'. The window from date_from to date_to can cover at most 91 days.
+     * @maxLength 32
+     * @nullable
      */
-    days?: number
+    date_from?: string | null
+    /**
+     * Last day of the window, included. Takes a date such as '2026-11-01' or a relative day such as '-30d' (30 days ago), '-2w', 'mStart' (first day of this month) or 'yStart'. Days are whole days in the project's timezone. Default today. A later day is read as today.
+     * @maxLength 32
+     * @nullable
+     */
+    date_to?: string | null
     /**
      * Only count checks from this answer engine, for example 'claude-web-search'. Omit to count every engine.
      * @maxLength 64
