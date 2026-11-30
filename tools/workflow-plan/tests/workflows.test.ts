@@ -629,8 +629,7 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
         },
         runs,
     })),
-    // Pull requests only: the merge queue run stays cold, and a schedule, dispatch or `depot ci run`
-    // installs nothing.
+    // The merge queue stays cold, so nothing a pull request influences can change what lands.
     ...[
         { name: 'ready product-only PR', legacy: false, github: pullRequest(), runs: true },
         { name: 'draft product-only PR', legacy: false, github: pullRequest({ draft: true }), runs: true },
@@ -658,7 +657,6 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
         scenario: { name, github, steps: allFiltersChanged(workflow(DEPOT_BACKEND)) },
         runs,
     })),
-    // Only a master push whose check passed uploads the fact database the mirror copies.
     ...[
         { name: 'master push', github: push(), stubs: {}, runs: true },
         {
