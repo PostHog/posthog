@@ -92,7 +92,9 @@ def load_people_first_seen(
     team: Team, user: User | None, selection: TraceSelection, person_ids: Sequence[str]
 ) -> contracts.PersonFirstSeenList:
     """When each requested person was first seen, from the lookback bound to the end of the selection's window. Items
-    come back once per id, in the order first requested."""
+    come back once per id, in the order first requested. Raises `InvalidTraceWindowError` when the lookback starts
+    before the first readable date."""
+    _require_lookback(selection)
     first_seen = read_people_first_seen(team, user, selection, person_ids)
     return contracts.PersonFirstSeenList(
         items=[_first_seen_item(person_id, first_seen.get(person_id)) for person_id in dict.fromkeys(person_ids)],
