@@ -1,6 +1,6 @@
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -20,11 +20,12 @@ from temporalio.testing import ActivityEnvironment, WorkflowEnvironment
 from temporalio.worker import UnsandboxedWorkflowRunner, Worker
 
 from products.data_catalog.backend.logic.metric_suggestions import SuggestionRun
-from products.data_catalog.backend.logic.proposed_metrics_capture import RUN_FINISHED_EVENT
+from products.data_catalog.backend.logic.proposed_metrics_capture import RUN_FINISHED_EVENT, TEAM_SUGGESTED_EVENT
 from products.data_catalog.backend.logic.proposed_metrics_gate import ComputeListUnavailable
 from products.data_catalog.backend.temporal.proposed_metrics.activities import (
     list_proposed_metrics_teams,
     report_proposed_metrics_run,
+    suggest_for_team,
 )
 from products.data_catalog.backend.temporal.proposed_metrics.types import (
     DeleteExpiredInput,
@@ -255,6 +256,50 @@ async def test_a_proposed_metrics_run_with_no_eligible_team_reports_even_when_th
             "failed_error_types": {},
         }
     ]
+
+
+@pytest.mark.parametrize(
+    "run,reported",
+    [
+        (
+            SuggestionRun(skipped=False, drafted=4, proposals=2, draft_failures=1),
+            [
+                {
+                    "event": TEAM_SUGGESTED_EVENT,
+                    "region": "EU",
+                    "$process_person_profile": False,
+                    "team_id": 5,
+                    "drafted": 4,
+                    "proposals": 2,
+                    "draft_failures": 1,
+                }
+            ],
+        ),
+        # The run event counts a skipped team, which did no work.
+        (SuggestionRun(skipped=True), []),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_team_that_stored_its_suggestions_reports_its_counts(
+    run: SuggestionRun, reported: list[dict[str, Any]]
+) -> None:
+    capture = _Capture()
+
+    async def suggest(**_: Any) -> SuggestionRun:
+        return run
+
+    end = datetime(2026, 10, 20, tzinfo=UTC)
+    with (
+        patch("products.data_catalog.backend.temporal.proposed_metrics.activities.suggest_metrics_for_team", suggest),
+        patch(f"{_CAPTURE}.ph_background_capture", capture),
+        override_settings(CLOUD_DEPLOYMENT="EU"),
+    ):
+        result = await ActivityEnvironment().run(
+            suggest_for_team, SuggestTeamInput(team_id=5, window_start=end - timedelta(days=28), window_end=end)
+        )
+
+    assert result == run
+    assert capture.reported() == reported
 
 
 @pytest.mark.asyncio

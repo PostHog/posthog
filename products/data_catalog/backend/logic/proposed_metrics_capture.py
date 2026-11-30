@@ -12,9 +12,12 @@ from posthog.dataclasses import frozen
 from posthog.ph_client import ph_background_capture
 from posthog.utils import get_instance_region
 
+from .metric_suggestions import SuggestionRun
+
 logger = structlog.get_logger(__name__)
 
 RUN_FINISHED_EVENT = "data catalog proposed metrics run finished"
+TEAM_SUGGESTED_EVENT = "data catalog proposed metrics team suggested"
 
 RunStart = Literal["schedule", "manual"]
 
@@ -52,6 +55,20 @@ def capture_run_finished(totals: ProposedMetricsRunTotals) -> None:
     )
 
 
+def capture_team_suggested(team_id: int, run: SuggestionRun, *, duration_seconds: float) -> None:
+    _capture(
+        TEAM_SUGGESTED_EVENT,
+        distinct_id=f"data_catalog_proposed_metrics_team_{team_id}",
+        properties={
+            "team_id": team_id,
+            "drafted": run.drafted,
+            "proposals": run.proposals,
+            "draft_failures": run.draft_failures,
+            "duration_seconds": duration_seconds,
+        },
+    )
+
+
 def _capture(event: str, *, distinct_id: str, properties: dict[str, Any]) -> None:
     try:
         # The US and the EU runs send to one project. The region tells their events apart.
@@ -61,7 +78,7 @@ def _capture(event: str, *, distinct_id: str, properties: dict[str, Any]) -> Non
             properties={"$process_person_profile": False, **properties},
         )
     except Exception as error:
-        # A raise would fail the run after its teams ran.
+        # A raise would fail the run after its teams ran, or fail a team step whose retry spends the model calls again.
         logger.warning(
             "data_catalog_proposed_metrics_capture_failed", event_name=event, error_type=type(error).__name__
         )
