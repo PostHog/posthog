@@ -45,6 +45,10 @@ pub trait TranscriptHost: Sized + 'static {
     fn tool_logo(_name: &str, size: f32) -> Div {
         div().child(icon(Glyph::Wrench).size(px(size)))
     }
+    /// Open a link from a message. Hosts can resolve links that name their own content.
+    fn open_link(&mut self, url: &str, _window: &mut Window, cx: &mut Context<Self>) {
+        cx.open_url(url);
+    }
     /// Block keys whose details are visible.
     fn expanded(&self) -> &HashSet<String>;
     /// Update disclosure state when a reader toggles a block.
@@ -303,6 +307,7 @@ pub trait TranscriptHost: Sized + 'static {
                     SharedString::from(message_key.to_owned()),
                     message.text.clone(),
                 )
+                .on_link_click(host_link(cx))
                 .text_size(px(READ))
                 .line_height(relative(1.55)),
             );
@@ -402,6 +407,7 @@ pub trait TranscriptHost: Sized + 'static {
             if block.kind == "text" {
                 content = content.child(
                     chat_markdown(SharedString::from(key), block.text.clone())
+                        .on_link_click(host_link(cx))
                         .text_size(px(READ))
                         .line_height(relative(1.55)),
                 );
@@ -904,6 +910,15 @@ pub fn turn_status<'a>(session: &AgentSession, message: &'a AgentMessage) -> &'a
 /// Agent or message text rendered as markdown, with the transcript's rhythm.
 /// Conversation text: set for reading, as a chat or a document reads.
 pub const READ: f32 = 15.;
+
+fn host_link<H: TranscriptHost>(
+    cx: &Context<H>,
+) -> impl Fn(&SharedString, &ClickEvent, &mut Window, &mut App) + Send + Sync + 'static {
+    let host = cx.weak_entity();
+    move |url, _, window, cx| {
+        let _ = host.update(cx, |host, cx| host.open_link(url, window, cx));
+    }
+}
 
 pub fn chat_markdown(id: SharedString, body: String) -> TextView {
     TextView::markdown(id, body)

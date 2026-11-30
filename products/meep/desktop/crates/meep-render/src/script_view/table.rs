@@ -107,7 +107,7 @@ impl Build {
                 .id(ElementId::Name(format!("{key}-sort-{field}").into()))
                 .text_size(px(ui::SMALL))
                 .text_color(rgb(ui::theme::color(ui::SECONDARY)))
-                .child(text(column, "title"));
+                .child(div().min_w_0().truncate().child(text(column, "title")));
             if let Some(h) = handler(p, "onSort") {
                 let current = p["query"]["sort"].as_array().and_then(|s| s.first());
                 let desc = current.is_some_and(|s| s["field"] == field && s["dir"] == "asc");
@@ -394,13 +394,14 @@ fn column_box(column: &Value) -> Div {
         .px(px(8.))
         .text_size(px(ui::BODY));
     if column["grow"] == true {
-        cell = cell.flex_1();
+        let min = column["minW"].as_f64().unwrap_or(96.).clamp(24., 2000.) as f32;
+        cell = cell.flex_1().min_w(px(min));
     } else {
+        let width = column["w"].as_f64().unwrap_or(100.).clamp(24., 2000.) as f32;
         cell = cell
-            .w(px(
-                column["w"].as_f64().unwrap_or(100.).clamp(24., 2000.) as f32
-            ))
-            .flex_shrink_0();
+            .flex_basis(px(width))
+            .flex_shrink(1.)
+            .min_w(px(width.min(64.)));
     }
     match column["align"].as_str() {
         Some("right" | "end") => cell.justify_end(),

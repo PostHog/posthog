@@ -70,6 +70,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             Some("start") => state.progress(id, text, now),
             Some("done") => state.complete(id, text, now),
+            Some("question") => state.ask_user(id, text, now),
             _ => state.work_needs_attention(id, text, now),
         };
         match result {

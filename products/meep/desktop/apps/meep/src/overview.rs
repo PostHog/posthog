@@ -233,7 +233,17 @@ impl Desktop {
                 (Glyph::FileText, n.to_string(), None)
             }
             Tab::Routines => {
-                let on = t.routines.iter().filter(|r| r.enabled).count()
+                let on = t
+                    .routines
+                    .iter()
+                    .filter(|r| {
+                        self.client()
+                            .cached_workflow(t.id, &r.binding.id)
+                            .ok()
+                            .flatten()
+                            .map_or(r.enabled, |workflow| workflow.enabled)
+                    })
+                    .count()
                     + state.scouts.iter().filter(|s| s.enabled).count();
                 (Glyph::Repeat, format!("{on} on"), None)
             }

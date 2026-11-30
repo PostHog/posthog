@@ -16,7 +16,6 @@ pub(super) struct TopicChatContent {
     receipts: std::sync::Arc<Vec<Vec<Receipt>>>,
     answering: Option<TaskId>,
     has_running_tasks: bool,
-    has_task_cards: bool,
     pending_replies: Arc<HashSet<usize>>,
     reply_tasks: Arc<Vec<Option<super::mcp_app::ReplyLink>>>,
 }
@@ -2262,7 +2261,11 @@ impl Desktop {
         if let Some(question) = &t.input_question {
             body = body.child(section(
                 "Question",
-                div().line_height(relative(1.55)).child(question.clone()),
+                meep_shell::transcript::chat_markdown(
+                    SharedString::from(format!("task-question-{}", t.id.0)),
+                    question.clone(),
+                )
+                .line_height(relative(1.55)),
             ));
         } else if failed && let Some(reason) = &t.result {
             body = body.child(
@@ -2829,9 +2832,12 @@ impl Desktop {
         let stop = t.column == Column::InProgress && empty && !queued;
         self.run_models.update(cx, |p, cx| {
             p.set_selection(
-                self.run_model.as_deref().or(t.model.as_deref()),
+                self.run_model
+                    .as_deref()
+                    .or(t.model.as_deref())
+                    .or(self.catalogue.selected.as_deref())
+                    .or(self.catalogue.default_model.as_ref().map(|m| m.id.as_str())),
                 Default::default(),
-                t.model.is_none(),
                 cx,
             )
         });
@@ -2975,7 +2981,11 @@ impl Desktop {
                     } else {
                         m.author.clone()
                     },
-                    text: m.text.clone(),
+                    text: if m.producer == meep_topic::Producer::User {
+                        sent_text(&m.text)
+                    } else {
+                        m.text.clone()
+                    },
                     created_at: m.at.timestamp_millis(),
                     ..Default::default()
                 })
@@ -3048,7 +3058,7 @@ impl Desktop {
                     messages.push(AgentMessage {
                         role: "assistant".into(),
                         agent_name: String::new(),
-                        text: text.clone(),
+                        text: super::pages::readable_reply(text),
                         created_at: t.updated_at.timestamp_millis(),
                         ..Default::default()
                     })
@@ -3144,7 +3154,6 @@ impl Desktop {
             ),
             session: std::sync::Arc::new(session),
             reply_tasks: Arc::new(reply_tasks),
-            has_task_cards: linked.iter().any(|tasks| !tasks.is_empty()),
             has_running_tasks: linked
                 .iter()
                 .flatten()
@@ -3270,17 +3279,7 @@ impl Desktop {
                     cx.notify();
                 });
             }
-            if !content.has_task_cards
-                && content.answering.is_none()
-                && request_row.is_none()
-                && !gpui_kit::base::TextSelection::has_selection(w, cx)
-            {
-                viewport
-                    .cached(StyleRefinement::default().flex_1().min_h_0().w_full())
-                    .into_any_element()
-            } else {
-                viewport.into_any_element()
-            }
+            viewport.into_any_element()
         } else {
             stream = stream.track_scroll(&self.content_scroll);
             if let Some(index) = request_row {
@@ -3299,6 +3298,9 @@ impl Desktop {
             .gap(px(10.))
             .px(px(inset))
             .pb(px(12.))
+            .on_drop(cx.listener(|s, paths: &ExternalPaths, w, cx| {
+                s.upload_chat_files(paths.paths().to_vec(), w, cx)
+            }))
             .child(
                 crumb_bar(
                     topic_crumbs(
@@ -3849,6 +3851,34 @@ fn starter_chevron() -> Div {
 }
 
 /// Group a topic's model catalogue by the runtime that runs each model, in catalogue order.
+pub(super) fn with_default(mut catalogue: meep_wire::ChatModels) -> meep_wire::ChatModels {
+    if let Some(default) = &catalogue.default_model
+        && !catalogue
+            .models
+            .iter()
+            .any(|m| m.id == default.id && m.runtime == default.runtime)
+    {
+        catalogue.models.push(default.clone());
+    }
+    catalogue
+}
+
+pub(super) fn show_catalogue(
+    p: &mut meep_shell::model_picker::ModelPicker,
+    catalogue: &meep_wire::ChatModels,
+    compact: bool,
+    cx: &mut Context<meep_shell::model_picker::ModelPicker>,
+) {
+    let default = catalogue.default_model.as_ref();
+    p.set_catalog(model_groups(&catalogue.models), cx);
+    p.set_trigger(catalogue.models.is_empty(), compact, cx);
+    p.set_default_model(
+        default.map(|m| m.id.as_str()),
+        default.and_then(|m| m.runtime.as_deref()),
+        cx,
+    );
+}
+
 pub(super) fn model_groups(
     models: &[meep_wire::ChatModel],
 ) -> Vec<meep_shell::model_picker::AgentModels> {
@@ -3943,13 +3973,24 @@ impl Desktop {
             ..Default::default()
         };
         self.task_models.update(cx, |p, cx| {
-            p.set_selection(self.task_model.as_deref(), effort, true, cx)
+            p.set_selection(self.chosen_task_model().map(|m| m.id.as_str()), effort, cx)
         });
     }
     pub(super) fn load_chat_models(&self, topic: TopicId, w: &Window, cx: &mut Context<Self>) {
         let c = self.client().clone();
         self.job(
-            async move { c.chat_models(topic).await },
+            async move {
+                let mut attempts = 0;
+                loop {
+                    match c.chat_models(topic).await {
+                        Err(_) if attempts < 4 => {
+                            attempts += 1;
+                            tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+                        }
+                        result => break result,
+                    }
+                }
+            },
             w,
             cx,
             move |s, r, _, cx| {
@@ -3983,37 +4024,20 @@ impl Desktop {
         self.chat_models_failed
             .set(r.is_err().then(std::time::Instant::now));
         match r {
-            Ok(mut catalogue) => {
-                if let Some(default) = &catalogue.default_model
-                    && !catalogue
-                        .models
-                        .iter()
-                        .any(|m| m.id == default.id && m.runtime == default.runtime)
-                {
-                    catalogue.models.push(default.clone());
-                }
+            Ok(catalogue) => {
+                let catalogue = with_default(catalogue);
                 for (picker, compact) in [
                     (&self.chat_models, true),
                     (&self.run_models, true),
                     (&self.task_models, false),
                 ] {
-                    picker.update(cx, |p, cx| {
-                        p.set_catalog(model_groups(&catalogue.models), cx);
-                        p.set_trigger(catalogue.models.is_empty(), compact, cx);
-                    });
+                    picker.update(cx, |p, cx| show_catalogue(p, &catalogue, compact, cx));
                 }
                 self.chat_models.update(cx, |p, cx| {
-                    p.set_default_model(
-                        catalogue.default_model.as_ref().map(|m| m.id.as_str()),
-                        catalogue
-                            .default_model
-                            .as_ref()
-                            .and_then(|m| m.runtime.as_deref()),
-                        cx,
-                    );
-                    p.set_selection(catalogue.selected.as_deref(), Default::default(), true, cx)
+                    p.set_selection(catalogue.selected.as_deref(), Default::default(), cx)
                 });
                 self.catalogue = catalogue;
+                self.sync_task_selection(cx);
             }
             Err(e) => {
                 let (message, recovery) = match e.downcast_ref::<meep_client::TransportError>() {
@@ -4061,7 +4085,7 @@ impl Desktop {
                 self.chat_models
                     .update(cx, |p, cx| p.set_trigger(true, true, cx));
                 self.job(
-                    async move { c.set_chat_model(topic, model.as_deref()).await },
+                    async move { c.set_chat_model(topic, Some(&model)).await },
                     w,
                     cx,
                     move |s, r, _, cx| {
@@ -4180,6 +4204,27 @@ impl Desktop {
             let Some(name) = source.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
+            let same_file = format!("uploads/{name}");
+            let unchanged = self
+                .client()
+                .cached_file(topic, &same_file)
+                .ok()
+                .flatten()
+                .zip(std::fs::read(&source).ok())
+                .is_some_and(|(cached, bytes)| cached.bytes == bytes);
+            if unchanged {
+                let list = if into_task {
+                    &mut self.task_files
+                } else if run.is_some() {
+                    &mut self.run_files
+                } else {
+                    &mut self.chat_files
+                };
+                if !list.contains(&same_file) {
+                    list.push(same_file);
+                }
+                continue;
+            }
             let dest = upload_path(&taken, name);
             taken.insert(dest.clone());
             self.chat_uploading += 1;
@@ -4260,6 +4305,32 @@ impl Desktop {
     }
 }
 impl TranscriptHost for Desktop {
+    fn open_link(&mut self, url: &str, w: &mut Window, cx: &mut Context<Self>) {
+        let artifact = artifact_link(url);
+        let is_file_name = !url.contains(':') && !url.starts_with('#');
+        let (Some(id), true) = (self.topic_id(), artifact.is_some() || is_file_name) else {
+            cx.open_url(url);
+            return;
+        };
+        let named_file = url.trim_start_matches("./");
+        let path = self
+            .states
+            .iter()
+            .find(|s| s.topic.id == id)
+            .and_then(|state| {
+                self.file_entries(state)
+                    .into_iter()
+                    .find(|(path, entry)| match (artifact, entry) {
+                        (Some(artifact), super::files::Entry::Artifact(a)) => a.id == artifact,
+                        (Some(_), _) => false,
+                        (None, _) => {
+                            path == named_file || path.ends_with(&format!("/{named_file}"))
+                        }
+                    })
+                    .map(|(path, _)| path)
+            });
+        self.go(Page::Topic(id, Tab::Files, path.map(Detail::File)), w, cx);
+    }
     fn expanded(&self) -> &HashSet<String> {
         &self.expanded
     }
@@ -4326,10 +4397,14 @@ fn chat_receipts(state: &TopicState, messages: &[AgentMessage]) -> Vec<Vec<Recei
         out[last] = state
             .activity
             .iter()
-            .filter(|a| matches!(a.actor, Actor::Agent))
+            .filter(|a| {
+                matches!(a.actor, Actor::Agent)
+                    || matches!(a.subject, Ref::Fact(_) | Ref::Rule(_))
+                    || (matches!(a.subject, Ref::Topic) && a.text.starts_with("Added the goal"))
+            })
             .filter(|a| {
                 let at = a.at.timestamp_millis();
-                at >= start && at < end
+                at > start && at < end
             })
             .filter_map(|a| receipt(id, state, a))
             .collect();
@@ -4347,6 +4422,18 @@ fn receipt(id: TopicId, state: &TopicState, a: &meep_topic::Activity) -> Option<
                 || chat_groups_task(state, *t)
                 || a.text.starts_with("Started work")
                 || a.text.starts_with("Updated progress")
+                || state.tasks.iter().any(|x| {
+                    x.id == *t
+                        && x.input_question
+                            .as_deref()
+                            .is_some_and(|q| a.text.starts_with(q.trim()))
+                })
+                || state.tasks.iter().any(|x| {
+                    x.id == *t
+                        && x.log.iter().any(|e| e.at == a.at && e.origin.is_none())
+                        && !a.text.starts_with("Completed")
+                        && !a.text.starts_with("Added")
+                })
             {
                 return None;
             }
@@ -4391,9 +4478,20 @@ fn receipt(id: TopicId, state: &TopicState, a: &meep_topic::Activity) -> Option<
         }
         Ref::Topic => (Glyph::Check, None),
     };
+    let text = match &a.subject {
+        Ref::Task(t) if a.text.starts_with("Completed the task") => {
+            state.tasks.iter().find(|x| x.id == *t).map_or_else(
+                || a.text.clone(),
+                |x| format!("Completed “{}”", meep_topic::title_line(&x.title)),
+            )
+        }
+        _ => a.text.clone(),
+    };
     Some(Receipt {
         glyph,
-        text: a.text.trim_end_matches('.').to_owned(),
+        text: super::pages::plain_line(&text)
+            .trim_end_matches('.')
+            .to_owned(),
         page,
     })
 }
@@ -4642,6 +4740,48 @@ pub(super) fn content_heading(text: impl Into<SharedString>) -> Div {
         .line_height(relative(1.3))
         .font_weight(FontWeight::SEMIBOLD)
         .child(text.into())
+}
+
+const ATTACHED: [&str; 2] = ["File · ", "About the "];
+
+fn sent_text(text: &str) -> String {
+    let attached_at = |at: usize| ATTACHED.iter().any(|mark| text[at..].starts_with(mark));
+    let start = if attached_at(0) {
+        0
+    } else {
+        let Some(at) = text
+            .match_indices("\n\n")
+            .map(|(at, _)| at + 2)
+            .find(|&at| attached_at(at))
+        else {
+            return text.to_owned();
+        };
+        at
+    };
+    let words = text[..start].trim();
+    let attachments = text[start..].lines().filter_map(attachment_label);
+    std::iter::once(words.to_owned())
+        .filter(|w| !w.is_empty())
+        .chain(attachments)
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+fn attachment_label(line: &str) -> Option<String> {
+    if let Some(rest) = line.strip_prefix("File · ") {
+        let path = rest.rsplit_once(" (").map_or(rest, |(path, _)| path);
+        return Some(format!("File · {path}"));
+    }
+    let rest = line.strip_prefix("About the ")?;
+    let (kind, rest) = rest.split_once(" \"")?;
+    let (name, _) = rest.split_once('"')?;
+    Some(format!("About the {kind} “{name}”"))
+}
+
+fn artifact_link(url: &str) -> Option<&str> {
+    let (_, rest) = url.split_once("/artifacts/")?;
+    let (id, tail) = rest.split_once('/')?;
+    (url.contains("/api/projects/") && tail.starts_with("download")).then_some(id)
 }
 
 #[cfg(test)]

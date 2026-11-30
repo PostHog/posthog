@@ -300,6 +300,8 @@ pub(super) struct Desktop {
     pub search_scroll: ScrollHandle,
     /// Vertical viewport for topic rows.
     pub content_scroll: ScrollHandle,
+    pub view_chat_scroll: ScrollHandle,
+    pub view_chat_seen: std::cell::Cell<(String, usize)>,
     pub attention_scroll: ScrollHandle,
     /// Horizontal viewport for task columns.
     pub board_scroll: ScrollHandle,
@@ -552,7 +554,7 @@ impl Desktop {
                 return;
             };
             match change {
-                Change::Model(model) => s.run_model = model.clone(),
+                Change::Model(model) => s.run_model = Some(model.clone()),
                 Change::Refresh => s.load_chat_models(topic, w, cx),
                 Change::Recover => s.connect_model_topic(topic, w, cx),
                 Change::Effort(_) => {}
@@ -591,7 +593,7 @@ impl Desktop {
             use meep_shell::model_picker::Change;
             match change {
                 Change::Model(model) => {
-                    s.task_model = model.clone();
+                    s.task_model = Some(model.clone());
                     s.task_effort = None;
                     s.billing = None;
                 }
@@ -686,6 +688,8 @@ impl Desktop {
             search_index: 0,
             search_scroll: ScrollHandle::new(),
             content_scroll: ScrollHandle::new(),
+            view_chat_scroll: ScrollHandle::new(),
+            view_chat_seen: Default::default(),
             attention_scroll: ScrollHandle::new(),
             board_scroll: ScrollHandle::new(),
             selection_bounds: ScrollHandle::new(),
@@ -1389,6 +1393,7 @@ impl Desktop {
             self.focus.focus(w, cx);
         }
         if let Page::Topic(id, tab, detail) = page {
+            self.fetch_topic_workflows(id, w, cx);
             match detail {
                 Some(Detail::Thread(thread)) => {
                     if self
@@ -1447,6 +1452,24 @@ impl Desktop {
         }
         cx.notify()
     }
+    fn fetch_topic_workflows(&mut self, id: TopicId, w: &Window, cx: &mut Context<Self>) {
+        let keys: Vec<String> = self
+            .states
+            .iter()
+            .find(|s| s.topic.id == id)
+            .map(|s| {
+                s.topic
+                    .routines
+                    .iter()
+                    .filter(|r| r.binding.backend == "posthog")
+                    .map(|r| r.binding.id.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        for key in keys {
+            self.fetch_workflow(id, key, w, cx);
+        }
+    }
     pub(super) fn topic_id(&self) -> Option<TopicId> {
         if let Page::Topic(id, ..) = self.page {
             Some(id)
@@ -1462,7 +1485,12 @@ impl Desktop {
             async move { c.routine_templates().await },
             w,
             cx,
-            |s, r, _, _| s.templates = Some(r.map_err(|e| e.to_string())),
+            |s, r, _, _| {
+                s.templates = Some(match r {
+                    Err(e) if is_missing_endpoint(&e) => Ok(Vec::new()),
+                    r => r.map_err(|e| e.to_string()),
+                })
+            },
         )
     }
     /// Create a routine from a template in the open topic, then show it.
@@ -1568,7 +1596,7 @@ impl Desktop {
         }
         if sheet == Sheet::New {
             self.name.update(cx, |e, cx| {
-                e.set_placeholder("Name it", w, cx);
+                e.set_placeholder("Name it (optional)", w, cx);
                 e.set_value("", w, cx);
             });
             // The goal comes first; the name follows it.
@@ -1589,6 +1617,11 @@ impl Desktop {
             self.task_description.read(cx).value().trim().to_owned()
         } else {
             self.name.read(cx).value().trim().to_owned()
+        };
+        let name = if self.sheet == Some(Sheet::New) && name.is_empty() {
+            topic_name_from_goal(&self.mission.read(cx).value())
+        } else {
+            name
         };
         if self.sheet != Some(Sheet::Search) && name.is_empty() {
             return;
@@ -1673,7 +1706,10 @@ impl Desktop {
                     // A stand-in until PostHog names the task from its brief.
                     title: meep_topic::title_line(&name),
                     untitled: true,
-                    model: self.task_model.clone(),
+                    model: self
+                        .task_model
+                        .clone()
+                        .or_else(|| self.chosen_task_model().map(|m| m.id.clone())),
                     reasoning_effort: self.task_effort.clone(),
                     instructions: (!description.is_empty()).then_some(description),
                     billing: codex.then(|| {
@@ -2336,4 +2372,18 @@ pub(super) fn topic_working(s: &TopicState) -> bool {
 /// Whether a view's agent is building it.
 pub(super) fn view_working(v: &meep_wire::views::View) -> bool {
     v.turns.last().is_some_and(|t| !t.stage.finished())
+}
+
+fn topic_name_from_goal(goal: &str) -> String {
+    let line = meep_topic::title_line(goal);
+    let words: Vec<&str> = line.split_whitespace().take(6).collect();
+    words
+        .join(" ")
+        .trim_end_matches(['.', ',', ';', ':', '?', '!'])
+        .to_owned()
+}
+
+fn is_missing_endpoint(e: &anyhow::Error) -> bool {
+    let text = format!("{e:#}");
+    text.contains("404") || text.contains("does not offer")
 }

@@ -208,6 +208,10 @@ fn replay(input: Input, w: &mut Window, cx: &mut App) {
                 ("new-section", _) => Box::new(super::sidebar::RowAction::CreateSection),
                 ("rename-topic", Some(t)) => Box::new(super::sidebar::RowAction::RenameTopic(t)),
                 ("delete-topic", Some(t)) => Box::new(super::sidebar::RowAction::DeleteTopic(t)),
+                ("archive-topic", Some(t)) => Box::new(super::sidebar::RowAction::Archive(t, true)),
+                ("restore-topic", Some(t)) => {
+                    Box::new(super::sidebar::RowAction::Archive(t, false))
+                }
                 _ => {
                     eprintln!("demo driver: unknown action {name}");
                     return;

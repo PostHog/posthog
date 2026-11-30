@@ -36,23 +36,45 @@ impl TopicPreview {
                 !thread.source_material && !state.archived_threads.contains(&thread.id)
             })
             .flat_map(|thread| {
+                let replies = thread
+                    .outcomes
+                    .iter()
+                    .filter_map(move |outcome| match outcome {
+                        meep_topic::Outcome::Reply {
+                            to: meep_topic::Source::User,
+                            text,
+                        } => Some((thread.updated_at, super::pages::readable_reply(text))),
+                        _ => None,
+                    });
                 thread
                     .messages
                     .iter()
-                    .map(|message| (message.at, message.text.as_str()))
+                    .map(|message| (message.at, message.text.clone()))
+                    .chain(replies)
             });
-        let results = state
-            .tasks
-            .iter()
-            .filter_map(|task| task.result.as_deref().map(|text| (task.updated_at, text)));
+        let results = state.tasks.iter().filter_map(|task| {
+            let result = task.result.as_deref()?;
+            let text = if task.column == meep_topic::Column::NeedsYou {
+                super::pages::failure_reason(result)
+            } else {
+                super::pages::readable_reply(result)
+            };
+            let written = task
+                .log
+                .iter()
+                .rev()
+                .find(|entry| entry.text.contains(result))
+                .map_or(task.updated_at, |entry| entry.at);
+            Some((written, text))
+        });
         let latest = messages
             .chain(results)
             .filter(|(_, text)| !text.trim().is_empty())
             .max_by_key(|(at, _)| *at);
-        let (at, preview) = latest.unwrap_or((state.topic.created_at, ""));
+        let (at, preview) = latest.unwrap_or((state.topic.created_at, String::new()));
         Self {
             at,
-            text: super::pages::plain_line(preview).into(),
+            text: super::pages::plain_line(&preview).into(),
         }
     }
 }
@@ -1509,8 +1531,7 @@ impl Desktop {
     /// New topic, shaped like New view: say what you want done, name it, create.
     /// It lands in the current section; the sidebar is where it gets moved.
     fn new_topic_page(&self, w: &Window, cx: &Context<Self>) -> Div {
-        let ready = !self.name.read(cx).value().trim().is_empty()
-            && !self.mission.read(cx).value().trim().is_empty();
+        let ready = !self.mission.read(cx).value().trim().is_empty();
         let section = self
             .layout
             .sections

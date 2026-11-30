@@ -85,7 +85,8 @@ def send_task_message(team_id: int, owner_id: int, topic_id: UUID, item_id: UUID
         deleted=False,
         archived=False,
     )
-    if not any(item["id"] == str(item_id) for item in topic.state.get("tasks", [])):
+    item = next((item for item in topic.state.get("tasks", []) if item["id"] == str(item_id)), None)
+    if item is None:
         raise NotFound()
     job = topic.board_runs.filter(item_id=item_id).order_by("-id").first()
     if job is None:
@@ -103,6 +104,13 @@ def send_task_message(team_id: int, owner_id: int, topic_id: UUID, item_id: UUID
             return
         raise ValidationError("The run just stopped. Try sending the message again.")
     finish_board(job.run_id, team_id)
+    topic.refresh_from_db(fields=["state"])
+    item = next((t for t in topic.state.get("tasks", []) if t["id"] == str(item_id)), item)
+    if item.get("input_question"):
+        text = (
+            f"Task: {item['title']}\n{item.get('instructions') or ''}\n\n"
+            f"You asked: {item['input_question']}\n\nThe person answered: {text}"
+        )
     if job.parent_turn_id:
         check_child_capacity(topic)
     from products.meep.backend.replication import apply_command  # noqa: PLC0415 — replication imports board actions
@@ -168,8 +176,8 @@ def apply_board_action(topic: Topic, state: dict, command: dict, *, delegated_pa
         title=item["title"],
         description=(
             f"{agent_instructions()}\n\nInvestigate this board task for topic {topic.pk}.\nMission: {topic.mission}\n"
-            f"{item['title']}\n{item.get('instructions') or ''}\nReturn your findings in reply."
-            + (" Set needs_input to true if you need an answer before you can continue." if delegated_parent else "")
+            f"{item['title']}\n{item.get('instructions') or ''}\nReturn your findings in reply. Set needs_input to "
+            "true and put your question in reply if you need an answer before you can continue."
         ),
         sandbox_environment_id=str(environment(topic.team_id, profile)),
         extra_run_state={
@@ -192,9 +200,9 @@ def apply_board_action(topic: Topic, state: dict, command: dict, *, delegated_pa
                 "type": "object",
                 "properties": {
                     "reply": {"type": "string"},
-                    **({"needs_input": {"type": "boolean"}} if delegated_parent else {}),
+                    "needs_input": {"type": "boolean"},
                 },
-                "required": ["reply", "needs_input"] if delegated_parent else ["reply"],
+                "required": ["reply", "needs_input"],
                 "additionalProperties": False,
             },
         ),
@@ -225,15 +233,15 @@ def finish_board(run_id: UUID, team_id: int) -> None:
         return
     output = run.output if isinstance(run.output, dict) else {}
     reply = output.get("reply")
-    success = (
-        run.status == "completed" and isinstance(reply, str) and bool(reply.strip()) and not output.get("needs_input")
-    )
+    answered = run.status == "completed" and isinstance(reply, str) and bool(reply.strip())
+    asks_person = answered and output.get("needs_input") is True and job.parent_turn_id is None
+    success = answered and not output.get("needs_input")
     topic.state = transition(
         "board",
         topic.state,
         {
             "id": job.item_id,
-            "stage": "done" if success else "failed",
+            "stage": "question" if asks_person else "done" if success else "failed",
             "text": reply
             if isinstance(reply, str) and reply.strip()
             else run.error_message or f"Run {run.status} without findings.",

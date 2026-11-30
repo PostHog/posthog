@@ -17,6 +17,32 @@ fn folder_label(name: &str) -> String {
         .map(|c| c.to_uppercase().chain(chars).collect())
         .unwrap_or_default()
 }
+const ROUTINE_RESULTS: &str = "Routine results";
+
+fn routine_result_label(state: &TopicState, prefix: &str, name: &str) -> Option<String> {
+    if prefix == ROUTINE_RESULTS {
+        return state
+            .topic
+            .routines
+            .iter()
+            .find(|r| r.binding.external_id == name)
+            .map(|r| r.binding.name.clone());
+    }
+    let workflow = prefix.strip_prefix(ROUTINE_RESULTS)?.strip_prefix('/')?;
+    if workflow.contains('/') {
+        return None;
+    }
+    let run = uuid::Uuid::parse_str(name).ok()?;
+    let millis = u64::from_be_bytes(run.as_bytes()[..8].try_into().ok()?) >> 16;
+    let at = chrono::DateTime::from_timestamp_millis(i64::try_from(millis).ok()?)
+        .filter(|at| (2020..2100).contains(&chrono::Datelike::year(at)))?;
+    Some(
+        at.with_timezone(&chrono::Local)
+            .format("%b %-d, %H:%M")
+            .to_string(),
+    )
+}
+
 /// A listing younger than this is reused when the tab opens again.
 const FRESH: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -439,7 +465,7 @@ impl Desktop {
                     .child(ui::nav::title(if depth == 0 {
                         folder_label(name)
                     } else {
-                        name.clone()
+                        routine_result_label(state, prefix, name).unwrap_or_else(|| name.clone())
                     }))
                     .children(status.filter(|c| *c != Column::Done).map(|c| {
                         div()

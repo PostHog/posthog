@@ -117,7 +117,7 @@ impl ViewWorkspace {
             use meep_shell::model_picker::Change;
             match change {
                 Change::Model(model) => {
-                    s.views.model = model.clone();
+                    s.views.model = Some(model.clone());
                     s.views.effort = None;
                 }
                 Change::Effort(effort) => s.views.effort = effort.clone(),
@@ -189,9 +189,10 @@ impl Desktop {
         if self.views.uploading > 0 {
             return;
         }
+        let (model, effort) = self.view_turn_model();
         let options = meep_wire::views::TurnOptions {
-            model: self.views.model.clone(),
-            effort: self.views.effort.clone(),
+            model,
+            effort,
             files: self.views.files.clone(),
         };
         let (id, cmd) = match self.page {
@@ -251,11 +252,12 @@ impl Desktop {
             |s, r, _, cx| {
                 match r {
                     Ok(catalogue) => {
+                        let catalogue = super::details::with_default(catalogue);
                         s.views.models.update(cx, |p, cx| {
-                            p.set_catalog(super::details::model_groups(&catalogue.models), cx);
-                            p.set_trigger(catalogue.models.is_empty(), true, cx);
+                            super::details::show_catalogue(p, &catalogue, true, cx)
                         });
                         s.views.catalogue = catalogue;
+                        s.sync_view_selection(cx);
                     }
                     Err(e) => s.views.models.update(cx, |p, cx| {
                         p.set_catalog_error(format!("{e:#}"), cx);
@@ -266,27 +268,47 @@ impl Desktop {
             },
         );
     }
+    fn view_turn_model(&self) -> (Option<String>, Option<String>) {
+        if self.views.model.is_some() {
+            return (self.views.model.clone(), self.views.effort.clone());
+        }
+        let Page::View(id) = self.page else {
+            return (None, self.views.effort.clone());
+        };
+        self.views
+            .rows
+            .iter()
+            .find(|v| v.id == id)
+            .and_then(|v| v.turns.iter().rev().find(|t| t.options.model.is_some()))
+            .map_or((None, self.views.effort.clone()), |t| {
+                (
+                    t.options.model.clone(),
+                    self.views.effort.clone().or(t.options.effort.clone()),
+                )
+            })
+    }
     /// Show the chosen model and the efforts it offers.
     pub(super) fn sync_view_selection(&self, cx: &mut Context<Self>) {
-        let chosen = self
-            .views
-            .catalogue
-            .models
-            .iter()
-            .find(|m| Some(&m.id) == self.views.model.as_ref());
+        let (model, effort) = self.view_turn_model();
+        let chosen = self.views.catalogue.models.iter().find(|m| {
+            Some(&m.id)
+                == model
+                    .as_ref()
+                    .or(self.views.catalogue.default_model.as_ref().map(|m| &m.id))
+        });
         let effort = meep_shell::model_picker::Effort {
             levels: chosen
                 .into_iter()
                 .flat_map(|m| &m.supported_efforts)
                 .map(|e| (e.clone(), e.clone()))
                 .collect(),
-            current: self.views.effort.clone(),
+            current: effort,
             can_reset: true,
             ..Default::default()
         };
-        self.views.models.update(cx, |p, cx| {
-            p.set_selection(self.views.model.as_deref(), effort, true, cx)
-        });
+        self.views
+            .models
+            .update(cx, |p, cx| p.set_selection(model.as_deref(), effort, cx));
     }
     /// The view a request's files are staged on: the open view, or the one
     /// about to be created.
@@ -840,11 +862,22 @@ impl Desktop {
             effort: None,
             approvals: vec![],
         };
+        self.sync_view_selection(cx);
+        let seen = (session.id.clone(), session.messages.len());
+        let previous = self.view_chat_seen.replace(seen.clone());
+        if previous != seen {
+            let scroll = self.view_chat_scroll.clone();
+            w.on_next_frame(move |w, _| {
+                scroll.scroll_to_bottom();
+                w.refresh();
+            });
+        }
         panel
             .child(
                 scroll("view-transcript")
                     .flex_1()
                     .p(px(12.))
+                    .track_scroll(&self.view_chat_scroll)
                     .child(self.chat_transcript(Some(&session), w, cx)),
             )
             .child(

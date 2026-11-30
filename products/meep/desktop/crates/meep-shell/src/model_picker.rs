@@ -51,8 +51,8 @@ pub struct Effort {
 
 /// A model picker request for the host to handle.
 pub enum Change {
-    /// Select a model, or use the backend default.
-    Model(Option<String>),
+    /// Select a model.
+    Model(String),
     /// Select an effort level, or restore the default.
     Effort(Option<String>),
     /// Request a fresh model catalogue.
@@ -65,14 +65,12 @@ pub enum Change {
 enum Entry<'a> {
     Agent(&'a AgentModels),
     Model(&'a Model),
-    Default,
 }
 
 #[derive(Clone, Copy)]
 enum RowIndex {
     Agent(usize),
     Model(usize, usize),
-    Default,
 }
 
 impl RowIndex {
@@ -80,7 +78,6 @@ impl RowIndex {
         match self {
             Self::Agent(i) => Entry::Agent(&agents[i]),
             Self::Model(a, i) => Entry::Model(&agents[a].models[i]),
-            Self::Default => Entry::Default,
         }
     }
 }
@@ -88,15 +85,14 @@ impl RowIndex {
 #[derive(Clone)]
 enum Choice {
     Agent(String),
-    Model(Option<String>),
+    Model(String),
 }
 
 impl Entry<'_> {
     fn choice(self) -> Choice {
         match self {
             Self::Agent(agent) => Choice::Agent(agent.id.clone()),
-            Self::Model(model) => Choice::Model(Some(model.id.clone())),
-            Self::Default => Choice::Model(None),
+            Self::Model(model) => Choice::Model(model.id.clone()),
         }
     }
 }
@@ -108,7 +104,6 @@ pub struct ModelPicker {
     default_model: Option<String>,
     default_runtime: Option<String>,
     effort: Effort,
-    allow_default: bool,
     loading: bool,
     error: Option<String>,
     recovery: Option<String>,
@@ -145,7 +140,6 @@ impl ModelPicker {
             default_model: None,
             default_runtime: None,
             effort: Effort::default(),
-            allow_default: true,
             loading: true,
             error: None,
             recovery: None,
@@ -193,20 +187,10 @@ impl ModelPicker {
     }
 
     /// Show the model and effort acknowledged by the backend.
-    pub fn set_selection(
-        &mut self,
-        model: Option<&str>,
-        effort: Effort,
-        allow_default: bool,
-        cx: &mut Context<Self>,
-    ) {
-        if self.selected.as_deref() != model
-            || self.effort != effort
-            || self.allow_default != allow_default
-        {
+    pub fn set_selection(&mut self, model: Option<&str>, effort: Effort, cx: &mut Context<Self>) {
+        if self.selected.as_deref() != model || self.effort != effort {
             self.selected = model.map(str::to_owned);
             self.effort = effort;
-            self.allow_default = allow_default;
             cx.notify();
         }
     }
@@ -323,12 +307,6 @@ impl ModelPicker {
                 .enumerate()
                 .filter(|(_, a)| matches(&a.name, &a.id))
                 .map(|(i, _)| RowIndex::Agent(i))
-                .chain(
-                    (self.allow_default
-                        && matches("Default", "default")
-                        && !self.agents.is_empty())
-                    .then_some(RowIndex::Default),
-                )
                 .collect()
         }
     }
@@ -342,18 +320,15 @@ impl ModelPicker {
                 }
             }
             Choice::Model(id) => {
-                let available = match &id {
-                    Some(id) => self
-                        .group()
-                        .is_some_and(|a| a.models.iter().any(|m| m.id == *id)),
-                    None => self.allow_default,
-                };
+                let available = self
+                    .group()
+                    .is_some_and(|a| a.models.iter().any(|m| m.id == id));
                 if self.disabled || !available {
                     return;
                 }
                 self.open = false;
                 self.return_focus.focus(w, cx);
-                if id != self.selected {
+                if self.selected.as_ref() != Some(&id) {
                     cx.emit(Change::Model(id));
                 }
                 cx.notify();
@@ -439,17 +414,13 @@ impl ModelPicker {
             Entry::Model(m) => (
                 format!("agent-model-{}", m.id),
                 m.name.as_str(),
-                Some(&m.id) == self.selected.as_ref(),
+                self.selected_model()
+                    .is_some_and(|(g, sm)| sm.id == m.id && Some(&g.id) == self.page.as_ref()),
             ),
             Entry::Agent(a) => (
                 format!("agent-provider-{}", a.id),
                 a.name.as_str(),
                 self.selected_model().is_some_and(|(g, _)| g.id == a.id),
-            ),
-            Entry::Default => (
-                "agent-model-default".into(),
-                "Default",
-                self.selected.is_none(),
             ),
         };
         let mut row = div()
@@ -780,12 +751,7 @@ impl Render for ModelPicker {
         let name = selection
             .map(|(_, m)| m.name.as_str())
             .or(self.selected.as_deref())
-            // With no choice yet, a host that allows it runs on the backend default.
-            .unwrap_or(if self.allow_default && !self.agents.is_empty() {
-                "Default model"
-            } else {
-                "Choose agent"
-            });
+            .unwrap_or("Choose agent");
         let mark = match selection {
             Some((agent, _)) => agent.mark,
             None => self
@@ -806,13 +772,6 @@ impl Render for ModelPicker {
             .map(|(a, _)| format!("{} · {name}", a.name))
             .unwrap_or_else(|| name.into());
         let hint = effort.map_or_else(|| hint.clone(), |level| format!("{hint} · {level}"));
-        let visible_name = if self.selected.is_none() {
-            selection
-                .map(|(a, _)| format!("{} · {name}", a.name))
-                .unwrap_or_else(|| name.to_owned())
-        } else {
-            name.to_owned()
-        };
         let trigger = Button::new("model-picker")
             .custom(
                 ButtonCustomVariant::new(cx)
@@ -835,7 +794,7 @@ impl Render for ModelPicker {
                     .gap(px(6.))
                     .child(agent_marks::icon(mark, 14.))
                     .child(
-                        text(visible_name)
+                        text(name.to_owned())
                             .text_size(px(ui::BODY))
                             .text_color(rgb(ui::theme::color(INK)))
                             .truncate()

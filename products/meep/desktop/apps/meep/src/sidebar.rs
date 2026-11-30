@@ -282,6 +282,9 @@ impl Desktop {
             RowAction::RenameTopic(id) => self.open_sheet(Sheet::RenameTopic(*id), w, cx),
             RowAction::DeleteTopic(id) => self.open_sheet(Sheet::DeleteTopic(*id), w, cx),
             RowAction::Archive(id, archive) => {
+                if *archive {
+                    self.pause_topic_workflows(*id, w, cx);
+                }
                 self.issue(
                     *id,
                     if *archive {

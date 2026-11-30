@@ -142,6 +142,17 @@ pub(super) fn attention_plan(
     }
 }
 
+pub(super) fn readable_reply(text: &str) -> String {
+    let raw_error = text
+        .split_once(": ")
+        .is_some_and(|(head, _)| head.ends_with("_error") && !head.contains(' '));
+    if raw_error {
+        failure_reason(text)
+    } else {
+        text.to_owned()
+    }
+}
+
 pub(super) fn failure_reason(raw: &str) -> String {
     let lower = raw.to_lowercase();
     let words: Vec<&str> = lower
@@ -840,7 +851,28 @@ pub(super) fn plain_line(text: &str) -> String {
         }
         out.push_str(line);
     }
-    out.replace("**", "").replace('`', "").replace("__", "")
+    without_link_targets(&out)
+        .replace("**", "")
+        .replace('`', "")
+        .replace("__", "")
+}
+
+fn without_link_targets(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find('[') {
+        let Some(close) = rest[open..].find("](").map(|i| open + i) else {
+            break;
+        };
+        let Some(end) = rest[close..].find(')').map(|i| close + i) else {
+            break;
+        };
+        out.push_str(&rest[..open]);
+        out.push_str(&rest[open + 1..close]);
+        rest = &rest[end + 1..];
+    }
+    out.push_str(rest);
+    out
 }
 
 impl Desktop {
@@ -2062,6 +2094,43 @@ impl Desktop {
             )
         } else {
             text
+        }
+    }
+    pub(super) fn pause_topic_workflows(
+        &mut self,
+        id: TopicId,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let running: Vec<(String, Uuid)> = self
+            .states
+            .iter()
+            .find(|s| s.topic.id == id)
+            .into_iter()
+            .flat_map(|s| &s.topic.routines)
+            .filter(|r| r.binding.backend == "posthog")
+            .filter(|r| {
+                self.client()
+                    .cached_workflow(id, &r.binding.id)
+                    .ok()
+                    .flatten()
+                    .map_or(r.enabled, |d| d.enabled)
+            })
+            .filter_map(|r| Some((r.binding.id.clone(), r.binding.external_id.parse().ok()?)))
+            .collect();
+        for (key, flow) in running {
+            let backend = self.backend.clone();
+            self.job(
+                async move { backend.switch_routine(flow, false).await },
+                w,
+                cx,
+                move |s, result, w, cx| {
+                    if let Err(e) = result {
+                        s.fail(e);
+                    }
+                    s.fetch_workflow(id, key, w, cx);
+                },
+            );
         }
     }
     pub(super) fn fetch_workflow(
@@ -3286,22 +3355,22 @@ impl Desktop {
                 .find(|p| !p.trim().is_empty())
                 .unwrap_or_default(),
         );
-        let mut lead = !detail.is_empty();
+        let detail_line = (!detail.is_empty()).then(|| {
+            div()
+                .min_w_0()
+                .line_clamp(2)
+                .text_size(px(13.))
+                .line_height(relative(1.45))
+                .text_color(rgb(ui::theme::color(ui::SECONDARY)))
+                .child(detail)
+        });
+        let mut lead = false;
         let mut meta = ui::row()
             .flex_wrap()
             .gap_x(px(6.))
             .text_size(px(13.))
             .line_height(relative(1.45))
-            .text_color(quiet)
-            .when(lead, |m| {
-                m.child(
-                    div()
-                        .min_w_0()
-                        .line_clamp(2)
-                        .text_color(rgb(ui::theme::color(ui::SECONDARY)))
-                        .child(detail),
-                )
-            });
+            .text_color(quiet);
         if let Some(at) = a.since {
             let waited = Utc::now() - at;
             if lead {
@@ -3392,6 +3461,7 @@ impl Desktop {
                             .line_clamp(2)
                             .child(short_subject(&a.title)),
                     )
+                    .children(detail_line)
                     .child(meta),
             )
             .child(
