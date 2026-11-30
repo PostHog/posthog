@@ -1108,11 +1108,15 @@ class MCPGatewayServerViewSet(
         """The credential this member calls the server through.
 
         Mirrors ``get_your_connection``: a personal row wins over a legacy
-        team-shared row the same user happens to own.
+        team-shared row the same user happens to own, and a member with no
+        connection of their own calls through the team's shared one.
         """
-        own = [installation for installation in server.installations.all() if installation.user_id == scope_user.id]
+        installations = server.installations.all()
+        own = [installation for installation in installations if installation.user_id == scope_user.id]
         own.sort(key=lambda installation: installation.scope != "personal")
-        return own[0] if own else None
+        if own:
+            return own[0]
+        return next((installation for installation in installations if installation.scope == "shared"), None)
 
     def _resolve_policies_for_scope(
         self,

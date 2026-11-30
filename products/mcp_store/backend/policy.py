@@ -345,7 +345,6 @@ class PolicyContext:
         self._legacy_rows = {
             tool_name: state for tool_name, state in caller_legacy.items() if state != SYNC_DEFAULT_APPROVAL_STATE
         }
-        # A teammate's own scope row can loosen the owner's approvals, never a tool the owner turned off.
         self._owner_disabled = (
             set()
             if caller_owns_installation

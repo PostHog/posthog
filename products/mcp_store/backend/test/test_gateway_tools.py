@@ -165,13 +165,15 @@ class TestMCPGatewayToolPoliciesAPI(APIBaseTest):
                 own_row,
                 expected,
             )
-            for entry_point in ("policy_context", "facade", "facade_unlinked")
+            for entry_point in ("policy_context", "facade", "facade_unlinked", "policies_view")
             for caller, legacy_state, own_row, expected in (
                 ("owner", "approved", None, "approved"),
                 ("teammate", "approved", None, "needs_approval"),
                 ("teammate", "do_not_use", None, "do_not_use"),
                 ("teammate", "do_not_use", "approved", "do_not_use"),
             )
+            # Unlinked installations never read scope rows.
+            if not (entry_point == "facade_unlinked" and own_row)
         ]
     )
     def test_shared_installation_teammates_keep_owner_restrictions_but_not_approvals(
@@ -210,6 +212,14 @@ class TestMCPGatewayToolPoliciesAPI(APIBaseTest):
                 .resolve("search_items")
                 .state
             )
+        elif entry_point == "policies_view":
+            self.client.force_login(caller)
+            response = self.client.get(
+                f"/api/projects/{self.team.id}/mcp_gateway/servers/{server.id}/tools/",
+                {"scope_type": "member", "scope_user_id": str(caller.id)},
+            )
+            assert response.status_code == status.HTTP_200_OK, response.content
+            state = response.json()["results"][0]["policy_state"]
         else:
             gateway_server_id = server.id if entry_point == "facade" else None
             state = resolve_member_tool_states(str(installation.id), self.team.id, gateway_server_id, caller.id)[

@@ -650,24 +650,27 @@ def _lint_incoming_commits(workdir: Path, base: str, tip: str) -> None:
     _run_git(["checkout", "--quiet", "--force", tip], cwd=workdir)
 
 
+# Agent harnesses load these as instructions from whatever directory they read, so only the server writes them.
+INSTRUCTION_FILE_NAMES = frozenset({"agents.md", "claude.md"})
+
+
+def is_instruction_file_path(path: str) -> bool:
+    return any(part.lower() in INSTRUCTION_FILE_NAMES for part in Path(path).parts)
+
+
 def _changed_paths(workdir: Path, base: str, tip: str) -> set[tuple[str, str]]:
     changed: set[tuple[str, str]] = set()
     for sha in _run_git(["rev-list", "--reverse", f"{base}..{tip}"], cwd=workdir).split():
-        for line in _run_git(
-            ["diff-tree", "--no-commit-id", "--name-status", "--no-renames", "-r", sha], cwd=workdir
-        ).splitlines():
-            status, _, path = line.partition("\t")
-            changed.add((status, path))
+        # NUL-separated, because the line format C-quotes non-ASCII paths and would hide their real names.
+        fields = _run_git(
+            ["diff-tree", "--no-commit-id", "--name-status", "--no-renames", "-r", "-z", sha], cwd=workdir
+        ).split("\0")
+        changed.update(zip(fields[0::2], fields[1::2]))
     return changed
 
 
 def _assert_instruction_files_untouched(workdir: Path, base: str, tip: str) -> None:
-    # Every agent run in the organization starts from AGENTS.md, so only the server writes it.
-    touched = sorted(
-        path
-        for _, path in _changed_paths(workdir, base, tip)
-        if any(part.lower() in {"agents.md", "claude.md"} for part in Path(path).parts)
-    )
+    touched = sorted(path for _, path in _changed_paths(workdir, base, tip) if is_instruction_file_path(path))
     if touched:
         raise LintFailedError([f"{path} is maintained by the server and cannot be edited" for path in touched])
 
@@ -686,7 +689,7 @@ def _dream_may_edit(path: str, *, status: str = "M") -> bool:
     if (
         not path.endswith(".md")
         or not parts
-        or any(part.lower() in {"agents.md", "claude.md", "index.md"} for part in parts)
+        or any(part.lower() in {"index.md"} | INSTRUCTION_FILE_NAMES for part in parts)
     ):
         return False
     if parts[0] in {"org", "areas", "decisions"}:
@@ -744,8 +747,8 @@ def land_commit_bundle(
             subject = _run_git(["log", "-1", "--format=%s"], cwd=workdir)
             _run_git(["commit", "--amend", "--quiet", "-m", subject, "-m", summary], cwd=workdir)
             rebased = _run_git(["rev-parse", "HEAD"], cwd=workdir)
-        _lint_incoming_commits(workdir, DEFAULT_BRANCH, rebased)
         _assert_instruction_files_untouched(workdir, DEFAULT_BRANCH, rebased)
+        _lint_incoming_commits(workdir, DEFAULT_BRANCH, rebased)
         _run_git(["checkout", "--quiet", DEFAULT_BRANCH], cwd=workdir)
         _run_git(["merge", "--ff-only", "--quiet", rebased], cwd=workdir)
         return _run_git(["rev-parse", "HEAD"], cwd=workdir)
