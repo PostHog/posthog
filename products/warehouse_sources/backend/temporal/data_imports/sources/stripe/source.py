@@ -481,6 +481,11 @@ If automatic creation failed with a permissions error, the fix depends on how yo
             # so it fails identically. The message `str(stripe.PermissionError)` gives inside the
             # activity has no class name, so the "PermissionError" catch-all below does not match it.
             STRIPE_FULL_ACCESS_KEY_REJECTED_PATTERN: "Stripe's Money Management tables (OutboundPayment, PayoutIntent, ReceivedCredit, and InboundTransfer) don't accept a full access secret key, so syncing for this table was turned off. To sync it, reconnect the source with a restricted API key, then turn syncing back on.",
+            # The connected Stripe account's plan doesn't include billing credit grants in livemode.
+            # Raised from `client.billing.credit_grants.list`, the parent call for BillingCreditGrant,
+            # BillingCreditBalanceTransaction, and BillingCreditBalanceSummary, so every retry against
+            # any of the three fails the same way until the plan changes.
+            "does not include billing credit grants": "Your Stripe account's plan doesn't include billing credit grants, so syncing for this table was turned off. BillingCreditGrant, BillingCreditBalanceTransaction, and BillingCreditBalanceSummary all list through the same Stripe call, so each will fail the same way until the plan changes. Contact the Stripe sales team to upgrade your plan if you need this data, then turn syncing back on.",
             # The customer pasted an Organization API key, which Stripe scopes to no single account —
             # every request needs a target account via a Stripe-Context header. Only the v2 money-
             # management lists send one, and only when an "Account id" is configured (_stripe_v2_client),
