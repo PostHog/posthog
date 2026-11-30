@@ -1371,7 +1371,7 @@ Note: The wiki.awin.com URLs in the source config are dead - they now 302 to the
 
 ## AWS Batch — gaps
 
-Today (9): `compute_environments`, `consumable_resources`, `job_children`, `job_definitions`, `job_queue_snapshots`, `job_queues`, `jobs`, `scheduling_policies`, `service_jobs`
+Today (12): `compute_environments`, `consumable_resource_jobs`, `consumable_resources`, `job_children`, `job_definitions`, `job_queue_snapshots`, `job_queues`, `jobs`, `quota_shares`, `scheduling_policies`, `service_environments`, `service_jobs`
 
 Diffed against: <https://raw.githubusercontent.com/boto/botocore/develop/botocore/data/batch/2016-08-10/service-2.json>
 
@@ -1385,9 +1385,9 @@ Note: Parsed read operations, request fields, and response shapes in the officia
 
 Re-audited 2026-11-19 against: <https://raw.githubusercontent.com/boto/botocore/develop/botocore/data/batch/2016-08-10/service-2.json>
 
-- [ ] `Quota shares (ListQuotaShares, POST /v1/listquotashares; DescribeQuotaShare, POST /v1/describequotashare)` — shows how queue capacity is split between teams and workloads, which job queues alone do not explain (medium)
-- [ ] `Service environments (DescribeServiceEnvironments, POST /v1/describeserviceenvironments)` — describes the environments that service jobs run in, so service_jobs can be tied to capacity limits (medium)
-- [ ] `Jobs by consumable resource (ListJobsByConsumableResource, POST /v1/listjobsbyconsumableresource)` — maps which jobs hold or wait on each consumable resource (low)
+- [x] `Quota shares (ListQuotaShares, POST /v1/listquotashares; DescribeQuotaShare, POST /v1/describequotashare)` — shows how queue capacity is split between teams and workloads, which job queues alone do not explain (medium) — the `quota_shares` table lists the quota shares of each job queue that has a scheduling policy; ListQuotaShares returns every DescribeQuotaShare field except tags, so DescribeQuotaShare is not called
+- [x] `Service environments (DescribeServiceEnvironments, POST /v1/describeserviceenvironments)` — describes the environments that service jobs run in, so service_jobs can be tied to capacity limits (medium) — the `service_environments` table
+- [x] `Jobs by consumable resource (ListJobsByConsumableResource, POST /v1/listjobsbyconsumableresource)` — maps which jobs hold or wait on each consumable resource (low) — the `consumable_resource_jobs` table has one row per consumable resource and job
 
 Note (2026-11-19): Parsed all List/Describe/Get operations in the botocore model and removed those already built or skipped in the existing section. Quota shares are listed per job queue, so they need a fan-out over queues (a job queue must use the fair-share or quota-share strategy). ListJobsByConsumableResource needs one call per consumable resource and overlaps jobs, so it is low value.
 
