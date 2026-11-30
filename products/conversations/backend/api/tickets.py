@@ -84,6 +84,10 @@ from products.access_control.backend.presentation.access_control import (
     AccessControlViewSetMixin,
     UserAccessControlSerializerMixin,
 )
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import CheckRequest, Resource
+from products.authorization.backend.facade.enums import Action, ResourceType
+from products.authorization.backend.presentation.resources import resource_for_object
 from products.conversations.backend.ai.evidence import citations_for_ticket, hydrate_ai_sources
 from products.conversations.backend.ai.human_outcome import AiDraftHumanOutcome, record_human_outcome
 from products.conversations.backend.ai.rerun import ManualRerunRefused, start_manual_rerun
@@ -1120,9 +1124,15 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
         with transaction.atomic():
             tickets = list(self.get_queryset().filter(id__in=ticket_ids).select_for_update(of=("self",)))
             access = self.user_access_control
-            if access.access_controls_supported and not access.is_organization_admin:
+            if access.access_controls_supported and not authorization.check(
+                resource=Resource(type=ResourceType.ORGANIZATION, id=str(self.organization.id)), action=Action.EDIT
+            ):
                 access.preload_object_access_controls(tickets)
-                tickets = [t for t in tickets if access.check_access_level_for_object(t, required_level="manager")]
+                # MANAGE_ACCESS is the SDK action for the manager level.
+                allowed = authorization.check(
+                    [CheckRequest(resource=resource_for_object(t), action=Action.MANAGE_ACCESS) for t in tickets]
+                )
+                tickets = [t for t, ok in zip(tickets, allowed, strict=True) if ok]
 
             now = timezone.now()
             Ticket.objects.filter(team_id=self.team_id, id__in=[t.id for t in tickets]).update(
