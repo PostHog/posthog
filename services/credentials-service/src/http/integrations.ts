@@ -15,7 +15,7 @@ import type { Caller, IntegrationsService } from '../integrations/service'
 import {
     crossTeamBody,
     mirrorBody,
-    mirrorDigestsBody,
+    mirrorPurgeBody,
     newIntegrationBody,
     parse,
     parseChangesQuery,
@@ -201,14 +201,14 @@ export function createIntegrationRoutes(opts: IntegrationRoutesOptions): Hono<En
         return c.json(await opts.mirror.mirror(caller(c), input))
     })
 
-    // Cross-team and plaintext-free: a salted digest per row, for the Django reconcile job.
+    // The rollback of the mirror. The token's kinds claim must hold the kind of the request.
     app.post(
-        '/mirror/digests',
+        '/mirror/purge',
         readBody,
-        requireIntegrationAuth('reconcile', { kind: (c) => bodyField(c, 'kind') }),
+        requireIntegrationAuth('mirror_purge', { kind: (c) => bodyField(c, 'kind') }),
         async (c) => {
-            const input = parse(mirrorDigestsBody, body(c))
-            return c.json(await opts.mirror.digests(caller(c), input))
+            const input = parse(mirrorPurgeBody, body(c))
+            return c.json(await opts.mirror.purge(caller(c), input))
         }
     )
 
