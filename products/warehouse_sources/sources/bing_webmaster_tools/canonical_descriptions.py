@@ -130,7 +130,8 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
     "url_links": {
         "description": (
             "The pages that link to each of the site's 100 pages with the most inbound links, with the "
-            "anchor text of each link."
+            "anchor text of each link. For each page, Bing returns links in pages of results, and the "
+            "source reads up to 10 of them."
         ),
         "docs_url": f"{_API_DOCS_BASE}.geturllinks",
         "columns": {

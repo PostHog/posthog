@@ -104,13 +104,14 @@ ENDPOINT_CONFIGS: dict[str, BingWebmasterToolsEndpoint] = {
         method="GetUrlLinks",
         primary_keys=["site_url", "page", "url", "anchor_text"],
         incremental_fields=[],
-        # Walks every GetLinkCounts page to rank the site's pages, then sends one call per page of
-        # results for each top linked page (capped at `MAX_URL_LINKS_PAGES` pages,
-        # `MAX_URL_LINKS_RESULT_PAGES` result pages each), so it stays opt-in.
+        # Walks GetLinkCounts (up to `MAX_URL_LINKS_RANKING_PAGES` pages) to rank the site's pages, then
+        # sends one call per page of results for each top linked page (capped at `MAX_URL_LINKS_PAGES`
+        # pages, `MAX_URL_LINKS_RESULT_PAGES` result pages each), so it stays opt-in.
         should_sync_default=False,
         description=(
             "The pages that link to each of the site's 100 pages with the most inbound links, with the "
-            "anchor text of each link."
+            "anchor text of each link. For each page, Bing returns links in pages of results, and the "
+            "source reads up to 10 of them."
         ),
     ),
 }

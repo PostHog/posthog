@@ -553,14 +553,7 @@ class TestGetRows:
             },
         ]
 
-    @pytest.mark.parametrize(
-        "rejected_page_response",
-        [
-            ScriptedResponse(status=400, json={"ErrorCode": 38, "Message": "ERROR!!! InvalidUrl"}),
-            ScriptedResponse(status=200, body=b""),
-        ],
-    )
-    def test_url_links_skip_a_page_bing_rejects(self, rejected_page_response):
+    def test_url_links_skip_a_page_bing_rejects(self):
         link_counts = {
             "Links": [
                 {"Count": 5, "Url": "https://example.com/a"},
@@ -573,7 +566,7 @@ class TestGetRows:
             [
                 ScriptedResponse(json={"d": _SITES}),
                 ScriptedResponse(json={"d": link_counts}),
-                rejected_page_response,
+                ScriptedResponse(status=400, json={"ErrorCode": 38, "Message": "ERROR!!! InvalidUrl"}),
                 ScriptedResponse(
                     json={"d": {"Details": [{"AnchorText": "b", "Url": "https://ref.example.org/"}], "TotalPages": 1}}
                 ),
@@ -585,9 +578,21 @@ class TestGetRows:
             ("https://example.com/b", "https://ref.example.org/")
         ]
 
-    def test_url_links_failure_after_the_first_result_page_fails_the_sync(self):
-        # Bing already served the page, so a bad later result page is not a rejected URL and must not
-        # silently cut that page's links short.
+    @pytest.mark.parametrize(
+        "result_pages",
+        [
+            # An empty body is not a rejected URL. A skip would delete the page's links on this full refresh.
+            [ScriptedResponse(status=200, body=b"")],
+            # Bing already served the page, so a bad later result page must not cut its links short.
+            [
+                ScriptedResponse(
+                    json={"d": {"Details": [{"AnchorText": "a", "Url": "https://ref.example.org/"}], "TotalPages": 2}}
+                ),
+                ScriptedResponse(status=200, body=b""),
+            ],
+        ],
+    )
+    def test_url_links_failure_that_is_not_a_rejected_url_fails_the_sync(self, result_pages):
         result = self._driver().run(
             "url_links",
             [
@@ -595,10 +600,7 @@ class TestGetRows:
                 ScriptedResponse(
                     json={"d": {"Links": [{"Count": 5, "Url": "https://example.com/a"}], "TotalPages": 1}}
                 ),
-                ScriptedResponse(
-                    json={"d": {"Details": [{"AnchorText": "a", "Url": "https://ref.example.org/"}], "TotalPages": 2}}
-                ),
-                ScriptedResponse(status=200, body=b""),
+                *result_pages,
             ],
         )
 
