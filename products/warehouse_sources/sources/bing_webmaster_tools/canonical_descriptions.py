@@ -90,12 +90,13 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
     },
     "page_query_stats": {
         "description": (
-            "Traffic statistics for each search query that led to each of the site's top pages on Bing. "
+            "Traffic statistics for each search query that led to each of the site's 100 pages with the "
+            "most clicks on Bing. "
             "Bing updates this data weekly and retains about six months."
         ),
         "docs_url": f"{_API_DOCS_BASE}.getpagequerystats",
         "columns": {
-            "page": "The page URL the statistics are for, taken from the site's top pages.",
+            "page": "The page URL the statistics are for, taken from the site's 100 pages with the most clicks.",
             **_DATE_COLUMN,
             "query": "The search query users typed before they saw or clicked the page.",
             **_QUERY_STATS_METRIC_COLUMNS,
@@ -123,6 +124,20 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         "columns": {
             "url": "The page URL on the site.",
             "count": "Number of inbound links Bing found to the page.",
+            **_SITE_URL_COLUMN,
+        },
+    },
+    "url_links": {
+        "description": (
+            "The pages that link to each of the site's 100 pages with the most inbound links, with the "
+            "anchor text of each link. For each page, Bing returns links in pages of results, and the "
+            "source reads up to 10 of them."
+        ),
+        "docs_url": f"{_API_DOCS_BASE}.geturllinks",
+        "columns": {
+            "page": "The page on the site that receives the link, taken from the site's 100 pages with the most inbound links.",
+            "url": "The URL of the page that links to the site's page.",
+            "anchor_text": "The clickable text of the link. Empty when Bing reports no anchor text.",
             **_SITE_URL_COLUMN,
         },
     },

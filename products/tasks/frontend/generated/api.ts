@@ -102,6 +102,7 @@ import type {
     TaskRunCancelRequestApi,
     TaskRunCommandRequestApi,
     TaskRunCommandResponseApi,
+    TaskRunComputeUsageResponseApi,
     TaskRunCreateRequestSchemaApi,
     TaskRunDetailDTOApi,
     TaskRunLivingArtifactChartRequestApi,
@@ -2011,6 +2012,26 @@ export const tasksRunsCommandCreate = async (
     })
 }
 
+export const getTasksRunsComputeUsageRetrieveUrl = (projectId: string, taskId: string, id: string) => {
+    return `/api/projects/${projectId}/tasks/${taskId}/runs/${id}/compute_usage/`
+}
+
+/**
+ * Return the estimated sandbox compute cost of a task run and the credits meter that bills it. Unlike the task usage endpoint, it does not read model spend.
+ * @summary Get task run compute usage
+ */
+export const tasksRunsComputeUsageRetrieve = async (
+    projectId: string,
+    taskId: string,
+    id: string,
+    options?: RequestInit
+): Promise<TaskRunComputeUsageResponseApi> => {
+    return apiMutator<TaskRunComputeUsageResponseApi>(getTasksRunsComputeUsageRetrieveUrl(projectId, taskId, id), {
+        ...options,
+        method: 'GET',
+    })
+}
+
 export const getTasksRunsConnectionTokenRetrieveUrl = (projectId: string, taskId: string, id: string) => {
     return `/api/projects/${projectId}/tasks/${taskId}/runs/${id}/connection_token/`
 }
@@ -2816,7 +2837,7 @@ export const getTasksModelsRetrieveUrl = (projectId: string) => {
 }
 
 /**
- * Return the models a task run may use, with the reasoning efforts each one supports. Derived from the live LLM gateway catalogue, so a newly released model appears without a client change. An empty list means the gateway is unreachable — clients should fall back to their own default rather than treating it as 'no models exist'.
+ * Return the models a task run may use, with the reasoning efforts each one supports. Read from the PostHog model catalog, narrowed to the models a PostHog Code token may call. Each model is marked with whether the project's plan allows it.
  * @summary List available models
  */
 export const tasksModelsRetrieve = async (

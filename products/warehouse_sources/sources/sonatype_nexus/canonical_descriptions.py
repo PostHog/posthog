@@ -119,4 +119,18 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "quotaMessage": "The quota status message from Nexus. Null when no quota is set or the blob store is unavailable.",
         },
     },
+    "cleanup_policies": {
+        "description": "A cleanup policy: the rules that decide when Nexus deletes components from the repositories it is assigned to.",
+        "docs_url": "https://help.sonatype.com/en/cleanup-policies-api.html",
+        "columns": {
+            "name": "The unique name of the cleanup policy.",
+            "notes": "Free-text notes about the policy.",
+            "format": "The repository format the policy applies to, such as maven2, npm, or docker.",
+            "criteriaLastBlobUpdated": "Delete components that were published or updated more than this many days ago.",
+            "criteriaLastDownloaded": "Delete components that were last downloaded more than this many days ago.",
+            "criteriaReleaseType": "Limit the policy to release or prerelease components.",
+            "criteriaAssetRegex": "A regular expression that limits the policy to matching asset paths.",
+            "retain": "The number of most recent versions to keep. Only set for Docker and Maven release repositories on PostgreSQL deployments.",
+        },
+    },
 }

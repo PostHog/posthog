@@ -5,13 +5,17 @@ import { expectLogic } from 'kea-test-utils'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { lemonToast } from 'lib/lemon-ui/LemonToast'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { getCurrentUserIdOrNone } from 'lib/utils/getAppContext'
 import { removeProjectIdIfPresent } from 'lib/utils/kea-router'
+import { openAiPrompt } from 'lib/utils/openAiPrompt'
 import { phaiAiComposerSeedLogic } from 'scenes/max/phaiAiComposerSeedLogic'
 import { urls } from 'scenes/urls'
 
 import { aiConsentLogic } from '~/layout/ai/aiConsentLogic'
+import { AI_PROMPT_HANDOFF_KEY } from '~/layout/ai/aiPromptRequest'
 import { attachedContextLogic } from '~/layout/ai/attachedContextLogic'
 import { PENDING_AI_PROMPT_KEY } from '~/layout/ai/pendingAiPrompt'
+import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
 import { todaySpacesLogic } from '~/layout/today/todaySpacesLogic'
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
@@ -25,6 +29,7 @@ import {
 } from 'products/tasks/frontend/generated/api.schemas'
 
 import { runStreamLogic } from '../../api/logics'
+import { chatContextLogic } from '../../logics/chatContextLogic'
 import { codexBillingLogic } from '../../logics/codexBillingLogic'
 import { composerAttachmentsLogic } from '../../logics/composerAttachmentsLogic'
 import { composerOverrideLogic } from '../../logics/composerOverrideLogic'
@@ -977,10 +982,94 @@ describe('taskTrackerSceneLogic', () => {
         toast.mockRestore()
     })
 
+    it.each([
+        { grouped: false, sourceOpen: true, preview: false },
+        { grouped: true, sourceOpen: true, preview: false },
+        { grouped: false, sourceOpen: false, preview: false },
+        { grouped: true, sourceOpen: false, preview: false },
+        { grouped: false, sourceOpen: false, preview: true },
+    ])(
+        'does not send dismissed handoff context, grouped $grouped, source open $sourceOpen, preview $preview',
+        async ({ grouped, sourceOpen, preview }) => {
+            logic.mount()
+            const contextItems = [
+                {
+                    type: 'insight',
+                    key: 'removed-demo',
+                    label: 'Removed demo',
+                    dismissGroup: grouped ? 'demo' : undefined,
+                    previewHtml: preview ? '<p>Demo preview</p>' : undefined,
+                },
+                { type: 'insight', key: 'kept-demo', label: 'Kept demo' },
+                ...(grouped
+                    ? [{ type: 'text', value: 'Sample draft context', hidden: true, dismissGroup: 'demo' }]
+                    : []),
+            ]
+            if (sourceOpen) {
+                attachedContextLogic.actions.registerContext('demo', contextItems)
+            }
+            composerSeedLogic().actions.setSeed({ prompt: 'Explain this chart', autoSubmit: false, contextItems })
+            const context = chatContextLogic()
+            const shown = [...context.values.chips, ...logic.values.seedChips]
+            expect(shown.map(({ id }) => id)).toEqual(['insight:removed-demo', 'insight:kept-demo'])
+            expect(attachedContextLogic.values.contextItems).toHaveLength(sourceOpen ? contextItems.length : 0)
+            context.actions.removeChip(shown[0])
+
+            await expectLogic(logic, () => logic.actions.submitNewTask()).toFinishAllListeners()
+
+            expect(runBody?.pending_user_message).toContain('kept-demo')
+            expect(runBody?.pending_user_message).not.toContain('removed-demo')
+            expect(runBody?.pending_user_message).not.toContain('Sample draft context')
+        }
+    )
+
+    it('does not send handed-off context whose single chip was removed as a pick', async () => {
+        logic.mount()
+        const item = { type: 'insight', key: 'private-insight', label: 'Private insight' }
+        composerSeedLogic().actions.setSeed({ prompt: 'Explain this chart', autoSubmit: false, contextItems: [item] })
+        attachedContextLogic.actions.pickItem(item)
+        const context = chatContextLogic()
+        const shown = [...context.values.chips, ...logic.values.seedChips]
+        expect(shown.map(({ id }) => id)).toEqual(['insight:private-insight'])
+        context.actions.removeChip(shown[0])
+
+        await expectLogic(logic, () => logic.actions.submitNewTask()).toFinishAllListeners()
+
+        expect(runBody?.pending_user_message).not.toContain('private-insight')
+    })
+
+    it.each([
+        { shown: 'a handed-off seed', autoSubmit: true, typed: undefined, expected: 'request-1' },
+        { shown: 'a handed-off draft sent as is', autoSubmit: false, typed: undefined, expected: 'request-1' },
+        { shown: 'a handed-off draft sent after an edit', autoSubmit: false, typed: 'why?', expected: undefined },
+        { shown: 'a typed message', autoSubmit: undefined, typed: 'why the drop?', expected: undefined },
+    ])('tags the run that $shown starts with its handoff request', async ({ autoSubmit, typed, expected }) => {
+        logic.mount()
+        await expectLogic(logic, () => {
+            if (autoSubmit !== undefined) {
+                composerSeedLogic().actions.setSeed({
+                    prompt: 'why the drop?',
+                    autoSubmit,
+                    handoffRequestId: 'request-1',
+                })
+            }
+            if (!autoSubmit) {
+                if (typed) {
+                    logic.actions.setNewTaskData({ description: typed })
+                }
+                logic.actions.submitNewTask()
+            }
+        }).toDispatchActions([
+            (action) =>
+                action.type === logic.actionTypes.setActiveCreation &&
+                action.payload.creation.handoffRequestId === expected,
+        ])
+    })
+
     // The seeded first message wraps the on-screen context, and the wrapped non-text refs must be marked
     // sent under the created task's id — otherwise the run's first follow-up (sent via
     // `runInteractionLogic`, which prunes against the task-scoped store) re-wraps the same refs.
-    it.each(['scene', 'seed', 'both'])(
+    it.each(['scene', 'seed', 'both', 'duplicate'])(
         'marks %s context sent for the created task without adding it to later sends',
         async (source) => {
             logic.mount()
@@ -1005,6 +1094,7 @@ describe('taskTrackerSceneLogic', () => {
 
             expect(runBody?.pending_user_message).toContain('<posthog_untrusted_context>')
             expect(runBody?.pending_user_message).toContain('- insight sig ("Signups")')
+            expect(runBody!.pending_user_message.split('- insight sig ("Signups")')).toHaveLength(2)
             expect(runBody?.pending_user_message).toContain(
                 source === 'both' ? '- insight scene-sig ("Scene signups")' : '- insight sig ("Signups")'
             )
@@ -1431,6 +1521,48 @@ describe('taskTrackerSceneLogic', () => {
         expect(router.values.location.pathname).toContain(expectedPath ?? initialPath)
     })
 
+    it('acknowledges a stored handoff only after the task composer mounts', async () => {
+        router.actions.push(urls.ai())
+        sessionStorage.setItem(
+            AI_PROMPT_HANDOFF_KEY,
+            JSON.stringify({
+                id: 'stored-demo-request',
+                createdAt: Date.now(),
+                projectId: 997,
+                userId: getCurrentUserIdOrNone(),
+                prompt: 'Explain demo retention',
+                autoSubmit: false,
+            })
+        )
+        const unmountBridge = phaiAiComposerSeedLogic().mount()
+        try {
+            expect(sessionStorage.getItem(AI_PROMPT_HANDOFF_KEY)).not.toBeNull()
+            logic.mount()
+            expect(logic.values.newTaskData.description).toBe('Explain demo retention')
+            expect(sessionStorage.getItem(AI_PROMPT_HANDOFF_KEY)).toBeNull()
+        } finally {
+            unmountBridge()
+        }
+    })
+
+    it('keeps the new scene handoff active when another task is open', async () => {
+        router.actions.push(urls.ai(), { task: 'previous-task' })
+        logic.mount()
+        sidePanelStateLogic.mount()
+        const unmountBridge = phaiAiComposerSeedLogic().mount()
+        try {
+            await openAiPrompt('Analyze demo retention', { target: 'scene' })
+            await expectLogic(logic).toFinishAllListeners()
+
+            expect(createBody).toMatchObject({ description: 'Analyze demo retention' })
+            expect(logic.values.activeCreation).toMatchObject({ taskId: 'new-task' })
+            expect(router.values.searchParams).toEqual({ task: 'new-task' })
+        } finally {
+            unmountBridge()
+            sidePanelStateLogic.unmount()
+        }
+    })
+
     it.each([null, '/activity/events'])('keeps a URL prompt attached until navigation to %s', async (destination) => {
         let finishCreation!: (response: [number, Record<string, unknown>]) => void
         const creation = new Promise<[number, Record<string, unknown>]>((resolve) => {
@@ -1456,6 +1588,9 @@ describe('taskTrackerSceneLogic', () => {
         const unmountBridge = phaiAiComposerSeedLogic().mount()
         try {
             logic.mount()
+            expect(logic.values.activeCreation).toBeNull()
+            expect(logic.values.newTaskData.description).toBe('analyze churn')
+            logic.actions.submitNewTask()
             const streamKey = logic.values.activeCreation!.streamKey
             expect(runStreamLogic({ streamKey }).values.threadItems).toEqual([
                 expect.objectContaining({ type: 'human_message', text: 'analyze churn' }),
