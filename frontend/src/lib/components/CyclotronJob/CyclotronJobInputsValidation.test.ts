@@ -423,19 +423,37 @@ describe('CyclotronJobInputsValidation', () => {
                 expect(result.errors).toEqual({})
             })
 
-            it('should warn on a templating mismatch nested inside a dictionary value', () => {
-                const inputs = {
-                    config: {
-                        templating: 'liquid' as const,
-                        value: { nested: { name: '{event.properties.name}' } },
-                    },
+            it.each([
+                ['liquid' as const, '{event.properties.name}', TEMPLATING_MISMATCH_WARNINGS.hogSyntaxInLiquidField],
+                ['hog' as const, '{{ event.properties.name }}', TEMPLATING_MISMATCH_WARNINGS.liquidSyntaxInHogField],
+            ])(
+                'should warn on a templating mismatch nested inside a %s dictionary value',
+                (templating, name, warning) => {
+                    const inputs = { config: { templating, value: { nested: { name } } } }
+                    const schema: CyclotronJobInputSchemaType[] = [
+                        { key: 'config', type: 'dictionary', label: 'Config' },
+                    ]
+
+                    const result = CyclotronJobInputsValidation.validate(inputs, schema)
+
+                    expect(result.valid).toBe(true)
+                    expect(result.warnings.config).toBe(warning)
                 }
-                const schema: CyclotronJobInputSchemaType[] = [{ key: 'config', type: 'dictionary', label: 'Config' }]
+            )
+
+            it('should still parse a nested value tagged as liquid when the schema disables templating', () => {
+                const inputs = {
+                    config: { templating: 'liquid' as const, value: { nested: { name: '{% invalid %}' } } },
+                }
+                const schema: CyclotronJobInputSchemaType[] = [
+                    { key: 'config', type: 'dictionary', label: 'Config', templating: false },
+                ]
 
                 const result = CyclotronJobInputsValidation.validate(inputs, schema)
 
-                expect(result.valid).toBe(true)
-                expect(result.warnings.config).toBe(TEMPLATING_MISMATCH_WARNINGS.hogSyntaxInLiquidField)
+                expect(result.errors.config).toBe(
+                    'Liquid template error at "nested.name": tag "invalid" not found, line:1, col:1'
+                )
             })
 
             it('should handle deeply nested json values without overflowing the call stack', () => {
