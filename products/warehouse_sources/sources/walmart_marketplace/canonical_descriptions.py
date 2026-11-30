@@ -34,7 +34,7 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         "docs_url": "https://developer.walmart.com/us-marketplace/docs/generate-a-reconciliation-report",
         "columns": {
             "report_date": "Date of the reconciliation report the row comes from.",
-            "row_number": "Position of the row in its report.",
+            "row_number": "Position of the row in its report, counted from 0.",
         },
     },
 }

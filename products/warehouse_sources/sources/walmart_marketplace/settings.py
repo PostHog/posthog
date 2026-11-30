@@ -14,9 +14,13 @@ TOKEN_LIFETIME_SECONDS = 14 * 60
 #   recon          -> one JSON reconciliation report per available date, paged by offset
 Pagination = Literal["cursor_windows", "cursor", "recon"]
 
-# The orders list serves 180 days of history and at most 10,000 orders per query.
-ORDER_HISTORY_DAYS = 180
+# The orders list serves 180 days of history and at most 10,000 orders per query. One day of
+# margin keeps the floor inside Walmart's moving cutoff.
+ORDER_HISTORY_DAYS = 179
 ORDER_WINDOW_DAYS = 1
+MAX_ORDERS_PER_QUERY = 10_000
+# A window that matches more orders than the cap is halved, down to this length.
+MIN_ORDER_WINDOW_SECONDS = 60 * 60
 # The orders list returns only seller-fulfilled orders unless it is asked for another node type.
 SHIP_NODE_TYPES = ("SellerFulfilled", "WFSFulfilled", "3PLFulfilled")
 # Rows per reconciliation report page (the documented maximum).
@@ -65,7 +69,6 @@ WALMART_ENDPOINTS: dict[str, WalmartEndpointConfig] = {
         rows_path=("returnOrders",),
         cursor_path=("meta", "nextCursor"),
         modified_start_param="returnLastModifiedStartDate",
-        modified_end_param="returnLastModifiedEndDate",
         # Same approach as orders: the newest return date bounds the next run's modified filter.
         incremental_fields=(incremental_field("returnOrderDate"),),
         partition_key="returnOrderDate",

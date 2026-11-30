@@ -1,5 +1,6 @@
 import time
 import uuid
+import itertools
 import dataclasses
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
@@ -24,6 +25,8 @@ from products.warehouse_sources.sources.sdk import (
 from products.warehouse_sources.sources.walmart_marketplace.settings import (
     AVAILABLE_RECON_FILES_PATH,
     BASE_URL,
+    MAX_ORDERS_PER_QUERY,
+    MIN_ORDER_WINDOW_SECONDS,
     ORDER_HISTORY_DAYS,
     ORDER_WINDOW_DAYS,
     SERVICE_NAME,
@@ -48,9 +51,11 @@ class WalmartResumeConfig:
     next_cursor: str | None = None
     # Orders: the end of the window, so a resumed cursor continues the same query.
     window_end: str | None = None
-    # Reconciliation report: the report date (MMDDYYYY) and the row offset inside it.
+    # Reconciliation report: the report date (MMDDYYYY), the byte offset of the next page inside it,
+    # and the rows read before that offset.
     report_date: str | None = None
     offset: int = 0
+    rows_read: int = 0
 
 
 def _correlation_headers() -> dict[str, str]:
@@ -147,15 +152,19 @@ def _page_params(cursor: str | None, base: dict[str, Any]) -> dict[str, Any]:
 
 def _cursor_pages(
     client: WalmartClient, config: WalmartEndpointConfig, base: dict[str, Any], cursor: str | None
-) -> Iterator[tuple[list[dict[str, Any]], str | None]]:
-    """Yield (rows, next cursor) per page until a page has no next cursor."""
+) -> Iterator[tuple[list[dict[str, Any]], str | None, Any]]:
+    """Yield (rows, next cursor, total count) per page until a page has no new cursor."""
     while True:
         body = client.get(config.path, _page_params(cursor, base))
         rows = _dig(body, config.rows_path) or []
-        cursor = _dig(body, config.cursor_path) if rows else None
-        yield rows, cursor or None
-        if not cursor:
+        next_cursor = (_dig(body, config.cursor_path) or None) if rows else None
+        total = _dig(body, (*config.cursor_path[:-1], "totalCount"))
+        if next_cursor == cursor:
+            next_cursor = None
+        yield rows, next_cursor, total
+        if not next_cursor:
             return
+        cursor = next_cursor
 
 
 def _order_rows(
@@ -184,8 +193,9 @@ def _order_rows(
         cursor = resume.next_cursor
 
     for node_type in node_types:
+        step = timedelta(days=ORDER_WINDOW_DAYS)
         while window_start < now:
-            window_end = saved_end or min(window_start + timedelta(days=ORDER_WINDOW_DAYS), now)
+            window_end = saved_end or min(window_start + step, now)
             saved_end = None
             base = {
                 "limit": config.page_size,
@@ -195,7 +205,21 @@ def _order_rows(
             }
             # Without a created range, the list only covers the last seven days.
             base.setdefault(config.created_start_param, format_datetime(history_floor, "iso_z"))
-            for rows, next_cursor in _cursor_pages(client, config, base, cursor):
+            pages = _cursor_pages(client, config, base, cursor)
+            try:
+                first_page = next(pages)
+            except requests.HTTPError as error:
+                status = error.response.status_code if error.response is not None else None
+                # Unverified: a seller outside WFS or 3PL may be refused those types. It has no orders there.
+                if cursor is None and node_type != SHIP_NODE_TYPES[0] and status in (400, 403):
+                    break
+                raise
+            total = first_page[2]
+            if cursor is None and isinstance(total, int) and total > MAX_ORDERS_PER_QUERY:
+                if window_end - window_start > timedelta(seconds=MIN_ORDER_WINDOW_SECONDS):
+                    step = (window_end - window_start) / 2
+                    continue
+            for rows, next_cursor, _ in itertools.chain([first_page], pages):
                 if next_cursor:
                     next_state = WalmartResumeConfig(
                         node_type, window_start.isoformat(), next_cursor, window_end=window_end.isoformat()
@@ -208,7 +232,7 @@ def _order_rows(
                 else:
                     manager.safe_point()
             window_start, cursor = window_end, None
-        window_start = first_window
+        window_start, cursor = first_window, None
 
 
 def _return_rows(
@@ -227,7 +251,7 @@ def _return_rows(
         base[config.modified_start_param] = format_datetime(start, "iso_z")
 
     cursor = resume.next_cursor if resume is not None else None
-    for rows, next_cursor in _cursor_pages(client, config, base, cursor):
+    for rows, next_cursor, _ in _cursor_pages(client, config, base, cursor):
         if next_cursor:
             manager.save_state(WalmartResumeConfig(next_cursor=next_cursor))
         if rows:
@@ -253,10 +277,10 @@ def _recon_rows(
         # The newest report is read again, in case Walmart added rows to it since the last run.
         dates = [value for value in dates if _report_date(value) >= since]
 
-    offset = 0
+    offset, rows_read = 0, 0
     if resume is not None and resume.report_date in dates:
         dates = dates[dates.index(resume.report_date) :]
-        offset = resume.offset
+        offset, rows_read = resume.offset, resume.rows_read
 
     for index, report_date in enumerate(dates):
         iso_date = _report_date(report_date).isoformat()
@@ -265,13 +289,15 @@ def _recon_rows(
                 config.path, {"reportDate": report_date, "offset": offset, "noOfRecords": config.page_size}
             )
             page = _dig(body, ("reportData",)) or []
-            rows = [{**row, "report_date": iso_date, "row_number": offset + i} for i, row in enumerate(page)]
-            next_offset, total = _dig(body, ("nextOffset",)), _dig(body, ("totalRecords",))
-            more = bool(rows) and isinstance(next_offset, int) and next_offset > offset
-            if more and isinstance(total, int):
-                more = next_offset < total
+            rows = [{**row, "report_date": iso_date, "row_number": rows_read + i} for i, row in enumerate(page)]
+            # `nextOffset` is a byte position in the report file, and `totalRecords` counts only this
+            # page, so a short page is the last one.
+            next_offset = _dig(body, ("nextOffset",))
+            more = len(page) >= config.page_size and isinstance(next_offset, int) and next_offset > offset
             if more:
-                manager.save_state(WalmartResumeConfig(report_date=report_date, offset=next_offset))
+                manager.save_state(
+                    WalmartResumeConfig(report_date=report_date, offset=next_offset, rows_read=rows_read + len(rows))
+                )
             elif index + 1 < len(dates):
                 manager.save_state(WalmartResumeConfig(report_date=dates[index + 1]))
             if rows:
@@ -280,8 +306,8 @@ def _recon_rows(
                 manager.safe_point()
             if not more:
                 break
-            offset = next_offset
-        offset = 0
+            offset, rows_read = next_offset, rows_read + len(rows)
+        offset, rows_read = 0, 0
 
 
 def get_rows(

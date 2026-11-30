@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
@@ -78,7 +79,8 @@ def test_orders_walk_each_fulfillment_type_and_window_and_keep_the_filters_on_cu
     # A cursor page keeps the date range the cursor leaves out.
     assert orders[1].param("lastModifiedStartDate") == orders[0].param("lastModifiedStartDate")
     assert orders[1].param("lastModifiedEndDate") == orders[0].param("lastModifiedEndDate")
-    assert {r.param("createdStartDate") for r in orders} != {None}
+    # Without a created range, Walmart would only search the last seven days.
+    assert all(r.param("createdStartDate") for r in orders)
     assert {r.headers["wm_sec.access_token"] for r in orders} == {"eyJraWQiOiJmYWtl"}
     assert {r.headers["wm_svc.name"] for r in orders} == {"Walmart Marketplace"}
     assert [row["purchaseOrderId"] for row in result.rows] == ["PO-1", "PO-2"]
@@ -88,6 +90,52 @@ def test_orders_walk_each_fulfillment_type_and_window_and_keep_the_filters_on_cu
         ),
         WalmartResumeConfig("SellerFulfilled", (watermark + timedelta(days=1)).isoformat()),
     ]
+
+
+def test_orders_split_a_crowded_window_and_skip_a_refused_fulfillment_type() -> None:
+    window_start = (datetime.now(UTC) - timedelta(hours=10)).replace(microsecond=0)
+
+    def script(request: RecordedRequest) -> ScriptedResponse:
+        if request.path == "/v3/token":
+            return TOKEN
+        if request.param("shipNodeType") != "SellerFulfilled":
+            return ScriptedResponse(
+                status=400, json={"errors": {"error": [{"code": "INVALID_REQUEST_PARAM.GMP_ORDER_API"}]}}
+            )
+        start, end = (
+            datetime.strptime(request.param(name) or "", "%Y-%m-%dT%H:%M:%SZ")
+            for name in ("createdStartDate", "createdEndDate")
+        )
+        crowded = end - start > timedelta(hours=6)
+        if crowded:
+            return ScriptedResponse(
+                json={
+                    "list": {
+                        "meta": {"totalCount": 12_000, "limit": 200},
+                        "elements": {"order": [{"purchaseOrderId": "x"}]},
+                    }
+                }
+            )
+        return _orders(request.param("createdStartDate") or "")
+
+    result = _driver().run(
+        "orders",
+        script,
+        resume_state=WalmartResumeConfig("SellerFulfilled", window_start.isoformat()),
+        incremental_field="orderDate",
+        should_use_incremental_field=False,
+    )
+
+    assert result.raised is None
+    orders = [r for r in result.requests if r.path == "/v3/orders"]
+    seller = [r for r in orders if r.param("shipNodeType") == "SellerFulfilled"]
+    # The crowded window is asked again for its first half, and its rows are never kept.
+    assert seller[1].param("createdStartDate") == seller[0].param("createdStartDate")
+    assert seller[1].param("createdEndDate") == seller[2].param("createdStartDate")
+    assert "x" not in [row["purchaseOrderId"] for row in result.rows]
+    assert len(result.rows) == len(seller) - 1
+    # Each refused fulfillment type costs one request, not one per window.
+    assert [r.param("shipNodeType") for r in orders[len(seller) :]] == ["WFSFulfilled", "3PLFulfilled"]
 
 
 def test_orders_resume_from_the_saved_fulfillment_type_window_and_cursor() -> None:
@@ -175,61 +223,73 @@ def test_a_rejected_request_raises_with_the_walmart_error_code() -> None:
     assert "(Walmart error: INVALID_REQUEST_PARAM.GMP_RETURNS_API)" in str(result.raised)
 
 
-def _recon_page(rows: int, offset: int, total: int) -> ScriptedResponse:
+def _recon_page(rows: int, next_offset: int) -> ScriptedResponse:
+    # `nextOffset` is a byte position and `totalRecords` counts this page only, as Walmart documents.
     return ScriptedResponse(
         json={
             "reportData": [{"Transaction Type": "Sale", "Amount": "10.00"}] * rows,
-            "nextOffset": offset + rows,
-            "totalRecords": total,
+            "nextOffset": next_offset,
+            "totalRecords": rows,
         }
     )
 
 
-@pytest.mark.parametrize(
-    ("watermark", "expected_dates"),
-    [
-        (None, ["01012024", "01082024", "01152024"]),
-        # The newest report already read is read again.
-        (date(2024, 1, 8), ["01082024", "01152024"]),
-    ],
-)
-def test_reconciliation_reports_walk_dates_in_order_and_page_by_offset(
-    watermark: date | None, expected_dates: list[str]
-) -> None:
-    pages = {"01012024": [_recon_page(2, 0, 3), _recon_page(1, 2, 3)]}
-
+def _recon_script(pages: dict[str, list[ScriptedResponse]]) -> Callable[[RecordedRequest], ScriptedResponse]:
     def script(request: RecordedRequest) -> ScriptedResponse:
         if request.path == "/v3/token":
             return TOKEN
         if request.path.endswith("/availableReconFiles"):
             return ScriptedResponse(json={"availableApReportDates": ["01152024", "01012024", "01082024"]})
-        queue = pages.get(request.param("reportDate") or "")
-        return queue.pop(0) if queue else _recon_page(1, 0, 1)
+        return pages[request.param("reportDate") or ""].pop(0)
+
+    return script
+
+
+def test_reconciliation_reports_walk_dates_in_order_and_page_by_byte_offset() -> None:
+    script = _recon_script(
+        {
+            "01012024": [_recon_page(1000, 250_000), _recon_page(1, 250_400)],
+            "01082024": [_recon_page(1, 400)],
+            "01152024": [_recon_page(1, 400)],
+        }
+    )
+
+    result = _driver().run("reconciliation_report", script)
+
+    assert result.raised is None
+    files = [r for r in result.requests if r.path.endswith("/reconFileJson")]
+    assert [(r.param("reportDate"), r.param("offset")) for r in files] == [
+        ("01012024", "0"),
+        ("01012024", "250000"),
+        ("01082024", "0"),
+        ("01152024", "0"),
+    ]
+    assert [(row["report_date"], row["row_number"]) for row in result.rows[999:1002]] == [
+        ("2024-01-01", 999),
+        ("2024-01-01", 1000),
+        ("2024-01-08", 0),
+    ]
+    assert result.saved_states[:2] == [
+        WalmartResumeConfig(report_date="01012024", offset=250_000, rows_read=1000),
+        WalmartResumeConfig(report_date="01082024"),
+    ]
+
+
+def test_reconciliation_reports_read_again_from_the_newest_report_already_read() -> None:
+    script = _recon_script({"01082024": [_recon_page(1, 400)], "01152024": [_recon_page(1, 400)]})
 
     result = _driver().run(
         "reconciliation_report",
         script,
         incremental_field="report_date",
-        should_use_incremental_field=watermark is not None,
-        db_incremental_field_last_value=watermark,
+        db_incremental_field_last_value=date(2024, 1, 8),
     )
 
     assert result.raised is None
-    files = [r for r in result.requests if r.path.endswith("/reconFileJson")]
-    assert [r.param("reportDate") for r in files] == (
-        ["01012024", "01012024", "01082024", "01152024"] if watermark is None else expected_dates
-    )
-    assert sorted({row["report_date"] for row in result.rows}) == [f"{d[4:]}-{d[:2]}-{d[2:4]}" for d in expected_dates]
-    if watermark is None:
-        assert [(row["report_date"], row["row_number"]) for row in result.rows[:3]] == [
-            ("2024-01-01", 0),
-            ("2024-01-01", 1),
-            ("2024-01-01", 2),
-        ]
-        assert result.saved_states[:2] == [
-            WalmartResumeConfig(report_date="01012024", offset=2),
-            WalmartResumeConfig(report_date="01082024"),
-        ]
+    assert [r.param("reportDate") for r in result.requests if r.path.endswith("/reconFileJson")] == [
+        "01082024",
+        "01152024",
+    ]
 
 
 @pytest.mark.parametrize(
