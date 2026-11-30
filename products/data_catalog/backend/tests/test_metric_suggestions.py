@@ -54,10 +54,10 @@ class _Drafter:
         self.prompts: list[str] = []
         self.failing = failing
         self.on_call = on_call
-        self.messages = SimpleNamespace(create=self._create)
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
 
     async def _create(self, **kwargs: Any) -> SimpleNamespace:
-        prompt = kwargs["messages"][0]["content"]
+        prompt = kwargs["messages"][-1]["content"]
         self.prompts.append(prompt)
         if self.on_call is not None:
             # The call runs on the event loop, and only the test thread's connection sees the test's transaction.
@@ -65,7 +65,8 @@ class _Drafter:
         if any(marker in prompt for marker in self.failing):
             raise RuntimeError("The gateway serves no model.")
         reply = next(reply for marker, reply in _DRAFTS.items() if marker in prompt)
-        return SimpleNamespace(content=[SimpleNamespace(type="text", text=json.dumps({"description": "d", **reply}))])
+        content = json.dumps({"description": "d", **reply})
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
 
 
 def _thread_sensitive(function: Any, thread_sensitive: bool = False) -> Any:
@@ -113,7 +114,7 @@ class TestSuggestMetricsForTeam(BaseTest):
             patch.object(usage_uncovered, "fetch_human_shape_pages", read("human_shapes", iter([shapes]))),
             patch.object(usage_uncovered, "fetch_shape_sources", read("shape_sources", [])),
             patch.object(metric_suggestions, "fetch_agent_runs", read("agent_runs", agent_runs)),
-            patch.object(metric_suggestions, "build_async_anthropic_client", opened),
+            patch.object(metric_suggestions, "build_async_openai_client", opened),
         ):
             yield
 
