@@ -87,7 +87,6 @@ SECONDS_PER_HOUR = 3600
 DRAFT_FILE_PATCH_CHARACTERS = 4_000
 DRAFT_PATCH_BUDGET_CHARACTERS = 60_000
 MAX_DRAFTED_FILES = 200
-MAX_FAILURE_CHARACTERS = 500
 OPEN_PULL_REQUESTS_OFF = "open_pull_requests_off"
 AUTHOR_NOT_OPTED_IN = "author_not_opted_in"
 AUTHOR_FLAG_UNREADABLE = "author_flag_unreadable"
@@ -313,18 +312,14 @@ def log_skipped_publication(task_run_id: UUID, team_id: int, reason: str) -> Non
 def settle_publication(task_run_id: UUID, *, team_id: int, has_failed: bool, failure: str | None = None) -> None:
     if not has_failed:
         return
-    fail_publication(task_run_id, team_id=team_id, reason="publish_failed", failure=failure)
-
-
-def fail_publication(task_run_id: UUID, *, team_id: int, reason: str, failure: str | None = None) -> None:
     run = tasks_facade.get_task_run(task_run_id, team_id)
     if run is None:
         return
     draft = settled_draft(run, team_id)
     if draft is None:
-        record_pull_request_failure(run.task_id, team_id, reason)
+        record_pull_request_failure(run.task_id, team_id, "publish_failed")
         return
-    fail_draft(draft, reason, failure=failure)
+    fail_draft(draft, "publish_failed", failure=failure)
 
 
 @dataclass(frozen=True)
@@ -471,6 +466,9 @@ def publish_change(
         record_pull_request_failure(
             task_id, team_id, AUTHOR_NOT_OPTED_IN if is_author_opted_in is False else AUTHOR_FLAG_UNREADABLE
         )
+        return None
+    if github_app_login() is None:
+        fail_draft(draft, "no_github_app_slug")
         return None
     commit = build_commit(
         github,

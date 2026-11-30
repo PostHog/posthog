@@ -12,18 +12,14 @@ from posthog.temporal.common.heartbeat import Heartbeater
 from posthog.temporal.common.utils import close_db_connections
 
 from ..logic.intake import drain_legacy_held_requests, relaunch_run_without_base
-from ..logic.pull_requests import (
-    MAX_FAILURE_CHARACTERS,
-    PublishedPullRequest,
-    open_pull_request_for_run,
-    settle_publication,
-)
+from ..logic.pull_requests import PublishedPullRequest, open_pull_request_for_run, settle_publication
 from .pull_request_workflow import PullRequestInputs, start_pull_request_workflow
 
 PUBLISH_ATTEMPTS = 3
 PUBLISH_RETRY_INTERVAL = timedelta(minutes=1)
 PUBLISH_DEADLINE = timedelta(minutes=25)
 HELD_REQUESTS_REMOVED_PATCH = "knowledge-writer-held-requests-removed"
+MAX_FAILURE_CHARACTERS = 500
 
 
 @dataclass(frozen=True)

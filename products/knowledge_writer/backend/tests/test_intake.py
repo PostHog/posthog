@@ -56,7 +56,6 @@ from products.knowledge_writer.backend.logic.pull_requests import (
     AUTHOR_NOT_OPTED_IN,
     DRAFT_EVENT,
     LINK_BACK_START,
-    MAX_FAILURE_CHARACTERS,
     OPEN_PULL_REQUESTS_OFF,
     WriterPullRequestFailed,
     open_pull_request_for_run,
@@ -75,7 +74,12 @@ from products.knowledge_writer.backend.logic.records import (
 from products.knowledge_writer.backend.logic.writer_change import MAX_WRITER_CHANGE_BYTES, WRITER_CHANGE_ARTIFACT_NAME
 from products.knowledge_writer.backend.task_profiles import WRITER
 from products.knowledge_writer.backend.temporal.merge_workflow import MergeCheckInputs, check_merge
-from products.knowledge_writer.backend.temporal.publish_workflow import PublishInputs, PublishWorkflow, SettleInputs
+from products.knowledge_writer.backend.temporal.publish_workflow import (
+    MAX_FAILURE_CHARACTERS,
+    PublishInputs,
+    PublishWorkflow,
+    SettleInputs,
+)
 from products.tasks.backend.facade import api as tasks_facade
 from products.tasks.backend.models import Task, TaskRun
 
@@ -1105,7 +1109,7 @@ def test_a_source_owner_without_a_github_integration_is_grounded(
 
 
 @pytest.mark.django_db
-def test_a_finished_writer_run_that_cannot_start_its_publish_workflow_records_why_and_calls_no_github(
+def test_a_finished_writer_run_that_cannot_start_its_publish_workflow_records_why_and_sends_no_draft_event(
     team, writer_env, django_capture_on_commit_callbacks, monkeypatch
 ) -> None:
     monkeypatch.setattr(KNOWLEDGE_WRITER_ENABLED, lambda team_id: True)
@@ -1126,12 +1130,7 @@ def test_a_finished_writer_run_that_cannot_start_its_publish_workflow_records_wh
     create_pull_request.assert_not_called()
     failure = tasks_facade.read_task_state_entry(started.task_id, team.id, PULL_REQUEST_FAILURE_STATE_KEY)
     assert failure == "publish_not_started"
-    [not_started_draft] = _captured_drafts(scoped_capture)
-    assert (not_started_draft["outcome"], not_started_draft["refusal"], not_started_draft["failure"]) == (
-        "failed",
-        "publish_not_started",
-        "Temporal unreachable",
-    )
+    assert _captured_drafts(scoped_capture) == []
 
 
 @pytest.mark.django_db
@@ -1447,14 +1446,16 @@ def test_a_failed_docs_base_read_raises_for_a_retry_and_a_missing_docs_integrati
             with patch(GITHUB_REQUEST, side_effect=failing_github), pytest.raises(intake.WriterLaunchDeferred):
                 intake.submit(_verdict(), team_id=team.id)
         with patch(START_WORKFLOW):
-            refused_branch_task, missing_change_task, missing_integration_task = (
+            refused_branch_task, missing_change_task, missing_app_slug_task, missing_integration_task = (
                 intake.submit(
                     _verdict(pull_request_number, (RETENTION_PAGE,), author_login="octo-person"), team_id=team.id
                 ).task_id
-                for pull_request_number in (201, 202, 203)
+                for pull_request_number in (201, 202, 203, 204)
             )
         _finish_run(refused_branch_task, django_capture_on_commit_callbacks, github=DocsGitHub(is_signing_refused=True))
         _finish_run(missing_change_task, django_capture_on_commit_callbacks, change=None)
+        with override_instance_config("GITHUB_APP_SLUG", ""):
+            github_without_app_slug = _finish_run(missing_app_slug_task, django_capture_on_commit_callbacks)
         Integration.objects.filter(team=team, kind="github").delete()
         _finish_run(missing_integration_task, django_capture_on_commit_callbacks)
         without_integration = intake.submit(_verdict(), team_id=team.id)
@@ -1466,8 +1467,10 @@ def test_a_failed_docs_base_read_raises_for_a_retry_and_a_missing_docs_integrati
     assert [(draft["task_id"], draft["outcome"], draft["refusal"]) for draft in drafts] == [
         (str(refused_branch_task), "failed", "publish_failed"),
         (str(missing_change_task), "failed", "no_writer_change"),
+        (str(missing_app_slug_task), "failed", "no_github_app_slug"),
         (str(missing_integration_task), "failed", "no_github_integration"),
     ]
+    assert github_without_app_slug.created_branches == []
     assert "Commits must have verified signatures." in drafts[0]["failure"]
 
 
