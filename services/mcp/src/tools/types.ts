@@ -42,12 +42,6 @@ export type PinnedActiveContext = {
     pin: { organizationId?: string | undefined; projectId?: string | undefined }
     /** True when an MCP session records switches across requests. */
     sessionScoped: boolean
-    /**
-     * True when the selection lives under a `conversation_id` instead of a transport session.
-     * An unpinned conversation starts from the credential's frozen default, because the server
-     * mints a new, empty conversation for each call that carries no handle.
-     */
-    conversationScoped?: boolean
     /** Effective ids for this request. A switch updates them in place. */
     orgId?: string | undefined
     projectId?: string | undefined

@@ -815,31 +815,41 @@ describe('pinned project with switch-project (Hono)', () => {
         ])
     })
 
+    // A new unpinned session starts from the frozen default, which only an earlier unpinned call sets.
     it.each([
-        ['unpinned session', '', undefined],
-        ['organization-pinned session', `?organization_id=${PINNED_ORG}`, undefined],
-        ['unpinned conversation', '', CONVERSATION_A],
-        ['organization-pinned conversation', `?organization_id=${PINNED_ORG}`, CONVERSATION_A],
-    ])('keeps a %s on its project when the website selection changes', async (label, query, conversationId) => {
-        const token = `phx_website_selection_${label}`
-        const sessionId = conversationId ? undefined : await initialize({ token, query })
-        const connection = { token, sessionId, conversationId, query }
-        await targets(connection)
-        const user = {
-            distinct_id: 'website-selection-test',
-            email: 'test@example.com',
-            team: { id: Number(OTHER_PROJECT), name: 'Other project', organization: OTHER_ORG },
-            organization: { id: OTHER_ORG, name: 'Other organization' },
-        }
-        mswServer.use(http.get('*/api/users/@me/', () => HttpResponse.json(user)))
-        const newSessionId = await initialize({ token, query: '' })
+        ['unpinned session', '', undefined, PINNED_PROJECT, PINNED_ORG],
+        ['organization-pinned session', `?organization_id=${PINNED_ORG}`, undefined, OTHER_PROJECT, OTHER_ORG],
+        ['unpinned conversation', '', CONVERSATION_A, PINNED_PROJECT, PINNED_ORG],
+        [
+            'organization-pinned conversation',
+            `?organization_id=${PINNED_ORG}`,
+            CONVERSATION_A,
+            OTHER_PROJECT,
+            OTHER_ORG,
+        ],
+    ])(
+        'keeps a %s on its project when the website selection changes',
+        async (label, query, conversationId, newSessionProject, newSessionOrg) => {
+            const token = `phx_website_selection_${label}`
+            const sessionId = conversationId ? undefined : await initialize({ token, query })
+            const connection = { token, sessionId, conversationId, query }
+            await targets(connection)
+            const user = {
+                distinct_id: 'website-selection-test',
+                email: 'test@example.com',
+                team: { id: Number(OTHER_PROJECT), name: 'Other project', organization: OTHER_ORG },
+                organization: { id: OTHER_ORG, name: 'Other organization' },
+            }
+            mswServer.use(http.get('*/api/users/@me/', () => HttpResponse.json(user)))
+            const newSessionId = await initialize({ token, query: '' })
 
-        expect(await targets(connection)).toEqual({ project: PINNED_PROJECT, org: PINNED_ORG })
-        expect(await targets({ token, sessionId: newSessionId, query: '' })).toEqual({
-            project: OTHER_PROJECT,
-            org: OTHER_ORG,
-        })
-    })
+            expect(await targets(connection)).toEqual({ project: PINNED_PROJECT, org: PINNED_ORG })
+            expect(await targets({ token, sessionId: newSessionId, query: '' })).toEqual({
+                project: newSessionProject,
+                org: newSessionOrg,
+            })
+        }
+    )
 
     it.each(['session', 'conversation'])(
         'routes overlapping calls from each %s to its own organization and project',

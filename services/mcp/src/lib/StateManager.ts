@@ -492,10 +492,9 @@ export class StateManager {
         if (!sessionCache) {
             return this._fetchDefaultOrganizationAndProject()
         }
-        const seedsFromCredential =
-            this._pinned.conversationScoped === true && !this._pinned.pin.organizationId && !this._pinned.pin.projectId
+        const isUnpinned = !this._pinned.pin.organizationId && !this._pinned.pin.projectId
         return this._getFrozenDefaults(sessionCache, () =>
-            seedsFromCredential ? this._getCredentialFrozenDefaults() : this._fetchDefaultOrganizationAndProject()
+            isUnpinned ? this._getCredentialFrozenDefaults() : this._fetchDefaultOrganizationAndProject()
         )
     }
 

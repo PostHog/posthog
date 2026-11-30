@@ -549,7 +549,6 @@ export class RequestStateResolver {
             return {
                 pin: { organizationId: appliedPinOrg, projectId: appliedPinProject },
                 sessionScoped: true,
-                conversationScoped: !reqCtx.usesTransportSession,
                 hasSavedSelection: hasSessionState,
                 orgId:
                     activeOrg !== undefined
@@ -584,7 +583,6 @@ export class RequestStateResolver {
         return {
             pin,
             sessionScoped: true,
-            conversationScoped: !reqCtx.usesTransportSession,
             hasSavedSelection: hasSessionState,
             orgId: overrideOrg !== undefined ? (overrideOrg ?? undefined) : organizationId,
             projectId: overrideProject !== undefined ? (overrideProject ?? undefined) : projectId,

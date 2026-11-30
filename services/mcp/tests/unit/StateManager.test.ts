@@ -769,7 +769,7 @@ describe('StateManager', () => {
                     return new StateManager(
                         tokenCache,
                         api,
-                        { pin: {}, sessionScoped: true, conversationScoped: true },
+                        { pin: {}, sessionScoped: true },
                         sessionCache,
                         new StateLookupCache(),
                         () => credentialCache
