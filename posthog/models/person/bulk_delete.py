@@ -14,7 +14,7 @@ from django.conf import settings
 from django.utils import timezone
 
 import structlog
-from prometheus_client import Counter, Histogram
+from prometheus_client import Counter, Gauge, Histogram
 from redis.exceptions import RedisError
 from temporalio import common
 
@@ -95,6 +95,28 @@ PERSON_DELETION_BATCH_SLOT_WAIT_SECONDS = Histogram(
     "posthog_person_deletion_batch_slot_wait_seconds",
     "Time that a queued person deletion batch waited for a persons batch slot.",
     buckets=(0.1, 0.5, 1, 2, 5, 10, float("inf")),
+)
+
+# result: "acquired", "timeout" when the cap stayed full, "redis_error" when the slot store was unreachable.
+PERSON_DELETION_BATCH_SLOT_ACQUIRE_COUNTER = Counter(
+    "posthog_person_deletion_batch_slot_acquire_total",
+    "Attempts by a queued person deletion batch to take a persons batch slot, by result.",
+    labelnames=["result"],
+)
+
+# Team deletions report their own share of the slots in posthog_team_delete_persons_jobs_*, so the two
+# gauges together show which path holds the slots. livesum drops the series of exited Celery children.
+PERSON_DELETION_BATCH_SLOT_JOBS = Gauge(
+    "posthog_person_deletion_batch_slot_jobs",
+    "Queued person deletion batches that wait for or hold a persons batch slot now, by state.",
+    labelnames=["state"],
+    multiprocess_mode="livesum",
+)
+
+# The starved error log has no Prometheus signal of its own, and a starved chunk never fails its Celery task.
+PERSON_DELETION_SLOT_STARVED_COUNTER = Counter(
+    "posthog_person_deletion_slot_starved_total",
+    "Queued person deletion chunks deferred again after the deferral count at which they log an error.",
 )
 
 # The wait holds a Celery worker, so it stays short. A task that finds no free slot hands its persons back to
@@ -510,15 +532,19 @@ def _persons_batch_slot(*, needed: bool) -> Iterator[None]:
     )
     wait_started = time.monotonic()
     try:
-        slot_id = slots.acquire()
+        with PERSON_DELETION_BATCH_SLOT_JOBS.labels(state="waiting").track_inprogress():
+            slot_id = slots.acquire()
     except BatchSlotWaitTimeout as exc:
+        PERSON_DELETION_BATCH_SLOT_ACQUIRE_COUNTER.labels(result="timeout").inc()
         raise _BatchSlotUnavailable() from exc
     except RedisError as exc:
+        PERSON_DELETION_BATCH_SLOT_ACQUIRE_COUNTER.labels(result="redis_error").inc()
         logger.warning("person_deletion.batch_slot_redis_failed", exc_info=exc)
         raise _BatchSlotUnavailable() from exc
+    PERSON_DELETION_BATCH_SLOT_ACQUIRE_COUNTER.labels(result="acquired").inc()
     PERSON_DELETION_BATCH_SLOT_WAIT_SECONDS.observe(time.monotonic() - wait_started)
     assert slot_id is not None
-    with slots.hold(slot_id):
+    with PERSON_DELETION_BATCH_SLOT_JOBS.labels(state="holding").track_inprogress(), slots.hold(slot_id):
         yield
 
 

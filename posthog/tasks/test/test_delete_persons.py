@@ -7,6 +7,7 @@ from django.test import SimpleTestCase
 
 from celery.exceptions import Retry
 from parameterized import parameterized
+from prometheus_client import REGISTRY
 
 from posthog.models.person import Person
 from posthog.models.person.bulk_delete import PersonDeletionFailure, PersonDeletionStep, PersonProfileDeletionResult
@@ -214,9 +215,13 @@ class TestDeletePersonsAsync(SimpleTestCase):
     ) -> None:
         deferred = uuid4()
         self._attempt(retries=slot_deferrals)
+        starved_before = REGISTRY.get_sample_value("posthog_person_deletion_slot_starved_total") or 0.0
 
         with patch("posthog.tasks.delete_persons.logger") as log, self.assertRaises(Retry):
             self._run(PersonProfileDeletionResult(deleted_count=0, deferred=[deferred]), slot_deferrals=slot_deferrals)
+
+        starved_after = REGISTRY.get_sample_value("posthog_person_deletion_slot_starved_total") or 0.0
+        assert starved_after - starved_before == (1 if logs_error else 0)
 
         starved = [c for c in log.error.call_args_list if c.args == ("delete_persons_async starved of a batch slot",)]
         if logs_error:

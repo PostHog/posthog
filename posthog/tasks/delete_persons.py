@@ -12,6 +12,7 @@ from posthog.helpers.impersonation import is_impersonated
 from posthog.models.person import Person
 from posthog.models.person.bulk_delete import (
     PERSON_DELETION_PERSONS_COUNTER,
+    PERSON_DELETION_SLOT_STARVED_COUNTER,
     PersonDeletionStep,
     process_queued_person_deletion,
 )
@@ -218,6 +219,7 @@ def delete_persons_async(
         if not deferred_uuids:
             return
         if slot_deferrals >= SLOT_DEFERRALS_BEFORE_ERROR:
+            PERSON_DELETION_SLOT_STARVED_COUNTER.inc()
             logger.error(
                 "delete_persons_async starved of a batch slot",
                 team_id=team_id,

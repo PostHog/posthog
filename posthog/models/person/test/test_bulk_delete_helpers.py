@@ -845,9 +845,11 @@ class QueuedDeletionBatchSlotTests(BaseTest):
 
     @parameterized.expand([("timeout", BatchSlotWaitTimeout("no free slot")), ("redis_error", RedisError("down"))])
     def test_a_slot_that_cannot_be_taken_defers_its_batch_and_every_later_person_without_waiting_again(
-        self, _name: str, error: Exception
+        self, result_label: str, error: Exception
     ):
         persons = [create_person(team=self.team, distinct_ids=[name], properties={}) for name in ("a", "b", "c")]
+        acquire_total = "posthog_person_deletion_batch_slot_acquire_total"
+        before = {label: _sample(acquire_total, result=label) for label in ("acquired", "timeout", "redis_error")}
 
         with (
             patch("posthog.models.person.bulk_delete.QUEUED_DELETION_DISTINCT_IDS_PER_BATCH", 1),
@@ -858,14 +860,27 @@ class QueuedDeletionBatchSlotTests(BaseTest):
         assert (result.deleted_count, result.failures) == (1, [])
         assert result.deferred == [p.uuid for p in persons[1:]]
         assert acquire.call_count == 2
+        assert {label: _sample(acquire_total, result=label) - before[label] for label in before} == {
+            "acquired": 1,
+            "timeout": 1 if result_label == "timeout" else 0,
+            "redis_error": 1 if result_label == "redis_error" else 0,
+        }
 
     def test_a_queued_delete_releases_its_slot(self):
         p = create_person(team=self.team, distinct_ids=["a"], properties={})
+        jobs = "posthog_person_deletion_batch_slot_jobs"
+        held_during_batch: list[float] = []
 
-        result = self._delete_from_the_queue(p)
+        with patch(
+            "posthog.models.person.bulk_delete.queue_person_training_deletion",
+            side_effect=lambda *args, **kwargs: held_during_batch.append(_sample(jobs, state="holding")),
+        ):
+            result = self._delete_from_the_queue(p)
 
         assert result.deleted_count == 1
         assert redis.get_client().zcard(SLOTS_KEY) == 0
+        assert held_during_batch == [1]
+        assert (_sample(jobs, state="holding"), _sample(jobs, state="waiting")) == (0, 0)
 
     def test_a_request_path_delete_does_not_wait_for_a_slot(self):
         p = create_person(team=self.team, distinct_ids=["a"], properties={})
