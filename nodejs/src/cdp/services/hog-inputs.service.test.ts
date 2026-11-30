@@ -193,6 +193,20 @@ describe('Hog Inputs', () => {
         it.each([
             ['an unsupported filter', '{{ event.event | where_exp: "i", "i" }}', 'contract', 'contract', undefined],
             ['a syntax error', '{% if %}', 'contract', 'contract', undefined],
+            [
+                'a parse error whose text mentions limit exceeded',
+                '{% if event.properties.error == "rate limit exceeded" %}',
+                'contract',
+                'contract',
+                undefined,
+            ],
+            [
+                'an unclosed tag whose text mentions output limit exceeded',
+                '{{ "output limit exceeded" ',
+                'contract',
+                'contract',
+                undefined,
+            ],
             // The same template renders for a well-formed URL, so this failure belongs to the event.
             [
                 'a malformed URL meeting url_decode',

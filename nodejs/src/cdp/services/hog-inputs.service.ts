@@ -593,7 +593,7 @@ for (const reason of [...LIQUID_LIMIT_REASONS.map(([, reason]) => reason), 'data
 }
 
 const liquidFailureReason = (message: string, kind: HogVMErrorKind): string =>
-    LIQUID_LIMIT_REASONS.find(([text]) => message.includes(text))?.[1] ?? kind
+    kind === 'limit' ? (LIQUID_LIMIT_REASONS.find(([text]) => message.includes(text))?.[1] ?? kind) : kind
 
 // Only the time limit can pass on another attempt. The other limits fail the same way every time.
 export const isLiquidRenderTimeout = (error: unknown): boolean =>
@@ -605,6 +605,9 @@ export const isLiquidRenderTimeout = (error: unknown): boolean =>
  */
 const liquidErrorKind = (error: unknown): HogVMErrorKind => {
     const { name, message } = error instanceof Error ? error : { name: '', message: String(error) }
+    if (name === 'ParseError' || name === 'TokenizationError') {
+        return 'contract'
+    }
     if (message.includes('limit exceeded')) {
         return 'limit'
     }
