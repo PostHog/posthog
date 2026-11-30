@@ -72,7 +72,7 @@ def find_project_secret_api_key(token: str) -> Optional["ProjectSecretAPIKey"]:
 
 
 class RevokedTeamSecretToken(models.Model):
-    """Hash a project secret API key carried before leak revocation rolled it (#63111).
+    """The hash a project secret API key carried before leak revocation rolled it (#63111).
     The pre-drop rerun of the backfill reads these, so a leaked legacy token whose
     mirror row was rolled does not get a fresh mirror row minted from the plaintext
     still in the column.

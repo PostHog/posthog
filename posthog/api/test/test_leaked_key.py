@@ -213,8 +213,44 @@ class TestPublicLeakedKeyReport(APIBaseTest):
         self.assertNotEqual(row.secure_value, old_secure_value)
         signing_secret.refresh_from_db()
         self.assertNotEqual(signing_secret.secret, token)
-        mock_psak_exposed.assert_called_once()
-        self.assertTrue(mock_psak_exposed.call_args.kwargs["signing_secret_replaced"])
+        mock_psak_exposed.assert_called_once_with(
+            self.team.id,
+            row.id,
+            mask_key_value(token),
+            PUBLIC_REPORT_MORE_INFO,
+            signing_secret_replaced=True,
+            grace_window_ended=False,
+        )
+
+    @patch("posthog.api.project_secret_api_key.send_project_secret_api_key_exposed")
+    def test_leaked_token_held_by_a_previous_signing_secret_ends_its_grace_window(self, mock_psak_exposed) -> None:
+        # The token lives in previous_secret, so the email must report a cut-short grace
+        # window, not a replaced secret.
+        token = "phs_legacy_team_secret_token_rotated_recently"
+        row, _ = create_project_secret_api_key(team=self.team, label="Migrated legacy secret API key", value=token)
+        signing_secret = SigningSecret.objects.for_team(self.team.id).create(
+            team=self.team,
+            secret="phs_fresh_after_rotation",
+            previous_secret=token,
+            previous_secret_rotated_at=timezone.now() - timedelta(hours=1),
+            rotated_independently=True,
+        )
+
+        response = self._post(token)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.json(), {"found": True, "type": "project_secret_api_key"})
+        signing_secret.refresh_from_db()
+        self.assertEqual(signing_secret.secret, "phs_fresh_after_rotation")
+        self.assertIsNone(signing_secret.previous_secret)
+        mock_psak_exposed.assert_called_once_with(
+            self.team.id,
+            row.id,
+            mask_key_value(token),
+            PUBLIC_REPORT_MORE_INFO,
+            signing_secret_replaced=False,
+            grace_window_ended=True,
+        )
 
     @patch("posthog.api.project_secret_api_key.send_project_secret_api_key_exposed")
     def test_failed_signing_secret_retirement_rolls_back_the_roll(self, mock_psak_exposed) -> None:

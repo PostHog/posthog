@@ -2,6 +2,10 @@ from datetime import timedelta
 
 from posthog.test.base import BaseTest
 
+from django.utils import timezone
+
+from parameterized import parameterized
+
 from posthog.models import ActivityLog
 from posthog.models.utils import hash_key_value, mask_key_value
 
@@ -41,21 +45,24 @@ class TestRetireLeakedSigningSecret(BaseTest):
         # Team members can read this trail, so the new live secret must arrive masked.
         self.assertEqual(changes[0]["after"], mask_key_value(row.secret))
 
-    def test_clears_a_previous_secret_holding_the_token(self):
-        from django.utils import timezone
-
+    @parameterized.expand(
+        [
+            ("inside_grace_window", timedelta(hours=1), True),
+            ("after_grace_window", SigningSecret.PREVIOUS_SECRET_GRACE + timedelta(hours=1), False),
+        ]
+    )
+    def test_clears_a_previous_secret_holding_the_token(self, _name, rotated_ago, grace_window_ended):
         row = SigningSecret.objects.for_team(self.team.id).create(
             team=self.team,
             secret="phs_rotated_fresh",
             previous_secret="phs_leaked",
-            previous_secret_rotated_at=timezone.now() - timedelta(hours=1),
+            previous_secret_rotated_at=timezone.now() - rotated_ago,
             rotated_independently=True,
         )
 
         retirement = _retire(self.team.id, "phs_leaked")
 
-        # Rotated one hour ago, so the 48h grace window was still accepting the value.
-        self.assertEqual(retirement, SigningSecretRetirement(replaced=False, grace_window_ended=True))
+        self.assertEqual(retirement, SigningSecretRetirement(replaced=False, grace_window_ended=grace_window_ended))
         row.refresh_from_db()
         self.assertEqual(row.secret, "phs_rotated_fresh")
         self.assertIsNone(row.previous_secret)

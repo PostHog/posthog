@@ -41,44 +41,6 @@ from posthog.tasks.email import (
     send_email_verification_code,
     send_external_data_failure_digest,
     send_fatal_plugin_error,
-    send_feature_flags_secure_api_key_exposed,
-    send_hog_function_disabled,
-    send_hog_function_filters_uncompilable,
-    send_hog_functions_daily_digest,
-    send_hog_functions_digest_email,
-    send_invite,
-    send_member_join,
-    send_new_ticket_notification,
-    send_password_reset,
-    send_personal_api_keys_changed_by_org_admin,
-    send_posthog_ai_access_request,
-    send_project_secret_api_key_exposed,
-    send_provisioning_welcome,
-    send_team_hog_functions_digest,
-    send_warehouse_destination_paused,
-    send_wizard_pr_ready_email,
-    send_workflow_email_sending_paused,
-    send_workflow_email_sending_warning,
-    should_send_pipeline_error_notification,
-)
-from posthog.tasks.email import (
-    get_members_to_notify_for_pipeline_error,
-    login_from_new_device_notification,
-    send_async_migration_complete_email,
-    send_async_migration_errored_email,
-    send_batch_export_run_failure,
-    send_canary_email,
-    send_code_based_verification,
-    send_discussions_mentioned,
-    send_email_change_emails,
-    send_email_sender_domain_sending_stopped,
-    send_email_sending_reputation_finding,
-    send_email_sending_suspended,
-    send_email_sending_tier_demoted,
-    send_email_sending_unsuspended,
-    send_email_verification_code,
-    send_external_data_failure_digest,
-    send_fatal_plugin_error,
     send_hog_function_disabled,
     send_hog_function_filters_uncompilable,
     send_hog_functions_daily_digest,
@@ -2430,6 +2392,10 @@ class TestEmail(APIBaseTest, ClickhouseTestMixin):
         assert (
             message.properties["url"]
             == f"{settings.SITE_URL}/project/{self.team.pk}/settings/environment-secret-api-keys"
+        )
+        assert (
+            message.properties["conversations_settings_url"]
+            == f"{settings.SITE_URL}/project/{self.team.pk}/settings/environment-conversations"
         )
         assert message.html_body
 
