@@ -6,14 +6,16 @@ this batch or another team's.
 
 A batch's queries run on threads inside its activity, not as one activity each, because a query
 takes far less time than the Temporal scheduling an activity per check would add.
+
+Queries are named by their index in the caller's list. The caller's query function keeps what it
+needs from each response, so a batch holds only that until it ends, not every raw response.
 """
 
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime
 from threading import BoundedSemaphore
-from typing import Generic, TypeVar
 
 from posthog.dataclasses import frozen
 
@@ -24,37 +26,30 @@ from products.alerts_platform.backend.facade.fair_share_pool import (
     wait_for_token,
 )
 
-T = TypeVar("T")
-R = TypeVar("R")
-
 
 @frozen
-class StartedQuery(Generic[T, R]):
-    item: T
-    result: R | None
-    # Set instead of `result` when the query raised, so the caller decides what a failure records.
+class StartedQuery:
+    index: int
+    # Set when the query raised, so the caller decides what the failure records.
     error: BaseException | None
 
 
 @frozen
-class ParallelQueries(Generic[T, R]):
-    started: tuple[StartedQuery[T, R], ...]
-    # Items no query started for, because the budget ended or no token came. They keep their due time.
+class ParallelQueries:
+    started: tuple[StartedQuery, ...]
+    # Queries that never started, because the budget ended or no token came. Their checks keep their due time.
     unstarted: int
 
 
-def rotated(items: Sequence[T], cutoff: datetime) -> list[T]:
-    """The items starting at a different one each minute. Due checks load in id order, so without
-    this the same checks would always be the ones a budget leaves for a later tick."""
-    if not items:
-        return []
-    first = int(cutoff.timestamp() // 60) % len(items)
-    return [*items[first:], *items[:first]]
+def rotation_start(count: int, cutoff: datetime) -> int:
+    """The index to start a batch at, a different one each minute. Due checks load in id order, so
+    without this the same checks would always be the ones a budget leaves for a later tick."""
+    return int(cutoff.timestamp() // 60) % count if count else 0
 
 
 def run_queries(
-    items: Sequence[T],
-    query: Callable[[T, float], R],
+    count: int,
+    query: Callable[[int, float], None],
     *,
     pool: FairSharePool,
     team_id: int,
@@ -63,8 +58,9 @@ def run_queries(
     first_token_by: float,
     max_query_seconds: float,
     min_query_seconds: float,
-) -> ParallelQueries[T, R]:
-    """Runs `query(item, timeout_seconds)` for each item in order, up to `concurrency` at once.
+) -> ParallelQueries:
+    """Runs `query(index, timeout_seconds)` for each index from 0 to `count - 1` in order, up to
+    `concurrency` at once.
 
     `deadline` and `first_token_by` are `time.monotonic()` instants. No query starts with less than
     `min_query_seconds` left before `deadline`, and each one gets at most the time left, so the batch
@@ -73,10 +69,10 @@ def run_queries(
     batch waits for tokens until the deadline, because the pool frees one each time a query ends.
     """
     lanes = BoundedSemaphore(concurrency)
-    started: list[tuple[T, Future[R]]] = []
+    started: list[tuple[int, Future[None]]] = []
     has_held_token = False
     with ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix="alert-queries") as executor:
-        for item in items:
+        for index in range(count):
             last_start = deadline - min_query_seconds
             if not lanes.acquire(timeout=max(0.0, last_start - time.monotonic())):
                 break
@@ -91,29 +87,24 @@ def run_queries(
                 break
             has_held_token = True
             started.append(
-                (item, executor.submit(_run_one, query, item, min(max_query_seconds, remaining), pool, token, lanes))
+                (index, executor.submit(_run_one, query, index, min(max_query_seconds, remaining), pool, token, lanes))
             )
     return ParallelQueries(
-        started=tuple(_started(item, future) for item, future in started),
-        unstarted=len(items) - len(started),
+        started=tuple(StartedQuery(index=index, error=future.exception()) for index, future in started),
+        unstarted=count - len(started),
     )
 
 
 def _run_one(
-    query: Callable[[T, float], R],
-    item: T,
+    query: Callable[[int, float], None],
+    index: int,
     timeout_seconds: float,
     pool: FairSharePool,
     token: PoolToken,
     lanes: BoundedSemaphore,
-) -> R:
+) -> None:
     try:
-        return query(item, timeout_seconds)
+        query(index, timeout_seconds)
     finally:
         release_token(pool, token)
         lanes.release()
-
-
-def _started(item: T, future: "Future[R]") -> StartedQuery[T, R]:
-    error = future.exception()
-    return StartedQuery(item=item, result=None if error is not None else future.result(), error=error)
