@@ -38,11 +38,14 @@ class TestAccessToken:
 
     @parameterized.expand(
         [
-            ("dead_grant_asks_to_reconnect", {"refresh_terminal": True}, AdMobAuthError, RECONNECT_MESSAGE),
-            ("passing_failure_is_retried", {}, AdMobTokenRefreshError, "The sync will retry"),
+            ("dead_grant_asks_to_reconnect", {"refresh_terminal": True}, False, AdMobAuthError, RECONNECT_MESSAGE),
+            ("dead_grant_on_rejected_token", {"refresh_terminal": True}, True, AdMobAuthError, RECONNECT_MESSAGE),
+            ("passing_failure_on_rejected_token_is_retried", {}, True, AdMobTokenRefreshError, "The sync will retry"),
         ]
     )
-    def test_failed_refresh(self, _name: str, config: dict[str, Any], error: type[Exception], message: str) -> None:
+    def test_failed_refresh(
+        self, _name: str, config: dict[str, Any], force_refresh: bool, error: type[Exception], message: str
+    ) -> None:
         oauth = mock.MagicMock()
         oauth.access_token_expired.return_value = True
         oauth.refresh_access_token.return_value = _integration(errors=ERROR_TOKEN_REFRESH_FAILED, config=config)
@@ -52,17 +55,32 @@ class TestAccessToken:
             mock.patch(f"{SOURCE_MODULE}.OauthIntegration", return_value=oauth),
             pytest.raises(error, match=message),
         ):
-            GoogleAdMobSource().access_token(1, team_id=1)
+            GoogleAdMobSource().access_token(1, team_id=1, force_refresh=force_refresh)
 
         # Only the reconnect message switches the sync off; a passing failure must not match it.
         assert (message in RECONNECT_MESSAGE) is (error is AdMobAuthError)
+
+    def test_passing_failure_of_an_early_refresh_keeps_the_current_token(self) -> None:
+        oauth = mock.MagicMock()
+        oauth.access_token_expired.return_value = True
+        oauth.refresh_access_token.return_value = _integration(errors=ERROR_TOKEN_REFRESH_FAILED)
+
+        with (
+            mock.patch.object(GoogleAdMobSource, "get_oauth_integration", return_value=_integration()),
+            mock.patch(f"{SOURCE_MODULE}.OauthIntegration", return_value=oauth),
+        ):
+            assert GoogleAdMobSource().access_token(1, team_id=1) == "access-token"
 
 
 class TestOauthAccounts:
     def test_google_outage_gives_a_listing_error_rather_than_a_crash(self) -> None:
         with (
             mock.patch.object(GoogleAdMobSource, "access_token", return_value="access-token"),
-            scripted_network(always(ScriptedResponse(status=503, json={"error": {"status": "UNAVAILABLE"}}))),
+            scripted_network(
+                always(ScriptedResponse(status=503, json={"error": {"status": "UNAVAILABLE"}}))
+            ) as network,
             pytest.raises(IntegrationAccountListingError, match="having trouble responding"),
         ):
             GoogleAdMobSource().get_oauth_accounts(1, team_id=1)
+
+        assert len(network.requests_log) == 1

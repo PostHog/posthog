@@ -1,6 +1,6 @@
 from collections.abc import Callable, Iterable, Iterator
 from datetime import UTC, date, datetime, timedelta
-from typing import Any, Optional
+from typing import Any, NamedTuple, Optional
 from urllib.parse import urlencode
 
 import requests
@@ -17,14 +17,15 @@ from products.warehouse_sources.sources.google_admob.settings import (
     MIN_START_DATE,
     REPORT_ROW_BUDGET,
     REPORT_WINDOW_DAYS,
-    SPLIT_DIMENSIONS,
     SPLIT_VALUE_METRICS,
     YIELD_CHUNK_ROWS,
     AdMobListConfig,
     AdMobReportConfig,
 )
 from products.warehouse_sources.sources.sdk import (
+    NO_RETRY,
     ResumableSourceManager,
+    RetryableHTTPError,
     SourceResponse,
     flatten_nested,
     frozen,
@@ -38,7 +39,16 @@ from products.warehouse_sources.sources.sdk import (
 # (connect, read). The read timeout stays well under the 300 s retry budget, so a slow report can
 # time out, and the sync can ask for a smaller window, before the budget runs out.
 REQUEST_TIMEOUT_SECONDS = (30, 120)
+WIZARD_REQUEST_TIMEOUT_SECONDS = (10, 30)
 DEFAULT_API_VERSION = "v1"
+
+# Statuses a report request gets when Google could not generate the report in time: 504 is
+# DEADLINE_EXCEEDED, and a heavy report can also end in a 500 or a 503.
+SLOW_REPORT_STATUSES = frozenset({500, 503, 504})
+
+# The message of every error for a report day the sync cannot read whole. The condition does not
+# pass on its own, so `get_non_retryable_errors` matches this fragment.
+REPORT_TOO_LARGE_FRAGMENT = "so the sync cannot read it completely"
 
 # Earnings metrics come back in micros. The row keeps the exact micros value and the amount in units.
 MICROS_METRICS = frozenset({"ESTIMATED_EARNINGS", "IMPRESSION_RPM", "OBSERVED_ECPM"})
@@ -65,6 +75,20 @@ class AdMobAuthError(Exception):
 
 class AdMobReportTooLargeError(Exception):
     """One day of a report still fills the row budget after the sync split it as far as it can."""
+
+
+class AdMobReportTooSlowError(Exception):
+    """A report request timed out or hit Google's deadline. Asking for less, not again, clears it, so
+    it is not one of the network errors that `vendor_retry` retries."""
+
+
+class AdMobReportIncompleteError(Exception):
+    """The slices of a split day hold fewer rows than the whole day, so some rows were not fetched."""
+
+
+class ReportResult(NamedTuple):
+    rows: list[dict[str, Any]]
+    matching_row_count: int | None
 
 
 def account_name(publisher_id: str) -> str:
@@ -137,6 +161,27 @@ def report_rows(body: Any) -> list[dict[str, Any]]:
     return [message["row"] for message in body if isinstance(message, dict) and isinstance(message.get("row"), dict)]
 
 
+def report_matching_row_count(body: Any) -> int | None:
+    """The footer's `matchingRowCount`: every row that matched the request, including those past `maxReportRows`."""
+    if not isinstance(body, list):
+        return None
+    for message in body:
+        footer = message.get("footer") if isinstance(message, dict) else None
+        if isinstance(footer, dict) and footer.get("matchingRowCount") is not None:
+            try:
+                return int(footer["matchingRowCount"])
+            except (TypeError, ValueError):
+                return None
+    return None
+
+
+def is_report_too_slow(error: BaseException) -> bool:
+    """Whether a failed report request means the report is too big to generate in time."""
+    if isinstance(error, RetryableHTTPError):
+        return error.status in SLOW_REPORT_STATUSES
+    return isinstance(error, (AdMobReportTooSlowError, requests.Timeout, requests.ConnectionError))
+
+
 class AdMobClient:
     """Calls the AdMob API with the connected Google account's access token."""
 
@@ -152,36 +197,56 @@ class AdMobClient:
         self._refresh_access_token = refresh_access_token
         self._api_version = api_version
         self._logger = logger
-        # The wizard calls the API inside a web request, which must fail fast rather than back off.
+        # The wizard calls the API inside a web request, which must fail fast rather than back off, so
+        # neither this client nor the adapter retries, and a read waits less.
         self._retry = retry
+        self._timeout = REQUEST_TIMEOUT_SECONDS if retry else WIZARD_REQUEST_TIMEOUT_SECONDS
         # The token rides the `Authorization` header, which the tracked transport scrubs. Report
         # bodies hold the customer's earnings, so they stay out of diagnostic HTTP samples.
-        self._session = make_tracked_session(capture=False)
+        self._session = make_tracked_session(capture=False, retry=None if retry else NO_RETRY)
 
     def _url(self, path: str, params: dict[str, str] | None = None) -> str:
         url = f"{ADMOB_HOST}/{self._api_version}/{path}"
         return f"{url}?{urlencode(params)}" if params else url
 
-    def request(self, method: str, path: str, params: dict[str, str] | None = None, body: Any = None) -> Any:
+    def request(
+        self,
+        method: str,
+        path: str,
+        params: dict[str, str] | None = None,
+        body: Any = None,
+        slow_means_too_large: bool = False,
+    ) -> Any:
+        """`slow_means_too_large` raises `AdMobReportTooSlowError` at once on a read timeout or a 504,
+        rather than retrying a report that is too slow by construction."""
         if self._retry:
-            return self._request_with_retry(method, path, params, body)
-        return self._request_once(method, path, params, body)
+            return self._request_with_retry(method, path, params, body, slow_means_too_large)
+        return self._request_once(method, path, params, body, slow_means_too_large)
 
     @vendor_retry()
-    def _request_with_retry(self, method: str, path: str, params: dict[str, str] | None, body: Any) -> Any:
-        return self._request_once(method, path, params, body)
+    def _request_with_retry(
+        self, method: str, path: str, params: dict[str, str] | None, body: Any, slow_means_too_large: bool
+    ) -> Any:
+        return self._request_once(method, path, params, body, slow_means_too_large)
 
-    def _request_once(self, method: str, path: str, params: dict[str, str] | None, body: Any) -> Any:
+    def _request_once(
+        self, method: str, path: str, params: dict[str, str] | None, body: Any, slow_means_too_large: bool = False
+    ) -> Any:
         url = self._url(path, params)
 
         def _send(token: str) -> requests.Response:
-            return self._session.request(
-                method,
-                url,
-                json=body,
-                headers={"Authorization": f"Bearer {token}"},
-                timeout=REQUEST_TIMEOUT_SECONDS,
-            )
+            try:
+                return self._session.request(
+                    method,
+                    url,
+                    json=body,
+                    headers={"Authorization": f"Bearer {token}"},
+                    timeout=self._timeout,
+                )
+            except requests.ReadTimeout as e:
+                if slow_means_too_large:
+                    raise AdMobReportTooSlowError(f"The AdMob report request timed out: {e}") from e
+                raise
 
         response = _send(self._token)
         # Google access tokens last about an hour, so a long backfill can outlive one.
@@ -189,6 +254,8 @@ class AdMobClient:
             self._token = self._refresh_access_token()
             response = _send(self._token)
 
+        if slow_means_too_large and response.status_code == 504:
+            raise AdMobReportTooSlowError("AdMob could not generate the report before its deadline (status 504).")
         raise_for_retryable_status(response, vendor="AdMob", url=url)
         if not response.ok and self._logger is not None:
             self._logger.error(f"AdMob API error: status={response.status_code}, body={response.text[:500]}")
@@ -213,8 +280,29 @@ class AdMobClient:
         dimensions: tuple[str, ...] | None = None,
         metrics: tuple[str, ...] | None = None,
         max_rows: int = REPORT_ROW_BUDGET,
+        slow_means_too_large: bool = True,
     ) -> list[dict[str, Any]]:
         """The raw rows of one report request."""
+        return self.generate_report_result(
+            publisher_id, report, start_day, end_day, filters, dimensions, metrics, max_rows, slow_means_too_large
+        ).rows
+
+    def generate_report_result(
+        self,
+        publisher_id: str,
+        report: AdMobReportConfig,
+        start_day: date,
+        end_day: date,
+        filters: tuple[tuple[str, tuple[str, ...]], ...] = (),
+        dimensions: tuple[str, ...] | None = None,
+        metrics: tuple[str, ...] | None = None,
+        max_rows: int = REPORT_ROW_BUDGET,
+        slow_means_too_large: bool = True,
+    ) -> ReportResult:
+        """The raw rows of one report request, with the count of rows that matched it.
+
+        With `slow_means_too_large`, a report that Google cannot generate in time raises
+        `AdMobReportTooSlowError` without retries, for a caller that then asks for less."""
         spec: dict[str, Any] = {
             "dateRange": {"startDate": _api_date(start_day), "endDate": _api_date(end_day)},
             "dimensions": list(dimensions or report.dimensions),
@@ -225,8 +313,13 @@ class AdMobClient:
             spec["dimensionFilters"] = [
                 {"dimension": dimension, "matchesAny": {"values": list(values)}} for dimension, values in filters
             ]
-        body = self.request("POST", f"{account_name(publisher_id)}/{report.method}", body={"reportSpec": spec})
-        return report_rows(body)
+        body = self.request(
+            "POST",
+            f"{account_name(publisher_id)}/{report.method}",
+            body={"reportSpec": spec},
+            slow_means_too_large=slow_means_too_large,
+        )
+        return ReportResult(report_rows(body), report_matching_row_count(body))
 
 
 def _parse_start_date(start_date: str) -> Optional[date]:
@@ -287,15 +380,21 @@ def resolve_start_day(
     """The first day to request: the stored watermark on an incremental run, else the user's
     start date, else a bounded first-sync horizon."""
     configured = _parse_start_date(start_date) if start_date else None
-    floor = max(configured or today - timedelta(days=DEFAULT_LOOKBACK_DAYS), date.fromisoformat(MIN_START_DATE))
-    floor_at = datetime(floor.year, floor.month, floor.day, tzinfo=UTC)
+    min_start = date.fromisoformat(MIN_START_DATE)
+    # The one-year horizon only bounds a first sync. A stored watermark older than that is still
+    # caught up from, so only the user's start date (or AdMob's launch) holds it back.
+    default = max(configured or today - timedelta(days=DEFAULT_LOOKBACK_DAYS), min_start)
+    floor = max(configured or min_start, min_start)
     return resolve_incremental_start(
         should_use_incremental_field,
         db_incremental_field_last_value,
-        default=floor_at,
-        floor=floor_at,
+        default=datetime(default.year, default.month, default.day, tzinfo=UTC),
+        floor=datetime(floor.year, floor.month, floor.day, tzinfo=UTC),
         now=datetime(today.year, today.month, today.day, tzinfo=UTC),
     ).date()
+
+
+Filters = tuple[tuple[str, tuple[str, ...]], ...]
 
 
 def _dimension_values(
@@ -303,13 +402,28 @@ def _dimension_values(
     publisher_id: str,
     report: AdMobReportConfig,
     day: date,
-    filters: tuple[tuple[str, tuple[str, ...]], ...],
+    filters: Filters,
     dimension: str,
 ) -> tuple[str, ...]:
     """The values of one dimension that have rows on a day, from a small report on that dimension alone."""
+    # The rows are small, so the lookup asks for AdMob's whole limit, and a full response fails the
+    # sync rather than silently drop values.
     rows = client.generate_report(
-        publisher_id, report, day, day, filters=filters, dimensions=(dimension,), metrics=SPLIT_VALUE_METRICS
+        publisher_id,
+        report,
+        day,
+        day,
+        filters=filters,
+        dimensions=(dimension,),
+        metrics=SPLIT_VALUE_METRICS,
+        max_rows=ADMOB_MAX_REPORT_ROWS,
+        slow_means_too_large=False,
     )
+    if len(rows) >= ADMOB_MAX_REPORT_ROWS:
+        raise AdMobReportTooLargeError(
+            f"The AdMob {report.name} for {day.isoformat()} has more than {ADMOB_MAX_REPORT_ROWS} values of "
+            f"{dimension} for {dict(filters)}, {REPORT_TOO_LARGE_FRAGMENT}."
+        )
     values = {((row.get("dimensionValues") or {}).get(dimension) or {}).get("value") for row in rows}
     return tuple(sorted(value for value in values if value))
 
@@ -319,37 +433,58 @@ def _split_day(
     publisher_id: str,
     report: AdMobReportConfig,
     day: date,
-    filters: tuple[tuple[str, tuple[str, ...]], ...] = (),
-    dimensions: tuple[str, ...] = SPLIT_DIMENSIONS,
+    safe_point: Callable[[], None],
+    filters: Filters = (),
+    dimensions: tuple[str, ...] | None = None,
+    expected_rows: int | None = None,
 ) -> Iterator[list[dict[str, Any]]]:
-    """The raw rows of a day that fills the row budget, fetched in slices that each fit it.
+    """The raw rows of a day that fills the row budget or is too slow to generate, fetched in slices
+    that each fit the budget.
 
-    The day is split by the values of `dimensions[0]`, halving the value list until each slice fits.
-    A single value that still fills the budget is split by the next dimension. A slice that no
-    dimension can split further is read with AdMob's own row limit, and the sync fails rather than
-    keep a truncated slice.
+    The day is split by the values of the report's first split dimension, halving the value list
+    until each slice fits. A single value that still fills the budget is split by the next dimension.
+    A slice that no dimension can split further is read with AdMob's own row limit, and the sync fails
+    rather than keep a truncated slice. With `expected_rows`, the count of rows in the unsplit day,
+    the sync also fails when the slices hold fewer rows, which rows without a value of a split
+    dimension cause.
+
+    `safe_point` runs after each request whose response is dropped, so a long split can still hand
+    the run to another worker. The staged cursor is still the window's start then.
     """
+    if dimensions is None:
+        dimensions = report.split_dimensions
     if not dimensions:
-        rows = client.generate_report(publisher_id, report, day, day, filters=filters, max_rows=ADMOB_MAX_REPORT_ROWS)
+        rows = client.generate_report(
+            publisher_id,
+            report,
+            day,
+            day,
+            filters=filters,
+            max_rows=ADMOB_MAX_REPORT_ROWS,
+            slow_means_too_large=False,
+        )
         if len(rows) >= ADMOB_MAX_REPORT_ROWS:
             raise AdMobReportTooLargeError(
                 f"The AdMob {report.name} for {day.isoformat()} has more than {ADMOB_MAX_REPORT_ROWS} rows for "
-                f"{dict(filters)}, so the sync cannot read it completely."
+                f"{dict(filters)}, {REPORT_TOO_LARGE_FRAGMENT}."
             )
         yield rows
         return
     dimension, rest = dimensions[0], dimensions[1:]
-    yield from _fetch_slices(
-        client,
-        publisher_id,
-        report,
-        day,
-        filters,
-        dimension,
-        rest,
-        _dimension_values(client, publisher_id, report, day, filters, dimension),
-        known_full=True,
-    )
+    values = _dimension_values(client, publisher_id, report, day, filters, dimension)
+    safe_point()
+    fetched = 0
+    for rows in _fetch_slices(
+        client, publisher_id, report, day, safe_point, filters, dimension, rest, values, known_full=True
+    ):
+        fetched += len(rows)
+        yield rows
+    if expected_rows is not None and fetched < expected_rows:
+        raise AdMobReportIncompleteError(
+            f"The AdMob {report.name} for {day.isoformat()} has {expected_rows} rows for {dict(filters)}, but its "
+            f"slices by {dimension} hold only {fetched}. Rows without a {dimension} value cannot be selected by a "
+            "filter, so the sync cannot split this day."
+        )
 
 
 def _fetch_slices(
@@ -357,7 +492,8 @@ def _fetch_slices(
     publisher_id: str,
     report: AdMobReportConfig,
     day: date,
-    filters: tuple[tuple[str, tuple[str, ...]], ...],
+    safe_point: Callable[[], None],
+    filters: Filters,
     dimension: str,
     rest: tuple[str, ...],
     values: tuple[str, ...],
@@ -365,17 +501,35 @@ def _fetch_slices(
 ) -> Iterator[list[dict[str, Any]]]:
     if not values:
         return
+    matching: int | None = None
     if not known_full:
-        rows = client.generate_report(publisher_id, report, day, day, filters=(*filters, (dimension, values)))
-        if len(rows) < REPORT_ROW_BUDGET:
-            yield rows
-            return
+        result: ReportResult | None = None
+        try:
+            result = client.generate_report_result(
+                publisher_id, report, day, day, filters=(*filters, (dimension, values))
+            )
+        except (AdMobReportTooSlowError, RetryableHTTPError, requests.Timeout, requests.ConnectionError) as e:
+            if not is_report_too_slow(e):
+                raise
+        if result is not None:
+            if len(result.rows) < REPORT_ROW_BUDGET:
+                yield result.rows
+                return
+            matching = result.matching_row_count
+        result = None
+        safe_point()
     if len(values) > 1:
         middle = len(values) // 2
-        yield from _fetch_slices(client, publisher_id, report, day, filters, dimension, rest, values[:middle])
-        yield from _fetch_slices(client, publisher_id, report, day, filters, dimension, rest, values[middle:])
+        yield from _fetch_slices(
+            client, publisher_id, report, day, safe_point, filters, dimension, rest, values[:middle]
+        )
+        yield from _fetch_slices(
+            client, publisher_id, report, day, safe_point, filters, dimension, rest, values[middle:]
+        )
         return
-    yield from _split_day(client, publisher_id, report, day, (*filters, (dimension, values)), rest)
+    yield from _split_day(
+        client, publisher_id, report, day, safe_point, (*filters, (dimension, values)), rest, expected_rows=matching
+    )
 
 
 def _chunks(
@@ -393,8 +547,9 @@ def _emit_window(
 ) -> Iterator[list[dict[str, Any]]]:
     """Yield a window's chunks, staging the cursor past the window only before the last one.
 
-    A run that stops mid-window then resumes from the window's start, and the merge dedupes the
-    rows it reads again.
+    A run that stops mid-window then resumes from the window's start and reads the window's earlier
+    chunks again. An incremental sync merges them on the primary key, but a resumed full refresh
+    appends them a second time.
     """
     pending: list[dict[str, Any]] | None = None
     for chunk in chunks:
@@ -439,28 +594,45 @@ def get_report_rows(
     while cursor <= end_day:
         window_end = min(cursor + timedelta(days=window_days - 1), end_day)
         span = (window_end - cursor).days + 1
+        result: ReportResult | None
         try:
-            first = client.generate_report(publisher_id, report, cursor, window_end)
-        except (requests.Timeout, requests.ConnectionError):
-            # A report too big to generate in time times out or drops the connection after its retries.
-            if span == 1:
+            result = client.generate_report_result(publisher_id, report, cursor, window_end)
+        except (AdMobReportTooSlowError, RetryableHTTPError, requests.Timeout, requests.ConnectionError) as e:
+            # A report too big to generate in time times out, hits Google's deadline (a 504 or a 500)
+            # or drops the connection.
+            if not is_report_too_slow(e):
                 raise
-            first = None
+            result = None
 
-        if first is None or (len(first) >= REPORT_ROW_BUDGET and span > 1):
-            # A full response is missing rows and a failed one has none, so ask again for a smaller window.
+        full = result is None or len(result.rows) >= REPORT_ROW_BUDGET
+        if full and span > 1:
+            # A full response is missing rows and a failed one has none, so ask again for a smaller
+            # window. The smaller size is staged, so a resumed run does not repeat the larger windows.
             window_days = max(1, span // 2)
+            resumable_source_manager.save_state(
+                AdMobResumeConfig(next_start_date=cursor.isoformat(), window_days=window_days)
+            )
             resumable_source_manager.safe_point()
             continue
 
-        slices: Iterable[list[dict[str, Any]]] = (
-            [first] if len(first) < REPORT_ROW_BUDGET else _split_day(client, publisher_id, report, cursor)
-        )
+        slices: Iterable[list[dict[str, Any]]]
+        if full:
+            expected_rows = result.matching_row_count if result is not None else None
+            result = None
+            resumable_source_manager.safe_point()
+            slices = _split_day(
+                client, publisher_id, report, cursor, resumable_source_manager.safe_point, expected_rows=expected_rows
+            )
+            next_window_days = window_days
+        else:
+            assert result is not None
+            slices = [result.rows]
+            # A window well under the budget can grow again, so one busy week does not slow the rest of a backfill.
+            next_window_days = (
+                min(window_days * 2, REPORT_WINDOW_DAYS) if len(result.rows) < REPORT_ROW_BUDGET // 4 else window_days
+            )
+            result = None
         next_cursor = window_end + timedelta(days=1)
-        # A window well under the budget can grow again, so one busy week does not slow the rest of a backfill.
-        next_window_days = (
-            min(window_days * 2, REPORT_WINDOW_DAYS) if len(first) < REPORT_ROW_BUDGET // 4 else window_days
-        )
         yield from _emit_window(
             _chunks(slices, report, currency_code),
             resumable_source_manager,

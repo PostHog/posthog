@@ -4,6 +4,7 @@ import requests
 
 from products.warehouse_sources.sources.google_admob._config import GoogleAdMobSourceConfig
 from products.warehouse_sources.sources.google_admob.google_admob import (
+    REPORT_TOO_LARGE_FRAGMENT,
     AdMobAuthError,
     AdMobClient,
     AdMobResumeConfig,
@@ -25,6 +26,7 @@ from products.warehouse_sources.sources.sdk import (
     FieldType,
     IntegrationAccount,
     IntegrationAccountListingError,
+    IntegrationRecord,
     OauthIntegration,
     OAuthMixin,
     ReleaseStatus,
@@ -84,6 +86,11 @@ class GoogleAdMobSource(ResumableSource[GoogleAdMobSourceConfig, AdMobResumeConf
                 "AdMob could not find this account. Pick an account the connected Google account has access to."
             ),
             "Integration not found": "The Google account for this source is no longer connected. Please reconnect it.",
+            REPORT_TOO_LARGE_FRAGMENT: (
+                "One day of this AdMob report has more rows than the AdMob API returns, even split by app, "
+                "country and ad unit, so the sync cannot read it completely. Set the start date after that "
+                "day, or contact support."
+            ),
             # Already the actionable message, so keep it rather than substituting another.
             RECONNECT_MESSAGE: None,
         }
@@ -112,13 +119,20 @@ class GoogleAdMobSource(ResumableSource[GoogleAdMobSourceConfig, AdMobResumeConf
                 # endpoint can pass, so the sync retries instead of asking the user to reconnect.
                 if integration.config.get("refresh_terminal"):
                     raise AdMobAuthError(RECONNECT_MESSAGE)
+                if not force_refresh:
+                    # The expiry check refreshes halfway through the token's life, so the current
+                    # token still works. A 401 later forces a refresh, which does raise.
+                    return self._current_access_token(integration)
                 raise AdMobTokenRefreshError(
                     "Could not refresh the Google access token for this AdMob connection. The sync will retry."
                 )
 
+        return self._current_access_token(integration)
+
+    @staticmethod
+    def _current_access_token(integration: IntegrationRecord) -> str:
         if not integration.access_token:
             raise AdMobAuthError(RECONNECT_MESSAGE)
-
         return integration.access_token
 
     def get_oauth_accounts(

@@ -16,9 +16,6 @@ REPORT_ROW_BUDGET = 20_000
 # Rows per yielded batch, so one response never reaches the pipeline as a single large batch.
 YIELD_CHUNK_ROWS = 5_000
 
-# When one day still fills the row budget, the day is split by these dimensions, in this order.
-SPLIT_DIMENSIONS = ("APP", "COUNTRY")
-
 # Metrics for the small report that lists the values of a split dimension. A row with activity in
 # the full report has ad requests, impressions or earnings.
 SPLIT_VALUE_METRICS = ("AD_REQUESTS", "IMPRESSIONS", "ESTIMATED_EARNINGS")
@@ -26,8 +23,9 @@ SPLIT_VALUE_METRICS = ("AD_REQUESTS", "IMPRESSIONS", "ESTIMATED_EARNINGS")
 # `apps.list` and `adUnits.list` return up to 10,000 items when no page size is set.
 LIST_PAGE_SIZE = 10_000
 
-# A report request covers at most this many days. When a window fills the row budget or times out,
-# the sync halves it. A window that comes back well under the budget doubles again, up to this size.
+# A report request covers at most this many days. When a window fills the row budget or is too slow
+# to generate, the sync halves it, and splits a single day by dimension. A window that comes back
+# well under the budget doubles again, up to this size.
 REPORT_WINDOW_DAYS = 7
 
 # AdMob keeps revising estimated earnings for several days, so each incremental run re-reads a
@@ -55,6 +53,10 @@ class AdMobReportConfig:
     method: str
     dimensions: tuple[str, ...]
     metrics: tuple[str, ...]
+    # When one day still fills the row budget, the day is split by these dimensions, in this order.
+    # The last ones multiply the rows within one app and country, so each slice fits the budget and
+    # AdMob's own row limit stays a last resort.
+    split_dimensions: tuple[str, ...]
 
     @property
     def primary_keys(self) -> list[str]:
@@ -79,6 +81,7 @@ ADMOB_REPORTS: dict[str, AdMobReportConfig] = {
             "MATCH_RATE",
             "SHOW_RATE",
         ),
+        split_dimensions=("APP", "COUNTRY", "AD_UNIT"),
     ),
     MEDIATION_REPORT: AdMobReportConfig(
         name=MEDIATION_REPORT,
@@ -94,6 +97,7 @@ ADMOB_REPORTS: dict[str, AdMobReportConfig] = {
             "MATCH_RATE",
             "OBSERVED_ECPM",
         ),
+        split_dimensions=("APP", "COUNTRY", "AD_UNIT", "AD_SOURCE", "MEDIATION_GROUP"),
     ),
 }
 
