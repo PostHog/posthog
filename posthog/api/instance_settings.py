@@ -16,12 +16,7 @@ from posthog.models.instance_setting import (
     set_instance_setting as set_instance_setting_raw,
 )
 from posthog.permissions import IsStaffUser
-from posthog.settings import (
-    CONSTANCE_CONFIG,
-    SECRET_SETTINGS,
-    SETTINGS_ALLOWING_API_OVERRIDE,
-    SKIP_ASYNC_MIGRATIONS_SETUP,
-)
+from posthog.settings import CONSTANCE_CONFIG, SECRET_SETTINGS, SETTINGS_ALLOWING_API_OVERRIDE
 from posthog.tasks.email import send_canary_email
 from posthog.utils import str_to_bool
 
@@ -183,11 +178,6 @@ class InstanceSettingsSerializer(serializers.Serializer):
                 # would otherwise raise ImproperlyConfigured and fail the request with a 500.
                 if is_email_available(with_absolute_urls=True):
                     send_canary_email.apply_async(kwargs={"user_email": request.user.email})
-
-        if instance.key.startswith("ASYNC_MIGRATION") and not SKIP_ASYNC_MIGRATIONS_SETUP:
-            from posthog.async_migrations.setup import setup_async_migrations
-
-            setup_async_migrations()
 
         return instance
 
