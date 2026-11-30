@@ -21,6 +21,7 @@ from products.warehouse_sources.sources.bamboohr.settings import (
     BAMBOOHR_ENDPOINTS,
     CUSTOM_FIELD_ID,
     CUSTOM_FIELDS_PAGE_SIZE,
+    CUSTOM_REPORTS_PAGE_SIZE,
     EMPLOYEE_TABLE_EMPLOYEE_ID,
     GOAL_ID,
     LOCATIONS_PAGE_SIZE,
@@ -68,6 +69,37 @@ class TestRows:
             ),
             ("empty_dict_yields_no_rows", "meta_users", {}, []),
             ("empty_wrapped_list_yields_no_rows", "time_off_types", {"timeOffTypes": []}, []),
+            (
+                "envelope_key_with_a_space",
+                "benefit_coverages",
+                {"Benefit Coverages": [{"id": "1", "shortName": "Employee Only"}]},
+                [{"id": "1", "shortName": "Employee Only"}],
+            ),
+            # An empty PHP collection serializes as an array rather than an object.
+            ("empty_array_for_dict_endpoint_yields_no_rows", "training_categories", [], []),
+            (
+                "training_type_without_category",
+                "training_types",
+                {"3": {"id": 3, "name": "Safety", "category": []}, "4": {"id": 4, "category": {"id": 1}}},
+                [{"id": 3, "name": "Safety", "category": None}, {"id": 4, "category": {"id": 1}}],
+            ),
+            (
+                "deduction_sub_types_get_their_own_rows",
+                "benefit_deduction_types",
+                [
+                    {"id": 1, "deductionTypeName": "401(k)", "subTypes": []},
+                    {
+                        "id": "pretax",
+                        "deductionTypeName": "Pre-Tax",
+                        "subTypes": [{"id": 7, "deductionTypeName": "Health", "subTypes": []}],
+                    },
+                ],
+                [
+                    {"id": "1", "deductionTypeName": "401(k)", "parentId": None},
+                    {"id": "pretax", "deductionTypeName": "Pre-Tax", "parentId": None},
+                    {"id": "7", "deductionTypeName": "Health", "parentId": "pretax"},
+                ],
+            ),
         ]
     )
     def test_rows_per_response_shape(
@@ -317,27 +349,32 @@ class TestEmployeeFanout:
             (
                 "time_off_policies",
                 "employee_time_off_policies",
-                {"timeOffPolicyId": "5", "timeOffTypeId": 1},
+                [{"timeOffPolicyId": "5", "timeOffTypeId": 1}],
                 {"timeOffPolicyId": "5", "timeOffTypeId": 1, "employeeId": "7"},
             ),
             (
                 "time_off_balances",
                 "employee_time_off_balances",
-                {"timeOffType": "1", "balance": "24.50"},
+                [{"timeOffType": "1", "balance": "24.50"}],
                 {"timeOffType": "1", "balance": "24.50", "employeeId": "7"},
             ),
             (
                 "goals",
                 "employee_goals",
-                {"id": "4", "title": "Ship the thing"},
+                {"goals": [{"id": "4", "title": "Ship the thing"}]},
                 {"id": "4", "title": "Ship the thing", "employeeId": "7"},
+            ),
+            (
+                "trainings_keyed_by_record_id",
+                "employee_trainings",
+                {"12": {"id": 12, "employeeId": "7", "type": "3", "completed": "2026-01-05"}},
+                {"id": 12, "employeeId": "7", "type": "3", "completed": "2026-01-05"},
             ),
         ]
     )
     def test_child_rows_carry_the_parent_employee_id(
-        self, _name: str, endpoint: str, child_row: dict[str, Any], expected: dict[str, Any]
+        self, _name: str, endpoint: str, payload: Any, expected: dict[str, Any]
     ) -> None:
-        payload = {"goals": [child_row]} if endpoint == "employee_goals" else [child_row]
         result = _driver().run(
             endpoint,
             [ScriptedResponse(json={"employees": [{"id": "7"}]}), ScriptedResponse(json=payload)],
@@ -454,6 +491,73 @@ class TestPageLinksPagination:
         assert result.paths == [f"/api/gateway.php/acme/{path}"] * 2
         assert result.queries[0] == {name: (str(value),) for name, value in params.items()}
         assert result.queries[1] == {name: (str(value),) for name, value in {**params, "page": 2}.items()}
+
+
+class TestCustomReportsPagination:
+    def test_walk_ends_on_a_null_next_page(self) -> None:
+        # An out-of-range page is clamped to the last page, so the walk must stop on next_page
+        # rather than wait for an empty page that never comes.
+        page1 = {
+            "reports": [{"id": 1, "name": "Headcount"}],
+            "pagination": {"next_page": "https://acme.bamboohr.com/api/v1/custom-reports?page=2&page_size=1"},
+        }
+        page2 = {"reports": [{"id": 2, "name": "Turnover"}], "pagination": {"next_page": None}}
+
+        result = _driver().run("custom_reports", [ScriptedResponse(json=page1), ScriptedResponse(json=page2)])
+
+        assert result.raised is None
+        assert [r["id"] for r in result.rows] == [1, 2]
+        assert result.paths == ["/api/gateway.php/acme/v1/custom-reports"] * 2
+        assert result.queries == [
+            {"page_size": (str(CUSTOM_REPORTS_PAGE_SIZE),)},
+            {"page_size": (str(CUSTOM_REPORTS_PAGE_SIZE),), "page": ("2",)},
+        ]
+
+
+class TestEmployeeBenefits:
+    def test_enrollments_of_every_plan_carry_the_employee(self) -> None:
+        responses = [
+            ScriptedResponse(json={"companyBenefits": [{"id": "10"}, {"id": "not-a-number"}, {"id": "11"}]}),
+            ScriptedResponse(
+                json={
+                    "employeeBenefits": [
+                        {
+                            "employeeId": 7,
+                            "payFrequency": "biweekly",
+                            "employeeBenefit": [
+                                {"companyBenefitId": "10", "enrollmentStatusEffectiveDate": "2026-01-01"},
+                                {"companyBenefitId": "10", "enrollmentStatusEffectiveDate": "2027-01-01"},
+                            ],
+                        },
+                        {"employeeId": 8, "payFrequency": None, "employeeBenefit": []},
+                    ]
+                }
+            ),
+            ScriptedResponse(json={"employeeBenefits": []}),
+        ]
+
+        result = _driver().run("employee_benefits", responses)
+
+        assert result.raised is None
+        assert result.rows == [
+            {
+                "companyBenefitId": "10",
+                "enrollmentStatusEffectiveDate": "2026-01-01",
+                EMPLOYEE_TABLE_EMPLOYEE_ID: "7",
+                "payFrequency": "biweekly",
+            },
+            {
+                "companyBenefitId": "10",
+                "enrollmentStatusEffectiveDate": "2027-01-01",
+                EMPLOYEE_TABLE_EMPLOYEE_ID: "7",
+                "payFrequency": "biweekly",
+            },
+        ]
+        # The endpoint refuses a request without a filter, and it reads the filter from the body.
+        assert [(r.method, r.path, r.json()) for r in result.requests[1:]] == [
+            ("GET", "/api/gateway.php/acme/v1/benefit/employee_benefit", {"filters": {"companyBenefitId": 10}}),
+            ("GET", "/api/gateway.php/acme/v1/benefit/employee_benefit", {"filters": {"companyBenefitId": 11}}),
+        ]
 
 
 class TestLocationsPagination:
