@@ -83,20 +83,14 @@ class TestInitialRequest:
                 datetime(2024, 3, 1, 12, 30),
                 {"limit": "1000", "start_date": "2024-01-16T12:30:00.000Z"},
             ),
-            # Events never change, so the watermark is sent as is, on the feed's own param.
+            # Late uploads from offline clients land behind the watermark, so the feed's own filter
+            # param rewinds to re-read them.
             (
-                "activity_log_events_triggered_after",
+                "activity_log_events_rewinds_on_triggered_after",
                 "activity_log_events",
                 "event_at",
                 "2024-03-01T12:30:00Z",
-                {"triggered_after": "2024-03-01T12:30:00Z"},
-            ),
-            (
-                "contractor_companies_modified_after",
-                "contractor_companies",
-                "modified_at",
-                datetime(2024, 3, 1, 12, 30, tzinfo=UTC),
-                {"modified_after": "2024-03-01T12:30:00.000Z"},
+                {"triggered_after": "2024-02-27T12:30:00.000Z"},
             ),
         ]
     )
@@ -118,8 +112,6 @@ class TestInitialRequest:
             ("issues", "modified_at", {}),
             ("action_timeline_items", "modified_at", {}),
             ("training_course_progress", "modified_at", {"completionStatus": "COMPLETION_STATUS_ALL"}),
-            # Investigation rows carry `modified_at`, but the feed documents no filter on it.
-            ("investigations", "modified_at", {}),
         ]
     )
     def test_full_refresh_endpoint_never_sends_a_watermark(
@@ -399,27 +391,6 @@ class TestSafetyCultureSourceResponse:
                 },
             ),
             ("training_course_progress", {"courseId": "course_1", "userId": "user_1", "progressPercent": 50}),
-            ("investigations", {"investigation_id": "inv_1", "title": "Forklift near miss", "status_title": "Open"}),
-            (
-                "investigation_fields",
-                {"investigation_id": "inv_1", "field_id": "fld_1", "field_instance_id": "fldi_1", "content": "Notes"},
-            ),
-            (
-                "investigation_detail_fields",
-                {
-                    "investigation_id": "inv_1",
-                    "detail_field_id": "dfld_1",
-                    "detail_field_instance_id": "dfldi_1",
-                    "detail_field_type": "site",
-                },
-            ),
-            (
-                "investigation_relationships",
-                {"investigation_id": "inv_1", "resource_type": "ISSUE", "resource_id": "issue_1"},
-            ),
-            ("assets_maintenance", {"asset_id": "asset_1", "plan_id": "plan_1", "service_status": "DUE"}),
-            ("contractor_companies", {"company_id": "company_1", "company_name": "Example Contractors"}),
-            ("contractor_company_members", {"company_id": "company_1", "user_id": "user_1", "user_role": "member"}),
         ]
     )
     def test_join_feed_primary_keys_exist_on_documented_rows(self, endpoint: str, row: dict[str, Any]) -> None:

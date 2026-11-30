@@ -223,8 +223,7 @@ SAFETYCULTURE_ENDPOINTS: dict[str, SafetyCultureEndpointConfig] = {
         partition_key=None,
         primary_keys=["courseId", "userId"],
     ),
-    # Org-wide audit events. `triggered_after` filters on `event_at`, and events never change after
-    # they are captured, so an incremental sync only appends new ones.
+    # Org-wide audit events. `triggered_after` filters on `event_at`, the capture time.
     "activity_log_events": SafetyCultureEndpointConfig(
         name="activity_log_events",
         path="/feed/activity_log_events",
@@ -232,6 +231,8 @@ SAFETYCULTURE_ENDPOINTS: dict[str, SafetyCultureEndpointConfig] = {
         partition_key="event_at",
         incremental_fields=_event_at_incremental_fields(),
         incremental_param="triggered_after",
+        # A client that was offline can upload an event after the watermark passed its capture time.
+        incremental_rewind=timedelta(days=3),
         # The feed documents no row order.
         sort_mode=None,
     ),
