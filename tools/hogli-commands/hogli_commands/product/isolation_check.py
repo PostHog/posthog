@@ -40,7 +40,8 @@ WATCHED_COMMAND = "hoglint watched --level isolated"
 PRODUCT_FILE = re.compile(r"^products/([^/._][^/]*)/")
 BACKEND_FILE = re.compile(r"^products/([^/._][^/]*)/backend/.+\.py$")
 # Git lists a symlinked directory or a submodule as one entry, so the files behind it never show up
-# as `.py` paths. Any such entry at or under `backend/` counts, except the CLAUDE.md -> AGENTS.md links.
+# as `.py` paths. Any such entry at or under `backend/` counts, whatever its name: a name-based
+# exemption would hide a backend behind a link with that name.
 BACKEND_LINK = re.compile(r"^products/([^/._][^/]*)/backend(/.*)?$")
 SYMLINK_MODE = "120000"
 SUBMODULE_MODE = "160000"
@@ -75,7 +76,7 @@ class ProductsAt:
             if backend:
                 backends.add(backend.group(1))
             link = BACKEND_LINK.match(path)
-            if link and path in symlinks and Path(path).name != "CLAUDE.md":
+            if link and path in symlinks:
                 backends.add(link.group(1))
         return ProductsAt(frozenset(products), frozenset(backends), passing)
 

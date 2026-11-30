@@ -90,11 +90,12 @@ class TestIsolationCheck:
             pytest.param(["products/café/backend/models.py"], {}, ["café"], id="non_ascii_product_name"),
             # A symlinked backend directory is one tracked entry, with no .py path under it.
             pytest.param(["products/b/impl/models.py"], {"products/b/backend": "impl"}, ["b"], id="symlinked_backend"),
+            # A name-based exemption would let a link with that name hide a backend.
             pytest.param(
-                ["products/b/frontend/B.tsx", "products/b/backend/AGENTS.md"],
-                {"products/b/backend/CLAUDE.md": "AGENTS.md"},
-                [],
-                id="claude_md_link_is_no_backend",
+                ["products/b/impl/models.py"],
+                {"products/b/backend/CLAUDE.md": "../impl"},
+                ["b"],
+                id="link_named_claude_md_counts",
             ),
             pytest.param(
                 ["products/b/impl/models.py"],
