@@ -7,7 +7,7 @@ export const PAGEVIEWS_RECENT_DAYS = 30
 export interface DataSignals {
     /** The `$pageview` definition's last sighting. Undefined while loading, `'missing'` when the project has none. */
     pageviewLastSeenAt: string | null | 'missing' | undefined
-    /** Undefined while loading or when the sources could not be read. */
+    /** Undefined while the warehouse tables load. */
     hasSearchConsole: boolean | undefined
     hasLogs: boolean
 }
