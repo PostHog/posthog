@@ -1,6 +1,8 @@
 import { useActions, useValues } from 'kea'
 import { useMemo } from 'react'
 
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
+import { QuillSurfaceContext } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { ActivitySceneHeader } from 'scenes/activity/ActivitySceneHeader'
 import { sceneConfigurations } from 'scenes/scenes'
 import { Scene, SceneExport } from 'scenes/sceneTypes'
@@ -20,6 +22,7 @@ import { sessionsSceneLogic } from './sessionsSceneLogic'
 export function SessionsScene(): JSX.Element {
     const { query } = useValues(sessionsSceneLogic())
     const { setQuery } = useActions(sessionsSceneLogic())
+    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
 
     // Create the row transformer based on the current query
     const dataTableRowsTransformer = useMemo(() => createSessionsRowTransformer(query as DataTableNode), [query])
@@ -34,21 +37,23 @@ export function SessionsScene(): JSX.Element {
                 description={sceneConfigurations[Scene.ExploreSessions].description}
                 iconType={sceneConfigurations[Scene.ExploreSessions].iconType}
             />
-            <Query
-                attachTo={sessionsSceneLogic()}
-                uniqueKey="sessions-scene"
-                query={query}
-                setQuery={setQuery}
-                context={{
-                    columns: getSessionsColumns(),
-                    showOpenEditorButton: true,
-                    extraDataTableQueryFeatures: [QueryFeature.highlightExceptionEventRows],
-                    dataTableMaxPaginationLimit: 200,
-                    dataTableRowsTransformer,
-                    // A live-data explorer over captured events, so it keeps the hidden ones selectable.
-                    includeHiddenEvents: true,
-                }}
-            />
+            <QuillSurfaceContext.Provider value={todayRailNav}>
+                <Query
+                    attachTo={sessionsSceneLogic()}
+                    uniqueKey="sessions-scene"
+                    query={query}
+                    setQuery={setQuery}
+                    context={{
+                        columns: getSessionsColumns(),
+                        showOpenEditorButton: true,
+                        extraDataTableQueryFeatures: [QueryFeature.highlightExceptionEventRows],
+                        dataTableMaxPaginationLimit: 200,
+                        dataTableRowsTransformer,
+                        // A live-data explorer over captured events, so it keeps the hidden ones selectable.
+                        includeHiddenEvents: true,
+                    }}
+                />
+            </QuillSurfaceContext.Provider>
         </SceneContent>
     )
 }

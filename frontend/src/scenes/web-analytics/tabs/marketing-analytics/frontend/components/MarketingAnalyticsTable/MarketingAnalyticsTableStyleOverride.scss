@@ -29,6 +29,18 @@
         opacity: 1;
     }
 
+    // The quill table. The cells pad themselves by 0.5rem, so the table cell keeps only the rest of the
+    // header's 0.75rem inline padding, which lines the values up with their column titles.
+    .DataTable--quill tbody > tr {
+        height: 100%;
+    }
+
+    .DataTable--quill tbody > tr > td {
+        height: 100%;
+        padding-block: 0;
+        padding-inline: 0.25rem;
+    }
+
     @media (prefers-reduced-motion: reduce) {
         .LemonTable__content [data-attr='table-header-more'],
         .LemonTable__content [data-attr='more-button'] {

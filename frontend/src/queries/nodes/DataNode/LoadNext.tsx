@@ -82,7 +82,7 @@ export function LoadNext({ query, nouns = ['entry', 'entries'], expectedTotalRow
                         {text}
                     </Button>
                 ) : (
-                    <Text size="sm" variant="muted" className="py-1.5">
+                    <Text size="sm" variant="muted" render={<span />} className="py-1.5">
                         {text}
                     </Text>
                 )}

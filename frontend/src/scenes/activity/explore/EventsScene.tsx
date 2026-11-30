@@ -1,5 +1,7 @@
 import { useActions, useValues } from 'kea'
 
+import { Button } from '@posthog/quill'
+
 import { LiveUserCount } from 'lib/components/LiveUserCount'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
@@ -95,14 +97,24 @@ export function EventsScene(): JSX.Element {
                                     <span>
                                         Try changing the date range, or pick another action, event or breakdown.
                                     </span>
-                                    <LemonButton
-                                        type="secondary"
-                                        size="small"
-                                        data-attr="events-empty-widen-date-range"
-                                        onClick={() => setQuery(widerQuery)}
-                                    >
-                                        {widerRange.label}
-                                    </LemonButton>
+                                    {todayRailNav ? (
+                                        <Button
+                                            variant="outline"
+                                            data-attr="events-empty-widen-date-range"
+                                            onClick={() => setQuery(widerQuery)}
+                                        >
+                                            {widerRange.label}
+                                        </Button>
+                                    ) : (
+                                        <LemonButton
+                                            type="secondary"
+                                            size="small"
+                                            data-attr="events-empty-widen-date-range"
+                                            onClick={() => setQuery(widerQuery)}
+                                        >
+                                            {widerRange.label}
+                                        </LemonButton>
+                                    )}
                                 </div>
                             ) : undefined,
                     }}

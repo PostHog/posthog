@@ -2,9 +2,11 @@ import clsx from 'clsx'
 import { BindLogic, BuiltLogic, Logic, LogicWrapper, useActions, useMountedLogic, useValues } from 'kea'
 
 import { AccessDenied } from 'lib/components/AccessDenied'
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { useFileSystemLogView } from 'lib/hooks/useFileSystemLogView'
 import { LemonSkeleton } from 'lib/lemon-ui/LemonSkeleton'
 import { useAttachedLogic } from 'lib/logic/scenes/useAttachedLogic'
+import { QuillSurfaceContext } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { insightDataLogic } from 'scenes/insights/insightDataLogic'
 import { insightLogic } from 'scenes/insights/insightLogic'
 import { insightSceneLogic, insightSceneTabId } from 'scenes/insights/insightSceneLogic'
@@ -16,6 +18,7 @@ import { Query } from '~/queries/Query/Query'
 import {
     containsHogQLQuery,
     isBIVisualizationNode,
+    isDataTableNode,
     isDataVisualizationNode,
     isInsightVizNode,
 } from '~/queries/schema/node-guards'
@@ -60,6 +63,7 @@ export function InsightAsScene({ insightId, attachTo }: InsightAsSceneProps): JS
     const { query, showQueryEditor } = useValues(insightDataLogic(insightProps))
     const { setQuery: setInsightQuery } = useActions(insightDataLogic(insightProps))
     const { zoomDateRange } = useActions(insightVizDataLogic(insightProps))
+    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
 
     useFileSystemLogView({
         type: 'insight',
@@ -119,24 +123,27 @@ export function InsightAsScene({ insightId, attachTo }: InsightAsSceneProps): JS
                         // Avoid painting the stale chart type during a reload (the query re-syncs in insightDataLogic).
                         <LemonSkeleton className="h-100 w-full" />
                     ) : (
-                        <Query
-                            attachTo={attachTo}
-                            query={isInsightVizNode(query) ? { ...query, full: true } : query}
-                            setQuery={setQuery}
-                            readOnly={insightMode !== ItemMode.Edit}
-                            editMode={insightMode === ItemMode.Edit}
-                            context={{
-                                showOpenEditorButton: false,
-                                showQueryEditor: actuallyShowQueryEditor,
-                                showQueryHelp: insightMode === ItemMode.Edit && !containsHogQLQuery(query),
-                                showDataChecks: true,
-                                insightProps,
-                                // Flag-gated inside the charts' shared useDateRangeZoom hook.
-                                onDateRangeZoom: zoomDateRange,
-                            }}
-                            filtersOverride={filtersOverride}
-                            variablesOverride={variablesOverride}
-                        />
+                        // An events or persons table insight gets the quill table. Other kinds pick their own surface.
+                        <QuillSurfaceContext.Provider value={todayRailNav && isDataTableNode(query)}>
+                            <Query
+                                attachTo={attachTo}
+                                query={isInsightVizNode(query) ? { ...query, full: true } : query}
+                                setQuery={setQuery}
+                                readOnly={insightMode !== ItemMode.Edit}
+                                editMode={insightMode === ItemMode.Edit}
+                                context={{
+                                    showOpenEditorButton: false,
+                                    showQueryEditor: actuallyShowQueryEditor,
+                                    showQueryHelp: insightMode === ItemMode.Edit && !containsHogQLQuery(query),
+                                    showDataChecks: true,
+                                    insightProps,
+                                    // Flag-gated inside the charts' shared useDateRangeZoom hook.
+                                    onDateRangeZoom: zoomDateRange,
+                                }}
+                                filtersOverride={filtersOverride}
+                                variablesOverride={variablesOverride}
+                            />
+                        </QuillSurfaceContext.Provider>
                     )}
                 </SqlInsightFilters>
             </SceneContent>

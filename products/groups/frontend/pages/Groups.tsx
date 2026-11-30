@@ -9,6 +9,7 @@ import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { groupsAccessLogic } from 'lib/introductions/groupsAccessLogic'
 import { LemonButton } from 'lib/lemon-ui/LemonButton'
 import { Link } from 'lib/lemon-ui/Link'
+import { QuillSurfaceContext } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { capitalizeFirstLetter } from 'lib/utils/strings'
 import { PeopleSceneHeader } from 'scenes/activity/PeopleSceneHeader'
 import { SceneExport } from 'scenes/sceneTypes'
@@ -121,33 +122,35 @@ export function GroupsScene(): JSX.Element {
                 }
             />
 
-            <Query
-                uniqueKey="groups-query"
-                attachTo={groupsSceneLogic()}
-                query={{ ...query, showCount: true, showTableViews: true }}
-                setQuery={setQuery}
-                context={{
-                    refresh: 'blocking',
-                    emptyStateHeading: queryWasModified
-                        ? `No ${groupTypeNamePlural} found`
-                        : `No ${groupTypeNamePlural} exist because none have been identified`,
-                    emptyStateDetail: queryWasModified ? (
-                        'Try changing the date range or property filters.'
-                    ) : (
-                        <>
-                            Go to the{' '}
-                            <Link to="https://posthog.com/docs/product-analytics/group-analytics#how-to-create-groups">
-                                group analytics docs
-                            </Link>{' '}
-                            to learn what needs to be done
-                        </>
-                    ),
-                    columns,
-                    groupTypeLabel: groupTypeNamePlural,
-                    baseCurrency,
-                }}
-                dataAttr="groups-table"
-            />
+            <QuillSurfaceContext.Provider value={todayRailNav}>
+                <Query
+                    uniqueKey="groups-query"
+                    attachTo={groupsSceneLogic()}
+                    query={{ ...query, showCount: true, showTableViews: true }}
+                    setQuery={setQuery}
+                    context={{
+                        refresh: 'blocking',
+                        emptyStateHeading: queryWasModified
+                            ? `No ${groupTypeNamePlural} found`
+                            : `No ${groupTypeNamePlural} exist because none have been identified`,
+                        emptyStateDetail: queryWasModified ? (
+                            'Try changing the date range or property filters.'
+                        ) : (
+                            <>
+                                Go to the{' '}
+                                <Link to="https://posthog.com/docs/product-analytics/group-analytics#how-to-create-groups">
+                                    group analytics docs
+                                </Link>{' '}
+                                to learn what needs to be done
+                            </>
+                        ),
+                        columns,
+                        groupTypeLabel: groupTypeNamePlural,
+                        baseCurrency,
+                    }}
+                    dataAttr="groups-table"
+                />
+            </QuillSurfaceContext.Provider>
         </SceneContent>
     )
 }

@@ -22,6 +22,7 @@ import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { SpinnerOverlay } from 'lib/lemon-ui/Spinner/Spinner'
 import { Tooltip } from 'lib/lemon-ui/Tooltip'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { QuillSurfaceContext } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { getAccessControlDisabledReason } from 'lib/utils/accessControlUtils'
 import { copyToClipboard } from 'lib/utils/copyToClipboard'
 import { isMobile } from 'lib/utils/dom'
@@ -389,34 +390,47 @@ export function PersonScene(): JSX.Element | null {
                         key: PersonsTabType.EVENTS,
                         label: <span data-attr="persons-events-tab">Events</span>,
                         content: (
-                            <Query
-                                uniqueKey="person-profile-events"
-                                attachTo={mountedPersonsLogic}
-                                query={eventsQuery}
-                                setQuery={(q) => setEventsQuery(q)}
-                                context={{
-                                    insightProps: {
-                                        dashboardItemId: `new-${eventsQueryLogicKey}`,
-                                        dataNodeCollectionId: eventsQueryLogicKey,
-                                    },
-                                    emptyStateDetail: eventsQueryIsDirty
-                                        ? 'Try changing the date range, or pick another action, event or breakdown.'
-                                        : 'This only shows events from the last 24 hours by default. Try widening the date range, or pick another action, event or breakdown.',
-                                    customActions: (
-                                        <LemonButton
-                                            key="reset-events-filters"
-                                            type="secondary"
-                                            size="small"
-                                            icon={<IconRefresh />}
-                                            onClick={() => resetEventsQuery()}
-                                            disabledReason={eventsQueryIsDirty ? undefined : 'No active filters'}
-                                            data-attr="person-events-reset-filters"
-                                        >
-                                            Reset all filters
-                                        </LemonButton>
-                                    ),
-                                }}
-                            />
+                            <QuillSurfaceContext.Provider value={todayRailNav}>
+                                <Query
+                                    uniqueKey="person-profile-events"
+                                    attachTo={mountedPersonsLogic}
+                                    query={eventsQuery}
+                                    setQuery={(q) => setEventsQuery(q)}
+                                    context={{
+                                        insightProps: {
+                                            dashboardItemId: `new-${eventsQueryLogicKey}`,
+                                            dataNodeCollectionId: eventsQueryLogicKey,
+                                        },
+                                        emptyStateDetail: eventsQueryIsDirty
+                                            ? 'Try changing the date range, or pick another action, event or breakdown.'
+                                            : 'This only shows events from the last 24 hours by default. Try widening the date range, or pick another action, event or breakdown.',
+                                        customActions: todayRailNav ? (
+                                            <Button
+                                                key="reset-events-filters"
+                                                variant="outline"
+                                                onClick={() => resetEventsQuery()}
+                                                disabledReason={eventsQueryIsDirty ? undefined : 'No active filters'}
+                                                data-attr="person-events-reset-filters"
+                                            >
+                                                <IconRefresh />
+                                                Reset all filters
+                                            </Button>
+                                        ) : (
+                                            <LemonButton
+                                                key="reset-events-filters"
+                                                type="secondary"
+                                                size="small"
+                                                icon={<IconRefresh />}
+                                                onClick={() => resetEventsQuery()}
+                                                disabledReason={eventsQueryIsDirty ? undefined : 'No active filters'}
+                                                data-attr="person-events-reset-filters"
+                                            >
+                                                Reset all filters
+                                            </LemonButton>
+                                        ),
+                                    }}
+                                />
+                            </QuillSurfaceContext.Provider>
                         ),
                     },
                     flagCallsOnlyInFlagEvaluations(currentTeam)

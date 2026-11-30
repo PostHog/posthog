@@ -3,17 +3,20 @@ import { router } from 'kea-router'
 
 import { IconRefresh } from '@posthog/icons'
 import { LemonButton } from '@posthog/lemon-ui'
+import { Button } from '@posthog/quill'
 import { useFeatureFlagVariantKey } from '@posthog/react'
 
 import { ActivityLog } from 'lib/components/ActivityLog/ActivityLog'
 import { NotFound } from 'lib/components/NotFound'
 import { PropertiesTable } from 'lib/components/PropertiesTable'
 import { FEATURE_FLAGS } from 'lib/constants'
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { LemonBanner } from 'lib/lemon-ui/LemonBanner'
 import { LemonTabs } from 'lib/lemon-ui/LemonTabs'
 import { Link } from 'lib/lemon-ui/Link'
 import { Spinner, SpinnerOverlay } from 'lib/lemon-ui/Spinner/Spinner'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { QuillSurfaceContext } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { tryDecodeURIComponent } from 'lib/utils/url'
 import { FlagCallsList } from 'scenes/feature-flags/FlagCallsList'
 import { NotebookSelectButton } from 'scenes/notebooks/NotebookSelectButton/NotebookSelectButton'
@@ -83,6 +86,7 @@ export function Group(): JSX.Element {
     const { setGroupEventsQuery, resetGroupEventsQuery, setGroupFlagCallsQuery, editProperty, deleteProperty } =
         useActions(mountedGroupLogic)
     const { currentTeam } = useValues(teamLogic)
+    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
     const { featureFlags } = useValues(featureFlagLogic)
     const groupProfileVariant = useFeatureFlagVariantKey(FEATURE_FLAGS.GROUP_PROFILE_EXPERIMENT)
     const groupTitle = useTodayPeopleTitle('group')
@@ -173,29 +177,46 @@ export function Group(): JSX.Element {
                         key: PersonsTabType.EVENTS,
                         label: <span data-attr="groups-events-tab">Events</span>,
                         content: groupEventsQuery ? (
-                            <Query
-                                query={groupEventsQuery}
-                                setQuery={setGroupEventsQuery}
-                                context={{
-                                    refresh: 'force_blocking',
-                                    // Browses this group's captured events. The query carries no
-                                    // contextKey, so the pick is never saved as a table view.
-                                    includeHiddenEvents: true,
-                                    customActions: (
-                                        <LemonButton
-                                            key="reset-group-events-filters"
-                                            type="secondary"
-                                            size="small"
-                                            icon={<IconRefresh />}
-                                            onClick={() => resetGroupEventsQuery()}
-                                            disabledReason={groupEventsQueryIsDirty ? undefined : 'No active filters'}
-                                            data-attr="group-events-reset-filters"
-                                        >
-                                            Reset all filters
-                                        </LemonButton>
-                                    ),
-                                }}
-                            />
+                            <QuillSurfaceContext.Provider value={todayRailNav}>
+                                <Query
+                                    query={groupEventsQuery}
+                                    setQuery={setGroupEventsQuery}
+                                    context={{
+                                        refresh: 'force_blocking',
+                                        // Browses this group's captured events. The query carries no
+                                        // contextKey, so the pick is never saved as a table view.
+                                        includeHiddenEvents: true,
+                                        customActions: todayRailNav ? (
+                                            <Button
+                                                key="reset-group-events-filters"
+                                                variant="outline"
+                                                onClick={() => resetGroupEventsQuery()}
+                                                disabledReason={
+                                                    groupEventsQueryIsDirty ? undefined : 'No active filters'
+                                                }
+                                                data-attr="group-events-reset-filters"
+                                            >
+                                                <IconRefresh />
+                                                Reset all filters
+                                            </Button>
+                                        ) : (
+                                            <LemonButton
+                                                key="reset-group-events-filters"
+                                                type="secondary"
+                                                size="small"
+                                                icon={<IconRefresh />}
+                                                onClick={() => resetGroupEventsQuery()}
+                                                disabledReason={
+                                                    groupEventsQueryIsDirty ? undefined : 'No active filters'
+                                                }
+                                                data-attr="group-events-reset-filters"
+                                            >
+                                                Reset all filters
+                                            </LemonButton>
+                                        ),
+                                    }}
+                                />
+                            </QuillSurfaceContext.Provider>
                         ) : (
                             <Spinner />
                         ),

@@ -18,7 +18,7 @@ export function DataTableCount({ nouns }: { nouns?: [string, string] }): JSX.Ele
 
     if (loading) {
         return quillSurface ? (
-            <Text size="xs" variant="muted">
+            <Text size="xs" variant="muted" render={<span />}>
                 Loading count…
             </Text>
         ) : (
@@ -38,7 +38,7 @@ export function DataTableCount({ nouns }: { nouns?: [string, string] }): JSX.Ele
         : `Total count: ${pluralize(totalCount, entityType.singular, entityType.plural)}`
 
     return quillSurface ? (
-        <Text size="xs" variant="muted">
+        <Text size="xs" variant="muted" render={<span />}>
             {text}
         </Text>
     ) : (

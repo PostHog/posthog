@@ -1,7 +1,9 @@
 import { useActions, useValues } from 'kea'
 
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { useOnMountEffect } from 'lib/hooks/useOnMountEffect'
 import { Link } from 'lib/lemon-ui/Link'
+import { QuillSurfaceContext } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { isUUIDLike } from 'lib/utils/guards'
 import { PeopleSceneHeader } from 'scenes/activity/PeopleSceneHeader'
 import { sceneConfigurations } from 'scenes/scenes'
@@ -31,6 +33,7 @@ export const scene: SceneExport = {
 export function PersonsScene(): JSX.Element {
     const { query } = useValues(personsSceneLogic)
     const { setQuery } = useActions(personsSceneLogic)
+    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
     const { currentTeam, baseCurrency } = useValues(teamLogic)
     const { loadConfigs } = useActions(customerProfileConfigLogic({ scope: CustomerProfileScope.PERSON }))
     const queryUniqueKey = 'persons-query'
@@ -63,55 +66,57 @@ export function PersonsScene(): JSX.Element {
             />
             <PersonDisplayNameNudgeBanner uniqueKey={queryUniqueKey} />
 
-            <Query
-                uniqueKey={queryUniqueKey}
-                attachTo={personsSceneLogic()}
-                query={{ ...query, showCount: true, showTableViews: true }}
-                setQuery={setQuery}
-                context={{
-                    refresh: 'blocking',
-                    dataTableSampleRows: SAMPLE_PERSONS_SOURCE,
-                    emptyStateHeading:
-                        currentTeam?.ingested_event && searchLooksLikeSessionId
-                            ? 'Looking for a session?'
-                            : currentTeam?.ingested_event
-                              ? 'There are no matching persons for this query'
-                              : 'No persons exist because no events have been ingested',
-                    emptyStateDetail:
-                        currentTeam?.ingested_event && searchLooksLikeSessionId ? (
-                            <>
-                                Session IDs can't be searched here. Open it directly in{' '}
-                                <Link to={urls.replaySingle(searchTerm!)}>Session replay</Link>, or search sessions on
-                                the <Link to={urls.activity(ActivityTab.ExploreSessions)}>Activity</Link> page. To find
-                                a person instead, search by name, email, person ID, or distinct ID.
-                            </>
-                        ) : currentTeam?.ingested_event ? (
-                            <>
-                                This page only shows{' '}
-                                <Link to="https://posthog.com/docs/data/persons">identified persons</Link>. Try
-                                adjusting your property filters, or make sure you're calling{' '}
-                                <Link to="https://posthog.com/docs/product-analytics/identify">identify</Link> in your
-                                app.
-                            </>
-                        ) : (
-                            <>
-                                Go to the{' '}
-                                <Link
-                                    to={urls.onboarding({
-                                        productKey: ProductKey.PRODUCT_ANALYTICS,
-                                        stepKey: OnboardingStepKey.INSTALL,
-                                    })}
-                                    data-attr="real_project_with_no_events-ingestion_link"
-                                >
-                                    onboarding flow
-                                </Link>{' '}
-                                to get things moving
-                            </>
-                        ),
-                    baseCurrency,
-                }}
-                dataAttr="persons-table"
-            />
+            <QuillSurfaceContext.Provider value={todayRailNav}>
+                <Query
+                    uniqueKey={queryUniqueKey}
+                    attachTo={personsSceneLogic()}
+                    query={{ ...query, showCount: true, showTableViews: true }}
+                    setQuery={setQuery}
+                    context={{
+                        refresh: 'blocking',
+                        dataTableSampleRows: SAMPLE_PERSONS_SOURCE,
+                        emptyStateHeading:
+                            currentTeam?.ingested_event && searchLooksLikeSessionId
+                                ? 'Looking for a session?'
+                                : currentTeam?.ingested_event
+                                  ? 'There are no matching persons for this query'
+                                  : 'No persons exist because no events have been ingested',
+                        emptyStateDetail:
+                            currentTeam?.ingested_event && searchLooksLikeSessionId ? (
+                                <>
+                                    Session IDs can't be searched here. Open it directly in{' '}
+                                    <Link to={urls.replaySingle(searchTerm!)}>Session replay</Link>, or search sessions
+                                    on the <Link to={urls.activity(ActivityTab.ExploreSessions)}>Activity</Link> page.
+                                    To find a person instead, search by name, email, person ID, or distinct ID.
+                                </>
+                            ) : currentTeam?.ingested_event ? (
+                                <>
+                                    This page only shows{' '}
+                                    <Link to="https://posthog.com/docs/data/persons">identified persons</Link>. Try
+                                    adjusting your property filters, or make sure you're calling{' '}
+                                    <Link to="https://posthog.com/docs/product-analytics/identify">identify</Link> in
+                                    your app.
+                                </>
+                            ) : (
+                                <>
+                                    Go to the{' '}
+                                    <Link
+                                        to={urls.onboarding({
+                                            productKey: ProductKey.PRODUCT_ANALYTICS,
+                                            stepKey: OnboardingStepKey.INSTALL,
+                                        })}
+                                        data-attr="real_project_with_no_events-ingestion_link"
+                                    >
+                                        onboarding flow
+                                    </Link>{' '}
+                                    to get things moving
+                                </>
+                            ),
+                        baseCurrency,
+                    }}
+                    dataAttr="persons-table"
+                />
+            </QuillSurfaceContext.Provider>
         </SceneContent>
     )
 }
