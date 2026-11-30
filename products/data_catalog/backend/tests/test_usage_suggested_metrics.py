@@ -225,7 +225,7 @@ class TestVisibleSuggestedMetrics(SimpleTestCase):
         with patch.object(usage_suggested_metrics, "SHOWN_SUGGESTED_METRICS", shown):
             rows = visible_suggested_metrics(_ranked_rows(), reader)
 
-        assert [row.key for row in rows] == expected
+        assert [_label(row) for row in rows] == expected
 
     def test_a_proposal_past_the_stored_rows_still_hides_its_measures(self) -> None:
         uncovered = [
@@ -237,7 +237,7 @@ class TestVisibleSuggestedMetrics(SimpleTestCase):
 
         rows = visible_suggested_metrics(stored, UsageReader(visible_metric_ids=frozenset(), denied_tables=frozenset()))
 
-        assert [row.key for row in rows] == ["proposal-revenue"]
+        assert [_label(row) for row in rows] == ["proposal-revenue"]
 
 
 class TestWriteSuggestedMetrics(BaseTest):

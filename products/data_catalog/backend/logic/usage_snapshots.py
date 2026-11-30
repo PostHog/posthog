@@ -434,7 +434,7 @@ def write_payload_sections(team_id: int, snapshot_id: UUID, **sections: Unpack[P
     another step on the same snapshot.
     """
     with transaction.atomic():
-        row = UsageSnapshot.objects.for_team(team_id).select_for_update().get(id=snapshot_id)
+        row = UsageSnapshot.objects.for_team(team_id).select_for_update().defer("suggested_metrics").get(id=snapshot_id)
         payload = dataclasses.replace(payload_from_json(row.payload), **sections)
         row.payload = payload_to_json(payload)
         row.save(update_fields=["payload"])
@@ -447,7 +447,7 @@ def done_snapshots_newest_first(team_id: int) -> QuerySet[UsageSnapshot]:
 
 
 def _latest_done(team_id: int) -> UsageSnapshot | None:
-    return done_snapshots_newest_first(team_id).first()
+    return done_snapshots_newest_first(team_id).defer("suggested_metrics").first()
 
 
 def is_stale(row: UsageSnapshot) -> bool:

@@ -1142,7 +1142,7 @@ export interface SuggestedMetricApi {
     measure: string | null
     /** What the drafted metric counts. Empty when the measure has no draft. */
     description: string
-    /** Drafted HogQL definition. A measure without a draft shows one query that computes it. */
+    /** Drafted HogQL definition. A measure without a draft shows one query that computes it. Empty when the drafter named a proposal but wrote no definition. */
     sql: string
     /** Recurring measures that the row merges. 1 for a single measure. */
     measures: number
@@ -1303,7 +1303,7 @@ export type DataCatalogUsageSuggestedMetricsRetrieveParams = {
      */
     offset?: number
     /**
-     * Text that the name, the measure or the description must contain, in any case.
+     * Text that the name, the measure or the description must contain. The match ignores case.
      * @maxLength 200
      */
     search?: string

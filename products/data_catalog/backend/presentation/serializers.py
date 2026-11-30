@@ -682,7 +682,9 @@ class SuggestedMetricSerializer(serializers.Serializer):
         allow_blank=True, help_text="What the drafted metric counts. Empty when the measure has no draft."
     )
     sql = serializers.CharField(
-        help_text="Drafted HogQL definition. A measure without a draft shows one query that computes it."
+        allow_blank=True,
+        help_text="Drafted HogQL definition. A measure without a draft shows one query that computes it. "
+        "Empty when the drafter named a proposal but wrote no definition.",
     )
     measures = serializers.IntegerField(help_text="Recurring measures that the row merges. 1 for a single measure.")
     outcome = serializers.ChoiceField(
@@ -732,7 +734,7 @@ class SuggestedMetricsQuerySerializer(serializers.Serializer):
         allow_blank=True,
         default="",
         max_length=200,
-        help_text="Text that the name, the measure or the description must contain, in any case.",
+        help_text="Text that the name, the measure or the description must contain. The match ignores case.",
     )
 
 

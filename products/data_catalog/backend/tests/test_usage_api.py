@@ -402,14 +402,14 @@ class TestUsageSnapshotAPI(APIBaseTest):
                 ),
             )
             first = self.client.get(url, {"limit": "1"})
-            searched = self.client.get(url, {"limit": "1", "offset": "1", "search": "SIGNUP"})
+            searched = self.client.get(url, {"limit": "1", "search": "SIGNUP"})
 
         assert first.status_code == status.HTTP_200_OK, first.json()
-        assert (first.json()["count"], first.json()["window_end"]) == (4, "2026-10-26T00:00:00Z")
-        assert [(row["key"], row["charts"], row["other_charts"]) for row in first.json()["results"]] == [
-            ("proposal-revenue", [], 0)
-        ]
-        assert searched.json()["count"] == 2
+        assert (first.json()["count"], first.json()["window_end"]) == (3, "2026-10-26T00:00:00Z")
+        assert [
+            (row["name"], row["measure"], row["charts"], row["other_charts"]) for row in first.json()["results"]
+        ] == [("revenue", None, [], 0)]
+        assert searched.json()["count"] == 1
         assert [row["key"] for row in searched.json()["results"]] == [signup_started]
 
     def test_suggested_metrics_names_the_failed_step_that_builds_the_list(self) -> None:

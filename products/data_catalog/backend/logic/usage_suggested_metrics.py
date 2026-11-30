@@ -210,12 +210,13 @@ def visible_suggested_metrics(rows: Sequence[SuggestedMetric], reader: UsageRead
     """The rows that the reader may see, in rank order, up to the rows that the list shows.
 
     A row is hidden when the reader may not see its matched metric, or when its SQL names a table that the
-    reader is denied. A measure that a visible proposal merges is hidden too, because the proposal row shows it.
+    reader is denied. A measure is hidden too when the reader sees the proposal that merges it, because the
+    proposal row shows it.
     """
     denied_tables = set(reader.denied_tables)
     readable = [row for row in rows if _readable(row, reader, denied_tables)]
-    proposal_names = {row.name for row in readable if row.is_proposal}
-    shown = [row for row in readable if row.is_proposal or row.name not in proposal_names]
+    proposal_keys = {row.key for row in readable if row.is_proposal}
+    shown = [row for row in readable if row.proposal_key not in proposal_keys]
     return shown[:SHOWN_SUGGESTED_METRICS]
 
 
@@ -230,13 +231,7 @@ def suggested_metrics_page(
     """One page of the Suggested list of the newest finished scan, or None when no scan has finished."""
     snapshot = (
         done_snapshots_newest_first(team_id)
-        .values(
-            "window_start",
-            "window_end",
-            "computed_at",
-            "suggested_metrics",
-            failed_sections=KeyTransform("failed_sections", "payload"),
-        )
+        .values("id", "window_start", "window_end", "computed_at", "suggested_metrics")
         .first()
     )
     if snapshot is None:
@@ -245,7 +240,6 @@ def suggested_metrics_page(
     matching = [row for row in rows if _matches(row, search)] if search else rows
     page = matching[offset : offset + limit]
     charts = shown_charts([ShownCharts(charts=row.charts, other_charts=row.other_charts) for row in page], reader)
-    failures = _FAILURES_ADAPTER.validate_python(snapshot["failed_sections"] or [])
     return SuggestedMetricsPage(
         window_start=snapshot["window_start"],
         window_end=snapshot["window_end"],
@@ -255,7 +249,20 @@ def suggested_metrics_page(
             dataclasses.replace(row, charts=shown.charts, other_charts=shown.other_charts)
             for row, shown in zip(page, charts, strict=True)
         ],
-        failure_reason=next(
-            (failure.reason for failure in failures if failure.section == UsageSection.UNCOVERED), None
-        ),
+        failure_reason=None
+        if snapshot["suggested_metrics"] is not None
+        else _uncovered_failure(team_id, snapshot["id"]),
     )
+
+
+def _uncovered_failure(team_id: int, snapshot_id: UUID) -> str | None:
+    # The scan writes the list in the same transaction as the uncovered section, so only a scan without a list can
+    # have a failed uncovered step. Reading the failure from the large payload is left to that case.
+    failed_sections = (
+        UsageSnapshot.objects.for_team(team_id)
+        .filter(id=snapshot_id)
+        .values_list(KeyTransform("failed_sections", "payload"), flat=True)
+        .first()
+    )
+    failures = _FAILURES_ADAPTER.validate_python(failed_sections or [])
+    return next((failure.reason for failure in failures if failure.section == UsageSection.UNCOVERED), None)
