@@ -1108,6 +1108,11 @@ services:
                         fi
                     fi
                 done
+                # The PersonHog leader keys personhog_updates by person and needs `compact` to keep
+                # the latest state per person. Set it after the loop so installs whose topic
+                # already exists get it too. Services that read the topic wait for kafka-init.
+                rpk topic alter-config personhog_updates --set cleanup.policy=compact,delete --brokers kafka:9092 \
+                    || echo "WARNING: could not set cleanup.policy on personhog_updates"
                 echo "Final topic list:"
                 rpk topic list --brokers kafka:9092
                 echo "Topics ready"
