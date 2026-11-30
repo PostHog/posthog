@@ -167,6 +167,11 @@ class TestAddFieldOperations:
             ("volatile_now_default", models.DateTimeField(default=timezone.now), 2),
             ("unique_volatile_default", models.UUIDField(default=uuid.uuid4, unique=True), 5),
             ("unique_dict_default", models.JSONField(default=dict, unique=True), 5),
+            ("unique_constant_default", models.CharField(max_length=10, default="x", unique=True), 5),
+            ("unique_constant_db_default", models.CharField(max_length=10, db_default="x", unique=True), 5),
+            ("indexed_empty_string_default", models.CharField(max_length=10, default=str, db_index=True), 3),
+            ("indexed_constant_default", models.CharField(max_length=10, default="x", db_index=True), 3),
+            ("indexed_constant_db_default", models.CharField(max_length=10, db_default="x", db_index=True), 3),
             ("constant_db_default", models.BooleanField(db_default=False), 1),
             ("function_db_default", models.UUIDField(db_default=RandomUUID()), 5),
             (
@@ -249,7 +254,9 @@ class TestAlterOperations:
                     ("slug", models.CharField(max_length=100, db_index=True)),
                     ("note", models.CharField(max_length=100, null=True)),
                     ("count", models.IntegerField(default=0)),
+                    ("flag", models.BooleanField(db_default=False)),
                 ],
+                options={"indexes": [models.Index(fields=["note"], name="widget_note_idx")]},
             )
         )
         return state
@@ -275,6 +282,17 @@ class TestAlterOperations:
             (
                 "indexed_longer_varchar",
                 [migrations.AlterField("widget", "slug", models.CharField(max_length=300, db_index=True))],
+                3,
+            ),
+            (
+                "longer_varchar_under_a_meta_index",
+                [migrations.AlterField("widget", "note", models.CharField(max_length=200, null=True))],
+                3,
+            ),
+            ("drop_db_default_of_not_null_column", [migrations.AlterField("widget", "flag", models.BooleanField())], 3),
+            (
+                "drop_db_default_with_drop_not_null",
+                [migrations.AlterField("widget", "flag", models.BooleanField(null=True))],
                 1,
             ),
             (
@@ -1389,13 +1407,14 @@ class TestDropTableValidation:
 
     @parameterized.expand(
         [
-            ("scalar_column", "prompt", "prompt", "", False, 2),
+            ("scalar_column", "prompt", "prompt", "", False, "llm_analytics", 2),
             # A foreign key is where the two names disagree: state calls the field `owner`,
             # and the column Django made for it is `owner_id`.
-            ("foreign_key_column", "owner", "owner_id", "", False, 2),
-            ("scalar_column_state_removal_on_base", "prompt", "prompt", "", True, 1),
-            ("foreign_key_column_state_removal_on_base", "owner", "owner_id", "", True, 1),
-            ("cascade_state_removal_on_base", "prompt", "prompt", " CASCADE", True, 2),
+            ("foreign_key_column", "owner", "owner_id", "", False, "llm_analytics", 2),
+            ("scalar_column_state_removal_on_base", "prompt", "prompt", "", True, "llm_analytics", 1),
+            ("foreign_key_column_state_removal_on_base", "owner", "owner_id", "", True, "llm_analytics", 1),
+            ("cascade_state_removal_on_base", "prompt", "prompt", " CASCADE", True, "llm_analytics", 2),
+            ("same_named_field_removed_in_another_app", "prompt", "prompt", "", True, "experiments", 5),
         ]
     )
     def test_drop_column_with_prior_state_removal(
@@ -1405,6 +1424,7 @@ class TestDropTableValidation:
         column_name: str,
         sql_suffix: str,
         state_removal_on_base: bool,
+        state_removal_app: str,
         expected_score: int,
     ):
         """
@@ -1417,7 +1437,7 @@ class TestDropTableValidation:
         mock_migration = MagicMock()
         mock_migration.app_label = "llm_analytics"
         mock_migration.name = "0007_drop_evaluation_prompt_column"
-        mock_migration.dependencies = [("llm_analytics", "0006_remove_evaluation_prompt")]
+        mock_migration.dependencies = [(state_removal_app, "0006_remove_evaluation_prompt")]
 
         # Create the DROP COLUMN operation
         drop_op = create_mock_operation(
@@ -1442,11 +1462,11 @@ class TestDropTableValidation:
         # Create mock loader
         mock_loader = MagicMock()
         mock_loader.disk_migrations = {
-            ("llm_analytics", "0006_remove_evaluation_prompt"): parent_migration,
+            (state_removal_app, "0006_remove_evaluation_prompt"): parent_migration,
             ("llm_analytics", "0007_drop_evaluation_prompt_column"): mock_migration,
         }
         mock_loader.applied_migrations = (
-            {("llm_analytics", "0006_remove_evaluation_prompt"): MagicMock()} if state_removal_on_base else {}
+            {(state_removal_app, "0006_remove_evaluation_prompt"): MagicMock()} if state_removal_on_base else {}
         )
 
         # Analyze with migration context

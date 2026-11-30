@@ -318,8 +318,11 @@ def find_state_removal(
         if not parent_migration:
             continue
 
-        # Check if this migration removed the target from state
-        if _migration_removed_from_state(parent_migration, target_type, model_name, field_name):
+        # A state operation names a model of its own app, so a same-named model removed in another
+        # app proves nothing about this table.
+        if dependency_key[0] == app_label and _migration_removed_from_state(
+            parent_migration, target_type, model_name, field_name
+        ):
             return StateRemoval(app_label=dependency_key[0], migration_name=dependency_key[1])
 
         # Continue walking back through dependencies

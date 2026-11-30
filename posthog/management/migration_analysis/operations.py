@@ -101,13 +101,22 @@ class AddFieldAnalyzer(OperationAnalyzer):
         if field.null:
             return self._analyze_nullable_field(op)
 
-        # Django puts db_default in the ADD COLUMN and leaves the Python default out of the SQL.
-        if field.has_db_default():
-            return self._analyze_db_default(op, field)
-
-        has_default = field.default != models.NOT_PROVIDED
+        has_default = field.has_db_default() or field.default != models.NOT_PROVIDED
         if not has_default:
             return self._risk_not_null_no_default(op)
+
+        if field.unique or field.primary_key:
+            return self._risk_unique_with_default(op)
+
+        # Django puts db_default in the ADD COLUMN and leaves the Python default out of the SQL.
+        if field.has_db_default() and not isinstance(field._db_default_expression, models.Value):
+            return self._risk_function_db_default(op, field)
+
+        if field.db_index:
+            return self._risk_indexed_with_default(op)
+
+        if field.has_db_default():
+            return self._risk_constant_default(op)
 
         return self._analyze_not_null_with_default(op, field)
 
@@ -140,10 +149,32 @@ While the lock request waits behind running queries, every new query on the tabl
 [See the migration safety guide]({SAFE_MIGRATIONS_DOCS_URL}#adding-not-null-columns)""",
         )
 
-    def _analyze_db_default(self, op, field) -> OperationRisk:
-        if isinstance(field._db_default_expression, models.Value):
-            return self._risk_constant_default(op)
+    def _risk_unique_with_default(self, op) -> OperationRisk:
+        return OperationRisk(
+            type=self.operation_type,
+            score=5,
+            reason="Adding unique NOT NULL field with a default fails on a table with 2+ rows",
+            details={"model": op.model_name, "field": op.name},
+            guidance=f"""Every existing row gets the same default value, so the unique index fails as soon as the table has two rows. The index is also built without CONCURRENTLY, which blocks writes. Deploy in 3 phases:
+1. Add column as nullable, deploy
+2. Backfill a distinct value for every row
+3. Add the unique index concurrently and the NOT NULL constraint, deploy
 
+[See the migration safety guide]({SAFE_MIGRATIONS_DOCS_URL}#adding-not-null-columns)""",
+        )
+
+    def _risk_indexed_with_default(self, op) -> OperationRisk:
+        return OperationRisk(
+            type=self.operation_type,
+            score=3,
+            reason="Adding indexed field builds the index without CONCURRENTLY, which blocks writes to the table",
+            details={"model": op.model_name, "field": op.name},
+            guidance=f"""Django creates the db_index index in the same migration with a plain CREATE INDEX. On a large table that blocks writes until the build finishes. Add the field with db_index=False, then add the index with `SafeAddIndexConcurrently` in a later migration.
+
+[See the migration safety guide]({SAFE_MIGRATIONS_DOCS_URL}#adding-indexes)""",
+        )
+
+    def _risk_function_db_default(self, op, field) -> OperationRisk:
         return OperationRisk(
             type=self.operation_type,
             score=5,
@@ -182,20 +213,6 @@ While the lock request waits behind running queries, every new query on the tabl
         """
         default_name = getattr(field.default, "__name__", str(field.default))
         details = {"model": op.model_name, "field": op.name, "default": default_name}
-
-        if field.unique or field.primary_key:
-            return OperationRisk(
-                type=self.operation_type,
-                score=5,
-                reason=f"Adding unique NOT NULL field with callable default ({default_name}) fails on a table with 2+ rows",
-                details=details,
-                guidance=f"""Django calls `{default_name}()` once and gives every existing row that value, so the unique index fails as soon as the table has two rows. Deploy in 3 phases:
-1. Add column as nullable, deploy
-2. Backfill a distinct value for every row
-3. Add the NOT NULL and unique constraints, deploy
-
-[See the migration safety guide]({SAFE_MIGRATIONS_DOCS_URL}#adding-not-null-columns)""",
-            )
 
         if field.default in _CONSTANT_CALLABLE_DEFAULTS:
             return self._risk_constant_default(op)
@@ -287,12 +304,12 @@ class AlterFieldAnalyzer(OperationAnalyzer):
                 details=details,
             )
 
-        risky_statement = sql.first_risky_statement()
-        if risky_statement is not None:
+        risky_part = sql.first_risky_part()
+        if risky_part is not None:
             return OperationRisk(
                 type=self.operation_type,
                 score=3,
-                reason=sql.risk_reason(risky_statement),
+                reason=sql.risk_reason(risky_part),
                 details={**details, "sql": sql.statements},
             )
 

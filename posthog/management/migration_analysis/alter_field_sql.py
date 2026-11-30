@@ -12,7 +12,8 @@ from posthog.dataclasses import frozen
 _ALTER_TABLE = re.compile(r'ALTER TABLE "[^"]+" (?P<actions>.+)', re.DOTALL)
 # Postgres takes several actions in one ALTER TABLE, and Django joins them with ", ".
 _NEXT_ACTION = re.compile(r",\s*(?=ALTER COLUMN )")
-_CATALOG_ONLY_ACTION = re.compile(r'ALTER COLUMN "[^"]+" (?:DROP NOT NULL|DROP DEFAULT)')
+_DROP_NOT_NULL_ACTION = re.compile(r'ALTER COLUMN "[^"]+" DROP NOT NULL')
+_DROP_DEFAULT_ACTION = re.compile(r'ALTER COLUMN "[^"]+" DROP DEFAULT')
 _TYPE_ACTION = re.compile(
     r'ALTER COLUMN "(?P<column>[^"]+)" TYPE (?P<type>[\w()]+)(?: USING "(?P=column)"::(?P=type))?'
 )
@@ -46,11 +47,44 @@ class _OfflineSchemaEditor(DatabaseSchemaEditor):
         raise _NeedsDatabase()
 
 
+def _covers(item: Any, names: set[str]) -> bool:
+    """True when an index or constraint from the model state may cover one of the names.
+
+    Expressions and conditions are matched by substring, so a false match keeps the change
+    flagged, which is the safe side.
+    """
+    fields = {name.lstrip("-") for name in getattr(item, "fields", ())}
+    fields |= set(getattr(item, "include", None) or ())
+    if names & fields:
+        return True
+    parts = [*getattr(item, "expressions", ()), getattr(item, "condition", None)]
+    return any(part is not None and any(name in repr(part) for name in names) for part in parts)
+
+
+def _field_is_indexed(model: Any, field: Any) -> bool:
+    """True when the model state holds an index or constraint that may cover the field.
+
+    Postgres rebuilds an expression or partial index on a column whose type changes, even when the
+    change needs no rewrite. The analyzer cannot see the live indexes, so it treats every index or
+    constraint on the field in the model state as one that may need the rebuild.
+    """
+    if field.db_index or field.unique or field.primary_key:
+        return True
+    names = {field.name, field.column}
+    meta = model._meta
+    if any(_covers(item, names) for item in [*meta.indexes, *meta.constraints]):
+        return True
+    return any(names & set(group) for group in [*meta.unique_together, *getattr(meta, "index_together", ())])
+
+
 @frozen
 class AlterFieldSql:
     statements: list[str]
     old_type: str
     new_type: str
+    old_field_indexed: bool
+    old_has_db_default: bool
+    new_null: bool
 
     @classmethod
     def collect(cls, from_state: ProjectState, app_label: str, op: Any) -> Optional["AlterFieldSql"]:
@@ -72,6 +106,9 @@ class AlterFieldSql:
                 statements=statements,
                 old_type=str(old_field.db_parameters(connection=connection)["type"]),
                 new_type=str(new_field.db_parameters(connection=connection)["type"]),
+                old_field_indexed=_field_is_indexed(from_model, old_field),
+                old_has_db_default=old_field.has_db_default(),
+                new_null=new_field.null,
             )
         except Exception:
             return None
@@ -96,32 +133,46 @@ class AlterFieldSql:
         return int(new.group("length")) >= int(old.group("length"))
 
     def _is_safe_action(self, action: str) -> bool:
-        if _CATALOG_ONLY_ACTION.fullmatch(action):
+        if _DROP_NOT_NULL_ACTION.fullmatch(action):
             return True
+        if _DROP_DEFAULT_ACTION.fullmatch(action):
+            # Without a db_default the DROP DEFAULT only removes the default Django set for the
+            # change itself. Dropping a db_default from a NOT NULL column breaks inserts from the
+            # old release that leave the column to its default.
+            return not self.old_has_db_default or self.new_null
         type_change = _TYPE_ACTION.fullmatch(action)
         if type_change is None:
             return False
-        return type_change.group("type") == self.new_type and self._widens_text_type()
+        return type_change.group("type") == self.new_type and self._widens_text_type() and not self.old_field_indexed
 
-    def _is_safe_statement(self, statement: str) -> bool:
+    def _risky_part(self, statement: str) -> Optional[str]:
+        """The action or statement that keeps this SQL from being safe, or None when all of it is safe."""
         match = _ALTER_TABLE.fullmatch(statement.strip().rstrip(";"))
         if match is None:
-            return False
-        return all(self._is_safe_action(action) for action in _NEXT_ACTION.split(match.group("actions")))
-
-    def first_risky_statement(self) -> Optional[str]:
-        for statement in self.statements:
-            if not self._is_safe_statement(statement):
-                return statement
+            return statement
+        for action in _NEXT_ACTION.split(match.group("actions")):
+            if not self._is_safe_action(action):
+                return action
         return None
 
-    def risk_reason(self, statement: str) -> str:
-        if "SET NOT NULL" in statement:
+    def first_risky_part(self) -> Optional[str]:
+        for statement in self.statements:
+            risky_part = self._risky_part(statement)
+            if risky_part is not None:
+                return risky_part
+        return None
+
+    def risk_reason(self, risky_part: str) -> str:
+        if "SET NOT NULL" in risky_part:
             return "SET NOT NULL scans every row under an ACCESS EXCLUSIVE lock"
-        if " TYPE " in statement:
+        if "DROP DEFAULT" in risky_part:
+            return "Drops the db_default of a NOT NULL column, so inserts from the old release that rely on it fail during the deploy"
+        if " TYPE " in risky_part and self._widens_text_type():
+            return f"Column type change ({self.old_type} to {self.new_type}) needs no rewrite, but Postgres rebuilds an expression or partial index on the column, and the analyzer cannot see the live indexes"
+        if " TYPE " in risky_part:
             return f"Column type change ({self.old_type} to {self.new_type}) rewrites or scans the table under an ACCESS EXCLUSIVE lock"
-        if "ADD CONSTRAINT" in statement:
+        if "ADD CONSTRAINT" in risky_part:
             return "Adds a constraint that checks every existing row under a lock (no NOT VALID)"
-        if "CREATE" in statement and "INDEX" in statement:
+        if "CREATE" in risky_part and "INDEX" in risky_part:
             return "Builds an index without CONCURRENTLY, which blocks writes to the table"
         return "Field alteration runs SQL the analyzer cannot classify"
