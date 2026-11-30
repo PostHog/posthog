@@ -127,10 +127,13 @@ describe('CLI context', () => {
     const CONFIG = { apiKey: 'phx_test-token', host: 'https://us.posthog.com', version: 2 } as const
 
     it.each([
-        ['hands an ordinary call to the caller', false, true],
-        ['drops a call made with an impersonated key', true, false],
-    ])('%s instead of sending it', async (_name, impersonated, handed) => {
-        mocks.getApiKey.mockResolvedValue({ scopes: [], is_impersonated: impersonated, suppress_analytics: false })
+        ['hands an ordinary call to the caller', { scopes: [], is_impersonated: false }, true],
+        ['drops a call made with an impersonated key', { scopes: [], is_impersonated: true }, false],
+        ['drops a call when the key lookup fails', undefined, false],
+    ])('%s instead of sending it', async (_name, apiKey, handed) => {
+        if (apiKey) {
+            mocks.getApiKey.mockResolvedValue({ ...apiKey, suppress_analytics: false })
+        }
         const onEvent = vi.fn()
         const context = await buildCliContext(CONFIG, { identity: HOG, onEvent })
 

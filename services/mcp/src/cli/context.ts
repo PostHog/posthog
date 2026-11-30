@@ -129,7 +129,8 @@ export async function buildCliContext(
 
                     if (onEvent) {
                         // The PostHog client's beforeSend applies this rule, and this path skips the client.
-                        if (!isSuppressedEvent(eventProperties)) {
+                        // Without the key, nobody knows whether it's impersonated, so the event is dropped.
+                        if (apiKey && !isSuppressedEvent(eventProperties)) {
                             onEvent(event, eventProperties)
                         }
                         return

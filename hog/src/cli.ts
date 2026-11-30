@@ -515,13 +515,14 @@ const MAX_COMMAND_WORD = 32
 const COMMANDER_SUGGESTION = /\(Did you mean ([^?]+)\?\)/
 
 // What a person tried and what hog pointed them to, for the usage event of a run that named no
-// command. The suggestion always comes from hog's commands, so it is kept even when the word isn't.
+// command. The typed word is kept only when hog had a suggestion for it: a typo of a command, a
+// posthog-cli command or one that lives in a group, never a stray word, which could be a password.
 function unknownCommandProperties(caught: CommanderError, route: ResolvedRoute): Record<string, unknown> {
     const name = unknownCommandName(caught)
     const typo = COMMANDER_SUGGESTION.exec(caught.message)?.[1]
     const suggestion =
         renamedFrom(name)?.to ?? nestedMatches(COMMANDS, name)[0] ?? (typo && [...route.names, typo].join(' '))
-    const kept = name.length <= MAX_COMMAND_WORD && COMMAND_WORD.test(name)
+    const kept = suggestion && name.length <= MAX_COMMAND_WORD && COMMAND_WORD.test(name)
 
     return {
         unknown_command: kept ? [...route.names, name].join(' ') : null,
