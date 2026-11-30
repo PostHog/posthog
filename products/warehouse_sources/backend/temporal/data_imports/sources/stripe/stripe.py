@@ -1917,7 +1917,7 @@ def stripe_source(
     # A callable key is resolved only when the run calls the Stripe API. A webhook run that reads
     # stored events keeps going while the OAuth connection needs a reconnect.
     def resolve_api_key() -> str:
-        return api_key() if callable(api_key) else api_key
+        return api_key if isinstance(api_key, str) else api_key()
 
     polling_api_key = ""
     if not webhook_enabled:
