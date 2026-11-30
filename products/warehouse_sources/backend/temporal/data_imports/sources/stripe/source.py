@@ -434,9 +434,6 @@ If automatic creation failed with a permissions error, the fix depends on how yo
             "403 Client Error: Forbidden for url: https://api.stripe.com": "Your Stripe credentials do not have permissions to access endpoint. Please check your configuration and permissions in Stripe, then try again.",
             "Expired API Key provided": "Your Stripe credentials have expired. If you connected with OAuth, reconnect your Stripe account. If you use an API key, create a new key and update the source.",
             "Invalid API Key provided": None,
-            # API v2 endpoints (the money management tables) reject a revoked or expired credential
-            # with this text instead of the v1 "Expired/Invalid API Key provided" wording.
-            "The request does not have valid authentication credentials": "Stripe rejected your credentials. If you connected with OAuth, reconnect your Stripe account. If you use an API key, create a new key and update the source.",
             # Stripe rejects the request when the restricted key has an IP allowlist that doesn't
             # include PostHog's egress IPs. This is a customer-side key configuration that retrying
             # can never satisfy, so stop retrying. Match the stable phrase, not the appended IP.
