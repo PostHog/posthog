@@ -3,7 +3,6 @@ import math
 import dataclasses
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, ClassVar, Protocol, cast
-from urllib.parse import urlencode
 
 from django import forms
 from django.core.paginator import Paginator
@@ -562,8 +561,8 @@ class ConsoleTool:
     owner: ClassVar[Owner | None]
     group: ClassVar[str]
     description: ClassVar[str] = ""
-    # The RECORD_TYPES key of the one record a tool is about. The tool reads the record from the query parameter of the
-    # same name, for example ?team=7, and its breadcrumb runs through that record.
+    # The RECORD_TYPES key of the one record a tool is about. The tool page sits under that record's URL, for example
+    # /admin/console/teams/7/tools/<key>/, and its breadcrumb runs through that record.
     subject: ClassVar[str | None] = None
 
     @staticmethod
@@ -579,7 +578,10 @@ class ConsoleTool:
         if self.subject is None:
             return None
         subject = self.subject
-        pk = request.GET.get(subject, "")
+        route = request.resolver_match
+        if route is None or route.kwargs.get("record") != subject:
+            return None
+        pk = str(route.kwargs["pk"])
         return self.once_per_request(request, ("subject", subject, pk), lambda: RECORD_TYPES[subject].find(pk))
 
     def place(self, request: "HttpRequest") -> ToolPlace | None:
@@ -597,7 +599,14 @@ class ConsoleTool:
     def url_for(cls, obj: "Model") -> str:
         if cls.subject is None:
             raise ValueError(f"Tool {cls.key!r} has no subject, so it has no page for one record")
-        return f"{reverse('admin_console_tool', kwargs={'tool_key': cls.key})}?{urlencode({cls.subject: obj.pk})}"
+        return reverse(RECORD_TYPES[cls.subject].tool_url_name, kwargs={"pk": obj.pk, "tool_key": cls.key})
+
+    def path(self, request: "HttpRequest") -> str:
+        """The URL path of this tool page, without its query. Its live blocks, downloads and operations sit below it."""
+        obj = self.subject_of(request)
+        if obj is None:
+            return reverse("admin_console_tool", kwargs={"tool_key": self.key})
+        return self.url_for(obj)
 
     def page(self, request: "HttpRequest") -> Page:
         raise NotImplementedError
