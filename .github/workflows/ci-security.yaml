@@ -647,24 +647,35 @@ jobs:
                   targets=()
                   narrowed=false
 
+                  baseline=posthog/integrations/model_access_baseline.txt
+
                   if [ "$GITHUB_EVENT_NAME" = "pull_request" ] && [ "$RULE_CHANGED" != "true" ]; then
                       changed="$RUNNER_TEMP/ratchet-changed"
+                      diff_all="$RUNNER_TEMP/ratchet-diff"
+
                       # --no-renames lists a renamed file as a delete plus an add, so the old path
                       # still reaches the ratchet and its baseline line has to go with it.
-                      if git diff --no-renames --name-only HEAD^1 HEAD -- common ee posthog products > "$RUNNER_TEMP/ratchet-diff"; then
-                          grep -E '\.py$' "$RUNNER_TEMP/ratchet-diff" > "$changed" || true
-                          ls_targets="$RUNNER_TEMP/ratchet-ls"
-                          # `--x-ls` lists what the rule's own `paths:` filters let through. A file
-                          # named on semgrep's command line bypasses them, so the changed files are
-                          # cut down to this list rather than handed over as they are.
-                          if docker run --rm -v "${{ github.workspace }}:/src" -w /src \
-                                -e SEMGREP_ENABLE_VERSION_CHECK=false \
-                                ${{ env.SEMGREP_IMAGE }} \
-                                sh -c 'git config --global --add safe.directory /src && exec semgrep --x-ls --metrics=off --config "$1"' sh "$rule" \
-                                > "$ls_targets"; then
-                              narrowed=true
+                      if git diff --no-renames --name-only HEAD^1 HEAD -- common ee posthog products > "$diff_all"; then
+                          # A pull request that only edits a baseline line changes what every path
+                          # has to match, while changing none of the files a narrowed scan looks at.
+                          # A devex rule edit is the same problem and is already excluded above.
+                          if grep -Fxq "$baseline" "$diff_all"; then
+                              echo "$baseline changed, so this run scans the whole tree"
                           else
-                              echo "semgrep --x-ls failed, so this run scans the whole tree"
+                              grep -E '\.py$' "$diff_all" > "$changed" || true
+                              ls_targets="$RUNNER_TEMP/ratchet-ls"
+                              # `--x-ls` lists what the rule's own `paths:` filters let through. A
+                              # file named on semgrep's command line bypasses them, so the changed
+                              # files are cut down to this list rather than handed over as they are.
+                              if docker run --rm -v "${{ github.workspace }}:/src" -w /src \
+                                    -e SEMGREP_ENABLE_VERSION_CHECK=false \
+                                    ${{ env.SEMGREP_IMAGE }} \
+                                    sh -c 'git config --global --add safe.directory /src && exec semgrep --x-ls --metrics=off --config "$1"' sh "$rule" \
+                                    > "$ls_targets"; then
+                                  narrowed=true
+                              else
+                                  echo "semgrep --x-ls failed, so this run scans the whole tree"
+                              fi
                           fi
                       else
                           echo "No diff against HEAD^1, so this run scans the whole tree"
@@ -717,7 +728,7 @@ jobs:
                           common/ ee/ posthog/ products/
                   fi
 
-                  ratchet_args=(--findings "$findings" --baseline posthog/integrations/model_access_baseline.txt)
+                  ratchet_args=(--findings "$findings" --baseline "$baseline")
                   if [ "$narrowed" = true ]; then
                       ratchet_args+=(--scanned "$scanned")
                   fi
