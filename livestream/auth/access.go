@@ -118,16 +118,13 @@ func toSet(keys []string) map[string]struct{} {
 	return set
 }
 
-// retryAfterError carries the upstream Retry-After value inside an echo.HTTPError.
-// Echo's default handler cannot set response headers, so HTTPErrorHandler reads it back.
+// Echo's default error handler cannot set headers, so HTTPErrorHandler reads this Retry-After value back from the error.
 type retryAfterError string
 
 func (e retryAfterError) Error() string {
 	return "retry after " + string(e)
 }
 
-// HTTPErrorHandler wraps next and copies the upstream Retry-After value of a rate-limited
-// authorization error onto the response before next writes the error body.
 func HTTPErrorHandler(next echo.HTTPErrorHandler) echo.HTTPErrorHandler {
 	return func(err error, c echo.Context) {
 		var retryAfter retryAfterError
@@ -196,10 +193,10 @@ func CheckAccess(ctx context.Context, viewerRequest *http.Request) (*PropertyRes
 	case http.StatusUnauthorized, http.StatusForbidden:
 		return nil, echo.NewHTTPError(http.StatusUnauthorized, "live stream access denied")
 	case http.StatusTooManyRequests:
-		// The viewer hit a rate limit upstream. Report it as a 429, not a 503, so the proxy does not retry it.
+		// A 429, not a 503, so the proxy does not retry it.
 		rateLimited := echo.NewHTTPError(http.StatusTooManyRequests, "live stream authorization rate limited")
 		if retryAfter := strings.TrimSpace(response.Header.Get(echo.HeaderRetryAfter)); retryAfter != "" {
-			rateLimited.SetInternal(retryAfterError(retryAfter))
+			rateLimited = rateLimited.SetInternal(retryAfterError(retryAfter))
 		}
 		return nil, rateLimited
 	default:

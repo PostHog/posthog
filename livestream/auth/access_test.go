@@ -135,7 +135,6 @@ func TestCheckAccessForwardsRetryAfterOnRateLimit(t *testing.T) {
 			_, err := CheckAccess(context.Background(), viewer)
 			require.Error(t, err)
 
-			// Run the error through the same handler chain the service registers.
 			e := echo.New()
 			e.HTTPErrorHandler = HTTPErrorHandler(e.DefaultHTTPErrorHandler)
 			recorder := httptest.NewRecorder()
