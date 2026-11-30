@@ -79,14 +79,14 @@ export const ShareCard = forwardRef<HTMLDivElement, { cards: MCPWrappedCardsApi;
                     {projectName} MCP server in{' '}
                     {year}
                 </h2>
-                {/* The hedgehog takes the space the title and stats leave, so a long project or tool name shrinks
-                    it rather than pushing the stats off the poster. */}
-                <div className="MCPWrapped__pop flex min-h-0 flex-1 flex-col items-center gap-1 text-center">
-                    <div className="relative flex min-h-0 flex-1 items-end justify-center">
-                        <Hoggie className="MCPWrapped__hero-hoggie relative h-full max-h-40 w-auto" loading="eager" />
+                {/* The hedgehog sits beside the personality at a fixed size: the stats fill the poster's height, so a
+                    hedgehog sized from the leftover space shrank to nothing. */}
+                <div className="MCPWrapped__pop my-auto flex items-center gap-3">
+                    <Hoggie className="MCPWrapped__hero-hoggie size-28 shrink-0 object-contain" loading="eager" />
+                    <div className="min-w-0">
+                        <p className="m-0 text-2xl font-semibold leading-tight">{ARCHETYPE_NAMES[archetype]}</p>
+                        <p className="m-0 text-sm">{ARCHETYPE_TAGLINES[archetype]}</p>
                     </div>
-                    <p className="m-0 text-3xl font-semibold leading-tight">{ARCHETYPE_NAMES[archetype]}</p>
-                    <p className="m-0 text-sm">{ARCHETYPE_TAGLINES[archetype]}</p>
                 </div>
                 <dl className="MCPWrapped__rise m-0 grid grid-cols-2 gap-x-5">
                     {tiles.map((tile, index) => (
