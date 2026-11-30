@@ -229,8 +229,6 @@ class TestSlackAppSettings(APIBaseTest):
         assert changed.json()["personal"]["chatgpt_apps_mode"] == "until_join"
         row = SlackSettings.objects.get(slack_workspace_id=SLACK_TEAM_ID, slack_user_id="U123")
         assert row.chatgpt_apps_mode == "until_join"
-        # A pod on the release that read the old switch must not give the apps to joiners either.
-        assert row.chatgpt_apps_enabled is False
 
     def test_workspace_reply_defaults_apply_until_a_person_picks_their_own(self) -> None:
         self._set_level(OrganizationMembership.Level.ADMIN)

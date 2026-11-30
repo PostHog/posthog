@@ -236,9 +236,7 @@ def set_chatgpt_apps_mode(slack_workspace_id: str, slack_user_id: str, mode: Cha
     SlackSettings.objects.update_or_create(
         slack_workspace_id=slack_workspace_id,
         slack_user_id=slack_user_id,
-        # Kept in step with the mode, so a pod still on the release that read the old switch gives no apps to a
-        # person who picked a stricter mode.
-        defaults={"chatgpt_apps_mode": mode.value, "chatgpt_apps_enabled": mode == ChatGPTAppsMode.ALWAYS},
+        defaults={"chatgpt_apps_mode": mode.value},
     )
 
 
