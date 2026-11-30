@@ -15,12 +15,15 @@ from parameterized import parameterized
 from rest_framework import status
 from rest_framework.test import APIClient
 
+from posthog.constants import AvailableFeature
 from posthog.models import Organization, User
 from posthog.models.activity_logging.activity_log import ActivityLog
+from posthog.models.organization import OrganizationMembership
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.team.team import Team
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 
+from products.access_control.backend.models.access_control import AccessControl
 from products.alerts.backend.models.alert import AlertConfiguration
 from products.product_analytics.backend.facade.models import Insight
 from products.signals.backend.emission.steering import afetch_source_config
@@ -40,8 +43,14 @@ from products.signals.backend.models import (
     SignalSourceFilterState,
 )
 from products.signals.backend.serializers import SignalSourceConfigSerializer
-from products.signals.backend.source_filters import saved_filter_fingerprint, writes_open
-from products.warehouse_sources.backend.facade.models import ExternalDataSchema, ExternalDataSource
+from products.signals.backend.source_filters import (
+    saved_filter_fingerprint,
+    source_config_filter_fingerprint,
+    writes_open,
+)
+from products.warehouse_sources.backend.facade.models import DataWarehouseTable, ExternalDataSchema, ExternalDataSource
+from products.warehouse_sources.backend.facade.testing import create_synced_table_from_rows
+from products.warehouse_sources.backend.facade.types import ExternalDataSourceType
 
 from common.hogvm.python.execute import execute_bytecode
 
@@ -443,6 +452,27 @@ class TestSignalSourceConfigAPI(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert response.json()["results"][0]["filter_status"] == expected
 
+    def test_filter_status_covers_property_filters(self):
+        config = {"filters": {"properties": [{"type": "hogql", "key": "priority < 3"}]}}
+        SignalSourceConfig.objects.create(team=self.team, source_product="linear", source_type="issue", config=config)
+        source = ExternalDataSource.objects.create(team=self.team, source_type="Linear", status="Running")
+        schema = ExternalDataSchema.objects.create(team=self.team, source=source, name="issues")
+        fingerprint = source_config_filter_fingerprint(config)
+        assert fingerprint is not None
+        SignalSourceFilterState.objects.create(
+            team=self.team,
+            source_product="linear",
+            source_type="issue",
+            schema_id=schema.id,
+            filter_fingerprint=fingerprint,
+            last_error_code="unknown_field",
+        )
+
+        response = self.client.get(self._url())
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert response.json()["results"][0]["filter_status"]["error_code"] == "unknown_field"
+
     def test_filter_status_reads_only_its_own_environment(self):
         child = Team.objects.create(organization=self.organization, project=self.team.project, parent_team=self.team)
         self._filter_state_row(self.team, last_error_code="query_failed")
@@ -754,6 +784,120 @@ class TestSignalSourceConfigAPI(APIBaseTest):
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         config.refresh_from_db()
+        assert config.config == {}
+
+    def _synced_linear_issues(self, columns: list[str]) -> None:
+        create_synced_table_from_rows(
+            self.team,
+            source_type=ExternalDataSourceType.LINEAR,
+            schema_name="issues",
+            table_name="linear_issues",
+            columns={
+                name: {"hogql": "StringDatabaseField", "clickhouse": "Nullable(String)", "valid": True}
+                for name in columns
+            },
+            rows=[],
+            descriptions={},
+            test_bucket="test_signal_source_config_filters",
+        )
+
+    def _save_filters(self, source_product: str, source_type: str, *properties: dict, flag: bool = True):
+        config = SignalSourceConfig.objects.create(
+            team=self.team, source_product=source_product, source_type=source_type
+        )
+        with patch("products.signals.backend.source_filters.feature_enabled_or_false", return_value=flag):
+            response = self.client.patch(
+                self._url(str(config.id)), {"config_set": {"filters": {"properties": list(properties)}}}, format="json"
+            )
+        config.refresh_from_db()
+        return response, config
+
+    def test_source_filters_are_stored_in_the_saved_form_and_checked_once(self) -> None:
+        response, config = self._save_filters(
+            "linear",
+            "issue",
+            {"type": "data_warehouse", "key": "priority", "operator": "lt", "value": 3, "label": "Priority"},
+        )
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        saved = {"properties": [{"type": "data_warehouse", "key": "priority", "operator": "lt", "value": 3}]}
+        assert config.config == {"filters": saved}
+
+        with patch("products.signals.backend.source_filters.feature_enabled_or_false", return_value=False):
+            response = self.client.patch(self._url(str(config.id)), {"config_set": {"steering": "Skip"}}, format="json")
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        config.refresh_from_db()
+        assert config.config == {"filters": saved, "steering": "Skip"}
+
+    @parameterized.expand(
+        [
+            ("flag_off", "linear", "issue", "priority < 3", False, "Filters are not available for this source."),
+            ("source_with_a_grouped_fetcher", "datadog", "issue", "true", True, "Filters are not available"),
+            ("first_party_source", "error_tracking", "issue_created", "true", True, "Filters are not available"),
+            ("unknown_field", "linear", "issue", "category = 'Core'", True, "category is not a field or column"),
+            ("subquery", "linear", "issue", "id IN (SELECT id FROM events)", True, "not supported in filters"),
+        ]
+    )
+    def test_source_filters_that_cannot_apply_are_rejected(
+        self, _name: str, source_product: str, source_type: str, expression: str, flag: bool, reason: str
+    ) -> None:
+        response, config = self._save_filters(
+            source_product, source_type, {"type": "hogql", "key": expression}, flag=flag
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert reason in response.json()["detail"]
+        assert config.config == {}
+
+    @parameterized.expand(
+        [
+            ("column_of_the_synced_table", "cycle = 'c1'", None),
+            ("column_the_table_lacks", "estimate = '3'", "estimate is not a field or column of this source."),
+            ("path_into_a_column_that_is_not_json", "state.type = 'triage'", "Can not access property"),
+        ]
+    )
+    def test_source_filters_are_checked_against_the_synced_table(
+        self, _name: str, expression: str, reason: str | None
+    ) -> None:
+        self._synced_linear_issues(["id", "priority", "state", "cycle"])
+
+        response, config = self._save_filters("linear", "issue", {"type": "hogql", "key": expression})
+
+        if reason is None:
+            assert response.status_code == status.HTTP_200_OK, response.json()
+            assert config.config == {"filters": {"properties": [{"type": "hogql", "key": expression}]}}
+        else:
+            assert response.status_code == status.HTTP_400_BAD_REQUEST
+            assert reason in response.json()["detail"]
+            assert "Checked against the table linear.issues." in response.json()["detail"]
+            assert config.config == {}
+
+    def test_source_filters_need_access_to_the_synced_table(self) -> None:
+        self._synced_linear_issues(["id", "priority"])
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+            {"key": AvailableFeature.ROLE_BASED_ACCESS, "name": AvailableFeature.ROLE_BASED_ACCESS},
+        ]
+        self.organization.save()
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        AccessControl.objects.create(
+            team=self.team,
+            resource="warehouse_table",
+            resource_id=str(DataWarehouseTable.objects.get(team=self.team, name="linear_issues").id),
+            access_level="none",
+            organization_member=self.organization_membership,
+        )
+
+        with patch(
+            "posthog.hogql.database.database.feature_enabled_or_false",
+            side_effect=lambda key, *args, **kwargs: key == "hogql-warehouse-access-control",
+        ):
+            response, config = self._save_filters("linear", "issue", {"type": "hogql", "key": "priority < '3'"})
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert "You need access to the table" in response.json()["detail"]
         assert config.config == {}
 
     def test_bulk_disable_is_logged(self) -> None:
