@@ -1,4 +1,3 @@
-import dataclasses
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -19,6 +18,7 @@ from products.warehouse_sources.sources.sdk import (
     ResumableSourceManager,
     SourceResponse,
     format_datetime,
+    frozen,
     lift_nested,
     make_tracked_session,
     raise_for_retryable_status,
@@ -35,7 +35,7 @@ TOO_LARGE = "PayPal error: RESULTSET_TOO_LARGE"
 MIN_TRANSACTION_WINDOW = timedelta(hours=1)
 
 
-@dataclasses.dataclass
+@frozen
 class PayPalResumeConfig:
     # Transaction Search: the window to continue from, with the page inside it.
     window_start: str | None = None

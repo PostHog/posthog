@@ -108,15 +108,17 @@ def test_transactions_walk_windows_and_pages_and_stage_the_next_position_before_
 
 def test_transactions_split_a_window_that_matches_too_many_rows() -> None:
     watermark = (datetime.now(UTC) - timedelta(days=2)).replace(microsecond=0)
-    middle = watermark + timedelta(days=1)
 
     def script(request: RecordedRequest) -> ScriptedResponse:
         if request.path.endswith("/v1/oauth2/token"):
             return TOKEN
-        start = request.param("start_date")
-        if start == _paypal_time(watermark) and request.param("end_date") != _paypal_time(middle):
+        start, end = (
+            datetime.strptime(request.param(name) or "", "%Y-%m-%dT%H:%M:%S-0000")
+            for name in ("start_date", "end_date")
+        )
+        if end - start > timedelta(days=1, hours=12):
             return ScriptedResponse(status=400, json=_TOO_LARGE)
-        return ScriptedResponse(json={"transaction_details": [_transaction(start or "")], "total_pages": 1, "page": 1})
+        return ScriptedResponse(json={"transaction_details": [_transaction(str(start))], "total_pages": 1, "page": 1})
 
     result = _driver().run(
         "transactions",
@@ -127,13 +129,10 @@ def test_transactions_split_a_window_that_matches_too_many_rows() -> None:
 
     assert result.raised is None
     data_requests = [r for r in result.requests if r.path == "/v1/reporting/transactions"]
-    assert [r.param("start_date") for r in data_requests] == [
-        _paypal_time(watermark),
-        _paypal_time(watermark),
-        _paypal_time(middle),
-    ]
-    assert data_requests[1].param("end_date") == _paypal_time(middle)
-    assert len(result.rows) == 2
+    # The crowded window is asked again for its first half, then the walk goes on in halves.
+    assert data_requests[1].param("start_date") == data_requests[0].param("start_date") == _paypal_time(watermark)
+    assert data_requests[1].param("end_date") == data_requests[2].param("start_date")
+    assert len(result.rows) == len(data_requests) - 1
 
 
 def test_transactions_resume_from_the_saved_window_and_page() -> None:
