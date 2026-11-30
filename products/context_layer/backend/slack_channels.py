@@ -25,14 +25,12 @@ DESCRIPTION_HEADING = "## Slack description"
 _NEXT_SECTION_RE = re.compile(r"^## ", re.MULTILINE)
 
 
-def import_slack_channels(organization_id: uuid.UUID | str, channels: Sequence[SlackContextChannel]) -> list[str]:
-    """Write the page of each channel, as the slack_app activity read it. Returns the paths it changed."""
+def import_slack_channels(organization_id: uuid.UUID | str, channels: Sequence[SlackContextChannel]) -> None:
+    """Write the page of each channel, as the slack_app activity read it."""
     if not channels:
-        return []
-    written: list[str] = []
+        return
 
     def mutate(root: Path) -> None:
-        written.clear()
         for channel in channels:
             path = slack_channel_page_path(channel.team_id, channel.slack_channel_id)
             target = root / path
@@ -43,10 +41,8 @@ def import_slack_channels(organization_id: uuid.UUID | str, channels: Sequence[S
             if content != existing:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text(content, encoding="utf-8")
-                written.append(path)
 
     store.apply_changes(organization_id, message="Import Slack channel context", mutate=mutate)
-    return sorted(written)
 
 
 def slack_channel_page(existing: str | None, channel: SlackContextChannel) -> str:
