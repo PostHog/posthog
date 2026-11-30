@@ -164,6 +164,11 @@ NESTED_SWEEP_CHECKPOINT_SECONDS = 60.0
 # finishes less often. A read that is not behind ends long before this.
 INCREMENTAL_RUN_SECONDS = 15 * 60
 
+# An incremental read lists only objects created at least this long ago. Stripe can make an object
+# listable after another object from the same second. The next read starts after the newest value
+# read, so a read that reaches a second Stripe is still writing skips the late object for good.
+INCREMENTAL_SETTLE_SECONDS = 60
+
 _JSON_WHITESPACE = frozenset(b" \t\n\r\f\v")
 _OPEN_BRACE = ord("{")
 _CLOSE_BRACE = ord("}")
@@ -1518,18 +1523,23 @@ def get_rows(
     if db_incremental_field_last_value is not None:
         logger.debug(f"Stripe: iterating latest objects from resource: created[gt] = {db_incremental_field_last_value}")
 
+        settled_params = {
+            **default_params,
+            **resource.params,
+            "created[lte]": int(time.time()) - INCREMENTAL_SETTLE_SECONDS,
+        }
         watermark = _coerce_incremental_cursor(db_incremental_field_last_value)
         if watermark is None:
             stripe_objects = _call_stripe(
                 resource.method,
-                params={**default_params, **resource.params, f"created[gt]": db_incremental_field_last_value},
+                params={**settled_params, f"created[gt]": db_incremental_field_last_value},
             )
             yield from _batch_and_yield(_iter_cleaning_errors(stripe_objects.auto_paging_iter()), batcher)
             return
 
         latest_objects = _latest_objects_oldest_first(
             resource,
-            {**default_params, **resource.params},
+            settled_params,
             watermark,
             incremental_field_name,
             logger,

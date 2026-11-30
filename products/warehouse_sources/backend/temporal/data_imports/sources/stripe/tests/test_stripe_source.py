@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from typing import Any, Optional, cast
 
 import pytest
+import time_machine
 from unittest import mock
 from unittest.mock import MagicMock, patch
 
@@ -132,6 +133,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.stripe.sou
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.stripe.stripe import (
     DEFAULT_LIMIT,
+    INCREMENTAL_SETTLE_SECONDS,
     SUBSCRIPTION_PAGE_LIMIT,
     V2_LIST_PAGE_LIMIT,
     StripeAuthenticationError,
@@ -431,19 +433,48 @@ class TestStripeApiVersionDispatch:
 
 
 class TestStripeLatestObjectsOldestFirst:
-    def _sync(self, resource: str, objects: list[dict[str, Any]], field: str, watermark: int) -> DriveResult:
-        result = SourceDriver(
-            StripeSource(),
-            StripeSourceConfig(auth_method=StripeAuthMethodConfig(selection="api_key", stripe_secret_key="sk_test")),
-        ).run(
-            resource,
-            _stripe_list_api(objects, field),
-            incremental_field=field,
-            db_incremental_field_last_value=watermark,
-            api_version=STRIPE_API_VERSION_ACACIA,
-        )
+    def _sync(
+        self,
+        resource: str,
+        objects: list[dict[str, Any]],
+        field: str,
+        watermark: int,
+        at: int = NOW + INCREMENTAL_SETTLE_SECONDS,
+    ) -> DriveResult:
+        with time_machine.travel(datetime.fromtimestamp(at, UTC), tick=False):
+            result = SourceDriver(
+                StripeSource(),
+                StripeSourceConfig(
+                    auth_method=StripeAuthMethodConfig(selection="api_key", stripe_secret_key="sk_test")
+                ),
+            ).run(
+                resource,
+                _stripe_list_api(objects, field),
+                incremental_field=field,
+                db_incremental_field_last_value=watermark,
+                api_version=STRIPE_API_VERSION_ACACIA,
+            )
         assert result.raised is None
         return result
+
+    def test_a_row_that_appears_late_in_the_newest_second_still_loads(self) -> None:
+        charges: list[dict[str, Any]] = [{"id": "ch_early", "object": "charge", "created": NOW}]
+        watermark = NOW - 3600
+        loaded: list[str] = []
+
+        def sync_at(at: int) -> None:
+            nonlocal watermark
+            result = self._sync(CHARGE_RESOURCE_NAME, charges, "created", watermark, at=at)
+            rows = [row for table in result.items for row in table.to_pylist()]
+            loaded.extend(row["id"] for row in rows)
+            watermark = max((row["created"] for row in rows), default=watermark)
+
+        sync_at(NOW + 1)
+        # Stripe lists a second object from the same second only after the first run.
+        charges.append({"id": "ch_late", "object": "charge", "created": NOW})
+        sync_at(NOW + INCREMENTAL_SETTLE_SECONDS)
+
+        assert sorted(loaded) == ["ch_early", "ch_late"]
 
     @pytest.mark.parametrize(
         "resource, object_type, field, run_seconds, several_runs",
