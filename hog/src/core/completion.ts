@@ -63,17 +63,28 @@ export function complete(
     // Set while the next word is the value of a string option, to the choices that value takes.
     let pendingValue: { choices?: readonly string[] } | undefined
     const used = new Set<OptionSpec>()
+    // After `--`, commander reads every word as an argument, even one that starts with `-`.
+    let optionsEnded = false
 
     for (const word of words.slice(0, -1)) {
+        // bash splits `--output=json` into `--output`, `=` and `json`.
+        if (pendingValue && word === '=') {
+            continue
+        }
         if (pendingValue) {
             pendingValue = undefined
             continue
         }
-        if (word.startsWith('-') && word !== '-') {
-            const spec = word.includes('=') ? undefined : findOption(optionsOf(node), word)
+        if (!optionsEnded && word === '--') {
+            optionsEnded = true
+            continue
+        }
+        if (!optionsEnded && word.startsWith('-') && word !== '-') {
+            const [flag = '', inline] = word.split(/=(.*)/s)
+            const spec = findOption(optionsOf(node), flag)
             if (spec) {
                 used.add(spec)
-                pendingValue = spec.type === 'string' ? { choices: spec.choices } : undefined
+                pendingValue = spec.type === 'string' && inline === undefined ? { choices: spec.choices } : undefined
             }
             continue
         }
@@ -91,9 +102,18 @@ export function complete(
     }
 
     if (pendingValue) {
-        return valueCompletions(current, pendingValue.choices)
+        return valueCompletions(current === '=' ? '' : current, pendingValue.choices)
     }
-    if (current.startsWith('-')) {
+    if (!optionsEnded && current.startsWith('--') && current.includes('=')) {
+        const [flag = ''] = current.split('=')
+        const spec = findOption(optionsOf(node), flag)
+        const choices = spec?.type === 'string' ? (spec.choices ?? []) : []
+        return startingWith(
+            current,
+            choices.map((choice) => ({ value: `${flag}=${choice}`, description: '' }))
+        )
+    }
+    if (!optionsEnded && current.startsWith('-')) {
         return startingWith(
             current,
             Object.entries(optionsOf(node))
@@ -133,21 +153,32 @@ export function formatCompletions({ candidates, files }: Completions): string {
 const BASH = `# hog completion for bash. Load it from ~/.bashrc:
 #   eval "$(hog completion bash)"
 _hog_complete() {
-    local out line files=0
+    local out line files=0 cur=\${COMP_WORDS[COMP_CWORD]}
     COMPREPLY=()
     out=$("\${COMP_WORDS[0]}" ${COMPLETE_ARG} "\${COMP_WORDS[@]:1:COMP_CWORD}" 2>/dev/null) || return 0
     while IFS= read -r line; do
         case $line in
             :files) files=1 ;;
             :*) ;;
-            *) COMPREPLY+=("\${line%%$'\\t'*}") ;;
+            *)
+                line=\${line%%$'\\t'*}
+                # Readline replaces only the text after the last word break, such as the = in --output=j.
+                [[ $cur == *=* && $COMP_WORDBREAKS == *=* ]] && line=\${line#*=}
+                COMPREPLY+=("$line")
+                ;;
         esac
     done <<< "$out"
     if [[ \${#COMPREPLY[@]} -eq 0 && $files -eq 1 ]]; then
-        compopt -o default 2>/dev/null || COMPREPLY=($(compgen -f -- "\${COMP_WORDS[COMP_CWORD]}"))
+        compopt -o default 2>/dev/null && return 0
+        # Bash 3.2, which macOS ships, has no compopt. One name per line keeps spaces in a name, and
+        # -o filenames makes readline quote it.
+        [[ $cur == = ]] && cur=
+        while IFS= read -r line; do
+            COMPREPLY+=("$line")
+        done < <(compgen -f -- "$cur")
     fi
 }
-complete -F _hog_complete hog
+complete -o filenames -F _hog_complete hog
 `
 
 const ZSH = `#compdef hog

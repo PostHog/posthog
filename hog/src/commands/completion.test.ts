@@ -29,6 +29,14 @@ describe('hog completion', () => {
         ],
         ['an option already given is not offered again', ['query', 'run', '--output', 'json', '--ou'], [], false],
         ['an argument with choices completes them', ['completion', ''], ['bash', 'zsh', 'fish'], false],
+        [
+            'an inline option value completes after the equals sign',
+            ['query', 'run', '--output=j'],
+            ['--output=json'],
+            false,
+        ],
+        ['an inline option value split by bash completes', ['query', 'run', '--output', '=', 'j'], ['json'], false],
+        ['words after -- are arguments, not options', ['endpoints', 'diff', '--', '--ou'], [], true],
         ['an argument that takes a path lists files', ['endpoints', 'diff', ''], [], true],
         ['a command with all its arguments offers nothing', ['completion', 'zsh', ''], [], false],
         ['an unknown command offers nothing', ['nonsense', ''], [], false],
@@ -57,24 +65,29 @@ describe('hog completion', () => {
         expect(result.stderr).toContain('bash, zsh, fish')
     })
 
-    // The bash script splits hog's answer itself, so this runs it in a real bash against hog from source.
-    test.skipIf(!Bun.which('bash'))('the bash script fills COMPREPLY from hog', async () => {
+    // The bash script splits hog's answer itself, so these run it in a real bash against hog from source.
+    // Shadowing `compopt` with a failing function stands in for bash 3.2, which macOS ships without it.
+    test.skipIf(!Bun.which('bash')).each([
+        ['commands', '', 'et up', 'upload\n'],
+        ['file names with spaces on bash 3.2', 'compopt() { return 1; }', 'endpoints diff a', 'a b.txt\n'],
+    ])('the bash script completes %s', async (_name, setup, words, expected) => {
         const folder = mkdtempSync(join(tmpdir(), 'hog-completion-'))
         const hog = join(folder, 'hog')
         writeFileSync(hog, `#!/bin/sh\nexec ${process.execPath} ${join(import.meta.dir, '../index.ts')} "$@"\n`, {
             mode: 0o755,
         })
+        writeFileSync(join(folder, 'a b.txt'), '')
         const script = (await runHog(['completion', 'bash'])).stdout
 
         const bash = Bun.spawnSync(
             [
                 'bash',
                 '-c',
-                `${script}\nCOMP_WORDS=("$HOG" et up); COMP_CWORD=2; _hog_complete; printf '%s\\n' "\${COMPREPLY[@]}"`,
+                `${script}\n${setup}\nCOMP_WORDS=("$HOG" ${words}); COMP_CWORD=${words.split(' ').length}; _hog_complete; printf '%s\\n' "\${COMPREPLY[@]}"`,
             ],
-            { env: { ...process.env, HOG: hog } }
+            { cwd: folder, env: { ...process.env, HOG: hog } }
         )
 
-        expect(bash.stdout.toString()).toBe('upload\n')
+        expect(bash.stdout.toString()).toBe(expected)
     })
 })
