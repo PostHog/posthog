@@ -53,9 +53,9 @@ import type {
     ExperimentFeatureFlagInputApi,
     ExperimentToSavedMetricApi,
 } from 'products/experiments/frontend/generated/api.schemas'
+import type { SharedMetric } from 'products/experiments/frontend/scenes/sharedMetricLogic'
 
 import { EXPOSURE_DEFAULT_EVENT, resolvedExposureEvent } from './exposureContract'
-import { SharedMetric } from './SharedMetrics/sharedMetricLogic'
 
 const MULTIPLE_VARIANT_WARNING_THRESHOLD = 0.5 // on the 0-100 scale (0.5 = 0.5%)
 

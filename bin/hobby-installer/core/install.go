@@ -169,26 +169,6 @@ func GetInstallSteps() []InstallStep {
 			},
 		},
 		{
-			Name: "Check async migrations",
-			Run: func(cfg InstallConfig) InstallResult {
-				hasPostgres, hasClickhouse := CheckDockerVolumes()
-				if hasPostgres || hasClickhouse {
-					if err := RunAsyncMigrationsCheck(); err != nil {
-						return InstallResult{Err: err}
-					}
-					return InstallResult{Detail: "checked"}
-				}
-				return InstallResult{Detail: "skipped (new install)"}
-			},
-			Skip: func(cfg InstallConfig) (bool, string) {
-				hasPostgres, hasClickhouse := CheckDockerVolumes()
-				if !hasPostgres && !hasClickhouse {
-					return true, "new install"
-				}
-				return false, ""
-			},
-		},
-		{
 			Name: "Start PostHog stack",
 			Run: func(cfg InstallConfig) InstallResult {
 				_ = DockerComposeStop()

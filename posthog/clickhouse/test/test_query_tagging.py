@@ -14,8 +14,10 @@ from parameterized import parameterized
 from pydantic import ValidationError
 
 from posthog.hogql.cost.fingerprint import fingerprint_query
+from posthog.hogql.cost.read_signature import read_signature
 from posthog.hogql.parser import parse_select
 from posthog.hogql.query import execute_hogql_query
+from posthog.hogql.team_first_prewhere import _events_last_year_cache
 
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.query_tagging import (
@@ -437,30 +439,43 @@ class TestQueryTaggingSourceInQueryLog(BaseTest, ClickhouseTestMixin):
         assert comment["source_file"] == "posthog/clickhouse/test/test_query_tagging.py"
         assert comment["source_line"] > 0
 
-    def test_execute_hogql_query_populates_plan_fingerprint(self):
+    @parameterized.expand([("computed", False), ("signature_fails", True)])
+    def test_execute_hogql_query_populates_plan_fingerprint_and_read_signature(
+        self, _name: str, signature_fails: bool
+    ) -> None:
         marker = str(uuid.uuid4())
         # An explicit LIMIT keeps the executor from adding its default one, so both sides hash the same shape.
         sql = f"SELECT count() FROM events WHERE event = '{marker}' LIMIT 100"  # noqa: S608
         reset_query_tags()
         tag_queries(kind="request", id="test")
-        execute_hogql_query(sql, team=self.team, query_type="HogQLQuery")
+        with patch(
+            "posthog.hogql.query.read_signature",
+            side_effect=RuntimeError("unexpected AST") if signature_fails else read_signature,
+        ):
+            response = execute_hogql_query(sql, team=self.team, query_type="HogQLQuery")
 
         comment = self._get_log_comment(marker)
 
+        assert response.results == [(0,)]
         assert comment["plan_fingerprint"] == fingerprint_query(parse_select(sql))
+        if signature_fails:
+            assert not comment.get("read_signature")
+        else:
+            assert comment["read_signature"] == read_signature(parse_select(sql))
 
-    @parameterized.expand([("flag_on", True), ("flag_off", False)])
+    @parameterized.expand([("small_team", True), ("team_without_a_volume_row", False)])
     def test_execute_hogql_query_tags_the_team_first_prewhere_setting(self, _name: str, expected: bool) -> None:
-        TeamEventVolume.objects.unscoped().create(team=self.team, events_last_year=1, computed_at=timezone.now())
+        _events_last_year_cache.clear()
+        if expected:
+            TeamEventVolume.objects.unscoped().create(team=self.team, events_last_year=1, computed_at=timezone.now())
         marker = str(uuid.uuid4())
         reset_query_tags()
         tag_queries(kind="request", id="test")
-        with patch("posthog.hogql.team_first_prewhere.feature_enabled_or_false", return_value=expected):
-            response = execute_hogql_query(
-                f"SELECT count() FROM events WHERE event = '{marker}'",  # noqa: S608
-                team=self.team,
-                query_type="HogQLQuery",
-            )
+        response = execute_hogql_query(
+            f"SELECT count() FROM events WHERE event = '{marker}'",  # noqa: S608
+            team=self.team,
+            query_type="HogQLQuery",
+        )
 
         assert response.results == [(0,)]
         assert response.clickhouse is not None

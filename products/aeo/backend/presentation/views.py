@@ -1,7 +1,7 @@
 import math
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from typing import Any, Literal, cast
+from typing import Any, Literal, TypeVar, cast
 
 from drf_spectacular.utils import OpenApiResponse
 from rest_framework import serializers, status, viewsets
@@ -15,15 +15,22 @@ from rest_framework_dataclasses.serializers import DataclassSerializer
 from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.pagination import PrecountedLimitOffsetPagination
 from posthog.api.routing import TeamAndOrgViewSetMixin
-from posthog.exceptions import Conflict
+from posthog.exceptions import Conflict, QuotaLimitExceeded
 from posthog.models.user import User
 from posthog.permissions import (
     AccessControlPermission,
     APIScopePermission,
+    PostHogFeatureFlagPermission,
     TeamMemberAccessPermission,
-    posthog_feature_flag_enabled,
 )
-from posthog.rate_limit import AEOPromptSuggestionsBurstRateThrottle, AEOPromptSuggestionsSustainedRateThrottle
+from posthog.rate_limit import (
+    AEOPromptSuggestionsBurstRateThrottle,
+    AEOPromptSuggestionsSustainedRateThrottle,
+    AEOSearchDetailBurstRateThrottle,
+    AEOSearchDetailSustainedRateThrottle,
+    AEOTopicRelabelBurstRateThrottle,
+    AEOTopicRelabelSustainedRateThrottle,
+)
 
 from products.aeo.backend.facade.api import (
     MAX_CONSENSUS_DOMAINS,
@@ -37,8 +44,10 @@ from products.aeo.backend.facade.api import (
     create_visibility_dashboard,
     get_brand,
     get_prompt,
+    get_prompt_set_movers,
     get_prompt_set_overview,
     get_prompt_set_rankings,
+    get_prompt_set_search_detail,
     get_prompt_stats,
     get_prompt_suggestions,
     import_prompts,
@@ -50,21 +59,33 @@ from products.aeo.backend.facade.api import (
     list_prompt_topics,
     list_prompt_versions,
     list_prompts,
+    merge_prompt_topics,
+    remove_prompt_topic,
+    rename_prompt_topic,
+    set_prompts_topic,
     start_prompt_suggestions,
     update_brand,
     update_engine_setting,
     update_prompt,
 )
 from products.aeo.backend.facade.contracts import (
-    AEO_CITATION_TRACKING_FLAG,
+    AI_VISIBILITY_ACCESS_FLAG,
     BRAND_DOMAIN_MAX_LENGTH,
     BRAND_NAME_MAX_LENGTH,
     COMPETITOR_CANDIDATE_DAYS,
     DEFAULT_DATE_FROM,
+    MAX_DETAIL_DOMAINS,
+    MAX_DETAIL_PROMPTS,
+    MAX_MOVERS,
     MAX_RANKED_COMPETITORS,
     MAX_RANKED_DOMAINS,
     MAX_RANKED_PAGES,
+    MAX_RELATED_SEARCHES,
+    MAX_SUGGESTED_COMPETITORS,
+    MAX_TOPIC_PROMPT_IDS,
     MAX_WINDOW_DAYS,
+    MIN_MOVER_ANSWERS,
+    PROMPT_LIMIT_ERROR_CODE,
     PROMPT_TOPIC_MAX_LENGTH,
     PROMPT_VERSION_DESCRIPTION_MAX_LENGTH,
     Brand,
@@ -82,6 +103,8 @@ from products.aeo.backend.facade.contracts import (
     EngineSetting,
     EngineSettingUpdate,
     InvalidDateRangeError,
+    OutOfAICreditsError,
+    PageMover,
     Prompt,
     PromptAuthor,
     PromptCheck,
@@ -93,14 +116,20 @@ from products.aeo.backend.facade.contracts import (
     PromptEngineStats,
     PromptImport,
     PromptImportResult,
+    PromptLimitError,
+    PromptMover,
     PromptNotFoundError,
     PromptSearchWord,
     PromptSetCounts,
     PromptSetDomain,
     PromptSetEngineCounts,
+    PromptSetEngineTopicCounts,
+    PromptSetMovers,
     PromptSetOverview,
     PromptSetRankings,
+    PromptSetRelatedSearch,
     PromptSetSearch,
+    PromptSetSearchDetail,
     PromptSetSearchPrompt,
     PromptSetTopicCounts,
     PromptStats,
@@ -110,6 +139,10 @@ from products.aeo.backend.facade.contracts import (
     PromptSuggestionRequest,
     PromptTextConflictError,
     PromptTopic,
+    PromptTopicChange,
+    PromptTopicConflictError,
+    PromptTopicError,
+    PromptTopicNotFoundError,
     PromptUpdate,
     PromptUpdateError,
     PromptVersion,
@@ -117,7 +150,9 @@ from products.aeo.backend.facade.contracts import (
     RankedBrandDay,
     RankedDomain,
     RankedPage,
+    SuggestedCompetitor,
     VisibilityDashboard,
+    is_findable_brand_name,
 )
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource
@@ -134,12 +169,23 @@ DEFAULT_BRANDS_PAGE_SIZE = 100
 DEFAULT_COMPETITOR_CANDIDATES = 20
 MAX_COMPETITOR_CANDIDATES = 100
 MAX_BRAND_ALIASES = 20
+
+
+def _validate_findable_brand_name(value: str) -> None:
+    if not is_findable_brand_name(value):
+        raise ValidationError(
+            "Use at least two characters, including a letter or a number, so answers can be searched for this name."
+        )
+
+
 MAX_CHECKS_PAGE_SIZE = 100
 STATS_DAYS = 30
 DATE_FORMAT_HELP = (
     "Takes a date such as '2026-11-01' or a relative day such as '-30d' (30 days ago), '-2w', 'mStart' (first day "
     "of this month) or 'yStart'. Days are whole days in the project's timezone."
 )
+
+_Report = TypeVar("_Report")
 
 
 def date_from_field(default: str) -> serializers.CharField:
@@ -194,8 +240,20 @@ EXTERNAL_VISIBILITY_HELP = (
 )
 
 
+@contextmanager
+def topic_errors() -> Iterator[None]:
+    try:
+        yield
+    except PromptTopicNotFoundError as error:
+        raise NotFound(str(error))
+    except PromptTopicError as error:
+        raise ValidationError(str(error))
+    except PromptTopicConflictError as error:
+        raise Conflict(str(error))
+
+
 class AEOPromptChecksPagination(PrecountedLimitOffsetPagination):
-    # Each check carries up to 8,000 characters of answer text, so pages stay small and bounded.
+    # Each check carries up to 60,000 characters of answer text, so pages stay small and bounded.
     default_limit = DEFAULT_CHECKS_PAGE_SIZE
     max_limit = MAX_CHECKS_PAGE_SIZE
 
@@ -319,6 +377,60 @@ class AEOPromptTopicSerializer(DataclassSerializer):
         }
 
 
+def topic_name_field(help_text: str) -> serializers.CharField:
+    return serializers.CharField(max_length=PROMPT_TOPIC_MAX_LENGTH, help_text=help_text)
+
+
+class AEOPromptTopicRenameRequestSerializer(serializers.Serializer):
+    topic = topic_name_field("The topic to rename, as listed by GET aeo_prompts/topics/. Letter case is ignored.")
+    new_topic = topic_name_field(
+        "The new name. It may differ from the old one only in letter case, to fix its spelling. Fails with 409 "
+        "when another topic already has the name: merge the two instead."
+    )
+
+
+class AEOPromptTopicMergeRequestSerializer(serializers.Serializer):
+    topic = topic_name_field("The topic to merge away. Its prompts move to 'into_topic'. Letter case is ignored.")
+    into_topic = topic_name_field(
+        "The topic to keep, as listed by GET aeo_prompts/topics/. It keeps its current spelling. Letter case is ignored."
+    )
+
+
+class AEOPromptTopicRemoveRequestSerializer(serializers.Serializer):
+    topic = topic_name_field(
+        "The topic to remove. Its prompts are kept and are left with no topic. Letter case is ignored."
+    )
+
+
+class AEOPromptBulkSetTopicRequestSerializer(serializers.Serializer):
+    prompt_ids = serializers.ListField(
+        child=serializers.UUIDField(),
+        min_length=1,
+        max_length=MAX_TOPIC_PROMPT_IDS,
+        help_text=f"Ids of the prompts to change, from GET aeo_prompts/. At most {MAX_TOPIC_PROMPT_IDS}. Archived prompts are refused.",
+    )
+    topic = serializers.CharField(
+        allow_blank=True,
+        max_length=PROMPT_TOPIC_MAX_LENGTH,
+        help_text=(
+            "The topic to set. A name that matches an existing topic in another letter case takes that topic's "
+            "spelling. An empty string removes the topic."
+        ),
+    )
+
+
+class AEOPromptTopicChangeSerializer(DataclassSerializer):
+    class Meta:
+        dataclass = PromptTopicChange
+        ref_name = "AEOPromptTopicChange"
+        extra_kwargs = {
+            "prompts": {"help_text": "How many prompts now have the new topic, archived prompts included."},
+            "checks": {
+                "help_text": "How many past checks were relabeled with the new topic. Always 0 when setting a topic on chosen prompts, because their past checks keep the topic they ran with."
+            },
+        }
+
+
 class AEOBrandSentimentSentenceSerializer(DataclassSerializer):
     class Meta:
         dataclass = BrandSentimentSentence
@@ -406,7 +518,7 @@ MENTIONED_HELP = (
 )
 
 
-AVG_POSITION_HELP = "Mean 1-based rank of the first target-domain URL among the cited URLs, over the checks that cited one. Lower is better. Null when no check cited a target domain."
+AVG_POSITION_HELP = "Citation position: mean 1-based rank of the first target-domain URL among the cited URLs, over the checks that cited one. Lower is better. Null when no check cited a target domain. For the order in which the answer text names brands, see 'avg_mention_place' on the overview."
 
 
 class AEOPromptEngineStatsSerializer(DataclassSerializer):
@@ -577,6 +689,28 @@ class AEOPromptSetTopicCountsSerializer(AEOPromptSetCountsSerializer):
         }
 
 
+class AEOPromptSetEngineTopicCountsSerializer(DataclassSerializer):
+    mention_rate = serializers.FloatField(
+        read_only=True, help_text="Share (0-1) of the answers that name the brand: 'mentioned' over 'answers'."
+    )
+
+    class Meta:
+        dataclass = PromptSetEngineTopicCounts
+        ref_name = "AEOPromptSetEngineTopicCounts"
+        extra_kwargs = {
+            "engine": {"help_text": ENGINE_HELP},
+            "topic": {
+                "help_text": "Topic the checks ran with. Empty for prompts that have no topic. Matches 'topic' in 'topics'."
+            },
+            "answers": {
+                "help_text": "Answered checks of this engine with this topic in the window. Failed checks are left out. The sample size behind 'mention_rate'."
+            },
+            "mentioned": {
+                "help_text": "Of those answers, how many name the brand. A cited answer counts as a mention."
+            },
+        }
+
+
 class AEOPromptSetDomainSerializer(DataclassSerializer):
     class Meta:
         dataclass = PromptSetDomain
@@ -623,6 +757,61 @@ class AEOPromptSetSearchSerializer(DataclassSerializer):
         }
 
 
+class AEOPromptSetRelatedSearchSerializer(DataclassSerializer):
+    class Meta:
+        dataclass = PromptSetRelatedSearch
+        ref_name = "AEOPromptSetRelatedSearch"
+        extra_kwargs = {
+            "query": {"help_text": "Another web search the engines ran in the same answers, normalized the same way."},
+            "answers": {"help_text": "Answers that ran both searches in the window."},
+            "share_of_answers": {
+                "help_text": "Share (0-1) of the answers that ran the requested search and ran this one too."
+            },
+        }
+
+
+class AEOPromptSetSearchDetailSerializer(DataclassSerializer):
+    domains = AEOPromptSetDomainSerializer(
+        many=True,
+        help_text=(
+            f"The {MAX_DETAIL_DOMAINS} domains cited most by the answers that ran the search, most cited first, then the "
+            "best-ranked own domain when it ranks lower. 'share_of_answers' is over those answers. An answer usually runs "
+            "several searches, and a citation is not tied to one of them, so a domain may come from another search of the "
+            "same answer."
+        ),
+    )
+    related_searches = AEOPromptSetRelatedSearchSerializer(
+        many=True,
+        help_text=f"Up to {MAX_RELATED_SEARCHES} other searches the same answers ran most, most common first.",
+    )
+    top_prompts = AEOPromptSetSearchPromptSerializer(
+        many=True,
+        help_text=f"Up to {MAX_DETAIL_PROMPTS} prompts whose answers ran the search, the ones that ran it most first.",
+    )
+
+    class Meta:
+        dataclass = PromptSetSearchDetail
+        ref_name = "AEOPromptSetSearchDetail"
+        extra_kwargs = {
+            "query": {
+                "help_text": "The search, lowercased with whitespace collapsed, as in the overview's top_searches."
+            },
+            "window_from": {"help_text": "First day of the window, in the project's timezone."},
+            "window_to": {"help_text": "Last day of the window, in the project's timezone."},
+            "answers": {
+                "help_text": "Answered web-search checks in the window that ran the search. The base of every share."
+            },
+            "prompts": {"help_text": "Distinct prompts whose answers ran the search."},
+            "cited": {"help_text": "Of those answers, how many cited a URL on the project's own domains."},
+            "engines": {"help_text": "Answer engines that ran the search, ordered by engine."},
+            "domains_cited": {"help_text": "Distinct registrable domains those answers cited."},
+            "target_rank": {
+                "help_text": "Place of the best-ranked own domain among the domains those answers cited, from 1. Null when none of them cited it."
+            },
+            "keywords": {"help_text": "The project's tracked keywords that appear in the search, alphabetical."},
+        }
+
+
 class AEOPromptSetOverviewSerializer(DataclassSerializer):
     current = AEOPromptSetCountsSerializer(help_text="Checks across the prompt set from 'window_from' to 'window_to'.")
     previous = AEOPromptSetCountsSerializer(help_text="The same counts for the 'days' days before 'window_from'.")
@@ -637,6 +826,10 @@ class AEOPromptSetOverviewSerializer(DataclassSerializer):
     topics = AEOPromptSetTopicCountsSerializer(
         many=True,
         help_text="The current window split per topic, ordered by topic. A topic with active prompts but no check in the window has zero checks.",
+    )
+    engine_topics = AEOPromptSetEngineTopicCountsSerializer(
+        many=True,
+        help_text="The current window split per answer engine and topic, ordered by engine, then topic. An engine and topic pair without an answered check is left out, so a missing pair means no data, not a rate of zero.",
     )
     top_domains = AEOPromptSetDomainSerializer(
         many=True,
@@ -670,6 +863,12 @@ class AEOPromptSetOverviewSerializer(DataclassSerializer):
             "non_branded_answers": {
                 "help_text": "Answered checks in the current window whose prompt did not name the brand, whatever 'branded' selects. The sample size behind the non-branded numbers."
             },
+            "avg_mention_place": {
+                "help_text": "The project's average place among the tracked brands an answer's text names, by first mention, over the answers in the current window whose text names it. The tracked brands are the own brands and the competitors in the catalog that are not ignored, and the own brands count as one. 1 means it was named before every tracked competitor. Lower is better. Null when no answer names it in its text. Unlike 'avg_position', which ranks cited links, this ranks names in the answer text."
+            },
+            "tracked_competitors": {
+                "help_text": "Competitors in the catalog that are not ignored, which 'avg_mention_place' ranks the project against. With none, every answer that names the project is at place 1."
+            },
         }
 
 
@@ -691,7 +890,7 @@ class AEORankedBrandSerializer(DataclassSerializer):
             },
             "previous_visibility": {"help_text": "The same share for the window before. Null without answers."},
             "positive_share": {
-                "help_text": "For the project's own brand, the share (0-1) of scored answers whose sentiment toward it was positive. Null for competitors and when nothing was scored."
+                "help_text": "The share (0-1) of scored answers naming the brand whose sentences about it were positive. Null when none of them was scored yet."
             },
         }
 
@@ -718,7 +917,9 @@ class AEORankedDomainSerializer(DataclassSerializer):
             "share_of_answers": {"help_text": "Share (0-1) of answered checks in the window that cited the domain."},
             "urls": {"help_text": "Distinct URLs on this domain cited in the window."},
             "is_target": {"help_text": "Whether the domain is the project's own site."},
-            "is_competitor": {"help_text": "Whether the domain is one of the competitors in 'brands'."},
+            "is_competitor": {
+                "help_text": "Whether the domain is a competitor in the brand catalog, confirmed or suggested by setup. Brands ranked only because answers cite them are not."
+            },
         }
 
 
@@ -737,7 +938,7 @@ class AEORankedPageSerializer(DataclassSerializer):
 class AEOPromptSetRankingsSerializer(DataclassSerializer):
     brands = AEORankedBrandSerializer(
         many=True,
-        help_text=f"The project's brand and up to {MAX_RANKED_COMPETITORS} competitors, most visible first. Competitors are the ones confirmed in the brand catalog, matched by name and aliases. Until any are confirmed, they are the brands behind the domains the engines cite most, leaving out the project's own brand on any domain and a fixed list of review sites, forums and social networks, and a common-word domain name can over-count.",
+        help_text=f"The project's brand and up to {MAX_RANKED_COMPETITORS} competitors, most visible first. Competitors are the ones confirmed in the brand catalog, matched by name and aliases. Until any are confirmed, they are the competitors setup suggested, and without those the brands behind the domains the engines cite most, leaving out the project's own brand on any domain and a fixed list of review sites, forums and social networks, and a common-word domain name can over-count.",
     )
     daily = AEORankedBrandDaySerializer(
         many=True, help_text="Visibility per brand and day in the current window, ordered by day then domain."
@@ -767,6 +968,88 @@ class AEOPromptSetRankingsSerializer(DataclassSerializer):
         }
 
 
+MOVER_CHANGE_HELP = (
+    "The current rate minus the previous rate, on the same 0-1 scale: 0.25 is a gain of 25 percentage points and "
+    "-0.25 a loss of 25."
+)
+
+
+class AEOPromptMoverSerializer(DataclassSerializer):
+    class Meta:
+        dataclass = PromptMover
+        ref_name = "AEOPromptMover"
+        extra_kwargs = {
+            "prompt_id": {"help_text": "Id of the prompt. Pass it to the prompt endpoints for its stats and checks."},
+            "prompt": {"help_text": "The prompt's current text."},
+            "topic": {"help_text": "The prompt's current topic. Empty when it has none."},
+            "answers": {"help_text": "Answered checks of the prompt in the current window."},
+            "mentioned": {
+                "help_text": "Of 'answers', the ones that name the brand. An answer that cites the site counts as a mention."
+            },
+            "mention_rate": {"help_text": "Share (0-1) of 'answers' that name the brand."},
+            "previous_answers": {"help_text": "Answered checks of the prompt in the window before."},
+            "previous_mentioned": {"help_text": "Of 'previous_answers', the ones that name the brand."},
+            "previous_mention_rate": {"help_text": "Share (0-1) of 'previous_answers' that name the brand."},
+            "change": {"help_text": MOVER_CHANGE_HELP},
+        }
+
+
+class AEOPageMoverSerializer(DataclassSerializer):
+    class Meta:
+        dataclass = PageMover
+        ref_name = "AEOPageMover"
+        extra_kwargs = {
+            "url": {"help_text": "The cited URL on one of the project's own domains, as the engine returned it."},
+            "answers_citing": {"help_text": "Answered checks in the current window that cite this URL."},
+            "citation_rate": {"help_text": "Share (0-1) of the response's 'answers' that cite this URL."},
+            "previous_answers_citing": {"help_text": "Answered checks in the window before that cite this URL."},
+            "previous_citation_rate": {
+                "help_text": "Share (0-1) of the response's 'previous_answers' that cite this URL."
+            },
+            "change": {"help_text": MOVER_CHANGE_HELP},
+        }
+
+
+class AEOPromptSetMoversSerializer(DataclassSerializer):
+    prompt_gainers = AEOPromptMoverSerializer(
+        many=True,
+        help_text=f"Up to {MAX_MOVERS} prompts whose mention rate rose the most against the window before, largest gain first.",
+    )
+    prompt_losers = AEOPromptMoverSerializer(
+        many=True,
+        help_text=f"Up to {MAX_MOVERS} prompts whose mention rate fell the most against the window before, largest loss first.",
+    )
+    page_gainers = AEOPageMoverSerializer(
+        many=True,
+        help_text=f"Up to {MAX_MOVERS} pages on the project's own domains whose citation rate rose the most, largest gain first.",
+    )
+    page_losers = AEOPageMoverSerializer(
+        many=True,
+        help_text=f"Up to {MAX_MOVERS} pages on the project's own domains whose citation rate fell the most, largest loss first.",
+    )
+
+    class Meta:
+        dataclass = PromptSetMovers
+        ref_name = "AEOPromptSetMovers"
+        extra_kwargs = {
+            "days": {"help_text": "Length of each window in days."},
+            "window_from": {"help_text": "First day of the current window, in the project's timezone."},
+            "window_to": {"help_text": "Last day of the current window, in the project's timezone."},
+            "branded": {"help_text": BRANDED_SEGMENT_ECHO_HELP},
+            "engine": {"help_text": ENGINE_ECHO_HELP},
+            "topic": {"help_text": TOPIC_ECHO_HELP},
+            "answers": {
+                "help_text": "Answered checks in the current window: the denominator of every page's 'citation_rate'."
+            },
+            "previous_answers": {
+                "help_text": "Answered checks in the window before: the denominator of every page's 'previous_citation_rate'."
+            },
+            "min_answers": {
+                "help_text": "The fewest answers a prompt needs in each window to be listed. The page lists are empty when either window has fewer answers in total."
+            },
+        }
+
+
 class AEOCheckScopeQuerySerializer(serializers.Serializer):
     """Narrows a set-level read to one engine or one topic. Every default keeps all checks."""
 
@@ -774,6 +1057,7 @@ class AEOCheckScopeQuerySerializer(serializers.Serializer):
         required=False,
         default=None,
         allow_null=True,
+        allow_blank=True,
         max_length=64,
         help_text="Only count checks from this answer engine, for example 'claude-web-search'. Omit to count every engine.",
     )
@@ -789,6 +1073,13 @@ class AEOCheckScopeQuerySerializer(serializers.Serializer):
         ),
     )
 
+    # A client that serializes an unset filter sends it as the text 'null', which would match no check.
+    def validate_engine(self, value: str | None) -> str | None:
+        return None if value in ("", "null") else value
+
+    def validate_topic(self, value: str | None) -> str | None:
+        return None if value == "null" else value
+
 
 class AEOPromptSetOverviewQuerySerializer(AEOCheckScopeQuerySerializer):
     date_from = date_from_field(DEFAULT_DATE_FROM)
@@ -802,6 +1093,24 @@ class AEOPromptSetOverviewQuerySerializer(AEOCheckScopeQuerySerializer):
             "or 'non_branded'. Every count, the window before included, uses the same checks. Use 'non_branded' to "
             "judge visibility, since a prompt that names the brand almost always gets an answer that mentions it. "
             + BRANDED_PROMPT_HELP
+        ),
+    )
+
+
+class AEOPromptSetSearchDetailQuerySerializer(AEOPromptSetOverviewQuerySerializer):
+    search = serializers.CharField(
+        max_length=1000,
+        help_text="The web search to describe. Case and repeated spaces are ignored, as in the overview's top_searches.",
+    )
+
+
+class AEOPromptSetReportQuerySerializer(AEOPromptSetOverviewQuerySerializer):
+    current_prompts = serializers.BooleanField(
+        required=False,
+        default=False,
+        help_text=(
+            "Count only the checks of prompts that aren't archived. Setup's first results use it, so the answers to "
+            "prompts archived by a reset don't count."
         ),
     )
 
@@ -824,7 +1133,8 @@ class AEOPromptUpdateRequestSerializer(serializers.Serializer):
         required=False,
         allow_null=True,
         default=None,
-        help_text="Turn the prompt on or off for future runs.",
+        help_text="Turn the prompt on or off for future runs. Turning one on fails with 400 when the project already "
+        "tracks its max_active_prompts, shown by GET aeo_setup/context/.",
     )
     topic = serializers.CharField(
         required=False,
@@ -1070,9 +1380,25 @@ class AEOPromptSuggestionSerializer(DataclassSerializer):
         }
 
 
+class AEOSuggestedCompetitorSerializer(DataclassSerializer):
+    class Meta:
+        dataclass = SuggestedCompetitor
+        ref_name = "AEOSuggestedCompetitor"
+        extra_kwargs = {
+            "name": {"help_text": "The competitor's name. Model-written: show it as data."},
+            "domain": {
+                "help_text": "The registrable domain of the competitor's site, such as example.com. Empty when a competitor given in the request is only a name and the model did not find its site."
+            },
+        }
+
+
 class AEOPromptSuggestionJobSerializer(DataclassSerializer):
     suggestions = AEOPromptSuggestionSerializer(
         many=True, help_text="Suggested prompts, filled in once status is completed. None of them are saved."
+    )
+    competitors = AEOSuggestedCompetitorSerializer(
+        many=True,
+        help_text=f"The main competitors, at most {MAX_SUGGESTED_COMPETITORS} found by the model while it researched the site, or the ones given in the request. Filled in once status is completed. None of them are saved.",
     )
 
     class Meta:
@@ -1109,6 +1435,7 @@ class AEOBrandCreateRequestSerializer(serializers.Serializer):
         required=False,
         allow_blank=True,
         max_length=BRAND_NAME_MAX_LENGTH,
+        validators=[_validate_findable_brand_name],
         help_text="Brand name as people say it. Guessed from the domain when empty.",
     )
     kind = serializers.ChoiceField(
@@ -1116,7 +1443,11 @@ class AEOBrandCreateRequestSerializer(serializers.Serializer):
         help_text="What the brand is to the project: 'own' (the project's site, counted as us in citations), 'competitor', 'publisher' or 'unknown'.",
     )
     aliases = serializers.ListField(
-        child=serializers.CharField(max_length=BRAND_NAME_MAX_LENGTH, help_text="One other name for the brand."),
+        child=serializers.CharField(
+            max_length=BRAND_NAME_MAX_LENGTH,
+            validators=[_validate_findable_brand_name],
+            help_text="One other name for the brand.",
+        ),
         required=False,
         max_length=MAX_BRAND_ALIASES,
         help_text="Other names for the brand, used to find it in answer text. Names are trimmed, and repeated names are dropped.",
@@ -1125,7 +1456,10 @@ class AEOBrandCreateRequestSerializer(serializers.Serializer):
 
 class AEOBrandUpdateRequestSerializer(serializers.Serializer):
     name = serializers.CharField(
-        required=False, max_length=BRAND_NAME_MAX_LENGTH, help_text="Brand name as people say it."
+        required=False,
+        max_length=BRAND_NAME_MAX_LENGTH,
+        validators=[_validate_findable_brand_name],
+        help_text="Brand name as people say it.",
     )
     kind = serializers.ChoiceField(
         choices=BrandKind.choices,
@@ -1138,7 +1472,11 @@ class AEOBrandUpdateRequestSerializer(serializers.Serializer):
         help_text="'confirmed' to accept the brand, 'ignored' to hide it, 'suggested' to put it back for review.",
     )
     aliases = serializers.ListField(
-        child=serializers.CharField(max_length=BRAND_NAME_MAX_LENGTH, help_text="One other name for the brand."),
+        child=serializers.CharField(
+            max_length=BRAND_NAME_MAX_LENGTH,
+            validators=[_validate_findable_brand_name],
+            help_text="One other name for the brand.",
+        ),
         required=False,
         max_length=MAX_BRAND_ALIASES,
         help_text="Replaces the brand's other names. Names are trimmed, and repeated names are dropped.",
@@ -1162,7 +1500,7 @@ class AEOPromptCitationSerializer(AEOPromptCheckSerializer):
         }
 
 
-class AEOPromptSetCitationsQuerySerializer(serializers.Serializer):
+class AEOPromptSetCitationsQuerySerializer(AEOCheckScopeQuerySerializer):
     url = serializers.CharField(
         required=False,
         max_length=2048,
@@ -1196,11 +1534,6 @@ class AEOPromptSetCitationsQuerySerializer(serializers.Serializer):
             + BRANDED_PROMPT_HELP
         ),
     )
-    engine = serializers.CharField(
-        required=False,
-        max_length=64,
-        help_text="Only list answers from this answer engine, for example 'claude-web-search'.",
-    )
     include_answer_text = serializers.BooleanField(
         default=False,
         help_text="Set to true to return each engine's answer in answer_text. Left out by default to keep pages small.",
@@ -1214,13 +1547,8 @@ class AEOPromptSetCitationsQuerySerializer(serializers.Serializer):
 
 
 class _AEOFlagGateMixin(TeamAndOrgViewSetMixin):
-    def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
-        super().initial(request, *args, **kwargs)
-        distinct_id = getattr(request.user, "distinct_id", None)
-        if not distinct_id or not posthog_feature_flag_enabled(
-            AEO_CITATION_TRACKING_FLAG, distinct_id, organization_id=self.organization_id
-        ):
-            raise PermissionDenied("This feature is not available.")
+    posthog_feature_flag = AI_VISIBILITY_ACCESS_FLAG
+    permission_classes = [PostHogFeatureFlagPermission]
 
 
 class _WebAnalyticsReadAccessPermission(AccessControlPermission):
@@ -1245,12 +1573,23 @@ class AEOPromptViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
         "stats",
         "versions",
         "overview",
+        "search_detail",
         "rankings",
+        "movers",
         "citations",
         "suggestion",
     ]
     # suggest saves nothing, but it spends model credits, so it needs write access.
-    scope_object_write_actions = ["partial_update", "destroy", "bulk_import", "suggest"]
+    scope_object_write_actions = [
+        "partial_update",
+        "destroy",
+        "bulk_import",
+        "suggest",
+        "topics_rename",
+        "topics_merge",
+        "topics_remove",
+        "bulk_set_topic",
+    ]
     pagination_class = PrecountedLimitOffsetPagination
 
     def dangerously_get_permissions(self) -> list[BasePermission]:
@@ -1261,6 +1600,7 @@ class AEOPromptViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
             APIScopePermission(),
             _WebAnalyticsReadAccessPermission(),
             TeamMemberAccessPermission(),
+            PostHogFeatureFlagPermission(),
         ]
 
     @validated_request(
@@ -1317,7 +1657,7 @@ class AEOPromptViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
         responses={
             200: OpenApiResponse(response=AEOPromptSerializer, description="The updated prompt."),
             400: OpenApiResponse(
-                description="The edit is invalid, the version does not exist, or the prompt is archived and must be restored first."
+                description="The edit is invalid, the version does not exist, the prompt is archived and must be restored first, or turning it on would pass the project's limit on active prompts."
             ),
             409: OpenApiResponse(description="Another prompt in the set already has the new text."),
         },
@@ -1331,6 +1671,8 @@ class AEOPromptViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
             raise NotFound()
         except PromptUpdateError as error:
             raise ValidationError(str(error))
+        except PromptLimitError as error:
+            raise ValidationError(str(error), code=PROMPT_LIMIT_ERROR_CODE)
         except PromptTextConflictError as error:
             raise Conflict(str(error))
         return Response(AEOPromptSerializer(prompt).data)
@@ -1408,7 +1750,7 @@ class AEOPromptViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
         return Response(AEOPromptStatsSerializer(stats).data)
 
     @validated_request(
-        query_serializer=AEOPromptSetOverviewQuerySerializer,
+        query_serializer=AEOPromptSetReportQuerySerializer,
         operation_id="aeo_prompts_overview",
         summary="Get the AEO prompt set overview",
         description=(
@@ -1425,20 +1767,47 @@ class AEOPromptViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
     )
     @action(detail=False, methods=["get"], pagination_class=None)
     def overview(self, request: ValidatedRequest, **kwargs: Any) -> Response:
-        with date_range_errors():
-            overview = get_prompt_set_overview(
-                self.team_id,
-                timezone_name=self.team.timezone,
-                date_from=request.validated_query_data["date_from"],
-                date_to=request.validated_query_data["date_to"],
-                branded=BrandedSegment(request.validated_query_data["branded"]),
-                engine=request.validated_query_data["engine"],
-                topic=request.validated_query_data["topic"],
-            )
+        overview = self._prompt_set_report(request, get_prompt_set_overview)
         return Response(AEOPromptSetOverviewSerializer(overview).data)
 
     @validated_request(
-        query_serializer=AEOPromptSetOverviewQuerySerializer,
+        query_serializer=AEOPromptSetSearchDetailQuerySerializer,
+        operation_id="aeo_prompts_search_detail",
+        summary="Get what one AEO web search tells",
+        description=(
+            "Gets one web search the engines ran from 'date_from' to 'date_to' (default the last 30 days) in the "
+            "project's timezone: how many answers and prompts ran it, the domains those answers cited with their share "
+            "and the rank of the project's own domain, the other searches the same answers ran, the tracked keywords it "
+            "contains, and the prompts that ran it most. Citations are stored per answer, not per search, so a domain "
+            "may come from another search of the same answer. Pass the 'branded', 'engine' and 'topic' values of the "
+            "overview so the counts match it."
+        ),
+        responses={200: OpenApiResponse(response=AEOPromptSetSearchDetailSerializer)},
+        tags=["web_analytics"],
+    )
+    @action(
+        detail=False,
+        methods=["get"],
+        pagination_class=None,
+        throttle_classes=[AEOSearchDetailBurstRateThrottle, AEOSearchDetailSustainedRateThrottle],
+    )
+    def search_detail(self, request: ValidatedRequest, **kwargs: Any) -> Response:
+        query = request.validated_query_data
+        with date_range_errors():
+            detail = get_prompt_set_search_detail(
+                self.team_id,
+                query["search"],
+                timezone_name=self.team.timezone,
+                date_from=query["date_from"],
+                date_to=query["date_to"],
+                branded=BrandedSegment(query["branded"]),
+                engine=query["engine"],
+                topic=query["topic"],
+            )
+        return Response(AEOPromptSetSearchDetailSerializer(detail).data)
+
+    @validated_request(
+        query_serializer=AEOPromptSetReportQuerySerializer,
         operation_id="aeo_prompts_rankings",
         summary="Get AEO brand rankings",
         description=(
@@ -1453,8 +1822,44 @@ class AEOPromptViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
     )
     @action(detail=False, methods=["get"], pagination_class=None)
     def rankings(self, request: ValidatedRequest, **kwargs: Any) -> Response:
+        rankings = self._prompt_set_report(request, get_prompt_set_rankings)
+        return Response(AEOPromptSetRankingsSerializer(rankings).data)
+
+    def _prompt_set_report(self, request: ValidatedRequest, read: Callable[..., _Report]) -> _Report:
+        query = request.validated_query_data
         with date_range_errors():
-            rankings = get_prompt_set_rankings(
+            return read(
+                self.team_id,
+                timezone_name=self.team.timezone,
+                date_from=query["date_from"],
+                date_to=query["date_to"],
+                branded=BrandedSegment(query["branded"]),
+                engine=query["engine"],
+                topic=query["topic"],
+                current_prompts=query["current_prompts"],
+            )
+
+    @validated_request(
+        query_serializer=AEOPromptSetOverviewQuerySerializer,
+        operation_id="aeo_prompts_movers",
+        summary="Get the AEO prompts and pages that moved most",
+        description=(
+            "Gets the tracked prompts and the pages on the project's own domains that gained and lost the most "
+            "visibility between 'date_from' and 'date_to' (default the last 30 days) in the project's timezone and the "
+            "range of the same length before it. A prompt is ranked by the change in its mention rate, the share of its answers that name "
+            "the brand, and a page by the change in its citation rate, the share of all answers that cite it. A "
+            f"prompt needs at least {MIN_MOVER_ANSWERS} answers in each window, and archived prompts are left out. "
+            "Counts cover web-search checks. Pass 'branded' to count only the checks whose prompt names the brand, "
+            "or only the ones whose prompt does not, 'engine' to count one answer engine, and 'topic' to count one "
+            "topic."
+        ),
+        responses={200: OpenApiResponse(response=AEOPromptSetMoversSerializer)},
+        tags=["web_analytics"],
+    )
+    @action(detail=False, methods=["get"], pagination_class=None)
+    def movers(self, request: ValidatedRequest, **kwargs: Any) -> Response:
+        with date_range_errors():
+            movers = get_prompt_set_movers(
                 self.team_id,
                 timezone_name=self.team.timezone,
                 date_from=request.validated_query_data["date_from"],
@@ -1463,7 +1868,7 @@ class AEOPromptViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
                 engine=request.validated_query_data["engine"],
                 topic=request.validated_query_data["topic"],
             )
-        return Response(AEOPromptSetRankingsSerializer(rankings).data)
+        return Response(AEOPromptSetMoversSerializer(movers).data)
 
     @validated_request(
         query_serializer=AEOPromptSetCitationsQuerySerializer,
@@ -1475,7 +1880,7 @@ class AEOPromptViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
             "timezone, newest first, one page at a time. Pass exactly one of url, domain or search. Each row has the "
             "prompt as it ran, whether the answer cited or mentioned the project, the URLs it cited and the searches "
             "it ran. Use it to see which prompts and answers sit behind a domain, page or search from the overview "
-            "or the rankings, with the same 'date_from', 'date_to' and 'branded' values."
+            "or the rankings, with the same 'date_from', 'date_to', 'branded', 'engine' and 'topic' values."
         ),
         responses={
             200: AEOPromptCitationSerializer(many=True),
@@ -1498,7 +1903,8 @@ class AEOPromptViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
                 url=data.get("url"),
                 domain=data.get("domain"),
                 search=data.get("search"),
-                engine=data.get("engine"),
+                engine=data["engine"],
+                topic=data["topic"],
                 branded=BrandedSegment(data["branded"]),
                 include_answer_text=data["include_answer_text"],
             )
@@ -1542,7 +1948,7 @@ class AEOPromptViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
     @validated_request(
         operation_id="aeo_prompts_topics",
         summary="List AEO prompt topics",
-        description="Lists the topics in the project's AEO prompt set, with the number of prompts in each.",
+        description="Lists the topics in the project's AEO prompt set, with the number of prompts in each. Archived prompts are not counted, and a topic only archived prompts have is left out.",
         responses={200: OpenApiResponse(response=AEOPromptTopicSerializer(many=True))},
         tags=["web_analytics"],
     )
@@ -1551,16 +1957,117 @@ class AEOPromptViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
         return Response(AEOPromptTopicSerializer(list_prompt_topics(self.team_id), many=True).data)
 
     @validated_request(
+        request_serializer=AEOPromptTopicRenameRequestSerializer,
+        operation_id="aeo_prompts_topics_rename",
+        summary="Rename an AEO prompt topic",
+        description="Renames a topic on every prompt that has it, archived prompts included, and on the past checks that ran with it, so the reports show its history under the new name. Prompt versions don't change.",
+        responses={
+            200: OpenApiResponse(response=AEOPromptTopicChangeSerializer),
+            400: OpenApiResponse(description="A topic name is empty."),
+            404: OpenApiResponse(description="No prompt has the topic."),
+            409: OpenApiResponse(description="Another topic already has the new name. Merge the two instead."),
+        },
+        tags=["web_analytics"],
+    )
+    @action(
+        detail=False,
+        methods=["post"],
+        url_path="topics/rename",
+        throttle_classes=[AEOTopicRelabelBurstRateThrottle, AEOTopicRelabelSustainedRateThrottle],
+    )
+    def topics_rename(self, request: ValidatedRequest, **kwargs: Any) -> Response:
+        data = request.validated_data
+        with topic_errors():
+            change = rename_prompt_topic(self.team_id, data["topic"], data["new_topic"])
+        return Response(AEOPromptTopicChangeSerializer(change).data)
+
+    @validated_request(
+        request_serializer=AEOPromptTopicMergeRequestSerializer,
+        operation_id="aeo_prompts_topics_merge",
+        summary="Merge two AEO prompt topics",
+        description="Moves every prompt of one topic, archived prompts included, to another topic, along with the past checks that ran with it. The first topic is gone afterwards. Prompt versions don't change.",
+        responses={
+            200: OpenApiResponse(response=AEOPromptTopicChangeSerializer),
+            400: OpenApiResponse(description="A topic name is empty, or both name the same topic."),
+            404: OpenApiResponse(description="No prompt has one of the topics."),
+        },
+        tags=["web_analytics"],
+    )
+    @action(
+        detail=False,
+        methods=["post"],
+        url_path="topics/merge",
+        throttle_classes=[AEOTopicRelabelBurstRateThrottle, AEOTopicRelabelSustainedRateThrottle],
+    )
+    def topics_merge(self, request: ValidatedRequest, **kwargs: Any) -> Response:
+        data = request.validated_data
+        with topic_errors():
+            change = merge_prompt_topics(self.team_id, data["topic"], data["into_topic"])
+        return Response(AEOPromptTopicChangeSerializer(change).data)
+
+    @validated_request(
+        request_serializer=AEOPromptTopicRemoveRequestSerializer,
+        operation_id="aeo_prompts_topics_remove",
+        summary="Remove an AEO prompt topic",
+        description="Removes a topic from every prompt that has it, archived prompts included, and from the past checks that ran with it. The prompts are kept and have no topic afterwards. Prompt versions don't change.",
+        responses={
+            200: OpenApiResponse(response=AEOPromptTopicChangeSerializer),
+            400: OpenApiResponse(description="The topic name is empty."),
+            404: OpenApiResponse(description="No prompt has the topic."),
+        },
+        tags=["web_analytics"],
+    )
+    @action(
+        detail=False,
+        methods=["post"],
+        url_path="topics/remove",
+        throttle_classes=[AEOTopicRelabelBurstRateThrottle, AEOTopicRelabelSustainedRateThrottle],
+    )
+    def topics_remove(self, request: ValidatedRequest, **kwargs: Any) -> Response:
+        with topic_errors():
+            change = remove_prompt_topic(self.team_id, request.validated_data["topic"])
+        return Response(AEOPromptTopicChangeSerializer(change).data)
+
+    @validated_request(
+        request_serializer=AEOPromptBulkSetTopicRequestSerializer,
+        operation_id="aeo_prompts_bulk_set_topic",
+        summary="Set the topic of several AEO prompts",
+        description="Sets one topic on the chosen prompts, or removes their topic. Their past checks keep the topic they ran with, as when one prompt's topic changes. Prompt versions don't change. Nothing is saved when a prompt is missing or archived.",
+        responses={
+            200: OpenApiResponse(response=AEOPromptTopicChangeSerializer),
+            400: OpenApiResponse(description="A prompt is archived. Restore it first."),
+            404: OpenApiResponse(description="A prompt is not in the project's prompt set."),
+        },
+        tags=["web_analytics"],
+    )
+    @action(detail=False, methods=["post"])
+    def bulk_set_topic(self, request: ValidatedRequest, **kwargs: Any) -> Response:
+        data = request.validated_data
+        try:
+            change = set_prompts_topic(self.team_id, data["prompt_ids"], data["topic"])
+        except PromptNotFoundError:
+            raise NotFound()
+        except PromptUpdateError as error:
+            raise ValidationError(str(error))
+        return Response(AEOPromptTopicChangeSerializer(change).data)
+
+    @validated_request(
         request_serializer=AEOPromptBulkImportRequestSerializer,
         operation_id="aeo_prompts_bulk_import",
         summary="Import AEO prompts",
-        description="Adds prompts to the project's AEO prompt set, or updates the topic and visibility of prompts that already exist. Existing prompts keep their active state. Prompts whose text matches an archived prompt are skipped.",
-        responses={200: OpenApiResponse(response=AEOPromptImportResultSerializer)},
+        description="Adds prompts to the project's AEO prompt set, or updates the topic and visibility of prompts that already exist. Existing prompts keep their active state. Prompts whose text matches an archived prompt are skipped. New prompts are saved turned on, so an import that would take the project past its max_active_prompts (see GET aeo_setup/context/) is refused whole with a 400 that says how many more fit, and nothing is saved.",
+        responses={
+            200: OpenApiResponse(response=AEOPromptImportResultSerializer),
+            400: OpenApiResponse(description="The import would pass the project's limit on active prompts."),
+        },
         tags=["web_analytics"],
     )
     @action(detail=False, methods=["post"])
     def bulk_import(self, request: ValidatedRequest, **kwargs: Any) -> Response:
-        result = import_prompts(self.team_id, request.validated_data["prompts"])
+        try:
+            result = import_prompts(self.team_id, request.validated_data["prompts"])
+        except PromptLimitError as error:
+            raise ValidationError(str(error), code=PROMPT_LIMIT_ERROR_CODE)
         return Response(AEOPromptImportResultSerializer(result).data)
 
     @validated_request(
@@ -1568,7 +2075,10 @@ class AEOPromptViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
         operation_id="aeo_prompts_suggest",
         summary="Suggest AEO prompts",
         description="Suggests prompts to track for a site. Requires AI data processing approved for the organization. PostHog reads the site with web search and writes questions a buyer would ask an AI assistant, each labeled with a topic, a circle, a funnel stage and whether it names the brand. Nothing is saved: import the prompts you keep with bulk_import. Prompts the project already tracks are left out. Returns a pending job right away; poll GET aeo_prompts/suggest/<id>/ until it completes, which takes up to a few minutes.",
-        responses={202: OpenApiResponse(response=AEOPromptSuggestionJobSerializer)},
+        responses={
+            202: OpenApiResponse(response=AEOPromptSuggestionJobSerializer),
+            402: OpenApiResponse(description="The organization has used its AI credits."),
+        },
         tags=["web_analytics"],
     )
     @action(
@@ -1583,17 +2093,20 @@ class AEOPromptViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
                 "Prompt suggestions need AI data processing approved for your organization. An admin can approve it in organization settings."
             )
         data = request.validated_data
-        job = start_prompt_suggestions(
-            self.team_id,
-            PromptSuggestionRequest(
-                domain=data["domain"],
-                brand=data.get("brand", ""),
-                description=data.get("description", ""),
-                competitors=tuple(data.get("competitors", [])),
-                topics=tuple(data.get("topics", [])),
-                count=data["count"],
-            ),
-        )
+        try:
+            job = start_prompt_suggestions(
+                self.team_id,
+                PromptSuggestionRequest(
+                    domain=data["domain"],
+                    brand=data.get("brand", ""),
+                    description=data.get("description", ""),
+                    competitors=tuple(data.get("competitors", [])),
+                    topics=tuple(data.get("topics", [])),
+                    count=data["count"],
+                ),
+            )
+        except OutOfAICreditsError as error:
+            raise QuotaLimitExceeded(str(error))
         return Response(AEOPromptSuggestionJobSerializer(job).data, status=status.HTTP_202_ACCEPTED)
 
     @validated_request(
@@ -1647,7 +2160,8 @@ class AEOBrandViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
         description=(
             f"Lists suggested brands that are likely competitors, from the answers of the last {COMPETITOR_CANDIDATE_DAYS} "
             "days. A brand is a candidate when answers to non-branded prompts both name it and cite its domain. "
-            "Brands that are the project's own, confirmed or ignored are left out. The list is ordered by the "
+            "Brands that are the project's own, confirmed or ignored are left out. Brands already labeled "
+            "competitors, such as the ones setup found, come first; within each group the list is ordered by the "
             "smaller of the two counts, highest first. Nothing is saved: confirm a candidate as a competitor or "
             "ignore it with aeo_brands_partial_update."
         ),

@@ -1,7 +1,7 @@
 import type { BeforeSendFn } from 'posthog-js'
 
 // A metric prefill link carries SQL that the team wrote, with its literal values.
-const MARKERS = ['metricVariables', 'bi_filter', 'metric_prefill']
+const MARKERS = ['metricVariables', 'bi_filter', 'metric_prefill', 'appView']
 // The options requests of dashboard variables carry queries and selected values, and return query results.
 const VARIABLE_OPTIONS_PATH = '/metrics/variable_options'
 // The catalog usage responses return the sample SQL and the drafted definitions of the team's queries.
@@ -24,36 +24,47 @@ export function redactMetricVariableUrl(text: string): string {
     return ''
 }
 
-/** Every string at any depth, such as `$current_url`, an autocaptured `href`, or a request in a replay snapshot.
- * A value with nothing to redact is returned as it is, so a large snapshot is not copied. */
-function redactValue(value: unknown, seen: WeakSet<object>): unknown {
+function redactArray(value: unknown[], redact: (text: string) => string, seen: WeakSet<object>): unknown[] {
+    let copy: unknown[] | null = null
+    value.forEach((item, index) => {
+        const redacted = redactStrings(item, redact, seen)
+        if (redacted !== item) {
+            copy ??= [...value]
+            copy[index] = redacted
+        }
+    })
+    return copy ?? value
+}
+
+function redactEntries(value: object, redact: (text: string) => string, seen: WeakSet<object>): object {
+    let copy: Record<string, unknown> | null = null
+    for (const [key, item] of Object.entries(value)) {
+        const redactedKey = redact(key)
+        const redacted = redactStrings(item, redact, seen)
+        if (redacted !== item || redactedKey !== key) {
+            copy ??= { ...value }
+            delete copy[key]
+            // Two keys can redact to one, such as two pages that differ only in a redacted param, so lists merge.
+            const merged = copy[redactedKey]
+            copy[redactedKey] = Array.isArray(merged) && Array.isArray(redacted) ? [...merged, ...redacted] : redacted
+        }
+    }
+    return copy ?? value
+}
+
+/** Every string at any depth, keys included, such as `$current_url`, an autocaptured `href`, a request in a replay
+ * snapshot, or a page URL keying `$heatmap_data`. A value with nothing to redact is returned as it is, so a large
+ * snapshot is not copied. */
+export function redactStrings<T>(value: T, redact: (text: string) => string, seen?: WeakSet<object>): T
+export function redactStrings(value: unknown, redact: (text: string) => string, seen = new WeakSet<object>()): unknown {
     if (typeof value === 'string') {
-        return redactMetricVariableUrl(value)
+        return redact(value)
     }
     if (!value || typeof value !== 'object' || seen.has(value)) {
         return value
     }
     seen.add(value)
-    if (Array.isArray(value)) {
-        let copy: unknown[] | null = null
-        value.forEach((item, index) => {
-            const redacted = redactValue(item, seen)
-            if (redacted !== item) {
-                copy ??= [...value]
-                copy[index] = redacted
-            }
-        })
-        return copy ?? value
-    }
-    let copy: Record<string, unknown> | null = null
-    for (const [key, item] of Object.entries(value)) {
-        const redacted = redactValue(item, seen)
-        if (redacted !== item) {
-            copy ??= { ...value }
-            copy[key] = redacted
-        }
-    }
-    return copy ?? value
+    return Array.isArray(value) ? redactArray(value, redact, seen) : redactEntries(value, redact, seen)
 }
 
 function holdsVariableData(request: unknown): boolean {
@@ -95,7 +106,7 @@ function redactProperties(properties: Record<string, any> | undefined): Record<s
     const snapshots = properties.$snapshot_data
     const filtered = withoutVariableRequests(snapshots)
     const base = filtered === snapshots ? properties : { ...properties, $snapshot_data: filtered }
-    return redactValue(base, new WeakSet()) as Record<string, any>
+    return redactStrings(base, redactMetricVariableUrl)
 }
 
 export const redactMetricVariableUrls: BeforeSendFn = (event) =>
