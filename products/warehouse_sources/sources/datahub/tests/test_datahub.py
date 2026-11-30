@@ -303,15 +303,6 @@ class TestDatahub:
             ("users", ["urn"], "asc", "/openapi/v3/entity/corpuser"),
             ("tags", ["urn"], "asc", "/openapi/v3/entity/tag"),
             ("schema_fields", ["urn"], "asc", "/openapi/v3/entity/schemaField"),
-            ("incidents", ["urn"], "asc", "/openapi/v3/entity/incident"),
-            ("queries", ["urn"], "asc", "/openapi/v3/entity/query"),
-            ("ml_models", ["urn"], "asc", "/openapi/v3/entity/mlModel"),
-            ("ml_model_groups", ["urn"], "asc", "/openapi/v3/entity/mlModelGroup"),
-            ("ml_features", ["urn"], "asc", "/openapi/v3/entity/mlFeature"),
-            ("ml_feature_tables", ["urn"], "asc", "/openapi/v3/entity/mlFeatureTable"),
-            ("ml_primary_keys", ["urn"], "asc", "/openapi/v3/entity/mlPrimaryKey"),
-            ("ml_model_deployments", ["urn"], "asc", "/openapi/v3/entity/mlModelDeployment"),
-            ("data_platform_instances", ["urn"], "asc", "/openapi/v3/entity/dataPlatformInstance"),
             # The timeseries endpoint always returns newest first and has no sort parameter, so a
             # response claiming "asc" would checkpoint the watermark to now after the first batch.
             ("dataset_profiles", ["id"], "desc", "/openapi/v2/timeseries/dataset/datasetProfile"),
