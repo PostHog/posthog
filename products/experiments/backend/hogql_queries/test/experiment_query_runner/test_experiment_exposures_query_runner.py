@@ -244,7 +244,8 @@ class TestExperimentExposuresQueryRunner(ExperimentQueryRunnerBaseTest):
             job_inputs={},
         )
         query = self._warehouse_native_query(str(connection.id))
-        assert query.exposure_criteria is not None and query.exposure_criteria.exposure_config is not None
+        assert query.exposure_criteria is not None
+        assert isinstance(query.exposure_criteria.exposure_config, ExperimentWarehouseNativeExposureConfig)
         customer_query = query.exposure_criteria.exposure_config.query
 
         def fail_on_the_customers_line(**kwargs: Any) -> None:

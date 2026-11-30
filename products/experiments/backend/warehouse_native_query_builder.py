@@ -15,6 +15,8 @@ from posthog.hogql.direct_sql.bigquery_adapter import ensure_read_only_raw_bigqu
 from posthog.hogql.direct_sql.raw_sql import nestable_direct_statement
 from posthog.hogql.errors import ExposedHogQLError, InternalHogQLError
 
+from posthog.dataclasses import frozen
+
 from products.experiments.backend.hogql_queries import MULTIPLE_VARIANT_KEY
 from products.experiments.backend.hogql_queries.experiment_metric_values import get_conversion_window_seconds
 
@@ -25,6 +27,15 @@ _PLAIN_COLUMN_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _STATEMENT_POSITION = re.compile(r"at \[(\d+):(\d+)\]")
 # The BigQuery client appends the error's reason, location and message to the message, so the message reads twice.
 _CLIENT_ERROR_DETAILS = re.compile(r";\s*reason: .*$", re.DOTALL)
+
+
+@frozen
+class _EmbeddedQuery:
+    """A customer's query as it sits in a statement: the label the errors call it by, and its first and last line."""
+
+    label: str
+    first_line: int
+    last_line: int
 
 
 def _source_cte(name: str, query: str, label: str) -> str:
@@ -363,31 +374,33 @@ ORDER BY 3 DESC"""
         position in the message points into the statement, which they never see, so it becomes a position in their
         query. A position outside their queries says so, because then the statement itself is wrong."""
         message = _CLIENT_ERROR_DETAILS.sub("", message).strip()
-        spans = self._embedded_query_lines(statement)
+        queries = self._embedded_queries(statement)
 
         def in_customer_query(match: re.Match[str]) -> str:
             line, column = int(match.group(1)), int(match.group(2))
-            for label, first_line, last_line in spans:
-                if first_line <= line <= last_line:
+            for query in queries:
+                if query.first_line <= line <= query.last_line:
                     # A customer's query starts on its own line, without indentation, so the column holds.
-                    return f"at [{line - first_line + 1}:{column}] of the {label}"
+                    return f"at [{line - query.first_line + 1}:{column}] of the {query.label}"
             return f"{match.group(0)} of the statement PostHog built around your queries"
 
         return _STATEMENT_POSITION.sub(in_customer_query, message)
 
-    def _embedded_query_lines(self, statement: str) -> list[tuple[str, int, int]]:
-        """The first and last line of each customer query in the statement, by the label the errors use."""
+    def _embedded_queries(self, statement: str) -> list[_EmbeddedQuery]:
+        """Where each customer query sits in the statement, by the label the errors use."""
         queries = [("exposure query", self.exposure.query)]
         queries.extend((f"{name} query", source.query) for name, source in self._sources.items())
-        lines: list[tuple[str, int, int]] = []
+        embedded_queries: list[_EmbeddedQuery] = []
         for label, query in queries:
             embedded = nestable_direct_statement(ensure_read_only_raw_bigquery_statement(query), dialect="bigquery")
             start = statement.find(embedded)
             if start < 0:
                 continue
             first_line = statement.count("\n", 0, start) + 1
-            lines.append((label, first_line, first_line + embedded.count("\n")))
-        return lines
+            embedded_queries.append(
+                _EmbeddedQuery(label=label, first_line=first_line, last_line=first_line + embedded.count("\n"))
+            )
+        return embedded_queries
 
     def build(self) -> str:
         if self.metric is None:
