@@ -524,7 +524,9 @@ export const hogFunctionTestLogic = kea<hogFunctionTestLogicType>([
                     actions.setTestResult(res)
                 } catch (e: any) {
                     if (e?.data?.type === 'validation_error') {
-                        lemonToast.error(`Testing failed: ${e.detail}`)
+                        lemonToast.error(`Testing failed: ${e.detail}`, {
+                            capturedMessage: 'Hog function test failed: validation error',
+                        })
                         return
                     }
                     lemonToast.error(`An unexpected server error occurred while testing the function: ${e}`)
