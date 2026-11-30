@@ -286,7 +286,8 @@ class _NamedStringsField(serializers.Field):
             raise serializers.ValidationError(f"PostHog can't send these {self.noun}s.", code=self.code)
         for name, value in data.items():
             if not isinstance(value, str) or not _encodes_as_utf8(value) or not self.entry_allowed(name, value):
-                raise serializers.ValidationError(f"PostHog can't send the `{name[:80]}` {self.noun}.", code=self.code)
+                named = f"the `{name[:80]}` {self.noun}" if _encodes_as_utf8(name) else f"this {self.noun}"
+                raise serializers.ValidationError(f"PostHog can't send {named}.", code=self.code)
         return dict(data)
 
     def to_representation(self, value: dict[str, str]) -> dict[str, str]:

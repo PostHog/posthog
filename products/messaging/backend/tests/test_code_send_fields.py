@@ -82,6 +82,13 @@ def _refusal_code(fields: dict[str, Any], *path: str | int) -> str:
 
 
 class TestCodeSendFieldRefusals(SimpleTestCase):
+    def test_refuses_a_header_name_no_response_can_encode_without_echoing_it(self) -> None:
+        serializer = _code_send({"headers": {"X-\ud800": "a"}})
+
+        assert not serializer.is_valid()
+        assert serializer.errors["headers"][0].code == "invalid_header"
+        str(serializer.errors["headers"][0]).encode()
+
     def test_refuses_headers_sent_as_a_form_field(self) -> None:
         form = QueryDict(mutable=True)
         form.update({"to": "user@example.com", "template_key": "welcome", "subject": "Hi", "text": "Hi"})
