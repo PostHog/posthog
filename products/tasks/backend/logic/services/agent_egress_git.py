@@ -53,6 +53,36 @@ class GitGrantUnavailable(RuntimeError):
     pass
 
 
+class GitReadGrant(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    credentials: tuple[GitReadCredential, ...] = Field(min_length=1, max_length=10, repr=False)
+
+    @field_validator("credentials")
+    @classmethod
+    def unique_repositories(cls, value: tuple[GitReadCredential, ...]) -> tuple[GitReadCredential, ...]:
+        if len({credential.repository for credential in value}) != len(value):
+            raise ValueError("Git grant repositories must be unique")
+        return tuple(sorted(value, key=lambda credential: credential.repository))
+
+    def payload(self) -> dict[str, object]:
+        credentials: list[dict[str, object]] = [
+            {
+                "repository": credential.repository,
+                "token": credential.token.get_secret_value(),
+                "expires_at": credential.expires_at.isoformat(),
+            }
+            for credential in self.credentials
+        ]
+        return credentials[0] if len(credentials) == 1 else {"credentials": credentials}
+
+    @classmethod
+    def from_payload(cls, payload: object) -> "GitReadGrant":
+        if isinstance(payload, dict) and "repository" in payload:
+            return cls(credentials=(GitReadCredential.model_validate(payload),))
+        return cls.model_validate(payload)
+
+
 class AgentEgressGitGrants:
     def __init__(self, *, region: str) -> None:
         self.registry = AgentEgressRegistry(region=region)
@@ -67,19 +97,38 @@ class AgentEgressGitGrants:
         version: UUID,
         previous_version: UUID | None,
     ) -> None:
+        self.publish_repositories(
+            team_id=team_id,
+            run_id=run_id,
+            execution_id=execution_id,
+            credentials=(credential,),
+            version=version,
+            previous_version=previous_version,
+        )
+
+    def publish_repositories(
+        self,
+        *,
+        team_id: int,
+        run_id: UUID,
+        execution_id: UUID,
+        credentials: tuple[GitReadCredential, ...],
+        version: UUID,
+        previous_version: UUID | None,
+    ) -> None:
+        try:
+            grant = GitReadGrant(credentials=credentials)
+        except ValidationError:
+            raise GitGrantInvalidCredential("Invalid Git repository grant") from None
         with transaction.atomic():
             TaskRun.objects.select_for_update().get(id=run_id, team_id=team_id)
             registration = self.registry.lookup(team_id=team_id, run_id=run_id, execution_id=execution_id)
             if registration is None:
                 raise ValueError("Execution registration is not active")
             now = timezone.now()
-            if not now < credential.expires_at <= now + timedelta(hours=1):
+            if any(not now < credential.expires_at <= now + timedelta(hours=1) for credential in grant.credentials):
                 raise GitGrantInvalidCredential("Git credential must expire within one hour")
-            payload = {
-                "repository": credential.repository,
-                "token": credential.token.get_secret_value(),
-                "expires_at": credential.expires_at.isoformat(),
-            }
+            payload = grant.payload()
             if registration.git_read_grant_version == version:
                 if registration.git_read_grant != payload:
                     raise GitGrantConflict("Git grant version cannot be reused")
@@ -106,12 +155,13 @@ class AgentEgressGitGrants:
             return None
         version, payload = stored
         try:
-            credential = GitReadCredential.model_validate(payload)
+            grant = GitReadGrant.from_payload(payload)
         except ValidationError:
             raise GitGrantUnavailable("Git grant is unreadable") from None
+        credential = next((credential for credential in grant.credentials if credential.repository == repository), None)
         if (
             version is None
-            or credential.repository != repository
+            or credential is None
             or credential.expires_at <= timezone.now()
             or registration.lease_expires_at <= timezone.now()
         ):
