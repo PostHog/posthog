@@ -64237,6 +64237,10 @@
                 "role_at_organization": {
                     "type": ["string", "null"]
                 },
+                "type": {
+                    "enum": ["human", "service_account"],
+                    "type": "string"
+                },
                 "uuid": {
                     "type": "string"
                 }
