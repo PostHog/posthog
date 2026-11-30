@@ -284,6 +284,22 @@ describe('InstructionsFormatter prompt snapshots', () => {
         }
     )
 
+    it.each([
+        [true, 'load the answering-privacy-questions skill first and follow it.'],
+        [false, 'load the answering-privacy-questions skill if you have it, else cite posthog.com docs.'],
+    ])('routes privacy questions in single-exec instructions by skill availability (skills %s)', (skills, route) => {
+        const state = {
+            allTools: [],
+            useSingleExec: true,
+            clientProfile: new MCPClientProfile({ vendorClient: 'ClaudeAI', userAgent: 'Claude-User' }),
+            toolFeatureFlags: { [MCP_EXEC_SKILLS_FEATURE_FLAG]: skills },
+            requestContext: { mcpConsumer: undefined },
+            sessionContext: null,
+        } as unknown as ResolvedState
+
+        expect(new InstructionsBuilder('').build(state)).toContain(route)
+    })
+
     it('names the split dispatchers, not the unlisted exec, in split instructions', () => {
         const rendered = new InstructionsFormatter().buildExecInstructions({ ...STATIC_CTX, splitWrites: true })
         const toolLines = rendered.split('\n').filter((line) => / – /.test(line))

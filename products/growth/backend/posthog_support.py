@@ -45,6 +45,7 @@ from products.growth.backend.posthog_support_widget import (
     SentSupportTicket,
     SupportTicketNotSent,
     SupportTicketOutcomeUnknown,
+    SupportTicketThrottled,
     resolve_support_widget_target,
 )
 
@@ -211,6 +212,7 @@ class SupportDraftStore:
     def __init__(self, user_id: int, team_id: int) -> None:
         self._user_id = user_id
         self._owner = f"{user_id}:{team_id}"
+        self._user_id = user_id
         self._cache = caches["posthog_support_drafts"]
 
     def create(
@@ -262,6 +264,20 @@ class SupportDraftStore:
         self._cache.add(self._attempts_key(draft_id), 0, DRAFT_TTL_SECONDS)
         return self._cache.incr(self._attempts_key(draft_id))
 
+    def refund_send_attempt(self, draft_id: str) -> None:
+        try:
+            self._cache.decr(self._attempts_key(draft_id))
+        except ValueError:
+            pass
+
+    def throttle(self, wait_seconds: int) -> None:
+        self._cache.set(self._throttled_until_key(), int(time.time()) + wait_seconds, wait_seconds)
+
+    def throttled_for(self) -> int | None:
+        until = self._cache.get(self._throttled_until_key())
+        remaining = until - int(time.time()) if until is not None else 0
+        return remaining if remaining > 0 else None
+
     def send_started(self, draft_id: str) -> bool:
         return self._cache.get(self._sending_key(draft_id)) is not None
 
@@ -304,6 +320,10 @@ class SupportDraftStore:
     def _sending_key(self, draft_id: str) -> str:
         return f"posthog_support_draft_sending:{self._owner}:{draft_id}"
 
+    def _throttled_until_key(self) -> str:
+        # The widget throttles every draft through one shared bucket, so a new draft must not skip the wait.
+        return f"posthog_support_throttled_until:{self._user_id}"
+
     def _sent_key(self, draft_id: str) -> str:
         return f"posthog_support_draft_sent:{self._owner}:{draft_id}"
 
@@ -325,6 +345,7 @@ class SendOutcome:
     ticket: SentSupportTicket | None = None
     failure: SendFailure | None = None
     replayed: bool = False
+    retry_after_seconds: int | None = None
 
 
 def _membership_level(team: Team, user: User) -> OrganizationMembership.Level | None:
@@ -384,6 +405,8 @@ def send_draft(user: User, team: Team, draft_id: str) -> SendOutcome:
     def failed(failure: SendFailure) -> SendOutcome:
         return SendOutcome(draft=draft, failure=failure)
 
+    if (wait := store.throttled_for()) is not None:
+        return SendOutcome(draft=draft, failure=SendFailure.THROTTLED, retry_after_seconds=wait)
     if store.send_started(draft_id):
         return failed(SendFailure.ALREADY_SENDING)
     if store.count_send_attempt(draft_id) > MAX_SEND_ATTEMPTS:
@@ -401,6 +424,14 @@ def send_draft(user: User, team: Team, draft_id: str) -> SendOutcome:
         client = PostHogSupportWidgetClient(resolve_support_widget_target())
         ticket = client.send_ticket(
             user, draft.outgoing_message(team, membership_level), via_mcp=draft.drafted_via == DraftedVia.MCP
+        )
+    except SupportTicketThrottled as throttled:
+        # The widget refused it before creating a ticket, so the wait must not use up the draft's attempts.
+        store.cancel_send(draft_id)
+        store.refund_send_attempt(draft_id)
+        store.throttle(throttled.retry_after_seconds)
+        return SendOutcome(
+            draft=draft, failure=SendFailure.THROTTLED, retry_after_seconds=throttled.retry_after_seconds
         )
     except SupportTicketNotSent:
         store.cancel_send(draft_id)

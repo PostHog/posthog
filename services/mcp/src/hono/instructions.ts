@@ -101,7 +101,11 @@ export class InstructionsBuilder {
 
         const ctx = this.buildContext(state)
         if (state.useSingleExec) {
-            return this.formatter.buildExecInstructions({ ...ctx, splitWrites: state.splitWrites })
+            return this.formatter.buildExecInstructions({
+                ...ctx,
+                splitWrites: state.splitWrites,
+                learnToolEnabled: this.execSkillsEnabled(state),
+            })
         }
         return this.formatter.buildToolsInstructions({ ...ctx, learnToolEnabled: this.isLearnToolEnabled(state) })
     }

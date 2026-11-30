@@ -24,7 +24,12 @@ from posthog.models.team import Team
 from posthog.models.user import User
 
 from products.conversations.backend.models import Ticket
-from products.growth.backend.facade.posthog_support_types import SUPPORT_PANEL_URL, TicketPermission, TicketTopic
+from products.growth.backend.facade.posthog_support_types import (
+    MAX_SEND_ATTEMPTS,
+    SUPPORT_PANEL_URL,
+    TicketPermission,
+    TicketTopic,
+)
 from products.growth.backend.posthog_support import SupportDraftStore, check_ticket_permission, get_support_plan
 from products.growth.backend.presentation.views.posthog_support import PostHogSupportDraftCreateSerializer
 
@@ -590,6 +595,51 @@ class TestPostHogSupportSend(APIBaseTest):
         assert statuses == [424, 424, 424, 424, 409]
         assert calls == 4
         assert other.status_code == 424
+
+    @parameterized.expand(
+        [
+            ("with_a_wait", {"Retry-After": "30"}, 30, "Wait 30 seconds, then send this draft again."),
+            ("without_a_wait", {}, 60, "Wait 60 seconds, then send this draft again."),
+            ("http_date", {"Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT"}, 60, "Wait 60 seconds"),
+            ("too_many_digits", {"Retry-After": "9" * 5000}, 60, "Wait 60 seconds"),
+            ("over_an_hour", {"Retry-After": "99999"}, 3600, "Wait about 60 minutes"),
+            (
+                "minutes",
+                {"Retry-After": "2400"},
+                2400,
+                f"Wait about 40 minutes, then send this draft again, or the person can ask in the support panel at {SUPPORT_PANEL_URL}.",
+            ),
+        ]
+    )
+    def test_a_throttled_send_costs_no_attempt_and_passes_on_the_wait(
+        self, _name: str, widget_headers: dict[str, str], retry_after: int, next_step: str
+    ) -> None:
+        draft = self._create_draft()
+        send = f"{self.base}/drafts/{draft['id']}/send/"
+        send_another = f"{self.base}/drafts/{self._create_draft()['id']}/send/"
+
+        with responses.RequestsMock() as widget, time_machine.travel(timezone.now(), tick=False) as clock:
+            for _ in range(MAX_SEND_ATTEMPTS + 1):
+                widget.add(
+                    responses.POST,
+                    WIDGET_URL,
+                    status=429,
+                    headers=widget_headers,
+                    json={"detail": "Request was throttled."},
+                )
+            widget.add(responses.POST, WIDGET_URL, json={"ticket_id": TICKET_ID})
+            throttled = []
+            for _ in range(MAX_SEND_ATTEMPTS + 1):
+                throttled += [self.client.post(send), self.client.post(send_another)]
+                clock.shift(timedelta(seconds=retry_after))
+            sent = self.client.post(send)
+            widget_sends = [call for call in widget.calls if call.request.method == "POST"]
+
+        assert [response.status_code for response in throttled] == [429] * 2 * (MAX_SEND_ATTEMPTS + 1)
+        assert {response.headers["Retry-After"] for response in throttled} == {str(retry_after)}
+        assert all(next_step in response.json()["detail"] for response in throttled)
+        assert len(widget_sends) == MAX_SEND_ATTEMPTS + 2
+        assert (sent.status_code, sent.json()["ticket_id"]) == (200, TICKET_ID)
 
     def test_a_draft_on_an_unknown_plan_goes_to_the_support_panel(self) -> None:
         self.organization.created_at = timezone.now() - timedelta(days=200)

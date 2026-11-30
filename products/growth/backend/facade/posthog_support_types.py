@@ -77,6 +77,7 @@ class SendFailure(StrEnum):
     PLAN_UNKNOWN = "plan_unknown"
     NEEDS_ORG_ADMIN = "needs_org_admin"
     NOT_SENT = "not_sent"
+    THROTTLED = "throttled"
     OUTCOME_UNKNOWN = "outcome_unknown"
 
 

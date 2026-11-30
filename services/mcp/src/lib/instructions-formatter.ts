@@ -109,6 +109,10 @@ export interface InstructionsContext {
     splitWrites?: boolean | undefined
 }
 
+const PRIVACY_SKILL_ROUTE = 'load the answering-privacy-questions skill first and follow it.'
+const PRIVACY_COMPACT_FALLBACK_ROUTE =
+    'load the answering-privacy-questions skill if you have it, else cite posthog.com docs.'
+
 const REPLAY_VISION_TOOLS = ['vision-scanners-inline-scan', 'vision-requests-create', 'vision-requests-get']
 const REPLAY_VISION =
     'To learn what happened inside session recordings (what users did, saw, or struggled with), use Replay Vision instead of SQL over the replay tables. Call `vision-scanners-inline-scan` with `session_ids` and a `prompt` for sessions you already have, or `vision-requests-create` for up to 200 sessions and read the result with `vision-requests-get`. SQL over `session_replay_events` returns recording metadata only, such as duration, URLs and event counts; use it to find candidate sessions.'
@@ -380,13 +384,29 @@ export class InstructionsFormatter {
                 ...envContextSections(ctx),
                 URL_PATTERNS,
                 AGENT_FEEDBACK,
-                PRIVACY_QUESTIONS,
+                this.privacyQuestionsSection(ctx),
                 FEATURE_AVAILABILITY,
                 EXAMPLES,
             ],
             ctx,
             { compact: false }
         )
+    }
+
+    private privacyQuestionsSection(ctx: InstructionsContext, { compact = false } = {}): string {
+        if (ctx.learnToolEnabled) {
+            return formatPrompt(PRIVACY_QUESTIONS, { privacy_route: PRIVACY_SKILL_ROUTE })
+        }
+        // Plugin and PostHog Code clients bundle the skill without the `learn` tool, so it stays an option.
+        if (compact) {
+            return formatPrompt(PRIVACY_QUESTIONS, { privacy_route: PRIVACY_COMPACT_FALLBACK_ROUTE })
+        }
+        const factsStep = ctx.tools?.some(({ name }) => name === 'organization-privacy-facts-get')
+            ? " Call the `organization-privacy-facts-get` tool for the organization's own settings."
+            : ''
+        return formatPrompt(PRIVACY_QUESTIONS, {
+            privacy_route: `load the answering-privacy-questions skill first if you have it, and follow it. Otherwise, open the latest posthog.com docs pages and cite each one.${factsStep}`,
+        })
     }
 
     /** Build the compact `instructions` payload for single-exec clients. Everything
@@ -403,7 +423,7 @@ export class InstructionsFormatter {
      *  overshoots, because `formatPrompt` trims the trailing separator the real payload
      *  keeps.) Enforced by the budget test in `instructions-formatter-snapshot.test.ts`. */
     buildExecInstructions(ctx: InstructionsContext): string {
-        const sections = [COMPACT_INSTRUCTIONS, PRIVACY_QUESTIONS]
+        const sections = [COMPACT_INSTRUCTIONS, this.privacyQuestionsSection(ctx, { compact: true })]
         const rendered = this.compose(sections, ctx, { compact: true })
         const overflow = rendered.length - MCP_INSTRUCTIONS_CHAR_BUDGET
         if (overflow <= 0) {

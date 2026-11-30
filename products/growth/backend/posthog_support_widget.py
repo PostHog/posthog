@@ -25,12 +25,22 @@ WIDGET_TICKETS_PATH = "/api/conversations/v1/widget/tickets"
 WIDGET_TICKETS_LOOKUP_LIMIT = 10
 WIDGET_REQUEST_TIMEOUT_SECONDS = 10
 WIDGET_TICKET_LOOKUP_TIMEOUT_SECONDS = 3
+WIDGET_THROTTLE_DEFAULT_RETRY_SECONDS = 60
+WIDGET_THROTTLE_MAX_RETRY_SECONDS = 60 * 60
 
 logger = structlog.get_logger(__name__)
 
 
 class SupportTicketNotSent(Exception):
     """The widget did not create the ticket, so the same draft can be sent again."""
+
+
+class SupportTicketThrottled(SupportTicketNotSent):
+    """The widget's rate limit refused the ticket before creating it."""
+
+    def __init__(self, retry_after_seconds: int) -> None:
+        super().__init__("PostHog support is rate limiting tickets.")
+        self.retry_after_seconds = retry_after_seconds
 
 
 class SupportTicketOutcomeUnknown(Exception):
@@ -72,6 +82,13 @@ def _never_connected(error: requests.RequestException) -> bool:
     return isinstance(error, requests.ConnectionError) and isinstance(reason, NewConnectionError)
 
 
+def _retry_after_seconds(header: str | None) -> int:
+    value = (header or "").strip()
+    if not (value.isascii() and value.isdigit()) or len(value) > 5:
+        return WIDGET_THROTTLE_DEFAULT_RETRY_SECONDS
+    return min(max(1, int(value)), WIDGET_THROTTLE_MAX_RETRY_SECONDS)
+
+
 class PostHogSupportWidgetClient:
     def __init__(self, target: SupportWidgetTarget) -> None:
         self._target = target
@@ -104,6 +121,9 @@ class PostHogSupportWidgetClient:
 
         # The widget checks the token, the origin, the message and its rate limits before it creates a
         # ticket, so a 4xx answer means that nothing was created.
+        if response.status_code == 429:
+            logger.warning("posthog_support_widget_throttled")
+            raise SupportTicketThrottled(_retry_after_seconds(response.headers.get("Retry-After")))
         if 400 <= response.status_code < 500:
             logger.warning("posthog_support_widget_refused", status=response.status_code)
             raise SupportTicketNotSent("PostHog support refused the ticket.")

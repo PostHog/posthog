@@ -25,12 +25,17 @@ class SupportDraftRefused(Exception):
 
 class SupportTicketSendFailed(Exception):
     def __init__(
-        self, failure: SendFailure, topic: TicketTopic | None = None, filing_reason: FilingReason | None = None
+        self,
+        failure: SendFailure,
+        topic: TicketTopic | None = None,
+        filing_reason: FilingReason | None = None,
+        retry_after_seconds: int | None = None,
     ) -> None:
         super().__init__(failure.value)
         self.failure = failure
         self.topic = topic
         self.filing_reason = filing_reason
+        self.retry_after_seconds = retry_after_seconds
 
 
 def compose_ticket_message(
@@ -95,7 +100,7 @@ def send_support_ticket(*, user_id: int, team_id: int, draft_id: str) -> SentSup
     topic = draft.topic if draft else None
     filing_reason = draft.filing_reason if draft else None
     if outcome.failure is not None:
-        raise SupportTicketSendFailed(outcome.failure, topic, filing_reason)
+        raise SupportTicketSendFailed(outcome.failure, topic, filing_reason, outcome.retry_after_seconds)
     assert outcome.ticket is not None
     return SentSupportTicketResult(
         ticket_id=outcome.ticket.ticket_id,

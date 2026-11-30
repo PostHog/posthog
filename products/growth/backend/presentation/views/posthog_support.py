@@ -417,6 +417,7 @@ class PostHogSupportViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             404: OpenApiResponse(response=PostHogSupportErrorSerializer),
             409: OpenApiResponse(response=PostHogSupportErrorSerializer),
             424: OpenApiResponse(response=PostHogSupportErrorSerializer),
+            429: OpenApiResponse(response=PostHogSupportErrorSerializer),
         },
         summary="Send a drafted ticket to PostHog support after the person approved it",
         description=(
@@ -432,7 +433,6 @@ class PostHogSupportViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         try:
             ticket = send_support_ticket(user_id=self._user.pk, team_id=self.team_id, draft_id=draft_id)
         except SupportTicketSendFailed as failed:
-            detail, status_code = SEND_FAILURE_RESPONSES[failed.failure]
             if failed.failure != SendFailure.NOT_FOUND:
                 report_user_action(
                     self._user,
@@ -445,6 +445,21 @@ class PostHogSupportViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                     },
                     team=self.team,
                 )
+            if failed.failure == SendFailure.THROTTLED:
+                assert failed.retry_after_seconds is not None
+                wait = failed.retry_after_seconds
+                next_step = (
+                    f"Wait {wait} second{'s' if wait > 1 else ''}, then send this draft again."
+                    if wait <= 120
+                    else f"Wait about {math.ceil(wait / 60)} minutes, then send this draft again, or the person "
+                    f"can ask in the support panel at {SUPPORT_PANEL_URL}."
+                )
+                throttled = Throttled(
+                    detail=f"Nothing was sent, because PostHog support is getting too many requests. {next_step}",
+                )
+                throttled.wait = wait  # type: ignore[attr-defined]
+                raise throttled
+            detail, status_code = SEND_FAILURE_RESPONSES[failed.failure]
             return Response({"detail": detail}, status=status_code)
         if ticket.newly_sent:
             report_user_action(
