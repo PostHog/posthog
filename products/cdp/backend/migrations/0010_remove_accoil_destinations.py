@@ -19,7 +19,7 @@ def remove_accoil_destinations(apps, schema_editor):
 
     accoil = HogFunction.objects.using(db_alias).filter(template_id__in=ACCOIL_TEMPLATE_IDS)
     retired_rows = accoil.exclude(deleted=True, enabled=False).update(deleted=True, enabled=False)
-    accoil_rows = list(accoil.values_list("pk", "team_id", "type"))
+    accoil_rows = list(accoil.filter(deleted=True, enabled=False).values_list("pk", "team_id", "type"))
     accoil_by_team: dict[int, list[str]] = defaultdict(list)
     for pk, team_id, _ in accoil_rows:
         accoil_by_team[team_id].append(str(pk))
