@@ -19,7 +19,18 @@ from products.warehouse_sources.sources.sdk import IncrementalField, Incremental
 #               per request, so we fan out over both and stamp the day the sync ran.
 #   - "aso_stats": /aso/stats — the same fan-out, but a single flat object of keyword aggregates per
 #               product and country instead of a list.
-EndpointKind = Literal["paged", "object", "report", "ranks", "aso", "aso_stats"]
+#   - "featured": /featured/full — one object per product keyed by featured category id, with the
+#               product id and date range in the URL path, so we fan out over the account's products.
+#   - "demographics": /demographics — a `results` list paged by `metadata.resultset`, taking up to 50
+#               product ids per request, so we fan out over the account's products in chunks.
+#   - "complementary": /complementary-apps — one product per request, paged by category, each category
+#               holding its top complementary apps. One row per product, category, and app.
+#   - "search_ads": /search-ads/products — one product per request, a paged `results` list of the paid
+#               keywords it appeared for. Like /aso it has no dated series, so each sync stamps its day
+#               and the table holds the latest snapshot.
+EndpointKind = Literal[
+    "paged", "object", "report", "ranks", "aso", "aso_stats", "featured", "demographics", "complementary", "search_ads"
+]
 
 
 @frozen
@@ -51,14 +62,25 @@ class AppfiguresEndpointConfig:
 
     # "report" endpoints (reports/*)
     group_by: Optional[str] = None
+    # Column names for each level of a nested multi-pivot report, in `group_by` order. Empty means a
+    # plain group_by=dates report keyed by date only.
+    pivots: tuple[str, ...] = ()
+    # Whether the report takes the product ids from the source form as its `products` filter.
+    product_filter: bool = False
     granularity: Optional[str] = None
     # Max days fetched per request — daily granularity is capped at 30 days by Appfigures.
     window_days: Optional[int] = None
 
-    # "ranks" endpoints
-    # How many product ids to put in one /ranks path. Appfigures caps products x date range per
+    # "ranks" and "demographics" endpoints
+    # How many product ids to put in one request. Appfigures caps products x date range per
     # request, so keep chunks well inside it rather than sending the whole catalog.
     products_per_request: int = 20
+
+    # "demographics", "complementary" and "search_ads" endpoints
+    # Most pages fetched per fan-out target. Each request spends account credits, so cap the walk.
+    max_pages: Optional[int] = None
+    # Stores whose products the fan-out covers. None covers every store.
+    stores: Optional[frozenset[str]] = None
 
 
 # `date` on reviews is a full timestamp (e.g. 2017-05-19T17:05:00); on reports it's a day string.
@@ -195,6 +217,61 @@ APPFIGURES_ENDPOINTS: dict[str, AppfiguresEndpointConfig] = {
         default_incremental_field="date",
         incremental_fields=[_REPORT_DATE_FIELD],
     ),
+    # Daily in-app usage per analytics network and product. Each network (App Store Connect, Firebase,
+    # Google Analytics, Flurry) reports its own metric set, so the network is part of the key.
+    "usage_report": AppfiguresEndpointConfig(
+        name="usage_report",
+        path="/reports/usage",
+        kind="report",
+        primary_keys=["date", "network", "product_id"],
+        # Appfigures returns 400 when group_by leaves out the network.
+        group_by="network,dates,products",
+        pivots=("network", "date", "product_id"),
+        window_days=30,
+        # A bare request without group_by=network is a 400. Sales needs the same `private:read` grant.
+        probe_path="/reports/sales",
+        partition_key="date",
+        default_incremental_field="date",
+        incremental_fields=[_REPORT_DATE_FIELD],
+    ),
+    # Daily modelled download and revenue estimates per product, for the products set on the source or
+    # the account's own products when none are set.
+    "estimates_report": AppfiguresEndpointConfig(
+        name="estimates_report",
+        path="/reports/estimates",
+        kind="report",
+        primary_keys=["date", "product_id"],
+        group_by="dates,products",
+        pivots=("date", "product_id"),
+        product_filter=True,
+        granularity="daily",
+        window_days=30,
+        partition_key="date",
+        default_incremental_field="date",
+        incremental_fields=[_REPORT_DATE_FIELD],
+        # Estimates need an add-on license, so a plain account gets a 403. Leave it to the user.
+        should_sync_default=False,
+    ),
+    # Every featured placement of each product over the lookback window: country, store category,
+    # breadcrumb path, and the positions it held.
+    "featured": AppfiguresEndpointConfig(
+        name="featured",
+        path="/featured/full",
+        kind="featured",
+        # The response is keyed by featured category id, which is already specific to one country.
+        primary_keys=["product_id", "featured_category_id"],
+        # Needs the Public Data API add-on and spends partner credits per product.
+        should_sync_default=False,
+        # The path needs a product id, so probe reviews, which needs the same `public:read` grant.
+        probe_path="/reviews",
+    ),
+    # Timeline markers (releases, campaigns) users add in Appfigures to annotate their reports.
+    "events": AppfiguresEndpointConfig(
+        name="events",
+        path="/events",
+        kind="object",
+        primary_keys=["id"],
+    ),
     # Store category rank history per product, country, and category.
     "ranks": AppfiguresEndpointConfig(
         name="ranks",
@@ -247,6 +324,64 @@ APPFIGURES_ENDPOINTS: dict[str, AppfiguresEndpointConfig] = {
         partition_key="date",
         should_sync_default=False,
         probe_path="/products/mine",
+    ),
+    # Estimated age and gender split of each product's reviewers. Appfigures needs 50 reviews before it
+    # estimates an app, and leaves the rest out of the response.
+    "demographics": AppfiguresEndpointConfig(
+        name="demographics",
+        path="/demographics",
+        kind="demographics",
+        primary_keys=["product_id"],
+        data_key="results",
+        # The documented maximum. One request holds this many products, and costs 5 partner credits.
+        page_size=50,
+        products_per_request=50,
+        # Needs the Public Data API add-on and spends partner credits.
+        should_sync_default=False,
+        # The request needs product ids. Demographics and reviews both need `public:read`.
+        probe_path="/reviews",
+    ),
+    # Apps whose users also use each of the account's products, grouped by category, with overlap scores.
+    "complementary_apps": AppfiguresEndpointConfig(
+        name="complementary_apps",
+        path="/complementary-apps",
+        kind="complementary",
+        primary_keys=["product_id", "category_id", "unified_app_id"],
+        data_key="results",
+        # Pages count categories, not apps. Each request costs 5 partner credits, so ask for more
+        # categories per page than the default of 5.
+        page_size=20,
+        # 200 categories, more than any store has.
+        max_pages=10,
+        should_sync_default=False,
+        probe_path="/reviews",
+    ),
+    # Apple Search Ads keywords each product appeared for in paid results over the last 30 days, with its
+    # estimated impression share per country. Full refresh, so the table holds the latest sync's snapshot.
+    "search_ads_keywords": AppfiguresEndpointConfig(
+        name="search_ads_keywords",
+        path="/search-ads/products",
+        kind="search_ads",
+        primary_keys=["date", "product_id", "keyword_id"],
+        data_key="results",
+        start_param="start",
+        window_days=30,
+        page_size=100,
+        # The 5,000 keywords with the most paid impressions per app.
+        max_pages=50,
+        # Apple Search Ads covers App Store apps only.
+        stores=frozenset({"apple"}),
+        partition_key="date",
+        should_sync_default=False,
+        # The request needs a product id. The other Public Data routes need `public:read`, as reviews do.
+        probe_path="/reviews",
+    ),
+    # The store and ad accounts connected to Appfigures, which the account's reports are imported from.
+    "external_accounts": AppfiguresEndpointConfig(
+        name="external_accounts",
+        path="/external_accounts",
+        kind="object",
+        primary_keys=["id"],
     ),
     # Store metadata resolving the `store` / `store_id` codes on products and rank rows.
     "stores": AppfiguresEndpointConfig(

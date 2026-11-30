@@ -78,6 +78,8 @@ class TestOauthIntegrationModel(BaseTest):
         "GOOGLE_ADS_APP_CLIENT_SECRET": "google-client-secret",
         "GOOGLE_CALENDAR_APP_CLIENT_ID": "google-calendar-client-id",
         "GOOGLE_CALENDAR_APP_CLIENT_SECRET": "google-calendar-client-secret",
+        "GOOGLE_ANALYTICS_APP_CLIENT_ID": "google-analytics-client-id",
+        "GOOGLE_ANALYTICS_APP_CLIENT_SECRET": "google-analytics-client-secret",
         "GOOGLE_SEARCH_CONSOLE_APP_CLIENT_ID": "google-search-console-client-id",
         "GOOGLE_SEARCH_CONSOLE_APP_CLIENT_SECRET": "google-search-console-client-secret",
         "LINKEDIN_APP_CLIENT_ID": "linkedin-client-id",
@@ -92,6 +94,8 @@ class TestOauthIntegrationModel(BaseTest):
         "STRIPE_APP_SECRET_KEY": "stripe-secret-key",
         "INSTAGRAM_APP_CLIENT_ID": "instagram-client-id",
         "INSTAGRAM_APP_CLIENT_SECRET": "instagram-client-secret",
+        "BING_ADS_CLIENT_ID": "bing-ads-client-id",
+        "BING_ADS_CLIENT_SECRET": "bing-ads-client-secret",
     }
 
     def create_integration(
@@ -124,12 +128,22 @@ class TestOauthIntegrationModel(BaseTest):
                 "code_challenge_method": "S256",
             }
 
-    def test_google_search_console_authorize_url_offers_the_account_chooser(self):
+    @parameterized.expand(
+        [
+            ("google-ads", {"consent", "select_account"}, "offline"),
+            ("google-analytics", {"consent", "select_account"}, "offline"),
+            ("google-search-console", {"consent", "select_account"}, "offline"),
+            ("bing-ads", {"select_account"}, None),
+        ]
+    )
+    def test_authorize_url_offers_the_account_chooser(
+        self, kind: str, expected_prompt: set[str], expected_access_type: Optional[str]
+    ):
         with self.settings(**self.mock_settings):
-            url = OauthIntegration.authorize_url("google-search-console", token="state_token", next="/projects/test")
+            url = OauthIntegration.authorize_url(kind, token="state_token", next="/projects/test")
             params = {k: v[0] for k, v in parse_qs(url.partition("?")[2]).items()}
-            assert params["access_type"] == "offline"
-            assert set(params["prompt"].split(" ")) == {"consent", "select_account"}
+            assert params.get("access_type") == expected_access_type
+            assert set(params["prompt"].split(" ")) == expected_prompt
 
     def test_authorize_url_carries_initiating_team_id_in_state(self):
         with self.settings(**self.mock_settings):
@@ -193,7 +207,7 @@ class TestOauthIntegrationModel(BaseTest):
             url = OauthIntegration.authorize_url("google-ads", token="state_token", next="/projects/test")
             assert (
                 url
-                == "https://accounts.google.com/o/oauth2/v2/auth?client_id=google-client-id&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fadwords+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.email&redirect_uri=https%3A%2F%2Flocalhost%3A8010%2Fintegrations%2Fgoogle-ads%2Fcallback&response_type=code&state=next%3D%252Fprojects%252Ftest%26token%3Dstate_token&access_type=offline&prompt=consent"
+                == "https://accounts.google.com/o/oauth2/v2/auth?client_id=google-client-id&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fadwords+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.email&redirect_uri=https%3A%2F%2Flocalhost%3A8010%2Fintegrations%2Fgoogle-ads%2Fcallback&response_type=code&state=next%3D%252Fprojects%252Ftest%26token%3Dstate_token&access_type=offline&prompt=consent+select_account"
             )
 
     def test_linear_authorize_url_forces_the_approval_screen(self):

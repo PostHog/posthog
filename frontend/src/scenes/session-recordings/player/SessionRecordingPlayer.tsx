@@ -7,8 +7,10 @@ import { useEffect, useRef } from 'react'
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@posthog/quill'
 
 import { FEATURE_FLAGS } from 'lib/constants'
+import { FloatingContainerContext } from 'lib/hooks/useFloatingContainerContext'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { isFeedReplayLayout, playerUsesWatchLayout } from 'scenes/session-recordings/playlist/replayLayout'
+import { replayLayoutFeedbackLogic } from 'scenes/session-recordings/playlist/replayLayoutFeedbackLogic'
 import { MatchingEventsMatchType } from 'scenes/session-recordings/playlist/sessionRecordingsPlaylistLogic'
 import { userLogic } from 'scenes/userLogic'
 
@@ -103,12 +105,14 @@ export function SessionRecordingPlayer(props: SessionRecordingPlayerProps): JSX.
         accessToken,
         onRecordingDeleted,
         playNextRecording,
+        keepFullScreenAcrossRecordings,
         skipToFirstMatchingEvent,
         exposureSkipExperimentId,
         watchLayout,
     } = props
 
-    const playerRef = useRef<HTMLDivElement>(null)
+    const ownPlayerRef = useRef<HTMLDivElement>(null)
+    const playerRef = props.playerRef ?? ownPlayerRef
 
     const logicProps: SessionRecordingPlayerLogicProps = {
         sessionRecordingId,
@@ -126,6 +130,7 @@ export function SessionRecordingPlayer(props: SessionRecordingPlayerProps): JSX.
         accessToken,
         onRecordingDeleted,
         playNextRecording,
+        keepFullScreenAcrossRecordings,
         skipToFirstMatchingEvent,
         exposureSkipExperimentId,
         watchLayout,
@@ -157,7 +162,14 @@ function SessionRecordingPlayerInternal({
     const { isVerticallyStacked, sidebarOpen, debugMode, replayLayout, watchDebugDock, watchPanelLayout } =
         useValues(playerSettingsLogic)
     const { setWatchDebugDock, setWatchPanelLayout } = useActions(playerSettingsLogic)
-    const { logicProps, isFullScreen } = useValues(sessionRecordingPlayerLogic)
+    const { logicProps, isFullScreen, endReached } = useValues(sessionRecordingPlayerLogic)
+    const { recordingEnded } = useActions(replayLayoutFeedbackLogic)
+    const watchLayout = playerUsesWatchLayout(replayLayout, logicProps)
+    useEffect(() => {
+        if (endReached && watchLayout) {
+            recordingEnded()
+        }
+    }, [endReached, watchLayout, recordingEnded])
     const visionSurfaceShown = useVisionSurfaceShown()
     const { featureFlags } = useValues(featureFlagLogic)
     const { user } = useValues(userLogic)
@@ -166,7 +178,7 @@ function SessionRecordingPlayerInternal({
     // The player modal covers the side panel, so the conversation would open out of sight.
     const debugReplayAction = showDebugReplayButton && logicProps.playerKey !== 'modal' ? <DebugReplayButton /> : null
 
-    if (playerUsesWatchLayout(replayLayout, logicProps)) {
+    if (watchLayout) {
         const feed = isFeedReplayLayout(replayLayout)
         const rightDock = debugMode && !feed && watchDebugDock === 'right' && !isFullScreen
         return (
@@ -197,12 +209,14 @@ function SessionRecordingPlayerInternal({
                         <PurePlayer noMeta={noMeta} noBorder={noBorder} />
                         {/* Fullscreen shows the player panel alone, so debug moves inside it. */}
                         {debugMode && isFullScreen && (
-                            <div data-not-quill className="contents">
-                                <PlayerSidebar
-                                    tabs={debugTabKeys(linkedIssuesAvailable)}
-                                    stacking={SessionRecordingSidebarStacking.Horizontal}
-                                />
-                            </div>
+                            <FloatingContainerContext.Provider value={playerRef.current}>
+                                <div data-not-quill className="contents">
+                                    <PlayerSidebar
+                                        tabs={debugTabKeys(linkedIssuesAvailable)}
+                                        stacking={SessionRecordingSidebarStacking.Horizontal}
+                                    />
+                                </div>
+                            </FloatingContainerContext.Provider>
                         )}
                     </ResizablePanel>
                     <ResizableHandle withHandle data-attr="watch-panel-resize-handle" />

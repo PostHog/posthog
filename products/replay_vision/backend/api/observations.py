@@ -56,8 +56,9 @@ from products.replay_vision.backend.api.filters import (
     validate_date_bound,
 )
 from products.replay_vision.backend.api.observation_progress import stream_observation_progress
-from products.replay_vision.backend.api.observation_stats import compute_observation_stats
 from products.replay_vision.backend.consent import AI_CONSENT_REQUIRED_CODE, is_ai_data_processing_approved
+from products.replay_vision.backend.core.constants import VISION_SIGNALS_SOURCE_PRODUCT, VISION_SIGNALS_SOURCE_TYPE
+from products.replay_vision.backend.core.scanners.monitor import MonitorVerdict
 from products.replay_vision.backend.error_kinds import ERROR_REASON_HELP_TEXT
 from products.replay_vision.backend.experiment_variants import UNATTRIBUTED_VARIANT
 from products.replay_vision.backend.models.replay_observation import (
@@ -84,6 +85,7 @@ from products.replay_vision.backend.models.replay_scanner import (
 )
 from products.replay_vision.backend.observation_formatting import summarize_observation
 from products.replay_vision.backend.observation_ranks import CATEGORY_CODES
+from products.replay_vision.backend.observation_stats import compute_observation_stats
 from products.replay_vision.backend.prompt_questions import question_for_snapshot, valence_for_snapshot
 from products.replay_vision.backend.scanner_access import (
     accessible_observations,
@@ -106,8 +108,6 @@ from products.replay_vision.backend.search import (
     warm_query_vectors,
 )
 from products.replay_vision.backend.semantic_clusters import ClusterKind, cluster_members
-from products.replay_vision.backend.temporal.constants import VISION_SIGNALS_SOURCE_PRODUCT, VISION_SIGNALS_SOURCE_TYPE
-from products.replay_vision.backend.temporal.scanners.monitor import MonitorVerdict
 from products.replay_vision.backend.temporal.types import ScannerResult, ScannerSnapshot
 from products.replay_vision.backend.watch_rank import ISSUE_CATEGORIES, current_ranks
 from products.replay_vision.backend.watch_themes import MAX_SUGGESTED_QUERIES, theme_suggestions
@@ -408,8 +408,8 @@ class ReplayObservationSerializer(serializers.ModelSerializer):
                 "video_start_ms": media.video_start_ms,
             }
             for media in obj.media.all()
-            # No content location means the render has not landed yet, so there is nothing to fetch.
-            if media.asset.content_location
+            # The thumbnail action serves by the same rule, so a listed frame never 404s when fetched.
+            if _is_servable(media.asset)
         ]
 
     prompt_question = serializers.SerializerMethodField(
@@ -593,10 +593,6 @@ class ObservationVersionMarkerSerializer(serializers.Serializer):
         help_text="The `RecordingsQuery` recording filters this version ran with.",
     )
     sampling_rate = serializers.FloatField(allow_null=True, help_text="The 0..1 downsample this version ran with.")
-    sampling_mode = serializers.CharField(
-        allow_null=True,
-        help_text="The session-coverage pre-filter this version ran with.",
-    )
     up = serializers.IntegerField(help_text="Thumbs-up ratings on this version's observations.")
     down = serializers.IntegerField(help_text="Thumbs-down ratings on this version's observations.")
     total = serializers.IntegerField(help_text="Succeeded (ratable) observations this version produced, rated or not.")
@@ -1284,6 +1280,8 @@ class ReplayObservationViewSet(
             locked = ReplayObservation.objects.select_for_update().get(pk=observation.pk)
             if locked.created_task_id is not None:
                 return Response({"task_id": locked.created_task_id}, status=status.HTTP_200_OK)
+            if locked.status != ObservationStatus.SUCCEEDED:
+                raise ValidationError("Only succeeded observations can be turned into a task.")
             task_id = tasks_facade.create_task_without_run(
                 team=self.team,
                 user_id=user.id,
@@ -1329,8 +1327,8 @@ class ReplayObservationViewSet(
     def viewed(self, request: Request, **kwargs: Any) -> Response:
         """Record that the calling user opened this observation. Idempotent."""
         observation = self.get_object()
-        ReplayObservationView.objects.get_or_create(
-            team_id=observation.team_id, observation=observation, user=cast(User, request.user)
+        ReplayObservationView.objects.for_team(observation.team_id).get_or_create(
+            observation=observation, user=cast(User, request.user), defaults={"team_id": observation.team_id}
         )
         return Response(status=status.HTTP_204_NO_CONTENT)
 
@@ -1360,17 +1358,18 @@ class ReplayObservationViewSet(
         observation = self.get_object()
         user = cast(User, request.user)
         if request.method == "DELETE":
-            ReplayObservationFeedDismissal.objects.filter(
-                team_id=observation.team_id, observation=observation, user=user
+            ReplayObservationFeedDismissal.objects.for_team(observation.team_id).filter(
+                observation=observation, user=user
             ).delete()
             return Response(status=status.HTTP_204_NO_CONTENT)
         input_serializer = ObservationFeedDismissalSerializer(data=request.data)
         input_serializer.is_valid(raise_exception=True)
-        ReplayObservationFeedDismissal.objects.update_or_create(
-            team_id=observation.team_id,
+        reason = input_serializer.validated_data["reason"]
+        ReplayObservationFeedDismissal.objects.for_team(observation.team_id).update_or_create(
             observation=observation,
             user=user,
-            defaults={"reason": input_serializer.validated_data["reason"]},
+            defaults={"reason": reason},
+            create_defaults={"team_id": observation.team_id, "reason": reason},
         )
         return Response(status=status.HTTP_204_NO_CONTENT)
 

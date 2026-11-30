@@ -70,6 +70,16 @@ aeo_citation_checks: PostgresTable = PostgresTable(
         "cited": BooleanDatabaseField(
             name="cited", description="A target-domain URL appears in the answer's citations."
         ),
+        "names_brand": BooleanDatabaseField(
+            name="names_brand",
+            nullable=True,
+            description="The answer text names one of the project's own brands. An answer with `cited` true also counts as a mention. Null when the check failed, and on older checks not yet filled in.",
+        ),
+        "prompt_branded": BooleanDatabaseField(
+            name="prompt_branded",
+            nullable=True,
+            description="The prompt names one of the project's own brands. Filter it out to count non-branded prompts. Null on older checks not yet filled in.",
+        ),
         "num_citations": IntegerDatabaseField(name="num_citations", description="How many URLs the answer cited."),
         "target_best_position": IntegerDatabaseField(
             name="target_best_position",

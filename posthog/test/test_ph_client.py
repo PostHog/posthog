@@ -6,32 +6,66 @@ from unittest.mock import MagicMock, patch
 from django.conf import settings
 from django.test import SimpleTestCase, override_settings
 
+import responses
 import posthoganalytics
 from parameterized import parameterized
 
 from posthog.clickhouse.query_tagging import tags_context
 from posthog.ph_client import (
+    PH_US_API_KEY,
+    PH_US_HOST,
+    SYNC_SEND_MAX_RETRIES,
+    SYNC_SEND_TIMEOUT_SECONDS,
     ScopedCapture,
     default_before_send,
+    feature_enabled_or_false,
     get_client,
+    get_feature_flag_or_none,
     ph_scoped_capture,
     self_hosted_capture_reaches_posthog,
 )
+from posthog.tasks.ai_observability_usage_report import get_ph_client as get_ai_observability_usage_report_client
 
 
-class TestAILaneOptIn(SimpleTestCase):
-    def test_get_client_opts_into_ai_lane(self):
+class TestFullAICaptureOptIn(SimpleTestCase):
+    def test_get_client_opts_into_full_ai_capture(self):
         for region in ("US", "EU"):
             client = get_client(region, send=False, enable_local_evaluation=False)
-            self.assertTrue(client._use_ai_lane)
-            self.assertTrue(client._enable_multimodal_capture)
+            self.assertTrue(client.enable_full_ai_capture)
 
-    def test_module_attribute_opts_default_client_into_ai_lane(self):
-        self.assertTrue(posthoganalytics._use_ai_lane)
-        self.assertTrue(posthoganalytics._enable_multimodal_capture)
+    def test_module_attribute_opts_default_client_into_full_ai_capture(self):
+        self.assertTrue(posthoganalytics.enable_full_ai_capture)
         client = posthoganalytics.setup()
-        self.assertTrue(client._use_ai_lane)
-        self.assertTrue(client._enable_multimodal_capture)
+        self.assertTrue(client.enable_full_ai_capture)
+
+
+class TestSyncSendAttempts(SimpleTestCase):
+    @parameterized.expand(
+        [
+            (
+                "client_built_with_the_shared_setting",
+                lambda: posthoganalytics.Posthog(
+                    PH_US_API_KEY,
+                    sync_mode=True,
+                    max_retries=SYNC_SEND_MAX_RETRIES,
+                    timeout=SYNC_SEND_TIMEOUT_SECONDS,
+                ),
+            ),
+            ("ai_observability_usage_report_client", get_ai_observability_usage_report_client),
+        ]
+    )
+    @responses.activate
+    def test_a_failed_sync_send_is_retried_once_on_the_short_timeout(self, _name: str, build_client: Any) -> None:
+        responses.post(f"{PH_US_HOST}/i/v1/analytics/events", status=503, json={"error": "unavailable"})
+
+        with patch("posthoganalytics.capture_send.time.sleep"):
+            event_uuid = build_client().capture("usage report sent", distinct_id="org-1")
+
+        self.assertIsNone(event_uuid)
+        self.assertEqual(
+            [call.request.req_kwargs["timeout"] for call in responses.calls],
+            [SYNC_SEND_TIMEOUT_SECONDS, SYNC_SEND_TIMEOUT_SECONDS],
+        )
 
 
 class TestPrivateScoutCapture(SimpleTestCase):
@@ -347,3 +381,26 @@ class TestGetClientTestGuard(SimpleTestCase):
 
     def test_unknown_region_returns_nothing(self) -> None:
         self.assertIsNone(get_client(region="MARS"))
+
+
+class TestPersistedFeatureFlags(SimpleTestCase):
+    @parameterized.expand(
+        [
+            (f"{helper.__name__}_{name}", helper, cloud_deployment, persisted, expected)
+            for helper in (feature_enabled_or_false, get_feature_flag_or_none)
+            for name, cloud_deployment, persisted, expected in [
+                ("persisted_on_self_hosted", None, ["today-rail-nav"], True),
+                ("persisted_on_cloud", "US", ["today-rail-nav"], False),
+                ("not_persisted_on_self_hosted", None, ["other-flag"], False),
+            ]
+        ]
+    )
+    def test_persisted_flags_are_on_only_for_self_hosted(
+        self, _name: str, helper: Any, cloud_deployment: str | None, persisted: list[str], expected: bool
+    ) -> None:
+        with (
+            override_settings(CLOUD_DEPLOYMENT=cloud_deployment, PERSISTED_FEATURE_FLAGS=persisted),
+            patch("posthoganalytics.feature_enabled", return_value=False),
+            patch("posthoganalytics.get_feature_flag", return_value=False),
+        ):
+            self.assertEqual(helper("today-rail-nav", "user-1"), expected)

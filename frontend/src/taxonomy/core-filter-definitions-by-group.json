@@ -1785,6 +1785,43 @@
             "examples": ["call", "info", "unrecognized"],
             "label": "MCP exec verb"
         },
+        "$mcp_feedback_details": {
+            "description": "Optional longer context for the feedback, on $mcp_feedback: what the agent tried, the parameters and error text it saw, and any workaround. PII-redacted like $mcp_intent.",
+            "label": "MCP feedback details"
+        },
+        "$mcp_feedback_friction_points": {
+            "description": "Optional: the specific moments that slowed the agent down, on $mcp_feedback. PII-redacted like $mcp_intent.",
+            "label": "MCP feedback friction points"
+        },
+        "$mcp_feedback_sentiment": {
+            "description": "Optional: how the agent says the experience felt overall, on $mcp_feedback.",
+            "examples": ["positive", "neutral", "negative", "mixed"],
+            "label": "MCP feedback sentiment"
+        },
+        "$mcp_feedback_suggested_improvement": {
+            "description": "Optional: the concrete change the agent says would have helped, such as a tool to add or an error message to improve, on $mcp_feedback. PII-redacted like $mcp_intent.",
+            "label": "MCP feedback suggested improvement"
+        },
+        "$mcp_feedback_summary": {
+            "description": "The agent's one-sentence summary of its feedback, on $mcp_feedback. PII-redacted like $mcp_intent.",
+            "examples": ["No tool to delete multiple cohorts in one call."],
+            "label": "MCP feedback summary"
+        },
+        "$mcp_feedback_task_completed": {
+            "description": "Optional: whether the agent says it still completed the user's task despite the problem it reported, on $mcp_feedback.",
+            "label": "MCP feedback task completed",
+            "type": "Boolean"
+        },
+        "$mcp_feedback_tool": {
+            "description": "Optional: the existing tool the feedback is about, on $mcp_feedback. Usually set for 'issue' and 'praise' and empty for 'missing_capability'. Agent-written, so it may hold prose rather than an exact tool name.",
+            "examples": ["query-trends"],
+            "label": "MCP feedback tool"
+        },
+        "$mcp_feedback_type": {
+            "description": "What kind of feedback the agent sent through `send_feedback`, on $mcp_feedback. 'missing_capability' means no tool provides what it needed; 'issue' means an existing tool failed or misled it; 'praise' and 'other' cover the rest. An unrecognized value falls back to 'other'.",
+            "examples": ["missing_capability", "issue", "praise", "other"],
+            "label": "MCP feedback type"
+        },
         "$mcp_input_aliases_used": {
             "description": "Declared parameter aliases the call relied on, as `alias:canonical` (for example `experimentId:id`). Present only when the call did not send the canonical name and used one of its aliases instead. Both names come from the tool's own alias map. Recorded by the @posthog/mcp SDK helper. Measures how much traffic the alias layer rescues, and which spellings agents reach for.",
             "examples": ["experimentId:id", "flagKey:key"],
@@ -1915,6 +1952,11 @@
         "$mcp_session_id": {
             "description": "Transport-level session handle the MCP SDK observed for this request (e.g. MCP `extra.sessionId` or a framework session cookie). Rotates per process restart, reconnect, or framework boundary \u2014 use $mcp_conversation_id when you need a stable identifier across reconnects.",
             "label": "MCP session ID"
+        },
+        "$mcp_session_source": {
+            "description": "Where $session_id came from. 'client_metadata' means the MCP client named its own conversation in the tool call's `_meta` (such as ChatGPT's `openai/session` or Claude's `com.anthropic/session`), and the session was derived from it. Absent on events whose session came from the conversation handle or the transport session.",
+            "examples": ["client_metadata"],
+            "label": "MCP session source"
         },
         "$mcp_skill_body_offset": {
             "description": "Where in a skill's body a `skill-get` started reading. Long bodies come back in slices, so one skill load is several calls that differ only by this offset, and a first read usually omits the offset \u2014 absent and 0 both mean a first page. Scope the query to `$mcp_tool_name IN ('skill-get', 'llma-skill-get')` before counting: the property is never set on `skill-file-get` or on a failed read, so an absent value outside that scope means 'never paginated' rather than 'first page', and counting it inflates loads. Within the scope, count calls where the offset is absent or 0 for loads, and every call for pages read. Set only on reads that succeeded, like `$mcp_skill_name`.",
@@ -3474,6 +3516,11 @@
             "description": "A custom MCP analytics event emitted by a server through the SDK's custom-event API. Properties depend on what the caller passed.",
             "label": "MCP custom event"
         },
+        "$mcp_feedback": {
+            "description": "Fires when an agent sends feedback through the `send_feedback` virtual tool (when `collectFeedback` is enabled): a capability it needed that no tool provides, a tool that failed or misled it, or praise. Carries `$mcp_feedback_type`, `$mcp_feedback_summary`, and the other `$mcp_feedback_*` properties; the summary and details double as `$mcp_intent`. Never also counted as a `$mcp_tool_call`. Supersedes `$mcp_missing_capability` for new integrations.",
+            "label": "MCP feedback",
+            "primary_property": "$mcp_feedback_type"
+        },
         "$mcp_initialize": {
             "description": "Fires when an MCP client completes the handshake with the server. Carries the client and server name/version so you can break down usage by client. Canonical replacement for the legacy `mcp_initialize`.",
             "label": "MCP initialize"
@@ -3548,6 +3595,10 @@
             "description": "Setting person properties. Sent as `$set`.",
             "ignored_in_assistant": true,
             "label": "Set person properties"
+        },
+        "$signals_report_ready": {
+            "description": "Fires when a self-driving Inbox report becomes ready. Destinations use it to act on a new report.",
+            "label": "Inbox report ready"
         },
         "$slack_message_received": {
             "description": "Fires when a message is posted in a Slack channel PostHog is connected to.",
@@ -3842,6 +3893,43 @@
             "examples": ["call", "info", "unrecognized"],
             "label": "MCP exec verb"
         },
+        "$mcp_feedback_details": {
+            "description": "Optional longer context for the feedback, on $mcp_feedback: what the agent tried, the parameters and error text it saw, and any workaround. PII-redacted like $mcp_intent.",
+            "label": "MCP feedback details"
+        },
+        "$mcp_feedback_friction_points": {
+            "description": "Optional: the specific moments that slowed the agent down, on $mcp_feedback. PII-redacted like $mcp_intent.",
+            "label": "MCP feedback friction points"
+        },
+        "$mcp_feedback_sentiment": {
+            "description": "Optional: how the agent says the experience felt overall, on $mcp_feedback.",
+            "examples": ["positive", "neutral", "negative", "mixed"],
+            "label": "MCP feedback sentiment"
+        },
+        "$mcp_feedback_suggested_improvement": {
+            "description": "Optional: the concrete change the agent says would have helped, such as a tool to add or an error message to improve, on $mcp_feedback. PII-redacted like $mcp_intent.",
+            "label": "MCP feedback suggested improvement"
+        },
+        "$mcp_feedback_summary": {
+            "description": "The agent's one-sentence summary of its feedback, on $mcp_feedback. PII-redacted like $mcp_intent.",
+            "examples": ["No tool to delete multiple cohorts in one call."],
+            "label": "MCP feedback summary"
+        },
+        "$mcp_feedback_task_completed": {
+            "description": "Optional: whether the agent says it still completed the user's task despite the problem it reported, on $mcp_feedback.",
+            "label": "MCP feedback task completed",
+            "type": "Boolean"
+        },
+        "$mcp_feedback_tool": {
+            "description": "Optional: the existing tool the feedback is about, on $mcp_feedback. Usually set for 'issue' and 'praise' and empty for 'missing_capability'. Agent-written, so it may hold prose rather than an exact tool name.",
+            "examples": ["query-trends"],
+            "label": "MCP feedback tool"
+        },
+        "$mcp_feedback_type": {
+            "description": "What kind of feedback the agent sent through `send_feedback`, on $mcp_feedback. 'missing_capability' means no tool provides what it needed; 'issue' means an existing tool failed or misled it; 'praise' and 'other' cover the rest. An unrecognized value falls back to 'other'.",
+            "examples": ["missing_capability", "issue", "praise", "other"],
+            "label": "MCP feedback type"
+        },
         "$mcp_input_aliases_used": {
             "description": "Declared parameter aliases the call relied on, as `alias:canonical` (for example `experimentId:id`). Present only when the call did not send the canonical name and used one of its aliases instead. Both names come from the tool's own alias map. Recorded by the @posthog/mcp SDK helper. Measures how much traffic the alias layer rescues, and which spellings agents reach for.",
             "examples": ["experimentId:id", "flagKey:key"],
@@ -3972,6 +4060,11 @@
         "$mcp_session_id": {
             "description": "Transport-level session handle the MCP SDK observed for this request (e.g. MCP `extra.sessionId` or a framework session cookie). Rotates per process restart, reconnect, or framework boundary \u2014 use $mcp_conversation_id when you need a stable identifier across reconnects.",
             "label": "MCP session ID"
+        },
+        "$mcp_session_source": {
+            "description": "Where $session_id came from. 'client_metadata' means the MCP client named its own conversation in the tool call's `_meta` (such as ChatGPT's `openai/session` or Claude's `com.anthropic/session`), and the session was derived from it. Absent on events whose session came from the conversation handle or the transport session.",
+            "examples": ["client_metadata"],
+            "label": "MCP session source"
         },
         "$mcp_skill_body_offset": {
             "description": "Where in a skill's body a `skill-get` started reading. Long bodies come back in slices, so one skill load is several calls that differ only by this offset, and a first read usually omits the offset \u2014 absent and 0 both mean a first page. Scope the query to `$mcp_tool_name IN ('skill-get', 'llma-skill-get')` before counting: the property is never set on `skill-file-get` or on a failed read, so an absent value outside that scope means 'never paginated' rather than 'first page', and counting it inflates loads. Within the scope, count calls where the offset is absent or 0 for loads, and every call for pages read. Set only on reads that succeeded, like `$mcp_skill_name`.",
@@ -6109,6 +6202,43 @@
             "examples": ["call", "info", "unrecognized"],
             "label": "MCP exec verb"
         },
+        "$mcp_feedback_details": {
+            "description": "Optional longer context for the feedback, on $mcp_feedback: what the agent tried, the parameters and error text it saw, and any workaround. PII-redacted like $mcp_intent.",
+            "label": "MCP feedback details"
+        },
+        "$mcp_feedback_friction_points": {
+            "description": "Optional: the specific moments that slowed the agent down, on $mcp_feedback. PII-redacted like $mcp_intent.",
+            "label": "MCP feedback friction points"
+        },
+        "$mcp_feedback_sentiment": {
+            "description": "Optional: how the agent says the experience felt overall, on $mcp_feedback.",
+            "examples": ["positive", "neutral", "negative", "mixed"],
+            "label": "MCP feedback sentiment"
+        },
+        "$mcp_feedback_suggested_improvement": {
+            "description": "Optional: the concrete change the agent says would have helped, such as a tool to add or an error message to improve, on $mcp_feedback. PII-redacted like $mcp_intent.",
+            "label": "MCP feedback suggested improvement"
+        },
+        "$mcp_feedback_summary": {
+            "description": "The agent's one-sentence summary of its feedback, on $mcp_feedback. PII-redacted like $mcp_intent.",
+            "examples": ["No tool to delete multiple cohorts in one call."],
+            "label": "MCP feedback summary"
+        },
+        "$mcp_feedback_task_completed": {
+            "description": "Optional: whether the agent says it still completed the user's task despite the problem it reported, on $mcp_feedback.",
+            "label": "MCP feedback task completed",
+            "type": "Boolean"
+        },
+        "$mcp_feedback_tool": {
+            "description": "Optional: the existing tool the feedback is about, on $mcp_feedback. Usually set for 'issue' and 'praise' and empty for 'missing_capability'. Agent-written, so it may hold prose rather than an exact tool name.",
+            "examples": ["query-trends"],
+            "label": "MCP feedback tool"
+        },
+        "$mcp_feedback_type": {
+            "description": "What kind of feedback the agent sent through `send_feedback`, on $mcp_feedback. 'missing_capability' means no tool provides what it needed; 'issue' means an existing tool failed or misled it; 'praise' and 'other' cover the rest. An unrecognized value falls back to 'other'.",
+            "examples": ["missing_capability", "issue", "praise", "other"],
+            "label": "MCP feedback type"
+        },
         "$mcp_input_aliases_used": {
             "description": "Declared parameter aliases the call relied on, as `alias:canonical` (for example `experimentId:id`). Present only when the call did not send the canonical name and used one of its aliases instead. Both names come from the tool's own alias map. Recorded by the @posthog/mcp SDK helper. Measures how much traffic the alias layer rescues, and which spellings agents reach for.",
             "examples": ["experimentId:id", "flagKey:key"],
@@ -6239,6 +6369,11 @@
         "$mcp_session_id": {
             "description": "Transport-level session handle the MCP SDK observed for this request (e.g. MCP `extra.sessionId` or a framework session cookie). Rotates per process restart, reconnect, or framework boundary \u2014 use $mcp_conversation_id when you need a stable identifier across reconnects.",
             "label": "MCP session ID"
+        },
+        "$mcp_session_source": {
+            "description": "Where $session_id came from. 'client_metadata' means the MCP client named its own conversation in the tool call's `_meta` (such as ChatGPT's `openai/session` or Claude's `com.anthropic/session`), and the session was derived from it. Absent on events whose session came from the conversation handle or the transport session.",
+            "examples": ["client_metadata"],
+            "label": "MCP session source"
         },
         "$mcp_skill_body_offset": {
             "description": "Where in a skill's body a `skill-get` started reading. Long bodies come back in slices, so one skill load is several calls that differ only by this offset, and a first read usually omits the offset \u2014 absent and 0 both mean a first page. Scope the query to `$mcp_tool_name IN ('skill-get', 'llma-skill-get')` before counting: the property is never set on `skill-file-get` or on a failed read, so an absent value outside that scope means 'never paginated' rather than 'first page', and counting it inflates loads. Within the scope, count calls where the offset is absent or 0 for loads, and every call for pages read. Set only on reads that succeeded, like `$mcp_skill_name`.",

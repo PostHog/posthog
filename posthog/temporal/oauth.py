@@ -11,15 +11,14 @@ from posthog.llm.wizard_blocklist import WIZARD_BLOCKED_DETAIL
 from posthog.models import OAuthApplication
 from posthog.models.oauth import mint_oauth_access_token
 from posthog.models.team.team import Team
-from posthog.scopes import (
+from posthog.scopes.catalog import (
     API_SCOPE_OBJECTS,
-    INTERNAL_API_SCOPE_OBJECTS,
     MCP_BUILT_IN_AGENT_SCOPE,
-    OAUTH_HIDDEN_SCOPE_OBJECTS,
     SCOUT_MONITORING_RESULT_SCOPE,
     SLACK_RUN_SCOPE,
-    resolve_ceiling,
 )
+from posthog.scopes.ceilings import resolve_ceiling
+from posthog.scopes.exposure import INTERNAL_API_SCOPE_OBJECTS, OAUTH_HIDDEN_SCOPE_OBJECTS
 from posthog.utils import get_instance_region
 
 from products.security.backend.facade.api import access_refused as security_access_refused
@@ -40,9 +39,6 @@ SIGNALS_APP_CLIENT_ID_US = "jpSRPhGBBbDGpKprit9bgJEuo6oUTa8ULymqf8PE"
 SIGNALS_APP_CLIENT_ID_EU = "nqZsiFEbu1fCWDK3r8QtSGwKmmANxVIgfZmTXywk"
 SIGNALS_APP_CLIENT_ID_DEV = "xMT3Nejjbi4lUdhJLkzmCVJKFsx0JsHXdU0pIjl8"
 
-# The LLM gateway authorizes by application id, so these must stay equal to
-# POSTHOG_CODE_DEV_APP_ID / POSTHOG_AI_DEV_APP_ID / SIGNALS_DEV_APP_ID in
-# llm_gateway/products/config.py.
 ARRAY_APP_ID_DEV = "019ebb47-c750-0000-e1ea-723a6ff112d3"
 POSTHOG_AI_APP_ID_DEV = "019edb1a-cce4-0000-1f6d-682061862da9"
 SIGNALS_APP_ID_DEV = "019fb2ee-9d54-0000-61d9-faf825230d44"
@@ -113,7 +109,7 @@ McpScopePreset = Literal[
 SandboxOAuthApplication = Literal["array", "posthog_ai", "signals"]
 
 # Granted only to sandbox runs a person started by hand (see `interactive_run` in
-# posthog/scopes.py). Kept out of `INTERNAL_SCOPES` so a scheduled run never carries it.
+# posthog/scopes/exposure.py). Kept out of `INTERNAL_SCOPES` so a scheduled run never carries it.
 INTERACTIVE_RUN_SCOPE = "interactive_run:read"
 
 
@@ -328,7 +324,7 @@ SCOUT_DEFAULT_WRITE_SCOPES: frozenset[str] = frozenset({"notebook:write"})
 # Derived from posthog.scopes so the token issued to a sandboxed agent cannot
 # drift out of subset of what the MCP server advertises in
 # `services/mcp/src/lib/oauth-scopes.generated.ts` (itself generated from
-# `get_oauth_scopes_supported()` via `posthog/scopes_projection.py`). Scopes
+# `OAUTH_SCOPES_SUPPORTED` via `posthog/scopes_projection.py`). Scopes
 # already covered by INTERNAL_SCOPES are excluded so resolve_scopes() doesn't
 # emit duplicates.
 def _build_mcp_scopes(action: Literal["read", "write"]) -> list[str]:
