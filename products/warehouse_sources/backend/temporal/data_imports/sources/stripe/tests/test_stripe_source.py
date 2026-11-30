@@ -126,6 +126,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.stripe.set
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.stripe.source import (
     PERMISSIONS,
+    STRIPE_OAUTH_MISSING_SCOPE_ERROR,
     STRIPE_OAUTH_RECONNECT_ERROR,
     STRIPE_OAUTH_REFRESH_FAILED_ERROR,
     StripeSource,
@@ -651,6 +652,14 @@ class TestStripeSource:
                 "Create a new key with limited access permissions instead.",
                 "OutboundPayment",
             ),
+            # An OAuth token whose app permissions don't cover the endpoint (seen on Event). Stripe's
+            # text names an app scope the user can't grant, and reconnecting gives the same scopes.
+            (
+                "PermissionError: Request req_abc123: This application does not have the required permissions for "
+                "this endpoint on account 'acct_example'. Having the 'read_only' permission would allow this "
+                "request to continue.",
+                "reconnecting won't add it",
+            ),
         ],
     )
     def test_rejection_shows_actionable_message(self, observed_error, expected_fragment):
@@ -884,9 +893,10 @@ class TestStripeSource:
         assert "validation failed" not in message.lower()
 
     @pytest.mark.parametrize(
-        "missing_permissions,expected_message",
+        "selection,missing_permissions,expected_message",
         [
             (
+                "api_key",
                 {
                     "Event": "The provided key 'rk_live_***abc' does not have the required permissions for this "
                     "endpoint on account 'acct_123'. Having the 'rak_event_read' permission would allow this "
@@ -896,6 +906,7 @@ class TestStripeSource:
                 "restricted API key: rak_event_read.",
             ),
             (
+                "api_key",
                 {
                     "Quote": "Having the 'rak_quote_read' permission would allow this request to continue.",
                     "Event": "Having the 'rak_event_read' permission would allow this request to continue.",
@@ -907,24 +918,70 @@ class TestStripeSource:
                 "rak_subscription_read.",
             ),
             (
+                "api_key",
                 {"Event": "This application does not have the required permissions for this endpoint."},
                 "Stripe credentials lack permissions for Event.",
             ),
+            (
+                "oauth",
+                {
+                    "Event": "This application does not have the required permissions for this endpoint on account "
+                    "'acct_123'. Having the 'read_only' permission would allow this request to continue."
+                },
+                "The PostHog Stripe app doesn't have access to Event, and reconnecting won't add it. To sync these "
+                "tables, connect with a restricted API key that has read access to them, or turn them off.",
+            ),
         ],
     )
-    def test_validate_credentials_permission_error_names_stripe_scopes(self, missing_permissions, expected_message):
+    def test_validate_credentials_permission_error_names_stripe_scopes(
+        self, selection, missing_permissions, expected_message
+    ):
         config = StripeSourceConfig(
-            auth_method=StripeAuthMethodConfig(selection="api_key", stripe_secret_key="rk_live_x")
+            auth_method=StripeAuthMethodConfig(
+                selection=selection, stripe_secret_key="rk_live_x", stripe_integration_id=1
+            )
         )
 
-        with mock.patch(
-            "products.warehouse_sources.backend.temporal.data_imports.sources.stripe.source.validate_stripe_credentials",
-            side_effect=StripePermissionError(missing_permissions),
+        with (
+            mock.patch.object(self.source, "_get_api_key", return_value="rk_live_x"),
+            mock.patch(
+                "products.warehouse_sources.backend.temporal.data_imports.sources.stripe.source.validate_stripe_credentials",
+                side_effect=StripePermissionError(missing_permissions),
+            ),
         ):
             ok, message = self.source.validate_credentials(config, team_id=1)
 
         assert ok is False
         assert message == expected_message
+
+    @pytest.mark.parametrize(
+        "selection,expected_event_reason",
+        [
+            ("oauth", STRIPE_OAUTH_MISSING_SCOPE_ERROR),
+            ("api_key", "Having the 'read_only' permission would allow this request to continue."),
+        ],
+    )
+    def test_endpoint_permissions_explain_oauth_missing_scope(self, selection, expected_event_reason):
+        config = StripeSourceConfig(
+            auth_method=StripeAuthMethodConfig(
+                selection=selection, stripe_secret_key="rk_live_x", stripe_integration_id=1
+            )
+        )
+
+        with (
+            mock.patch.object(self.source, "_get_api_key", return_value="rk_live_x"),
+            mock.patch(
+                "products.warehouse_sources.backend.temporal.data_imports.sources.stripe.source.check_stripe_endpoint_permissions",
+                return_value={
+                    "Customer": None,
+                    "Event": "Having the 'read_only' permission would allow this request to continue.",
+                    "Charge": "Couldn't reach Stripe.",
+                },
+            ),
+        ):
+            result = self.source.get_endpoint_permissions(config, team_id=1, endpoints=["Customer", "Event", "Charge"])
+
+        assert result == {"Customer": None, "Event": expected_event_reason, "Charge": "Couldn't reach Stripe."}
 
     @pytest.mark.parametrize(
         "stripe_error,expected_start",

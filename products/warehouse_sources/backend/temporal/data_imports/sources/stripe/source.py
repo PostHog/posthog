@@ -97,6 +97,15 @@ STRIPE_OAUTH_REFRESH_FAILED_ERROR = (
     "Couldn't refresh your Stripe OAuth connection. This is usually temporary. Try again in a few minutes."
 )
 
+# Stripe's 403 for an OAuth (Stripe App) token names this scope when the app's permissions don't
+# cover the endpoint. The app's permissions come from its published manifest, so the user can't
+# grant the scope by reconnecting.
+STRIPE_OAUTH_MISSING_SCOPE_PATTERN = "Having the 'read_only' permission"
+STRIPE_OAUTH_MISSING_SCOPE_ERROR = (
+    "The PostHog Stripe app doesn't have access to this table, and reconnecting won't add it. "
+    "To sync this table, connect with a restricted API key that has read access to it, or turn off syncing for it."
+)
+
 STRIPE_BASE_URL = "https://dashboard.stripe.com"
 STRIPE_ACCOUNT_URL = f"{STRIPE_BASE_URL}/settings/account"
 
@@ -441,6 +450,7 @@ If automatic creation failed with a permissions error, the fix depends on how yo
             # include PostHog's egress IPs. This is a customer-side key configuration that retrying
             # can never satisfy, so stop retrying. Match the stable phrase, not the appended IP.
             "does not allow requests from your IP address": "Your Stripe API key restricts requests by IP address and is blocking PostHog. Remove the IP restriction on your restricted key in Stripe (or allowlist PostHog's IP addresses), then try again.",
+            STRIPE_OAUTH_MISSING_SCOPE_PATTERN: STRIPE_OAUTH_MISSING_SCOPE_ERROR,
             # Restricted key is missing a read scope for the endpoint being synced (e.g. "Prices Read"
             # / 'plan_read'). The customer must add the scope in Stripe — retrying won't help. Surface
             # Stripe's raw message (None) since it names the exact scope to enable.
@@ -640,6 +650,14 @@ If automatic creation failed with a permissions error, the fix depends on how yo
                 "Stripe rejected the API key. Double-check that you pasted a restricted key (rk_live_...) for the same Stripe account, with no extra whitespace, and that it has not been revoked.",
             )
         except StripePermissionError as e:
+            if config.auth_method.selection == "oauth":
+                # The scopes Stripe names here belong to the app, not to anything the user controls.
+                return (
+                    False,
+                    f"The PostHog Stripe app doesn't have access to {', '.join(e.missing_permissions.keys())}, "
+                    "and reconnecting won't add it. To sync these tables, connect with a restricted API key "
+                    "that has read access to them, or turn them off.",
+                )
             # Stripe's verbose error (request id, status, headers) bloats the toast, so keep only the
             # resource names and the scope names Stripe says would allow the request.
             message = f"Stripe credentials lack permissions for {', '.join(e.missing_permissions.keys())}."
@@ -705,7 +723,7 @@ If automatic creation failed with a permissions error, the fix depends on how yo
             return dict.fromkeys(endpoints, "Stripe credentials are not available")
 
         try:
-            return check_stripe_endpoint_permissions(
+            permissions = check_stripe_endpoint_permissions(
                 api_key,
                 endpoints,
                 auth_method=config.auth_method.selection,
@@ -713,6 +731,15 @@ If automatic creation failed with a permissions error, the fix depends on how yo
             )
         except StripeAuthenticationError as e:
             return dict.fromkeys(endpoints, e.stripe_message)
+
+        if config.auth_method.selection != "oauth":
+            return permissions
+        return {
+            endpoint: STRIPE_OAUTH_MISSING_SCOPE_ERROR
+            if reason and STRIPE_OAUTH_MISSING_SCOPE_PATTERN in reason
+            else reason
+            for endpoint, reason in permissions.items()
+        }
 
     def get_resumable_source_manager(self, inputs: SourceInputs) -> ResumableSourceManager[StripeResumeConfig]:
         return ResumableSourceManager[StripeResumeConfig](inputs, StripeResumeConfig)
