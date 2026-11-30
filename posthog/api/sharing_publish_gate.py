@@ -7,8 +7,10 @@ Otherwise sharing would be an escalation channel - publish a restricted table or
 read it through the public link.
 """
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from typing import Any, Protocol
+from uuid import UUID
 
 from django.db.models import Q
 
@@ -23,6 +25,9 @@ from posthog.models import Team, User
 from posthog.models.sharing_configuration import SharingConfiguration
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.notebooks.backend.facade.content import extract_inline_query_nodes, extract_referenced_insight_short_ids
 from products.notebooks.backend.models import Notebook
 from products.product_analytics.backend.facade.api import insights_in_project, live_insights_in_team_by_short_ids
@@ -95,10 +100,10 @@ def insight_query_access_error(
         return None
     if not insight.team.organization.is_feature_available(AvailableFeature.ACCESS_CONTROL):
         return None
-    uac = user_access_control or UserAccessControl(user=user, team=insight.team)
-    # org admins have full access, so skip the gate for a faster save
-    if uac.is_organization_admin:
-        return None
+    with _checks_reusing(user_access_control):
+        # org admins have full access, so skip the gate for a faster save
+        if _is_organization_admin(user, insight.team.organization_id):
+            return None
     exposure = insight_shared_or_subscribed(insight)
     if exposure is None:
         return None
@@ -139,15 +144,15 @@ def check_can_add_insight_to_dashboard(
     team = _dashboard_team(dashboard)
     if not team.organization.is_feature_available(AvailableFeature.ACCESS_CONTROL):
         return
-    uac = user_access_control or UserAccessControl(user=user, team=team)
-    # org admins have full access, so skip the gate for a faster write
-    if uac.is_organization_admin:
-        return
-    exposure = dashboard_shared_or_subscribed(dashboard)
-    if exposure is None:
-        return
+    with _checks_reusing(user_access_control):
+        # org admins have full access, so skip the gate for a faster write
+        if _is_organization_admin(user, team.organization_id):
+            return
+        exposure = dashboard_shared_or_subscribed(dashboard)
+        if exposure is None:
+            return
+        insight_denied = insight is not None and bool(insights_denied_to(user, [insight]))
     denied_resources = denied_query_resources(user, team, [query]) if isinstance(query, dict) else []
-    insight_denied = insight is not None and bool(insights_denied_to(uac, [insight]))
     if denied_resources or insight_denied:
         denied = _describe_denied(denied_resources, "this insight" if insight_denied else None)
         raise serializers.ValidationError(
@@ -178,9 +183,8 @@ def share_access_error(
             leaves += dashboard_filter_leaves(overrides)
         if (table := table_blocking_property_filters(user, team, leaves)) and table not in denied_resources:
             denied_resources = sorted([*denied_resources, table])
-    denied_insights = insights_denied_to(
-        user_access_control or UserAccessControl(user=user, team=team), connected_insights
-    )
+    with _checks_reusing(user_access_control):
+        denied_insights = insights_denied_to(user, connected_insights)
     if not denied_resources and not denied_insights:
         return None
     denied = _describe_denied(denied_resources, _count_insights(len(denied_insights)))
@@ -190,17 +194,44 @@ def share_access_error(
     )
 
 
-def insights_denied_to(user_access_control: UserAccessControl, insights: Iterable[GatedInsight]) -> list[GatedInsight]:
-    """The insights the user can't view at `viewer` level, each resolved with its own team's rules."""
+def insights_denied_to(user: User, insights: Iterable[GatedInsight]) -> list[GatedInsight]:
+    """The insights the user can't view, each resolved with its own team's rules."""
     insights = list(insights)
-    denied_ids = set(
-        user_access_control.denied_object_ids(
-            "insight",
-            [(str(insight.id), insight.team_id, insight.created_by_id) for insight in insights],
-            "viewer",
-        )
+    if not insights:
+        return []
+    subject = Subject(user_id=user.pk)
+    allowed = authorization.check(
+        [
+            CheckRequest(
+                resource=Resource(
+                    type=ResourceType.INSIGHT,
+                    id=str(insight.id),
+                    project_id=insight.team_id,
+                    created_by_id=insight.created_by_id,
+                ),
+                action=Action.VIEW,
+                subject=subject,
+            )
+            for insight in insights
+        ]
     )
-    return [insight for insight in insights if str(insight.id) in denied_ids]
+    return [insight for insight, ok in zip(insights, allowed, strict=True) if not ok]
+
+
+def _is_organization_admin(user: User, organization_id: UUID) -> bool:
+    return authorization.check(
+        resource=Resource.organization(organization_id), action=Action.EDIT, subject=Subject(user_id=user.pk)
+    )
+
+
+@contextmanager
+def _checks_reusing(user_access_control: UserAccessControl | None) -> Iterator[None]:
+    """Let the checks in the block read the rules the caller already loaded. A caller outside a request
+    has no authorization session, so without this block each check would load the rules again."""
+    with authorization.authorization_session():
+        if user_access_control is not None:
+            authorization.reuse_current_rules(user_access_control)
+        yield
 
 
 def _count_insights(count: int) -> str | None:
@@ -333,14 +364,7 @@ def notebook_edit_access_error(user: User, notebook: Any, new_content: dict[str,
     )
     changed_queries.extend(insight.query for insight in added_insights if isinstance(insight.query, dict))
     denied_resources = denied_query_resources(user, notebook.team, changed_queries)
-    denied_insights = (
-        insights_denied_to(
-            UserAccessControl(user=user, team=notebook.team, organization_id=str(notebook.team.organization_id)),
-            added_insights,
-        )
-        if added_insights
-        else []
-    )
+    denied_insights = insights_denied_to(user, added_insights)
     if not denied_resources and not denied_insights:
         return None
     denied = _describe_denied(denied_resources, _count_insights(len(denied_insights)))

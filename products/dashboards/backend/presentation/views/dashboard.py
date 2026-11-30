@@ -3081,7 +3081,7 @@ class DashboardSerializer(DashboardMetadataSerializer):
         )
         queries = [insight.query for insight in restored if isinstance(insight.query, dict)]
         denied_resources = denied_query_resources(user, instance.team, queries)
-        denied_insights = insights_denied_to(user_access_control, restored)
+        denied_insights = insights_denied_to(user, restored)
         if denied_resources or denied_insights:
             denied_parts = [f"`{name}`" for name in denied_resources]
             if denied_insights:
