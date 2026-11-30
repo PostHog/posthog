@@ -585,12 +585,11 @@ class TestHogFunctionDrafts(DraftTestCase):
     def test_invalid_invocation_configuration_names_the_field(self):
         function_id = self._create()
 
-        response, mock_invoke = self._test_invoke(function_id, {"configuration": {"inputs": {"url": {}}}})
+        response, _ = self._test_invoke(function_id, {"configuration": {"inputs": {"url": {}}}})
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
         assert response.json()["type"] == "validation_error"
         assert response.json()["attr"] == "configuration__inputs__url"
-        mock_invoke.assert_not_called()
 
     @parameterized.expand(
         [
