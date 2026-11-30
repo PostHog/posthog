@@ -52,6 +52,7 @@ from products.data_catalog.backend.logic.usage_snapshots import (
     payload_to_json,
     visible_payload,
 )
+from products.data_catalog.backend.logic.usage_suggested_metrics import build_suggested_metrics, write_suggested_metrics
 from products.data_catalog.backend.models import Metric, UsageSnapshot
 
 _SNAPSHOTS = "products.data_catalog.backend.logic.usage_snapshots"
@@ -347,7 +348,13 @@ class TestUsageSnapshotAPI(APIBaseTest):
             payload=payload_to_json(payload or UsageSnapshotPayload()),
         )
 
-    @parameterized.expand([("latest", "data_catalog/usage/latest/"), ("metric", "data_catalog/metrics/mrr/usage/")])
+    @parameterized.expand(
+        [
+            ("latest", "data_catalog/usage/latest/"),
+            ("suggested_metrics", "data_catalog/usage/suggested_metrics/"),
+            ("metric", "data_catalog/metrics/mrr/usage/"),
+        ]
+    )
     def test_usage_endpoints_404_while_flag_is_off(self, _name: str, path: str) -> None:
         upsert_metric(team=self.team, user=self.user, name="mrr", description="Monthly revenue")
         self._snapshot()
@@ -373,6 +380,50 @@ class TestUsageSnapshotAPI(APIBaseTest):
         assert response.json()["id"] == str(newest.id)
         assert response.json()["payload"]["metric_runs"] is None
         assert response.json()["hidden_topics"] == 0
+
+    def test_suggested_metrics_returns_one_page_with_only_the_charts_the_reader_may_open(self) -> None:
+        url = f"/api/projects/{self.team.id}/data_catalog/usage/suggested_metrics/"
+        signup = "select count() from events where event = 'signup'"
+        signup_started = "select count() from events where event = 'signup_started'"
+        pageview = "select count() from events where event = 'pageview'"
+        missing_chart = ChartSource(
+            insight_short_id="missing", insight_name="Gone", dashboard_id=None, dashboard_name=None, people=1
+        )
+        with patch(_FLAG, return_value=True):
+            assert self.client.get(url).status_code == status.HTTP_404_NOT_FOUND
+
+            snapshot = self._snapshot()
+            write_suggested_metrics(
+                self.team.id,
+                snapshot.id,
+                build_suggested_metrics(
+                    [_group(signup), _group(signup_started), _group(pageview)],
+                    [_proposal(signup, [missing_chart], digests=[signup])],
+                ),
+            )
+            first = self.client.get(url, {"limit": "1"})
+            searched = self.client.get(url, {"limit": "1", "offset": "1", "search": "SIGNUP"})
+
+        assert first.status_code == status.HTTP_200_OK, first.json()
+        assert (first.json()["count"], first.json()["window_end"]) == (4, "2026-10-26T00:00:00Z")
+        assert [(row["key"], row["charts"], row["other_charts"]) for row in first.json()["results"]] == [
+            ("proposal-revenue", [], 0)
+        ]
+        assert searched.json()["count"] == 2
+        assert [row["key"] for row in searched.json()["results"]] == [signup_started]
+
+    def test_suggested_metrics_names_the_failed_step_that_builds_the_list(self) -> None:
+        self._snapshot(
+            payload=UsageSnapshotPayload(
+                failed_sections=[SectionFailure(section=UsageSection.UNCOVERED, reason="The scan step timed out.")]
+            )
+        )
+
+        with patch(_FLAG, return_value=True):
+            response = self.client.get(f"/api/projects/{self.team.id}/data_catalog/usage/suggested_metrics/")
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert (response.json()["results"], response.json()["failure_reason"]) == ([], "The scan step timed out.")
 
     def test_latest_counts_the_topics_that_it_hides_from_the_reader(self) -> None:
         self._snapshot(payload=UsageSnapshotPayload(topics=[_topic("Payroll", ["billing"]), _topic("Signups", [])]))
