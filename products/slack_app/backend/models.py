@@ -401,9 +401,14 @@ class SlackChannel(UUIDModel):
 
     @property
     def owner_handles(self) -> tuple[str, ...]:
-        """The handles of the owner groups that Slack named, in the order the description tags them."""
+        """The handles of the owner groups that Slack named, in the order the description tags them.
+
+        A handle can come from a label a member typed into the topic, so each one is kept to a single line.
+        """
         return tuple(
-            str(group["handle"]) for group in self.owner_groups or [] if isinstance(group, dict) and group.get("handle")
+            " ".join(str(group["handle"]).split())
+            for group in self.owner_groups or []
+            if isinstance(group, dict) and str(group.get("handle") or "").strip()
         )
 
     class Meta:

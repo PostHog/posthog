@@ -18,7 +18,7 @@ def described_channel(workspace_integration):
         slack_channel_id="C01",
         purpose="Session replay\nwork",
         topic="Owned by <!subteam^S01|@team-replay>",
-        owner_groups=[{"id": "S01", "handle": "team-replay"}, {"id": "S02", "handle": ""}],
+        owner_groups=[{"id": "S01", "handle": "team-\nreplay"}, {"id": "S02", "handle": ""}],
         description_refreshed_at=timezone.now(),
     )
 
@@ -28,7 +28,7 @@ class TestChannelContextForPrompt:
     @pytest.mark.parametrize(
         "flag_on,channel,age,expected_lines",
         [
-            (True, "C01", timedelta(0), ["- Purpose: Session replay work", "- Owner groups: @team-replay"]),
+            (True, "C01", timedelta(0), ["- Purpose: Session replay work", "- Owner groups: @team- replay"]),
             (True, "C01", DESCRIPTION_MAX_AGE + timedelta(days=1), None),
             (False, "C01", timedelta(0), None),
             (True, "D01", timedelta(0), None),
