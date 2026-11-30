@@ -72,31 +72,32 @@ class TestRunQueries(SimpleTestCase):
         pool = _pool(limit=1)
         redis.get_client().delete(pool.inflight_key, pool.teams_key, pool.wanting_key)
 
-    def test_runs_up_to_the_concurrency_at_once_and_returns_each_result_or_error(self) -> None:
+    def test_runs_up_to_the_concurrency_at_once_and_reports_each_error(self) -> None:
         pool = _pool(limit=10)
         running = 0
         peak = 0
+        results: dict[int, int] = {}
         lock = threading.Lock()
         # Each query waits for two others, so the run fails unless three run at once.
         together = threading.Barrier(3, timeout=5)
 
-        def query(item: int, timeout_seconds: float) -> int:
+        def query(index: int, timeout_seconds: float) -> None:
             nonlocal running, peak
             with lock:
                 running += 1
                 peak = max(peak, running)
             try:
                 together.wait()
-                if item == 4:
+                if index == 4:
                     raise ValueError("bad query")
-                return item * 10
+                results[index] = index * 10
             finally:
                 with lock:
                     running -= 1
 
         now = time.monotonic()
         run = run_queries(
-            list(range(6)),
+            6,
             query,
             pool=pool,
             team_id=TEAM_A,
@@ -107,19 +108,20 @@ class TestRunQueries(SimpleTestCase):
             min_query_seconds=1,
         )
 
-        assert [(started.item, started.result, type(started.error)) for started in run.started] == [
-            (0, 0, type(None)),
-            (1, 10, type(None)),
-            (2, 20, type(None)),
-            (3, 30, type(None)),
-            (4, None, ValueError),
-            (5, 50, type(None)),
+        assert [(started.index, type(started.error)) for started in run.started] == [
+            (0, type(None)),
+            (1, type(None)),
+            (2, type(None)),
+            (3, type(None)),
+            (4, ValueError),
+            (5, type(None)),
         ]
+        assert results == {0: 0, 1: 10, 2: 20, 3: 30, 5: 50}
         assert (run.unstarted, peak) == (0, 3)
         assert [take_token(pool, TEAM_B) is not None for _ in range(10)] == [True] * 10
 
     @parameterized.expand([("pool_full", 20, True), ("budget_spent", 0.5, False)])
-    def test_items_without_a_token_or_time_stay_unstarted(
+    def test_queries_without_a_token_or_time_stay_unstarted(
         self, _name: str, budget_seconds: float, other_team_holds_the_pool: bool
     ) -> None:
         pool = _pool(limit=1)
@@ -128,8 +130,8 @@ class TestRunQueries(SimpleTestCase):
 
         now = time.monotonic()
         run = run_queries(
-            [1, 2],
-            lambda item, timeout_seconds: item,
+            2,
+            lambda index, timeout_seconds: None,
             pool=pool,
             team_id=TEAM_A,
             concurrency=2,
