@@ -30,7 +30,7 @@ use crate::{
         FrameResultTtlPolicy,
     },
     symbolication::symbol::{
-        miss_breaker::{FrameMissBreaker, FrameMissBreakerConfig},
+        miss_breaker::{FrameLookup, FrameMissBreaker, FrameMissBreakerConfig},
         SymbolResolver,
     },
     symbolication::symbol_store::{
@@ -227,12 +227,20 @@ impl LocalSymbolResolver {
                 Ok(stored) => stored,
                 Err(error) => {
                     self.miss_breaker
-                        .record(raw_id.team_id, true, Instant::now());
+                        .record(raw_id.team_id, FrameLookup::Miss, Instant::now());
                     return Err(error);
                 }
             };
+        // Any stored part means the frame is known, so a half-written snapshot is never a miss.
+        let lookup = if stored.fresh {
+            FrameLookup::Fresh
+        } else if stored.records.is_empty() {
+            FrameLookup::Miss
+        } else {
+            FrameLookup::Stale
+        };
         self.miss_breaker
-            .record(raw_id.team_id, !stored.fresh, Instant::now());
+            .record(raw_id.team_id, lookup, Instant::now());
         if stored.fresh {
             metrics::counter!(FRAME_DB_HITS).increment(1);
             return Ok(stored.records);
@@ -1004,22 +1012,24 @@ mod test {
         }
     }
 
+    // A Hermes frame without a chunk id needs no S3 or HTTP mock.
+    fn frame_without_chunk_id(column: u32) -> RawFrame {
+        RawFrame::Hermes(RawHermesFrame {
+            column: Some(column),
+            source: "index.android.bundle".to_string(),
+            fn_name: "anonymous".to_string(),
+            chunk_id: None,
+            meta: CommonFrameMetadata::default(),
+        })
+    }
+
     #[sqlx::test(migrations = "./tests/test_migrations")]
     pub async fn open_frame_miss_breaker_stops_saving_only_that_teams_frames(pool: PgPool) {
         let (mut config, catalog, _server) = setup_test_context(pool.clone(), |_, cl| cl).await;
         config.frame_miss_breaker_mode = FrameMissBreakerMode::Enforce;
         config.frame_miss_breaker_min_lookups = 3;
         let resolver = LocalSymbolResolver::new(&config, Arc::new(catalog), pool.clone());
-        // A Hermes frame without a chunk id needs no S3 or HTTP mock.
-        let frame = |column| {
-            RawFrame::Hermes(RawHermesFrame {
-                column: Some(column),
-                source: "index.android.bundle".to_string(),
-                fn_name: "anonymous".to_string(),
-                chunk_id: None,
-                meta: CommonFrameMetadata::default(),
-            })
-        };
+        let frame = frame_without_chunk_id;
         let (flood_team, normal_team) = (1, 2);
 
         for column in 0..10 {
@@ -1048,6 +1058,47 @@ mod test {
         .await
         .unwrap();
         assert_eq!(saved, vec![(flood_team, 3), (normal_team, 1)]);
+    }
+
+    #[sqlx::test(migrations = "./tests/test_migrations")]
+    pub async fn stale_frame_rows_do_not_open_the_frame_miss_breaker(pool: PgPool) {
+        let (mut config, catalog, _server) = setup_test_context(pool.clone(), |_, cl| cl).await;
+        let catalog = Arc::new(catalog);
+        let team_id = 1;
+        let frames: Vec<RawFrame> = (0..10).map(frame_without_chunk_id).collect();
+
+        config.frame_miss_breaker_mode = FrameMissBreakerMode::Off;
+        let seeding = LocalSymbolResolver::new(&config, catalog.clone(), pool.clone());
+        for frame in &frames {
+            seeding
+                .resolve_raw_frame(team_id, frame, &[])
+                .await
+                .unwrap();
+        }
+        sqlx::query(
+            "UPDATE posthog_errortrackingstackframe SET created_at = created_at - interval '1 day'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        config.frame_miss_breaker_mode = FrameMissBreakerMode::Enforce;
+        config.frame_miss_breaker_min_lookups = 3;
+        let resolver = LocalSymbolResolver::new(&config, catalog, pool.clone());
+        for frame in &frames {
+            resolver
+                .resolve_raw_frame(team_id, frame, &[])
+                .await
+                .unwrap();
+        }
+
+        let refreshed: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM posthog_errortrackingstackframe WHERE created_at > now() - interval '1 hour'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(refreshed, 10);
     }
 
     async fn insert_release(pool: &PgPool, team_id: i32, days_ago: i32) -> Uuid {
