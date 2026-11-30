@@ -15,9 +15,11 @@ Hence the explicit separation between the data and view layers.
 
 #### Performance lint
 
-Run `hogli lint:react-performance` to check changed React source files against `origin/master`, including staged, unstaged, and untracked files. Pass file paths to check only those files, or use `--base <ref>` to select another base.
+Changed `.tsx` files under `frontend/src` and `products/*/frontend` are checked with [React Doctor](https://react.doctor)'s performance rules on commit and in frontend CI. The rules live in `.oxlintrc.react-doctor.json`, separate from `.oxlintrc.json`, because loading the plugin makes oxlint several times slower per file.
 
-The check runs React Doctor's Performance category during frontend lint, pre-commit checks, preflight, and frontend CI. It uses the upstream performance checks and fails on warnings or errors in the selected files. Generated files are excluded. Dependency checks and telemetry are disabled. Use profiling to measure runtime performance.
+To check files yourself, run `pnpm exec oxlint -c .oxlintrc.react-doctor.json <files>`.
+
+Only rules that pass on the whole codebase are enabled. Before you enable another rule, fix or suppress its existing findings. A change to the config makes CI check every frontend `.tsx` file.
 
 #### General tips
 
