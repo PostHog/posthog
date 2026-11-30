@@ -1363,7 +1363,7 @@ Vultr,api_key,,,,,vultr
 WHMCS,,,,,,whmcs
 WPSOffice,,,,,,wps-office
 Waiteraid,,,,,,waiteraid
-WalmartMarketplace,,,,,,walmart-marketplace
+WalmartMarketplace,client_id client_secret,,,,,walmart-marketplace
 Wasabi,api_key,,,,,wasabi
 Watchmode,api_key,,,,,watchmode
 Waydev,api_key,,,,,waydev
