@@ -52,7 +52,7 @@ from products.security.backend.facade.api import access_refused as security_acce
 from products.security.backend.facade.contracts import SubjectInput as SecuritySubject
 from products.security.backend.facade.enums import Surface as SecuritySurface
 from products.slack_app.backend import inbox_channel
-from products.slack_app.backend.analytics import capture_slack_event, slack_session_id
+from products.slack_app.backend.analytics import capture_slack_event, is_internal_install, slack_session_id
 from products.slack_app.backend.discussion_replies import try_ingest_discussion_reply
 from products.slack_app.backend.error_context import tag_slack_error_context
 from products.slack_app.backend.feature_flags import (
@@ -5223,6 +5223,7 @@ def _report_slack_mention_received(
             # "im" marks an assistant DM; channel mentions carry "channel"/"group" or no type at all.
             "slack_channel_type": event.get("channel_type"),
             "posthog_user_identified": identified_distinct_id is not None,
+            "is_internal": is_internal_install(integration),
             **_slack_attachment_props(event),
         }
         if posthog_user is not None and identified_distinct_id is not None:
@@ -5294,6 +5295,7 @@ def _report_slack_mention_dropped(
         if integration is not None:
             properties["integration_id"] = integration.id
             properties["team_id"] = integration.team_id
+            properties["is_internal"] = is_internal_install(integration)
 
         posthoganalytics.capture(
             distinct_id=(posthog_user.distinct_id if posthog_user else None)
