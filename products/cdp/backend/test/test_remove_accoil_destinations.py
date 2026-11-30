@@ -100,7 +100,7 @@ class TestRemoveAccoilDestinations(BaseTest):
         names_by_ref = {str(row.id): name for name, row in rows.items()}
         for model in (FileSystem, FileSystemShortcut):
             filed = model.objects.filter(team=self.team, ref__in=names_by_ref).values_list("ref", flat=True)
-            assert [names_by_ref[ref] for ref in filed] == ["other template"], model.__name__
+            assert [names_by_ref[str(ref)] for ref in filed] == ["other template"], model.__name__
 
         reloaded = [call.args for call in publish.call_args_list]
         assert len(reloaded) == 1
