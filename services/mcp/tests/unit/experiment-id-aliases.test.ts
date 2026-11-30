@@ -176,7 +176,12 @@ describe('feature flag id aliases', () => {
     }
 
     // `id` on these is a scheduled change id, not a flag id.
-    const NON_FLAG_ID_TOOLS = new Set(['scheduled-changes-delete', 'scheduled-changes-get', 'scheduled-changes-update'])
+    const NON_FLAG_ID_TOOLS = new Set([
+        'flag-windows-record-verdict',
+        'scheduled-changes-delete',
+        'scheduled-changes-get',
+        'scheduled-changes-update',
+    ])
 
     it('covers every generated flag tool that takes a flag id', () => {
         const idTools = toolsWithIdParam(FEATURE_FLAG_TOOLS).filter((name) => !NON_FLAG_ID_TOOLS.has(name))
