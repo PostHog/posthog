@@ -1,5 +1,6 @@
 from django.db import models
 
+from posthog.models.scoping.manager import resolve_effective_team_id
 from posthog.models.scoping.root_mixin import TeamScopedRootMixin
 from posthog.models.utils import DeletedMetaFields, UpdatedMetaFields, UUIDTModel, sane_repr
 
@@ -161,8 +162,10 @@ def get_or_create_warehouse_destination(team_id: int) -> ExternalDataDestination
     destinations never needs one, and `resolve_destinations` only reaches here when a
     schema has no destination configured at all.
     """
-    destination, _ = ExternalDataDestination.objects.for_team(team_id).get_or_create(
-        team_id=team_id,
+    # An environment's warehouse row belongs to its project, so the lookup must use the project id too.
+    project_team_id = resolve_effective_team_id(team_id)
+    destination, _ = ExternalDataDestination.objects.for_team(project_team_id, canonical=True).get_or_create(
+        team_id=project_team_id,
         type=ExternalDataDestination.Type.POSTHOG_WAREHOUSE,
         deleted=False,
         defaults={"name": DEFAULT_WAREHOUSE_DESTINATION_NAME, "config": {}},
