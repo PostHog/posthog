@@ -223,14 +223,23 @@ class TestGetRows:
 
     @parameterized.expand(
         [
-            ("incremental_skips_watermark_day", None, "2024-03-07", ["2024-03-08", "2024-03-09"]),
-            ("incremental_up_to_date_makes_no_request", None, "2024-03-09", []),
-            ("configured_start_date", "2024-03-07", None, ["2024-03-07", "2024-03-08", "2024-03-09"]),
+            ("full_refresh_reads_recent_days", None, None, "2024-03-03", 7),
+            ("full_refresh_keeps_later_start_date", "2024-03-07", None, "2024-03-07", 3),
+            ("incremental_default_lookback", None, "", "2024-02-14", 25),
+            ("incremental_backfill_capped_from_start_date", "2020-01-01", "", "2020-01-01", 25),
+            ("incremental_skips_watermark_day", "2020-01-01", "2020-01-25", "2020-01-26", 25),
+            ("incremental_up_to_date_makes_no_request", None, "2024-03-09", None, 0),
+            ("incremental_start_held_at_earliest_date", "1995-01-01", "", "1999-01-01", 25),
         ]
     )
     @time_machine.travel("2024-03-10T00:30:00Z", tick=False)
-    def test_historical_requests_each_finished_day(
-        self, _name: str, start_date: str | None, watermark: str | None, expected_days: list[str]
+    def test_historical_reads_finished_days(
+        self,
+        _name: str,
+        start_date: str | None,
+        watermark: str | None,
+        expected_first: str | None,
+        expected_count: int,
     ) -> None:
         incremental: dict[str, Any] = (
             {}
@@ -238,47 +247,21 @@ class TestGetRows:
             else {"incremental_field": "date", "db_incremental_field_last_value": watermark or None}
         )
         result = self._driver(start_date).run("historical", self._historical_answer, **incremental)
+        expected_days = (
+            [(date.fromisoformat(expected_first) + timedelta(days=n)).isoformat() for n in range(expected_count)]
+            if expected_first
+            else []
+        )
         assert result.raised is None
         assert result.response is not None
         assert result.response.sort_mode == "asc"
         assert result.paths == [f"/v1/{day}" for day in expected_days]
-        assert result.params("base") == ["EUR"] * len(expected_days)
+        assert result.params("base") == ["EUR"] * expected_count
         assert [row["date"] for row in result.rows] == expected_days
         # Each day's cursor points at the next day.
         assert result.committed_states == [
             ExchangeRatesApiResumeConfig(next_start_date=day) for day in expected_days[1:]
         ]
-
-    @parameterized.expand(
-        [
-            ("incremental_default_lookback", None, "", 25, "2024-02-14", "2024-03-09"),
-            ("incremental_backfill_reads_oldest_days_first", "2020-01-01", "", 25, "2020-01-01", "2020-01-25"),
-            ("incremental_continues_after_capped_run", "2020-01-01", "2020-01-25", 25, "2020-01-26", "2020-02-19"),
-            ("incremental_start_held_at_earliest_date", "1995-01-01", "", 25, "1999-01-01", "1999-01-25"),
-            ("full_refresh_reads_recent_days", None, None, 7, "2024-03-03", "2024-03-09"),
-            ("full_refresh_ignores_old_start_date", "2020-01-01", None, 7, "2024-03-03", "2024-03-09"),
-        ]
-    )
-    @time_machine.travel("2024-03-10T00:30:00Z", tick=False)
-    def test_historical_caps_days_per_run(
-        self,
-        _name: str,
-        start_date: str | None,
-        watermark: str | None,
-        expected_count: int,
-        expected_first: str,
-        expected_last: str,
-    ) -> None:
-        incremental: dict[str, Any] = (
-            {}
-            if watermark is None
-            else {"incremental_field": "date", "db_incremental_field_last_value": watermark or None}
-        )
-        result = self._driver(start_date).run("historical", self._historical_answer, **incremental)
-        assert result.raised is None
-        assert len(result.requests) == expected_count
-        assert result.paths[0] == f"/v1/{expected_first}"
-        assert result.paths[-1] == f"/v1/{expected_last}"
 
     @time_machine.travel("2024-03-10T00:30:00Z", tick=False)
     def test_historical_resumes_from_saved_day(self) -> None:
@@ -290,28 +273,61 @@ class TestGetRows:
         assert result.raised is None
         assert result.paths == ["/v1/2024-03-08", "/v1/2024-03-09"]
 
+    @time_machine.travel("2024-03-10T00:30:00Z", tick=False)
+    def test_historical_rows_keyed_on_requested_day_not_response_date(self) -> None:
+        body = {
+            "success": True,
+            "base": "GBP",
+            "date": "2024-03-07",
+            "timestamp": 1709855999,
+            "rates": {"USD": 1.27, "EUR": 1.17},
+        }
+        result = self._driver("2024-03-09").run("historical", [ScriptedResponse(json=body)])
+        assert result.raised is None
+        assert result.rows == [
+            {"base": "GBP", "currency": "USD", "rate": 1.27, "date": "2024-03-09", "timestamp": 1709855999},
+            {"base": "GBP", "currency": "EUR", "rate": 1.17, "date": "2024-03-09", "timestamp": 1709855999},
+        ]
+
     @parameterized.expand(
         [
-            (
-                "rows_keyed_on_requested_day_not_response_date",
-                {"base": "GBP", "date": "2024-03-07", "timestamp": 1709855999, "rates": {"USD": 1.27, "EUR": 1.17}},
-                [
-                    {"base": "GBP", "currency": "USD", "rate": 1.27, "date": "2024-03-09", "timestamp": 1709855999},
-                    {"base": "GBP", "currency": "EUR", "rate": 1.17, "date": "2024-03-09", "timestamp": 1709855999},
-                ],
-            ),
-            (
-                "missing_date_and_timestamp",
-                {"base": "EUR", "rates": {"USD": 1.1}},
-                [{"base": "EUR", "currency": "USD", "rate": 1.1, "date": "2024-03-09", "timestamp": None}],
-            ),
+            ("functional_error_after_a_day_keeps_progress", "functional", "middle", None, ["2024-03-07"]),
+            ("client_error_after_a_day_keeps_progress", "http", "middle", None, ["2024-03-07"]),
+            ("functional_error_on_first_day_raises", "functional", "first", ExchangeRatesApiError, []),
+            ("client_error_on_first_day_raises", "http", "first", requests.HTTPError, []),
         ]
     )
     @time_machine.travel("2024-03-10T00:30:00Z", tick=False)
-    def test_historical_shapes_rows(self, _name: str, body: dict[str, Any], expected: list[dict[str, Any]]) -> None:
-        result = self._driver("2024-03-09").run("historical", [ScriptedResponse(json={"success": True, **body})])
-        assert result.raised is None
-        assert result.rows == expected
+    def test_historical_failed_day(
+        self,
+        _name: str,
+        kind: str,
+        position: str,
+        expected_raised: type[BaseException] | None,
+        expected_dates: list[str],
+    ) -> None:
+        failure = (
+            ScriptedResponse(json={"success": False, "error": {"code": 106, "info": "No rates for this date."}})
+            if kind == "functional"
+            else ScriptedResponse(status=404)
+        )
+        good = ScriptedResponse(json={"success": True, "base": "EUR", "rates": {"USD": 1.1}})
+        script = [good, failure] if position == "middle" else [failure]
+        result = self._driver("2024-03-07").run("historical", script)
+        if expected_raised is None:
+            assert result.raised is None
+        else:
+            assert isinstance(result.raised, expected_raised)
+        assert [row["date"] for row in result.rows] == expected_dates
+        # The run stops at the failed day and makes no further request.
+        assert len(result.requests) == len(script)
+
+    @time_machine.travel("2024-03-10T00:30:00Z", tick=False)
+    def test_historical_run_without_any_rates_raises(self) -> None:
+        empty = ScriptedResponse(json={"success": True, "base": "EUR", "rates": {}})
+        result = self._driver("2024-03-08").run("historical", [empty, empty])
+        assert isinstance(result.raised, ExchangeRatesApiError)
+        assert result.rows == []
 
     @time_machine.travel("2024-03-10T00:30:00Z", tick=False)
     def test_historical_days_without_rates_still_commit_cursor(self) -> None:

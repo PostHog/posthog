@@ -29,8 +29,8 @@ MAX_RANGE_DAYS = 365
 # pull this far back — one full window.
 DEFAULT_LOOKBACK_DAYS = 365
 # `historical` costs one request per day. A run reads at most this many days and then ends normally, so
-# one run fits the free plan's 100 requests a month even after other tables used part of it. A long
-# incremental backfill then moves its watermark forward on each run, instead of failing at the same day.
+# a long incremental backfill moves its watermark forward on each run. The cap does not limit requests
+# per month: that depends on the sync frequency the user picks.
 HISTORICAL_MAX_DAYS_PER_RUN = 25
 # A full refresh rebuilds the table on every sync, so it reads only this many recent days.
 HISTORICAL_FULL_REFRESH_DAYS = 7
@@ -316,16 +316,33 @@ def get_rows(
             days = [day for day in days if day.isoformat() >= resume.next_start_date]
             logger.debug(f"Exchange Rates API: resuming historical from {resume.next_start_date}")
 
+        read_any = False
         for index, value_date in enumerate(days):
-            rows = _iter_historical(fetch(value_date.isoformat(), {**common_params, "base": base}), value_date)
+            try:
+                data = fetch(value_date.isoformat(), {**common_params, "base": base})
+            except (ExchangeRatesApiError, requests.HTTPError) as error:
+                if not read_any:
+                    raise
+                # The watermark moves only when a run completes. End the run here, so the days already
+                # read are kept. The next sync starts at this day and raises if it still fails.
+                logger.warning(f"Exchange Rates API: historical stopped at {value_date.isoformat()}: {error}")
+                return
+            rows = _iter_historical(data, value_date)
             if index + 1 < len(days):
                 resumable_source_manager.save_state(
                     ExchangeRatesApiResumeConfig(next_start_date=days[index + 1].isoformat())
                 )
             if rows:
+                read_any = True
                 yield rows
             else:
                 resumable_source_manager.safe_point()
+
+        if days and not read_any:
+            # No row means no watermark, so every later sync would request the same days again.
+            raise ExchangeRatesApiError(
+                f"Exchange Rates API returned no historical rates from {days[0].isoformat()} to {days[-1].isoformat()}"
+            )
         return
 
     raise ValueError(f"Unknown Exchange Rates API endpoint: {endpoint}")

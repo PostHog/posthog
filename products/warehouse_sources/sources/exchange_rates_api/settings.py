@@ -79,7 +79,7 @@ EXCHANGE_RATES_API_ENDPOINTS: dict[str, ExchangeRatesApiEndpointConfig] = {
         partition_format="month",
         # Opt-in: every day costs one request, and the free plan allows only 100 requests a month.
         should_sync_default=False,
-        description="End-of-day rates per currency for each past day, one request per day and at most 25 days per sync. Use incremental sync: a full refresh reads only the last 7 days.",
+        description="End-of-day rates per currency for each past day, one request per day and at most 25 days per sync. Use incremental sync: a full refresh reads only the last 7 days. On the free plan, sync once a day or less.",
     ),
 }
 
