@@ -75,8 +75,9 @@ export function captureToolbarException(
 }
 
 export const useToolbarFeatureFlag = (flag: FeatureFlagKey, match?: string): boolean => {
-    // oxlint-disable-next-line react-doctor/rerender-lazy-state-init
-    const [flagValue, setFlagValue] = useState<boolean | string | undefined>(toolbarPosthogJS.getFeatureFlag(flag))
+    const [flagValue, setFlagValue] = useState<boolean | string | undefined>(() =>
+        toolbarPosthogJS.getFeatureFlag(flag)
+    )
 
     useEffect(() => {
         return toolbarPosthogJS.onFeatureFlags(() => setFlagValue(toolbarPosthogJS.getFeatureFlag(flag)))
