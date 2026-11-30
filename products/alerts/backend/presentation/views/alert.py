@@ -2601,11 +2601,11 @@ class AlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         loaded.update(native)
         # A copy whose row was deleted is listed from the copy, under its row's id, through the same gates.
         unloaded = [key.id for key in listed if not key.native and key.id not in loaded]
-        rows = self._rows_of(unloaded)
+        with_rows = self._rows_of(unloaded)
         rowless_copies = owned_copies_by_legacy_id(
             team_id=self.team_id,
             source_kind=SourceKind.INSIGHT,
-            legacy_configuration_ids=[alert_id for alert_id in unloaded if alert_id not in rows],
+            legacy_configuration_ids=[alert_id for alert_id in unloaded if alert_id not in with_rows],
         )
         loaded.update(
             (alert.id, alert)
