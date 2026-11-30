@@ -17,6 +17,7 @@ import { urls } from 'scenes/urls'
 
 import type { NotebookAppReleaseApi } from '../generated/api.schemas'
 import { WidgetFrameSessionContext } from '../NotebookNodeGeneratedWidget/widgetFrameSession'
+import { NotebookAppOutputControlsContext } from './NotebookAppBlock'
 import { NotebookAppQueryChoicesContext, queryChoices, sqlChoiceSource } from './notebookAppChoices'
 import { appSourceCells } from './notebookAppLayout'
 import { savedQueryResult } from './notebookAppPublishedResults'
@@ -25,7 +26,7 @@ import { NotebookAppTableCanvas } from './NotebookAppTableCanvas'
 import { notebookAppViewerLogic, type ViewerProps } from './notebookAppViewerLogic'
 import { PublishedNotebookAppControls } from './PublishedNotebookAppControls'
 import { PublishedNotebookQuery } from './PublishedNotebookQuery'
-import { ViewerComputeCell } from './ViewerComputeCell'
+import { ViewerComputeControls, ViewerComputeResult } from './ViewerComputeCell'
 import { viewerWidgetSession } from './viewerWidgetFrames'
 
 export default function PublishedNotebookApp({
@@ -52,10 +53,19 @@ export default function PublishedNotebookApp({
             </LemonBanner>
         )
     }
-    return release ? (
-        <AppSession key={release.revision} viewer={viewer} release={release} initialTab={initialTab} />
-    ) : (
-        <Spinner />
+    if (!release) {
+        return <Spinner />
+    }
+    return (
+        <NotebookAppOutputControlsContext.Provider
+            value={(cell) =>
+                cell.type === 'component' && (cell.tagName === 'PythonV2' || cell.tagName === 'SQLV2') ? (
+                    <ViewerComputeControls viewer={viewer} cell={cell} />
+                ) : undefined
+            }
+        >
+            <AppSession key={release.revision} viewer={viewer} release={release} initialTab={initialTab} />
+        </NotebookAppOutputControlsContext.Provider>
     )
 }
 
@@ -71,7 +81,7 @@ function AppSession({
     const { shortId, sessionId } = viewer
     const { layout } = release
     const logic = notebookAppViewerLogic(viewer)
-    const { variables, chartFilterVariables, results, nativeOutputIds, publishedResults, refreshFailed: error } = useValues(logic)
+    const { variables, chartFilterVariables, results, privateCells, publishedResults, refreshFailed: error } = useValues(logic)
     const { changeInput, changeInputs } = useActions(logic)
     const cells = useMemo(() => appSourceCells(release.markdown), [release.markdown])
     const [activeTab, setActiveTab] = useState(
@@ -158,8 +168,15 @@ function AppSession({
                         selectedId={null}
                         canInteract
                         onInput={changeInputs}
-                        renderOutput={(cell, block, saved) => {
+                        renderOutput={(cell, block) => {
                             if (cell.type !== 'component') {
+                                return undefined
+                            }
+                            const result = privateCells[cell.id]?.result
+                            if (result) {
+                                return <ViewerComputeResult data={result.data} />
+                            }
+                            if (cell.tagName !== 'SQLV2') {
                                 return undefined
                             }
                             const selection = block.selection
@@ -193,8 +210,7 @@ function AppSession({
                                     )
                                 }
                             }
-                            const sql = cell.tagName === 'SQLV2'
-                            const savedOutput = sql ? (
+                            return (
                                 <PublishedNotebookQuery
                                     cell={cell}
                                     sessionId={sessionId}
@@ -205,26 +221,7 @@ function AppSession({
                                     selectionColumn={selection?.column}
                                     onSelectResultRow={selection ? select : undefined}
                                 />
-                            ) : (
-                                saved
                             )
-                            if (
-                                cell.tagName === 'PythonV2' ||
-                                (sql &&
-                                    (cell.props.connectionId ||
-                                        (nativeOutputIds !== null && !nativeOutputIds.includes(cell.id))))
-                            ) {
-                                return (
-                                    <ViewerComputeCell
-                                        key={cell.id}
-                                        viewer={viewer}
-                                        cell={cell}
-                                        variables={variables}
-                                        saved={savedOutput}
-                                    />
-                                )
-                            }
-                            return sql ? savedOutput : undefined
                         }}
                         onSource={(node) => router.actions.push(urls.notebook(shortId), {}, { node })}
                     />
