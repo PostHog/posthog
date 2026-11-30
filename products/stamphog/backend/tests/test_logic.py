@@ -605,7 +605,8 @@ class HumanApproverTests(SimpleTestCase):
     @parameterized.expand(
         [
             ("person_at_head", [_review("maintainer", "APPROVED", "head2")], "maintainer"),
-            ("approval_of_an_older_head", [_review("maintainer", "APPROVED", "head1")], ""),
+            ("kept_through_a_push", [_review("maintainer", "APPROVED", "head1")], "maintainer"),
+            ("dismissed_on_github", [_review("maintainer", "DISMISSED", "head1")], ""),
             ("the_author", [_review("author", "APPROVED", "head2")], ""),
             ("a_bot", [_review("stamphog[bot]", "APPROVED", "head2", bot=True)], ""),
             ("an_outside_contributor", [_review("drive-by", "APPROVED", "head2", association="NONE")], ""),
@@ -621,10 +622,8 @@ class HumanApproverTests(SimpleTestCase):
             ),
         ]
     )
-    def test_only_a_standing_approval_of_the_head_by_a_person_counts(
-        self, _name: str, reviews: list[dict], expected: str
-    ) -> None:
-        assert human_approver(reviews, "head2", "Author") == expected
+    def test_only_a_standing_approval_by_a_person_counts(self, _name: str, reviews: list[dict], expected: str) -> None:
+        assert human_approver(reviews, "Author") == expected
 
 
 class BroadcastRequestCardTests(SimpleTestCase):

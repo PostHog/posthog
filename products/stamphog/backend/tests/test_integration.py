@@ -4828,22 +4828,27 @@ def test_a_card_follows_the_pull_request_after_it_is_posted(team, stamphog_chain
     assert "Flagged by auto-approval" not in _rendered(approved_card["blocks"])
     assert not any(block["type"] == "actions" for block in approved_card["blocks"])
 
-    # A push makes that approval stale. A delivery such as review_requested can refresh before the review path
-    # decided the new head, and then the request and the card wait for that decision.
+    # A push leaves a person's approval standing on GitHub. A delivery such as review_requested can refresh
+    # before the review path decided the new head, and then the request and the card wait for that decision.
     recorder.register_pr(REPO, 172, _silent_review_pr(172, "sha172b"), _pr_files())
     # The review path decided an older head, so its refresh must not read this head as decided either.
     for decided_head_sha in ("", "sha172a"):
         request = _refresh(request, decided_head_sha=decided_head_sha)
         assert (request.status, request.head_sha) == (BroadcastRequestStatus.APPROVED, "sha172a")
         assert _thread_replies() == []
-    # Nothing reviews the new head, so the card opens again, and the people looking hear about the push once
-    # however often the request refreshes.
     request = _refresh(request, decided_head_sha="sha172b")
-    request = _refresh(request, decided_head_sha="sha172b")
+    assert (request.status, request.head_sha, request.approved_by_login) == (
+        BroadcastRequestStatus.APPROVED,
+        "sha172b",
+        "maintainer",
+    )
+    assert _thread_replies() == []
+    # A dismissal withdraws the approval, which is also what GitHub does on a push when the repository
+    # dismisses stale reviews, so the card asks again.
+    recorder.pr_reviews[(REPO, 172)][0]["state"] = "DISMISSED"
+    request = _refresh(request)
     assert (request.status, request.head_sha, request.approved_by_login) == (BroadcastRequestStatus.OPEN, "sha172b", "")
-    (ping,) = _thread_replies()
-    assert ping["thread_ts"] == card["ts"]
-    assert ping["text"].startswith("<@U0LOOKER> new commits were pushed.")
+    assert "👀 *Review wanted:*" in _rendered(fakes.FakeSlackIntegration.updated_messages[-1]["blocks"])
 
     recorder.register_pr(REPO, 172, _silent_review_pr(172, "sha172b", state="closed", merged=True), _pr_files())
     request = _refresh(request)

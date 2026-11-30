@@ -260,7 +260,7 @@ def open_from_link(post: LinkPost) -> LinkAsk | None:
     if pr.get("state") != "open":
         return None
     reviews = client.get_pr_reviews(repo_config.repository, post.link.pr_number)
-    approver = human_approver(reviews, pr["head"]["sha"], (pr.get("user") or {}).get("login") or "")
+    approver = human_approver(reviews, (pr.get("user") or {}).get("login") or "")
     if approver:
         _reply(post, target, ALREADY_APPROVED.format(login=approver))
         return None
