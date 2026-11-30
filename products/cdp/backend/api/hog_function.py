@@ -1550,22 +1550,14 @@ class HogFunctionViewSet(
             hog_function = None
 
         data = request.data
+        tests_saved_config = False
         if data.get("use_draft"):
             data = {**data, "configuration": self._draft_test_configuration(hog_function)}
         elif "configuration" not in data:
             if hog_function is None:
                 raise exceptions.ValidationError({"configuration": "Required to test an unsaved function."})
-            # Native and Segment destinations ignore the mock, so a mocked test of the saved config would deliver.
-            if data.get("mock_async_functions", True) and sends_real_requests(
-                {"template_id": hog_function.template_id}, mock_async_functions=True
-            ):
-                raise exceptions.ValidationError(
-                    {
-                        "mock_async_functions": "This destination sends real requests even in a mocked test. "
-                        "Set mock_async_functions to false to send them."
-                    }
-                )
             data = {**data, "configuration": self.get_serializer(hog_function).data}
+            tests_saved_config = True
 
         serializer = HogFunctionInvocationSerializer(
             data=data, context={**self.get_serializer_context(), "instance": hog_function}
@@ -1577,6 +1569,18 @@ class HogFunctionViewSet(
         configuration.pop("team")
 
         mock_async_functions = serializer.validated_data["mock_async_functions"]
+        # Native and Segment destinations ignore the mock, so a mocked test of the saved config would deliver.
+        if (
+            tests_saved_config
+            and mock_async_functions
+            and sends_real_requests(configuration, mock_async_functions=True)
+        ):
+            raise exceptions.ValidationError(
+                {
+                    "mock_async_functions": "This destination sends real requests even in a mocked test. "
+                    "Set mock_async_functions to false to send them."
+                }
+            )
         test_run_row = None
         if sends_real_requests(configuration, mock_async_functions=mock_async_functions):
             # The row is written before the worker call, so a test that then fails is still recorded.

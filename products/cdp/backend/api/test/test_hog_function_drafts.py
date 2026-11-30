@@ -583,9 +583,15 @@ class TestHogFunctionDrafts(DraftTestCase):
         assert configuration["hog"] == LIVE_HOG
         assert configuration["inputs"]["token"]["value"] == "live-token"
 
-    @parameterized.expand([("mocked", True, status.HTTP_400_BAD_REQUEST), ("real", False, status.HTTP_200_OK)])
+    @parameterized.expand(
+        [
+            ("mock_by_default", {}, status.HTTP_400_BAD_REQUEST),
+            ("mocked", {"mock_async_functions": True}, status.HTTP_400_BAD_REQUEST),
+            ("real", {"mock_async_functions": False}, status.HTTP_200_OK),
+        ]
+    )
     def test_invocations_without_a_configuration_of_an_unmocked_destination(
-        self, _name: str, mock_async_functions: bool, expected: int
+        self, _name: str, mock_flag: dict, expected: int
     ):
         HogFunctionTemplate.objects.create(
             template_id="native-example",
@@ -600,7 +606,7 @@ class TestHogFunctionDrafts(DraftTestCase):
         function_id = self._create()
         HogFunction.objects.filter(id=function_id).update(template_id="native-example")
 
-        response, _ = self._test_invoke(function_id, {"mock_async_functions": mock_async_functions})
+        response, _ = self._test_invoke(function_id, {"globals": {"event": {"event": "signed_up"}}, **mock_flag})
 
         assert response.status_code == expected, response.json()
 
