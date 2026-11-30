@@ -80,16 +80,6 @@ export type CdpConfig = ClickhouseConfig & {
     // Sends the lookups as named prepared statements, so each connection plans them once. Through PgBouncer this
     // needs max_prepared_statements above 0.
     CDP_HOGFLOW_SUBSCRIPTION_MATCHER_PREPARED_LOOKUPS: boolean
-    // Whether the matcher checks an event against the workflows' filters before looking it up:
-    //   "off"     - every event of a team with a waiting or goal workflow is looked up.
-    //   "shadow"  - every event is still looked up, and the metrics count what "on" would skip.
-    //   "on"      - only events that pass some filter are looked up.
-    CDP_HOGFLOW_SUBSCRIPTION_MATCHER_FILTER_FIRST: string
-    // Whether the matcher checks events against every goal a workflow has had live before looking watchers up.
-    //   "off"     - goal lookups work as before.
-    //   "shadow"  - lookups work as before, and the metrics count what "on" would skip.
-    //   "on"      - only events that could meet a goal one of the team's workflows has had live are looked up.
-    CDP_HOGFLOW_SUBSCRIPTION_MATCHER_PINNED_GOALS: string
 
     CDP_CYCLOTRON_BATCH_DELAY_MS: number
     CDP_CYCLOTRON_BATCH_DELAY_MAX_MS: number
@@ -429,8 +419,6 @@ export function getDefaultCdpConfig(): CdpConfig {
         CDP_HOGFLOW_SUBSCRIPTION_MATCHER_EVENTS_COALESCE_MS: 0,
         CDP_HOGFLOW_SUBSCRIPTION_MATCHER_COMBINED_LOOKUP: false,
         CDP_HOGFLOW_SUBSCRIPTION_MATCHER_PREPARED_LOOKUPS: false,
-        CDP_HOGFLOW_SUBSCRIPTION_MATCHER_FILTER_FIRST: 'off',
-        CDP_HOGFLOW_SUBSCRIPTION_MATCHER_PINNED_GOALS: 'off',
 
         CDP_CYCLOTRON_BATCH_DELAY_MS: 50,
         CDP_CYCLOTRON_BATCH_DELAY_MAX_MS: 0,

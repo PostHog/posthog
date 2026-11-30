@@ -2473,10 +2473,7 @@ describe('Workflows E2E (postgres-v2)', () => {
                     'recordHogFlowGoal'
                 )
             await recordGoal('new_goal', '0 seconds')
-            const gated = new CdpHogflowSubscriptionMatcherConsumer(
-                { ...hub, CDP_HOGFLOW_SUBSCRIPTION_MATCHER_PINNED_GOALS: 'on' },
-                deps
-            )
+            const gated = new CdpHogflowSubscriptionMatcherConsumer(hub, deps)
             await (gated as any).refreshWatcherState()
             // The old goal arrives as the backfill writes it, after the matcher's first read, stamped with the
             // workflow's last change. The next read has to pick it up.
