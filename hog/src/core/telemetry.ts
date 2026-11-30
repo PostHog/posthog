@@ -101,6 +101,12 @@ export class Telemetry {
     private installKind: Promise<InstallKind | null> | undefined
     commandName: string | undefined
     credentials: (() => Promise<Credentials>) | undefined
+    // Properties for this run's usage event, which cli.ts sends when the run ends. A command adds
+    // them while it runs, so they go out even when it then fails.
+    private readonly run: Record<string, unknown> = {}
+    // Events other code still builds, such as the API tool library's, which must be queued before
+    // the batch goes out.
+    private readonly pending: (() => Promise<void>)[] = []
 
     constructor(
         private readonly runtime: Runtime,
@@ -125,6 +131,18 @@ export class Telemetry {
         }
     }
 
+    describeRun(properties: Record<string, unknown>): void {
+        Object.assign(this.run, properties)
+    }
+
+    get runProperties(): Readonly<Record<string, unknown>> {
+        return this.run
+    }
+
+    waitBeforeSending(task: () => Promise<void>): void {
+        this.pending.push(task)
+    }
+
     // The run logged in as `key`, so its events belong to that user, and so do the install ID's
     // earlier events, such as the ones a person sent before they had an account.
     loggedInAs(key: AccessKey): void {
@@ -132,7 +150,13 @@ export class Telemetry {
     }
 
     async flush(debug = false): Promise<void> {
-        if (!this.enabled || this.queue.length === 0) {
+        if (!this.enabled) {
+            return
+        }
+
+        await Promise.all(this.pending.splice(0).map((task) => task()))
+
+        if (this.queue.length === 0) {
             return
         }
 

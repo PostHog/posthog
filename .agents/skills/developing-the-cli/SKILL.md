@@ -15,10 +15,10 @@ description: >
 
 PostHog has two command lines in this repo:
 
-| CLI           | Folder | Language        | Status                                                           |
-| ------------- | ------ | --------------- | ---------------------------------------------------------------- |
-| `posthog-cli` | `cli/` | Rust            | Published. Customers and the SDK build integrations run it today |
-| `hog`         | `hog/` | TypeScript, Bun | Version 1, the successor. Not published yet; see `hog/README.md` |
+| CLI           | Folder | Language        | Status                                                                                         |
+| ------------- | ------ | --------------- | ---------------------------------------------------------------------------------------------- |
+| `posthog-cli` | `cli/` | Rust            | Published. Customers and the SDK build integrations run it today                               |
+| `hog`         | `hog/` | TypeScript, Bun | The successor, published as `hog` on npm, Homebrew and the install script. See `hog/README.md` |
 
 hog hands the file work of `hog error-tracking` to hog-worker, a Rust program in `hog/worker/` that ships next to the `hog` binary.
 

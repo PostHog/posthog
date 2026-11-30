@@ -72,7 +72,7 @@ function Header(): JSX.Element {
     const { createCollection: handleNewPlaylist, creating: loading } = useNewCollection()
 
     return (
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 @max-2xl/main-content:contents">
             {tab === ReplayTabs.Home && !recordingsDisabled && (
                 <>
                     <span className="flex">
