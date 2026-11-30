@@ -31,6 +31,11 @@ ENDPOINTS: dict[str, SevdeskEndpoint] = {
     "Part": SevdeskEndpoint(path="Part"),
     "CheckAccount": SevdeskEndpoint(path="CheckAccount"),
     "CheckAccountTransaction": SevdeskEndpoint(path="CheckAccountTransaction"),
+    "AccountingContact": SevdeskEndpoint(path="AccountingContact"),
+    "ContactAddress": SevdeskEndpoint(path="ContactAddress"),
+    "CommunicationWay": SevdeskEndpoint(path="CommunicationWay"),
+    "ContactCustomField": SevdeskEndpoint(path="ContactCustomField"),
+    "ContactCustomFieldSetting": SevdeskEndpoint(path="ContactCustomFieldSetting"),
 }
 
 # Document-date windows miss edits to older documents; update filters need account-level verification.
