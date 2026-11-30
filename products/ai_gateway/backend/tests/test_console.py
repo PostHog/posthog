@@ -123,13 +123,14 @@ class TestAIGatewayConsole(BaseTest):
             products=[
                 OrgProductSpend(product="posthog_code", spend_usd="80.000000", free_usd="5.000000"),
                 OrgProductSpend(product="unattributed", spend_usd="0.250000", free_usd="0.000000"),
-                OrgProductSpend(product="signals", spend_usd="0.000000", free_usd="0.000000"),
+                OrgProductSpend(product="signals", spend_usd="0.004000", free_usd="0.000000"),
             ],
             truncated=True,
         )
         report = [
             {"keys": {"product": "posthog_code"}, "list_usd": "85.000000"},
-            {"keys": {"product": None}, "list_usd": "0.001000"},
+            {"keys": {"product": None}, "list_usd": "3.000000"},
+            {"keys": {"product": "unattributed"}, "list_usd": "0.001000"},
         ]
         with (
             patch("posthog.llm.gateway_internal_client.get_org_spend", return_value=spend) as get_org_spend,
@@ -152,7 +153,9 @@ class TestAIGatewayConsole(BaseTest):
             "$80.00",
             "$5.00",
             "$85.00",
-            # The report's null product is the spend route's "unattributed".
+            # The report's null product and its "unattributed" product are one row in the spend route.
+            "$3.00",
+            # signals: charged under one cent.
             "&lt;$0.01",
             # A product the report has no row for.
             "Not reported",

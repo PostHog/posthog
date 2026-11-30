@@ -955,12 +955,11 @@ def organization_wallet(org_id: str, start: date, end: date) -> OrganizationWall
             },
             actor=gateway_internal_client.ADMIN_ACTOR,
         )
-        list_usd = {
-            (row.get("keys") or {}).get("product") or UNATTRIBUTED_PRODUCT: _gateway_usd(
-                row.get("list_usd"), "list_usd"
-            )
-            for row in report
-        }
+        # A product literally named like the unattributed group shares its row in the spend read, so the two add up.
+        list_usd: dict[str, Decimal] = {}
+        for row in report:
+            product = (row.get("keys") or {}).get("product") or UNATTRIBUTED_PRODUCT
+            list_usd[product] = list_usd.get(product, Decimal(0)) + _gateway_usd(row.get("list_usd"), "list_usd")
         return OrganizationWallet(
             balance_usd=_gateway_usd(spend.balance_usd, "balance_usd"),
             charged_usd=_gateway_usd(spend.spend_usd, "spend_usd"),

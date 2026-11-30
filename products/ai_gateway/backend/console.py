@@ -25,6 +25,7 @@ from posthog.admin.console.tools import (
     Stats,
     Table,
 )
+from posthog.dataclasses import frozen
 from posthog.helpers.impersonation import is_impersonated
 from posthog.models.organization import Organization
 from posthog.models.team.team import Team
@@ -205,8 +206,9 @@ class AIGatewayOrganizationPanel(Panel):
 
     def facts(self, obj: Model) -> list[Fact]:
         access = api.organization_access(str(obj.pk))
+        teams = "team" if access.teams == 1 else "teams"
         return [
-            Fact(label="Access", value=f"{access.enrolled} of {access.teams} teams enrolled"),
+            Fact(label="Access", value=f"{access.enrolled} of {access.teams} {teams} enrolled"),
             # The balance is a blocking call to the gateway, so the organization page links to it.
             Fact(label="Wallet", value="Balance and spend by product", href=AIGatewayWalletTool.url_for(obj)),
         ]
@@ -217,15 +219,23 @@ class WalletFilterForm(forms.Form):
     period = forms.ChoiceField(label="Period", choices=list(WALLET_PERIODS.items()), required=False)
 
 
-def _period_days(period: str, today: date) -> tuple[date, date]:
-    """The UTC days [start, end) of a wallet period. Today counts, so a period that reaches it ends tomorrow."""
+@frozen
+class WalletDays:
+    """The UTC days [start, end) of a wallet period."""
+
+    start: date
+    end: date
+
+
+def _period_days(period: str, today: date) -> WalletDays:
+    """Today counts, so a period that reaches it ends tomorrow."""
     this_month = today.replace(day=1)
     tomorrow = today + timedelta(days=1)
     if period == THIS_MONTH:
-        return this_month, tomorrow
+        return WalletDays(start=this_month, end=tomorrow)
     if period == LAST_MONTH:
-        return (this_month - timedelta(days=1)).replace(day=1), this_month
-    return today - timedelta(days=29), tomorrow
+        return WalletDays(start=(this_month - timedelta(days=1)).replace(day=1), end=this_month)
+    return WalletDays(start=today - timedelta(days=29), end=tomorrow)
 
 
 def _usd(amount: Decimal) -> str:
@@ -272,7 +282,8 @@ class AIGatewayWalletTool(ConsoleTool):
         period = request.GET.get("period", "")
         if period not in WALLET_PERIODS:
             period = LAST_30_DAYS
-        start, end = _period_days(period, datetime.now(UTC).date())
+        days = _period_days(period, datetime.now(UTC).date())
+        start, end = days.start, days.end
         organization_url = RECORD_TYPES["organization"].url(organization)
         try:
             wallet = api.organization_wallet(str(organization.pk), start, end)
