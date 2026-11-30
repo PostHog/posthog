@@ -49,6 +49,7 @@ fn released_config_cases_distinguish_schema_expectations_from_supported_families
                 "reserved_object_value.json",
                 "object_value_max_depth.json",
                 "experiment_rule_local_holdout.json",
+                "predicate_value_shapes.json",
             ]
             .iter()
             .any(|name| path.ends_with(name))
@@ -101,9 +102,9 @@ fn released_config_cases_distinguish_schema_expectations_from_supported_families
     assert_eq!(
         totals,
         Totals {
-            supported: 7,
+            supported: 8,
             valid_but_unsupported: 2,
-            malformed: 27,
+            malformed: 39,
             limit_exceeded: 1,
             unsupported: 2,
             rejected_before_parsing: 3,
@@ -141,6 +142,18 @@ fn invalid_fixture_error(name: &str) -> Option<ParseError> {
         "unknown_property_operator" => Malformed("property.operator"),
         "unknown_property_type" => Malformed("property.type"),
         "unknown_rollout_miss_policy" => Malformed("on_rollout_miss"),
+        "text_filter_number_value"
+        | "text_filter_number_list_item"
+        | "text_filter_number_without_operator"
+        | "text_filter_object_value"
+        | "text_filter_nested_list_item"
+        | "text_filter_empty_list"
+        | "predicate_null_value"
+        | "predicate_without_value"
+        | "string_operator_boolean_value"
+        | "string_operator_number_value"
+        | "multi_operator_string_value"
+        | "numeric_operator_boolean_value" => Malformed("property.value"),
         "group_experiment_with_assign_by" | "group_percentage_rollout_with_assign_by" => {
             Unsupported("aggregation_group_type_index")
         }
@@ -229,6 +242,29 @@ fn repair_supported_fixture(name: &str, mut document: Value) -> Value {
         }
         "unknown_property_type" => {
             document["rules"][0]["targeting"]["properties"][0]["type"] = json!("person")
+        }
+        "text_filter_number_value"
+        | "text_filter_number_without_operator"
+        | "text_filter_object_value"
+        | "text_filter_empty_list"
+        | "predicate_null_value"
+        | "predicate_without_value" => {
+            document["rules"][0]["targeting"]["properties"][0]["value"] = json!("7")
+        }
+        "text_filter_number_list_item" | "text_filter_nested_list_item" => {
+            document["rules"][0]["targeting"]["properties"][0]["value"][1] = json!("42")
+        }
+        "string_operator_boolean_value" => {
+            document["rules"][0]["targeting"]["properties"][0]["value"] = json!("4")
+        }
+        "string_operator_number_value" => {
+            document["rules"][0]["targeting"]["properties"][0]["value"] = json!("3.0.0")
+        }
+        "multi_operator_string_value" => {
+            document["rules"][0]["targeting"]["properties"][0]["value"] = json!(["4"])
+        }
+        "numeric_operator_boolean_value" => {
+            document["rules"][0]["targeting"]["properties"][0]["value"] = json!(7)
         }
         _ => panic!("no focused repair for {name}"),
     }
