@@ -963,8 +963,7 @@ class TestMSSQLSourceValidateCredentials:
         "server_wording",
         [
             "Adaptive Server connection failed",
-            # FreeTDS 1.5 (bundled by pymssql 2.4.x) renamed every DB-Lib message from "Adaptive
-            # Server" to "TDS server"; a worker still on an older build can report either wording.
+            # FreeTDS 1.5 wording of the entry above; see `_SERVER_UNREACHABLE_ERRORS` in mssql.py.
             "TDS server connection failed",
         ],
     )
@@ -1017,7 +1016,7 @@ class TestMSSQLSourceValidateCredentials:
                 ("host and port", "firewall"),
             ),
             (
-                # Same DB-Lib error 20009, worded by a different FreeTDS build.
+                # FreeTDS 1.5 wording of the case above.
                 "DB-Lib error message 20009, severity 9:\nUnable to connect: TDS server is "
                 "unavailable or does not exist (db.example.com)",
                 ("host and port", "firewall"),
