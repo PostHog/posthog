@@ -9,6 +9,7 @@ from posthog.dataclasses import frozen
 
 
 class ScanOutcome(models.TextChoices):
+    # Stored on every observation request, so a value that is renamed or removed breaks reading the old rows.
     STARTED = "started", "Started"
     ALREADY_RUNNING = "already_running", "Already running"
     ALREADY_SCANNED = "already_scanned", "Already scanned"
