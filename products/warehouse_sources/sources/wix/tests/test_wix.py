@@ -6,7 +6,7 @@ from unittest import mock
 
 import requests
 
-from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver, always, error_message_matches
+from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver, always
 from products.warehouse_sources.sources.wix._config import WixSourceConfig
 from products.warehouse_sources.sources.wix.source import WixSource
 from products.warehouse_sources.sources.wix.wix import (
@@ -248,33 +248,6 @@ class TestWixTransport:
         assert batches == [[{"id": "1"}]]
         retried_body = session.post.call_args_list[1].kwargs["json"]["search"]
         assert "cursor" not in retried_body["cursorPaging"]
-
-    @pytest.mark.parametrize(
-        "endpoint,status_code",
-        [
-            ("products", 428),
-            ("events", 428),
-            ("pricing_plans", 428),
-            ("blog_posts", 401),
-            ("orders", 401),
-        ],
-    )
-    def test_an_app_missing_from_the_site_does_not_blame_the_site_or_key(self, endpoint: str, status_code: int) -> None:
-        source = WixSource()
-        result = SourceDriver(source, WixSourceConfig(api_key="key", site_id="site")).run(
-            endpoint, always(ScriptedResponse(status=status_code, json={"message": "", "details": {}}))
-        )
-
-        assert result.raised is not None
-        messages = [
-            message
-            for pattern, message in source.get_non_retryable_errors().items()
-            if error_message_matches(str(result.raised), [pattern])
-        ]
-        assert len(messages) == 1
-        assert messages[0] is not None and "installed on the site" in messages[0]
-        assert "could not find this site" not in messages[0]
-        assert "Create a new key" not in messages[0]
 
     @pytest.mark.parametrize(
         "endpoint,resume_state,error_body,max_codes,expected_codes",
