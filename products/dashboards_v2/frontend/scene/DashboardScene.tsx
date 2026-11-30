@@ -77,17 +77,21 @@ const REAL_QUERY_FILTER_TYPES = ANALYTICS_FILTER_TYPES.filter((type) => type.typ
  * Adds "Copy link" to each tile and section, and scrolls to the tile a link names. The link carries the tab, which
  * `dashboardSceneLogic` already opens from the URL.
  */
-function useTileLinks(shownTabId: string | null): (actions: MenuAction[], tile: { id: string }) => MenuAction[] {
+function useTileLinks(
+    shownTabId: string | null,
+    loaded: boolean
+): (actions: MenuAction[], tile: { id: string }) => MenuAction[] {
     const { searchParams } = useValues(router)
     const linkedTileId = typeof searchParams.tile === 'string' ? searchParams.tile : null
     const shownTabRef = useRef(shownTabId)
     shownTabRef.current = shownTabId
 
     useEffect(() => {
-        if (!linkedTileId) {
+        if (!linkedTileId || !loaded) {
             return
         }
-        // The board and tab render after the URL is read, so the tile is looked for over the next frames.
+        // The tab renders after the board loads, so the tile is looked for over the next frames. Opening its tab again
+        // looks again.
         let frame = 0
         let tries = 0
         const find = (): void => {
@@ -100,7 +104,7 @@ function useTileLinks(shownTabId: string | null): (actions: MenuAction[], tile: 
         }
         frame = requestAnimationFrame(find)
         return () => cancelAnimationFrame(frame)
-    }, [linkedTileId])
+    }, [linkedTileId, loaded, shownTabId])
 
     // Stable, so adding the action does not re-render every tile on each edit.
     return useCallback(
@@ -196,7 +200,7 @@ function DashboardV2(): JSX.Element {
         ],
         [disabledReasonFor, runsRealQueries]
     )
-    const tileActions = useTileLinks(shownTabId)
+    const tileActions = useTileLinks(shownTabId, !!dashboard)
     if (!dashboard) {
         return unavailable ? (
             <DashboardUnavailable
