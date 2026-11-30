@@ -63,6 +63,26 @@ class TestProductPushService(BaseTest):
         assert rerun.not_eligible == 1
         assert ProductPushCampaign.objects.filter(organization=self.organization).count() == 1
 
+    def test_batches_larger_than_a_chunk_start_and_close_every_org(self) -> None:
+        other = Organization.objects.create(name="other")
+        self._age_organization(other, days=40)
+        organization_ids = [str(self.organization.id), str(other.id)]
+
+        with (
+            patch("products.growth.backend.product_push.service.SWEEP_CHUNK_SIZE", 1),
+            patch("products.growth.backend.product_push.service.ph_scoped_capture"),
+        ):
+            start_result = start_campaigns_for_org_batch(organization_ids, self.now)
+            campaign_ids = [
+                str(campaign_id) for campaign_id in ProductPushCampaign.objects.values_list("id", flat=True)
+            ]
+            after_window = self.now + timedelta(days=CAMPAIGN_DURATION_DAYS)
+            close_result = evaluate_and_close_campaign_batch(campaign_ids, after_window)
+
+        assert start_result.started == 2
+        assert close_result.skipped == 2
+        assert ProductPushCampaign.objects.filter(status=ProductPushCampaign.Status.SKIPPED).count() == 2
+
     def test_start_promotes_due_tam_row_instead_of_creating(self) -> None:
         scheduled = ProductPushCampaign.objects.create(
             organization=self.organization,

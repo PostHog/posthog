@@ -2,6 +2,7 @@ from posthog.job_owners import JobOwners
 
 from .common import (
     EXECUTING_RUN_STATUSES,
+    bounded_batches,
     check_for_concurrent_runs,
     chunk_ranges,
     dagster_tags,
@@ -14,6 +15,7 @@ from .common import (
 __all__ = [
     "EXECUTING_RUN_STATUSES",
     "JobOwners",
+    "bounded_batches",
     "check_for_concurrent_runs",
     "chunk_ranges",
     "dagster_tags",

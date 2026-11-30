@@ -3,6 +3,7 @@ import pytest
 from dagster import build_op_context
 from parameterized import parameterized
 
+from posthog.dags.common import bounded_batches
 from posthog.dags.common.ops import get_all_team_ids_op
 
 
@@ -41,3 +42,26 @@ class TestGetAllTeamIdsOp:
     def test_negative_max_batches_rejected(self):
         with pytest.raises(ValueError, match="max_batches must be >= 0"):
             _collect_batches({"team_ids": [1, 2, 3], "batch_size": 1, "max_batches": -1})
+
+
+class TestBoundedBatches:
+    @parameterized.expand(
+        [
+            ("empty_input_yields_no_batches", 0, 3, 2, []),
+            ("input_below_min_batch_size_is_one_batch", 3, 3, 5, [[0, 1, 2]]),
+            ("small_input_uses_min_batch_size", 7, 10, 2, [[0, 1], [2, 3], [4, 5], [6]]),
+            ("large_input_grows_batches_to_stay_under_max", 10, 3, 1, [[0, 1, 2, 3], [4, 5, 6, 7], [8, 9]]),
+        ]
+    )
+    def test_splits_in_order_within_max_batches(
+        self, _name: str, item_count: int, max_batches: int, min_batch_size: int, expected: list[list[int]]
+    ) -> None:
+        batches = bounded_batches(list(range(item_count)), max_batches=max_batches, min_batch_size=min_batch_size)
+
+        assert batches == expected
+        assert len(batches) <= max_batches
+
+    @parameterized.expand([("zero_max_batches", 0, 1), ("zero_min_batch_size", 1, 0)])
+    def test_rejects_non_positive_bounds(self, _name: str, max_batches: int, min_batch_size: int) -> None:
+        with pytest.raises(ValueError):
+            bounded_batches([1, 2], max_batches=max_batches, min_batch_size=min_batch_size)
