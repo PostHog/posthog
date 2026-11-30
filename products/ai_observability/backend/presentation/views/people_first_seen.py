@@ -4,7 +4,10 @@ from drf_spectacular.utils import OpenApiResponse
 from rest_framework import serializers, status
 from rest_framework.response import Response
 
+from posthog.hogql.errors import ExposedHogQLError
+
 from posthog.api.mixins import ValidatedRequest, validated_request
+from posthog.errors import ExposedCHQueryError
 from posthog.helpers.impersonation import is_impersonated
 
 from ...facade import api, people, people_contracts
@@ -49,12 +52,12 @@ class PeopleFirstSeenViewSet(ConversationReadThrottled, TraceResourceViewSet):
                 filter_test_accounts=body["filter_test_accounts"],
                 include_support_traces=is_impersonated(request),
             )
-        except api.InvalidTraceWindowError as error:
+            first_seen = self._read(
+                request,
+                lambda user, _hint: people.load_people_first_seen(
+                    self.team, user, selection, [str(person_id) for person_id in body["person_ids"]]
+                ),
+            )
+        except (api.InvalidTraceWindowError, ExposedHogQLError, ExposedCHQueryError) as error:
             return Response({"detail": str(error)}, status=status.HTTP_400_BAD_REQUEST)
-        first_seen = self._read(
-            request,
-            lambda user, _hint: people.load_people_first_seen(
-                self.team, user, selection, [str(person_id) for person_id in body["person_ids"]]
-            ),
-        )
         return Response(first_seen.model_dump(mode="json", by_alias=True))

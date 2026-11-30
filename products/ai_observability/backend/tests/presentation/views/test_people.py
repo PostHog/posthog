@@ -159,6 +159,17 @@ class TestPeopleViewSet(ClickhouseTestMixin, APIBaseTest):
 
         assert self._get(params).json()["order"] == order
 
+    @parameterized.expand([("the new people view", "", {"view": "new"}), ("the new count", "new_count/", {})])
+    def test_refuses_a_lookback_before_the_first_readable_date(
+        self, _name: str, path: str, params: dict[str, str]
+    ) -> None:
+        response = self.client.get(
+            f"/api/projects/{self.team.id}/ai_observability/people/{path}",
+            {"date_from": "0001-01-20", "date_to": "0001-02-20", **params},
+        )
+
+        assert response.status_code == 400
+
     def test_rejects_an_unknown_order(self) -> None:
         assert self._get({"order": "traces"}).status_code == 400
 

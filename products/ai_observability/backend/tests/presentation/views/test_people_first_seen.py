@@ -67,6 +67,10 @@ class TestPeopleFirstSeenViewSet(ClickhouseTestMixin, APIBaseTest):
                 "a range that ends before it starts",
                 {"person_ids": [CAROL], "date_from": "2026-02-01", "date_to": "2026-01-01"},
             ),
+            (
+                "a lookback before the first readable date",
+                {"person_ids": [CAROL], "date_from": "0001-01-20", "date_to": "0001-02-20"},
+            ),
         ]
     )
     def test_refuses_a_bad_request(self, _name: str, body: dict[str, object]) -> None:
