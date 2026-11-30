@@ -64,7 +64,7 @@ EventPropertyValue = str | bool | list[str] | None
 BEHAVIOURAL_KINDS: Final = frozenset({WorkflowKind.MESSAGING, WorkflowKind.AUTOMATION})
 
 
-def channels_of(actions: object) -> frozenset[MessageChannel]:
+def channels_of(actions: list[dict[str, Any]] | dict[str, Any] | None) -> frozenset[MessageChannel]:
     if not isinstance(actions, list):
         return frozenset()
     return frozenset(channel for step in actions if (channel := _step_channel(step)) is not None)

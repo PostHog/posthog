@@ -5,17 +5,24 @@ describe('workflowTypeFilters', () => {
         ['email is messaging', ['trigger', 'function_email'], 'messaging', true],
         ['sms is messaging', ['trigger', 'function_sms'], 'messaging', true],
         ['push is messaging', ['trigger', 'delay', 'function_push'], 'messaging', true],
-        ['slack-only is not messaging', ['trigger', 'function'], 'messaging', false],
-        ['slack-only is automation', ['trigger', 'function'], 'automation', true],
-        ['slack plus email is not automation', ['trigger', 'function', 'function_email'], 'automation', false],
+        ['slack-only is not messaging', ['trigger', 'function:template-slack'], 'messaging', false],
+        ['slack-only is automation', ['trigger', 'function:template-slack'], 'automation', true],
+        ['generic step on the email template is messaging', ['trigger', 'function:template-email'], 'messaging', true],
+        ['generic step on the sms template is not automation', ['function:template-twilio'], 'automation', false],
+        ['generic step without a template is automation', ['trigger', 'function'], 'automation', true],
+        [
+            'slack plus email is not automation',
+            ['trigger', 'function:template-slack', 'function_email'],
+            'automation',
+            false,
+        ],
         ['all matches everything', ['trigger', 'function_email'], 'all', true],
     ])('%s', (_, actionTypes, typeFilter, expected) => {
-        expect(
-            matchesTemplateType(
-                actionTypes.map((type) => ({ type }) as any),
-                typeFilter
-            )
-        ).toBe(expected)
+        const actions = actionTypes.map((step) => {
+            const [type, templateId] = step.split(':')
+            return { type, config: templateId ? { template_id: templateId } : {} } as any
+        })
+        expect(matchesTemplateType(actions, typeFilter)).toBe(expected)
     })
 
     test.each([

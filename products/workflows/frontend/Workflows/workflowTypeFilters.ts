@@ -1,21 +1,29 @@
 import type { HogFlowAction } from './hogflows/types'
 import type { WorkflowTypeFilter } from './workflowsLogic'
 
-// Keep in sync with MESSAGING_ACTION_TYPES in products/workflows/backend/models/hog_flow/hog_flow.py,
-// which the list API's `type` filter uses - the tag, the template filter, and the list filter must
-// agree on what "Messaging" is.
+// Keep in sync with products/workflows/backend/services/workflow_classification.py, which the list
+// API's `type` filter and each row's `kind` use - templates and listed workflows must agree on what
+// "Messaging" is.
 const MESSAGING_ACTION_TYPES: string[] = ['function_email', 'function_sms', 'function_push', 'email_sandbox']
+const MESSAGING_TEMPLATE_IDS: string[] = ['template-email', 'template-twilio', 'template-native-push']
 
 export type WorkflowTemplateTypeFilter = 'all' | 'messaging' | 'automation'
 
-export function hasMessagingAction(actions: Pick<HogFlowAction, 'type'>[]): boolean {
-    return actions.some((action) => MESSAGING_ACTION_TYPES.includes(action.type))
+type ClassifiedAction = Pick<HogFlowAction, 'type'> & { config?: unknown }
+
+function sendsMessage(action: ClassifiedAction): boolean {
+    if (action.type === 'function') {
+        const templateId = (action.config as { template_id?: unknown } | undefined)?.template_id
+        return typeof templateId === 'string' && MESSAGING_TEMPLATE_IDS.includes(templateId)
+    }
+    return MESSAGING_ACTION_TYPES.includes(action.type)
 }
 
-export function matchesTemplateType(
-    actions: Pick<HogFlowAction, 'type'>[],
-    typeFilter: WorkflowTemplateTypeFilter
-): boolean {
+export function hasMessagingAction(actions: ClassifiedAction[]): boolean {
+    return actions.some(sendsMessage)
+}
+
+export function matchesTemplateType(actions: ClassifiedAction[], typeFilter: WorkflowTemplateTypeFilter): boolean {
     if (typeFilter === 'all') {
         return true
     }

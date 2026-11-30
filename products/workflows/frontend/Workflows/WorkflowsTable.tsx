@@ -47,7 +47,6 @@ import {
 } from './workflowsLogic'
 import { WorkflowStepMatches } from './WorkflowStepMatches'
 import { WorkflowTagsCell } from './WorkflowTagsCell'
-import { hasMessagingAction } from './workflowTypeFilters'
 
 const STATUS_CONFIG: Record<string, { label: string; type: 'success' | 'default' | 'muted' }> = {
     active: { label: 'Active', type: 'success' },
@@ -56,16 +55,14 @@ const STATUS_CONFIG: Record<string, { label: string; type: 'success' | 'default'
 }
 
 function WorkflowTypeTag({ workflow }: { workflow: HogFlow }): JSX.Element {
-    const isMessaging = useMemo(() => hasMessagingAction(workflow.actions), [workflow.actions])
-
-    if (workflow.origin_product === 'loops') {
+    if (workflow.kind === 'loop') {
         return (
             <Link to={urls.codeLoopLink(workflow.id)}>
                 <LemonTag type="highlight">Loop</LemonTag>
             </Link>
         )
     }
-    if (isMessaging) {
+    if (workflow.kind === 'messaging') {
         return <LemonTag type="completion">Messaging</LemonTag>
     }
     return <LemonTag type="default">Automation</LemonTag>

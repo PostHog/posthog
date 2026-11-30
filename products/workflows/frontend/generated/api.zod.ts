@@ -2069,6 +2069,16 @@ export const HogFlowsInvocationsCreateBody = /* @__PURE__ */ zod.object({
                 .describe(
                     'Product surface that owns this workflow (e.g. `loops` for Desktop loops). Set only when creating a workflow, and never to `transactional_email_keys`: the email send API sets that one. Filter the list with `?origin_product=`.\n\n\* `loops` - Loops\n\* `broadcasts` - Broadcasts\n\* `transactional_emails` - Transactional emails\n\* `transactional_email_keys` - Transactional email keys\n\* `transactional_push` - Transactional push notifications'
                 ),
+            kind: zod
+                .enum(['messaging', 'automation', 'loop', 'broadcast', 'transactional_email', 'transactional_push'])
+                .describe(
+                    'What the workflow is: the surface that owns it (loop, broadcast, transactional email or push), else messaging when a live step sends email, SMS or push, else automation.'
+                ),
+            channels: zod
+                .array(
+                    zod.enum(['email', 'sms', 'push']).describe('\* `email` - Email\n\* `sms` - SMS\n\* `push` - Push')
+                )
+                .describe('Channels the live steps send on: email, sms or push. Empty when no step sends a message.'),
             source_record: zod
                 .string()
                 .max(hogFlowsInvocationsCreateBodyConfigurationOneSourceRecordMax)

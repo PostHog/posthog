@@ -712,74 +712,82 @@ class TestHogFlowAPI(APIBaseTest):
         response = self.client.patch(url, {"tags": []}, format="json")
         assert response.json()["tags"] == []
 
+    def _seed_workflow_types(self) -> None:
+        for name, origin_product, step in [
+            ("Email drip", None, {"type": "function_email", "config": {}}),
+            ("Push blast", None, {"type": "function_push", "config": {}}),
+            ("Webhook sync", None, {"type": "function", "config": {}}),
+            ("Generic email", None, {"type": "function", "config": {"template_id": "template-email"}}),
+            ("Slack ping", None, {"type": "function", "config": {"template_id": "template-slack"}}),
+            # Loop-origin workflow with a messaging action - the frontend always tags this "Loop"
+            # (see WorkflowTypeTag), so it must be excluded from both the messaging and automation
+            # filters and returned only by the loop filter.
+            ("Loop with email action", "loops", {"type": "function_email", "config": {}}),
+            # A broadcast carries an email action, so without the surface check it would also answer
+            # `messaging` and contradict the tag its row shows.
+            ("Announcement", "broadcasts", {"type": "function_email", "config": {}}),
+            ("Password reset", "transactional_emails", {"type": "function_email", "config": {}}),
+            ("Order receipt", "transactional_push", {"type": "function_push", "config": {}}),
+            ("Code send", "transactional_email_keys", {"type": "function_email", "config": {}}),
+        ]:
+            HogFlow.objects.create(
+                team=self.team,
+                name=name,
+                created_by=self.user,
+                origin_product=origin_product,
+                actions=[{"id": "a", "name": name, **step}],
+            )
+
     @parameterized.expand(
         [
-            ("messaging", "messaging", {"Email drip", "Push blast"}),
-            ("automation", "automation", {"Webhook sync"}),
+            ("messaging", "messaging", {"Email drip", "Push blast", "Generic email"}),
+            ("automation", "automation", {"Webhook sync", "Slack ping"}),
             ("loop", "loop", {"Loop with email action"}),
             ("broadcast", "broadcast", {"Announcement"}),
             ("transactional_email", "transactional_email", {"Password reset"}),
+            ("transactional_push", "transactional_push", {"Order receipt"}),
             # What the workflows page sends: everything except the surfaces with their own page.
             (
                 "everything_but_broadcasts",
                 "messaging,automation,loop",
-                {"Email drip", "Push blast", "Webhook sync", "Loop with email action"},
+                {"Email drip", "Push blast", "Generic email", "Webhook sync", "Slack ping", "Loop with email action"},
             ),
             # A repeated value used to fall through to the negated branch and answer with the
             # automation rows, the exact opposite of what was asked for.
-            ("repeated_value", "messaging,messaging", {"Email drip", "Push blast"}),
+            ("repeated_value", "messaging,messaging", {"Email drip", "Push blast", "Generic email"}),
         ]
     )
     def test_list_filter_by_workflow_type(self, _name, workflow_type, expected_names):
-        HogFlow.objects.create(
-            team=self.team,
-            name="Email drip",
-            created_by=self.user,
-            actions=[{"id": "a", "type": "function_email", "config": {}}],
-        )
-        HogFlow.objects.create(
-            team=self.team,
-            name="Push blast",
-            created_by=self.user,
-            actions=[{"id": "a", "type": "function_push", "config": {}}],
-        )
-        HogFlow.objects.create(
-            team=self.team,
-            name="Webhook sync",
-            created_by=self.user,
-            actions=[{"id": "a", "type": "function", "config": {}}],
-        )
-        # Loop-origin workflow with a messaging action - the frontend always tags this "Loop"
-        # (see WorkflowTypeTag), so it must be excluded from both the messaging and automation
-        # filters and returned only by the loop filter.
-        HogFlow.objects.create(
-            team=self.team,
-            name="Loop with email action",
-            created_by=self.user,
-            origin_product="loops",
-            actions=[{"id": "a", "type": "function_email", "config": {}}],
-        )
-
-        # A broadcast carries an email action, so without the surface check it would also answer
-        # `messaging` and contradict the tag its row shows.
-        HogFlow.objects.create(
-            team=self.team,
-            name="Announcement",
-            created_by=self.user,
-            origin_product="broadcasts",
-            actions=[{"id": "a", "type": "function_email", "config": {}}],
-        )
-        HogFlow.objects.create(
-            team=self.team,
-            name="Password reset",
-            created_by=self.user,
-            origin_product="transactional_emails",
-            actions=[{"id": "a", "type": "function_email", "config": {}}],
-        )
+        self._seed_workflow_types()
 
         response = self.client.get(f"/api/projects/{self.team.id}/hog_flows?type={workflow_type}")
         assert response.status_code == 200, response.json()
         assert {flow["name"] for flow in response.json()["results"]} == expected_names
+
+    def test_list_rows_and_detail_carry_the_kind_the_type_filter_uses(self):
+        self._seed_workflow_types()
+
+        response = self.client.get(f"/api/projects/{self.team.id}/hog_flows")
+        assert response.status_code == 200, response.json()
+        rows = {flow["name"]: (flow["kind"], flow["channels"]) for flow in response.json()["results"]}
+        assert rows == {
+            "Email drip": ("messaging", ["email"]),
+            "Push blast": ("messaging", ["push"]),
+            "Generic email": ("messaging", ["email"]),
+            "Webhook sync": ("automation", []),
+            "Slack ping": ("automation", []),
+            "Loop with email action": ("loop", ["email"]),
+            "Announcement": ("broadcast", ["email"]),
+            "Password reset": ("transactional_email", ["email"]),
+            "Order receipt": ("transactional_push", ["push"]),
+        }
+        for flow in response.json()["results"]:
+            filtered = self.client.get(f"/api/projects/{self.team.id}/hog_flows?type={flow['kind']}").json()
+            assert flow["name"] in {row["name"] for row in filtered["results"]}
+
+        generic = HogFlow.objects.get(team=self.team, name="Generic email")
+        detail = self.client.get(f"/api/projects/{self.team.id}/hog_flows/{generic.id}").json()
+        assert (detail["kind"], detail["channels"]) == ("messaging", ["email"])
 
     @parameterized.expand(
         [
@@ -1044,6 +1052,7 @@ class TestHogFlowAPI(APIBaseTest):
         result = mcp_response.json()["results"][0]
         assert "actions" not in result
         assert "edges" not in result
+        assert "kind" not in result and "channels" not in result
         assert secret not in mcp_response.content.decode()
 
         # The web app / raw API still get the full graph they rely on (e.g. client-side duplication) —
