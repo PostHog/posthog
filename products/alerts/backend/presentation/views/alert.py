@@ -119,6 +119,7 @@ from products.alerts.backend.facade.contracts import (
     MovedAlertCheck,
     MovedAlertCheckPage,
     MovedAlertHistoryUnavailable,
+    NewAlertThreshold,
     PlatformCannotOwn,
 )
 from products.alerts.backend.facade.destinations import (
@@ -1057,20 +1058,31 @@ class AlertSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerialize
                 raise ValidationError({refusal.field: [refusal.message]})
             if native:
                 return self._create_native(validated_data, subscribed_users, threshold_data)
-            threshold = self._new_threshold(threshold_data, validated_data) if threshold_data else None
+            new_threshold = (
+                NewAlertThreshold(
+                    configuration=threshold_data.get("configuration"),
+                    name=threshold_data.get("name", ""),
+                    created_by_id=self.context["request"].user.id,
+                )
+                if threshold_data
+                else None
+            )
 
             instance: AlertConfiguration = super().create(validated_data)
             if instance.schedule_start_time is not None:
                 instance.next_check_at = next_check_at_after_schedule_restriction_change(instance)
                 instance.save(update_fields=["next_check_at"])
             if hand_over_new_alert(
-                team_id=instance.team_id, alert_id=instance.id, at=timezone.now(), threshold=threshold
+                team_id=instance.team_id, alert_id=instance.id, at=timezone.now(), threshold=new_threshold
             ):
                 instance.refresh_from_db(fields=["owner", "owner_changed_at"])
-                if threshold is not None:
+                if threshold_data:
+                    threshold = self._new_threshold(threshold_data, validated_data)
                     threshold.id = instance.id
                     threshold.created_at = instance.created_at
-            instance.threshold = threshold
+                    instance.threshold = threshold
+            elif threshold_data:
+                instance.refresh_from_db(fields=["threshold"])
 
         for user in subscribed_users:
             AlertSubscription.objects.create(
