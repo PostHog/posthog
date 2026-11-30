@@ -25,6 +25,7 @@ export interface WizardSpendAuditModalViewProps {
     runDataError: string | null
     now: number
     onClose: () => void
+    onConnectGitHub: () => void
     onRepositoryChange: (repository: string) => void
     onStart: () => void
     onRetrySetup: () => void
@@ -48,6 +49,7 @@ export function WizardSpendAuditModalView({
     runDataError,
     now,
     onClose,
+    onConnectGitHub,
     onRepositoryChange,
     onStart,
     onRetrySetup,
@@ -92,6 +94,7 @@ export function WizardSpendAuditModalView({
                         type="primary"
                         icon={<IconGithub />}
                         to={connectGitHubUrl}
+                        onClick={onConnectGitHub}
                         disableClientSideRouting
                         data-attr="wizard-spend-audit-connect-github"
                         className="self-start"

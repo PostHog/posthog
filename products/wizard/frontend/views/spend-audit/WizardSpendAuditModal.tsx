@@ -24,7 +24,8 @@ export function WizardSpendAuditModal(props: WizardSpendAuditLogicProps): JSX.El
         runDataIsLoading,
         runDataError,
     } = useValues(logic)
-    const { closeModal, setRepository, startAudit, retrySetup, runAgain, loadRunData } = useActions(logic)
+    const { closeModal, connectGitHub, setRepository, startAudit, retrySetup, runAgain, loadRunData } =
+        useActions(logic)
     const [now, setNow] = useState(Date.now)
     useInterval(() => setNow(Date.now()), isModalOpen && runActive ? 1000 : null)
 
@@ -45,6 +46,7 @@ export function WizardSpendAuditModal(props: WizardSpendAuditLogicProps): JSX.El
             runDataError={runDataError}
             now={now}
             onClose={closeModal}
+            onConnectGitHub={connectGitHub}
             onRepositoryChange={setRepository}
             onStart={startAudit}
             onRetrySetup={retrySetup}

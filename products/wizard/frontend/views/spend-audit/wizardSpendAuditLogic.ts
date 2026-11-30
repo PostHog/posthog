@@ -2,6 +2,7 @@ import {
     LogicWrapper,
     MakeLogicType,
     actions,
+    beforeUnmount,
     connect,
     kea,
     key,
@@ -93,6 +94,8 @@ export interface wizardSpendAuditLogicValues {
     userRuns: WizardRunApi[] // wizardRunSyncLogic
     autoStartPending: boolean
     connectGitHubUrl: string
+    connectIntent: string
+    connectReturnPath: string
     createError: string | null
     createRunRequest: WizardRunApi | null
     createRunRequestLoading: boolean
@@ -113,6 +116,7 @@ export interface wizardSpendAuditLogicValues {
     runDataError: string | null
     runDataIsLoading: boolean
     runTasks: readonly WizardRunTaskApi[]
+    runsChecked: boolean
     setupError: string | null
     setupLoading: boolean
     singleRepository: string | null
@@ -174,6 +178,9 @@ export interface wizardSpendAuditLogicActions {
     closeModal: () => {
         value: true
     }
+    connectGitHub: () => {
+        value: true
+    }
     createRunRequest: (body: WizardRunCreateRequestApi) => WizardRunCreateRequestApi
     createRunRequestFailure: (
         error: string,
@@ -226,6 +233,7 @@ export interface wizardSpendAuditLogicActions {
         payload?: any
     }
     openModal: (source: WizardSpendAuditOpenSource) => {
+        returnPath: string
         source: WizardSpendAuditOpenSource
     }
     requireRepositoryChoice: () => {
@@ -291,6 +299,7 @@ export interface wizardSpendAuditLogicMeta {
             run: WizardRunApi | null,
             trackedRunId: string | null
         ) => WizardSpendAuditView
+        connectGitHubUrl: (connectIntent: string, connectReturnPath: string) => string
     }
 }
 
@@ -301,8 +310,46 @@ export type wizardSpendAuditLogicType = MakeLogicType<
     wizardSpendAuditLogicMeta
 >
 
-function billingOverviewUrl(): string {
-    return urls.organizationBillingSection('overview')
+// pinned: sessionStorage key — the GitHub return reads it after a full page round trip
+const WIZARD_SPEND_AUDIT_CONNECT_KEY = 'wizard_spend_audit_connect'
+
+function connectIntentKey(projectId: string): string {
+    return `${WIZARD_SPEND_AUDIT_CONNECT_KEY}:${projectId}`
+}
+
+// Storage access can throw in a locked-down browser; a failed write only costs the auto-start.
+function readConnectIntent(projectId: string): string | null {
+    try {
+        const key = connectIntentKey(projectId)
+        const intent = window.sessionStorage.getItem(key)
+        window.sessionStorage.removeItem(key)
+        return intent
+    } catch {
+        return null
+    }
+}
+
+function writeConnectIntent(projectId: string, intent: string): void {
+    try {
+        window.sessionStorage.setItem(connectIntentKey(projectId), intent)
+    } catch {
+        // The return then asks for a click instead of starting on its own.
+    }
+}
+
+// Whether this instance can offer the audit at all. A caller checks it before mounting the
+// logic, because mounting starts the Wizard run sync for the user.
+export function wizardSpendAuditEnabled(flags: FeatureFlagsSet, preflight: PreflightStatus | null): boolean {
+    return (
+        flags[FEATURE_FLAGS.BILLING_OPTIMIZE_SPEND] === true &&
+        !!preflight?.wizard_cloud_run_available &&
+        !!(preflight.cloud || preflight.is_debug)
+    )
+}
+
+// The GitHub install sends the user back to the billing page they left from.
+function billingReturnPath(pathname: string): string {
+    return pathname.startsWith(urls.organizationBilling()) ? pathname : urls.organizationBillingSection('overview')
 }
 
 export const wizardSpendAuditLogic: LogicWrapper<wizardSpendAuditLogicType> = kea<wizardSpendAuditLogicType>([
@@ -328,8 +375,13 @@ export const wizardSpendAuditLogic: LogicWrapper<wizardSpendAuditLogicType> = ke
         ],
     })),
     actions({
-        openModal: (source: WizardSpendAuditOpenSource) => ({ source }),
+        // The install returns to the billing page the modal was opened from.
+        openModal: (source: WizardSpendAuditOpenSource) => ({
+            source,
+            returnPath: billingReturnPath(router.values.location.pathname),
+        }),
         closeModal: true,
+        connectGitHub: true,
         setRepository: (repository: string) => ({ repository, idempotencyKey: uuid() }),
         requireRepositoryChoice: true,
         rotateIdempotencyKey: true,
@@ -389,6 +441,15 @@ export const wizardSpendAuditLogic: LogicWrapper<wizardSpendAuditLogicType> = ke
             },
         ],
         repository: ['', { setRepository: (_, { repository }) => repository }],
+        // Minted when the modal opens and stored when the user clicks Connect GitHub, so only a
+        // return from that click carries the proof needed to start without another click.
+        connectIntent: [uuid() as string, { openModal: () => uuid() }],
+        connectReturnPath: [
+            urls.organizationBillingSection('overview') as string,
+            { openModal: (_, { returnPath }) => returnPath },
+        ],
+        // The run list has to answer before an auto-start, or an audit already in flight gets a twin.
+        runsChecked: [false, { openModal: () => false, runsLoaded: () => true }],
         idempotencyKey: [
             () => uuid(),
             {
@@ -423,9 +484,7 @@ export const wizardSpendAuditLogic: LogicWrapper<wizardSpendAuditLogicType> = ke
         enabled: [
             (s) => [s.featureFlags, s.preflight],
             (flags: FeatureFlagsSet, preflight: PreflightStatus | null): boolean =>
-                flags[FEATURE_FLAGS.BILLING_OPTIMIZE_SPEND] === true &&
-                !!preflight?.wizard_cloud_run_available &&
-                !!(preflight.cloud || preflight.is_debug),
+                wizardSpendAuditEnabled(flags, preflight),
         ],
         githubIntegration: [
             (s) => [s.githubIntegrations],
@@ -528,22 +587,25 @@ export const wizardSpendAuditLogic: LogicWrapper<wizardSpendAuditLogicType> = ke
             },
         ],
         connectGitHubUrl: [
-            () => [],
-            (): string => {
-                const next = combineUrl(billingOverviewUrl(), { [WIZARD_SPEND_AUDIT_URL_PARAM]: 'start' }).url
+            (s) => [s.connectIntent, s.connectReturnPath],
+            (connectIntent: string, returnPath: string): string => {
+                const next = combineUrl(returnPath, { [WIZARD_SPEND_AUDIT_URL_PARAM]: connectIntent }).url
                 return `${getIntegrationsAuthorizeRetrieveUrl(props.projectId)}?${new URLSearchParams({ kind: 'github', next })}`
             },
         ],
     })),
     listeners(({ actions, values, props }) => {
         const startIfReady = (): void => {
-            if (!values.autoStartPending || values.view !== 'pick_repository' || values.repositoriesLoading) {
+            if (values.view !== 'pick_repository' || values.repositoriesLoading) {
+                return
+            }
+            if (values.singleRepository && values.repository !== values.singleRepository) {
+                actions.setRepository(values.singleRepository)
+            }
+            if (!values.autoStartPending || !values.runsChecked) {
                 return
             }
             if (values.singleRepository) {
-                if (!values.repository) {
-                    actions.setRepository(values.singleRepository)
-                }
                 actions.startAudit()
             } else if (values.repositories) {
                 actions.requireRepositoryChoice()
@@ -610,7 +672,13 @@ export const wizardSpendAuditLogic: LogicWrapper<wizardSpendAuditLogicType> = ke
             },
             // Runs arrive from the list, the stream and the create response, so tasks and artifacts
             // load again whenever the tracked run changes, including its final state.
-            runsLoaded: () => actions.syncRun(),
+            connectGitHub: () => {
+                writeConnectIntent(props.projectId, values.connectIntent)
+            },
+            runsLoaded: () => {
+                actions.syncRun()
+                startIfReady()
+            },
             runUpdated: () => actions.syncRun(),
             syncRun: () => {
                 const run = values.run
@@ -633,15 +701,26 @@ export const wizardSpendAuditLogic: LogicWrapper<wizardSpendAuditLogicType> = ke
             },
         }
     }),
-    urlToAction(({ actions }) => ({
-        [billingOverviewUrl()]: (_, searchParams) => {
-            if (searchParams[WIZARD_SPEND_AUDIT_URL_PARAM] !== 'start') {
+    urlToAction(({ actions, props }) => {
+        const resumeFromGitHub = (_: Record<string, string | undefined>, searchParams: Record<string, any>): void => {
+            const intent = searchParams[WIZARD_SPEND_AUDIT_URL_PARAM]
+            if (!intent) {
                 return
             }
             // Drop the param right away so a reload or a back navigation does not reopen the flow.
-            const { [WIZARD_SPEND_AUDIT_URL_PARAM]: _start, ...rest } = searchParams
-            router.actions.replace(billingOverviewUrl(), rest)
-            actions.openModal('github_return')
-        },
-    })),
+            const { [WIZARD_SPEND_AUDIT_URL_PARAM]: _intent, ...rest } = searchParams
+            router.actions.replace(router.values.location.pathname, rest)
+            // A link someone else crafted carries no stored intent, so it opens nothing.
+            if (readConnectIntent(props.projectId) === intent) {
+                actions.openModal('github_return')
+            }
+        }
+        return {
+            [urls.organizationBilling()]: resumeFromGitHub,
+            [`${urls.organizationBilling()}/:section`]: resumeFromGitHub,
+        }
+    }),
+    beforeUnmount(({ actions }) => {
+        actions.watchRuns('billing_spend_audit', [])
+    }),
 ])

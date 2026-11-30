@@ -92,6 +92,7 @@ describe('wizardSpendAuditLogic', () => {
             },
         })
         initKeaTests()
+        sessionStorage.clear()
         restoreEventSource = installMockEventSource()
         featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.BILLING_OPTIMIZE_SPEND]: true })
         preflightLogic.actions.loadPreflightSuccess({
@@ -189,17 +190,44 @@ describe('wizardSpendAuditLogic', () => {
         expect(jest.mocked(wizardRunsTasksRetrieve).mock.calls.length).toBeGreaterThan(tasksCalls)
     })
 
-    it('reopens the modal when GitHub sends the user back', async () => {
+    it.each([
+        ['resumes the audit when the user comes back from the GitHub connect they started', true, true],
+        ['ignores a start link the user did not create', false, false],
+    ])('%s', async (_, userClickedConnect, opens) => {
         await mountLogic()
-        const next = new URL(logic.values.connectGitHubUrl, 'http://localhost').searchParams.get('next')
-        expect(next).toContain(`${WIZARD_SPEND_AUDIT_URL_PARAM}=start`)
+        router.actions.push('/organization/billing/help')
+        logic.actions.openModal('billing_button')
+        await expectLogic(logic).toFinishAllListeners()
+        if (userClickedConnect) {
+            logic.actions.connectGitHub()
+        }
+        logic.actions.closeModal()
+        const next = new URL(logic.values.connectGitHubUrl, 'http://localhost').searchParams.get('next') as string
+        expect(next).toMatch(new RegExp(`^/organization/billing/help\\?${WIZARD_SPEND_AUDIT_URL_PARAM}=`))
 
-        router.actions.push(next as string)
+        router.actions.push(next)
         await expectLogic(logic).toFinishAllListeners()
 
-        expect(logic.values.isModalOpen).toBe(true)
-        expect(router.values.location.pathname).toBe('/organization/billing/overview')
+        expect(logic.values.isModalOpen).toBe(opens)
+        expect(router.values.location.pathname).toBe('/organization/billing/help')
         expect(router.values.searchParams[WIZARD_SPEND_AUDIT_URL_PARAM]).toBeUndefined()
+    })
+
+    it('waits for the run check before starting, so an audit already running gets no twin', async () => {
+        await mountLogic()
+        let answerRunList: (value: Awaited<ReturnType<typeof wizardRunsList>>) => void = () => {}
+        jest.mocked(wizardRunsList).mockReturnValue(new Promise((resolve) => (answerRunList = resolve)))
+
+        logic.actions.openModal('github_return')
+        await expectLogic(logic).toDispatchActions(['loadRegistrySuccess', 'loadRepositoriesSuccess'])
+        expect(logic.values.repository).toBe('example/web-app')
+        expect(wizardRunsCreate).not.toHaveBeenCalled()
+
+        answerRunList({ count: 1, results: [{ ...run, status: 'running' }], next: null, previous: null })
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(logic.values.view).toBe('run')
+        expect(wizardRunsCreate).not.toHaveBeenCalled()
     })
 
     it('does not offer the audit when the registry has no cloud program for it', async () => {
