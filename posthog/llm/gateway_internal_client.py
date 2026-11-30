@@ -182,7 +182,6 @@ class OrgSpend:
     spend_usd: str
     free_usd: str
     products: list[OrgProductSpend]
-    # True when the organization has more products than the gateway lists. The totals still cover every debit.
     truncated: bool
 
 

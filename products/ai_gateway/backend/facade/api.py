@@ -91,8 +91,5 @@ def organization_access(org_id: str) -> contracts.OrganizationAccess:
 
 
 def organization_wallet(org_id: str, start: date, end: date) -> contracts.OrganizationWallet:
-    """Reads the balance and the spend billed on the UTC days in [start, end) from the gateway.
-
-    Raises `contracts.OrganizationWalletUnavailable`.
-    """
+    """Reads the balance and the spend on the UTC days [start, end). Raises `contracts.OrganizationWalletUnavailable`."""
     return logic.organization_wallet(org_id, start, end)
