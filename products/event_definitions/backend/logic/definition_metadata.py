@@ -52,8 +52,10 @@ class _MetadataCopy:
         current = ", ".join(f"metadata.{column}" for column in written)
         incoming = ", ".join(f"EXCLUDED.{column}" for column in written)
         # FOR SHARE makes a save of one of these ee rows wait until this statement commits, so the copy
-        # of an older save never lands after the copy of a newer one. It locks the ee rows only, in id
-        # order: a bulk edit saves in id order too, so the two never wait on each other in a cycle.
+        # of an older save never lands after the copy of a newer one. It locks each ee row, in id order,
+        # before it writes the metadata row. Every writer must lock in the same order: definition row,
+        # then ee row, then metadata row. A save and a bulk edit do. A delete must start with
+        # `lock_definition_for_delete`, because Django's cascade deletes the metadata row first.
         # The IS DISTINCT FROM check skips unchanged rows, so the row count of a rerun shows the drift.
         return f"""
             INSERT INTO {self.metadata_table} AS metadata ({self.link_column}, team_id, {insert_columns})
@@ -66,6 +68,12 @@ class _MetadataCopy:
             ON CONFLICT ({self.link_column}) DO UPDATE SET {updates}
             WHERE ({current}) IS DISTINCT FROM ({incoming})
         """
+
+    def lock_for_delete_sql(self) -> tuple[str, str]:
+        return (
+            f"SELECT 1 FROM {self.definition_table} WHERE id = %s FOR UPDATE",
+            f"SELECT 1 FROM {self.enterprise_table} WHERE {self.enterprise_link_column} = %s FOR UPDATE",
+        )
 
     def next_ids_sql(self) -> str:
         return f"""
@@ -103,6 +111,22 @@ def copy_definition_metadata(kind: DefinitionKind, definition_ids: Sequence[UUID
     with connection.cursor() as cursor:
         cursor.execute(_COPIES[kind].copy_sql(), [[str(definition_id) for definition_id in definition_ids]])
         return cursor.rowcount
+
+
+@contextmanager
+def lock_definition_for_delete(kind: DefinitionKind, definition_id: UUID | str) -> Iterator[None]:
+    """A transaction for the delete of one definition, which first locks its definition row, then its ee row.
+
+    Django's cascade deletes the metadata row, then the ee row, then the definition row: the reverse of
+    the order in which a save and the copy lock them. These locks make the delete wait for a running save
+    or copy, and make a save or copy that starts later wait for the delete, so the two never deadlock. A
+    copy that waited finds no ee row and writes nothing.
+    """
+    with transaction.atomic():
+        with connection.cursor() as cursor:
+            for statement in _COPIES[kind].lock_for_delete_sql():
+                cursor.execute(statement, [str(definition_id)])
+        yield
 
 
 # The ids that saves collect inside `batch_definition_metadata_copies`, by kind
