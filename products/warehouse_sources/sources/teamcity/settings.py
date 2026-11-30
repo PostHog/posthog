@@ -252,6 +252,52 @@ TEAMCITY_ENDPOINTS: dict[str, TeamCityEndpointConfig] = {
         # roles lack; on by default it would fail the sync for those tokens with a 403.
         should_sync_default=False,
     ),
+    # Investigations and mutes are open state: TeamCity removes one when it is resolved or
+    # unmuted, so only a full refresh drops the rows that are gone.
+    "investigations": TeamCityEndpointConfig(
+        name="investigations",
+        path="/investigations",
+        response_key="investigation",
+        fields=(
+            "count,nextHref,investigation(id,state,assignee(id,username,name),"
+            "assignment(timestamp,text,user(id,username,name)),resolution(type,time),"
+            "scope(project(id,name),buildTypes(buildType(id,name,projectId))),"
+            "target(anyProblem,tests(test(id,name)),problems(problem(id,type,identity))))"
+        ),
+        supports_incremental=False,
+    ),
+    "mutes": TeamCityEndpointConfig(
+        name="mutes",
+        path="/mutes",
+        response_key="mute",
+        fields=(
+            "count,nextHref,mute(id,assignment(timestamp,text,user(id,username,name)),resolution(type,time),"
+            "scope(project(id,name),buildTypes(buildType(id,name,projectId))),"
+            "target(tests(test(id,name)),problems(problem(id,type,identity))))"
+        ),
+        supports_incremental=False,
+    ),
+    "agent_pools": TeamCityEndpointConfig(
+        name="agent_pools",
+        path="/agentPools",
+        response_key="agentPool",
+        fields="count,nextHref,agentPool(id,name,maxAgents,ownerProject(id,name),projects(project(id,name)),agents(agent(id,name)))",
+        supports_incremental=False,
+        # The agent pool locator documents no count/start dimensions; the list comes back whole.
+        page_size=None,
+    ),
+    "vcs_root_instances": TeamCityEndpointConfig(
+        name="vcs_root_instances",
+        path="/vcs-root-instances",
+        response_key="vcs-root-instance",
+        # `properties` is left out: it carries the VCS connection settings (URLs, usernames).
+        fields=(
+            "count,nextHref,vcs-root-instance(id,vcs-root-id,name,vcsName,modificationCheckInterval,"
+            "commitHookMode,lastVersion,vcs-root(id,name,project(id,name)),"
+            "status(current(status,timestamp),previous(status,timestamp)),repositoryState(timestamp,count))"
+        ),
+        supports_incremental=False,
+    ),
 }
 
 ENDPOINTS = tuple(TEAMCITY_ENDPOINTS.keys())
