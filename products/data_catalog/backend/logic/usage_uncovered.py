@@ -10,7 +10,7 @@ import json
 import asyncio
 import hashlib
 import dataclasses
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
 from datetime import datetime
 from uuid import UUID
 
@@ -738,12 +738,14 @@ class DraftRound:
     """The draft of each candidate, by fingerprint, and the merges the merge check confirmed.
 
     A candidate whose draft call failed has no key in ``drafts``, and ``failed`` counts those candidates.
-    ``None`` marks a measure the drafter called noise.
+    ``None`` marks a measure the drafter called noise. ``stopped`` is True when ``may_continue`` said no, so a
+    candidate can lack its draft and a merge check can be missing.
     """
 
     drafts: dict[str, ProposalDraft | None]
     merges: dict[str, str]
     failed: int = 0
+    stopped: bool = False
 
 
 async def draft_and_merge(
@@ -752,8 +754,13 @@ async def draft_and_merge(
     candidates: list[UncoveredGroup],
     stored: Mapping[str, ProposalDraft | None],
     heartbeat: Callable[[], None],
+    may_continue: Callable[[], Awaitable[bool]] | None = None,
 ) -> DraftRound:
-    """Draft each candidate that has no stored draft, then check the merges across every candidate."""
+    """Draft each candidate that has no stored draft, then check the merges across every candidate.
+
+    ``may_continue`` runs before each draft and each merge check. After its first False, the round starts no
+    more model calls. A call that is already in flight finishes.
+    """
     semaphore = asyncio.Semaphore(_DRAFT_CONCURRENCY)
     drafts: dict[str, ProposalDraft | None] = {
         group.fingerprint_digest: stored[group.fingerprint_digest]
@@ -762,9 +769,18 @@ async def draft_and_merge(
     }
     merges: dict[str, str] = {}
     failed: list[str] = []
+    stopped = False
+
+    async def may_call() -> bool:
+        nonlocal stopped
+        if not stopped and may_continue is not None and not await may_continue():
+            stopped = True
+        return not stopped
 
     async def draft(group: UncoveredGroup) -> None:
         async with semaphore:
+            if not await may_call():
+                return
             try:
                 drafts[group.fingerprint_digest] = await draft_proposal(client, group, heartbeat=heartbeat)
             except DraftFailed as error:
@@ -777,11 +793,13 @@ async def draft_and_merge(
 
     async def confirm(members: list[UncoveredGroup]) -> None:
         async with semaphore:
+            if not await may_call():
+                return
             merges.update(await confirm_merges(client, members))
         heartbeat()
 
     await asyncio.gather(*(confirm(members) for members in merge_candidates(candidates, drafts)))
-    return DraftRound(drafts=drafts, merges=merges, failed=len(failed))
+    return DraftRound(drafts=drafts, merges=merges, failed=len(failed), stopped=stopped)
 
 
 async def _draft_all(
