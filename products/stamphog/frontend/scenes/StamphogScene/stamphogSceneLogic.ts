@@ -66,7 +66,7 @@ async function redirectToGitHub(projectId: string, target: 'authorize_url' | 'in
             window.location.href = url
             return true
         }
-        lemonToast.error('The GitHub app is not configured, so it cannot connect.')
+        lemonToast.error('The Stamphog GitHub app is not configured, so it cannot connect.')
     } catch {
         lemonToast.error('Could not load GitHub connection details. Try again.')
     }
@@ -656,7 +656,7 @@ export const stamphogSceneLogic = kea<stamphogSceneLogicType>([
                     return 'Loading install details'
                 }
                 if (!installInfo?.install_url || !installInfo.authorize_url) {
-                    return 'The GitHub app is not configured yet'
+                    return 'The Stamphog GitHub app is not configured yet'
                 }
                 return null
             },

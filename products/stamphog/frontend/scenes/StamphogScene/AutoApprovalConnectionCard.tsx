@@ -65,7 +65,7 @@ export function AutoApprovalConnectionCard(): JSX.Element {
                     </span>
                     {reachableRepositoryCount !== null && (
                         <span className="text-secondary">
-                            {` · GitHub app installed on ${reachableRepositoryCount} ${reachableRepositoryCount === 1 ? 'repository' : 'repositories'}`}
+                            {` · Stamphog GitHub app installed on ${reachableRepositoryCount} ${reachableRepositoryCount === 1 ? 'repository' : 'repositories'}`}
                         </span>
                     )}
                 </span>

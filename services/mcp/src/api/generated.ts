@@ -30530,7 +30530,7 @@ export namespace Schemas {
      * Static info the frontend needs to render the 'Connect a repository' button.
      */
     export interface CodeReviewApprovalInstallInfo {
-      /** URL-friendly slug of the GitHub app, or blank if unconfigured. */
+      /** URL-friendly slug of the Stamphog GitHub app, or blank if unconfigured. */
       readonly app_slug: string;
       /** GitHub install URL (github.com/apps/<slug>/installations/new) the 'Connect' button opens. The user picks a GitHub account there and chooses which repositories the App can reach, including an account where the App is already installed. Blank if the App slug is unconfigured. */
       readonly install_url: string;
