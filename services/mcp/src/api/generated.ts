@@ -9227,6 +9227,8 @@ export namespace Schemas {
     export interface WebAnalyticsQueryModifiers {
       /** Serve web overview and stats table queries from the dimensional precompute tables when they hold ready data for the whole date range. Falls back to the normal path otherwise. */
       useDimensionalTables?: boolean | null;
+      /** Serve the Page, Entry page and Exit page breakdowns from the dimensional tables by first picking the paths with the most views, then computing the metrics for those paths only. Unset, a per-project flag decides. */
+      useDimensionalTopKPaths?: boolean | null;
     }
 
     export interface WebStatsTableQuery {
@@ -14525,6 +14527,8 @@ export namespace Schemas {
          * @items.maximum 24
          */
       ticket_days: number[];
+      /** True only when this request stored the person's first open of this door and that open counts as a raffle ticket, because it came on the door's day in their time zone. False when the door was already open, and false for a first open on any other day. */
+      ticket_earned: boolean;
     }
 
     export interface AdventCalendarDoorOpenRequest {
@@ -17265,7 +17269,7 @@ export namespace Schemas {
     export interface AnomalySearchResponse {
       /** Whether anomaly scoring scores this project now. False when scoring does not cover the project, or when the project turned it off in its Product analytics source. Scores written before scoring was turned off are still returned. */
       scoring_enabled: boolean;
-      /** Active insights that scoring checks: saved trends insights that a person viewed, that sit on a dashboard someone opened, or that were edited in the active window (90 days by default), or that have an enabled alert or subscription. */
+      /** Active insights that scoring checks: saved trends insights that a person viewed, that sit on a dashboard someone opened, or that were edited in the active window (90 days by default), or that have an enabled alert or subscription. The count can be up to 5 minutes old. */
       watched_insights: number;
       /** Insights with at least one scored bucket in the range. Results cover only these insights. */
       insights_scored_in_range: number;
@@ -32677,6 +32681,18 @@ export namespace Schemas {
       valid: boolean;
     }
 
+    /**
+     * * `posthog_code` - PostHog Desktop credits
+     * * `ai_credits` - PostHog AI credits
+     */
+    export type ComputeBillingMeterEnum = typeof ComputeBillingMeterEnum[keyof typeof ComputeBillingMeterEnum];
+
+
+    export const ComputeBillingMeterEnum = {
+      PosthogCode: 'posthog_code',
+      AiCredits: 'ai_credits',
+    } as const;
+
     export interface ComputeRateCard {
       /** Stable identifier for this rate card. */
       version: string;
@@ -45754,6 +45770,130 @@ export namespace Schemas {
       code?: string;
     }
 
+    export interface ErrorFirstSeen {
+      /** The error's id, as requested. */
+      key: string;
+      /** The time of the error's earliest occurrence from the checked date to the end of the range, whatever day it falls on. Null when it has none there. */
+      firstSeen: string | null;
+      /** Whether the error is new to the range: it occurred in the range and not in the 30 days before it. */
+      isNew: boolean;
+    }
+
+    export interface ErrorFirstSeenList {
+      /** One item per requested key, once each, in the order first requested. */
+      items: ErrorFirstSeen[];
+      /** The lookback bound: the date 30 days before the range starts. Nothing before it was read, so an error first seen on it may have occurred earlier. */
+      checkedFrom: string;
+    }
+
+    export interface ErrorFirstSeenRequest {
+      /**
+         * Up to 100 error keys, as the errors list hands them out.
+         * @minItems 1
+         * @maxItems 100
+         * @items.maxLength 65536
+         */
+      keys: string[];
+    }
+
+    export type TraceMetricChangeTone = typeof TraceMetricChangeTone[keyof typeof TraceMetricChangeTone];
+
+
+    export const TraceMetricChangeTone = {
+      Good: 'good',
+      Bad: 'bad',
+      Neutral: 'neutral',
+    } as const;
+
+    export type ErrorTrend = typeof ErrorTrend[keyof typeof ErrorTrend];
+
+
+    export const ErrorTrend = {
+      Increasing: 'increasing',
+      Decreasing: 'decreasing',
+      Steady: 'steady',
+    } as const;
+
+    export interface ErrorListItem {
+      /** The error's id, to read it on its own or ask when it was first seen. */
+      key: string;
+      /** The normalized error message every occurrence in the group shares. */
+      message: string;
+      /** How many events raised the error in the date range. */
+      occurrences: number;
+      /** How far occurrences moved from the period of the same length before the date range, such as `+40%` or `was 0`. Null when the range has no previous period. */
+      changeLabel: string | null;
+      /** `bad` when the error is increasing, `good` when it is decreasing, `neutral` otherwise. */
+      changeTone: TraceMetricChangeTone;
+      /** `increasing` or `decreasing` when occurrences moved past the trend thresholds against the previous period, `steady` otherwise. */
+      trend: ErrorTrend;
+      /** How many traces raised the error in the date range. */
+      traces: number;
+      /** How many identified people have an event in the traces that count for the error, as the person scope of the traces list finds them. */
+      users: number;
+      /** Up to three models that raised the error most often. */
+      models: string[];
+      /** The latest occurrence in the date range. */
+      lastSeen: string;
+      /** The occurrences in each bucket of `bucketStarts`. */
+      series: number[];
+    }
+
+    export interface ErrorGroupDetail {
+      /** The error as the errors list shows it. */
+      item: ErrorListItem;
+      /** The start of each hour or day of the date range in the project's time zone, oldest first. */
+      bucketStarts: string[];
+      /** The occurrences in each bucket of the period of the same length before the date range, one per bucket of `bucketStarts` in the same position. When the period's bounds give it a bucket more, its last bucket is left out. Empty when the range has no previous period. */
+      previousSeries: number[];
+    }
+
+    export interface ErrorListCounts {
+      /** How many errors the selection holds, ignoring the view. */
+      total: number;
+      /** How many of them are increasing. */
+      increasing: number;
+      /** How many of them are decreasing. */
+      decreasing: number;
+      /** The most occurrences of any one error in the selection, ignoring the view, so every page can scale its rows against the same largest error. 0 when the selection holds none. */
+      maxOccurrences: number;
+    }
+
+    export type ErrorOrder = typeof ErrorOrder[keyof typeof ErrorOrder];
+
+
+    export const ErrorOrder = {
+      Occurrences: 'occurrences',
+      Change: 'change',
+      Traces: 'traces',
+      Users: 'users',
+      LastSeen: 'last_seen',
+    } as const;
+
+    export interface ErrorList {
+      /** How many errors the view holds. */
+      count: number;
+      /** The URL of the next page, or null on the last one. */
+      next: string | null;
+      /** The URL of the previous page, or null on the first one. */
+      previous: string | null;
+      /** A page of errors. */
+      results: ErrorListItem[];
+      /** How many errors the selection holds, and how many of them are increasing or decreasing. */
+      counts: ErrorListCounts;
+      /** The start of each hour or day of the date range in the project's time zone, oldest first. */
+      bucketStarts: string[];
+      /** Whether the project captured no error from 30 days before the date range to its end. Sent on the first page only, and false on the others. */
+      nothingCaptured: boolean;
+      /** The order the errors are sorted by: the one the request asked for, or occurrences when it asked for none. */
+      order: ErrorOrder;
+    }
+
+    export interface ErrorNewCount {
+      /** How many errors of the selection are new to the range: they occurred in the range and not in the 30 days before it. */
+      count: number;
+    }
+
     export interface ErrorResponse {
       /** Error message */
       error: string;
@@ -52249,6 +52389,8 @@ export namespace Schemas {
       rule: ExperimentHealthCheckRule | null;
       /** What the check read per variant, metric or feature flag change, one object each, with the keys and units of `values`. For example, the significance check gives each variant's difference and the smallest difference its sample can detect. A release condition change also gives the conditions as the flag stores them, in before_filters and after_filters. Empty when the check reads no such list. */
       rows: ExperimentHealthCheckResultRowsItem[];
+      /** The end of the data that the check read, in UTC. For a check on the stored metric results, the end of the data of the latest calculation or of the current result. For a check on the feature flag's calls, the time of the scan, which is cached for up to a day. The time of the check for a check that reads only settings. A check that reads several of these gives the earliest. */
+      as_of: string;
     }
 
     export interface ExperimentHealthReleaseCondition {
@@ -52401,6 +52543,11 @@ export namespace Schemas {
       checks: ExperimentHealthCheckResult[];
       /** The settings of the experiment's flag that decide which variant a user gets. Null when the experiment has no flag. */
       setup?: ExperimentHealthSetup | null;
+      /**
+         * A check whose `as_of` is earlier than this time is out of date: its data ends more than 36 hours before the end of the experiment's window, which is now, or the end date of an ended experiment. That is the 12 hours after which the results page refreshes results, plus a day, because the exposure counts and the scan of the flag's calls are cached for up to a day. It applies to the checks here and to the exposure query's `health_checks`. Null for a draft, which has no data yet, and for a paused experiment, whose results don't refresh on their own while it's paused.
+         * @nullable
+         */
+      stale_before?: string | null;
     }
 
     /**
@@ -52733,6 +52880,8 @@ export namespace Schemas {
     } as const;
 
     export interface ExperimentExposureHealthCheck {
+      /** The end of the data that the check read, in UTC: the end of the exposures that the answer counts, or the time of the check for a check that reads only settings. Precomputed exposures of the current day end at the time of their last build. A cached answer keeps the time of its calculation. Null on an answer cached before the field existed. */
+      as_of?: string | null;
       /** What the check looks for and why it matters. Missing on an answer cached before the field existed. */
       description?: string | null;
       /** Stable identifier of the check. */
@@ -61470,6 +61619,46 @@ export namespace Schemas {
       /** Whether you can change who can access the history table. */
       user_can_manage_access: boolean;
     }
+
+    /**
+     * * `beret` - Beret
+     * * `cap` - Cap
+     * * `chef` - Chef hat
+     * * `cowboy` - Cowboy hat
+     * * `eyepatch` - Eyepatch
+     * * `flag` - Flag
+     * * `glasses` - Glasses
+     * * `graduation` - Graduation cap
+     * * `parrot` - Parrot
+     * * `party` - Party hat
+     * * `pineapple` - Pineapple
+     * * `sunglasses` - Sunglasses
+     * * `tophat` - Top hat
+     * * `xmas-antlers` - Christmas antlers
+     * * `xmas-hat` - Christmas hat
+     * * `xmas-scarf` - Christmas scarf
+     */
+    export type HogAccessoryEnum = typeof HogAccessoryEnum[keyof typeof HogAccessoryEnum];
+
+
+    export const HogAccessoryEnum = {
+      Beret: 'beret',
+      Cap: 'cap',
+      Chef: 'chef',
+      Cowboy: 'cowboy',
+      Eyepatch: 'eyepatch',
+      Flag: 'flag',
+      Glasses: 'glasses',
+      Graduation: 'graduation',
+      Parrot: 'parrot',
+      Party: 'party',
+      Pineapple: 'pineapple',
+      Sunglasses: 'sunglasses',
+      Tophat: 'tophat',
+      XmasAntlers: 'xmas-antlers',
+      XmasHat: 'xmas-hat',
+      XmasScarf: 'xmas-scarf',
+    } as const;
 
     /**
      * * `boolean` - Boolean (Pass/Fail)
@@ -70484,6 +70673,15 @@ export namespace Schemas {
       source_count: number;
       /** Selected repositories in this library that this environment is allowed to read. */
       repos: string[];
+    }
+
+    export interface KnowledgeLibraryAddSources {
+      /**
+         * Sources to add to this library. Sources already in it, and every other source in it, stay.
+         * @minItems 1
+         * @maxItems 1000
+         */
+      source_ids: string[];
     }
 
     export interface KnowledgeLibraryCreate {
@@ -115450,6 +115648,28 @@ export namespace Schemas {
       integration_id: number;
     }
 
+    /**
+     * * `public` - Public
+     * * `private` - Private
+     */
+    export type RepositoryVisibilityEnum = typeof RepositoryVisibilityEnum[keyof typeof RepositoryVisibilityEnum];
+
+
+    export const RepositoryVisibilityEnum = {
+      Public: 'public',
+      Private: 'private',
+    } as const;
+
+    export interface RepositoryVisibility {
+      /** Lowercased owner/repo name of a selected repository. */
+      full_name: string;
+      /** Whether GitHub reports the repository as public or private.
+       *
+       * * `public` - Public
+       * * `private` - Private */
+      visibility: RepositoryVisibilityEnum;
+    }
+
     export interface RepositoryConnection {
       /** True when a GitHub installation is connected for this environment. */
       connected: boolean;
@@ -115462,6 +115682,8 @@ export namespace Schemas {
       integration_name: string;
       /** Lowercased owner/repo names business knowledge is allowed to read. */
       repos: string[];
+      /** Visibility of each selected repository. A repository is missing when its visibility is not known yet. */
+      repo_visibility: RepositoryVisibility[];
     }
 
     export interface RepositoryFile {
@@ -118926,6 +119148,10 @@ export namespace Schemas {
       readonly max_messages_per_day: number | null;
       /** The message limit this scout's runs apply in any 24 hours: `max_messages_per_day`, or the project default when it is null, capped at the project's ceiling. */
       readonly message_cap: number;
+      /** The project default message limit, which applies while `max_messages_per_day` is null. */
+      readonly message_cap_default: number;
+      /** The highest `max_messages_per_day` this project allows. */
+      readonly message_cap_ceiling: number;
       /** Opt-in guard on this scout's lifecycle. Off by default, so anyone with scout write access may pause, resume, switch the scout to dry run, or delete it. On, only the person the scout's runs act as or a project admin may do any of those, or change this flag. Use it on a scout whose output people depend on: `signal_scout:write` is a project-wide scope held by people and by unattended agents alike, and a resume has to pass the project's enabled-scout maximum that a pause does not, so a bulk pause is not undone in one step. The lock never stops an automatic pause, such as the inactivity sweep or the repeated-failure breaker. */
       readonly lifecycle_locked: boolean;
       /**
@@ -119611,6 +119837,136 @@ export namespace Schemas {
       teams: ScoutMemberTeam[];
       /** What the member worked on recently. Use it as context to check against the report, not as proof: general activity is not evidence that the member owns the affected work. Filled only when the call passes `search` or `team` and returns at most 10 members. Null when the member has no ready summary, or when activity summaries are not available for this project. */
       activity?: ScoutMemberActivity | null;
+    }
+
+    /**
+     * * `queued` - Queued
+     * * `sent` - Sent
+     * * `dry_run` - Dry run
+     * * `dropped` - Dropped
+     */
+    export type SignalScoutMessageStatusEnum = typeof SignalScoutMessageStatusEnum[keyof typeof SignalScoutMessageStatusEnum];
+
+
+    export const SignalScoutMessageStatusEnum = {
+      Queued: 'queued',
+      Sent: 'sent',
+      DryRun: 'dry_run',
+      Dropped: 'dropped',
+    } as const;
+
+    /**
+     * * `flag_off` - Feature off
+     * * `emit_off` - Emit off
+     * * `route_removed` - Route removed
+     * * `report_missing` - Report missing
+     * * `report_hidden` - Report hidden
+     * * `no_slack_integration` - No Slack integration
+     * * `duplicate` - Duplicate
+     * * `expired` - Expired
+     * * `over_cap` - Over cap
+     */
+    export type SignalScoutMessageDropReasonEnum = typeof SignalScoutMessageDropReasonEnum[keyof typeof SignalScoutMessageDropReasonEnum];
+
+
+    export const SignalScoutMessageDropReasonEnum = {
+      FlagOff: 'flag_off',
+      EmitOff: 'emit_off',
+      RouteRemoved: 'route_removed',
+      ReportMissing: 'report_missing',
+      ReportHidden: 'report_hidden',
+      NoSlackIntegration: 'no_slack_integration',
+      Duplicate: 'duplicate',
+      Expired: 'expired',
+      OverCap: 'over_cap',
+    } as const;
+
+    /**
+     * One Slack recipient of a sent scout message.
+     */
+    export interface ScoutMessageDelivery {
+      /** `slack_dm` for a direct message to a member, `slack_channel` for a channel post.
+       *
+       * * `slack_dm` - Slack direct message
+       * * `slack_channel` - Slack channel */
+      target_type: SignalScoutMessageDeliveryTargetTypeEnum;
+      /** The Slack member or channel id the message was sent to. */
+      target_id: string;
+      /** `pending`: waiting for the delivery task. `sent`: posted. `failed`: the post failed for good.
+       *
+       * * `pending` - Pending
+       * * `sent` - Sent
+       * * `failed` - Failed */
+      status: AnnouncementDeliveryStatusEnum;
+      /**
+         * Why the post failed, for example a Slack error code. Null unless `failed`.
+         * @nullable
+         */
+      error_code: string | null;
+      /** When the delivery last changed status. */
+      updated_at: string;
+    }
+
+    /**
+     * A `SignalScoutMessage` with its deliveries, as `scout-messages-list` returns it.
+     */
+    export interface ScoutMessage {
+      /** Id of the message. */
+      message_id: string;
+      /** Id of the scout run that asked to send it. */
+      run_id: string;
+      /** Skill name of the scout that asked to send it. */
+      skill_name: string;
+      /**
+         * Id of the report the message is about. Null on a dry run, which writes no report.
+         * @nullable
+         */
+      report_id: string | null;
+      /** Key of the route the message was sent on. */
+      route: string;
+      /**
+         * The scout's stable id for the subject of the message. Null when the caller cannot read inbox reports, since the scout writes it and it can name the report's subject.
+         * @nullable
+         */
+      dedupe_key: string | null;
+      /**
+         * Plain-text title. Null when the caller cannot read inbox reports, since it describes a report.
+         * @nullable
+         */
+      title: string | null;
+      /**
+         * Markdown body. Null when the caller cannot read inbox reports, since it describes a report.
+         * @nullable
+         */
+      body: string | null;
+      /** `queued`: waiting for its run to end. `sent`: posted. `dry_run`: recorded by a scout with `emit` off and never posted. `dropped`: not sent; see `drop_reason`.
+       *
+       * * `queued` - Queued
+       * * `sent` - Sent
+       * * `dry_run` - Dry run
+       * * `dropped` - Dropped */
+      status: SignalScoutMessageStatusEnum;
+      /** Why a `dropped` message was not sent. `flag_off`: messaging was turned off. `emit_off`: the owner turned `emit` off after it was queued. `route_removed`: the route is gone. `report_missing` / `report_hidden`: the report is gone or not shown in the inbox. `no_slack_integration`: the Slack integration is gone. `duplicate`: another run sent the same route and key. `expired`: left queued too long. `over_cap`: the scout's cap was spent at send time. Null otherwise.
+       *
+       * * `flag_off` - Feature off
+       * * `emit_off` - Emit off
+       * * `route_removed` - Route removed
+       * * `report_missing` - Report missing
+       * * `report_hidden` - Report hidden
+       * * `no_slack_integration` - No Slack integration
+       * * `duplicate` - Duplicate
+       * * `expired` - Expired
+       * * `over_cap` - Over cap */
+      drop_reason: SignalScoutMessageDropReasonEnum | null;
+      /** When the scout asked to send the message. */
+      created_at: string;
+      /**
+         * When the message was sent. Null unless `sent`.
+         * @nullable
+         */
+      sent_at: string | null;
+      /** One entry per Slack recipient of a sent message. Empty for any other status. */
+      deliveries: ScoutMessageDelivery[];
     }
 
     /**
@@ -121197,6 +121553,133 @@ export namespace Schemas {
     export interface SearchSuggestionsResponse {
       /** Up to 4 example searches naming the largest active themes in recent issue observations. Empty until a scanner has a named theme. */
       queries: string[];
+    }
+
+    /**
+     * * `ask_ai` - Do it with PostHog AI
+     */
+    export type SeasonalActionKindEnum = typeof SeasonalActionKindEnum[keyof typeof SeasonalActionKindEnum];
+
+
+    export const SeasonalActionKindEnum = {
+      AskAi: 'ask_ai',
+    } as const;
+
+    export interface SeasonalAction {
+      /** What the item's button does. ask_ai starts PostHog AI with the prompt.
+       *
+       * * `ask_ai` - Do it with PostHog AI */
+      kind: SeasonalActionKindEnum;
+      /**
+         * For ask_ai, the prompt PostHog AI starts with. Null for other actions.
+         * @nullable
+         */
+      prompt?: string | null;
+    }
+
+    /**
+     * * `bell` - Bell
+     * * `bug` - Bug
+     * * `check` - Check
+     * * `flag` - Flag
+     * * `graph` - Graph
+     * * `laptop` - Laptop
+     * * `message` - Message
+     * * `notification` - Notification
+     * * `plug` - Plug
+     * * `pulse` - Pulse
+     * * `rocket` - Rocket
+     * * `server` - Server
+     * * `sparkles` - Sparkles
+     * * `toggle` - Toggle
+     * * `warning` - Warning
+     */
+    export type SeasonalItemIconEnum = typeof SeasonalItemIconEnum[keyof typeof SeasonalItemIconEnum];
+
+
+    export const SeasonalItemIconEnum = {
+      Bell: 'bell',
+      Bug: 'bug',
+      Check: 'check',
+      Flag: 'flag',
+      Graph: 'graph',
+      Laptop: 'laptop',
+      Message: 'message',
+      Notification: 'notification',
+      Plug: 'plug',
+      Pulse: 'pulse',
+      Rocket: 'rocket',
+      Server: 'server',
+      Sparkles: 'sparkles',
+      Toggle: 'toggle',
+      Warning: 'warning',
+    } as const;
+
+    export interface SeasonalChecklistItem {
+      /** Stable key of the item within its campaign. Progress is stored by this key. */
+      key: string;
+      /** Short title of the item. */
+      title: string;
+      /** One or two sentences on why the item matters. */
+      description: string;
+      /** Icon to show next to the item, or null for none.
+       *
+       * * `bell` - Bell
+       * * `bug` - Bug
+       * * `check` - Check
+       * * `flag` - Flag
+       * * `graph` - Graph
+       * * `laptop` - Laptop
+       * * `message` - Message
+       * * `notification` - Notification
+       * * `plug` - Plug
+       * * `pulse` - Pulse
+       * * `rocket` - Rocket
+       * * `server` - Server
+       * * `sparkles` - Sparkles
+       * * `toggle` - Toggle
+       * * `warning` - Warning */
+      icon: SeasonalItemIconEnum | null;
+      /** What the item's button does. */
+      action: SeasonalAction;
+      /**
+         * Whether PostHog can see the item is already done for this person. Null when it cannot tell, so the person ticks it.
+         * @nullable
+         */
+      done: boolean | null;
+    }
+
+    export interface SeasonalChecklist {
+      /** Key of the campaign. A new key starts everyone's progress again. */
+      campaign: string;
+      /** Title of the checklist. */
+      title: string;
+      /** Text under the title. */
+      description: string;
+      /**
+         * Why the person sees these items, or null.
+         * @nullable
+         */
+      reason: string | null;
+      /**
+         * Short badge next to the title, or null.
+         * @nullable
+         */
+      badge: string | null;
+      /** Text in the speech bubble above the hedgehog. */
+      bubble: string;
+      /** Title once every item is done. */
+      done_title: string;
+      /** Text under the title once every item is done. */
+      done_description: string;
+      /** Accessories the hedgehog wears, drawn in order. */
+      accessories: HogAccessoryEnum[];
+      /** Whether snow falls when the checklist opens and when it is finished. */
+      snow: boolean;
+      /** Whether a string of lights runs along the top of the checklist. */
+      lights: boolean;
+      /** Items in order. Items with a broken action are left out. */
+      items: SeasonalChecklistItem[];
     }
 
     /**
@@ -124048,6 +124531,8 @@ export namespace Schemas {
       emitted_report_ids: string[];
       /** The `SignalReport` ids this run mutated via the `edit_report` channel (rewrote title/summary and/or appended a note), deduped. Distinct from `emitted_report_ids`: edit can target any inbox report, so these are generally not reports the run authored. Empty for runs that edited no report. */
       edited_report_ids: string[];
+      /** Messages this run sent through its scout's message routes. Queued, dry-run and dropped messages are not counted. */
+      readonly sent_message_count: number;
       /** Scout-owned per-run context, in two regions. Top-level keys are stamped by the runner at run start. Always present: `harness_prompt_version` (id of the harness prompt build the run was given), `report_channel` (which report tools the run held: `none`, `emit`, `edit`, or `both`), `skill_origin` (`canonical` or `custom`), `github_guidance` (whether the run got the GitHub evidence section), and `business_knowledge_maintained` (whether the run got the business-knowledge section: the product flag is on and the team's knowledge base looks maintained) — the provenance set that says which instructions the run actually got, so runs are only compared against runs of the same shape. Present only when the run departed from a default: `model`, `runtime_adapter`, and `reasoning_effort` (routing overrode the agent-server default), `network_access` (`full` when the scout's config lifted the trusted-domain network restriction for this run), `write_scopes` (the extra write access the run's token carried, when the scout was granted any), `report_actions` (the report actions the run could start, when the scout was granted any), `report_action_starts` (each report action the run started, with `at`, `report_id`, and `action`), and `triggered_by` (`manual` or `workflow` when the run was fired off-schedule; absent means the run came from the coordinator's schedule). The nested `derived` object is the harness's own map of boolean run dimensions, computed server-side at finalize: `has_emit_report`, `has_edit_report`, `has_self_improvement`, `has_chart`, `has_self_validation`, `has_structured_output`, and `has_not_in_use_closeout` (the run wrote a `not-in-use:` scratchpad entry and produced no report, finding, or structured output). Use `derived` to answer 'what kind of run was this?' instead of parsing the `summary` prose. Note the flags describe the reports the run authored as they stand now, so charts attached to someone else's report via an edit are not counted. A missing `derived` object is unknown, not all-false: the run predates the field, never finalized, or its stamp failed. */
       metadata: SignalScoutRunDetailMetadata;
     }
@@ -124163,6 +124648,8 @@ export namespace Schemas {
       emitted_report_ids: string[];
       /** The `SignalReport` ids this run mutated via the `edit_report` channel (rewrote title/summary and/or appended a note), deduped. Distinct from `emitted_report_ids`: edit can target any inbox report, so these are generally not reports the run authored. Empty for runs that edited no report. */
       edited_report_ids: string[];
+      /** Messages this run sent through its scout's message routes. Queued, dry-run and dropped messages are not counted. */
+      readonly sent_message_count: number;
       /** Scout-owned per-run context, in two regions. Top-level keys are stamped by the runner at run start. Always present: `harness_prompt_version` (id of the harness prompt build the run was given), `report_channel` (which report tools the run held: `none`, `emit`, `edit`, or `both`), `skill_origin` (`canonical` or `custom`), `github_guidance` (whether the run got the GitHub evidence section), and `business_knowledge_maintained` (whether the run got the business-knowledge section: the product flag is on and the team's knowledge base looks maintained) — the provenance set that says which instructions the run actually got, so runs are only compared against runs of the same shape. Present only when the run departed from a default: `model`, `runtime_adapter`, and `reasoning_effort` (routing overrode the agent-server default), `network_access` (`full` when the scout's config lifted the trusted-domain network restriction for this run), `write_scopes` (the extra write access the run's token carried, when the scout was granted any), `report_actions` (the report actions the run could start, when the scout was granted any), `report_action_starts` (each report action the run started, with `at`, `report_id`, and `action`), and `triggered_by` (`manual` or `workflow` when the run was fired off-schedule; absent means the run came from the coordinator's schedule). The nested `derived` object is the harness's own map of boolean run dimensions, computed server-side at finalize: `has_emit_report`, `has_edit_report`, `has_self_improvement`, `has_chart`, `has_self_validation`, `has_structured_output`, and `has_not_in_use_closeout` (the run wrote a `not-in-use:` scratchpad entry and produced no report, finding, or structured output). Use `derived` to answer 'what kind of run was this?' instead of parsing the `summary` prose. Note the flags describe the reports the run authored as they stand now, so charts attached to someone else's report via an edit are not counted. A missing `derived` object is unknown, not all-false: the run predates the field, never finalized, or its stamp failed. */
       metadata: SignalScoutRunSummaryMetadata;
     }
@@ -128848,6 +129335,16 @@ export namespace Schemas {
       error?: TaskRunCommandResponseError;
     }
 
+    export interface TaskRunComputeUsageResponse {
+      /** Estimated sandbox compute cost of this run that billing_meter bills, in US dollars. Zero when billing_meter is null. */
+      compute_cost_usd: number;
+      /** Credits meter that bills this run's compute: posthog_code is PostHog Desktop credits, ai_credits is PostHog AI credits. Null when no meter bills compute for the task's origin.
+       *
+       * * `posthog_code` - PostHog Desktop credits
+       * * `ai_credits` - PostHog AI credits */
+      billing_meter: ComputeBillingMeterEnum | null;
+    }
+
     export interface TaskRunResumeRequestSchema {
       /**
          * Earliest start time for a one-off cloud run, in ISO 8601 format. Must be in the future and within 30 days. Times without an offset use UTC. Omit or send null to start immediately.
@@ -130711,6 +131208,146 @@ export namespace Schemas {
       generated_at: string;
     }
 
+    export type ToolFailureState = typeof ToolFailureState[keyof typeof ToolFailureState];
+
+
+    export const ToolFailureState = {
+      Captured: 'captured',
+      NotCaptured: 'not_captured',
+    } as const;
+
+    export interface ToolListItem {
+      /** The tool's id, to read it on its own. */
+      key: string;
+      /** The tool's name, as generations call it. */
+      name: string;
+      /** How many times generations called the tool in the date range. */
+      calls: number;
+      /** How far calls moved from the period of the same length before the date range, such as `+40%` or `was 0`. Null when the range has no previous period. */
+      changeLabel: string | null;
+      /** Always `neutral`, as more calls are neither good nor bad. */
+      changeTone: TraceMetricChangeTone;
+      /** How many traces called the tool in the date range. */
+      traces: number;
+      /** The share of the tool's captured results that failed, from 0 to 1. Null when no result of the tool was captured in the date range. */
+      failureRate: number | null;
+      /** How many of the tool's captured results failed in the date range. Null when no result of the tool was captured. */
+      failures: number | null;
+      /** `captured` when results of the tool were captured in the date range, so failures can be counted, `not_captured` otherwise. */
+      failureState: ToolFailureState;
+      /** Whether enough of the tool's captured results failed to pass the failing thresholds. */
+      isFailing: boolean;
+      /** The share of calls from generations that made exactly one tool call, from 0 to 1. */
+      onlyToolShare: number;
+      /** The latest call in the date range. */
+      lastSeen: string;
+      /** The calls in each bucket of `bucketStarts`. */
+      series: number[];
+    }
+
+    export interface ToolGroupDetail {
+      /** The tool as the tools list shows it. */
+      item: ToolListItem;
+      /** The start of each hour or day of the date range in the project's time zone, oldest first. */
+      bucketStarts: string[];
+      /** The calls in each bucket of the period of the same length before the date range, one per bucket of `bucketStarts` in the same position. When the period's bounds give it a bucket more, its last bucket is left out. Empty when the range has no previous period. */
+      previousSeries: number[];
+    }
+
+    export interface ToolListCounts {
+      /** How many tools the selection holds, ignoring the view. */
+      total: number;
+      /** How many of them are failing. */
+      failing: number;
+      /** The most calls of any one tool in the selection, ignoring the view, so every page can scale its rows against the same busiest tool. 0 when the selection holds none. */
+      maxCalls: number;
+    }
+
+    export type ToolOrder = typeof ToolOrder[keyof typeof ToolOrder];
+
+
+    export const ToolOrder = {
+      Calls: 'calls',
+      Change: 'change',
+      Traces: 'traces',
+      FailureRate: 'failure_rate',
+      LastSeen: 'last_seen',
+    } as const;
+
+    export interface ToolList {
+      /** How many tools the view holds. */
+      count: number;
+      /** The URL of the next page, or null on the last one. */
+      next: string | null;
+      /** The URL of the previous page, or null on the first one. */
+      previous: string | null;
+      /** A page of tools. */
+      results: ToolListItem[];
+      /** How many tools the selection holds, and how many of them are failing. */
+      counts: ToolListCounts;
+      /** The start of each hour or day of the date range in the project's time zone, oldest first. */
+      bucketStarts: string[];
+      /** Whether no generation called a tool from 30 days before the date range to its end. Sent on the first page only, and false on the others. */
+      nothingCaptured: boolean;
+      /** The order the tools are sorted by: the one the request asked for, or calls when it asked for none. */
+      order: ToolOrder;
+    }
+
+    export interface ToolTraceCalls {
+      /** The trace's id, as requested. */
+      traceId: string;
+      /** How many times the trace's generations in the date range called the tool. */
+      calls: number;
+      /** The latest of those calls, null without one. */
+      lastCallAt: string | null;
+      /** How many of the tool's results in the trace in the date range failed. */
+      failures: number;
+      /** The latest of those failures, null without one. */
+      lastFailureAt: string | null;
+    }
+
+    export interface ToolTraceCallList {
+      /** One item per requested trace id, once each, in the order first requested. */
+      items: ToolTraceCalls[];
+    }
+
+    export interface ToolTraceCallsRequest {
+      /**
+         * The tool's key, as the tools list hands it out.
+         * @maxLength 65536
+         */
+      key: string;
+      /**
+         * Up to 100 trace ids, as the traces list hands them out.
+         * @minItems 1
+         * @maxItems 100
+         * @items.maxLength 65536
+         */
+      trace_ids: string[];
+    }
+
+    export interface ToolTraceShare {
+      /** The tool's id, as requested. */
+      key: string;
+      /** The share of the date range's traces that called the tool, from 0 to 1. 0 when the range has no trace or no trace called the tool. The range's trace count can be a few minutes old. */
+      traceShare: number;
+    }
+
+    export interface ToolTraceShareList {
+      /** One item per requested key, once each, in the order first requested. */
+      items: ToolTraceShare[];
+    }
+
+    export interface ToolTraceSharesRequest {
+      /**
+         * Up to 100 tool keys, as the tools list hands them out.
+         * @minItems 1
+         * @maxItems 100
+         * @items.maxLength 65536
+         */
+      keys: string[];
+    }
+
     /**
      * Whether the current organization has each toolbar plan entitlement, keyed by feature name.
      */
@@ -131266,15 +131903,6 @@ export namespace Schemas {
     export const TraceMetricBucketSize = {
       Hour: 'hour',
       Day: 'day',
-    } as const;
-
-    export type TraceMetricChangeTone = typeof TraceMetricChangeTone[keyof typeof TraceMetricChangeTone];
-
-
-    export const TraceMetricChangeTone = {
-      Good: 'good',
-      Bad: 'bad',
-      Neutral: 'neutral',
     } as const;
 
     export type TraceMetricChangeUnit = typeof TraceMetricChangeUnit[keyof typeof TraceMetricChangeUnit];
@@ -141668,6 +142296,188 @@ export namespace Schemas {
       NonBranded: 'non_branded',
     } as const;
 
+    export type AiObservabilityErrorsListParams = {
+    /**
+     * Start of the date range, as an ISO 8601 date or datetime, a relative date such as -24h or -7d, or all for the past year. Defaults to seven days ago.
+     * @minLength 1
+     */
+    date_from?: string;
+    /**
+     * End of the date range, as an ISO 8601 date or datetime or a relative date. A date without a time includes that whole day. Defaults to now.
+     * @minLength 1
+     */
+    date_to?: string;
+    /**
+     * Whether to leave out events from the project's test accounts. Defaults to the project's own setting for filtering test accounts.
+     * @nullable
+     */
+    filter_test_accounts?: boolean | null;
+    /**
+     * Lists only errors from traces whose events belong to the group with this key. Send it with group_type_index.
+     * @minLength 1
+     * @maxLength 65536
+     */
+    group_key?: string;
+    /**
+     * The index of the group type that group_key belongs to, from 0 to 4. Send it with group_key.
+     * @minimum 0
+     * @maximum 4
+     */
+    group_type_index?: number;
+    /**
+     * How many errors a page holds, from 1 to 100. Defaults to 50.
+     * @minimum 1
+     * @maximum 100
+     */
+    limit?: number;
+    /**
+     * How many errors to skip before the page starts, from 0 to 16777115. Defaults to 0.
+     * @minimum 0
+     * @maximum 16777115
+     */
+    offset?: number;
+    /**
+     * Sorts the errors, largest first, by occurrences, by change from the previous period, by traces, by users, or by the latest occurrence. Defaults to occurrences.
+     *
+     * * `occurrences` - Occurrences
+     * * `change` - Change
+     * * `traces` - Traces
+     * * `users` - Users
+     * * `last_seen` - Last seen
+     * @minLength 1
+     */
+    order?: AiObservabilityErrorsListOrder;
+    /**
+     * Up to 50 property filters as a JSON-encoded list. Errors are read from the traces where one event matches every filter. Supported types are event, event_metadata, person, session, group, cohort and element, plus hogql, data_warehouse and data_warehouse_person_property, which need the query:read scope.
+     */
+    properties?: string;
+    /**
+     * Text to look for in the error message, ignoring case. It narrows the counts too. Leading and trailing spaces are ignored, and a blank value searches nothing.
+     * @maxLength 1000
+     */
+    search?: string;
+    /**
+     * Lists only the increasing, the decreasing or the new errors. The counts ignore it.
+     *
+     * * `increasing` - Increasing
+     * * `decreasing` - Decreasing
+     * * `new` - New
+     * @minLength 1
+     */
+    view?: AiObservabilityErrorsListView;
+    };
+
+    export type AiObservabilityErrorsListOrder = typeof AiObservabilityErrorsListOrder[keyof typeof AiObservabilityErrorsListOrder];
+
+
+    export const AiObservabilityErrorsListOrder = {
+      Occurrences: 'occurrences',
+      Change: 'change',
+      Traces: 'traces',
+      Users: 'users',
+      LastSeen: 'last_seen',
+    } as const;
+
+    export type AiObservabilityErrorsListView = typeof AiObservabilityErrorsListView[keyof typeof AiObservabilityErrorsListView];
+
+
+    export const AiObservabilityErrorsListView = {
+      Increasing: 'increasing',
+      Decreasing: 'decreasing',
+      New: 'new',
+    } as const;
+
+    export type AiObservabilityErrorsRetrieveParams = {
+    /**
+     * Start of the date range, as an ISO 8601 date or datetime, a relative date such as -24h or -7d, or all for the past year. Defaults to seven days ago.
+     * @minLength 1
+     */
+    date_from?: string;
+    /**
+     * End of the date range, as an ISO 8601 date or datetime or a relative date. A date without a time includes that whole day. Defaults to now.
+     * @minLength 1
+     */
+    date_to?: string;
+    /**
+     * Whether to leave out events from the project's test accounts. Defaults to the project's own setting for filtering test accounts.
+     * @nullable
+     */
+    filter_test_accounts?: boolean | null;
+    /**
+     * Lists only errors from traces whose events belong to the group with this key. Send it with group_type_index.
+     * @minLength 1
+     * @maxLength 65536
+     */
+    group_key?: string;
+    /**
+     * The index of the group type that group_key belongs to, from 0 to 4. Send it with group_key.
+     * @minimum 0
+     * @maximum 4
+     */
+    group_type_index?: number;
+    /**
+     * Up to 50 property filters as a JSON-encoded list. Errors are read from the traces where one event matches every filter. Supported types are event, event_metadata, person, session, group, cohort and element, plus hogql, data_warehouse and data_warehouse_person_property, which need the query:read scope.
+     */
+    properties?: string;
+    };
+
+    export type AiObservabilityErrorsFirstSeenCreateParams = {
+    /**
+     * Start of the date range, as an ISO 8601 date or datetime, a relative date such as -24h or -7d, or all for the past year. Defaults to seven days ago.
+     * @minLength 1
+     */
+    date_from?: string;
+    /**
+     * End of the date range, as an ISO 8601 date or datetime or a relative date. A date without a time includes that whole day. Defaults to now.
+     * @minLength 1
+     */
+    date_to?: string;
+    /**
+     * Whether to leave out events from the project's test accounts. Defaults to the project's own setting for filtering test accounts.
+     * @nullable
+     */
+    filter_test_accounts?: boolean | null;
+    };
+
+    export type AiObservabilityErrorsNewCountRetrieveParams = {
+    /**
+     * Start of the date range, as an ISO 8601 date or datetime, a relative date such as -24h or -7d, or all for the past year. Defaults to seven days ago.
+     * @minLength 1
+     */
+    date_from?: string;
+    /**
+     * End of the date range, as an ISO 8601 date or datetime or a relative date. A date without a time includes that whole day. Defaults to now.
+     * @minLength 1
+     */
+    date_to?: string;
+    /**
+     * Whether to leave out events from the project's test accounts. Defaults to the project's own setting for filtering test accounts.
+     * @nullable
+     */
+    filter_test_accounts?: boolean | null;
+    /**
+     * Lists only errors from traces whose events belong to the group with this key. Send it with group_type_index.
+     * @minLength 1
+     * @maxLength 65536
+     */
+    group_key?: string;
+    /**
+     * The index of the group type that group_key belongs to, from 0 to 4. Send it with group_key.
+     * @minimum 0
+     * @maximum 4
+     */
+    group_type_index?: number;
+    /**
+     * Up to 50 property filters as a JSON-encoded list. Errors are read from the traces where one event matches every filter. Supported types are event, event_metadata, person, session, group, cohort and element, plus hogql, data_warehouse and data_warehouse_person_property, which need the query:read scope.
+     */
+    properties?: string;
+    /**
+     * Text to look for in the error message, ignoring case. It narrows the counts too. Leading and trailing spaces are ignored, and a blank value searches nothing.
+     * @maxLength 1000
+     */
+    search?: string;
+    };
+
     export type AiObservabilityInstrumentationChecklistRetrieveParams = {
     /**
      * Grade the checks against a fresh read instead of a recent cached one. Use it after changing instrumentation, when a cached verdict would still describe the old code.
@@ -142079,6 +142889,7 @@ export namespace Schemas {
     /**
      * Lists only sessions with a trace whose events belong to the group with this key. Send it with group_type_index.
      * @minLength 1
+     * @maxLength 65536
      */
     group_key?: string;
     /**
@@ -142094,7 +142905,7 @@ export namespace Schemas {
      */
     limit?: number;
     /**
-     * Lists only sessions with a trace whose events belong to the person with this UUID.
+     * Lists only sessions with a trace where any event belongs to the person with this UUID. A listed trace keeps the events of other people.
      */
     person_id?: string;
     /**
@@ -142144,6 +142955,195 @@ export namespace Schemas {
     timestamp_hint?: string;
     };
 
+    export type AiObservabilityToolsListParams = {
+    /**
+     * Start of the date range, as an ISO 8601 date or datetime, a relative date such as -24h or -7d, or all for the past year. Defaults to seven days ago.
+     * @minLength 1
+     */
+    date_from?: string;
+    /**
+     * End of the date range, as an ISO 8601 date or datetime or a relative date. A date without a time includes that whole day. Defaults to now.
+     * @minLength 1
+     */
+    date_to?: string;
+    /**
+     * Whether to leave out events from the project's test accounts. Defaults to the project's own setting for filtering test accounts.
+     * @nullable
+     */
+    filter_test_accounts?: boolean | null;
+    /**
+     * Lists only tools from traces whose events belong to the group with this key. Send it with group_type_index.
+     * @minLength 1
+     * @maxLength 65536
+     */
+    group_key?: string;
+    /**
+     * The index of the group type that group_key belongs to, from 0 to 4. Send it with group_key.
+     * @minimum 0
+     * @maximum 4
+     */
+    group_type_index?: number;
+    /**
+     * How many tools a page holds, from 1 to 100. Defaults to 50.
+     * @minimum 1
+     * @maximum 100
+     */
+    limit?: number;
+    /**
+     * How many tools to skip before the page starts, from 0 to 16777115. Defaults to 0.
+     * @minimum 0
+     * @maximum 16777115
+     */
+    offset?: number;
+    /**
+     * Sorts the tools, largest first, by calls, by change from the previous period, by traces, by failure rate, or by the latest call. Tools with no captured result sort last by failure rate. Defaults to calls.
+     *
+     * * `calls` - Calls
+     * * `change` - Change
+     * * `traces` - Traces
+     * * `failure_rate` - Failure rate
+     * * `last_seen` - Last seen
+     * @minLength 1
+     */
+    order?: AiObservabilityToolsListOrder;
+    /**
+     * Up to 50 property filters as a JSON-encoded list. Tools are read from the traces where one event matches every filter. Supported types are event, event_metadata, person, session, group, cohort and element, plus hogql, data_warehouse and data_warehouse_person_property, which need the query:read scope.
+     */
+    properties?: string;
+    /**
+     * Text to look for in the tool name, ignoring case. It narrows the counts too. Leading and trailing spaces are ignored, and a blank value searches nothing.
+     * @maxLength 1000
+     */
+    search?: string;
+    /**
+     * Lists only the failing tools. The counts ignore it.
+     *
+     * * `failing` - Failing
+     * @minLength 1
+     */
+    view?: AiObservabilityToolsListView;
+    };
+
+    export type AiObservabilityToolsListOrder = typeof AiObservabilityToolsListOrder[keyof typeof AiObservabilityToolsListOrder];
+
+
+    export const AiObservabilityToolsListOrder = {
+      Calls: 'calls',
+      Change: 'change',
+      Traces: 'traces',
+      FailureRate: 'failure_rate',
+      LastSeen: 'last_seen',
+    } as const;
+
+    export type AiObservabilityToolsListView = typeof AiObservabilityToolsListView[keyof typeof AiObservabilityToolsListView];
+
+
+    export const AiObservabilityToolsListView = {
+      Failing: 'failing',
+    } as const;
+
+    export type AiObservabilityToolsRetrieveParams = {
+    /**
+     * Start of the date range, as an ISO 8601 date or datetime, a relative date such as -24h or -7d, or all for the past year. Defaults to seven days ago.
+     * @minLength 1
+     */
+    date_from?: string;
+    /**
+     * End of the date range, as an ISO 8601 date or datetime or a relative date. A date without a time includes that whole day. Defaults to now.
+     * @minLength 1
+     */
+    date_to?: string;
+    /**
+     * Whether to leave out events from the project's test accounts. Defaults to the project's own setting for filtering test accounts.
+     * @nullable
+     */
+    filter_test_accounts?: boolean | null;
+    /**
+     * Lists only tools from traces whose events belong to the group with this key. Send it with group_type_index.
+     * @minLength 1
+     * @maxLength 65536
+     */
+    group_key?: string;
+    /**
+     * The index of the group type that group_key belongs to, from 0 to 4. Send it with group_key.
+     * @minimum 0
+     * @maximum 4
+     */
+    group_type_index?: number;
+    /**
+     * Up to 50 property filters as a JSON-encoded list. Tools are read from the traces where one event matches every filter. Supported types are event, event_metadata, person, session, group, cohort and element, plus hogql, data_warehouse and data_warehouse_person_property, which need the query:read scope.
+     */
+    properties?: string;
+    };
+
+    export type AiObservabilityToolsTraceCallsCreateParams = {
+    /**
+     * Start of the date range, as an ISO 8601 date or datetime, a relative date such as -24h or -7d, or all for the past year. Defaults to seven days ago.
+     * @minLength 1
+     */
+    date_from?: string;
+    /**
+     * End of the date range, as an ISO 8601 date or datetime or a relative date. A date without a time includes that whole day. Defaults to now.
+     * @minLength 1
+     */
+    date_to?: string;
+    /**
+     * Whether to leave out events from the project's test accounts. Defaults to the project's own setting for filtering test accounts.
+     * @nullable
+     */
+    filter_test_accounts?: boolean | null;
+    /**
+     * Lists only tools from traces whose events belong to the group with this key. Send it with group_type_index.
+     * @minLength 1
+     * @maxLength 65536
+     */
+    group_key?: string;
+    /**
+     * The index of the group type that group_key belongs to, from 0 to 4. Send it with group_key.
+     * @minimum 0
+     * @maximum 4
+     */
+    group_type_index?: number;
+    /**
+     * Up to 50 property filters as a JSON-encoded list. Tools are read from the traces where one event matches every filter. Supported types are event, event_metadata, person, session, group, cohort and element, plus hogql, data_warehouse and data_warehouse_person_property, which need the query:read scope.
+     */
+    properties?: string;
+    };
+
+    export type AiObservabilityToolsTraceSharesCreateParams = {
+    /**
+     * Start of the date range, as an ISO 8601 date or datetime, a relative date such as -24h or -7d, or all for the past year. Defaults to seven days ago.
+     * @minLength 1
+     */
+    date_from?: string;
+    /**
+     * End of the date range, as an ISO 8601 date or datetime or a relative date. A date without a time includes that whole day. Defaults to now.
+     * @minLength 1
+     */
+    date_to?: string;
+    /**
+     * Whether to leave out events from the project's test accounts. Defaults to the project's own setting for filtering test accounts.
+     * @nullable
+     */
+    filter_test_accounts?: boolean | null;
+    /**
+     * Lists only tools from traces whose events belong to the group with this key. Send it with group_type_index.
+     * @minLength 1
+     * @maxLength 65536
+     */
+    group_key?: string;
+    /**
+     * The index of the group type that group_key belongs to, from 0 to 4. Send it with group_key.
+     * @minimum 0
+     * @maximum 4
+     */
+    group_type_index?: number;
+    /**
+     * Up to 50 property filters as a JSON-encoded list. Tools are read from the traces where one event matches every filter. Supported types are event, event_metadata, person, session, group, cohort and element, plus hogql, data_warehouse and data_warehouse_person_property, which need the query:read scope.
+     */
+    properties?: string;
+    };
+
     export type AiObservabilityTracesListParams = {
     /**
      * The nextCursor of the previous page, to read the page after it. Leave it out for the first page.
@@ -142161,6 +143161,16 @@ export namespace Schemas {
      */
     date_to?: string;
     /**
+     * Lists only traces where any event has this normalized error message, as the errors list shows it. A listed trace keeps its other events.
+     * @maxLength 65536
+     */
+    error?: string;
+    /**
+     * Lists only traces where a call to the tool with this name failed. A listed trace keeps its other events.
+     * @maxLength 65536
+     */
+    failed_tool?: string;
+    /**
      * Whether to leave out events from the project's test accounts. Defaults to the project's own setting for filtering test accounts.
      * @nullable
      */
@@ -142168,6 +143178,7 @@ export namespace Schemas {
     /**
      * Lists only traces whose events belong to the group with this key. Send it with group_type_index.
      * @minLength 1
+     * @maxLength 65536
      */
     group_key?: string;
     /**
@@ -142183,7 +143194,7 @@ export namespace Schemas {
      */
     limit?: number;
     /**
-     * Lists only traces whose events belong to the person with this UUID.
+     * Lists only traces where any event belongs to the person with this UUID. A listed trace keeps the events of other people.
      */
     person_id?: string;
     /**
@@ -142195,6 +143206,11 @@ export namespace Schemas {
      * @maxLength 1000
      */
     search?: string;
+    /**
+     * Lists only traces where any event called the tool with this name. A listed trace keeps its other events.
+     * @maxLength 65536
+     */
+    tool?: string;
     /**
      * Lists only traces with an error, or only traces with user feedback. The counts ignore it.
      *
@@ -154726,6 +155742,69 @@ export namespace Schemas {
     team?: string;
     };
 
+    export type SignalsScoutMessagesListParams = {
+    /**
+     * ISO-8601 inclusive lower bound on `created_at`. Omit to skip the lower bound.
+     */
+    date_from?: string;
+    /**
+     * ISO-8601 exclusive upper bound on `created_at`. Pass the `created_at` of the oldest message from the prior page to walk back past the result cap.
+     */
+    date_to?: string;
+    /**
+     * Max messages to return (default 50, hard cap 200).
+     * @minimum 1
+     * @maximum 200
+     */
+    limit?: number;
+    /**
+     * Return only the messages about this report.
+     */
+    report_id?: string;
+    /**
+     * Return only the messages on this route key, from the scout config's `output_destinations.messages`.
+     * @minLength 1
+     * @maxLength 64
+     */
+    route?: string;
+    /**
+     * Return only the messages of this scout run.
+     */
+    run_id?: string;
+    /**
+     * Return only the messages of this scout, by its skill name.
+     * @minLength 1
+     * @maxLength 200
+     */
+    skill_name?: string;
+    /**
+     * Return only the messages with this status. `queued`: waiting for its run to end. `sent`: posted. `dry_run`: recorded by a scout with `emit` off and never posted. `dropped`: not sent; see `drop_reason`.
+     *
+     * * `queued` - Queued
+     * * `sent` - Sent
+     * * `dry_run` - Dry run
+     * * `dropped` - Dropped
+     * @minLength 1
+     */
+    status?: SignalsScoutMessagesListStatus;
+    /**
+     * Return only the messages whose title or body contains this text, case-insensitively. Refused with a 403 when the caller cannot read inbox reports.
+     * @minLength 1
+     * @maxLength 200
+     */
+    text?: string;
+    };
+
+    export type SignalsScoutMessagesListStatus = typeof SignalsScoutMessagesListStatus[keyof typeof SignalsScoutMessagesListStatus];
+
+
+    export const SignalsScoutMessagesListStatus = {
+      Queued: 'queued',
+      Sent: 'sent',
+      DryRun: 'dry_run',
+      Dropped: 'dropped',
+    } as const;
+
     export type SignalsScoutNotesListParams = {
     /**
      * Truncate each note's `content` to the first N characters (a preview). Omit for the full body — use this on wide scans so stacked notes can't dominate your context.
@@ -154806,15 +155885,19 @@ export namespace Schemas {
 
     export type SignalsScoutRunsListParams = {
     /**
+     * The `run_id` of the oldest run from the prior page. Requires `date_to`. With it, runs created at exactly `date_to` are kept when their id sorts below this one, so runs that share a timestamp at a page boundary are not skipped.
+     */
+    before_id?: string;
+    /**
      * ISO-8601 inclusive lower bound on `created_at`. Omit to skip the lower bound.
      */
     date_from?: string;
     /**
-     * ISO-8601 exclusive upper bound on `created_at`. Pass to walk back past the result cap on subsequent calls (cursor-style: set to the `created_at` of the oldest run from the prior page).
+     * ISO-8601 exclusive upper bound on `created_at`. Pass to walk back past the result cap on subsequent calls (cursor-style: set to the `created_at` of the oldest run from the prior page, and `before_id` to its `run_id`).
      */
     date_to?: string;
     /**
-     * Filter by emit outcome. `true` returns only runs that emitted at least one finding (`emitted_count > 0`); `false` returns only runs that emitted nothing. Omit for both.
+     * Filter by output. `true` returns only runs that emitted at least one finding, authored a report, or edited a report; `false` returns only runs that did none of those. Omit for both.
      * @nullable
      */
     emitted?: boolean | null;
@@ -154840,11 +155923,36 @@ export namespace Schemas {
      */
     skill_version?: number;
     /**
+     * Keep runs in one state: `completed`, `failed` (failed or cancelled), `running`, or `queued` (queued or not started). Omit for every state.
+     *
+     * * `completed` - Completed
+     * * `failed` - Failed or cancelled
+     * * `running` - Running
+     * * `queued` - Queued or not started
+     * @minLength 1
+     */
+    status?: SignalsScoutRunsListStatus;
+    /**
      * Case-insensitive substring match on the scout's end-of-run `summary`. Omit to skip the filter.
      * @minLength 1
      */
     text?: string;
+    /**
+     * `true` returns only runs that authored or edited an inbox report; `false` returns only runs that did neither. Omit for both.
+     * @nullable
+     */
+    touched_report?: boolean | null;
     };
+
+    export type SignalsScoutRunsListStatus = typeof SignalsScoutRunsListStatus[keyof typeof SignalsScoutRunsListStatus];
+
+
+    export const SignalsScoutRunsListStatus = {
+      Completed: 'completed',
+      Failed: 'failed',
+      Running: 'running',
+      Queued: 'queued',
+    } as const;
 
     export type SignalsScoutReportChecksListParams = {
     /**
@@ -154892,7 +156000,7 @@ export namespace Schemas {
      */
     max_age_days?: number;
     /**
-     * How many of each scout's most recent runs to return (default 25, hard cap 100). The count is per scout, so a scout's history depth does not depend on how often the rest of the fleet runs.
+     * How many of each scout's most recent runs to return (default 100, hard cap 100). The count is per scout, so a scout's history depth does not depend on how often the rest of the fleet runs.
      * @minimum 1
      * @maximum 100
      */

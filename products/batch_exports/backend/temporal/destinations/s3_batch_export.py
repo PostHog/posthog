@@ -704,6 +704,8 @@ async def s3_client(
         if "Invalid endpoint" in str(err):
             raise InvalidS3EndpointError(str(err)) from err
         raise
+    except botocore.exceptions.EndpointResolutionError as err:
+        raise InvalidS3EndpointError from err
 
 
 async def _resolve_credentials_from_integration(inputs: S3InsertInputs) -> ResolvedS3Credentials:

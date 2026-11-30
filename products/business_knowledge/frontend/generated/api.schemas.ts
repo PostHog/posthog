@@ -300,6 +300,15 @@ export interface PatchedKnowledgeLibraryUpdateApi {
     is_default?: boolean
 }
 
+export interface KnowledgeLibraryAddSourcesApi {
+    /**
+     * Sources to add to this library. Sources already in it, and every other source in it, stay.
+     * @minItems 1
+     * @maxItems 1000
+     */
+    source_ids: string[]
+}
+
 export interface PlaygroundChatListApi {
     /** Playground chat id. */
     id: string
@@ -447,6 +456,27 @@ export interface RepositoryConnectApi {
     integration_id: number
 }
 
+/**
+ * * `public` - Public
+ * * `private` - Private
+ */
+export type RepositoryVisibilityEnumApi = (typeof RepositoryVisibilityEnumApi)[keyof typeof RepositoryVisibilityEnumApi]
+
+export const RepositoryVisibilityEnumApi = {
+    Public: 'public',
+    Private: 'private',
+} as const
+
+export interface RepositoryVisibilityApi {
+    /** Lowercased owner/repo name of a selected repository. */
+    full_name: string
+    /** Whether GitHub reports the repository as public or private.
+     *
+     * * `public` - Public
+     * * `private` - Private */
+    visibility: RepositoryVisibilityEnumApi
+}
+
 export interface RepositoryConnectionApi {
     /** True when a GitHub installation is connected for this environment. */
     connected: boolean
@@ -459,6 +489,8 @@ export interface RepositoryConnectionApi {
     integration_name: string
     /** Lowercased owner/repo names business knowledge is allowed to read. */
     repos: string[]
+    /** Visibility of each selected repository. A repository is missing when its visibility is not known yet. */
+    repo_visibility: RepositoryVisibilityApi[]
 }
 
 export interface RepositoryFileApi {
