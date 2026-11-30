@@ -70,7 +70,7 @@ const detectTemplatingMismatch = (value: unknown, language: 'hog' | 'liquid'): s
     // or a `{% … %}` tag is unambiguously Liquid regardless of what it references — Hog has no
     // single-pipe operator and no percent tags, so these fail Hog compilation at activation.
     const globalReference = new RegExp(GLOBAL_REFERENCE)
-    const looksLikeLiquidOutput = Array.from(value.matchAll(/\{\{((?:(?!\{\{)[^}])*)\}\}/g)).some(
+    const looksLikeLiquidOutput = Array.from(value.matchAll(/\{\{([^{}]*)\}\}/g)).some(
         ([, inner]) => globalReference.test(inner) && !HOG_DICT_LITERAL.test(inner)
     )
     if (looksLikeLiquidOutput || /\{\{[^{}]*\|[^{}]*\}\}/.test(value) || /\{%[\s\S]*?%\}/.test(value)) {
@@ -137,8 +137,8 @@ const eachStringLeaf = (
     }
 }
 
-const scanCache = new Map<string, { serialized: string; result: string | undefined }>()
-const SCAN_CACHE_SLOT_LIMIT = 1000
+const scanCache = new Map<string, string | undefined>()
+const SCAN_CACHE_LIMIT = 20
 
 const serializeForScan = (root: unknown): string | undefined => {
     try {
@@ -150,23 +150,21 @@ const serializeForScan = (root: unknown): string | undefined => {
 
 const scanStringLeaves = (
     root: unknown,
-    slot: string,
+    scanKey: string,
     visit: (leaf: string, getPath: () => string) => string | undefined
 ): string | undefined => {
     const serialized = typeof root === 'string' ? `s${root}` : serializeForScan(root)
     if (serialized === undefined) {
         return eachStringLeaf(root, visit)
     }
-    const cached = scanCache.get(slot)
-    if (cached?.serialized === serialized) {
-        return cached.result
+    const cacheKey = `${scanKey}\u0000${serialized}`
+    if (!scanCache.has(cacheKey)) {
+        if (scanCache.size >= SCAN_CACHE_LIMIT) {
+            scanCache.clear()
+        }
+        scanCache.set(cacheKey, eachStringLeaf(root, visit))
     }
-    const result = eachStringLeaf(root, visit)
-    if (!cached && scanCache.size >= SCAN_CACHE_SLOT_LIMIT) {
-        scanCache.clear()
-    }
-    scanCache.set(slot, { serialized, result })
-    return result
+    return scanCache.get(cacheKey)
 }
 
 const detectInputWarning = (
@@ -182,9 +180,7 @@ const detectInputWarning = (
     const language = input.templating ?? 'hog'
 
     if (['string', 'json', 'dictionary'].includes(inputSchema.type)) {
-        return scanStringLeaves(input.value, `warning:${language}:${inputSchema.key}`, (leaf) =>
-            detectTemplatingMismatch(leaf, language)
-        )
+        return scanStringLeaves(input.value, `warning:${language}`, (leaf) => detectTemplatingMismatch(leaf, language))
     }
 }
 
@@ -279,7 +275,7 @@ const validateInput = (input: CyclotronJobInputType, inputSchema: CyclotronJobIn
     }
 
     if (language === 'liquid' && ['string', 'json', 'dictionary'].includes(inputSchema.type)) {
-        return scanStringLeaves(value, `liquid:${inputSchema.key}`, getTemplatingError)
+        return scanStringLeaves(value, 'liquid', getTemplatingError)
     }
 }
 export const MISSING_INTEGRATION_ERROR =

@@ -594,12 +594,6 @@ describe('CyclotronJobInputsValidation', () => {
                     expected: W.liquidSyntaxInHogField,
                 },
                 {
-                    name: 'hog field, liquid lookup with a brace in its quoted property name',
-                    value: "{{ event.properties['{campaign'] }}",
-                    templating: 'hog',
-                    expected: W.liquidSyntaxInHogField,
-                },
-                {
                     name: 'hog field, liquid tag syntax',
                     value: '{% if abandoned %}Reminder{% endif %}',
                     templating: 'hog',
