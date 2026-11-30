@@ -133,6 +133,8 @@ describe('Retry-After', () => {
             ['delta-seconds', '60', 60_000],
             ['delta-seconds with surrounding spaces', ' 60 ', 60_000],
             ['an HTTP-date', 'Wed, 01 Jan 2025 00:00:45 GMT', 45_000],
+            ['an RFC 850 date', 'Wednesday, 01-Jan-25 00:00:45 GMT', 45_000],
+            ['an asctime date', 'Wed Jan  1 00:00:45 2025', 45_000],
             ['a day of delta-seconds, capped', '86400', 300_000],
             ['more delta-seconds than a number holds, capped', '9'.repeat(400), 300_000],
             ['an HTTP-date a day away, capped', 'Thu, 02 Jan 2025 00:00:00 GMT', 300_000],
@@ -142,6 +144,7 @@ describe('Retry-After', () => {
             ['zero seconds', '0', undefined],
             ['negative seconds', '-5', undefined],
             ['a date without a time zone', '12/31/2099', undefined],
+            ['an impossible date', 'Mon, 31 Feb 2025 00:00:45 GMT', undefined],
             ['an HTTP-date in the past', 'Tue, 31 Dec 2024 23:59:00 GMT', undefined],
         ])('reads %s', (_name, retryAfter, expected) => {
             const response = { status: 429, headers: { 'retry-after': retryAfter } } as unknown as FetchResponse
@@ -161,7 +164,7 @@ describe('Retry-After', () => {
             ['no Retry-After keeps the linear backoff', 1, undefined, '2025-01-01T00:00:01.500Z'],
             ['a Retry-After longer than the backoff wins, plus jitter', 1, 60_000, '2025-01-01T00:01:00.500Z'],
             ['a backoff longer than the Retry-After wins', 3, 1_000, '2025-01-01T00:00:03.500Z'],
-            ['a Retry-After is bounded by its own cap, not the backoff cap', 1, 300_000, '2025-01-01T00:05:00.500Z'],
+            ['a Retry-After is bounded by its own cap, not the backoff cap', 1, 300_000, '2025-01-01T00:05:00.000Z'],
         ])('%s', (_name, tries, retryAfterMs, expected) => {
             expect(getNextRetryTime(1000, 30000, tries, retryAfterMs).toISO()).toBe(expected)
         })
