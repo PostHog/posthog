@@ -42,6 +42,7 @@ from posthog.utils import human_list
 from products.access_control.backend.facade.user_access_control import UserAccessControl, UserAccessControlError
 from products.dashboards.backend.facade import api as dashboards_api
 from products.dashboards.backend.facade.contracts import DashboardSummary
+from products.exports.backend.models.exported_asset import CREDENTIAL_DENIED_SCOPES_KEY
 from products.product_analytics.backend.facade.api import insights_including_soft_deleted_for_team
 from products.product_analytics.backend.facade.models import Insight
 from products.subscriptions.backend.facade.contracts import (
@@ -563,8 +564,25 @@ class _SubscriptionWrite:
             )
 
         self._check_query_access(attrs, resource_type)
+        self._keep_credential_denied_scopes(attrs, existing)
 
         return attrs
+
+    @staticmethod
+    def _keep_credential_denied_scopes(attrs: dict, existing: Optional[Subscription]) -> None:
+        """Deliveries run later as the owner with no request, so a scoped credential's table denials, such as a
+        personal API key without `tracing:read`, are stored on the subscription. Kept across edits: a later edit
+        by a broader credential must not lift what the narrower one that set up the delivery couldn't read."""
+        from posthog.hogql.database.database import current_credential_denied_scopes  # noqa: PLC0415
+
+        stored_config = (
+            existing.delivery_config if existing is not None and isinstance(existing.delivery_config, dict) else {}
+        )
+        denied = set(stored_config.get(CREDENTIAL_DENIED_SCOPES_KEY) or []) | set(current_credential_denied_scopes())
+        if not denied:
+            return
+        base_config = attrs["delivery_config"] if "delivery_config" in attrs else stored_config
+        attrs["delivery_config"] = {**(base_config or {}), CREDENTIAL_DENIED_SCOPES_KEY: sorted(denied)}
 
     def _check_query_access(self, attrs: dict, resource_type: str) -> None:
         if resource_type == Subscription.ResourceType.AI_PROMPT:
