@@ -411,7 +411,7 @@ class AutoresearchIteration(PipelineScopedModel):
     pipeline = models.ForeignKey(AutoresearchPipeline, on_delete=models.CASCADE, related_name="iterations")
     training_run = models.ForeignKey(AutoresearchTrainingRun, on_delete=models.CASCADE, related_name="iterations")
 
-    _pipeline_bound_relations = ("training_run", "parent_suggestion")
+    _pipeline_bound_relations = ("training_run", "parent_suggestion", "baseline_of_model")
 
     iteration_number = models.IntegerField()
     recipe_hash = models.CharField(max_length=64)
@@ -434,6 +434,14 @@ class AutoresearchIteration(PipelineScopedModel):
         blank=True,
         related_name="iterations",
         help_text="Suggestion that spawned this iteration, if any",
+    )
+    baseline_of_model = models.ForeignKey(
+        "autoresearch.AutoresearchModel",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="baseline_iterations",
+        help_text="Champion whose unchanged recipe this iteration refits on the run's data, as the bar for promotion",
     )
 
     created_at = models.DateTimeField(auto_now_add=True)

@@ -1,6 +1,7 @@
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 from posthog.hogql import ast
+from posthog.hogql.parser import parse_expr
 
 from posthog.dataclasses import frozen
 
@@ -132,9 +133,31 @@ def trace_latency(columns: TraceColumns, aggregate: Aggregate) -> ast.Expr:
     return ast.Call(name="round", args=[_if(nothing_timed, _constant(None), total), _constant(2)])
 
 
+def event_errored(columns: TraceColumns) -> ast.Expr:
+    return _compare(ast.CompareOperationOp.Eq, columns.is_error, _constant("true"))
+
+
 def trace_errored(columns: TraceColumns, aggregate: Aggregate) -> ast.Expr:
-    flagged = _compare(ast.CompareOperationOp.Eq, columns.is_error, _constant("true"))
-    return _compare(ast.CompareOperationOp.Gt, aggregate("countIf", [flagged]), _constant(0))
+    return _compare(ast.CompareOperationOp.Gt, aggregate("countIf", [event_errored(columns)]), _constant(0))
+
+
+def error_message(columns: TraceColumns) -> ast.Expr:
+    """The event's normalized error message as it was sent, NULL when the event has none."""
+    # Where events store properties as a JSON string, `properties.$ai_error_normalized` keeps the JSON escapes, so a
+    # message with a quote, a backslash or a newline would not equal the message as sent. JSONExtractString decodes it
+    # there, and HogQL prints it as a read of the typed property where events store typed properties.
+    message = ast.Call(name="JSONExtractString", args=[columns.properties, _constant("$ai_error_normalized")])
+    return ast.Call(name="nullIf", args=[message, _constant("")])
+
+
+def tool_names(columns: TraceColumns, property_name: str) -> ast.Expr:
+    """The tool names a comma-separated property lists, in their order, each trimmed, without empty parts."""
+    # Decoded like `error_message`, so a name with a quote or a backslash reads as it was sent in both events layouts.
+    names = ast.Call(name="JSONExtractString", args=[columns.properties, _constant(property_name)])
+    return parse_expr(
+        "arrayFilter(x -> x != '', arrayMap(x -> trim(x), splitByChar(',', ifNull({names}, ''))))",
+        placeholders={"names": names},
+    )
 
 
 def trace_cost(columns: TraceColumns, aggregate: Aggregate) -> ast.Expr:
@@ -177,6 +200,29 @@ def trace_session_id(columns: TraceColumns, aggregate: Aggregate) -> ast.Expr:
     return ast.Call(name="nullIf", args=[earliest, _constant("")])
 
 
+def trace_session_ids(columns: TraceColumns, aggregate: Aggregate) -> ast.Expr:
+    """Every session a trace belongs to: each non-empty session id any of its events carries. A trace whose events name
+    two sessions belongs to both, and each of them counts it."""
+    return aggregate("groupUniqArrayIf", [columns.session_id, event_has_session(columns)])
+
+
+def names_session(columns: TraceColumns, session_ids: Sequence[str]) -> ast.Expr:
+    """Whether an event carries one of the session ids, which by `trace_session_ids` puts its whole trace in that
+    session. Reads narrow to the traces of such events before they group a trace's events."""
+    return ast.CompareOperation(
+        op=ast.CompareOperationOp.In, left=columns.session_id, right=ast.Constant(value=list(session_ids))
+    )
+
+
+def not_impersonated() -> ast.Expr:
+    """Whether an event was not sent while a support agent impersonated the user. Reads only the slim `properties`
+    column on `posthog.ai_events`, but the whole properties JSON on the shared events table."""
+    flag = _field("properties", "ai_support_impersonated")
+    return ast.Or(
+        exprs=[ast.Call(name="isNull", args=[flag]), _compare(ast.CompareOperationOp.NotEq, flag, _constant("true"))]
+    )
+
+
 def event_is_otel(columns: TraceColumns) -> ast.Expr:
     return _compare(ast.CompareOperationOp.Eq, _if_null(columns.ingestion_source, ""), _constant("otel"))
 
@@ -188,3 +234,9 @@ def event_identified(columns: TraceColumns) -> ast.Expr:
             ast.Not(expr=event_is_otel(columns)),
         ]
     )
+
+
+def event_anonymous(columns: TraceColumns) -> ast.Expr:
+    # No OpenTelemetry clause: an OpenTelemetry event carries a distinct id derived from something other than the trace
+    # id, so it counts as identified here.
+    return _compare(ast.CompareOperationOp.Eq, columns.distinct_id, _if_null(columns.trace_id, ""))

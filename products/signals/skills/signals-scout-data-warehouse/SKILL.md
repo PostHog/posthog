@@ -1,5 +1,6 @@
 ---
 name: signals-scout-data-warehouse
+disable-model-invocation: true
 scout-display-name: Data warehouse
 description: >
   Signals scout for warehouse imports. Watches external data sources, sync schemas, webhook push
@@ -14,6 +15,7 @@ allowed_tools:
   - emit_report
   - edit_report
 metadata:
+  audience: scout
   owner_team: signals
   scope: data_warehouse
 ---

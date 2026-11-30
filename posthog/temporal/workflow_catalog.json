@@ -1,5 +1,10 @@
 [
   {
+    "temporal_workflow_type": "MonitorPRWorkflow",
+    "product": "signals",
+    "task_queues": "VIDEO_EXPORT_TASK_QUEUE"
+  },
+  {
     "temporal_workflow_type": "MonitoringAssessmentWorkflow",
     "product": "signals",
     "task_queues": "VIDEO_EXPORT_TASK_QUEUE"
@@ -498,6 +503,11 @@
     "temporal_workflow_type": "delete-recordings-with-team",
     "product": "temporal/session_replay",
     "task_queues": "SESSION_REPLAY_TASK_QUEUE"
+  },
+  {
+    "temporal_workflow_type": "delete-task-storage-after-uploads-expire",
+    "product": "temporal/delete_teams",
+    "task_queues": "GENERAL_PURPOSE_TASK_QUEUE"
   },
   {
     "temporal_workflow_type": "delete-teams-data",
@@ -1055,11 +1065,6 @@
     "task_queues": "ANALYTICS_PLATFORM_TASK_QUEUE"
   },
   {
-    "temporal_workflow_type": "purge-deleted-recording-metadata",
-    "product": "temporal/session_replay",
-    "task_queues": "SESSION_REPLAY_TASK_QUEUE"
-  },
-  {
     "temporal_workflow_type": "pylon-import-batch",
     "product": "conversations",
     "task_queues": "VIDEO_EXPORT_TASK_QUEUE"
@@ -1337,6 +1342,11 @@
   {
     "temporal_workflow_type": "slack-agent-design-relay",
     "product": "tasks",
+    "task_queues": "TASKS_TASK_QUEUE"
+  },
+  {
+    "temporal_workflow_type": "slack-app-daily-focus-agent",
+    "product": "slack_app",
     "task_queues": "TASKS_TASK_QUEUE"
   },
   {

@@ -51,12 +51,14 @@ class TestInsightFramesFromCachedRows(SimpleTestCase):
         assert frame.fields[1].values == [0, 0, 0, 0, 0, 0, 1, 2]
         assert (frame.name, frame.labels, frame.meta.interval) == ("$pageview", {"series_index": "0"}, "day")
 
-    def test_compared_frames_carry_their_own_period(self) -> None:
+    @parameterized.expand([("line", None), ("metric", ChartDisplayType.METRIC)])
+    def test_compared_frames_carry_their_own_period(self, _name: str, display: ChartDisplayType | None) -> None:
         days = ["2026-09-18", "2026-09-19"]
         result = InsightResult(
             result=[
-                _row("Views", [1, 2], days=days, compare_label="current"),
-                _row("Views", [3, 4], days=["2026-09-11", "2026-09-12"], compare_label="previous"),
+                # Unique users: the runner's whole-period count is less than the summed intervals.
+                _row("Views", [1, 2], days=days, compare_label="current", count=2),
+                _row("Views", [3, 4], days=["2026-09-11", "2026-09-12"], compare_label="previous", count=5),
             ],
             last_refresh=None,
             cache_key=None,
@@ -69,14 +71,19 @@ class TestInsightFramesFromCachedRows(SimpleTestCase):
             },
         )
 
-        frames = insight_frames(TrendsQuery(series=[EventsNode(event="$pageview")]).model_dump(), result)
+        query = TrendsQuery(series=[EventsNode(event="$pageview")], trendsFilter=TrendsFilter(display=display))
+        frames = insight_frames(query.model_dump(), result)
 
         assert frames is not None
         current, previous = frames
         assert (current.name, current.meta.previous) == ("Views", False)
         assert (previous.name, previous.meta.previous) == ("Views (previous)", True)
         assert previous.meta.date_from == dt.datetime(2026, 9, 11, tzinfo=dt.UTC)
-        assert previous.fields[0].values[0] == (current.fields[0].values[0] or 0) - 7 * 86_400_000
+        current_start = current.fields[0].values[0]
+        assert isinstance(current_start, int)
+        assert previous.fields[0].values[0] == current_start - 7 * 86_400_000
+        expected_totals = (2, 5) if display == ChartDisplayType.METRIC else (None, None)
+        assert (current.meta.total, previous.meta.total) == expected_totals
 
     def test_trends_shown_as_one_number_per_series_are_not_framed(self) -> None:
         query = TrendsQuery(
