@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::error::Error;
 use std::fmt::Display;
 
@@ -90,11 +91,21 @@ pub(crate) fn mask_token(value: &str) -> String {
     format!("{}...{}", &value[..4], &value[value.len() - 4..])
 }
 
+// A legacy project token has the same shape as a legacy personal API key, so only `phc_`
+// tokens are logged whole.
+pub(crate) fn loggable_token(token: &str) -> Cow<'_, str> {
+    if token.starts_with("phc_") {
+        Cow::Borrowed(token)
+    } else {
+        Cow::Owned(mask_token(token))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use rstest::rstest;
 
-    use crate::token::{mask_token, validate_token, InvalidTokenReason};
+    use crate::token::{loggable_token, validate_token, InvalidTokenReason};
 
     #[test]
     fn blocks_empty_tokens() {
@@ -136,11 +147,13 @@ mod tests {
     }
 
     #[rstest]
-    #[case::long_key("phx_0123456789abcdef", "phx_...cdef")]
+    #[case::project_token("phc_0123456789abcdef", "phc_0123456789abcdef")]
+    #[case::legacy_token("0123456789abcdef0123456789abcdef0123456789a", "0123...789a")]
+    #[case::personal_api_key("phx_0123456789abcdef", "phx_...cdef")]
     #[case::short_value("abc", "********")]
     #[case::non_ascii_value("🦀🦀🦀🦀🦀🦀🦀🦀", "********")]
-    fn masks_tokens(#[case] value: &str, #[case] expected: &str) {
-        assert_eq!(mask_token(value), expected);
+    fn logs_only_project_tokens_whole(#[case] token: &str, #[case] expected: &str) {
+        assert_eq!(loggable_token(token), expected);
     }
 
     #[test]

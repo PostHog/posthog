@@ -19,6 +19,7 @@ use crate::{
     ingestion_warnings::SdkAttribution,
     payload::{extract_and_record_metadata, extract_payload_bytes, EventQuery},
     router,
+    token::loggable_token,
     utils::extract_and_verify_token,
     v0_request::{ProcessingContext, RawRequest},
 };
@@ -110,7 +111,7 @@ pub async fn handle_event_payload(
             return Err(err);
         }
     };
-    Span::current().record("token", &token);
+    Span::current().record("token", loggable_token(&token).as_ref());
 
     counter!("capture_events_received_total").increment(events.len() as u64);
 

@@ -18,7 +18,7 @@ use tracing_subscriber::fmt::format::FmtSpan;
 use tracing_subscriber::fmt::MakeWriter;
 
 const PERSONAL_API_KEY: &str = "phx_testonlynotarealpersonalkey0001";
-const SECRET_API_KEY: &str = "phs_testonlynotarealsecretkey00001";
+const LEGACY_PERSONAL_API_KEY: &str = "testonly-not-a-real-legacy-personal-key-001";
 const COOKIE_VALUE: &str = "testonlynotarealsessioncookie0001";
 
 #[derive(Clone, Default)]
@@ -67,9 +67,8 @@ fn with_credentials(request: axum::http::request::Builder) -> axum::http::reques
         .header("Content-Type", "application/json")
 }
 
-fn v0_event_request() -> Request<Body> {
-    let body =
-        r#"{"token":"phc_log_redaction_token","event":"e","distinct_id":"d","properties":{}}"#;
+fn v0_event_request(token: &str) -> Request<Body> {
+    let body = format!(r#"{{"token":"{token}","event":"e","distinct_id":"d","properties":{{}}}}"#);
     with_credentials(Request::post("/i/v0/e"))
         .body(Body::from(body))
         .unwrap()
@@ -88,14 +87,15 @@ fn v1_with_all_headers(authorization: &str) -> Request<Body> {
         .unwrap()
 }
 
-fn v1_secret_key_with_missing_header() -> Request<Body> {
-    v1_request(&format!("Bearer {SECRET_API_KEY}"))
+fn v1_legacy_key_with_missing_header() -> Request<Body> {
+    v1_request(&format!("Bearer {LEGACY_PERSONAL_API_KEY}"))
         .body(Body::from("{}"))
         .unwrap()
 }
 
 #[rstest]
-#[case::v0_event(CaptureMode::Events, v0_event_request())]
+#[case::v0_event(CaptureMode::Events, v0_event_request("phc_log_redaction_token"))]
+#[case::v0_legacy_key(CaptureMode::Events, v0_event_request(LEGACY_PERSONAL_API_KEY))]
 #[case::otel(CaptureMode::Ai, otel_request())]
 #[case::v1_personal_api_key(
     CaptureMode::Events,
@@ -106,7 +106,11 @@ fn v1_secret_key_with_missing_header() -> Request<Body> {
     v1_with_all_headers(&format!("Bearer Bearer {PERSONAL_API_KEY}"))
 )]
 #[case::v1_no_scheme(CaptureMode::Events, v1_with_all_headers(PERSONAL_API_KEY))]
-#[case::v1_missing_header(CaptureMode::Events, v1_secret_key_with_missing_header())]
+#[case::v1_legacy_key(
+    CaptureMode::Events,
+    v1_with_all_headers(&format!("Bearer {LEGACY_PERSONAL_API_KEY}"))
+)]
+#[case::v1_missing_header(CaptureMode::Events, v1_legacy_key_with_missing_header())]
 #[tokio::test]
 async fn request_credentials_stay_out_of_logs(
     #[case] mode: CaptureMode,
@@ -129,7 +133,7 @@ async fn request_credentials_stay_out_of_logs(
 
     let output = logs.contents();
     assert!(!output.is_empty(), "the request logged nothing");
-    for secret in [PERSONAL_API_KEY, SECRET_API_KEY, COOKIE_VALUE] {
+    for secret in [PERSONAL_API_KEY, LEGACY_PERSONAL_API_KEY, COOKIE_VALUE] {
         assert!(
             !output.contains(secret),
             "{secret} appears in the logs:\n{output}"

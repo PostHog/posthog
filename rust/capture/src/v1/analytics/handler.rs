@@ -12,7 +12,7 @@ use super::lenient::parse_batch;
 use super::types::Batch;
 use tracing::Level;
 
-use crate::token::{mask_token, validate_token};
+use crate::token::loggable_token;
 use crate::v1::constants::*;
 use crate::v1::context::bearer_token;
 use crate::{ctx_log, log_stat_error, router, v1};
@@ -137,7 +137,7 @@ fn log_and_return_header_error(
     method: &Method,
     path: &MatchedPath,
 ) -> v1::Error {
-    let token = loggable_token(headers);
+    let token = loggable_authorization(headers);
     let request_id = raw_header_str(headers, POSTHOG_REQUEST_ID);
     let sdk_info = raw_header_str(headers, POSTHOG_SDK_INFO);
     let attempt = raw_header_str(headers, POSTHOG_ATTEMPT);
@@ -183,18 +183,14 @@ fn log_and_return_header_error(
     err
 }
 
-fn loggable_token(headers: &HeaderMap) -> Cow<'_, str> {
+fn loggable_authorization(headers: &HeaderMap) -> Cow<'_, str> {
     let Some(value) = headers.get(header::AUTHORIZATION) else {
         return Cow::Borrowed("absent");
     };
     let Ok(value) = value.to_str() else {
         return Cow::Borrowed("********");
     };
-    match bearer_token(value) {
-        Some(token) if validate_token(token).is_ok() => Cow::Borrowed(token),
-        Some(token) => Cow::Owned(mask_token(token)),
-        None => Cow::Owned(mask_token(value)),
-    }
+    loggable_token(bearer_token(value).unwrap_or(value))
 }
 
 fn raw_header_str<'a>(headers: &'a HeaderMap, name: &str) -> &'a str {
