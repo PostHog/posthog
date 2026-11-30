@@ -1367,9 +1367,9 @@ def _names_a_resource(url: str) -> bool:
 
 def _without_pages_beside_resources(links: list[dict], skipped: list[dict[str, str]]) -> list[dict]:
     urls = [url for link in links if (url := link.get("url"))]
-    if not any(_names_a_resource(url) for url in urls):
-        return links
     pages = [url for url in dict.fromkeys(urls) if _page_ref(url) is not None]
+    if not pages or not any(_names_a_resource(url) for url in urls):
+        return links
     skipped.extend({"kind": PAGE_KIND, "ref": urlsplit(url).path, "reason": "multiple_links"} for url in pages)
     return [link for link in links if link.get("url") not in pages]
 
