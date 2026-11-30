@@ -4622,6 +4622,24 @@ class TestLogTransformationAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTe
                 None,
             ),
             (
+                "multi_value_comparison_rejected",
+                {
+                    "filter_group": {
+                        "type": "AND",
+                        "values": [
+                            {
+                                "type": "AND",
+                                "values": [
+                                    {"key": "status", "operator": "gt", "value": [100, 200], "type": "log_attribute"}
+                                ],
+                            }
+                        ],
+                    }
+                },
+                status.HTTP_400_BAD_REQUEST,
+                None,
+            ),
+            (
                 "re2_incompatible_regex_rejected",
                 {
                     "filter_group": {

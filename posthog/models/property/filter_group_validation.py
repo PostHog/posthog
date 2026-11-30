@@ -175,6 +175,7 @@ _SUBSTRING_OPERATORS = frozenset(
 )
 
 _PATTERN_OPERATORS = _SUBSTRING_OPERATORS | {"regex", "not_regex"}
+_COMPARISON_OPERATORS = frozenset({"gt", "gte", "lt", "lte"})
 
 _RE2_QUIET = re2.Options()
 _RE2_QUIET.log_errors = False
@@ -207,6 +208,9 @@ def _log_record_value_error(key: Any, operator: Any, value: Any) -> str | None:
     if operator not in ("is_set", "is_not_set") and (value is None or value == []):
         # The matcher never matches a missing value, and an empty list matches every record.
         return f"Filter on '{key}' needs a value."
+    if operator in _COMPARISON_OPERATORS and isinstance(value, list) and len(value) > 1:
+        # The matcher stringifies a list, so [100, 200] parses as 100.
+        return f"Operator '{operator}' takes a single value."
     if operator in _PATTERN_OPERATORS:
         return _log_record_pattern_error(key, operator, value)
     return None
@@ -230,6 +234,8 @@ def _log_record_regex_error(pattern: Any) -> str | None:
         return "Regex filters need a single pattern string."
     try:
         re2.compile(pattern, options=_RE2_QUIET)
-    except re2.error:
-        return f"Invalid regular expression: '{pattern}'. Lookarounds and backreferences are not supported."
+    except re2.error as e:
+        # RE2 reports "b'<reason>: <fragment>'"; keep only the reason.
+        reason = str(e).removeprefix("b'").split(":", 1)[0]
+        return f"Invalid regular expression ({reason}). Lookarounds and backreferences are not supported."
     return None
