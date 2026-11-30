@@ -319,6 +319,34 @@ describe('ResourceCatalog', () => {
             }).toEqual({ settled: true, names: expect.arrayContaining(['name-stable']) })
         })
 
+        it('starts no second download while one is stalled, even with nothing to serve', async () => {
+            vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+            const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+            try {
+                vi.mocked(fetchAndExtractEntries)
+                    .mockRejectedValueOnce(new Error('network'))
+                    .mockImplementation(() => new Promise(() => {}))
+                vi.mocked(getPromptsFromManifest).mockResolvedValue([])
+                const catalog = new ResourceCatalog(mockEnv, redis)
+                await catalog.warmup()
+                void catalog.revalidateContextMillResources('initialize')
+                await vi.advanceTimersByTimeAsync(REVALIDATE_DEADLINE_MS)
+
+                let settled = false
+                void catalog.revalidateContextMillResources('initialize').then(() => {
+                    settled = true
+                })
+                await vi.advanceTimersByTimeAsync(60_000)
+
+                expect({ settled, downloads: vi.mocked(fetchAndExtractEntries).mock.calls.length }).toEqual({
+                    settled: true,
+                    downloads: 2,
+                })
+            } finally {
+                consoleError.mockRestore()
+            }
+        })
+
         it.each([
             ['waits for the interval when it has resources to serve', true, 'name-stable'],
             ['retries at once when it has nothing to serve', false, 'name-new'],

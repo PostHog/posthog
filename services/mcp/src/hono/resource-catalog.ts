@@ -41,6 +41,18 @@ function resourceGroups(uri: string): string[] {
     return kind === 'skills' && category ? [kind, category] : [kind]
 }
 
+async function waitAtMost(work: Promise<void>, ms: number): Promise<void> {
+    if (ms <= 0) {
+        return
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+        await Promise.race([work, new Promise<void>((resolve) => (timer = setTimeout(resolve, ms)))])
+    } finally {
+        clearTimeout(timer)
+    }
+}
+
 export class ResourceCatalog {
     private readonly env: Env
     private readonly contextMillCache: ContextMillResourceCache
@@ -54,6 +66,7 @@ export class ResourceCatalog {
     private contextMillEntriesByUri = new Map<string, SlimManifestEntry>()
     private revalidatedAt = 0
     private revalidation: Promise<void> | undefined
+    private revalidationStartedAt = 0
 
     constructor(env: Env, redis: RedisLike, omnibusSkills?: OmnibusSkillsCache) {
         this.env = env
@@ -68,33 +81,20 @@ export class ResourceCatalog {
         return Array.from(this.contextMillEntriesByUri.values())
     }
 
-    // Every handshake calls this, so a pod reads and parses the shared manifest at most once per interval,
-    // and handshakes that arrive during a refresh wait for that refresh instead of starting their own.
+    // Every handshake calls this, so a pod reads and parses the shared manifest at most once per interval.
+    // One refresh at a time keeps a stalled upstream download from multiplying, and a handshake waits for it
+    // only until the deadline after it started, then serves the resources the pod already has.
     async revalidateContextMillResources(source: ContextMillRevalidationSource): Promise<void> {
         if (Date.now() - this.revalidatedAt < REVALIDATE_INTERVAL_MS) {
             return
         }
-        this.revalidation ??= this.revalidateWithinDeadline(source).finally(() => {
-            this.revalidation = undefined
-        })
-        await this.revalidation
-    }
-
-    // The upstream download has no deadline of its own, so the shared wait ends at this one and the refresh
-    // finishes in the background. Otherwise one stalled download would hold every later handshake on the pod.
-    private async revalidateWithinDeadline(source: ContextMillRevalidationSource): Promise<void> {
-        let timer: ReturnType<typeof setTimeout> | undefined
-        const deadline = new Promise<'timeout'>((resolve) => {
-            timer = setTimeout(() => resolve('timeout'), REVALIDATE_DEADLINE_MS)
-        })
-        try {
-            const outcome = await Promise.race([this.revalidate(source), deadline])
-            if (outcome === 'timeout' && this.contextMillEntriesByUri.size > 0) {
-                this.revalidatedAt = Date.now()
-            }
-        } finally {
-            clearTimeout(timer)
+        if (!this.revalidation) {
+            this.revalidationStartedAt = Date.now()
+            this.revalidation = this.revalidate(source).finally(() => {
+                this.revalidation = undefined
+            })
         }
+        await waitAtMost(this.revalidation, this.revalidationStartedAt + REVALIDATE_DEADLINE_MS - Date.now())
     }
 
     private async revalidate(source: ContextMillRevalidationSource): Promise<void> {
