@@ -1683,10 +1683,13 @@ class TestReplayVisionLifecycleTools(BaseTest):
             completed_at=timezone.now(),
         )
 
-        _, artifact = await self._tool(DeleteReplayVisionScannerTool)._arun_impl(scanner_id=str(scanner.id))
+        with patch("products.replay_vision.backend.max_tools.report_user_action") as report:
+            _, artifact = await self._tool(DeleteReplayVisionScannerTool)._arun_impl(scanner_id=str(scanner.id))
 
         assert "error" not in artifact, artifact
         assert not await sync_to_async(ReplayObservation.objects.filter(session_id="s1").exists)()
+        assert report.call_args.args[1] == "replay_vision_scanner_deleted"
+        assert report.call_args.args[2]["scanner_id"] == str(scanner.id)
 
     @pytest.mark.django_db
     @pytest.mark.asyncio
