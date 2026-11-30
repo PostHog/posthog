@@ -130,6 +130,12 @@ export interface TaskTrackerSceneLogicProps {
 const LAST_REPOSITORY_CONFIG_STORAGE_KEY = 'posthog_ai.tasks.lastRepositoryConfig'
 const DEFAULT_REPOSITORY_CONFIG_STORAGE_KEY = 'posthog_ai.tasks.defaultRepositoryConfig'
 
+function takeSeedHandoffId(cache: Record<string, any>, description: string): string | undefined {
+    const handoff: { id: string; prompt: string } | undefined = cache.seedHandoff
+    cache.seedHandoff = undefined
+    return handoff?.prompt.trim() === description ? handoff.id : undefined
+}
+
 /**
  * The page a pending creation belongs to, before the created task has an id to compare against.
  *
@@ -1122,8 +1128,7 @@ export const taskTrackerSceneLogic = kea<taskTrackerSceneLogicType>([
             // The backend strips `pending_user_message`, and the live echo carries that stripped text. The
             // optimistic bubble must match it exactly, or the echo renders as a second copy of the message.
             const description = values.newTaskData.description.trim()
-            const handoffRequestId = cache.seedHandoff?.prompt.trim() === description ? cache.seedHandoff.id : undefined
-            cache.seedHandoff = undefined
+            const handoffRequestId = takeSeedHandoffId(cache, description)
             const onTaskCreated = props.onTaskCreated
             const { permissionMode } = values.newTaskData
             const repositoryConfig = values.effectiveRepositoryConfig

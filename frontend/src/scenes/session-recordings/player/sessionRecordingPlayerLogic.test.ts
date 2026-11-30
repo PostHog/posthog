@@ -357,11 +357,16 @@ describe('sessionRecordingPlayerLogic', () => {
     })
 
     describe('debug with PostHog AI', () => {
-        it('waits for the chat of the request it hands off when clicked again during the load', async () => {
+        const startDebugHandoff = (): {
+            attachments: ReturnType<typeof composerAttachmentsLogic.build>
+            releaseChunk: () => void
+            restore: () => void
+        } => {
             featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.PHAI_SANDBOX_MODE], {
                 [FEATURE_FLAGS.PHAI_SANDBOX_MODE]: true,
             })
-            composerAttachmentsLogic({ attachmentsKey: MAX_SIDE_PANEL_ID }).mount()
+            const attachments = composerAttachmentsLogic({ attachmentsKey: MAX_SIDE_PANEL_ID })
+            attachments.mount()
             attachedContextLogic.mount()
             debugReplayChatLogic.mount()
             aiPromptLogic.mount()
@@ -377,9 +382,21 @@ describe('sessionRecordingPlayerLogic', () => {
                 return realRetryImport(factory)
             })
             ;(document as any).exitFullscreen = async (): Promise<void> => {}
+            logic.actions.debugRecordingWithAI('Debug this recording', false)
+            return {
+                attachments,
+                releaseChunk,
+                restore: () => {
+                    loadChunk.mockRestore()
+                    delete (document as any).exitFullscreen
+                },
+            }
+        }
+
+        it('waits for the chat of the request it hands off when clicked again during the load', async () => {
+            const { releaseChunk, restore } = startDebugHandoff()
 
             try {
-                logic.actions.debugRecordingWithAI('Debug this recording', false)
                 await waitFor(() => expect(debugReplayChatLogic.values.pendingDebugChat).not.toBeNull(), {
                     timeout: 5000,
                 })
@@ -396,37 +413,16 @@ describe('sessionRecordingPlayerLogic', () => {
                     debugReplayFileName('2'),
                 ])
             } finally {
-                loadChunk.mockRestore()
-                delete (document as any).exitFullscreen
+                restore()
             }
         })
 
         it.each([false, true])(
             'unstages only its own data when the handoff is cancelled, retried %s',
             async (retried) => {
-                featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.PHAI_SANDBOX_MODE], {
-                    [FEATURE_FLAGS.PHAI_SANDBOX_MODE]: true,
-                })
-                const attachments = composerAttachmentsLogic({ attachmentsKey: MAX_SIDE_PANEL_ID })
-                attachments.mount()
-                attachedContextLogic.mount()
-                debugReplayChatLogic.mount()
-                aiPromptLogic.mount()
-                sidePanelStateLogic.mount()
-                router.actions.push(urls.replaySingle('2'))
-                const realRetryImport = retryImportModule.retryImport
-                let releaseChunk = (): void => {}
-                const chunkLoaded = new Promise<void>((resolve) => {
-                    releaseChunk = resolve
-                })
-                const loadChunk = jest.spyOn(retryImportModule, 'retryImport').mockImplementation(async (factory) => {
-                    await chunkLoaded
-                    return realRetryImport(factory)
-                })
-                ;(document as any).exitFullscreen = async (): Promise<void> => {}
+                const { attachments, releaseChunk, restore } = startDebugHandoff()
 
                 try {
-                    logic.actions.debugRecordingWithAI('Debug this recording', false)
                     await waitFor(() => expect(debugReplayChatLogic.values.pendingDebugChat).not.toBeNull(), {
                         timeout: 5000,
                     })
@@ -447,8 +443,7 @@ describe('sessionRecordingPlayerLogic', () => {
                     expect(debugReplayChatLogic.values.pendingDebugChat).toBeNull()
                     expect(aiPromptLogic.values.pendingPrompts.sidepanel).toBeNull()
                 } finally {
-                    loadChunk.mockRestore()
-                    delete (document as any).exitFullscreen
+                    restore()
                 }
             }
         )
