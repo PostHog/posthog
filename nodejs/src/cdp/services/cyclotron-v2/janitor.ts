@@ -77,6 +77,15 @@ const idempotencyKeysSweptCounter = new Counter({
     help: 'Expired idempotency key rows deleted by the janitor.',
 })
 
+const emailDeliveriesSweptCounter = new Counter({
+    name: 'cdp_cyclotron_v2_email_deliveries_swept',
+    help: 'Expired email delivery rows deleted by the janitor.',
+})
+
+type SweptTable =
+    | { name: 'conversion_watchers' | 'cyclotron_idempotency_keys'; key: 'id' }
+    | { name: 'cyclotron_email_deliveries'; key: 'message_id' }
+
 // An alert fires when this stops advancing, so the name must not change.
 const janitorLastSuccessGauge = new Gauge({
     name: 'cdp_cyclotron_v2_janitor_last_success_timestamp_seconds',
@@ -186,6 +195,7 @@ export class CyclotronV2Janitor {
     async runOnce(): Promise<CyclotronV2CleanupResult> {
         await this.sweepExpiredConversionWatchers()
         await this.sweepExpiredIdempotencyKeys()
+        await this.sweepExpiredEmailDeliveries()
 
         // Each stage is isolated, so a failure on one query (a statement timeout on cyclotron_jobs) never
         // skips stalled recovery or freezes the depth gauges.
@@ -533,30 +543,44 @@ export class CyclotronV2Janitor {
     sweepExpiredConversionWatchers(): Promise<number> {
         // The matcher can hold an event for a moment before looking it up, and judges it by when it
         // arrived, so a watcher has to outlive its expiry by longer than that hold.
-        return this.sweepExpiredRows('conversion_watchers', conversionWatchersSweptCounter, '', 300)
+        return this.sweepExpiredRows(
+            { name: 'conversion_watchers', key: 'id' },
+            conversionWatchersSweptCounter,
+            '',
+            300
+        )
     }
 
     // Keeps a key while its job exists, so a repeat cannot insert a second job with the same id.
     sweepExpiredIdempotencyKeys(): Promise<number> {
         return this.sweepExpiredRows(
-            'cyclotron_idempotency_keys',
+            { name: 'cyclotron_idempotency_keys', key: 'id' },
             idempotencyKeysSweptCounter,
             'AND NOT EXISTS (SELECT 1 FROM cyclotron_jobs WHERE cyclotron_jobs.id = cyclotron_idempotency_keys.id)'
         )
     }
 
+    // Keeps a delivery while its job exists, so a later attempt of that job still finds the email it sent.
+    sweepExpiredEmailDeliveries(): Promise<number> {
+        return this.sweepExpiredRows(
+            { name: 'cyclotron_email_deliveries', key: 'message_id' },
+            emailDeliveriesSweptCounter,
+            'AND NOT EXISTS (SELECT 1 FROM cyclotron_jobs WHERE cyclotron_jobs.id = cyclotron_email_deliveries.job_id)'
+        )
+    }
+
     // SKIP LOCKED keeps the sweep from waiting on a writer, and the outer expiry check spares a row renewed meanwhile.
     private async sweepExpiredRows(
-        table: 'conversion_watchers' | 'cyclotron_idempotency_keys',
+        table: SweptTable,
         sweptCounter: Counter,
         keepCondition = '',
         graceSeconds = 0
     ): Promise<number> {
         try {
             const result = await this.pool.query(
-                `DELETE FROM ${table}
-                 WHERE id IN (
-                     SELECT id FROM ${table}
+                `DELETE FROM ${table.name}
+                 WHERE ${table.key} IN (
+                     SELECT ${table.key} FROM ${table.name}
                      WHERE expires_at <= NOW() - make_interval(secs => $2) ${keepCondition}
                      LIMIT $1
                      FOR UPDATE SKIP LOCKED
@@ -567,11 +591,11 @@ export class CyclotronV2Janitor {
             const deleted = result.rowCount ?? 0
             if (deleted > 0) {
                 sweptCounter.inc(deleted)
-                logger.info('CyclotronV2Janitor swept expired rows', { table, count: deleted })
+                logger.info('CyclotronV2Janitor swept expired rows', { table: table.name, count: deleted })
             }
             return deleted
         } catch (err) {
-            logger.error('CyclotronV2Janitor sweep failed', { table, error: String(err) })
+            logger.error('CyclotronV2Janitor sweep failed', { table: table.name, error: String(err) })
             captureException(err)
             return 0
         }

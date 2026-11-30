@@ -5008,7 +5008,7 @@ describe('Cyclotron V2', () => {
             expect(oldestAgeMs).toBeLessThan(60_000)
         })
 
-        it('sweeps expired conversion watchers and idempotency keys and keeps live ones', async () => {
+        it('sweeps expired conversion watchers, idempotency keys and email deliveries and keeps live ones', async () => {
             // The sweep is the only thing that removes a watcher that never converts. If a refactor
             // drops it from runOnce the table grows without bound and nothing else fails, so assert
             // the delete happens on a real row.
@@ -5043,6 +5043,19 @@ describe('Cyclotron V2', () => {
             await insertKey(expiredKeyWithJob, new Date(Date.now() - 60_000))
             await manager.createJob({ id: expiredKeyWithJob, teamId: 1, queueName: QUEUE })
             await insertKey(lockedKey, new Date(Date.now() - 60_000))
+            const insertDelivery = async (jobId: string, expiresAt: Date): Promise<string> => {
+                const messageId = uuidv7()
+                await assertPool.query(
+                    `INSERT INTO cyclotron_email_deliveries
+                     (message_id, team_id, job_id, attempt_token, state, attempts, attempt_started_at, deadline_at, expires_at)
+                     VALUES ($1, 1, $2, $3, 'sent', 1, NOW(), NOW(), $4)`,
+                    [messageId, jobId, uuidv7(), expiresAt]
+                )
+                return messageId
+            }
+            const expiredDelivery = await insertDelivery(uuidv7(), new Date(Date.now() - 60_000))
+            const liveDelivery = await insertDelivery(uuidv7(), new Date(Date.now() + 3_600_000))
+            const expiredDeliveryWithJob = await insertDelivery(expiredKeyWithJob, new Date(Date.now() - 60_000))
             const writer = await assertPool.connect()
             await writer.query('BEGIN')
             await writer.query('SELECT id FROM cyclotron_idempotency_keys WHERE id = $1 FOR UPDATE', [lockedKey])
@@ -5061,6 +5074,13 @@ describe('Cyclotron V2', () => {
                 [[expiredKey, liveKey, expiredKeyWithJob, lockedKey]]
             )
             expect(remainingKeys.rows.map((r) => r.id).sort()).toEqual([liveKey, expiredKeyWithJob, lockedKey].sort())
+            const remainingDeliveries = await assertPool.query(
+                `SELECT message_id FROM cyclotron_email_deliveries WHERE message_id = ANY($1::uuid[])`,
+                [[expiredDelivery, liveDelivery, expiredDeliveryWithJob]]
+            )
+            expect(remainingDeliveries.rows.map((r) => r.message_id).sort()).toEqual(
+                [liveDelivery, expiredDeliveryWithJob].sort()
+            )
 
             await janitor.stop()
         })
