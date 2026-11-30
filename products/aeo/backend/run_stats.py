@@ -121,11 +121,17 @@ def _request(team_id: int, run_ids: list[str], *, ended: bool) -> None:
 
 def request_all_run_stats(team_id: int) -> None:
     """Ask for the stats of every run of the team, in the transaction of a change to its whole history."""
+    mark_all_run_stats_pending(team_id)
+    start_stats_pass_on_commit(team_id)
+
+
+def mark_all_run_stats_pending(team_id: int) -> None:
+    """Make every run's stats wait for a rewrite, so reads count the fact rows, without starting a pass.
+    For a change whose own delayed task starts the pass when it finishes."""
     team_id = resolve_effective_team_id(team_id)
     if _undiscovered(team_id):
         _discover(team_id)
     _stamp_requested(team_id)
-    start_stats_pass_on_commit(team_id)
 
 
 def rollup_run(team_id: int, run_id: str) -> None:

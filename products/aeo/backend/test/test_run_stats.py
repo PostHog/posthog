@@ -424,6 +424,28 @@ class TestRunStatReads(RunStatsTestCase):
             from_checks = self._reads(tz=tz)
         assert self._reads(tz=tz) == from_checks
 
+    @parameterized.expand(
+        [("own_brand_saved_unchanged", "acme.com", True), ("competitor_made_own", "rival.com", False)]
+    )
+    def test_a_brand_edit_marks_the_stats_pending_only_when_it_changes_the_own_brands(
+        self, _name: str, domain: str, stays_ready: bool
+    ) -> None:
+        self._fixtures()
+        write_pending_run_stats(self.team.pk)
+        with team_scope(self.team.pk):
+            brand_id = AEOBrand.objects.get(domain=domain).id
+
+        with (
+            patch.object(tasks.write_aeo_run_stats_task, "delay") as stats_pass,
+            patch.object(tasks.recompute_aeo_own_citations_task, "apply_async"),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            update_brand(self.team.pk, str(brand_id), BrandUpdate(kind=BrandKind.OWN))
+
+        assert run_stats.ready(self.team.pk, timezone_name=self.team.timezone) is stays_ready
+        # The debounced recompute starts the pass when it finishes, so the edit starts none of its own.
+        stats_pass.assert_not_called()
+
     def test_a_topic_python_lowercases_differently_reads_the_same_from_the_run_stats(self) -> None:
         self._fixtures()
         # Python lowercases a final sigma to "ς"; the database's lower() does not.

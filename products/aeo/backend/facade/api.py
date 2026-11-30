@@ -1403,9 +1403,9 @@ def update_brand(team_id: int, brand_id: str, change: BrandUpdate, *, by_person:
     if "kind" in changed or "status" in changed:
         _recompute_own_citations_on_commit(brand.team_id)
         # The stats count own mentions from the own brands when they were written, so they wait for a
-        # rewrite from here, not from when the delayed recompute runs.
-        if BrandKind.OWN in (previous_kind, brand.kind):
-            run_stats.request_all_run_stats(brand.team_id)
+        # rewrite from here. The pass starts once the debounced recompute above finishes.
+        if _counts_as_own(previous_kind, previous_status) != _counts_as_own(brand.kind, brand.status):
+            run_stats.mark_all_run_stats_pending(brand.team_id)
         # Rankings read the catalog's competitors, so a stored ranking from before the edit is stale.
         bump_data_version_on_commit(brand.team_id)
         # A person's verdict on a brand is the ground truth the shadow comparison scores models against.
@@ -1419,6 +1419,10 @@ def update_brand(team_id: int, brand_id: str, change: BrandUpdate, *, by_person:
     if changed:
         _enrich_check_brands_on_commit(brand.team_id)
     return _to_brand(brand)
+
+
+def _counts_as_own(kind: str, status: str) -> bool:
+    return kind == BrandKind.OWN and status != BrandStatus.IGNORED
 
 
 def _recompute_own_citations_on_commit(team_id: int) -> None:
