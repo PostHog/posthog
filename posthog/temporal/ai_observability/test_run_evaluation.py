@@ -4287,6 +4287,7 @@ class TestEvalResultModels:
             assert properties["$ai_evaluation_skip_reason"] == "score_out_of_bounds"
             assert properties["$ai_evaluation_reasoning"].startswith("Quality\n\n")
             assert "$ai_evaluation_numeric_result" not in properties
+            assert "$ai_evaluation_judge_method" not in properties
             assert properties["$ai_input_tokens"] == 100
             assert properties["$ai_output_tokens"] == 20
             assert properties["$ai_model"] == "gpt-4o-mini"
