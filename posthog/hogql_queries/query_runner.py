@@ -140,6 +140,7 @@ from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import (
     Database,
     access_controlled_posthog_tables,
+    current_credential_denied_scopes,
     denied_posthog_table_scopes,
     read_posthog_table_scopes,
     record_read_scopes,
@@ -4011,6 +4012,14 @@ class AnalyticsQueryRunner(QueryRunner, Generic[AR]):
         queried_resources = queried_access_controlled_resources(
             self.query, self.team, bypassed_scopes=self._bypassed_access_scopes, modifiers=self.modifiers
         )
+
+        # A scoped key and a session of the same user share every RBAC input, so without this a key
+        # lacking `tracing:read` can hit an entry that a session filled with rows it would hide.
+        credential_denied = current_credential_denied_scopes()
+        if queried_resources is not None:
+            credential_denied = credential_denied & queried_resources
+        if credential_denied:
+            payload["credential_denied_resources"] = sorted(credential_denied)
 
         if isinstance(self.user, User) and not self.team.organization.is_feature_available(
             AvailableFeature.ACCESS_CONTROL
