@@ -2446,7 +2446,6 @@ def waits_on_attestations(run: ReviewRun) -> bool:
     """Whether a check that reports may still queue a new review of ``run``'s head."""
     output = run.output or {}
     # Inbox runs carry the self-driving carve-out, which only the inbox trigger paths may grant.
-    # A silent run is woken too. Its re-run stays silent, so it can only post an approval.
     if not pending_attestation_checks(run) or output.get("inbox_review"):
         return False
     wakes = (
