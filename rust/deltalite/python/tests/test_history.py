@@ -803,11 +803,38 @@ def test_close_missing_keys_refuses_bad_input_before_any_commit(tmp_path):
         close_missing(uri, [("a", 1)], T2, bucket=0)
     with pytest.raises(deltalite.DeltaLiteError, match="bucket"):
         close_missing(uri, [("a", 1)], T2, bucket=4, n_buckets=4)
+    table = deltalite.DeltaLiteTable.open(uri)
+    null_in_dictionary = pa.DictionaryArray.from_arrays(pa.array([0], pa.int32()), pa.array([None], pa.string()))
+    with pytest.raises(deltalite.DeltaLiteError, match="null"):
+        table.close_missing_keys(
+            pa.table({"id": null_in_dictionary, "n": pa.array([1], pa.int64())}),
+            ["id", "n"],
+            "ts",
+            "valid_to",
+            "p",
+            CURRENT,
+            T2,
+        )
+    with pytest.raises(deltalite.DeltaLiteError, match="partition"):
+        table.close_missing_keys(
+            pa.table({"id": ["a"], "p": [CURRENT]}), ["id", "p"], "ts", "valid_to", "p", CURRENT, T2
+        )
     assert deltalake.DeltaTable(uri).version() == version
 
     unpartitioned = create(tmp_path / "flat", [])
     with pytest.raises(deltalite.DeltaLiteUnsupportedTableError):
         close_missing(unpartitioned, [("a", 1)], T2)
+
+
+def test_close_missing_keys_counts_the_rows_it_will_close_against_max_source_bytes(tmp_path):
+    uri = create(tmp_path)
+    history_upsert(uri, [Src(f"k{i}", 1, T0, "x", 1) for i in range(200)])
+    version = deltalake.DeltaTable(uri).version()
+
+    with pytest.raises(deltalite.DeltaLiteSourceTooLargeError):
+        close_missing(uri, [], T1, max_source_bytes=1024)
+    assert deltalake.DeltaTable(uri).version() == version
+    assert close_missing(uri, [], T1).rows_closed == 200
 
 
 CHECKED = ["f", "m", "at", "d", "s"]
@@ -923,3 +950,12 @@ def test_skip_unchanged_refuses_closed_version_modes_and_unknown_columns(tmp_pat
         snap_upsert(uri, [snap_row(T0, "A")], late_rows="insert")
     with pytest.raises(deltalite.DeltaLiteError, match="nope"):
         snap_upsert(uri, [snap_row(T0, "A")], skip_unchanged=["nope"])
+
+
+def test_skip_unchanged_counts_the_open_rows_it_holds_against_max_source_bytes(tmp_path):
+    uri = create_snap(tmp_path)
+    snap_upsert(uri, [snap_row(T0, "x" * (2 << 20))])
+
+    with pytest.raises(deltalite.DeltaLiteSourceTooLargeError):
+        snap_upsert(uri, [snap_row(T1, "y")], max_source_bytes=1 << 20)
+    assert snap_upsert(uri, [snap_row(T1, "y")]).versions_closed == 1

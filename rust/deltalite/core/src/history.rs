@@ -745,7 +745,12 @@ impl SourcePlan {
             } else {
                 0
             }
-            + cols.check_idx.iter().map(|i| column_bytes(*i)).sum::<usize>() * 2
+            + cols
+                .check_idx
+                .iter()
+                .map(|i| column_bytes(*i))
+                .sum::<usize>()
+                * 2
             + tie_bytes;
         let footprint = SourceFootprint {
             source_bytes: batches
@@ -1275,25 +1280,47 @@ struct OpenRow {
     check: Option<Box<[u8]>>,
 }
 
+impl OpenRow {
+    fn check_bytes(&self) -> usize {
+        self.check.as_ref().map_or(0, |c| c.len())
+    }
+}
+
 /// `array` in a form whose arrow-row bytes are equal exactly when the values are equal.
 /// arrow-row cannot encode a map, and map entries have no order, so a map becomes a list of
 /// its entries sorted by key. Every NaN becomes one NaN and -0.0 becomes 0.0. Timestamps and
 /// decimals need no change, because both sides are cast to the table's type first.
 fn comparable(array: &ArrayRef) -> Result<ArrayRef> {
     let with_type = |f: &FieldRef, values: &ArrayRef| -> FieldRef {
-        Arc::new(f.as_ref().clone().with_data_type(values.data_type().clone()))
+        Arc::new(
+            f.as_ref()
+                .clone()
+                .with_data_type(values.data_type().clone()),
+        )
     };
     Ok(match array.data_type() {
-        DataType::Float32 => Arc::new(array.as_primitive::<Float32Type>().unary::<_, Float32Type>(
-            |v| if v.is_nan() { f32::NAN } else { v + 0.0 },
-        )),
-        DataType::Float64 => Arc::new(array.as_primitive::<Float64Type>().unary::<_, Float64Type>(
-            |v| if v.is_nan() { f64::NAN } else { v + 0.0 },
-        )),
+        DataType::Float32 => Arc::new(
+            array
+                .as_primitive::<Float32Type>()
+                .unary::<_, Float32Type>(|v| if v.is_nan() { f32::NAN } else { v + 0.0 }),
+        ),
+        DataType::Float64 => Arc::new(
+            array
+                .as_primitive::<Float64Type>()
+                .unary::<_, Float64Type>(|v| if v.is_nan() { f64::NAN } else { v + 0.0 }),
+        ),
         DataType::Struct(fields) => {
             let s = array.as_struct();
-            let columns = s.columns().iter().map(comparable).collect::<Result<Vec<_>>>()?;
-            let fields: Fields = fields.iter().zip(&columns).map(|(f, c)| with_type(f, c)).collect();
+            let columns = s
+                .columns()
+                .iter()
+                .map(comparable)
+                .collect::<Result<Vec<_>>>()?;
+            let fields: Fields = fields
+                .iter()
+                .zip(&columns)
+                .map(|(f, c)| with_type(f, c))
+                .collect();
             Arc::new(StructArray::try_new(fields, columns, s.nulls().cloned())?)
         }
         DataType::List(field) => {
@@ -1744,7 +1771,10 @@ async fn probe_file(
                         order: order.as_ref().into(),
                         check: checks.as_ref().map(|c| c.row(i).as_ref().into()),
                     };
-                    probe.open.insert(group, row);
+                    retained.add(row.check_bytes())?;
+                    if let Some(old) = probe.open.insert(group, row) {
+                        retained.sub(old.check_bytes());
+                    }
                 }
                 continue;
             }
@@ -1951,8 +1981,13 @@ async fn probe_files(
         for (group, row) in probe.open {
             groups.push(group);
             let slot = &mut probed.open[group as usize];
-            if slot.as_ref().is_none_or(|o| row.order > o.order) {
-                *slot = Some(row);
+            let loser = if slot.as_ref().is_none_or(|o| row.order > o.order) {
+                slot.replace(row)
+            } else {
+                Some(row)
+            };
+            if let Some(loser) = loser {
+                retained.sub(loser.check_bytes());
             }
         }
         for (at, mut e) in probe.seen.into_iter().enumerate() {
@@ -2658,6 +2693,12 @@ pub async fn close_missing_keys(
     if opts.key_columns.is_empty() {
         return Err(Error::Generic("key_columns must not be empty".into()));
     }
+    if opts.key_columns.contains(&opts.partition_column) {
+        return Err(Error::Generic(format!(
+            "key_columns must not include the partition column '{}'",
+            opts.partition_column
+        )));
+    }
     let snapshot = table.snapshot()?;
     let table_schema: SchemaRef = RecordBatchWriter::for_table(table)?.arrow_schema();
     let (valid_to_idx, partition_idx) = resolve_validity(&table_schema, opts)?;
@@ -2706,19 +2747,24 @@ pub async fn close_missing_keys(
                 let c = batch.column_by_name(name).ok_or_else(|| {
                     Error::SchemaMismatch(format!("key column '{name}' is missing from the source"))
                 })?;
-                if c.null_count() > 0 {
+                // Checked after the cast: a dictionary column can hold a null value
+                // behind a non-null index, which its own null count does not report.
+                let c = cast_strict(c, ty)?;
+                if c.logical_null_count() > 0 {
                     return Err(Error::Generic(format!(
                         "source key column '{name}' has a null; a missing key cannot be told \
                          apart from a key with a null part"
                     )));
                 }
-                cast_strict(c, ty)
+                Ok(c)
             })
             .collect::<Result<Vec<_>>>()?;
         let rows = key_converter.convert_columns(&keys)?;
         present.extend(rows.iter().map(|r| Box::<[u8]>::from(r.as_ref())));
     }
     drop(source_keys);
+    let retained = Retained::new(present.iter().map(|k| k.len() + 16).sum(), opts);
+    retained.add(0)?;
     columns.push((opts.valid_from_column.clone(), time_type));
     let finder = MissingKeys {
         columns,
@@ -2763,6 +2809,8 @@ pub async fn close_missing_keys(
     futures::pin_mut!(probes);
     let mut rewrite = Vec::new();
     while let Some((f, rows)) = probes.try_next().await? {
+        // A row position held until the rewrite, counting hash-map slack.
+        retained.add(rows.len() * 2 * std::mem::size_of::<(u32, u32)>())?;
         if !rows.is_empty() {
             rewrite.push((f, opts.current_partition.clone(), CloseRows::ByRow(rows)));
         }

@@ -226,10 +226,12 @@ Each such row gets `valid_to_column = close_at` and moves to the `%Y-%m` partiti
 - A `close_at` before the `valid_from_column` of a row it would close raises `DeltaLiteError` before any write. An equal value makes a zero-length version.
 - When nothing is missing the call makes no commit and returns `committed=False`. A re-run with the same input closes nothing, since the closed rows are no longer open.
 - A key closed this way that later reappears in `history_upsert` opens a new version.
-- The table must be partitioned by exactly `partition_column`, or the call raises `DeltaLiteUnsupportedTableError`.
+- The table must be partitioned by exactly `partition_column`, or the call raises `DeltaLiteUnsupportedTableError`. `key_columns` must not include `partition_column`.
+- Use it only on tables written without `late_rows="insert"` and without `dedupe_column`. Those modes read the closed versions of a key with an open row, so they do not see the version this call closes: a redelivered event opens a duplicate version, and a late row can extend across the gap.
 
 The call reads the key and `valid_from_column` of every current-partition file and rewrites only the files that hold a row to close.
-The knobs are `commit_metadata`, `max_parallel_files`, `max_buffered_bytes`, `max_fetch_bytes`, `probe_concurrency`, `read_batch_size`, `target_file_size`, `max_row_group_bytes` and the multipart and ranged-read settings.
+The key set and one position per row to close count against `max_source_bytes`, which raises `DeltaLiteSourceTooLargeError` when exceeded. Split the call by bucket instead.
+The knobs are `commit_metadata`, `max_parallel_files`, `max_buffered_bytes`, `max_fetch_bytes`, `max_source_bytes`, `probe_concurrency`, `read_batch_size`, `target_file_size`, `max_row_group_bytes` and the multipart and ranged-read settings.
 Conflicts are retried as in `history_upsert`.
 
 `CloseMissingKeysStats` counts `source_keys` (distinct keys), `rows_closed`, `rows_copied`, `files_probed`, `files_added`, `files_removed`, `bytes_read` and `bytes_written`, with `version`, `committed`, `probe_ms`, `rewrite_ms`, `commit_ms` and `maintenance_ms`.

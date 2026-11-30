@@ -886,6 +886,7 @@ impl DeltaLiteTable {
         read_batch_size = 8192,
         target_file_size = None,
         max_row_group_bytes = None,
+        max_source_bytes = None,
         multipart_threshold = None,
         multipart_part_size = None,
         multipart_concurrency = None,
@@ -913,6 +914,7 @@ impl DeltaLiteTable {
         read_batch_size: usize,
         target_file_size: Option<usize>,
         max_row_group_bytes: Option<usize>,
+        max_source_bytes: Option<usize>,
         multipart_threshold: Option<usize>,
         multipart_part_size: Option<usize>,
         multipart_concurrency: Option<usize>,
@@ -952,6 +954,7 @@ impl DeltaLiteTable {
             read_batch_size,
             target_file_size,
             max_row_group_bytes,
+            max_source_bytes,
             limits: ProcessLimits::global().clone(),
             ..Default::default()
         };
@@ -965,9 +968,8 @@ impl DeltaLiteTable {
         let handle = &mut self.handle;
         let stats = py
             .detach(|| {
-                runtime().block_on(handle.close_missing_keys(
-                    batches, close_at, bucket, opts, multipart,
-                ))
+                runtime()
+                    .block_on(handle.close_missing_keys(batches, close_at, bucket, opts, multipart))
             })
             .map_err(to_py_err)?;
         Ok(stats.into())

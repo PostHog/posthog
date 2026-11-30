@@ -23,10 +23,10 @@ use std::time::{Duration, Instant};
 
 use arrow_array::{ArrayRef, RecordBatch};
 use arrow_schema::SchemaRef;
-use deltalake::table::state::DeltaTableState;
 use deltalake::kernel::transaction::CommitProperties;
 use deltalake::operations::restore::RestoreMetrics;
 use deltalake::table::config::TablePropertiesExt as _;
+use deltalake::table::state::DeltaTableState;
 use deltalake::DeltaTable;
 use metrics::counter;
 use serde_json::Value;
