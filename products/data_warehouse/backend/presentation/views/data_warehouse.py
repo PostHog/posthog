@@ -702,10 +702,11 @@ class DataWarehouseViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
 
                 actual_rows = rows[:limit]
                 results = [dict(zip(columns, row)) for row in actual_rows]
-                _mask_source_job_errors(self.team_id, results)
         except Exception as e:
             logger.exception("Database error in running_activity", exc_info=e)
             return Response({"error": "Database error occurred"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+        _mask_source_job_errors(self.team_id, results)
 
         next_url = None
         prev_url = None
@@ -838,10 +839,11 @@ class DataWarehouseViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
 
                 actual_rows = rows[:limit]
                 results = [dict(zip(columns, row)) for row in actual_rows]
-                _mask_source_job_errors(self.team_id, results)
         except Exception as e:
             logger.exception("Database error in completed_activity", exc_info=e)
             return Response({"error": "Database error occurred"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+        _mask_source_job_errors(self.team_id, results)
 
         next_url = None
         prev_url = None

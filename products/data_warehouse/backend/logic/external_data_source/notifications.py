@@ -10,6 +10,7 @@ import structlog
 from posthog.models import Team
 from posthog.tasks.email import send_external_data_failure_digest
 
+from products.warehouse_sources.backend.facade.api import mask_source_errors
 from products.warehouse_sources.backend.facade.models import (
     ExternalDataDestination,
     ExternalDataJob,
@@ -136,8 +137,11 @@ def notify_external_data_sync_failures(team_id: int) -> None:
             for name, destination_pk in destinations:
                 destinations_by_name.setdefault(name, str(destination_pk))
 
+        masked_errors = mask_source_errors(
+            team_id, [(schema.source_id, schema.latest_error) for schema in listed_schemas]
+        )
         items = []
-        for schema in listed_schemas:
+        for schema, masked_error in zip(listed_schemas, masked_errors):
             source_url = (
                 f"{settings.SITE_URL}/project/{team_id}/data-management/sources/managed-{schema.source_id}/syncs"
             )
@@ -155,7 +159,7 @@ def notify_external_data_sync_failures(team_id: int) -> None:
                     "source_url": source_url,
                     # The template truncates for display (truncatechars), and the rendered
                     # HTML is what crosses the Celery boundary — no need to cap here.
-                    "error": error,
+                    "error": masked_error or "Unknown error",
                     "destination_name": destination_name,
                     "destination_url": (
                         f"{settings.SITE_URL}/project/{team_id}/data-management/warehouse-destinations?destination={destination_id}"
