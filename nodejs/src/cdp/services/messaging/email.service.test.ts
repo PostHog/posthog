@@ -769,8 +769,6 @@ describe('EmailService', () => {
             ]
             it.each(throttleCases)('reschedules instead of failing when SES returns %s', async (_name, fault) => {
                 ses.failWith(fault)
-                // Only the clock is frozen, so the SDK still waits between its own retries,
-                // and the reschedule lands exactly the jittered 500 to 1000ms past `now`.
                 const now = Date.now()
                 const clock = jest.spyOn(Date, 'now').mockReturnValue(now)
                 const result = await service.executeSendEmail(invocation).finally(() => clock.mockRestore())
@@ -787,6 +785,18 @@ describe('EmailService', () => {
                 // No business metric emitted on throttle — the eventual retry
                 // will produce email_sent.
                 expect(result.metrics ?? []).toEqual([])
+            })
+
+            it('fails an editor test send on a throttle, because it runs inline and cannot wait for a reschedule', async () => {
+                ses.failWith(tooManyRequests)
+
+                const result = await service.executeSendEmail(invocation, true)
+
+                expect({ finished: result.finished, error: result.error, sent: ses.sent.length }).toEqual({
+                    finished: true,
+                    error: expect.stringContaining('Too many requests'),
+                    sent: 0,
+                })
             })
 
             it('keeps the send priority class across a throttle reschedule', async () => {

@@ -154,19 +154,21 @@ describe('SesTransport', () => {
     )
 
     it.each(eachProtocolAndSend)(
-        'over %s, sends each of %s on a new connection, also after the last send closed',
+        'over %s, sends each of %s on a new connection with TCP keepalive, also after the last send closed',
         async (protocol, kind) => {
             let answered = 0
             const ses = await sesPeer(protocol, (_request, response) => answerAccepted(response, `m-${++answered}`))
             transport = sesTransportFor({ endpoint: ses.endpoint })
+            const keepAlive = jest.spyOn(Socket.prototype, 'setKeepAlive')
 
             const first = await transport.send(sends[kind]())
             const second = await transport.send(sends[kind]())
 
-            expect({ outcomes: [first.kind, second.kind], connections: ses.connections.size }).toEqual({
-                outcomes: ['accepted', 'accepted'],
-                connections: 2,
-            })
+            expect({
+                outcomes: [first.kind, second.kind],
+                connections: ses.connections.size,
+                probed: keepAlive.mock.calls.filter(([enable]) => enable === true).length,
+            }).toEqual({ outcomes: ['accepted', 'accepted'], connections: 2, probed: 2 })
         }
     )
 
@@ -267,17 +269,19 @@ describe('SesTransport', () => {
         }
     )
 
-    const answerSesError = (response: ServerResponse, status: number, errorType: string): void => {
+    const sesErrorHeaders = (errorType: string | undefined): Record<string, string> => ({
+        'content-type': 'application/json',
+        ...(errorType ? { 'x-amzn-errortype': errorType } : {}),
+        connection: 'close',
+    })
+
+    const answerSesError = (response: ServerResponse, status: number, errorType: string | undefined): void => {
         response
-            .writeHead(status, {
-                'content-type': 'application/json',
-                'x-amzn-errortype': errorType,
-                connection: 'close',
-            })
-            .end(JSON.stringify({ message: errorType }))
+            .writeHead(status, sesErrorHeaders(errorType))
+            .end(JSON.stringify(errorType ? { message: errorType } : {}))
     }
 
-    const sesAnswers: [string, number, string, Record<string, unknown>][] = [
+    const sesAnswers: [string, number, string | undefined, Record<string, unknown>][] = [
         ['500', 500, 'InternalFailure', { kind: 'unknown', message: 'InternalFailure' }],
         [
             'a throttle',
@@ -288,6 +292,17 @@ describe('SesTransport', () => {
                 reason: 'throttled',
                 errorName: 'TooManyRequestsException',
                 message: 'TooManyRequestsException',
+            },
+        ],
+        [
+            'a throttle status without an error name',
+            429,
+            undefined,
+            {
+                kind: 'not_sent',
+                reason: 'throttled',
+                errorName: 'TooManyRequestsException',
+                message: expect.any(String),
             },
         ],
         [
@@ -316,6 +331,45 @@ describe('SesTransport', () => {
             const outcome = await transport.send(sends[kind]())
 
             expect({ outcome, requests }).toEqual({ outcome: expectedOutcome, requests: 1 })
+        }
+    )
+
+    it.each([
+        [
+            'reschedules a throttle',
+            429,
+            'TooManyRequestsException',
+            {
+                kind: 'not_sent',
+                reason: 'throttled',
+                errorName: 'TooManyRequestsException',
+                message: expect.any(String),
+            },
+        ],
+        [
+            'resends a refusal',
+            400,
+            'MessageRejected',
+            { kind: 'not_sent', reason: 'before_deadline', cause: expect.anything() },
+        ],
+    ])(
+        '%s whose error body stalls past the deadline of an email with files',
+        async (_name, status, errorType, expectedOutcome) => {
+            const deadline = new AbortController()
+            const port = await listen(
+                createServer((request, response) => {
+                    request.resume()
+                    request.on('end', () => {
+                        response.writeHead(status, sesErrorHeaders(errorType))
+                        response.write('{"message":', () => setTimeout(() => deadline.abort(), 100))
+                    })
+                })
+            )
+            transport = sesTransportFor({ endpoint: `http://127.0.0.1:${port}` })
+
+            const outcome = await transport.send({ ...withFiles, deadline: deadline.signal })
+
+            expect(outcome).toEqual(expectedOutcome)
         }
     )
 })
