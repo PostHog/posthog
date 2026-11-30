@@ -47,7 +47,7 @@ def _description_lines(slack_workspace_id: str, slack_channel_id: str) -> list[s
         SlackChannel.objects.filter(
             slack_workspace_id=slack_workspace_id,
             slack_channel_id=slack_channel_id,
-            updated_at__gte=timezone.now() - DESCRIPTION_MAX_AGE,
+            description_refreshed_at__gte=timezone.now() - DESCRIPTION_MAX_AGE,
         )
         .values_list("purpose", "topic", "owner_groups")
         .first()

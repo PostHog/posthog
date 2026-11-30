@@ -391,6 +391,11 @@ class SlackChannel(UUIDModel):
         blank=True,
         help_text='Slack user groups tagged in the topic or purpose, as [{"id": "S…", "handle": "…"}].',
     )
+    description_refreshed_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="When the topic, purpose and owner groups were last read from Slack. Other saves leave it alone.",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
