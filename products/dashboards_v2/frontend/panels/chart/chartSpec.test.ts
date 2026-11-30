@@ -1,7 +1,7 @@
 import { z } from 'zod'
 
 import type { FilterSpec } from '../../filters/filterSpec'
-import { chartFilters } from './chartSpec'
+import { chartFilters, rejectedOverrideCount } from './chartSpec'
 
 const dashboardCountry = { id: 'country', type: 'property', config: { key: 'country' }, value: 'US' }
 const dashboardBreakdown = { id: 'breakdown', type: 'breakdown', config: {}, value: 'browser' }
@@ -34,5 +34,6 @@ describe('chartFilters', () => {
         const badValue = { type: 'property', config: { key: 'service' }, value: 42 }
         const filters = chartFilters([], { values: [ownService, unknownKind, badValue] }, [], [property])
         expect(filters.map((filter) => filter.value)).toEqual(['checkout'])
+        expect(rejectedOverrideCount({ values: [ownService, unknownKind, badValue] }, [property])).toBe(2)
     })
 })

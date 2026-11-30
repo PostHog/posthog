@@ -8,7 +8,14 @@ import { ErrorBoundary, PANEL_ERROR_TAG } from '../core/ErrorBoundary'
 import { type ContentPanel } from '../core/panelSchema'
 import { HoldsLoad, PanelCrashed, PanelLoading, PanelMessage } from '../core/PanelView'
 import { useTileBackground } from '../core/tileBackground'
-import { type ChartConfig, chartFilters, chartTargets, chartTimeOverride, hasNoOwnRange } from './chartSpec'
+import {
+    type ChartConfig,
+    chartFilters,
+    chartTargets,
+    chartTimeOverride,
+    hasNoOwnRange,
+    rejectedOverrideCount,
+} from './chartSpec'
 import { type TargetFailure, combineTargetResults } from './data/targetResults'
 import type { ChartStates, VizDefinition } from './vizTypes'
 
@@ -38,6 +45,22 @@ function TargetFailures({ failures }: { failures: TargetFailure[] }): JSX.Elemen
                 </li>
             ))}
         </ul>
+    )
+}
+
+function IgnoredOverrides({ count }: { count: number }): JSX.Element | null {
+    if (count === 0) {
+        return null
+    }
+    return (
+        <p
+            className="m-0 truncate text-xs text-muted-foreground"
+            title="This dashboard has no filter of that kind, or the saved value doesn't fit it."
+        >
+            {count === 1
+                ? "1 of this chart's filters isn't applied"
+                : `${count} of this chart's filters aren't applied`}
+        </p>
     )
 }
 
@@ -93,6 +116,10 @@ function ChartData({
             viz.ignoredFilterTypes,
             filterKinds,
         ]
+    )
+    const ignoredOverrides = useMemo(
+        () => rejectedOverrideCount(panel.config.filterOverrides, filterKinds),
+        [panel.config.filterOverrides, filterKinds]
     )
     const time = chartTimeOverride(panel.config) ?? surroundingTime
     const targets = chartTargets(panel.config)
@@ -158,6 +185,7 @@ function ChartData({
             aria-busy={result.refreshing || undefined}
         >
             <TargetFailures failures={result.failures} />
+            <IgnoredOverrides count={ignoredOverrides} />
             {isEmpty(result.frames) ? (
                 <Empty options={options} />
             ) : (
