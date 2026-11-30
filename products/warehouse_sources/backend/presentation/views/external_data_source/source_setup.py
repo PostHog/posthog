@@ -82,7 +82,6 @@ from products.warehouse_sources.backend.facade.source_management import (
     RowFilterValidationError,
     SourceRegistry,
     SourceSchema,
-    SSHTunnelMixin,
     WebhookSource,
     add_table_failure_message,
     added_table_root,
@@ -105,6 +104,7 @@ from products.warehouse_sources.backend.facade.source_management import (
     source_type_supports_cdc,
     sql_schema_metadata,
     supports_adding_tables,
+    uses_ssh_tunnel,
     validate_and_coerce_row_filters,
 )
 from products.warehouse_sources.backend.facade.sync_alerts import create_default_failure_alert
@@ -1399,6 +1399,15 @@ SETUP_400_DESCRIPTION = (
 )
 
 
+def _saved_source_uses_ssh_tunnel(source: ExternalDataSource) -> bool:
+    # Analytics only: saved inputs that no longer parse must not fail the update that reports them.
+    try:
+        config = base.SourceRegistry.get_source(source.source_type).parse_config(SourceInputsStore.load(source))
+    except (TypeError, ValueError, KeyError):
+        return False
+    return uses_ssh_tunnel(config)
+
+
 def _reserved_name_response() -> Response:
     return setup_error_response(
         SourceSetupErrorCode.RESERVED_NAME, f"{helpers.RESERVED_SOURCE_NAME_MESSAGE} Choose a different prefix."
@@ -1569,6 +1578,8 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
                 "source_type": instance.source_type,
                 "created_via": instance.created_via,
                 "source_id": str(instance.pk),
+                "source_access_method": instance.access_method,
+                "ssh_tunnel_enabled": _saved_source_uses_ssh_tunnel(instance),
                 "used_stored_credential": "payload" in serializer.validated_data,
             },
             team=self.team,
@@ -2387,7 +2398,7 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
                 "created_via": created_via,
                 "source_access_method": access_method,
                 "direct_query_enabled": direct_query_enabled,
-                "ssh_tunnel_enabled": isinstance(source, SSHTunnelMixin) and source.ssh_tunnel_enabled(source_config),
+                "ssh_tunnel_enabled": uses_ssh_tunnel(source_config),
                 "schema_count": len(active_schemas),
                 "source_id": str(new_source_model.pk),
             },

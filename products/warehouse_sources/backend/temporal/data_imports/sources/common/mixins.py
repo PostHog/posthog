@@ -662,6 +662,11 @@ def _enabled_ssh_tunnel(config) -> Any | None:
     return ssh if ssh and ssh.enabled else None
 
 
+def uses_ssh_tunnel(config: Config) -> bool:
+    """Whether a parsed source config connects through an enabled SSH tunnel. False for sources without one."""
+    return _enabled_ssh_tunnel(config) is not None
+
+
 @contextmanager
 def _logged_connection(config, team_id: int | None) -> Generator[None]:
     ssh = _enabled_ssh_tunnel(config)
@@ -837,6 +842,10 @@ _SSH_TUNNEL_CONNECT_JITTER = (0.5, 1.5)
 SSH_HANDSHAKE_EOF_ERROR = "SSH gateway closed the connection during the SSH handshake"
 
 
+class SSHTunnelConnectError(Exception):
+    """The SSH tunnel did not open, for a reason sshtunnel does not wrap in BaseSSHTunnelForwarderError."""
+
+
 def _release_failed_forwarder(forwarder: SSHTunnelForwarder) -> None:
     """Release the sockets and threads a failed `start` left behind.
 
@@ -933,7 +942,7 @@ def _connected_ssh_tunnel(ssh_tunnel: SSHTunnel, config, *, ssh_host: str) -> Ge
                 # Not one of the retried gateway-connect failures above, and retrying a dead
                 # handshake would just re-dial a port that isn't speaking SSH.
                 _release_failed_forwarder(forwarder)
-                raise Exception(SSH_HANDSHAKE_EOF_ERROR) from e
+                raise SSHTunnelConnectError(SSH_HANDSHAKE_EOF_ERROR) from e
             yield tunnel
             return
 
@@ -948,7 +957,7 @@ def open_ssh_tunnel(config, team_id: int | None = None, source_type: str | None 
 
             with _connected_ssh_tunnel(ssh_tunnel, config, ssh_host=_pinned_ssh_host(ssh_config, team_id)) as tunnel:
                 if tunnel is None:
-                    raise Exception("Can't open tunnel to SSH server")
+                    raise SSHTunnelConnectError("Can't open tunnel to SSH server")
 
                 yield _require_loopback(tunnel.local_bind_host), tunnel.local_bind_port
         else:
@@ -977,7 +986,7 @@ def make_ssh_tunnel_factory(
                     ssh_tunnel, config, ssh_host=_pinned_ssh_host(ssh_config, team_id)
                 ) as tunnel:
                     if tunnel is None:
-                        raise Exception("Can't open tunnel to SSH server")
+                        raise SSHTunnelConnectError("Can't open tunnel to SSH server")
                     yield _require_loopback(tunnel.local_bind_host), tunnel.local_bind_port
 
         return with_ssh_func

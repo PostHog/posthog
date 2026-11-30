@@ -131,6 +131,7 @@ class RedshiftAdapter:
         source = request.source
         from products.warehouse_sources.backend.facade.source_management import (
             HostNotAllowedError,
+            SSHTunnelConnectError,
             TemporaryHostResolutionError,
         )
 
@@ -169,6 +170,7 @@ class RedshiftAdapter:
         except (
             psycopg.Error,
             BaseSSHTunnelForwarderError,
+            SSHTunnelConnectError,
             ExposedHogQLError,
             HostNotAllowedError,
             TemporaryHostResolutionError,
