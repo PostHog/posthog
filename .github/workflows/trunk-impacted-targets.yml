@@ -349,6 +349,7 @@ jobs:
                   LANE_PROPERTIES: ${{ needs.compute.outputs.telemetry }}
                   GH_TOKEN: ${{ github.token }}
                   PR_NUMBER: ${{ github.event.pull_request.number }}
+                  EVENT_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
               run: |
                   set -uo pipefail
                   props="${LANE_PROPERTIES:-}"
@@ -376,8 +377,8 @@ jobs:
 
                   # Renovate adds its labels after it opens the PR, so the labels in the event payload can be out of date.
                   if ! labels="$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/labels" --jq '.[].name')"; then
-                      echo "::notice::Could not read the labels of this PR; not blocking."
-                      exit 0
+                      echo "::notice::Could not read the current labels of this PR; using the labels in the event."
+                      labels="$(printf '%s' "$EVENT_LABELS" | jq -r '.[]')"
                   fi
                   if printf '%s\n' "$labels" | grep -qx 'cross-lane-change'; then
                       echo "::warning::This PR mixes lanes and carries the 'cross-lane-change' label, so the check passes."
