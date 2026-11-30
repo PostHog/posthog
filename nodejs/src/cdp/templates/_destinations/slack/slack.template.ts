@@ -27,6 +27,8 @@ let is_update := not empty(inputs.update_ts);
 
 if (is_update) {
   body['ts'] := inputs.update_ts;
+  // chat.update keeps the old attachments when the field is missing, so send an empty list to clear them.
+  body['attachments'] := inputs.attachments ?? [];
 }
 
 // Slack rejects an empty thread_ts, so only send it when there is one to reply under.

@@ -42,9 +42,10 @@ describe('slack template', () => {
             // Slack refuses chat.update calls that carry thread_ts, and the edited message keeps its bot name
             // and icon, so none of the three may be sent.
             'edit the message given by update_ts',
-            { update_ts: '1700000000.000200', thread_ts: '1699999999.000000' },
+            { update_ts: '1700000000.000200', thread_ts: '1699999999.000000', attachments: [] },
             'https://slack.com/api/chat.update',
-            { channel: 'channel', ts: '1700000000.000200', blocks: [], text: 'hello' },
+            // chat.update keeps the old attachments unless the request sends an empty list.
+            { channel: 'channel', ts: '1700000000.000200', blocks: [], text: 'hello', attachments: [] },
         ],
     ])('should %s', async (_name, inputs, expectedUrl, expectedBody) => {
         const response = await tester.invoke({ ...commonInputs, ...inputs })
