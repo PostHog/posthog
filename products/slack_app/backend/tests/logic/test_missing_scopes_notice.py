@@ -9,6 +9,7 @@ from slack_sdk.errors import SlackApiError
 from structlog.testing import capture_logs
 
 from posthog.models.integration import Integration, SlackIntegration
+from posthog.models.organization import OrganizationMembership
 
 from products.slack_app.backend.logic.missing_scopes_notice import (
     notify_missing_scopes,
@@ -50,24 +51,34 @@ class TestNotifyMissingScopes(SimpleTestCase):
         [
             # Slack can leave a top-level mention posted a moment ago out of conversations.history,
             # which skips the thread reply as if the mention had been deleted.
-            ("mention_not_in_history", [], set(), "ephemeral", [("ephemeral", "C001", None)]),
+            ("mention_not_in_history", {}, [], set(), "ephemeral", [("ephemeral", "C001", None)]),
+            # A thread root carries `thread_ts` equal to its own `ts` and is still a top-level post.
+            (
+                "thread_root_not_in_history",
+                {"thread_ts": "1234.5678"},
+                [],
+                set(),
+                "ephemeral",
+                [("ephemeral", "C001", None)],
+            ),
             (
                 "channel_refuses_posts",
+                {},
                 [{"ts": "1234.5678"}],
                 {"thread", "ephemeral"},
                 "dm",
                 [("message", "U123", None)],
             ),
-            ("no_surface_works", [{"ts": "1234.5678"}], {"thread", "ephemeral", "dm"}, None, []),
+            ("no_surface_works", {}, [{"ts": "1234.5678"}], {"thread", "ephemeral", "dm"}, None, []),
         ]
     )
     def test_top_level_mention_notice_reaches_a_surface_that_takes_it(
-        self, _name, history, refusing, expected_surface, expected_delivered
+        self, _name, event_fields, history, refusing, expected_surface, expected_delivered
     ):
         slack, delivered = self._slack(history, refusing)
 
         with capture_logs() as logs:
-            surface = notify_missing_scopes(slack, MENTION, frozenset({"channels:history"}))
+            surface = notify_missing_scopes(slack, {**MENTION, **event_fields}, frozenset({"channels:history"}))
 
         assert surface == expected_surface
         assert delivered == expected_delivered
@@ -111,7 +122,16 @@ class TestMissingScopesAdminNotice(BaseTest):
         self.slack_client.chat_getPermalink.return_value = {"ok": True, "permalink": PERMALINK}
         self.slack_client.chat_postMessage.side_effect = self._post_message
         self.post_error: Exception | None = None
+        self.current_roles: dict[str, str] = {}
+        self.slack_client.users_info.side_effect = self._users_info
         self.enterContext(patch("posthog.models.integration.slack.WebClient", return_value=self.slack_client))
+
+    def _users_info(self, *, user):
+        role = self.current_roles.get(user, "member")
+        return {
+            "ok": True,
+            "user": {"id": user, "is_owner": role == "owner", "is_admin": role in ("owner", "admin")},
+        }
 
     def _post_message(self, *, channel, text):
         if self.post_error is not None:
@@ -119,40 +139,74 @@ class TestMissingScopesAdminNotice(BaseTest):
         self.posted.append((channel, text))
         return {"ok": True}
 
-    def _creator_in_slack(self, slack_user_id: str | None) -> None:
+    def _creator_in_slack(self, slack_user_id: str | None, *, first_error: Exception | None = None) -> None:
         if slack_user_id is None:
-            self.slack_client.users_lookupByEmail.side_effect = SlackApiError(
+            answer: Exception | dict = SlackApiError(
                 message="users_not_found", response={"ok": False, "error": "users_not_found"}
             )
         else:
-            self.slack_client.users_lookupByEmail.return_value = {
-                "ok": True,
-                "user": {"id": slack_user_id, "profile": {"email": self.user.email}},
-            }
+            answer = {"ok": True, "user": {"id": slack_user_id, "profile": {"email": self.user.email}}}
+        pending_errors = [first_error] if first_error else []
 
-    def _cache_profile(self, slack_user_id: str, *, is_owner: bool = False, is_admin: bool = False) -> None:
+        def lookup_by_email(**_kwargs):
+            if pending_errors:
+                raise pending_errors.pop()
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        self.slack_client.users_lookupByEmail.side_effect = lookup_by_email
+
+    def _cache_profile(self, slack_user_id: str, cached_role: str, current_role: str) -> None:
         SlackUserProfileCache.objects.create(
             integration=self.integration,
             slack_user_id=slack_user_id,
             email=f"{slack_user_id.lower()}@example.com",
-            is_owner=is_owner,
-            is_admin=is_admin,
+            is_owner=cached_role == "owner",
+            is_admin=cached_role in ("owner", "admin"),
         )
+        self.current_roles[slack_user_id] = current_role
 
     @parameterized.expand(
         [
-            ("connected_by_user_in_slack", "U_CREATOR", [], "U_CREATOR"),
-            ("workspace_owner_before_admin", None, [("U_ADMIN", False, True), ("U_OWNER", True, False)], "U_OWNER"),
-            ("admin_is_the_mentioner", "U123", [], None),
-            ("nobody_to_tell", None, [], None),
+            ("connected_by_user_in_slack", "U_CREATOR", None, True, [], "U_CREATOR"),
+            (
+                "workspace_owner_before_admin",
+                None,
+                None,
+                True,
+                [("U_ADMIN", "admin", "admin"), ("U_OWNER", "owner", "owner")],
+                "U_OWNER",
+            ),
+            (
+                "creator_lookup_times_out",
+                "U_CREATOR",
+                TimeoutError("timed out"),
+                True,
+                [("U_OWNER", "owner", "owner")],
+                "U_OWNER",
+            ),
+            ("creator_left_the_organization", "U_CREATOR", None, False, [("U_OWNER", "owner", "owner")], "U_OWNER"),
+            (
+                "cached_owner_since_demoted",
+                None,
+                None,
+                True,
+                [("U_OWNER", "owner", "member"), ("U_ADMIN", "admin", "admin")],
+                "U_ADMIN",
+            ),
+            ("admin_is_the_mentioner", "U123", None, True, [], None),
+            ("nobody_to_tell", None, None, True, [], None),
         ]
     )
     def test_direct_message_goes_to_a_person_who_can_reconnect(
-        self, _name, creator_slack_user_id, profiles, expected_recipient
+        self, _name, creator_slack_user_id, lookup_error, creator_in_organization, profiles, expected_recipient
     ):
-        self._creator_in_slack(creator_slack_user_id)
-        for slack_user_id, is_owner, is_admin in profiles:
-            self._cache_profile(slack_user_id, is_owner=is_owner, is_admin=is_admin)
+        self._creator_in_slack(creator_slack_user_id, first_error=lookup_error)
+        if not creator_in_organization:
+            OrganizationMembership.objects.filter(organization=self.organization, user=self.user).delete()
+        for slack_user_id, cached_role, current_role in profiles:
+            self._cache_profile(slack_user_id, cached_role, current_role)
 
         queue_missing_scopes_admin_notice(SlackIntegration(self.integration), MENTION, MISSING)
 
@@ -164,19 +218,24 @@ class TestMissingScopesAdminNotice(BaseTest):
 
     @parameterized.expand(
         [
-            ("first_delivered", None, False, 1),
-            # A failed post releases the interval, so the next unanswered mention tries again.
-            ("first_failed", Exception("channel_not_found"), True, 1),
+            ("first_delivered", None, None, False, 1),
+            ("first_post_failed", Exception("channel_not_found"), None, True, 1),
+            ("first_lookup_timed_out", None, TimeoutError("timed out"), True, 1),
         ]
     )
-    def test_admin_gets_one_message_per_interval(self, _name, first_error, expected_second_queued, expected_posts):
-        self._creator_in_slack("U_CREATOR")
+    def test_admin_gets_one_message_per_interval(
+        self, _name, first_post_error, first_lookup_error, expected_second_queued, expected_posts
+    ):
+        self._creator_in_slack("U_CREATOR", first_error=first_lookup_error)
         slack = SlackIntegration(self.integration)
 
-        self.post_error = first_error
-        queue_missing_scopes_admin_notice(slack, MENTION, MISSING)
+        self.post_error = first_post_error
+        # Tasks run eagerly here, and an exception would reach the dispatch, which releases the
+        # interval itself. In production it stays in the worker, so the task must not raise.
+        first_queued = queue_missing_scopes_admin_notice(slack, MENTION, MISSING)
         self.post_error = None
         second_queued = queue_missing_scopes_admin_notice(slack, {**MENTION, "ts": "1234.9999"}, MISSING)
 
+        assert first_queued is True
         assert second_queued is expected_second_queued
         assert len(self.posted) == expected_posts

@@ -8,11 +8,11 @@ link to the conversation, so they can fix the install and follow up with the per
 from django.conf import settings
 from django.core.cache import cache
 from django.db.models import Q
-from django.db.utils import DatabaseError
 
 import structlog
 
 from posthog.models.integration import SlackIntegration
+from posthog.models.organization import OrganizationMembership
 
 from products.slack_app.backend.models import SlackUserProfileCache
 from products.slack_app.backend.services.slack_messages import (
@@ -21,17 +21,16 @@ from products.slack_app.backend.services.slack_messages import (
     post_slack_thread_reply,
     thread_permalink,
 )
-from products.slack_app.backend.services.slack_user_info import lookup_slack_user_id_by_email
+from products.slack_app.backend.services.slack_user_info import get_slack_user_info, lookup_slack_user_id_by_email
 
 logger = structlog.get_logger(__name__)
 
-# The notice says the same thing on every mention until an admin reconnects Slack, so one user
-# gets it at most once in this interval for an install.
+# Both notices repeat themselves until someone reconnects Slack, so each person gets one per interval.
 MISSING_SCOPES_NOTICE_INTERVAL_SECONDS = 60 * 60
 MISSING_SCOPES_NOTICE_THROTTLED = "throttled"
-# The scopes stay missing until someone reconnects, so the admin gets one reminder per install
-# in this interval instead of one per unanswered mention.
 MISSING_SCOPES_ADMIN_NOTICE_INTERVAL_SECONDS = 24 * 60 * 60
+# Each candidate costs a `users.info` call, so the fallback stops after a few stale admins.
+MISSING_SCOPES_ADMIN_CANDIDATES_CHECKED = 5
 
 
 def missing_scopes_admin_notice_key(integration_id: int) -> str:
@@ -60,8 +59,11 @@ def notify_missing_scopes(
     None when no surface took it, so callers can record what the user was left with.
     """
     channel = _event_str(event, "channel")
-    raw_thread_ts = _event_str(event, "thread_ts") or None
-    thread_ts = raw_thread_ts or _event_str(event, "ts")
+    message_ts = _event_str(event, "ts")
+    # Slack sets `thread_ts` to `ts` on the root of a thread, which is still a top-level post.
+    event_thread_ts = _event_str(event, "thread_ts")
+    raw_thread_ts = event_thread_ts if event_thread_ts and event_thread_ts != message_ts else None
+    thread_ts = raw_thread_ts or message_ts
     slack_user_id = _event_str(event, "user")
     integration = slack.integration
 
@@ -157,11 +159,9 @@ def _deliver_notice(
                 return "thread"
         except Exception:
             logger.warning("slack_app_missing_scopes_thread_notice_failed", integration_id=integration.id)
-        # The thread reply is skipped when Slack does not return the mention from
-        # `conversations.history`, which can happen for a top-level mention that was posted
-        # a moment ago. An ephemeral has no deleted-message check, so it still reaches the user.
-        # A top-level mention gets a channel-level ephemeral, because Slack shows a threaded
-        # ephemeral only to a user who has that thread open.
+        # The thread reply is skipped when `conversations.history` does not return a mention posted a
+        # moment ago. A top-level mention gets a channel-level ephemeral, because Slack shows a
+        # threaded ephemeral only to a user who has that thread open.
         try:
             post_slack_ephemeral(client, channel=channel, user=slack_user_id, thread_ts=raw_thread_ts, text=text)
             return "ephemeral"
@@ -186,26 +186,59 @@ def _deliver_notice(
 def missing_scopes_admin_slack_user_id(slack: SlackIntegration) -> str | None:
     """The Slack user to tell, or None when nobody can be found.
 
-    The PostHog user who connected Slack can reconnect it, so they come first. A Slack
-    workspace owner or admin is the fallback, because they can find the right person.
+    The message names a person, a channel and a conversation, so it goes only to someone who
+    holds a privileged role now. The PostHog user who connected Slack comes first while they
+    still belong to the organization that owns the install, because they can reconnect it. A
+    Slack workspace owner or admin is the fallback, confirmed with Slack before it is used.
+    Raises when a failed lookup leaves the answer unknown, so the caller can try again later.
     """
     integration = slack.integration
-    creator = integration.created_by
-    if creator is not None and creator.is_active and creator.email:
-        slack_user_id = lookup_slack_user_id_by_email(slack, integration, creator.email)
-        if slack_user_id:
-            return slack_user_id
+    lookup_error: Exception | None = None
     try:
-        return (
-            SlackUserProfileCache.objects.filter(Q(is_owner=True) | Q(is_admin=True), integration_id=integration.id)
-            .filter(is_bot=False)
-            .order_by("-is_owner", "created_at")
-            .values_list("slack_user_id", flat=True)
-            .first()
-        )
-    except DatabaseError:
-        logger.warning("slack_app_missing_scopes_admin_lookup_failed", integration_id=integration.id)
+        creator_slack_user_id = _creator_slack_user_id(slack)
+    except Exception as error:
+        # A timeout does not show that the creator is missing from Slack, so it is raised
+        # only if no workspace admin can take the message instead.
+        logger.warning("slack_app_missing_scopes_creator_lookup_failed", integration_id=integration.id)
+        lookup_error = error
+    else:
+        if creator_slack_user_id:
+            return creator_slack_user_id
+
+    candidates = (
+        SlackUserProfileCache.objects.filter(Q(is_owner=True) | Q(is_admin=True), integration_id=integration.id)
+        .filter(is_bot=False)
+        .order_by("-is_owner", "created_at")
+        .values_list("slack_user_id", flat=True)[:MISSING_SCOPES_ADMIN_CANDIDATES_CHECKED]
+    )
+    for candidate in candidates:
+        if _is_current_workspace_admin(slack, candidate):
+            return candidate
+    if lookup_error is not None:
+        raise lookup_error
+    return None
+
+
+def _creator_slack_user_id(slack: SlackIntegration) -> str | None:
+    integration = slack.integration
+    creator = integration.created_by
+    if creator is None or not creator.is_active or not creator.email:
         return None
+    still_a_member = OrganizationMembership.objects.filter(
+        organization_id=integration.team.organization_id, user_id=creator.id
+    ).exists()
+    if not still_a_member:
+        return None
+    return lookup_slack_user_id_by_email(slack, integration, creator.email)
+
+
+def _is_current_workspace_admin(slack: SlackIntegration, slack_user_id: str) -> bool:
+    # The cached role flags are only as new as the last lookup, so the role is read again
+    # through the same freshness window that every other profile read uses.
+    user = get_slack_user_info(slack, slack.integration, slack_user_id).get("user")
+    if not isinstance(user, dict) or user.get("deleted") or user.get("is_bot"):
+        return False
+    return bool(user.get("is_owner") or user.get("is_admin"))
 
 
 def notify_admin_of_missing_scopes(
@@ -218,12 +251,17 @@ def notify_admin_of_missing_scopes(
 ) -> bool:
     """Send the admin a direct message about an unanswered mention. Returns whether it was sent.
 
-    A failed post releases the interval, so the next unanswered mention tries again. No admin to
-    tell keeps it, so the lookup runs once per interval instead of on every mention.
+    A failed lookup or post releases the interval, so the next unanswered mention tries again. No
+    admin to tell keeps it, so the lookup runs once per interval instead of on every mention.
     An admin who is the person that mentioned PostHog already has the notice, so they get no second one.
     """
     integration = slack.integration
-    admin_slack_user_id = missing_scopes_admin_slack_user_id(slack)
+    try:
+        admin_slack_user_id = missing_scopes_admin_slack_user_id(slack)
+    except Exception:
+        logger.warning("slack_app_missing_scopes_admin_lookup_failed", integration_id=integration.id, exc_info=True)
+        cache.delete(missing_scopes_admin_notice_key(integration.id))
+        return False
     if admin_slack_user_id is None:
         logger.warning("slack_app_missing_scopes_admin_not_found", integration_id=integration.id)
         return False
