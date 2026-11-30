@@ -689,6 +689,14 @@ class TestConnectDialsTheValidatedAddress:
                 None,
             ),
             (
+                "unreachable_address_falls_over_freetds_1_5",
+                pymssql.OperationalError(
+                    20009, b"Unable to connect: TDS server is unavailable or does not exist (52.1.2.3)"
+                ),
+                ["52.1.2.3", "52.1.2.4"],
+                None,
+            ),
+            (
                 "login_failure_stops",
                 pymssql.OperationalError(18456, b"Login failed for user 'u'."),
                 ["52.1.2.3"],
@@ -811,6 +819,21 @@ class TestMSSQLSourceNonRetryableErrors:
 
         non_retryable = MSSQLSource().get_non_retryable_errors()
         assert any(pattern in str(exc_info.value) for pattern in non_retryable.keys())
+
+    @pytest.mark.parametrize(
+        "error_msg",
+        [
+            "DB-Lib error message 20009, severity 9:\nUnable to connect: Adaptive Server is unavailable or "
+            "does not exist (db.example.com)\nNet-Lib error during Connection refused (111)",
+            "DB-Lib error message 20009, severity 9:\nUnable to connect: TDS server is unavailable or "
+            "does not exist (db.example.com)\nNet-Lib error during Connection refused (111)",
+            "DB-Lib error message 20002, severity 9:\nAdaptive Server connection failed (db.example.com)",
+            "DB-Lib error message 20002, severity 9:\nTDS server connection failed (db.example.com)",
+        ],
+        ids=["unreachable", "unreachable_freetds_1_5", "connection_failed", "connection_failed_freetds_1_5"],
+    )
+    def test_connect_failures_skip_schema_discovery_in_every_freetds_wording(self, error_msg):
+        assert error_message_matches(error_msg, {**Any_Source_Errors, **MSSQLSource().get_non_retryable_errors()})
 
 
 class TestMSSQLSourceRetryableErrors:
@@ -951,7 +974,8 @@ class TestMSSQLSourceValidateCredentials:
         assert error == _LOCK_TIMEOUT_VALIDATION_ERROR
         capture.assert_not_called()
 
-    def test_adaptive_server_connection_failed_names_likely_causes_without_capturing(self, source, mocker):
+    @pytest.mark.parametrize("server_name", ["Adaptive Server", "TDS server"], ids=["freetds_1_4", "freetds_1_5"])
+    def test_server_connection_failed_names_likely_causes_without_capturing(self, source, mocker, server_name):
         capture = mocker.patch(
             "products.warehouse_sources.backend.temporal.data_imports.sources.mssql.source.capture_exception"
         )
@@ -960,8 +984,8 @@ class TestMSSQLSourceValidateCredentials:
         # FreeTDS reports as both an EOF and a generic "connection failed".
         dropped_connection_error = pymssql.OperationalError(
             20017,
-            b"DB-Lib error message 20017, severity 9:\nUnexpected EOF from the server (127.0.0.1)\n"
-            b"DB-Lib error message 20002, severity 9:\nAdaptive Server connection failed (127.0.0.1)\n",
+            "DB-Lib error message 20017, severity 9:\nUnexpected EOF from the server (127.0.0.1)\n"
+            f"DB-Lib error message 20002, severity 9:\n{server_name} connection failed (127.0.0.1)\n".encode(),
         )
         mocker.patch.object(source, "get_schemas", side_effect=dropped_connection_error)
 
@@ -998,6 +1022,11 @@ class TestMSSQLSourceValidateCredentials:
                 ("host and port", "firewall"),
             ),
             (
+                "DB-Lib error message 20009, severity 9:\nUnable to connect: TDS server is "
+                "unavailable or does not exist (db.example.com)",
+                ("host and port", "firewall"),
+            ),
+            (
                 "DB-Lib error message 20003, severity 6:\nAdaptive Server connection timed out",
                 ("public internet", "firewall", "SSH tunnel"),
             ),
@@ -1014,6 +1043,7 @@ class TestMSSQLSourceValidateCredentials:
         for fragment in expected_guidance:
             assert fragment in error
         assert "Adaptive Server" not in error
+        assert "TDS server" not in error
 
 
 class TestRetryOnTransientConnectionError:
