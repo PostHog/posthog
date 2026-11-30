@@ -208,6 +208,35 @@ describe('runningTimeLogic', () => {
         })
     })
 
+    describe('effect', () => {
+        it.each([
+            {
+                name: 'the running time settings win over parameters',
+                changes: {
+                    running_time_calculation: { minimum_detectable_effect: 12 },
+                    parameters: { minimum_detectable_effect: 10 },
+                },
+                expected: 12,
+            },
+            {
+                name: 'parameters, which the API still accepts, come before the default',
+                changes: { parameters: { minimum_detectable_effect: 10 } },
+                expected: 10,
+            },
+        ])('$name', async ({ changes, expected }) => {
+            runningTimeTargetMock.mockResolvedValue({
+                recommended_sample_size: 2000,
+                minimum_detectable_effect: expected,
+            })
+            experimentLogicInstance.actions.setExperiment({ ...experiment, ...changes } as Experiment)
+
+            logic = runningTimeLogic({ experiment })
+            logic.mount()
+
+            expect(logic.values.config.mde).toEqual(expected)
+        })
+    })
+
     describe('automatic target', () => {
         it('rescales the target for an edited effect without asking the backend', async () => {
             runningTimeTargetMock.mockResolvedValue({ recommended_sample_size: 2000, minimum_detectable_effect: 30 })

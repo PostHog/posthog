@@ -353,9 +353,12 @@ def _confidence_level(calculation_config: MetricCalculationConfig) -> float:
 
 
 def planned_minimum_detectable_effect(experiment: Experiment, team_config: TeamExperimentsConfig) -> float:
-    planned = _running_time_calculation(experiment).get("minimum_detectable_effect")
-    if isinstance(planned, int | float) and not isinstance(planned, bool) and planned > 0:
-        return float(planned)
+    # `parameters` held the effect before `running_time_calculation` did, and the API still accepts it there. The
+    # running time settings of the page read the same keys in the same order (`runningTimeLogic.ts`).
+    for source in (_running_time_calculation(experiment), _parameters(experiment)):
+        planned = source.get("minimum_detectable_effect")
+        if isinstance(planned, int | float) and not isinstance(planned, bool) and planned > 0:
+            return float(planned)
     return float(team_config.default_minimum_detectable_effect or PRODUCT_DEFAULT_MINIMUM_DETECTABLE_EFFECT)
 
 
@@ -379,6 +382,10 @@ def _saved_sample_size(experiment: Experiment) -> int | None:
 
 def _running_time_calculation(experiment: Experiment) -> dict:
     return experiment.running_time_calculation if isinstance(experiment.running_time_calculation, dict) else {}
+
+
+def _parameters(experiment: Experiment) -> dict:
+    return experiment.parameters if isinstance(experiment.parameters, dict) else {}
 
 
 def _comparison_variance(
