@@ -544,23 +544,24 @@ class TestMetricsAlertEvaluation(APIBaseTest):
         assert [group.firing_episode for group in lost.groups] == [fired.groups[0].firing_episode]
         assert [dict(delivery.incident_actions) for delivery in lost_batch.deliveries] == [{}]
 
-        # A broken configuration reads every group as BROKEN while its stored state stays no_data.
+        # An errored configuration reads every group as ERRORED while its stored state stays no_data.
         # Each check below starts from that read, so it runs failed_without_data and failed_while_firing.
         self._next_check(lost)
         with team_scope(self.team.id):
-            platform_testing.set_check_status(self.configuration_id, PlatformAlertCheckStatus.BROKEN)
+            platform_testing.set_check_status(self.configuration_id, PlatformAlertCheckStatus.ERRORED)
         self.checkpoint.return_value = self.due_at
         still_lost = self._evaluate()
         assert still_lost.groups == ()
 
         self._next_check(still_lost)
         with team_scope(self.team.id):
-            platform_testing.set_check_status(self.configuration_id, PlatformAlertCheckStatus.BROKEN)
+            platform_testing.set_check_status(self.configuration_id, PlatformAlertCheckStatus.ERRORED)
         self.checkpoint.return_value = self.due_at
         self.snuffle.return_value = _response(200, _vector(({"group": "a"}, "10")))
         returned_batch = self._evaluate_batch()
         (returned,) = returned_batch.outcomes
-        assert self._kinds(returned) == {"a": AlertEventKind.RESOLVED}
+        # An errored group recovers without a resolve notification, but its firing still ends.
+        assert [(group.new_state, group.kind) for group in returned.groups] == [("not_firing", AlertEventKind.CHECK)]
         assert [dict(delivery.incident_actions) for delivery in returned_batch.deliveries] == [
             {returned.groups[0].grouping_key: IncidentAction.RESOLVE}
         ]
