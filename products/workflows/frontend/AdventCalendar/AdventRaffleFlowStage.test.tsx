@@ -109,9 +109,11 @@ describe('AdventRaffleFlowStage', () => {
         act(() => fireEvent.click(door(day)))
         await advance(100)
 
-        expect(!!within(screen.getByRole('dialog')).queryByText(/Open each door on its day to collect one\./)).toBe(
-            hasNotice
-        )
+        expect(
+            !!within(screen.getByRole('dialog')).queryByText(
+                'This door adds no raffle ticket. Open each door on its day to collect one.'
+            )
+        ).toBe(hasNotice)
     })
 
     it('opens door 24 into the present with the heart hoggy, then its card once the opening has played', async () => {

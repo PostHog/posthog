@@ -372,21 +372,43 @@ describe('adventCalendarLogic', () => {
         expect(logic.values.missedTicketDays).toEqual(missedTicketDays)
     })
 
-    it.each<[string, Date, number, number, number[], number[]]>([
-        ['an on-time open still in flight after midnight', new Date(2026, 11, 3, 23, 59, 30), 0, 60_000, [1, 2, 3], []],
-        ['a late open of a door another device opened on its day', new Date(2026, 11, 4, 9, 0), 0, 100, [1, 2, 3], []],
-        ['a late open the server gives no ticket', new Date(2026, 11, 4, 9, 0), 0, 100, [1, 2], [3]],
+    it.each<[string, Date, number, number, number[], Reply, number[], number[]]>([
+        [
+            'an on-time open still in flight after midnight',
+            new Date(2026, 11, 3, 23, 59, 30),
+            0,
+            60_000,
+            [1, 2, 3],
+            200,
+            [3],
+            [],
+        ],
+        [
+            'a late open of a door another device opened on its day',
+            new Date(2026, 11, 5, 9, 0),
+            0,
+            100,
+            [1, 2, 3],
+            200,
+            [3],
+            [],
+        ],
+        ['a late open the server gives no ticket', new Date(2026, 11, 5, 9, 0), 0, 100, [1, 2], 200, [3], [3]],
+        ['a late open the server refuses', new Date(2026, 11, 5, 9, 0), 0, 100, [1, 2], 403, [3], [3]],
+        ['two late opens in flight at once', new Date(2026, 11, 5, 9, 0), 0, 100, [1, 2], 200, [3, 4], [3, 4]],
         [
             'a late open just after midnight, before the clock ticks',
             new Date(2026, 11, 3, 23, 59, 50),
             20_000,
             100,
             [1, 2],
+            200,
+            [3],
             [3],
         ],
     ])(
-        'marks no door while the open is in flight, then follows the reply, for %s',
-        async (_, mountAt, waitMs, heldMs, serverDays, settled) => {
+        'marks no door while its open is in flight, then follows the reply, for %s',
+        async (_, mountAt, waitMs, heldMs, serverDays, openReply, days, settled) => {
             jest.setSystemTime(mountAt)
             window.localStorage.setItem(KEY, JSON.stringify({ [UUID]: { opened: [1, 2], answers: { 2: 'james' } } }))
             useMocks(calendarApi({ ticketDays: [1, 2], lateOpens: true }).mocks)
@@ -394,19 +416,22 @@ describe('adventCalendarLogic', () => {
             await jest.advanceTimersByTimeAsync(waitMs)
             let release: () => void = () => {}
             const openHeld = new Promise<void>((resolve) => (release = resolve))
-            useMocks(calendarApi({ ticketDays: serverDays, lateOpens: true, openHeld }).mocks)
+            useMocks(calendarApi({ ticketDays: serverDays, lateOpens: true, open: openReply, openHeld }).mocks)
 
-            logic.actions.activateDoor('door-3-upper')
+            for (const day of days) {
+                logic.actions.activateDoor(`door-${day}-upper`)
+                logic.actions.finishReveal()
+            }
             await jest.advanceTimersByTimeAsync(heldMs)
             const inFlight = logic.values.missedTicketDays
             release()
             await jest.advanceTimersByTimeAsync(100)
 
             expect({
-                door: doorOf(logic, 'door-3-upper')?.status,
+                doors: days.map((day) => doorOf(logic, `door-${day}-upper`)?.status),
                 inFlight,
                 settled: logic.values.missedTicketDays,
-            }).toEqual({ door: 'open', inFlight: [], settled })
+            }).toEqual({ doors: days.map(() => 'open'), inFlight: [], settled })
         }
     )
 
