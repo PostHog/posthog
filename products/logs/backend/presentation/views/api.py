@@ -1636,12 +1636,17 @@ class LogsViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet):
 
     @staticmethod
     def _run_capped_aggregate(
-        runner: CountQueryRunner | CountRangesQueryRunner | ImpactQueryRunner | LogFacetValuesQueryRunner,
+        runner: CountQueryRunner
+        | CountRangesQueryRunner
+        | ImpactQueryRunner
+        | LogFacetValuesQueryRunner
+        | LogsGroupByQueryRunner,
         request: Request,
+        execution_mode: ExecutionMode = ExecutionMode.CALCULATE_BLOCKING_ALWAYS,
     ) -> LogsQueryResponse | CachedLogsQueryResponse:
         try:
             response = runner.run(
-                ExecutionMode.CALCULATE_BLOCKING_ALWAYS,
+                execution_mode,
                 analytics_props=get_request_analytics_properties(request),
             )
         except CHQueryErrorTooManyBytes as error:
@@ -2178,11 +2183,7 @@ class LogsViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet):
         except (ValueError, TypeError) as e:
             return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
-        response = runner.run(
-            ExecutionMode.RECENT_CACHE_CALCULATE_BLOCKING_IF_STALE,
-            analytics_props=get_request_analytics_properties(request),
-        )
-        assert isinstance(response, LogsQueryResponse | CachedLogsQueryResponse)
+        response = self._run_capped_aggregate(runner, request, ExecutionMode.RECENT_CACHE_CALCULATE_BLOCKING_IF_STALE)
 
         results = response.results if isinstance(response.results, dict) else {}
         report_user_action(

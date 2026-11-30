@@ -21,6 +21,7 @@ from posthog.models.utils import hash_key_value
 
 from products.logs.backend.count_query_runner import CountQueryRunner
 from products.logs.backend.count_ranges_query_runner import CountRangesQueryRunner
+from products.logs.backend.group_by_query_runner import LogsGroupByQueryRunner
 from products.logs.backend.impact_query_runner import ImpactQueryRunner
 from products.logs.backend.log_facet_values_query_runner import LogFacetValuesQueryRunner
 from products.logs.backend.presentation.views.api import LOGS_READ_CAP_USER_MESSAGE
@@ -112,6 +113,7 @@ class TestCountApi(ClickhouseTestMixin, APIBaseTest):
             ("count_ranges", "count-ranges", CountRangesQueryRunner, {}),
             ("impact", "impact", ImpactQueryRunner, {}),
             ("facet_values", "facet_values", LogFacetValuesQueryRunner, {"facetField": "severity_text"}),
+            ("group_by", "group-by", LogsGroupByQueryRunner, {"groupBy": "service_name"}),
         ]
     )
     @time_machine.travel("2025-12-18T12:00:00Z", tick=False)
