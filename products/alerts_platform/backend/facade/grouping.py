@@ -264,8 +264,9 @@ def _decided_nothing(outcome: AlertCheckOutcome) -> bool:
 
 
 def _stayed_in_no_data(snapshot: AlertSnapshot, outcome: AlertCheckOutcome) -> bool:
+    # A failed check does not write instance state, so a group that read ERRORED still holds no_data.
     return (
-        snapshot.state == AlertState.NO_DATA
+        (snapshot.state == AlertState.NO_DATA or snapshot.failed_without_data)
         and outcome.new_state == AlertState.NO_DATA
         and outcome.notification == NotificationAction.NONE
         and outcome.muted_notification == NotificationAction.NONE

@@ -544,12 +544,26 @@ class TestMetricsAlertEvaluation(APIBaseTest):
         assert [group.firing_episode for group in lost.groups] == [fired.groups[0].firing_episode]
         assert [dict(delivery.incident_actions) for delivery in lost_batch.deliveries] == [{}]
 
+        # Each return follows a failed check, because a failed check reads the group as errored.
         self._next_check(lost)
         self.checkpoint.return_value = self.due_at
+        self.snuffle.return_value = _response(400, {"status": "error", "error": "parse error"})
+        failed = self._evaluate()
+        assert failed.failure is not None
+
+        self._next_check(failed)
+        self.checkpoint.return_value = self.due_at
+        self.snuffle.return_value = _response(200, _vector())
         still_lost = self._evaluate()
-        assert self._kinds(still_lost) == {}
+        assert still_lost.groups == ()
 
         self._next_check(still_lost)
+        self.checkpoint.return_value = self.due_at
+        self.snuffle.return_value = _response(400, {"status": "error", "error": "parse error"})
+        failed_again = self._evaluate()
+        assert failed_again.failure is not None
+
+        self._next_check(failed_again)
         self.checkpoint.return_value = self.due_at
         self.snuffle.return_value = _response(200, _vector(({"group": "a"}, "10")))
         returned_batch = self._evaluate_batch()
