@@ -24,11 +24,15 @@ import type {
     GapActionApi,
     GapTopicActionApi,
     GapTopicActionResultApi,
+    KnowledgeAccessApi,
     KnowledgeAvailabilityApi,
     KnowledgeDocumentWindowApi,
     KnowledgeGapSuggestionApi,
+    KnowledgeKeyApi,
+    KnowledgeKeyCreateApi,
     KnowledgeLibraryApi,
     KnowledgeLibraryCreateApi,
+    KnowledgeSearchRequestApi,
     KnowledgeSearchResultApi,
     KnowledgeSourceApi,
     KnowledgeUsageApi,
@@ -66,6 +70,24 @@ type NonReadonly<T> = [T] extends [UnionToIntersection<T>]
           [P in keyof Writable<T>]: T[P] extends object ? NonReadonly<NonNullable<T[P]>> : T[P]
       }
     : DistributeReadOnlyOverUnions<T>
+
+export const getBusinessKnowledgeAccessRetrieveUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/business_knowledge/access/`
+}
+
+/**
+ * The project and, for a project secret API key limited to a library, the library the caller reads. A project secret API key can call this with `@current` as the project ID to learn its own project.
+ * @summary Get what the caller can read
+ */
+export const businessKnowledgeAccessRetrieve = async (
+    projectId: string,
+    options?: RequestInit
+): Promise<KnowledgeAccessApi> => {
+    return apiMutator<KnowledgeAccessApi>(getBusinessKnowledgeAccessRetrieveUrl(projectId), {
+        ...options,
+        method: 'GET',
+    })
+}
 
 export const getBusinessKnowledgeDocumentsWindowListUrl = (
     projectId: string,
@@ -136,6 +158,27 @@ export const businessKnowledgeDocumentsSearchList = async (
     return apiMutator<KnowledgeSearchResultApi[]>(getBusinessKnowledgeDocumentsSearchListUrl(projectId, params), {
         ...options,
         method: 'GET',
+    })
+}
+
+export const getBusinessKnowledgeDocumentsSearchCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/business_knowledge/documents/search/`
+}
+
+/**
+ * The same search as the GET form. The query travels in the request body, so it does not appear in request URLs or in the logs that record them.
+ * @summary Search business knowledge with the query in the request body
+ */
+export const businessKnowledgeDocumentsSearchCreate = async (
+    projectId: string,
+    knowledgeSearchRequestApi: KnowledgeSearchRequestApi,
+    options?: RequestInit
+): Promise<KnowledgeSearchResultApi[]> => {
+    return apiMutator<KnowledgeSearchResultApi[]>(getBusinessKnowledgeDocumentsSearchCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(knowledgeSearchRequestApi),
     })
 }
 
@@ -269,6 +312,45 @@ export const businessKnowledgeGapSuggestionsDismissTopicCreate = async (
     })
 }
 
+export const getBusinessKnowledgeKeysListUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/business_knowledge/keys/`
+}
+
+/**
+ * Project secret API keys in this project with the business_knowledge:read scope, newest first, and the library each one is limited to.
+ * @summary List the keys that read business knowledge
+ */
+export const businessKnowledgeKeysList = async (
+    projectId: string,
+    options?: RequestInit
+): Promise<KnowledgeKeyApi[]> => {
+    return apiMutator<KnowledgeKeyApi[]>(getBusinessKnowledgeKeysListUrl(projectId), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getBusinessKnowledgeKeysCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/business_knowledge/keys/`
+}
+
+/**
+ * Creates a project secret API key with the business_knowledge:read scope. The key reads one library, or all business knowledge in the project when library_id is null. The response is the only place the key value appears. Delete or roll the key through the project secret API keys endpoint.
+ * @summary Create a key that reads business knowledge
+ */
+export const businessKnowledgeKeysCreate = async (
+    projectId: string,
+    knowledgeKeyCreateApi: KnowledgeKeyCreateApi,
+    options?: RequestInit
+): Promise<KnowledgeKeyApi> => {
+    return apiMutator<KnowledgeKeyApi>(getBusinessKnowledgeKeysCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(knowledgeKeyCreateApi),
+    })
+}
+
 export const getBusinessKnowledgeLearningBackfillCreateUrl = (projectId: string) => {
     return `/api/projects/${projectId}/business_knowledge/learning_backfill/`
 }
@@ -349,7 +431,7 @@ export const getBusinessKnowledgeLibrariesPartialUpdateUrl = (projectId: string,
 
 /**
  * Send only the fields you want to change. `source_ids` replaces every source in the library. `repos` replaces this environment's repositories and leaves repositories that only another environment allows.
- * @summary Rename a library or replace its sources and repositories
+ * @summary Rename a library, replace its sources and repositories, or choose whether learned sources join it
  */
 export const businessKnowledgeLibrariesPartialUpdate = async (
     projectId: string,
@@ -925,7 +1007,7 @@ export const getBusinessKnowledgeSourcesUsageRetrieveUrl = (
 }
 
 /**
- * How much support agent runs cited the project's knowledge sources over a period.
+ * Usage of the project's knowledge over a period: chunks ingested, searches, and how often support agent runs cited the sources.
  */
 export const businessKnowledgeSourcesUsageRetrieve = async (
     projectId: string,

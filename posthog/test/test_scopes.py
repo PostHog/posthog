@@ -5,7 +5,7 @@ from django.test import SimpleTestCase
 
 from parameterized import parameterized
 
-from posthog.scopes.catalog import API_SCOPE_ACTIONS, API_SCOPE_OBJECTS
+from posthog.scopes.catalog import API_SCOPE_ACTIONS, API_SCOPE_OBJECTS, translate_renamed_scopes
 from posthog.scopes.ceilings import (
     MIN_SCOPES_BEFORE_TRUNCATION,
     clamp_scopes_to_ceiling,
@@ -385,6 +385,19 @@ class TestNarrowScopesToCeiling(SimpleTestCase):
                 ["@default", "llm_gateway:read"],
                 ["llm_gateway:read", "query:read"],
             ),
+            # A token stored before the code review rename refreshes under the new names.
+            (
+                "renamed_token_scope_meets_new_ceiling",
+                ["stamphog:read"],
+                ["code_review_approval:read"],
+                ["code_review_approval:read"],
+            ),
+            (
+                "token_holding_both_names_keeps_one",
+                ["stamphog:read", "code_review_approval:read"],
+                ["stamphog:read", "code_review_approval:read"],
+                ["code_review_approval:read"],
+            ),
         ]
     )
     def test_resolution(self, _name: str, requested: list[str], app_scopes: list[str], expected: list[str]) -> None:
@@ -437,9 +450,11 @@ class TestClampScopesToCeiling(SimpleTestCase):
 
     def test_wildcard_under_empty_ceiling_gated_by_flag(self) -> None:
         # Narrowing `*` under an empty ceiling would strip the legacy client's full access,
-        # so it is kept verbatim where the caller grandfathers it and dropped where it doesn't.
+        # so it is kept verbatim where the caller grandfathers it and expands to the default where it doesn't.
         assert clamp_scopes_to_ceiling(["*"], [], allow_wildcard_under_empty_ceiling=True) == ["*"]
-        assert clamp_scopes_to_ceiling(["*"], [], allow_wildcard_under_empty_ceiling=False) == []
+
+        narrowed = clamp_scopes_to_ceiling(["openid", "*"], [], allow_wildcard_under_empty_ceiling=False)
+        assert narrowed == sorted(UNPRIVILEGED_SCOPES | {"openid"})
 
     def test_never_grants_outside_the_ceiling(self) -> None:
         # The ceiling stays the sole authority on what a token may hold: clamping may only
@@ -454,6 +469,27 @@ class TestClampScopesToCeiling(SimpleTestCase):
         for requested, app_scopes in cases:
             clamped = clamp_scopes_to_ceiling(requested, app_scopes, allow_wildcard_under_empty_ceiling=True)
             assert scopes_within_ceiling(clamped, app_scopes, allow_wildcard_under_empty_ceiling=True)
+
+
+class TestTranslateRenamedScopes(SimpleTestCase):
+    @parameterized.expand(
+        [
+            # Shipped desktop builds still request the old object names.
+            (
+                "renamed_objects_translate_to_new_names",
+                ["query:read", "review_hog:write", "stamphog:read"],
+                ["query:read", "code_review:write", "code_review_approval:read"],
+            ),
+            (
+                "both_names_collapse_to_one",
+                ["stamphog:read", "code_review_approval:read"],
+                ["code_review_approval:read"],
+            ),
+            ("bare_old_object_name_is_not_a_scope", ["stamphog", "*"], ["stamphog", "*"]),
+        ]
+    )
+    def test_translation(self, _name: str, given: list[str], expected: list[str]) -> None:
+        assert translate_renamed_scopes(given) == expected
 
 
 def _real_scopes(count: int) -> list[str]:
@@ -522,6 +558,13 @@ class TestFilterSelfRegisteredCeiling(SimpleTestCase):
             ("introspection_is_not_an_identity_scope", ["introspection"], []),
             ("nothing_grantable", ["llm_gateway:read", "garbage"], []),
             ("empty_in_empty_out", [], []),
+            # CIMD and DCR metadata written before the code review rename keeps code review access.
+            (
+                "renamed_scopes_translated",
+                ["stamphog:read", "insight:read"],
+                ["code_review_approval:read", "insight:read"],
+            ),
+            ("only_renamed_scopes", ["review_hog:read", "review_hog:write"], ["code_review:read", "code_review:write"]),
         ]
     )
     def test_resolution(self, _name: str, given: list[str], expected: list[str]) -> None:

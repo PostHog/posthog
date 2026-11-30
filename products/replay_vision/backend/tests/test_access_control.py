@@ -18,8 +18,12 @@ from products.exports.backend.models.exported_asset import ExportedAsset
 from products.replay_vision.backend.models.replay_observation import ReplayObservation
 from products.replay_vision.backend.models.replay_observation_media import ReplayObservationMedia
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerType
-from products.replay_vision.backend.tests.helpers import create_experiment, snapshot_for, update_experiment
-from products.replay_vision.backend.tests.test_api import _VisionAPITestCase
+from products.replay_vision.backend.tests.helpers import (
+    _VisionAPITestCase,
+    create_experiment,
+    snapshot_for,
+    update_experiment,
+)
 
 
 class _AccessControlTestCase(_VisionAPITestCase):
@@ -132,8 +136,8 @@ class TestReplayScannerAccessControl(_AccessControlTestCase):
         )
         self.assertEqual(allowed.status_code, 200, allowed.json())
 
-    @patch("products.replay_vision.backend.api.trigger.sync_connect")
-    @patch("products.replay_vision.backend.api.trigger.async_to_sync")
+    @patch("products.replay_vision.backend.scan_trigger.sync_connect")
+    @patch("products.replay_vision.backend.scan_trigger.async_to_sync")
     def test_bulk_observe_requires_replay_scanner_editor_level(
         self, mock_async_to_sync: MagicMock, mock_sync_connect: MagicMock
     ) -> None:
@@ -154,8 +158,8 @@ class TestReplayScannerAccessControl(_AccessControlTestCase):
         allowed = self.client.post(bulk_url, data={"session_ids": ["s1"]}, format="json")
         self.assertEqual(allowed.status_code, 202, allowed.json())
 
-    @patch("products.replay_vision.backend.api.trigger.sync_connect")
-    @patch("products.replay_vision.backend.api.trigger.async_to_sync")
+    @patch("products.replay_vision.backend.scan_trigger.sync_connect")
+    @patch("products.replay_vision.backend.scan_trigger.async_to_sync")
     def test_inline_scan_requires_resource_level_editor(
         self, mock_async_to_sync: MagicMock, mock_sync_connect: MagicMock
     ) -> None:
@@ -178,6 +182,57 @@ class TestReplayScannerAccessControl(_AccessControlTestCase):
 
         self._set_resource_default("replay_scanner", "editor")
         self.assertEqual(self.client.post(inline_url, data=body, format="json").status_code, 202)
+
+    @parameterized.expand(
+        [
+            ("create", "session_recording", "post", "", "Configuring a Replay Vision scanner"),
+            ("observe", "session_recording", "post", "{id}/observe/", "Triggering an on-demand observation"),
+            ("impact", "session_recording", "get", "{id}/impact/", "Reading scanner impact"),
+            ("estimate", "session_recording", "post", "estimate/", "Estimating scanner volume"),
+            ("highlight_feed", "session_recording", "get", "highlight_feed/", "Reading replay observations"),
+            ("self_driving_stats", "task", "get", "{id}/self_driving_stats/", "Reading self-driving stats"),
+            ("affected_cohort", "cohort", "post", "{id}/affected_cohort/", "Saving an affected cohort requires cohort"),
+            (
+                "create_dashboard",
+                "dashboard",
+                "post",
+                "{id}/create_dashboard/",
+                "Creating a scanner dashboard requires dashboard",
+            ),
+        ]
+    )
+    def test_actions_deny_a_member_without_the_resource_they_expose(
+        self, _name: str, resource: str, method: str, path: str, detail: str
+    ) -> None:
+        scanner = self._create_scanner()
+        self._set_resource_default(resource, "none")
+        self.client.force_login(self.other_user)
+
+        resp = getattr(self.client, method)(f"{self.scanners_url}{path.format(id=scanner.id)}", {}, format="json")
+
+        self.assertEqual(resp.status_code, 403, resp.json())
+        self.assertIn(detail, resp.json()["detail"])
+
+    @parameterized.expand([("session",), ("personal_api_key",)])
+    def test_every_principal_of_the_viewset_gets_its_own_access(self, principal: str) -> None:
+        self._create_scanner(name="visible")
+        hidden = self._create_scanner(name="hidden")
+        self._grant_object_access(self.other_user, "replay_scanner", str(hidden.id), "none")
+        if principal == "session":
+            self.client.force_login(self.other_user)
+        else:
+            key = self._personal_api_key(self.other_user, ["replay_scanner:read", "session_recording:read"])
+            self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {key}")
+
+        stats = self.client.get(f"{self.scanners_url}stats/")
+        self.assertEqual(stats.status_code, 200, stats.json())
+        self.assertEqual(stats.json()["total"], 1)
+        allowed = self.client.get(f"{self.scanners_url}highlight_feed/")
+        self.assertEqual(allowed.status_code, 200, allowed.json())
+
+        self._set_resource_default("session_recording", "none")
+        denied = self.client.get(f"{self.scanners_url}highlight_feed/")
+        self.assertEqual(denied.status_code, 403, denied.json())
 
     def test_estimate_treats_denied_scanner_as_not_found(self) -> None:
         # A scanner_id the caller can't view must be rejected the same way as one that doesn't exist —
@@ -577,6 +632,31 @@ class TestReplayScannerAccessControl(_AccessControlTestCase):
         dock_resp = self.client.get(f"{dock_url}?session_id=restricted-sess")
         self.assertEqual(dock_resp.status_code, 200, dock_resp.json())
         self.assertEqual(dock_resp.json()["results"], [])
+
+    def test_a_snapshot_whose_stores_name_two_experiments_needs_both_readable(self) -> None:
+        # The three stores can disagree on a row the mirror has not caught up with.
+        readable = create_experiment(self.team, "readable-flag")
+        restricted = create_experiment(self.team, "restricted-flag")
+        self._set_resource_default("replay_scanner", "editor")
+        self._set_resource_default("session_recording", "editor")
+        self._set_resource_default("experiment", "none")
+        self._grant_object_access(self.other_user, "experiment", str(readable.id), "editor")
+        self._grant_object_access(self.other_user, "experiment", str(restricted.id), "none")
+
+        # The scanner itself watches the readable experiment, so the scanner-level gate admits it.
+        # Only its frozen snapshot disagrees, which is what the row-level gate has to catch.
+        scanner = self._create_scanner(name="disagreeing", experiment_targeting={"experiment_id": readable.id})
+        snapshot = {
+            **snapshot_for(scanner),
+            "scope": {"kind": "experiment", "experiment_id": readable.id},
+            "experiment_targeting": {"experiment_id": restricted.id},
+        }
+        ReplayObservation.objects.create(scanner=scanner, session_id="disagreeing-sess", scanner_snapshot=snapshot)
+
+        self.client.force_login(self.other_user)
+        resp = self.client.get(self.observations_url(str(scanner.id)))
+        self.assertEqual(resp.status_code, 200, resp.json())
+        self.assertEqual(resp.json()["results"], [])
 
     def test_dock_experiment_access_check_does_not_scale_per_scanner(self) -> None:
         # The dock's readable-scanner filter must batch the experiment-access lookup, not run one
