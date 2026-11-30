@@ -433,17 +433,17 @@ class TestBotIPClassification:
         assert result.name == "if"
         # The unmatched-UA branch is now the IP lookup, itself defaulting to the constant
         fallback = result.args[1]
-        assert isinstance(fallback, ast.Call)
-        assert fallback.name == "if"
-        ip_default = fallback.args[1]
+        assert isinstance(fallback, ast.ArrayAccess)
+        assert isinstance(fallback.array, ast.Array)
+        ip_default = fallback.array.exprs[-1]
         assert isinstance(ip_default, ast.Constant)
         assert ip_default.value == expected_default
-        # IP definition index is a multiIf over the per-definition range matches
-        ip_index_comparison = fallback.args[0]
-        assert isinstance(ip_index_comparison, ast.CompareOperation)
-        assert isinstance(ip_index_comparison.left, ast.Call)
-        assert ip_index_comparison.left.name == "multiIf"
-        assert len(ip_index_comparison.left.args) == 2 * len(BOT_IP_DEFINITIONS) + 1
+        assert len(fallback.array.exprs) == len(BOT_IP_DEFINITIONS) + 1
+        # IP definition index is the least of the per-prefix-length network lookups
+        ip_index = fallback.property
+        assert isinstance(ip_index, ast.Call)
+        assert ip_index.name == "least"
+        assert all(isinstance(lookup, ast.Call) and lookup.name == "transform" for lookup in ip_index.args)
 
 
 class TestBotIPDefinitionsDataStructure:

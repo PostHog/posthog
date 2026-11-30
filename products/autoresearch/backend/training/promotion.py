@@ -54,8 +54,9 @@ from products.notebooks.backend.facade import api as notebooks_facade
 
 logger = structlog.get_logger(__name__)
 
-# A challenger must beat the current champion's holdout score by at least this margin
-# before it is promoted — guards against thrashing on noise-level differences.
+# A challenger must beat the bar by at least this margin before it is promoted — guards against
+# thrashing on noise-level differences. The bar is the run's baseline iteration when it has one,
+# else the current champion's stored holdout score.
 CHAMPION_PROMOTION_MARGIN = 0.005
 
 # Scoring runs the same queries under the batch query limit. A champion that needs half of that
@@ -86,8 +87,15 @@ def _already_finalized(training_run: AutoresearchTrainingRun) -> dict[str, Any]:
 
 
 def _select_best_iteration(
-    training_run: AutoresearchTrainingRun, best_iteration_id: UUID | None
+    training_run: AutoresearchTrainingRun,
+    best_iteration_id: UUID | None,
+    *,
+    baseline: AutoresearchIteration | None = None,
 ) -> AutoresearchIteration:
+    """
+    The iteration the run promotes or keeps as a challenger. With a baseline, the best other
+    iteration must beat the baseline's score by the margin, or the baseline itself is selected.
+    """
     iterations = AutoresearchIteration.objects.filter(training_run=training_run)
     if best_iteration_id is not None and not iterations.filter(id=best_iteration_id).exists():
         raise PromotionError(f"Iteration {best_iteration_id} not found in this training run.")
@@ -101,7 +109,13 @@ def _select_best_iteration(
     eligible = iterations.filter(status=AutoresearchIteration.Status.KEPT, holdout_score__isnull=False).order_by(
         ranked_by_score, "-iteration_number"
     )
+    if baseline is not None:
+        eligible = eligible.exclude(pk=baseline.pk)
     best = eligible.first()
+    if baseline is not None and (
+        best is None or not _beats_incumbent(best.holdout_score or 0.0, baseline.holdout_score or 0.0)
+    ):
+        best = baseline
     if best is None:
         # A run whose iterations all crashed, were discarded, or went unscored is a failed
         # experiment. Promoting one of them would install it as a live champion at score 0.
@@ -109,7 +123,7 @@ def _select_best_iteration(
 
     if best_iteration_id is not None and best_iteration_id != best.id:
         nominated = eligible.filter(id=best_iteration_id).first()
-        if nominated is not None and nominated.holdout_score == best.holdout_score:
+        if best is not baseline and nominated is not None and nominated.holdout_score == best.holdout_score:
             # Tied at the top score, so the nomination breaks the tie rather than overriding
             # the ranking. The agent knows which of the tied iterations its bundle came from.
             return nominated
@@ -122,6 +136,47 @@ def _select_best_iteration(
             selected_iteration_id=str(best.id),
         )
     return best
+
+
+def _replacement_reason(champion: AutoresearchModel | None) -> str:
+    """The promotion reason when the champion's stored score is no bar and any candidate replaces
+    it, or "" when the candidate has to beat the champion."""
+    if champion is None:
+        return "cold_start"
+    metrics = champion.metrics or {}
+    # A stub champion's score is a fixed placeholder, not a measurement.
+    if metrics.get("stub"):
+        return "replaced_stub"
+    # A champion that cannot score serves nothing. The fit and the scorability check still run,
+    # and roll the candidate back if it cannot score either.
+    if find_unscorable_champion(champion) is not None:
+        return "replaced_unscorable"
+    # A champion trained on T0s at any second has a holdout score from part-day features that
+    # scoring never sees, so the score is inflated and no bar for a model trained on UTC days.
+    if metrics.get("anchor_alignment") != ANCHOR_ALIGNMENT:
+        return "replaced_anchor_change"
+    return ""
+
+
+def needs_baseline(champion: AutoresearchModel | None) -> bool:
+    """Whether a run compares its candidates with this champion's recipe refit on the run's data."""
+    return champion is not None and not _replacement_reason(champion)
+
+
+def _baseline_iteration(
+    iterations: list[AutoresearchIteration], champion: AutoresearchModel
+) -> AutoresearchIteration | None:
+    """The kept, scored iteration that refits the current champion's recipe on this run's data."""
+    return next(
+        (
+            it
+            for it in iterations
+            if it.baseline_of_model_id == champion.pk
+            and it.status == AutoresearchIteration.Status.KEPT
+            and it.holdout_score is not None
+        ),
+        None,
+    )
 
 
 def _build_recipe(iteration: AutoresearchIteration, *, trained_on: date) -> dict[str, Any]:
@@ -179,6 +234,7 @@ def _build_run_summary(
     best: AutoresearchIteration | None,
     iterations: list[AutoresearchIteration],
     promoted: bool,
+    refreshed: bool,
     champion_model_class: str,
     recommended_next: str,
     distillation: str,
@@ -197,7 +253,8 @@ def _build_run_summary(
         "target_event": pipeline.target_event,
         "horizon_days": pipeline.horizon_days,
         "best_holdout_score": best.holdout_score if best else None,
-        "champion_promoted": promoted,
+        "champion_promoted": promoted and not refreshed,
+        "champion_refreshed": refreshed,
         "champion_model_class": champion_model_class,
         "kept_ladder": [_summary_item(it) for it in kept],
         "dead_ends": [_summary_item(it) for it in dead_ends],
@@ -547,6 +604,7 @@ def _roll_back_promotion(
             training_run.summary = {
                 **training_run.summary,
                 "champion_promoted": False,
+                "champion_refreshed": False,
                 "champion_model_class": str((restored.model_recipe or {}).get("model_class", "")) if restored else "",
             }
             training_run.save(update_fields=["summary"])
@@ -598,7 +656,23 @@ def _finalize_under_lock(
         # pipeline with no champion and no retry.
         raise PromotionError("Agent recorded no iterations, so there is nothing to complete.")
 
-    best = _select_best_iteration(training_run, best_iteration_id)
+    # The pipeline lock serializes this promotion with the rollback of an unscorable champion.
+    AutoresearchPipeline.objects.select_for_update(no_key=True).get(pk=pipeline.pk)
+    current = AutoresearchModel.objects.filter(pipeline=pipeline, role=AutoresearchModel.Role.CHAMPION).first()
+    replacement_reason = _replacement_reason(current)
+    # A holdout score compares only inside one materialization. The champion's stored score comes
+    # from the run that trained it, so the bar is its recipe refit on this run's data when the run has one.
+    baseline = None
+    if current is not None and not replacement_reason:
+        baseline = _baseline_iteration(iterations, current)
+        if baseline is None:
+            logger.info(
+                "autoresearch_promotion_no_baseline",
+                training_run_id=str(training_run.id),
+                champion_id=str(current.pk),
+            )
+
+    best = _select_best_iteration(training_run, best_iteration_id, baseline=baseline)
     if best_iteration_id is not None and best.id != best_iteration_id:
         # The explanation describes the nominated recipe, not the one the ranking selected.
         model_explanation = {}
@@ -617,30 +691,15 @@ def _finalize_under_lock(
 
     best_score = best.holdout_score
     candidate_score = best.holdout_score or 0.0
-    # The pipeline lock serializes this promotion with the rollback of an unscorable champion.
-    AutoresearchPipeline.objects.select_for_update(no_key=True).get(pk=pipeline.pk)
-    current = AutoresearchModel.objects.filter(pipeline=pipeline, role=AutoresearchModel.Role.CHAMPION).first()
-    is_cold_start = current is None
-    # A stub champion's score is a fixed placeholder, not a measurement, so any trained candidate replaces it.
-    replaces_stub = current is not None and bool((current.metrics or {}).get("stub"))
-    # A champion that cannot score serves nothing, so its holdout score is no bar either. The
-    # fit and the scorability check still run, and roll the candidate back if it cannot score.
-    unscorable = find_unscorable_champion(current)
-    # A champion trained on T0s at any second has a holdout score from part-day features that
-    # scoring never sees, so the score is inflated and no bar for a model trained on UTC days.
-    anchor_changed = current is not None and (current.metrics or {}).get("anchor_alignment") != ANCHOR_ALIGNMENT
-    beats_champion = current is not None and _beats_incumbent(candidate_score, current.holdout_score or 0.0)
 
-    promotion_reason = ""
-    if is_cold_start:
-        promotion_reason = "cold_start"
-    elif replaces_stub:
-        promotion_reason = "replaced_stub"
-    elif unscorable is not None:
-        promotion_reason = "replaced_unscorable"
-    elif anchor_changed:
-        promotion_reason = "replaced_anchor_change"
-    elif beats_champion:
+    promotion_reason = replacement_reason
+    if baseline is not None:
+        # The selection already applied the margin against the baseline, so the selected
+        # iteration serves: a better model, or the champion's own recipe fitted on fresh data.
+        promotion_reason = "refreshed" if best.pk == baseline.pk else "beat_champion"
+    elif (
+        current is not None and not promotion_reason and _beats_incumbent(candidate_score, current.holdout_score or 0.0)
+    ):
         promotion_reason = "beat_champion"
 
     promoted = False
@@ -671,6 +730,7 @@ def _finalize_under_lock(
             "source": "agent_recorded",
             "artifact_bundle": bool(artifact_prefix),
             "anchor_alignment": ANCHOR_ALIGNMENT,
+            **({"baseline_holdout_auc": baseline.holdout_score} if baseline is not None else {}),
             **({"promotion_reason": promotion_reason} if promotion_reason else {}),
         },
         source_training_run=training_run,
@@ -690,6 +750,7 @@ def _finalize_under_lock(
         best=best,
         iterations=iterations,
         promoted=promoted,
+        refreshed=promotion_reason == "refreshed",
         champion_model_class=_serving_model_class(promoted=promoted, model=model, incumbent=current),
         recommended_next=recommended_next,
         distillation=distillation,

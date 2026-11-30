@@ -1,19 +1,13 @@
 import type { Named, Step } from '../cards'
-import type { Profile } from '../cards/schema'
+import type { AdmissionTargets } from '../cards/load-targets'
 import { pause } from '../duration'
 import type { DrivenStep, StepGate, StepWindow } from '../generator/generator'
 import { type Admission, admissionsOf } from '../runner/status'
 import { BarResult, StepReading, WriterCpu, judgeStep, unsourced } from './bars'
 import { type DeliveryEvidence, acceptedDeliveriesOf, missedDeliveriesOf, refusalsOf } from './invariants'
 import type { Convergence, InvariantResult, JournalEntry } from './judge'
-import {
-    type DriveWindow,
-    type HostSample,
-    type MetricSample,
-    type QueueSample,
-    SCRAPE_GAP_MS,
-    baselineOf,
-} from './measurements'
+import { type DriveWindow, type HostSample, type MetricSample, type QueueSample, baselineOf } from './measurements'
+import { SCRAPE_GAP_MS } from './pickups'
 
 export type RampEnd = 'broke' | 'ceiling' | 'harness_limit'
 
@@ -71,7 +65,7 @@ export type LiveRamp = {
     judgesRefusals: boolean
     driveStartedAt: number
     hostCpuCeiling?: number
-    profile: Pick<Profile, 'load' | 'host'>
+    admission: AdmissionTargets
     journal(): readonly JournalEntry[]
     samples(): readonly MetricSample[]
     queue(): readonly QueueSample[]
@@ -263,7 +257,7 @@ async function judgeLive(live: LiveRamp, window: StepWindow, offered: number): P
         step.index === 0
             ? admissionLimitOf(
                   admissionsOf(
-                      live.profile,
+                      live.admission,
                       baselineOf({
                           samples: [...live.samples()],
                           queue: [...live.queue()],

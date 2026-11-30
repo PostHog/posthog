@@ -11,10 +11,12 @@ export function TodayPaneProductRow({
     product,
     active,
     dataAttr,
+    action,
 }: {
     product: TodayPaneProduct
     active: boolean
     dataAttr: string
+    action?: JSX.Element
 }): JSX.Element {
     // The shared card stores the payload, so it must keep its identity between renders.
     const preview = useMemo(() => productPreview(product.label, product.item), [product.label, product.item])
@@ -29,6 +31,7 @@ export function TodayPaneProductRow({
                 )}
                 to={product.href}
                 active={active}
+                action={action}
                 dataAttr={`${dataAttr}-${product.key}`}
             />
         </TodayPreviewTrigger>
