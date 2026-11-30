@@ -109,7 +109,7 @@ from products.metrics.backend.metric_query_runner import (
     _resolve_interval,
 )
 from products.metrics.backend.metric_samples_query_runner import build_metric_query_runner
-from products.metrics.backend.metrics_overview_query_runner import MetricsOverviewQueryRunner
+from products.metrics.backend.metrics_overview_query_runner import cached_metrics_overview
 from products.metrics.backend.precompute.fill import (
     fill_precomputed_metrics as _fill_precomputed_metrics,
     teams_with_precomputed_metrics as _teams_with_precomputed_metrics,
@@ -978,8 +978,8 @@ def get_metrics_overview(*, team: Team, lookback: dt.timedelta | None = None) ->
     Raises `ValueError` for a non-positive lookback.
     """
     if lookback is None:
-        return MetricsOverviewQueryRunner(team=team).run()
-    return MetricsOverviewQueryRunner(team=team, lookback=lookback).run()
+        return cached_metrics_overview(team)
+    return cached_metrics_overview(team, lookback=lookback)
 
 
 def list_metric_attribute_keys(

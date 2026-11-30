@@ -63,6 +63,24 @@ describe('metricsOverviewLogic', () => {
         })
     })
 
+    it.each([
+        ['shows the last overview of the same team', 0, OVERVIEW_FIXTURE],
+        ['hides the last overview of another team', 1, null],
+    ])('%s while the first load runs', async (_name, teamIdOffset, expected) => {
+        logic = metricsOverviewLogic()
+        logic.mount()
+        await expectLogic(logic).toDispatchActions(['loadOverviewSuccess'])
+        const teamId = logic.values.currentTeamId as number
+        logic.actions.rememberOverview(teamId + teamIdOffset, OVERVIEW_FIXTURE)
+        logic.unmount()
+
+        jest.mocked(metricsOverviewRetrieve).mockReturnValue(new Promise(() => {}))
+        logic = metricsOverviewLogic()
+        logic.mount()
+
+        await expectLogic(logic).toMatchValues({ overview: null, overviewLoading: true, shownOverview: expected })
+    })
+
     it('flags a failed load and clears the flag when a retry succeeds', async () => {
         jest.mocked(metricsOverviewRetrieve).mockRejectedValueOnce(new Error('network down'))
         logic = metricsOverviewLogic()

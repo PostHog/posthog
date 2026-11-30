@@ -1,6 +1,6 @@
 import { useActions, useValues } from 'kea'
 
-import { LemonBanner, LemonSkeleton, LemonTable, Link } from '@posthog/lemon-ui'
+import { LemonBanner, LemonSkeleton, LemonTable, Link, Spinner } from '@posthog/lemon-ui'
 
 import { TZLabel } from 'lib/components/TZLabel'
 import { dayjs } from 'lib/dayjs'
@@ -112,7 +112,12 @@ const IngestionStatus = ({ lastSeen }: { lastSeen: string | null }): JSX.Element
 }
 
 export const MetricsOverview = (): JSX.Element => {
-    const { overview, overviewLoading, overviewLoadFailed } = useValues(metricsOverviewLogic)
+    const {
+        overview: freshOverview,
+        shownOverview: overview,
+        overviewLoading,
+        overviewLoadFailed,
+    } = useValues(metricsOverviewLogic)
     const { viewService, loadOverview } = useActions(metricsOverviewLogic)
 
     // A failed poll after a good load keeps the last data on screen, so the banner only
@@ -142,7 +147,15 @@ export const MetricsOverview = (): JSX.Element => {
 
     return (
         <div className="flex flex-col gap-4">
-            <IngestionStatus lastSeen={overview.last_seen} />
+            {freshOverview ? (
+                <IngestionStatus lastSeen={overview.last_seen} />
+            ) : (
+                // The last visit's overview is on screen. Its datapoint time is old, so a stale warning would be wrong.
+                <div className="flex items-center gap-2 px-3 py-1.5 border rounded self-start">
+                    <Spinner textColored />
+                    <span className="text-sm text-secondary">Updating ingestion status…</span>
+                </div>
+            )}
             <div className="flex flex-wrap gap-2">
                 {STAT_LABELS.map((label) => (
                     <OverviewStat

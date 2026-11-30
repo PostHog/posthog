@@ -13,6 +13,9 @@ import datetime as dt
 import contextvars
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict
+
+from django.core.cache import cache
 
 from opentelemetry import trace
 from opentelemetry.trace import Span
@@ -43,6 +46,9 @@ MAX_SERVICES = 500
 
 DEFAULT_LOOKBACK = dt.timedelta(days=1)
 
+# The overview page polls every 30 seconds. With the same TTL, all open tabs and viewers of a team share one read.
+OVERVIEW_CACHE_TTL_SECONDS = 30
+
 
 @frozen
 class _ServiceRollup:
@@ -63,10 +69,6 @@ class _ServicesRollup:
 class _NewestSamples:
     overall: dt.datetime | None
     by_service: Mapping[str, dt.datetime]
-
-
-def _start_of_hour(timestamp: dt.datetime) -> dt.datetime:
-    return timestamp.astimezone(dt.UTC).replace(minute=0, second=0, microsecond=0)
 
 
 def _newest(series_last_seen: dt.datetime | None, newest_sample: dt.datetime | None) -> dt.datetime | None:
@@ -118,62 +120,28 @@ class MetricsOverviewQueryRunner:
                 return None
             return response.results[0][0]
 
-    def _run_newest_samples(
-        self, overall_since: dt.datetime, service_since: Mapping[str, dt.datetime]
-    ) -> _NewestSamples:
-        """The newest sample time of the team, and of each service in `service_since`.
+    def _run_newest_samples(self, since: ast.Expr) -> _NewestSamples:
+        """The newest sample time of the team, and of each service with samples at or after the hour of `since`.
 
-        Every sample of a series is at or after its labelled samples. So the read for a listed service starts
-        at the hour of that service's series `last_seen`, and the read for all other services starts at the hour
-        of the overall series `last_seen`. A listed service with old labelled samples does not make the query
-        read old hours of the other services.
+        The read does not depend on the series rollup, so it can run at the same time as the other overview reads.
+        Every sample of a series is at or after its labelled samples. So for a service that the rollup lists, the
+        newest sample is in the lookback window, and a window bound gives the same result as a bound at the hour
+        of that service's series `last_seen`.
         """
-        overall_bucket = ast.Constant(value=_start_of_hour(overall_since))
-        names = sorted(service_since)
-        if names:
-            names_tuple = ast.Tuple(exprs=[ast.Constant(value=name) for name in names])
-            listed_service = parse_expr(
-                "if(service_name IN {names}, service_name, NULL)", placeholders={"names": names_tuple}
-            )
-            bucket_from = parse_expr(
-                "transform(service_name, {names}, {buckets}, {overall_bucket})",
-                placeholders={
-                    "names": ast.Array(exprs=list(names_tuple.exprs)),
-                    "buckets": ast.Array(
-                        exprs=[ast.Constant(value=_start_of_hour(service_since[name])) for name in names]
-                    ),
-                    "overall_bucket": overall_bucket,
-                },
-            )
-        else:
-            listed_service = ast.Constant(value=None)
-            bucket_from = overall_bucket
-        earliest_since = min([overall_since, *service_since.values()])
-
         with tracer.start_as_current_span("metrics.overview.newest_sample") as span:
             span.set_attribute("team_id", self.team.pk)
             # The service_freshness_by_hour projection answers this query only while it groups and filters on its keys
             # and aggregates the bare timestamp_max column. The time zone conversion stays outside max() for that reason.
-            # The constant bound is a primary key range on (team_id, time_bucket) of the projection.
-            # The per-service bound only filters the rows in that range.
             query = parse_select(
                 """
                     SELECT
-                        {listed_service} AS listed_service,
+                        service_name,
                         toTimeZone(max(timestamp_max), 'UTC') AS newest_sample_at
                     FROM posthog.metric_samples
-                    WHERE time_bucket >= {earliest_bucket}
-                      AND time_bucket >= {bucket_from}
-                    GROUP BY listed_service
-                    LIMIT {limit}
+                    WHERE time_bucket >= toStartOfHour(toTimeZone({since}, 'UTC'))
+                    GROUP BY service_name
                 """,
-                placeholders={
-                    "listed_service": listed_service,
-                    "earliest_bucket": ast.Constant(value=_start_of_hour(earliest_since)),
-                    "bucket_from": bucket_from,
-                    # One row for each listed service and one row for all other services.
-                    "limit": ast.Constant(value=len(names) + 1),
-                },
+                placeholders={"since": since},
             )
             assert isinstance(query, ast.SelectQuery)
 
@@ -188,7 +156,7 @@ class MetricsOverviewQueryRunner:
             _set_query_timing_attributes(span, response)
             return _NewestSamples(
                 overall=max((row[1] for row in response.results), default=None),
-                by_service={row[0]: row[1] for row in response.results if row[0] is not None},
+                by_service={row[0]: row[1] for row in response.results},
             )
 
     def _run_metric_names_count(self) -> int:
@@ -272,24 +240,31 @@ class MetricsOverviewQueryRunner:
             span.set_attribute("team_id", self.team.pk)
             span.set_attribute("lookback_seconds", int(self.lookback.total_seconds()))
 
+            window_start = parse_expr("now() - {lookback}", placeholders={"lookback": self._lookback_interval()})
             if TEST:
                 rollup = self._run_services()
                 metric_names = self._run_metric_names_count()
+                newest_samples = self._run_newest_samples(window_start)
             else:
-                with ThreadPoolExecutor(max_workers=2, thread_name_prefix="metrics_overview") as executor:
+                with ThreadPoolExecutor(max_workers=3, thread_name_prefix="metrics_overview") as executor:
                     services_future = executor.submit(contextvars.copy_context().run, self._run_services)
                     metric_names_future = executor.submit(contextvars.copy_context().run, self._run_metric_names_count)
+                    newest_samples_future = executor.submit(
+                        contextvars.copy_context().run, self._run_newest_samples, window_start
+                    )
                     rollup = services_future.result()
                     metric_names = metric_names_future.result()
+                    newest_samples = newest_samples_future.result()
 
-            series_last_seen = rollup.last_seen if rollup.services else self._run_freshness_fallback()
-            newest_samples = (
-                self._run_newest_samples(
-                    series_last_seen, {service.service_name: service.last_seen for service in rollup.services}
+            series_last_seen = rollup.last_seen
+            if not rollup.services:
+                # A quiet project has no series in the window, so its last sample can be older than the window.
+                series_last_seen = self._run_freshness_fallback()
+                newest_samples = (
+                    self._run_newest_samples(ast.Constant(value=series_last_seen))
+                    if series_last_seen is not None
+                    else _NewestSamples(overall=None, by_service={})
                 )
-                if series_last_seen is not None
-                else _NewestSamples(overall=None, by_service={})
-            )
             now = dt.datetime.now(dt.UTC)
             last_seen = _newest(series_last_seen, newest_samples.overall)
 
@@ -314,3 +289,23 @@ class MetricsOverviewQueryRunner:
                     for service in rollup.services
                 ),
             )
+
+
+def cached_metrics_overview(team: Team, *, lookback: dt.timedelta = DEFAULT_LOOKBACK) -> MetricsOverview:
+    runner = MetricsOverviewQueryRunner(team=team, lookback=lookback)
+    cache_key = f"team:{team.pk}:metrics_overview:{int(lookback.total_seconds())}"
+    cached = cache.get(cache_key)
+    if isinstance(cached, dict):
+        try:
+            return MetricsOverview(
+                **{
+                    **cached,
+                    "services": tuple(MetricsServiceOverview(**service) for service in cached["services"]),
+                }
+            )
+        except (KeyError, TypeError):
+            pass
+
+    overview = runner.run()
+    cache.set(cache_key, asdict(overview), OVERVIEW_CACHE_TTL_SECONDS)
+    return overview
