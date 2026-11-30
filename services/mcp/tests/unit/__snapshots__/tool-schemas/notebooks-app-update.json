@@ -15,6 +15,12 @@
                                         "enum": ["output", "source", "both"],
                                         "type": "string"
                                     },
+                                    "height": {
+                                        "description": "Card height in pixels. Omit for automatic height.",
+                                        "maximum": 1600,
+                                        "minimum": 120,
+                                        "type": "number"
+                                    },
                                     "id": {
                                         "description": "Stable component identifier within the app.",
                                         "maxLength": 80,
@@ -22,8 +28,8 @@
                                     },
                                     "input_kind": {
                                         "default": "auto",
-                                        "description": "Control used for an input.\n\n* `auto` - Automatic\n* `select` - Dropdown\n* `slider` - Slider",
-                                        "enum": ["auto", "select", "slider"],
+                                        "description": "Control used for an input.\n\n* `auto` - Automatic\n* `select` - Dropdown\n* `slider` - Slider\n* `table` - Editable table",
+                                        "enum": ["auto", "select", "slider", "table"],
                                         "type": "string"
                                     },
                                     "kind": {
@@ -66,6 +72,15 @@
                                         "description": "Tab containing this component.",
                                         "maxLength": 80,
                                         "type": "string"
+                                    },
+                                    "table_columns": {
+                                        "description": "Additional list variables displayed alongside the first column of a table input.",
+                                        "items": {
+                                            "maxLength": 80,
+                                            "type": "string"
+                                        },
+                                        "maxItems": 9,
+                                        "type": "array"
                                     },
                                     "text": {
                                         "default": "",
@@ -159,6 +174,12 @@
                                         "enum": ["output", "source", "both"],
                                         "type": "string"
                                     },
+                                    "height": {
+                                        "description": "Card height in pixels. Omit for automatic height.",
+                                        "maximum": 1600,
+                                        "minimum": 120,
+                                        "type": "number"
+                                    },
                                     "id": {
                                         "description": "Stable component identifier within the app.",
                                         "maxLength": 80,
@@ -166,8 +187,8 @@
                                     },
                                     "input_kind": {
                                         "default": "auto",
-                                        "description": "Control used for an input.\n\n* `auto` - Automatic\n* `select` - Dropdown\n* `slider` - Slider",
-                                        "enum": ["auto", "select", "slider"],
+                                        "description": "Control used for an input.\n\n* `auto` - Automatic\n* `select` - Dropdown\n* `slider` - Slider\n* `table` - Editable table",
+                                        "enum": ["auto", "select", "slider", "table"],
                                         "type": "string"
                                     },
                                     "kind": {
@@ -210,6 +231,15 @@
                                         "description": "Tab containing this component.",
                                         "maxLength": 80,
                                         "type": "string"
+                                    },
+                                    "table_columns": {
+                                        "description": "Additional list variables displayed alongside the first column of a table input.",
+                                        "items": {
+                                            "maxLength": 80,
+                                            "type": "string"
+                                        },
+                                        "maxItems": 9,
+                                        "type": "array"
                                     },
                                     "text": {
                                         "default": "",

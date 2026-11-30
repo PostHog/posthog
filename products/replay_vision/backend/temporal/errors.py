@@ -5,6 +5,7 @@ from temporalio.exceptions import ApplicationError
 from products.replay_vision.backend.error_kinds import FailureKind, IneligibleSessionKind
 
 __all__ = [
+    "INELIGIBLE_KIND_VALUES",
     "INELIGIBLE_SESSION_ERROR_TYPE",
     "SCANNER_ADMISSION_BUSY_ERROR_TYPE",
     "SCANNER_FAILURE_ERROR_TYPE",
@@ -55,6 +56,10 @@ class _ConsentKind(StrEnum):
     # Kept out of IneligibleSessionKind on purpose: this is a policy abort, not a session-eligibility reason,
     # so it stays off the DB `error_reason` help text / OpenAPI taxonomy. Surfaced as INELIGIBLE all the same.
     NO_AI_CONSENT = "no_ai_consent"
+
+
+# Every kind a row marked INELIGIBLE can carry, so telemetry labels consent aborts instead of calling them unknown.
+INELIGIBLE_KIND_VALUES: frozenset[str] = frozenset(k.value for k in (*IneligibleSessionKind, *_ConsentKind))
 
 
 class ConsentWithdrawnError(_KindedApplicationError):
