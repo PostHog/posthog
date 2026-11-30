@@ -3,6 +3,7 @@ import uuid
 import hashlib
 import functools
 import dataclasses
+from contextlib import nullcontext
 from typing import Any, Optional, Self, Union, cast
 
 from django.core.cache import cache
@@ -50,6 +51,7 @@ from posthog.taxonomy.taxonomy import (
 )
 from posthog.utils import relative_date_parse
 
+from products.event_definitions.backend.facade.api import lock_definition_for_delete
 from products.event_definitions.backend.models import EventProperty, PropertyDefinition
 from products.event_definitions.backend.models.property_definition import effective_project_id_expr
 
@@ -959,6 +961,10 @@ class PropertyDefinitionViewSet(
             )
             if enterprise_property:
                 return enterprise_property
+            if self.action == "destroy":
+                # The delete cascades to an ee row anyway. Creating one first only adds a save and a
+                # metadata copy, which race the deletes of concurrent requests.
+                return non_enterprise_property
             # Lazy-create enterprise row if it doesn't exist
             new_enterprise_property = EnterprisePropertyDefinition(
                 propertydefinition_ptr_id=non_enterprise_property.id, description=""
@@ -1164,7 +1170,9 @@ class PropertyDefinitionViewSet(
     def destroy(self, request: request.Request, *args: Any, **kwargs: Any) -> response.Response:
         instance: PropertyDefinition = self.get_object()
         instance_id = str(instance.id)
-        self.perform_destroy(instance)
+        # Without ee there are no ee rows and no metadata copies to wait for
+        with lock_definition_for_delete("property", instance.id) if EE_AVAILABLE else nullcontext():
+            self.perform_destroy(instance)
         report_user_action(
             request.user,
             "property definition deleted",

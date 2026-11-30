@@ -101,6 +101,8 @@ FULL_RUN_PATTERNS = (
     "products/db_routing.yaml",
     # Python runs this file before it loads any product module, so a change to it reaches every product test.
     "products/__init__.py",
+    # Django renders this Markdown at runtime, and no import edge leads from it to test_urls.py.
+    "posthog/templates/llms_txt.md",
     "frontend/src/queries/schema.json",
     "frontend/src/products.json",
     "frontend/public/email/",
