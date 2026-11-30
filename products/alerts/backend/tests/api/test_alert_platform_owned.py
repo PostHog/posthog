@@ -110,6 +110,17 @@ def _iso(moment: datetime) -> str:
     return moment.isoformat().replace("+00:00", "Z")
 
 
+_PLATFORM_WRITES: list[tuple[str, str, str, dict[str, Any] | None]] = [
+    ("edit", "patch", "", {"name": "Renamed"}),
+    ("delete", "delete", "", None),
+    ("snooze", "post", "snooze/", {"snooze_until": None}),
+    ("group_snooze", "post", "snooze_group/", {"grouping_key": "checkout", "snooze_until": None}),
+    ("reset", "post", "reset/", None),
+    ("add_destination", "post", "destinations/", {"type": "webhook", "webhook_url": "https://example.com/a"}),
+    ("delete_destination", "post", "destinations/delete/", {"destination_ids": []}),
+]
+
+
 class TestPlatformOwnedInsightAlert(ClickhouseTestMixin, APIBaseTest):
     def setUp(self) -> None:
         super().setUp()
@@ -603,20 +614,7 @@ class TestPlatformOwnedInsightAlert(ClickhouseTestMixin, APIBaseTest):
     @parameterized.expand(
         [
             (f"{write}_{alert}", method, path, body, has_source_row)
-            for write, method, path, body in [
-                ("edit", "patch", "", {"name": "Renamed"}),
-                ("delete", "delete", "", None),
-                ("snooze", "post", "snooze/", {"snooze_until": None}),
-                ("group_snooze", "post", "snooze_group/", {"grouping_key": "checkout", "snooze_until": None}),
-                ("reset", "post", "reset/", None),
-                (
-                    "add_destination",
-                    "post",
-                    "destinations/",
-                    {"type": "webhook", "webhook_url": "https://example.com/a"},
-                ),
-                ("delete_destination", "post", "destinations/delete/", {"destination_ids": []}),
-            ]
+            for write, method, path, body in _PLATFORM_WRITES
             for alert, has_source_row in [("copy", True), ("native_alert", False)]
         ]
     )
