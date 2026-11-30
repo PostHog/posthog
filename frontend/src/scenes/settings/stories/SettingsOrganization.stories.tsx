@@ -204,6 +204,7 @@ export const SettingsOrganizationServiceAccounts: Story = {
     decorators: [
         mswDecorator({
             get: {
+                '/api/projects/:project_id/wizard/scans/detected_sources/': [],
                 '/api/organizations/:organization_id/service_accounts/': {
                     results: [
                         {
@@ -215,6 +216,9 @@ export const SettingsOrganizationServiceAccounts: Story = {
                     ],
                     next: null,
                 },
+            },
+            post: {
+                '/api/projects/:project_id/file_system/home_folder/': { id: 'home', path: 'Users/Example' },
             },
         }),
     ],
