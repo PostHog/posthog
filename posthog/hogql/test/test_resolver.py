@@ -1038,6 +1038,18 @@ class TestResolver(BaseTest):
                 dialect="clickhouse",
             )
 
+    def test_sibling_inline_alias_does_not_make_a_local_constant_table_bound(self):
+        resolved = resolve_types(
+            self._select(
+                "SELECT (WITH plus(number AS z, 1) AS v SELECT v FROM numbers(1)), "
+                "(WITH 1 AS z, z AS k SELECT (SELECT k FROM numbers(1)))"
+            ),
+            self.context,
+            dialect="clickhouse",
+        )
+        self.assertIsInstance(resolved.type, ast.SelectQueryType)
+        self.assertEqual(self.context.errors, [])
+
     def test_scalar_alias_with_its_own_from_does_not_bind_an_outer_table_field(self):
         with self.assertRaisesRegex(QueryError, "Unable to resolve field: n"):
             resolve_types(
@@ -1473,6 +1485,10 @@ class TestResolver(BaseTest):
             (
                 "nested_local_dependency",
                 "WITH 1 AS a, (SELECT a)+a AS b SELECT b UNION ALL WITH (WITH 2 AS b SELECT b) AS a SELECT b",
+            ),
+            (
+                "scalar_subquery_dependency",
+                "WITH number AS n, (SELECT n) AS val SELECT val FROM numbers(1) UNION ALL SELECT val FROM numbers(2)",
             ),
         ]
     )

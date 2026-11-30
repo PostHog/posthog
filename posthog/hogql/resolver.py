@@ -654,7 +654,8 @@ class Resolver(CloningVisitor):
         # Resolved aliases that read their SELECT's tables, by id() of the CTE node, with that SELECT's type.
         # The tuple holds the CTE so its id() is not reused while the entry exists.
         self._table_bound_aliases: dict[int, tuple[ast.CTE, ast.SelectQueryType]] = {}
-        self._table_bound_expr_aliases: set[str] = set()
+        # Keyed by id() of the owning SELECT's type. The type is stored too, so its id() stays unique.
+        self._table_bound_expr_aliases: dict[int, tuple[ast.SelectQueryType, set[str]]] = {}
         # Each JOIN constraint being resolved, with its SELECT's scope and the first JOIN after it.
         # The resolver visits later joins before a constraint, but a scalar alias read there must not use them.
         self._join_constraints: list[tuple[ast.SelectQueryType, ast.JoinExpr | None]] = []
@@ -1183,7 +1184,10 @@ class Resolver(CloningVisitor):
             if name not in needed:
                 self._compilation_budget.inherit_scalar_alias()
                 needed.add(name)
-                queue.extend(dep for dep in _field_roots(inherited[name].expr) if dep in inherited and dep not in own)
+                # Deep, because a scalar subquery like `(SELECT n)` reads the enclosing scope's aliases.
+                queue.extend(
+                    dep for dep in _field_roots(inherited[name].expr, deep=True) if dep in inherited and dep not in own
+                )
         if not needed:
             return node
         node = clone_expr(node)
@@ -1348,18 +1352,24 @@ class Resolver(CloningVisitor):
         if cte.cte_type != "column":
             return
 
+        visible_scopes = [*self.scopes, owner]
+
         def bound_names(name: str) -> bool | None:
-            if name in self._table_bound_expr_aliases:
-                return True
             alias = ctes.get(name)
-            return None if alias is None else id(alias) in self._table_bound_aliases
+            if alias is not None:
+                return id(alias) in self._table_bound_aliases
+            # A sibling SELECT can define an inline alias with the same name, so only enclosing SELECTs count.
+            if any(name in self._table_bound_expr_aliases.get(id(scope), (None, ()))[1] for scope in visible_scopes):
+                return True
+            return None
 
         finder = _TableColumnFinder(bound_names)
         finder.visit(cte.expr)
         if finder.found:
             self._table_bound_aliases[id(cte)] = (cte, owner)
             # Inline aliases like `concat(t.x, '') AS z` inside the expression can be read on their own.
-            self._table_bound_expr_aliases.update(finder.aliases)
+            _, inline_aliases = self._table_bound_expr_aliases.setdefault(id(owner), (owner, set()))
+            inline_aliases.update(finder.aliases)
 
     def _scalar_alias_reads_from(
         self,
