@@ -1177,7 +1177,7 @@ export const ApprovalSettingsNotConnected: Story = {
     parameters: { tab: 'approval_settings', approvalConnected: false },
     play: async ({ canvasElement }) => {
         const canvas = within(canvasElement)
-        await expect(await canvas.findByText('Install the Stamphog app on GitHub')).toBeVisible()
+        await expect(await canvas.findByText('Install the auto-approval app on GitHub')).toBeVisible()
         await expect(canvas.queryByLabelText('Approve for example-org/worker')).not.toBeInTheDocument()
     },
 }

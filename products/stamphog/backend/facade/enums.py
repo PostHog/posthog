@@ -196,11 +196,11 @@ class ReviewRequestRefusal(StrEnum):
 class BroadcastRequestStatus(LabeledStrEnum):
     """Where a request for a person to review one pull request stands."""
 
-    PENDING = "pending", "Waiting for Stamphog"
+    PENDING = "pending", "Waiting for auto-approval"
     OPEN = "open", "Waiting for a person"
     # A person approved the current head. A push that makes the approval stale sets OPEN again.
     APPROVED = "approved", "Approved by a person"
-    STAMPHOG_APPROVED = "stamphog_approved", "Approved by Stamphog"
+    STAMPHOG_APPROVED = "stamphog_approved", "Auto-approved"
     MERGED = "merged", "Merged"
     CLOSED = "closed", "Closed"
 

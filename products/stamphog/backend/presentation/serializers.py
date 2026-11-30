@@ -251,7 +251,7 @@ class CodeReviewApprovalInstallInfoSerializer(serializers.Serializer):
 
     app_slug = serializers.CharField(
         read_only=True,
-        help_text="URL-friendly slug of the Stamphog GitHub app, or blank if unconfigured.",
+        help_text="URL-friendly slug of the auto-approval GitHub app, or blank if unconfigured.",
     )
     install_url = serializers.CharField(
         read_only=True,
@@ -1354,7 +1354,7 @@ class RoutingPullRequestSerializer(DataclassSerializer):
             },
             "auto_approved": {
                 "help_text": (
-                    "Whether a standing stamphog approval (posted at the head, or kept there because the diff did "
+                    "Whether a standing auto-approval (posted at the head, or kept there because the diff did "
                     "not change) covers the head this routing run decided on. That is the head routing last "
                     "decided on with latest_per_pr, which is usually but not always the merged head."
                 )
