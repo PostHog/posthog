@@ -11,6 +11,7 @@ import errorTracking from './error-tracking'
 import feedback from './feedback'
 import mcp from './mcp'
 import query from './query'
+import say from './say'
 import schema from './schema'
 import setup from './setup'
 import skills from './skills'
@@ -32,4 +33,5 @@ export const COMMANDS: CommandTree = {
     completion,
     upgrade,
     feedback,
+    say,
 }
