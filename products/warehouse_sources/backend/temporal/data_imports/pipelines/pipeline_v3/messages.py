@@ -85,6 +85,8 @@ class ExportSignalMessage:
     # Jobs that worker restarts stopped and whose cursor this run continues. Their queued batches
     # hold the rows before that cursor, so this run must not complete while one of them is unloaded.
     continued_job_ids: list[str] = field(default_factory=list)
+    # The sink this row loads the batch into. None on a row queued for every destination of the run.
+    sink_id: Optional[str] = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -124,4 +126,5 @@ class ExportSignalMessage:
             external_destination_ids=data.get("external_destination_ids"),
             replace_scope=ReplaceScopeRef.from_dict(data.get("replace_scope")),
             continued_job_ids=list(data.get("continued_job_ids") or []),
+            sink_id=data.get("sink_id"),
         )

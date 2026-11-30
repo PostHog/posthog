@@ -31,6 +31,7 @@ _LAZY = {
     "ensure_bucket": "pipelines.pipeline_v3.s3.common",
     "strip_s3_protocol": "pipelines.pipeline_v3.s3.common",
     "CDPProducer": "pipelines.core.cdp_producer",
+    "close_sink_runs": "products.warehouse_sources.backend.sink_runs",
 }
 
 __all__ = sorted(_LAZY)

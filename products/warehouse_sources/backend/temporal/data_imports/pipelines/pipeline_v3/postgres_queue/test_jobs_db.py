@@ -1143,6 +1143,7 @@ class TestPendingBatchToExportSignal:
                 "primary_keys": ["id"],
                 "cdc_write_mode": "upsert",
                 "replace_scope": {"column": "_file_name", "manifest_path": "s3://bucket/replace_scope.parquet"},
+                "sink_id": "sink-1",
             },
             latest_attempt=2,
         )
@@ -1166,6 +1167,8 @@ class TestPendingBatchToExportSignal:
         assert ExportSignalMessage.from_dict(signal).replace_scope == ReplaceScopeRef(
             column="_file_name", manifest_path="s3://bucket/replace_scope.parquet"
         )
+        # Without the sink the loader would complete every sink of the run on one sink's last batch.
+        assert ExportSignalMessage.from_dict(signal).sink_id == "sink-1"
 
 
 @pytest.mark.django_db(transaction=True)
@@ -1725,6 +1728,18 @@ class TestUnfinishedEarlierBatchesSync:
             expected_first,
             expected_states,
         )
+
+    @pytest.mark.asyncio
+    async def test_ignores_the_last_batch_of_another_sink(self, conn, _db_url):
+        # Each sink gets its own row of the last batch, and the other sink's row may still be queued.
+        for index in range(3):
+            bid = await _insert_batch(conn, batch_index=index)
+            await BatchQueue.update_status(conn, batch_id=bid, job_state="succeeded", attempt=1)
+        final = await _insert_batch(conn, batch_index=3, is_final_batch=True)
+        await BatchQueue.update_status(conn, batch_id=final, job_state="executing", attempt=1)
+        await _insert_batch(conn, batch_index=3, is_final_batch=True)
+
+        assert self._check(_db_url).count == 0
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -2334,6 +2349,12 @@ class TestClaimGates:
                 0,
                 [],
                 id="earlier_executing_batch_blocks_even_outside_the_busy_group",
+            ),
+            pytest.param(
+                [(0, "pending", "s"), (1, "waiting_retry", "s"), (1, "pending", "s"), (2, "pending", "s")],
+                3600,
+                [0, 1],
+                id="a_retrying_sink_row_holds_later_batches_but_not_its_sibling",
             ),
         ],
     )

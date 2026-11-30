@@ -1,6 +1,7 @@
 import uuid
 
 from posthog.test.base import BaseTest
+from unittest.mock import MagicMock, patch
 
 from django.db import IntegrityError, transaction
 
@@ -8,6 +9,7 @@ from parameterized import parameterized
 
 from posthog.models.team import Team
 
+from products.data_warehouse.backend.facade.api import update_external_job_status
 from products.warehouse_sources.backend.models.external_data_destination import (
     ExternalDataDestination,
     get_or_create_warehouse_destination,
@@ -30,6 +32,7 @@ from products.warehouse_sources.backend.sink_runs import (
 from products.warehouse_sources.backend.temporal.data_imports.metrics import LOCK_TAKEOVER_LATEST_ERROR
 
 Status = ExternalDataSinkRun.Status
+_JOBS = "products.data_warehouse.backend.logic.external_data_source.jobs"
 
 
 class TestSinkRuns(BaseTest):
@@ -307,3 +310,47 @@ class TestSinkRuns(BaseTest):
                 ExternalDataSinkRun.objects.for_team(self.team.pk).create(
                     team_id=self.team.pk, job_id=self.job.id, sink_id=existing.sink_id
                 )
+
+    def _finish_job(self, status: str, error: str | None = None) -> None:
+        with patch(f"{_JOBS}.emit_data_import_app_metrics"), patch(f"{_JOBS}.schedule_external_data_failure_digest"):
+            update_external_job_status(
+                job_id=str(self.job.id), team_id=self.team.pk, status=status, logger=MagicMock(), latest_error=error
+            )
+
+    @parameterized.expand(
+        [
+            (ExternalDataJob.Status.COMPLETED, {"postgres": (Status.COMPLETED, 7), "warehouse": (Status.COMPLETED, 7)}),
+            (
+                ExternalDataJob.Status.FAILED,
+                {"postgres": (Status.CANCELLED, None), "warehouse": (Status.COMPLETED, None)},
+            ),
+            (
+                ExternalDataJob.Status.BILLING_LIMIT_REACHED,
+                {"postgres": (Status.CANCELLED, None), "warehouse": (Status.COMPLETED, None)},
+            ),
+            (
+                ExternalDataJob.Status.BILLING_LIMIT_TOO_LOW,
+                {"postgres": (Status.CANCELLED, None), "warehouse": (Status.COMPLETED, None)},
+            ),
+        ]
+    )
+    def test_a_final_job_status_closes_the_sink_runs(self, status: str, expected: dict) -> None:
+        self._create()
+        self._complete(self._sinks()["warehouse"].sink_id)
+        self._set_job(rows_synced=7)
+
+        self._finish_job(status, error="the source broke" if status == ExternalDataJob.Status.FAILED else None)
+
+        assert self._statuses() == expected
+
+    def test_a_rejected_transition_leaves_the_sink_runs_alone(self) -> None:
+        self._create()
+        self._finish_job(ExternalDataJob.Status.FAILED, error="the source broke")
+
+        self._finish_job(ExternalDataJob.Status.COMPLETED)
+
+        assert self._statuses() == {"postgres": (Status.CANCELLED, None), "warehouse": (Status.CANCELLED, None)}
+        # A batch of the dead job that the loader then skips fails its row, not its sink.
+        assert not fail_sink_run(
+            job_id=str(self.job.id), team_id=self.team.pk, sink_id=self._sinks()["postgres"].sink_id, error="skipped"
+        )

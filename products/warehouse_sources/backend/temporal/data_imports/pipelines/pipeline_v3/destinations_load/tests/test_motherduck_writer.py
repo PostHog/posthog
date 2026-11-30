@@ -209,6 +209,15 @@ class TestFullRefresh:
 
         assert staging_table_name(ctx) not in destination.tables()
 
+    async def test_abort_after_publishing_keeps_the_published_table(self, destination: LocalDuckDB) -> None:
+        # One sink of a run can publish before another sink fails the run, which aborts every sink.
+        ctx = _ctx()
+        await destination.sync(ctx, _batch(id=[1]))
+
+        await destination.writer(ctx).abort_run(ctx)
+
+        assert destination.rows("charges") == [(1,)]
+
     async def test_abort_keeps_a_table_under_the_staging_name_it_did_not_create(self, destination: LocalDuckDB) -> None:
         ctx = _ctx()
         destination.execute(f'CREATE SCHEMA "{SCHEMA}"')

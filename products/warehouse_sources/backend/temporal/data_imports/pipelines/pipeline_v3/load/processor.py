@@ -34,6 +34,11 @@ from products.warehouse_sources.backend.models.external_data_schema import (
     sync_frequency_interval_to_sync_frequency,
 )
 from products.warehouse_sources.backend.models.table import DataWarehouseTable
+from products.warehouse_sources.backend.sink_runs import (
+    complete_sink_run,
+    save_post_load_result,
+    saved_post_load_result,
+)
 from products.warehouse_sources.backend.temporal.data_imports.cdc.batcher import (
     CDC_OP_COLUMN,
     CDC_TIMESTAMP_COLUMN,
@@ -782,7 +787,12 @@ def _refuse_unloaded_continued_jobs(export_signal: ExportSignalMessage) -> None:
     raise IncompleteRunError()
 
 
-def _mark_job_completed(export_signal: ExportSignalMessage) -> None:
+def _mark_job_completed(export_signal: ExportSignalMessage) -> bool:
+    """Complete the job of a run whose last batch landed. Returns whether the job is now Completed.
+
+    A run with several sinks completes when the last of them lands. Until then this only records
+    the sink, and keeps the pipeline lock, the cursor and the schedule as they are.
+    """
     _refuse_incomplete_run(export_signal)
 
     # Reconnect stale connections before the transaction; close_old_connections must never
@@ -793,6 +803,19 @@ def _mark_job_completed(export_signal: ExportSignalMessage) -> None:
     # if promotion raises, the completion rolls back and the batch retries, never stranding a
     # terminal job with a stale cursor that a later append sync would re-extract past.
     with transaction.atomic():
+        if (
+            complete_sink_run(job_id=export_signal.job_id, team_id=export_signal.team_id, sink_id=export_signal.sink_id)
+            == "waiting"
+        ):
+            logger.info(
+                "sink_completed_waiting_for_other_sinks",
+                external_data_job_id=export_signal.job_id,
+                team_id=export_signal.team_id,
+                external_data_schema_id=export_signal.schema_id,
+                sink_id=export_signal.sink_id,
+            )
+            return False
+
         model = update_external_job_status(
             job_id=export_signal.job_id,
             team_id=export_signal.team_id,
@@ -841,6 +864,7 @@ def _mark_job_completed(export_signal: ExportSignalMessage) -> None:
 
     if job_completed:
         _resume_schedule_after_ad_hoc_run(export_signal)
+    return job_completed
 
 
 def _delete_consumed_webhook_files(export_signal: ExportSignalMessage) -> None:
@@ -1299,9 +1323,24 @@ def _record_post_load_phases(run_signal: ExportSignalMessage) -> AbstractContext
 def _complete_run(run_signal: ExportSignalMessage, post_load_result: PostLoadResult) -> None:
     """Mark the job completed, then start the DuckLake registration and post-import workflows."""
     report_phase("finalize")
+    if run_signal.sink_id is not None:
+        # Another sink may complete the job, and it needs this result to start the workflows.
+        save_post_load_result(
+            job_id=run_signal.job_id,
+            team_id=run_signal.team_id,
+            sink_id=run_signal.sink_id,
+            queryable_folder=post_load_result.queryable_folder,
+            table_size_written=post_load_result.table_size_written,
+        )
     with post_load_phase("job_completion"):
-        _mark_job_completed(run_signal)
+        job_completed = _mark_job_completed(run_signal)
 
+    if job_completed:
+        _start_post_completion_workflows(run_signal, post_load_result)
+
+
+def _start_post_completion_workflows(run_signal: ExportSignalMessage, post_load_result: PostLoadResult) -> None:
+    """Start the DuckLake registration and post-import workflows of a completed job."""
     if post_load_result.queryable_folder:
         with post_load_phase("ducklake_trigger"):
             _trigger_ducklake_register_data_imports(run_signal, post_load_result.queryable_folder)
@@ -1525,7 +1564,20 @@ def _process_external_destinations_only(
         verify_ownership()
 
     report_phase("finalize")
-    _mark_job_completed(export_signal)
+    if not _mark_job_completed(export_signal):
+        return
+
+    # The warehouse sink saved its post-load result when it finished first. A run with no
+    # warehouse sink has none, and starts neither workflow.
+    warehouse_result = saved_post_load_result(job_id=export_signal.job_id, team_id=export_signal.team_id)
+    if warehouse_result is not None:
+        _start_post_completion_workflows(
+            export_signal,
+            PostLoadResult(
+                queryable_folder=warehouse_result.queryable_folder,
+                table_size_written=warehouse_result.table_size_written,
+            ),
+        )
 
 
 def _read_constituents(constituents: list[ExportSignalMessage]) -> pa.Table:
@@ -1579,8 +1631,10 @@ def _process_message_reported(
     close_old_connections()
 
     timer = BatchStepTimer()
-    # Taken before any step that can raise, so a batch that fails leaves no handle for its retry.
-    retained_table = GROUP_TABLE_HANDLES.take(export_signal, attempt=attempt)
+    # Taken before any step that can raise, so a batch that fails leaves no handle for its retry. An
+    # external sink's row writes no delta, so it leaves the handle for the warehouse sink's next row.
+    is_external_sink_row = export_signal.sink_id is not None and bool(export_signal.external_destination_ids)
+    retained_table = None if is_external_sink_row else GROUP_TABLE_HANDLES.take(export_signal, attempt=attempt)
 
     # Imported here, not at module scope: `load/__init__` imports this module, and delivery
     # imports `load.idempotency`, so a module-level import closes the cycle.

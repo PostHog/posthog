@@ -19,6 +19,7 @@ from products.warehouse_sources.backend.facade.models import (
 from products.warehouse_sources.backend.facade.pipelines import (
     LOCK_TAKEOVER_LATEST_ERROR,
     TERMINAL_JOB_STATUSES,
+    close_sink_runs,
     emit_data_import_app_metrics,
 )
 from products.warehouse_sources.backend.facade.types import (
@@ -134,6 +135,9 @@ def update_external_job_status(
 
         # Scoped save so concurrent F-updates to rows_synced aren't clobbered.
         model.save(update_fields=update_fields)
+
+        if status in TERMINAL_JOB_STATUSES:
+            close_sink_runs(job_id=job_id, team_id=team_id, job_status=status, rows_synced=model.rows_synced or 0)
 
         if status == ExternalDataJobStatus.FAILED:
             schema_status: ExternalDataSchemaStatus = ExternalDataSchemaStatus.FAILED

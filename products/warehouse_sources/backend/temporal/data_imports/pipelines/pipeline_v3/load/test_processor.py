@@ -131,6 +131,22 @@ def _table_handles() -> Iterator[GroupTableHandles]:
         yield handles
 
 
+@pytest.fixture(autouse=True)
+def _no_sink_runs() -> Iterator[None]:
+    # Sink runs live in the app DB, which these unit tests do not have. `test_sink_completion` covers them.
+    with (
+        patch(
+            "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor.complete_sink_run",
+            return_value="no_sink_runs",
+        ),
+        patch(
+            "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor.saved_post_load_result",
+            return_value=None,
+        ),
+    ):
+        yield
+
+
 class TestGetWriteType:
     @parameterized.expand(
         [
@@ -2960,6 +2976,34 @@ class TestTableHandleReuse:
                 process_message(self._batch(next_index, sync_type="append"))
 
             assert len(opens) == opens_before + 1
+
+    def test_an_external_sink_row_between_two_warehouse_rows_keeps_the_handle(self) -> None:
+        destination = ["11111111-1111-1111-1111-111111111111"]
+        with tempfile.TemporaryDirectory() as tmp:
+            write_deltalake(tmp, self._SEED)
+            opens: list[int] = []
+            with (
+                self._loader(tmp, opens),
+                patch(f"{_PROCESSOR}._process_external_destinations_only") as external,
+                patch(
+                    "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.destinations_load.delivery.warehouse_is_a_destination",
+                    side_effect=lambda signal: not signal.destination_ids,
+                ),
+            ):
+                process_message(self._batch(2, sync_type="append", sink_id="warehouse-sink"))
+                process_message(
+                    self._batch(
+                        2,
+                        sync_type="append",
+                        sink_id="postgres-sink",
+                        destination_ids=destination,
+                        external_destination_ids=destination,
+                    )
+                )
+                process_message(self._batch(3, sync_type="append", sink_id="warehouse-sink"))
+
+            external.assert_called_once()
+            assert len(opens) == 1
 
     def test_a_commit_from_another_writer_is_in_the_reused_snapshot(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

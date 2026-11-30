@@ -37,6 +37,7 @@ from products.data_warehouse.backend.facade.api import (
 )
 from products.warehouse_sources.backend.models.external_data_job import ExternalDataJob
 from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
+from products.warehouse_sources.backend.sink_runs import close_sink_runs
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.sync_lock import (
     get_v3_pipeline_lock_holder,
     release_v3_pipeline_lock,
@@ -260,6 +261,10 @@ class Command(BaseCommand):
             status=ExternalDataJob.Status.FAILED, latest_error=reason, finished_at=now, updated_at=now
         )
         self.stdout.write("  job: marked Failed" if updated else "  job: no longer Running - left unchanged")
+        if updated:
+            close_sink_runs(
+                job_id=str(job.id), team_id=job.team_id, job_status=ExternalDataJob.Status.FAILED, rows_synced=0
+            )
 
         if is_v3 and job.schema_id and job.workflow_run_id:
             # Token-compared release: a lock acquired by a newer run is untouched.

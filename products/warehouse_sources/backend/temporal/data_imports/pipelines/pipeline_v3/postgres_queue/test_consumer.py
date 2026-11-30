@@ -2350,6 +2350,38 @@ class TestFailRun:
         # The abort path reads the reason to skip a destination that failed on its configuration.
         assert failure_reason == "boom"
 
+    @pytest.mark.parametrize(
+        "row_destination_ids",
+        [pytest.param([], id="warehouse_sink_row"), pytest.param(["dest-b"], id="external_sink_row")],
+    )
+    @pytest.mark.asyncio
+    async def test_a_failing_sink_row_fails_its_sink_and_aborts_every_external_sink(self, row_destination_ids):
+        consumer = _make_consumer()
+        batch = _make_batch(destination_ids=row_destination_ids, metadata={"sink_id": "sink-1"})
+        calls: list[Any] = []
+
+        with (
+            patch(f"{self.MODULE}.BatchQueue.fail_run", new_callable=AsyncMock),
+            patch(
+                f"{self.MODULE}._fail_sink_run",
+                side_effect=lambda **kwargs: calls.append(("sink_failed", kwargs["sink_id"], kwargs["error"])),
+            ),
+            patch(f"{self.MODULE}._job_destination_ids", return_value=["dest-a", "dest-b", "warehouse"]),
+            patch(f"{self.MODULE}._update_job_status_to_failed", side_effect=lambda **_: calls.append(("job_failed",))),
+            patch(
+                "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.destinations_load.delivery.abort_destinations",
+                side_effect=lambda signal, failure_reason: calls.append(("aborted", signal.destination_ids)),
+            ),
+        ):
+            await consumer._fail_run(batch, reason="boom", conn=consumer._poll_conn)
+
+        # The sink fails before the job does, because failing the job cancels every sink still running.
+        assert calls == [
+            ("sink_failed", "sink-1", "boom"),
+            ("aborted", ["dest-a", "dest-b", "warehouse"]),
+            ("job_failed",),
+        ]
+
     @pytest.mark.asyncio
     async def test_attempts_job_status_update_even_when_queue_update_fails(self):
         consumer = _make_consumer()
