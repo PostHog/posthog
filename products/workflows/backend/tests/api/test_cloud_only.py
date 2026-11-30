@@ -51,6 +51,15 @@ class TestWorkflowsCloudOnly(APIBaseTest):
         if expected_status == 403:
             assert response.json()["detail"] == "Workflows is only available on PostHog Cloud."
 
+    def test_public_templates_refuse_anonymous_callers_on_self_hosted_installs(self) -> None:
+        self.client.logout()
+
+        with override_settings(CLOUD_DEPLOYMENT=None, DEBUG=False, TEST=False):
+            response = self.client.get("/api/public_hog_flow_templates/")
+
+        assert response.status_code == 403, response.json()
+        assert response.json()["detail"] == "Workflows is only available on PostHog Cloud."
+
     def test_every_management_viewset_is_cloud_only(self) -> None:
         routes = _RouteCollector()
         register_routes(cast(Any, routes))

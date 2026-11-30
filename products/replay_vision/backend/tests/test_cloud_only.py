@@ -3,6 +3,7 @@ from typing import Any, cast
 from django.test import SimpleTestCase, override_settings
 
 from parameterized import parameterized
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.viewsets import ViewSetMixin
 
 from products.replay_vision.backend.api.cloud_only import ReplayVisionCloudOnly
@@ -35,7 +36,11 @@ class TestReplayVisionCloudOnly(SimpleTestCase):
         self, _name: str, cloud_deployment: str | None, debug: bool, test: bool, allowed: bool
     ) -> None:
         with override_settings(CLOUD_DEPLOYMENT=cloud_deployment, DEBUG=debug, TEST=test):
-            assert ReplayVisionCloudOnly().has_permission(cast(Any, None), cast(Any, None)) is allowed
+            if allowed:
+                assert ReplayVisionCloudOnly().has_permission(cast(Any, None), cast(Any, None)) is True
+            else:
+                with self.assertRaisesMessage(PermissionDenied, "Replay vision is only available on PostHog Cloud."):
+                    ReplayVisionCloudOnly().has_permission(cast(Any, None), cast(Any, None))
 
     def test_every_registered_viewset_is_cloud_only(self) -> None:
         routes = _RouteCollector()

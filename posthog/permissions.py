@@ -185,7 +185,9 @@ class CloudOnlyPermission(BasePermission):
     message = "This product is only available on PostHog Cloud."
 
     def has_permission(self, request: Request, view: APIView) -> bool:
-        return settings.TEST or not is_hobby()
+        if settings.TEST or not is_hobby():
+            return True
+        raise PermissionDenied(self.message)
 
 
 class OrganizationMemberPermissions(BasePermission):
