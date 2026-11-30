@@ -25,6 +25,7 @@ from products.experiments.backend.health.checks.conditions_changed import releas
 from products.experiments.backend.health.checks.early_significance import early_significance
 from products.experiments.backend.health.checks.exposure_filters import exposure_filters
 from products.experiments.backend.health.checks.forced_variant import forced_variant_release_condition
+from products.experiments.backend.health.checks.metrics_not_matured import window_open_for_first_users
 from products.experiments.backend.health.checks.split_changed import split_changed_mid_run
 from products.experiments.backend.health.context import HealthContext, PrimaryMetric
 from products.experiments.backend.health.skips import (
@@ -133,9 +134,7 @@ def result_ready(ctx: HealthContext) -> CheckOutcome:
 def _waits_for(hours_since_launch: float | None, window_seconds: int) -> str | None:
     if hours_since_launch is None or hours_since_launch < SIGNIFICANT_DAYS * 24:
         return WAITS_FOR_DAYS
-    # The calculation counts a user's conversion up to `exposure + window`, so a user exposed at launch has had the
-    # whole window at the exact age of the window, as in `metrics_not_matured`.
-    if hours_since_launch * 3600 < window_seconds:
+    if window_open_for_first_users(window_seconds, hours_since_launch):
         return WAITS_FOR_WINDOW
     return None
 

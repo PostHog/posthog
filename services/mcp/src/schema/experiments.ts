@@ -453,7 +453,7 @@ const BIAS_EXPOSURE_CHECKS: ReadonlySet<string> = new Set([
     'multiple_variants_share',
     'bias_risk_multiple_excluded',
     'unserved_variant_exposures',
-])
+] satisfies Schemas.ExperimentExposureHealthFindingCode[])
 // The server's reason when a warning of `/health/` makes `result_ready` step aside.
 const RESULT_READY_QUESTIONED_REASON = 'A warning says that the results can be biased'
 

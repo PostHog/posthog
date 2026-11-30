@@ -1,4 +1,7 @@
-import type { ExperimentExposureQueryResponse } from '~/queries/schema/schema-general'
+import type {
+    ExperimentExposureHealthFindingCode,
+    ExperimentExposureQueryResponse,
+} from '~/queries/schema/schema-general'
 
 import type {
     ExperimentHealthApi,
@@ -28,7 +31,7 @@ const BIAS_EXPOSURE_CHECKS: ReadonlySet<string> = new Set([
     'multiple_variants_share',
     'bias_risk_multiple_excluded',
     'unserved_variant_exposures',
-])
+] satisfies ExperimentExposureHealthFindingCode[])
 
 /** The server's reason when a warning of the experiment read makes `result_ready` step aside. */
 export const RESULT_READY_QUESTIONED_REASON = 'A warning says that the results can be biased'
