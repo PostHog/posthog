@@ -134,8 +134,10 @@ def _relabel(team_id: int, old: str, new: str) -> PromptTopicChange:
     prompts = AEOPrompt.objects.for_team(team_id).filter(id__in=ids).update(topic=new, updated_at=timezone.now())
     # Rows that already read `new` are left alone, so a check is rewritten only when its label changes.
     relabeled = AEOCitationCheck.objects.for_team(team_id).filter(prompt_topic__iexact=old).exclude(prompt_topic=new)
-    request_run_stats(team_id, relabeled.values_list("run_id", flat=True).distinct())
+    run_ids = list(relabeled.values_list("run_id", flat=True).distinct())
+    # Checks before runs, the order the reconcile and brand passes lock them in, so a rename beside them can't deadlock.
     checks = relabeled.update(prompt_topic=new)
+    request_run_stats(team_id, run_ids)
     # A bulk update sends no post_save signal, so the stored results need the bump here.
     bump_data_version_on_commit(team_id)
     return PromptTopicChange(prompts=prompts, checks=checks)

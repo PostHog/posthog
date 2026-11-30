@@ -78,6 +78,32 @@ def test_concurrent_renames_onto_one_name_give_the_second_a_conflict() -> None:
     assert dict(AEOPrompt.objects.for_team(team.id).values_list("prompt", "topic")) == {"a?": "Cost", "b?": "Plans"}
 
 
+class _StubEngine:
+    name = "stub-engine"
+    model = "stub"
+    mode = CheckMode.WEB_SEARCH
+
+    def run(self, prompt: str, *, trace_id: str, custom_properties: dict[str, str]) -> CitationCheck:
+        return CitationCheck(engine=self.name, model=self.model, cited_urls=["https://docs.example.com/guide"])
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_rename_locks_the_checks_before_their_runs_like_the_passes_do(settings) -> None:
+    settings.AEO_RUN_CONCURRENCY = 1
+    team = _team()
+    upsert_prompts(team, [PromptCandidate(text="a?", source="imported", topic="Pricing")])
+    run_citation_checks(team, engines=[_StubEngine()], limit=1)
+
+    with team_scope(team.pk), CaptureQueriesContext(connection) as queries:
+        topics.rename_topic(team.id, "Pricing", "Cost")
+
+    # The reconcile and brand passes update the checks, then lock the runs. The opposite order would deadlock.
+    sql = [query["sql"] for query in queries.captured_queries]
+    check_update = next(i for i, q in enumerate(sql) if q.startswith('UPDATE "posthog_aeo_citation_check"'))
+    run_lock = next(i for i, q in enumerate(sql) if "FROM posthog_aeo_run" in q and "FOR UPDATE" in q)
+    assert check_update < run_lock
+
+
 class _RenamingEngine:
     """Renames the topic while it answers, the way an edit lands while a run is in flight."""
 
