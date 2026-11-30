@@ -66,7 +66,7 @@
       "go": {
         "pkg-path": "go",
         "pkg-group": "go",
-        "version": "1.26.4"
+        "version": "1.26.10"
       },
       "golangci-lint": {
         "pkg-path": "golangci-lint",
@@ -107,7 +107,7 @@
       "nodejs": {
         "pkg-path": "nodejs_26",
         "pkg-group": "nodejs",
-        "version": "26.13.0"
+        "version": "26.13.1"
       },
       "nodemon": {
         "pkg-path": "nodemon"
@@ -679,709 +679,6 @@
       },
       "system": "x86_64-linux",
       "group": "ffmpeg",
-      "priority": 5
-    },
-    {
-      "attr_path": "go",
-      "broken": false,
-      "derivation": "/nix/store/bvd94hgv76ckwlzgjga880ripp4217xh-go-1.26.4.drv",
-      "description": "Go Programming language",
-      "install_id": "go",
-      "license": "BSD-3-Clause",
-      "locked_url": "https://github.com/flox/nixpkgs?rev=241313f4e8e508cb9b13278c2b0fa25b9ca27163",
-      "name": "go-1.26.4",
-      "pname": "go",
-      "rev": "241313f4e8e508cb9b13278c2b0fa25b9ca27163",
-      "rev_count": 1037713,
-      "rev_date": "2026-07-19T21:52:44Z",
-      "scrape_date": "2026-07-21T04:53:57.221939Z",
-      "stabilities": [
-        "unstable",
-        "staging",
-        "stable"
-      ],
-      "unfree": false,
-      "version": "1.26.4",
-      "outputs_to_install": [
-        "out"
-      ],
-      "outputs": {
-        "out": "/nix/store/38idfbqyw3p8xaslv6bnrig62pj7qy6i-go-1.26.4"
-      },
-      "system": "aarch64-darwin",
-      "group": "go",
-      "priority": 5
-    },
-    {
-      "attr_path": "go",
-      "broken": false,
-      "derivation": "/nix/store/36w4fxyz4yk48wjjks13aa9jbsxm7d2x-go-1.26.4.drv",
-      "description": "Go Programming language",
-      "install_id": "go",
-      "license": "BSD-3-Clause",
-      "locked_url": "https://github.com/flox/nixpkgs?rev=241313f4e8e508cb9b13278c2b0fa25b9ca27163",
-      "name": "go-1.26.4",
-      "pname": "go",
-      "rev": "241313f4e8e508cb9b13278c2b0fa25b9ca27163",
-      "rev_count": 1037713,
-      "rev_date": "2026-07-19T21:52:44Z",
-      "scrape_date": "2026-07-21T05:24:22.644936Z",
-      "stabilities": [
-        "unstable",
-        "staging",
-        "stable"
-      ],
-      "unfree": false,
-      "version": "1.26.4",
-      "outputs_to_install": [
-        "out"
-      ],
-      "outputs": {
-        "out": "/nix/store/z8b7c0h6g8dnv6vlxh7fha1d66krvgn9-go-1.26.4"
-      },
-      "system": "aarch64-linux",
-      "group": "go",
-      "priority": 5
-    },
-    {
-      "attr_path": "go",
-      "broken": false,
-      "derivation": "/nix/store/zg5cs1qx07lfgflyz3j6wj60grr1y6mk-go-1.26.4.drv",
-      "description": "Go Programming language",
-      "install_id": "go",
-      "license": "BSD-3-Clause",
-      "locked_url": "https://github.com/flox/nixpkgs?rev=241313f4e8e508cb9b13278c2b0fa25b9ca27163",
-      "name": "go-1.26.4",
-      "pname": "go",
-      "rev": "241313f4e8e508cb9b13278c2b0fa25b9ca27163",
-      "rev_count": 1037713,
-      "rev_date": "2026-07-19T21:52:44Z",
-      "scrape_date": "2026-07-21T05:58:41.359977Z",
-      "stabilities": [
-        "unstable",
-        "staging",
-        "stable"
-      ],
-      "unfree": false,
-      "version": "1.26.4",
-      "outputs_to_install": [
-        "out"
-      ],
-      "outputs": {
-        "out": "/nix/store/1xklj6dmgcpgz60c9w2ynaq7ynzfsrrq-go-1.26.4"
-      },
-      "system": "x86_64-linux",
-      "group": "go",
-      "priority": 5
-    },
-    {
-      "attr_path": "golangci-lint",
-      "broken": false,
-      "derivation": "/nix/store/man0lkzycrjdx5k1qh8l0gyxr30z75vg-golangci-lint-2.12.2.drv",
-      "description": "Fast linters Runner for Go",
-      "install_id": "golangci-lint",
-      "license": "GPL-3.0-or-later",
-      "locked_url": "https://github.com/flox/nixpkgs?rev=241313f4e8e508cb9b13278c2b0fa25b9ca27163",
-      "name": "golangci-lint-2.12.2",
-      "pname": "golangci-lint",
-      "rev": "241313f4e8e508cb9b13278c2b0fa25b9ca27163",
-      "rev_count": 1037713,
-      "rev_date": "2026-07-19T21:52:44Z",
-      "scrape_date": "2026-07-21T04:53:57.291091Z",
-      "stabilities": [
-        "unstable",
-        "staging",
-        "stable"
-      ],
-      "unfree": false,
-      "version": "2.12.2",
-      "outputs_to_install": [
-        "out"
-      ],
-      "outputs": {
-        "out": "/nix/store/ml47a2mby38y5wmi1i9gh0ab27wvyrmg-golangci-lint-2.12.2"
-      },
-      "system": "aarch64-darwin",
-      "group": "go",
-      "priority": 5
-    },
-    {
-      "attr_path": "golangci-lint",
-      "broken": false,
-      "derivation": "/nix/store/1z6q727xwkiagkgkrn4190qabaxvmzph-golangci-lint-2.12.2.drv",
-      "description": "Fast linters Runner for Go",
-      "install_id": "golangci-lint",
-      "license": "GPL-3.0-or-later",
-      "locked_url": "https://github.com/flox/nixpkgs?rev=241313f4e8e508cb9b13278c2b0fa25b9ca27163",
-      "name": "golangci-lint-2.12.2",
-      "pname": "golangci-lint",
-      "rev": "241313f4e8e508cb9b13278c2b0fa25b9ca27163",
-      "rev_count": 1037713,
-      "rev_date": "2026-07-19T21:52:44Z",
-      "scrape_date": "2026-07-21T05:24:22.753150Z",
-      "stabilities": [
-        "unstable",
-        "staging",
-        "stable"
-      ],
-      "unfree": false,
-      "version": "2.12.2",
-      "outputs_to_install": [
-        "out"
-      ],
-      "outputs": {
-        "out": "/nix/store/c9pfd5glmjlls9miydsn4vqr6dd5r6mv-golangci-lint-2.12.2"
-      },
-      "system": "aarch64-linux",
-      "group": "go",
-      "priority": 5
-    },
-    {
-      "attr_path": "golangci-lint",
-      "broken": false,
-      "derivation": "/nix/store/68b7ayxdyrb9daq8pdhswha475n2wsni-golangci-lint-2.12.2.drv",
-      "description": "Fast linters Runner for Go",
-      "install_id": "golangci-lint",
-      "license": "GPL-3.0-or-later",
-      "locked_url": "https://github.com/flox/nixpkgs?rev=241313f4e8e508cb9b13278c2b0fa25b9ca27163",
-      "name": "golangci-lint-2.12.2",
-      "pname": "golangci-lint",
-      "rev": "241313f4e8e508cb9b13278c2b0fa25b9ca27163",
-      "rev_count": 1037713,
-      "rev_date": "2026-07-19T21:52:44Z",
-      "scrape_date": "2026-07-21T05:58:41.471572Z",
-      "stabilities": [
-        "unstable",
-        "staging",
-        "stable"
-      ],
-      "unfree": false,
-      "version": "2.12.2",
-      "outputs_to_install": [
-        "out"
-      ],
-      "outputs": {
-        "out": "/nix/store/s37vfcmi4cgni6piw2rp2jd0kqdqvzr1-golangci-lint-2.12.2"
-      },
-      "system": "x86_64-linux",
-      "group": "go",
-      "priority": 5
-    },
-    {
-      "attr_path": "brotli",
-      "broken": false,
-      "derivation": "/nix/store/45cdghc6fx6gh12c9g7175xwhw1mzfg0-brotli-1.2.0.drv",
-      "description": "General-purpose lossless compression library with CLI",
-      "install_id": "brotli",
-      "license": "MIT",
-      "locked_url": "https://github.com/flox/nixpkgs?rev=1c89083e451e891152365b799595cf7790a43325",
-      "name": "brotli-1.2.0",
-      "pname": "brotli",
-      "rev": "1c89083e451e891152365b799595cf7790a43325",
-      "rev_count": 1105037,
-      "rev_date": "2026-10-30T06:21:25Z",
-      "scrape_date": "2026-10-31T05:47:33.208931Z",
-      "stabilities": [
-        "unstable"
-      ],
-      "unfree": false,
-      "version": "1.2.0",
-      "outputs_to_install": [
-        "out",
-        "out"
-      ],
-      "outputs": {
-        "dev": "/nix/store/fha00fbw89nafxs8b1ax4ih3vpzci01x-brotli-1.2.0-dev",
-        "lib": "/nix/store/cry7qbrbdqdd1qak8a0dcw70dcm4cshj-brotli-1.2.0-lib",
-        "out": "/nix/store/8s77cb5828j44r44g1r86zfbvazv3mrv-brotli-1.2.0"
-      },
-      "system": "aarch64-darwin",
-      "group": "nodejs",
-      "priority": 5
-    },
-    {
-      "attr_path": "brotli",
-      "broken": false,
-      "derivation": "/nix/store/90h4qh9380kvd61zhqrllqahfj1yirpd-brotli-1.2.0.drv",
-      "description": "General-purpose lossless compression library with CLI",
-      "install_id": "brotli",
-      "license": "MIT",
-      "locked_url": "https://github.com/flox/nixpkgs?rev=1c89083e451e891152365b799595cf7790a43325",
-      "name": "brotli-1.2.0",
-      "pname": "brotli",
-      "rev": "1c89083e451e891152365b799595cf7790a43325",
-      "rev_count": 1105037,
-      "rev_date": "2026-10-30T06:21:25Z",
-      "scrape_date": "2026-10-31T06:15:34.315669Z",
-      "stabilities": [
-        "unstable"
-      ],
-      "unfree": false,
-      "version": "1.2.0",
-      "outputs_to_install": [
-        "out",
-        "out",
-        "out"
-      ],
-      "outputs": {
-        "dev": "/nix/store/ma3djpk61bqz03567w2pdv7j7lmjh8q6-brotli-1.2.0-dev",
-        "lib": "/nix/store/cz57r0bgh8az2215msz1yxkq3phqbjzh-brotli-1.2.0-lib",
-        "out": "/nix/store/4gz6irqyfbznz1ls445x37g11ngd3k6b-brotli-1.2.0"
-      },
-      "system": "aarch64-linux",
-      "group": "nodejs",
-      "priority": 5
-    },
-    {
-      "attr_path": "brotli",
-      "broken": false,
-      "derivation": "/nix/store/imj8k40hz32xyii3l9db2h4nw33ynxf4-brotli-1.2.0.drv",
-      "description": "General-purpose lossless compression library with CLI",
-      "install_id": "brotli",
-      "license": "MIT",
-      "locked_url": "https://github.com/flox/nixpkgs?rev=1c89083e451e891152365b799595cf7790a43325",
-      "name": "brotli-1.2.0",
-      "pname": "brotli",
-      "rev": "1c89083e451e891152365b799595cf7790a43325",
-      "rev_count": 1105037,
-      "rev_date": "2026-10-30T06:21:25Z",
-      "scrape_date": "2026-10-31T06:45:53.744738Z",
-      "stabilities": [
-        "unstable"
-      ],
-      "unfree": false,
-      "version": "1.2.0",
-      "outputs_to_install": [
-        "out",
-        "out",
-        "out"
-      ],
-      "outputs": {
-        "dev": "/nix/store/vqqz42af3hm89plcfg6sxmic32v2praa-brotli-1.2.0-dev",
-        "lib": "/nix/store/b8g0didzv422qhw67dh67wldkc9wkpdf-brotli-1.2.0-lib",
-        "out": "/nix/store/aqg090a82fsn92fvq2pafs1kig928m6g-brotli-1.2.0"
-      },
-      "system": "x86_64-linux",
-      "group": "nodejs",
-      "priority": 5
-    },
-    {
-      "attr_path": "corepack",
-      "broken": false,
-      "derivation": "/nix/store/g0wljgq023sllzx9dbn3lrznz03vzag6-corepack-0.36.0.drv",
-      "description": "Package manager version manager for Node.js projects",
-      "install_id": "corepack",
-      "license": "MIT",
-      "locked_url": "https://github.com/flox/nixpkgs?rev=1c89083e451e891152365b799595cf7790a43325",
-      "name": "corepack-0.36.0",
-      "pname": "corepack",
-      "rev": "1c89083e451e891152365b799595cf7790a43325",
-      "rev_count": 1105037,
-      "rev_date": "2026-10-30T06:21:25Z",
-      "scrape_date": "2026-10-31T05:47:33.231303Z",
-      "stabilities": [
-        "unstable"
-      ],
-      "unfree": false,
-      "version": "0.36.0",
-      "outputs_to_install": [
-        "out"
-      ],
-      "outputs": {
-        "out": "/nix/store/j284pbdjlm06qbwmwvpxb4ag7v456ibl-corepack-0.36.0"
-      },
-      "system": "aarch64-darwin",
-      "group": "nodejs",
-      "priority": 4
-    },
-    {
-      "attr_path": "corepack",
-      "broken": false,
-      "derivation": "/nix/store/d7d0z51gjb7849dy7dic2n74330ig69y-corepack-0.36.0.drv",
-      "description": "Package manager version manager for Node.js projects",
-      "install_id": "corepack",
-      "license": "MIT",
-      "locked_url": "https://github.com/flox/nixpkgs?rev=1c89083e451e891152365b799595cf7790a43325",
-      "name": "corepack-0.36.0",
-      "pname": "corepack",
-      "rev": "1c89083e451e891152365b799595cf7790a43325",
-      "rev_count": 1105037,
-      "rev_date": "2026-10-30T06:21:25Z",
-      "scrape_date": "2026-10-31T06:15:34.338385Z",
-      "stabilities": [
-        "unstable"
-      ],
-      "unfree": false,
-      "version": "0.36.0",
-      "outputs_to_install": [
-        "out"
-      ],
-      "outputs": {
-        "out": "/nix/store/1y25s88n0qibgj78waqymndkgs3qfsgz-corepack-0.36.0"
-      },
-      "system": "aarch64-linux",
-      "group": "nodejs",
-      "priority": 4
-    },
-    {
-      "attr_path": "corepack",
-      "broken": false,
-      "derivation": "/nix/store/fq9hq4smgc9scwbzimz2g369lhmn7js1-corepack-0.36.0.drv",
-      "description": "Package manager version manager for Node.js projects",
-      "install_id": "corepack",
-      "license": "MIT",
-      "locked_url": "https://github.com/flox/nixpkgs?rev=1c89083e451e891152365b799595cf7790a43325",
-      "name": "corepack-0.36.0",
-      "pname": "corepack",
-      "rev": "1c89083e451e891152365b799595cf7790a43325",
-      "rev_count": 1105037,
-      "rev_date": "2026-10-30T06:21:25Z",
-      "scrape_date": "2026-10-31T06:45:53.753948Z",
-      "stabilities": [
-        "unstable"
-      ],
-      "unfree": false,
-      "version": "0.36.0",
-      "outputs_to_install": [
-        "out"
-      ],
-      "outputs": {
-        "out": "/nix/store/0xqs57z50ys793m9fp7v6ri4ymd81kq8-corepack-0.36.0"
-      },
-      "system": "x86_64-linux",
-      "group": "nodejs",
-      "priority": 4
-    },
-    {
-      "attr_path": "cyrus_sasl",
-      "broken": false,
-      "derivation": "/nix/store/pv0p0v5y69k1pz1d1lqv0aq5668k6bbs-cyrus-sasl-2.1.28.drv",
-      "description": "Library for adding authentication support to connection-based protocols",
-      "install_id": "cyrus_sasl",
-      "license": "BSD-4-Clause",
-      "locked_url": "https://github.com/flox/nixpkgs?rev=1c89083e451e891152365b799595cf7790a43325",
-      "name": "cyrus-sasl-2.1.28",
-      "pname": "cyrus_sasl",
-      "rev": "1c89083e451e891152365b799595cf7790a43325",
-      "rev_count": 1105037,
-      "rev_date": "2026-10-30T06:21:25Z",
-      "scrape_date": "2026-10-31T06:15:34.397433Z",
-      "stabilities": [
-        "unstable"
-      ],
-      "unfree": false,
-      "version": "2.1.28",
-      "outputs_to_install": [
-        "bin",
-        "man"
-      ],
-      "outputs": {
-        "bin": "/nix/store/absf42wrxykfsgjg6gs9h6i2n0gshnd3-cyrus-sasl-2.1.28-bin",
-        "dev": "/nix/store/wr8yz4d69czk9zycg9lzr7aczidsjm63-cyrus-sasl-2.1.28-dev",
-        "devdoc": "/nix/store/3spnw18scn19vsv36nyyzayb29jsqr00-cyrus-sasl-2.1.28-devdoc",
-        "man": "/nix/store/awbh1a4yahc4jflvaai1pj5cjz3j0nqh-cyrus-sasl-2.1.28-man",
-        "out": "/nix/store/kg47rzcmjs629i4gsxz0zgg04qw2vgs7-cyrus-sasl-2.1.28"
-      },
-      "system": "aarch64-linux",
-      "group": "nodejs",
-      "priority": 5
-    },
-    {
-      "attr_path": "cyrus_sasl",
-      "broken": false,
-      "derivation": "/nix/store/pcc4pqw6yysn0wh9d0xc0g9qac02lzq9-cyrus-sasl-2.1.28.drv",
-      "description": "Library for adding authentication support to connection-based protocols",
-      "install_id": "cyrus_sasl",
-      "license": "BSD-4-Clause",
-      "locked_url": "https://github.com/flox/nixpkgs?rev=1c89083e451e891152365b799595cf7790a43325",
-      "name": "cyrus-sasl-2.1.28",
-      "pname": "cyrus_sasl",
-      "rev": "1c89083e451e891152365b799595cf7790a43325",
-      "rev_count": 1105037,
-      "rev_date": "2026-10-30T06:21:25Z",
-      "scrape_date": "2026-10-31T06:45:53.755899Z",
-      "stabilities": [
-        "unstable"
-      ],
-      "unfree": false,
-      "version": "2.1.28",
-      "outputs_to_install": [
-        "bin",
-        "man"
-      ],
-      "outputs": {
-        "bin": "/nix/store/1797zfqbb8js5jwixdqf24q7x275z9d8-cyrus-sasl-2.1.28-bin",
-        "dev": "/nix/store/71gr2z36cwmky2c70dr7zsa6fq8a19rz-cyrus-sasl-2.1.28-dev",
-        "devdoc": "/nix/store/4mnwkfd0syfv26iga1x4s94wwxy23lnf-cyrus-sasl-2.1.28-devdoc",
-        "man": "/nix/store/vzw5bwbr9v4vh7spjap52s9jg0bidrmb-cyrus-sasl-2.1.28-man",
-        "out": "/nix/store/kggg99nn8zvnxdb47pg6ydpb8vnww44a-cyrus-sasl-2.1.28"
-      },
-      "system": "x86_64-linux",
-      "group": "nodejs",
-      "priority": 5
-    },
-    {
-      "attr_path": "lz4",
-      "broken": false,
-      "derivation": "/nix/store/l7ywzs0iy73xq36rpv9fd7cgdkfi9g91-lz4-1.10.0.drv",
-      "description": "Extremely fast compression algorithm",
-      "install_id": "lz4",
-      "license": "[ BSD-2-Clause, GPL-2.0-or-later ]",
-      "locked_url": "https://github.com/flox/nixpkgs?rev=1c89083e451e891152365b799595cf7790a43325",
-      "name": "lz4-1.10.0",
-      "pname": "lz4",
-      "rev": "1c89083e451e891152365b799595cf7790a43325",
-      "rev_count": 1105037,
-      "rev_date": "2026-10-30T06:21:25Z",
-      "scrape_date": "2026-10-31T06:15:34.570690Z",
-      "stabilities": [
-        "unstable"
-      ],
-      "unfree": false,
-      "version": "1.10.0",
-      "outputs_to_install": [
-        "man",
-        "out",
-        "out",
-        "out"
-      ],
-      "outputs": {
-        "dev": "/nix/store/nxpxiqswysssxpzfziwvcz78c5i7daw2-lz4-1.10.0-dev",
-        "lib": "/nix/store/sylwbbl9zayc3603159mzjnj8fr4bcy5-lz4-1.10.0-lib",
-        "man": "/nix/store/9zagb9zs5dm5fj5wiwhpmyxdq1d4i6r7-lz4-1.10.0-man",
-        "out": "/nix/store/pgzm71x3r1sjbl1dic5ifnqc993y7cc2-lz4-1.10.0"
-      },
-      "system": "aarch64-linux",
-      "group": "nodejs",
-      "priority": 5
-    },
-    {
-      "attr_path": "lz4",
-      "broken": false,
-      "derivation": "/nix/store/h0rc0zkaa6vn42hs0vxmp83fjyhj9p33-lz4-1.10.0.drv",
-      "description": "Extremely fast compression algorithm",
-      "install_id": "lz4",
-      "license": "[ BSD-2-Clause, GPL-2.0-or-later ]",
-      "locked_url": "https://github.com/flox/nixpkgs?rev=1c89083e451e891152365b799595cf7790a43325",
-      "name": "lz4-1.10.0",
-      "pname": "lz4",
-      "rev": "1c89083e451e891152365b799595cf7790a43325",
-      "rev_count": 1105037,
-      "rev_date": "2026-10-30T06:21:25Z",
-      "scrape_date": "2026-10-31T06:45:53.893227Z",
-      "stabilities": [
-        "unstable"
-      ],
-      "unfree": false,
-      "version": "1.10.0",
-      "outputs_to_install": [
-        "man",
-        "out",
-        "out",
-        "out"
-      ],
-      "outputs": {
-        "dev": "/nix/store/l3h34sipmkdqipjwn5x87izrr5v9bgq0-lz4-1.10.0-dev",
-        "lib": "/nix/store/7xkwycvjhvfyq2sjhq8yqf75y0afikaj-lz4-1.10.0-lib",
-        "man": "/nix/store/7fii733x3lzzp828n98k839x494950yz-lz4-1.10.0-man",
-        "out": "/nix/store/qldkqdihi29js0gkprz4bwvgapw5cxa8-lz4-1.10.0"
-      },
-      "system": "x86_64-linux",
-      "group": "nodejs",
-      "priority": 5
-    },
-    {
-      "attr_path": "nodejs_26",
-      "broken": false,
-      "derivation": "/nix/store/wdl5f4ycxvljnvy3y12550avp89snwr4-nodejs-26.13.0.drv",
-      "description": "Event-driven I/O framework for the V8 JavaScript engine",
-      "install_id": "nodejs",
-      "license": "MIT",
-      "locked_url": "https://github.com/flox/nixpkgs?rev=1c89083e451e891152365b799595cf7790a43325",
-      "name": "nodejs-26.13.0",
-      "pname": "nodejs_26",
-      "rev": "1c89083e451e891152365b799595cf7790a43325",
-      "rev_count": 1105037,
-      "rev_date": "2026-10-30T06:21:25Z",
-      "scrape_date": "2026-10-31T05:47:33.370514Z",
-      "stabilities": [
-        "unstable"
-      ],
-      "unfree": false,
-      "version": "26.13.0",
-      "outputs_to_install": [
-        "out"
-      ],
-      "outputs": {
-        "out": "/nix/store/m75c3h6czizpnqi3lcng1vmx75iinz4y-nodejs-26.13.0"
-      },
-      "system": "aarch64-darwin",
-      "group": "nodejs",
-      "priority": 5
-    },
-    {
-      "attr_path": "nodejs_26",
-      "broken": false,
-      "derivation": "/nix/store/b1jb04wkqd9dclga7x9xkd2d0gdjiqmx-nodejs-26.13.0.drv",
-      "description": "Event-driven I/O framework for the V8 JavaScript engine",
-      "install_id": "nodejs",
-      "license": "MIT",
-      "locked_url": "https://github.com/flox/nixpkgs?rev=1c89083e451e891152365b799595cf7790a43325",
-      "name": "nodejs-26.13.0",
-      "pname": "nodejs_26",
-      "rev": "1c89083e451e891152365b799595cf7790a43325",
-      "rev_count": 1105037,
-      "rev_date": "2026-10-30T06:21:25Z",
-      "scrape_date": "2026-10-31T06:15:34.581964Z",
-      "stabilities": [
-        "unstable"
-      ],
-      "unfree": false,
-      "version": "26.13.0",
-      "outputs_to_install": [
-        "out"
-      ],
-      "outputs": {
-        "out": "/nix/store/3ps5p9pfq2jardgsb1rv8axpvznlvxvx-nodejs-26.13.0"
-      },
-      "system": "aarch64-linux",
-      "group": "nodejs",
-      "priority": 5
-    },
-    {
-      "attr_path": "nodejs_26",
-      "broken": false,
-      "derivation": "/nix/store/nn5k6nwxcqqjycrk5rkicg8sfczsh0l9-nodejs-26.13.0.drv",
-      "description": "Event-driven I/O framework for the V8 JavaScript engine",
-      "install_id": "nodejs",
-      "license": "MIT",
-      "locked_url": "https://github.com/flox/nixpkgs?rev=1c89083e451e891152365b799595cf7790a43325",
-      "name": "nodejs-26.13.0",
-      "pname": "nodejs_26",
-      "rev": "1c89083e451e891152365b799595cf7790a43325",
-      "rev_count": 1105037,
-      "rev_date": "2026-10-30T06:21:25Z",
-      "scrape_date": "2026-10-31T06:45:53.903411Z",
-      "stabilities": [
-        "unstable"
-      ],
-      "unfree": false,
-      "version": "26.13.0",
-      "outputs_to_install": [
-        "out"
-      ],
-      "outputs": {
-        "out": "/nix/store/ywwchijlngjj756gqp3izz8xw6q8cca2-nodejs-26.13.0"
-      },
-      "system": "x86_64-linux",
-      "group": "nodejs",
-      "priority": 5
-    },
-    {
-      "attr_path": "zstd",
-      "broken": false,
-      "derivation": "/nix/store/66f17q6b8fcd2v5bp6gg8hxfnay61nhp-zstd-1.5.7.drv",
-      "description": "Zstandard real-time compression algorithm",
-      "install_id": "zstd",
-      "license": "BSD-3-Clause",
-      "locked_url": "https://github.com/flox/nixpkgs?rev=1c89083e451e891152365b799595cf7790a43325",
-      "name": "zstd-1.5.7",
-      "pname": "zstd",
-      "rev": "1c89083e451e891152365b799595cf7790a43325",
-      "rev_count": 1105037,
-      "rev_date": "2026-10-30T06:21:25Z",
-      "scrape_date": "2026-10-31T05:47:33.688641Z",
-      "stabilities": [
-        "unstable"
-      ],
-      "unfree": false,
-      "version": "1.5.7",
-      "outputs_to_install": [
-        "bin",
-        "bin",
-        "bin",
-        "man"
-      ],
-      "outputs": {
-        "bin": "/nix/store/31dnpvd5v8dv69f06iymv9qjkwkgfdja-zstd-1.5.7-bin",
-        "dev": "/nix/store/qbnbh801sn66ydvrwmgln5gnwvq7lz94-zstd-1.5.7-dev",
-        "man": "/nix/store/nl5ab85w9a05nn3q2b7cmar487lkdcj9-zstd-1.5.7-man",
-        "out": "/nix/store/qa3j5zvp29rdwfs7ykb4cnx6wzacn1lr-zstd-1.5.7"
-      },
-      "system": "aarch64-darwin",
-      "group": "nodejs",
-      "priority": 5
-    },
-    {
-      "attr_path": "zstd",
-      "broken": false,
-      "derivation": "/nix/store/84l19s72j03q61b9fp0wgrbyfnrdg0q3-zstd-1.5.7.drv",
-      "description": "Zstandard real-time compression algorithm",
-      "install_id": "zstd",
-      "license": "BSD-3-Clause",
-      "locked_url": "https://github.com/flox/nixpkgs?rev=1c89083e451e891152365b799595cf7790a43325",
-      "name": "zstd-1.5.7",
-      "pname": "zstd",
-      "rev": "1c89083e451e891152365b799595cf7790a43325",
-      "rev_count": 1105037,
-      "rev_date": "2026-10-30T06:21:25Z",
-      "scrape_date": "2026-10-31T06:15:34.873434Z",
-      "stabilities": [
-        "unstable"
-      ],
-      "unfree": false,
-      "version": "1.5.7",
-      "outputs_to_install": [
-        "bin",
-        "bin",
-        "bin",
-        "bin",
-        "man"
-      ],
-      "outputs": {
-        "bin": "/nix/store/3advb2s77lmajxkks58va12s2bfafhwy-zstd-1.5.7-bin",
-        "dev": "/nix/store/ljhxv2mqvz347v4gdig2xnj8wmxpx3fb-zstd-1.5.7-dev",
-        "man": "/nix/store/64yd8hz4y469c9h7dh9blbrvmfpwaykb-zstd-1.5.7-man",
-        "out": "/nix/store/91qsbvx8w31rd255w8ikficjqg4v3fh4-zstd-1.5.7"
-      },
-      "system": "aarch64-linux",
-      "group": "nodejs",
-      "priority": 5
-    },
-    {
-      "attr_path": "zstd",
-      "broken": false,
-      "derivation": "/nix/store/yi5kx3z9njylnfg9l0f3v276dyy4jgs0-zstd-1.5.7.drv",
-      "description": "Zstandard real-time compression algorithm",
-      "install_id": "zstd",
-      "license": "BSD-3-Clause",
-      "locked_url": "https://github.com/flox/nixpkgs?rev=1c89083e451e891152365b799595cf7790a43325",
-      "name": "zstd-1.5.7",
-      "pname": "zstd",
-      "rev": "1c89083e451e891152365b799595cf7790a43325",
-      "rev_count": 1105037,
-      "rev_date": "2026-10-30T06:21:25Z",
-      "scrape_date": "2026-10-31T06:45:54.160355Z",
-      "stabilities": [
-        "unstable"
-      ],
-      "unfree": false,
-      "version": "1.5.7",
-      "outputs_to_install": [
-        "bin",
-        "bin",
-        "bin",
-        "bin",
-        "man"
-      ],
-      "outputs": {
-        "bin": "/nix/store/yqgkjczmmxsp6l26nwriry7h3kq981vi-zstd-1.5.7-bin",
-        "dev": "/nix/store/l9f17m3j280r2gmb7gksl4r1dycxylin-zstd-1.5.7-dev",
-        "man": "/nix/store/mi49iqdp5i46877a404f6a0iggyz10pm-zstd-1.5.7-man",
-        "out": "/nix/store/f5r77q40xh7rj30dfkajv8y6jwbf4xh2-zstd-1.5.7"
-      },
-      "system": "x86_64-linux",
-      "group": "nodejs",
       "priority": 5
     },
     {
@@ -3312,6 +2609,686 @@
       },
       "system": "x86_64-linux",
       "group": "uv",
+      "priority": 5
+    },
+    {
+      "attr_path": "go",
+      "broken": false,
+      "derivation": "/nix/store/rabbvmmrs2yknqg3qq8ib4bfd6i6qndm-go-1.26.10.drv",
+      "description": "Go Programming language",
+      "install_id": "go",
+      "license": "BSD-3-Clause",
+      "locked_url": "https://github.com/flox/nixpkgs?rev=f9a75f41be3a74eab55d3a7679d34ad6cc0da977",
+      "name": "go-1.26.10",
+      "pname": "go",
+      "rev": "f9a75f41be3a74eab55d3a7679d34ad6cc0da977",
+      "rev_count": 1108983,
+      "rev_date": "2026-11-05T10:58:29Z",
+      "scrape_date": "2026-11-08T05:45:38.089690Z",
+      "stabilities": [
+        "unstable"
+      ],
+      "unfree": false,
+      "version": "1.26.10",
+      "outputs_to_install": [
+        "out"
+      ],
+      "outputs": {
+        "out": "/nix/store/zm3sm3zv21c2jz90bh16jc7rgqfcnivs-go-1.26.10"
+      },
+      "system": "aarch64-darwin",
+      "group": "go",
+      "priority": 5
+    },
+    {
+      "attr_path": "go",
+      "broken": false,
+      "derivation": "/nix/store/6py5pwyazb6fx2ai40s08qyc1w2zzvdg-go-1.26.10.drv",
+      "description": "Go Programming language",
+      "install_id": "go",
+      "license": "BSD-3-Clause",
+      "locked_url": "https://github.com/flox/nixpkgs?rev=f9a75f41be3a74eab55d3a7679d34ad6cc0da977",
+      "name": "go-1.26.10",
+      "pname": "go",
+      "rev": "f9a75f41be3a74eab55d3a7679d34ad6cc0da977",
+      "rev_count": 1108983,
+      "rev_date": "2026-11-05T10:58:29Z",
+      "scrape_date": "2026-11-08T06:10:02.789507Z",
+      "stabilities": [
+        "unstable"
+      ],
+      "unfree": false,
+      "version": "1.26.10",
+      "outputs_to_install": [
+        "out"
+      ],
+      "outputs": {
+        "out": "/nix/store/k2vfr5rajk1gjpsdzgqdfz1gkadrc7v7-go-1.26.10"
+      },
+      "system": "aarch64-linux",
+      "group": "go",
+      "priority": 5
+    },
+    {
+      "attr_path": "go",
+      "broken": false,
+      "derivation": "/nix/store/mxqlh07a9kdcabldzlwwrpacvf4qnnzq-go-1.26.10.drv",
+      "description": "Go Programming language",
+      "install_id": "go",
+      "license": "BSD-3-Clause",
+      "locked_url": "https://github.com/flox/nixpkgs?rev=f9a75f41be3a74eab55d3a7679d34ad6cc0da977",
+      "name": "go-1.26.10",
+      "pname": "go",
+      "rev": "f9a75f41be3a74eab55d3a7679d34ad6cc0da977",
+      "rev_count": 1108983,
+      "rev_date": "2026-11-05T10:58:29Z",
+      "scrape_date": "2026-11-08T06:37:45.338158Z",
+      "stabilities": [
+        "unstable"
+      ],
+      "unfree": false,
+      "version": "1.26.10",
+      "outputs_to_install": [
+        "out"
+      ],
+      "outputs": {
+        "out": "/nix/store/fkz7zn1a0yiryf9kri2yh1s12k1sv557-go-1.26.10"
+      },
+      "system": "x86_64-linux",
+      "group": "go",
+      "priority": 5
+    },
+    {
+      "attr_path": "golangci-lint",
+      "broken": false,
+      "derivation": "/nix/store/jdnhwrs9s7zd2zgpwp0rfgm9lk8k6k7p-golangci-lint-2.15.0.drv",
+      "description": "Fast linters Runner for Go",
+      "install_id": "golangci-lint",
+      "license": "GPL-3.0-or-later",
+      "locked_url": "https://github.com/flox/nixpkgs?rev=f9a75f41be3a74eab55d3a7679d34ad6cc0da977",
+      "name": "golangci-lint-2.15.0",
+      "pname": "golangci-lint",
+      "rev": "f9a75f41be3a74eab55d3a7679d34ad6cc0da977",
+      "rev_count": 1108983,
+      "rev_date": "2026-11-05T10:58:29Z",
+      "scrape_date": "2026-11-08T05:45:38.090399Z",
+      "stabilities": [
+        "unstable"
+      ],
+      "unfree": false,
+      "version": "2.15.0",
+      "outputs_to_install": [
+        "out"
+      ],
+      "outputs": {
+        "out": "/nix/store/858pfyzissfrlcspn1whpcvlcyhcdrn3-golangci-lint-2.15.0"
+      },
+      "system": "aarch64-darwin",
+      "group": "go",
+      "priority": 5
+    },
+    {
+      "attr_path": "golangci-lint",
+      "broken": false,
+      "derivation": "/nix/store/4zcl2wasrmwn40db3vvy3vac1jzd6613-golangci-lint-2.15.0.drv",
+      "description": "Fast linters Runner for Go",
+      "install_id": "golangci-lint",
+      "license": "GPL-3.0-or-later",
+      "locked_url": "https://github.com/flox/nixpkgs?rev=f9a75f41be3a74eab55d3a7679d34ad6cc0da977",
+      "name": "golangci-lint-2.15.0",
+      "pname": "golangci-lint",
+      "rev": "f9a75f41be3a74eab55d3a7679d34ad6cc0da977",
+      "rev_count": 1108983,
+      "rev_date": "2026-11-05T10:58:29Z",
+      "scrape_date": "2026-11-08T06:10:02.790624Z",
+      "stabilities": [
+        "unstable"
+      ],
+      "unfree": false,
+      "version": "2.15.0",
+      "outputs_to_install": [
+        "out"
+      ],
+      "outputs": {
+        "out": "/nix/store/6jczr694l11llm2szd2arikq3b4mg5lp-golangci-lint-2.15.0"
+      },
+      "system": "aarch64-linux",
+      "group": "go",
+      "priority": 5
+    },
+    {
+      "attr_path": "golangci-lint",
+      "broken": false,
+      "derivation": "/nix/store/6zir6favb4mwm51swnfc2zgirdsij7jf-golangci-lint-2.15.0.drv",
+      "description": "Fast linters Runner for Go",
+      "install_id": "golangci-lint",
+      "license": "GPL-3.0-or-later",
+      "locked_url": "https://github.com/flox/nixpkgs?rev=f9a75f41be3a74eab55d3a7679d34ad6cc0da977",
+      "name": "golangci-lint-2.15.0",
+      "pname": "golangci-lint",
+      "rev": "f9a75f41be3a74eab55d3a7679d34ad6cc0da977",
+      "rev_count": 1108983,
+      "rev_date": "2026-11-05T10:58:29Z",
+      "scrape_date": "2026-11-08T06:37:45.339121Z",
+      "stabilities": [
+        "unstable"
+      ],
+      "unfree": false,
+      "version": "2.15.0",
+      "outputs_to_install": [
+        "out"
+      ],
+      "outputs": {
+        "out": "/nix/store/4ifdzaja36bkb7x7za9lz9z7nckv80wj-golangci-lint-2.15.0"
+      },
+      "system": "x86_64-linux",
+      "group": "go",
+      "priority": 5
+    },
+    {
+      "attr_path": "brotli",
+      "broken": false,
+      "derivation": "/nix/store/apq1xbyy1icqgspg9379l44wkkq0yvrh-brotli-1.2.1.drv",
+      "description": "General-purpose lossless compression library with CLI",
+      "install_id": "brotli",
+      "license": "MIT",
+      "locked_url": "https://github.com/flox/nixpkgs?rev=e713fda5ec9fad59317d86214b1ee646a11896ea",
+      "name": "brotli-1.2.1",
+      "pname": "brotli",
+      "rev": "e713fda5ec9fad59317d86214b1ee646a11896ea",
+      "rev_count": 1132319,
+      "rev_date": "2026-11-29T00:24:59Z",
+      "scrape_date": "2026-11-30T05:52:02.163578Z",
+      "stabilities": [
+        "unstable"
+      ],
+      "unfree": false,
+      "version": "1.2.1",
+      "outputs_to_install": [
+        "out"
+      ],
+      "outputs": {
+        "dev": "/nix/store/3fgl23bp52vi65sj5mp2c5s3j7ci097d-brotli-1.2.1-dev",
+        "lib": "/nix/store/rp6pdvmiq8mxn10dhynicy1fmhk2cqfz-brotli-1.2.1-lib",
+        "out": "/nix/store/x5z4lb57cxpvi5ydbdygd6bzqkgq2k5i-brotli-1.2.1"
+      },
+      "system": "aarch64-darwin",
+      "group": "nodejs",
+      "priority": 5
+    },
+    {
+      "attr_path": "brotli",
+      "broken": false,
+      "derivation": "/nix/store/zfzl8v9yifqlrg3jvaa26hnfwnzd12yl-brotli-1.2.1.drv",
+      "description": "General-purpose lossless compression library with CLI",
+      "install_id": "brotli",
+      "license": "MIT",
+      "locked_url": "https://github.com/flox/nixpkgs?rev=e713fda5ec9fad59317d86214b1ee646a11896ea",
+      "name": "brotli-1.2.1",
+      "pname": "brotli",
+      "rev": "e713fda5ec9fad59317d86214b1ee646a11896ea",
+      "rev_count": 1132319,
+      "rev_date": "2026-11-29T00:24:59Z",
+      "scrape_date": "2026-11-30T06:21:12.200046Z",
+      "stabilities": [
+        "unstable"
+      ],
+      "unfree": false,
+      "version": "1.2.1",
+      "outputs_to_install": [
+        "out",
+        "out"
+      ],
+      "outputs": {
+        "dev": "/nix/store/jqq8zkpxlv10dzia93wvzalpk3v6kn33-brotli-1.2.1-dev",
+        "lib": "/nix/store/143yqrxl879mbqmx90npp88m6i6lhs5r-brotli-1.2.1-lib",
+        "out": "/nix/store/fvgarsnxxl532xb0dci6zbxllvgmijls-brotli-1.2.1"
+      },
+      "system": "aarch64-linux",
+      "group": "nodejs",
+      "priority": 5
+    },
+    {
+      "attr_path": "brotli",
+      "broken": false,
+      "derivation": "/nix/store/q2p0l0q46rjvawikzaamv9909m1nmk9s-brotli-1.2.1.drv",
+      "description": "General-purpose lossless compression library with CLI",
+      "install_id": "brotli",
+      "license": "MIT",
+      "locked_url": "https://github.com/flox/nixpkgs?rev=e713fda5ec9fad59317d86214b1ee646a11896ea",
+      "name": "brotli-1.2.1",
+      "pname": "brotli",
+      "rev": "e713fda5ec9fad59317d86214b1ee646a11896ea",
+      "rev_count": 1132319,
+      "rev_date": "2026-11-29T00:24:59Z",
+      "scrape_date": "2026-11-30T06:54:37.648263Z",
+      "stabilities": [
+        "unstable"
+      ],
+      "unfree": false,
+      "version": "1.2.1",
+      "outputs_to_install": [
+        "out",
+        "out"
+      ],
+      "outputs": {
+        "dev": "/nix/store/hyfrd30s8br21788jf4w25wybh673693-brotli-1.2.1-dev",
+        "lib": "/nix/store/f2ngpnv53r00jjwxbzx0ik9nkg7x32h1-brotli-1.2.1-lib",
+        "out": "/nix/store/0x1aj26p9ghsczxmaiin6y23p2akf9j4-brotli-1.2.1"
+      },
+      "system": "x86_64-linux",
+      "group": "nodejs",
+      "priority": 5
+    },
+    {
+      "attr_path": "corepack",
+      "broken": false,
+      "derivation": "/nix/store/795lx3s7s274829m9235mb21fvmp6yhx-corepack-0.36.0.drv",
+      "description": "Package manager version manager for Node.js projects",
+      "install_id": "corepack",
+      "license": "MIT",
+      "locked_url": "https://github.com/flox/nixpkgs?rev=e713fda5ec9fad59317d86214b1ee646a11896ea",
+      "name": "corepack-0.36.0",
+      "pname": "corepack",
+      "rev": "e713fda5ec9fad59317d86214b1ee646a11896ea",
+      "rev_count": 1132319,
+      "rev_date": "2026-11-29T00:24:59Z",
+      "scrape_date": "2026-11-30T05:52:02.197965Z",
+      "stabilities": [
+        "unstable"
+      ],
+      "unfree": false,
+      "version": "0.36.0",
+      "outputs_to_install": [
+        "out"
+      ],
+      "outputs": {
+        "out": "/nix/store/dcy2n3ldiinid1w2628f2mbnhn5r95wl-corepack-0.36.0"
+      },
+      "system": "aarch64-darwin",
+      "group": "nodejs",
+      "priority": 4
+    },
+    {
+      "attr_path": "corepack",
+      "broken": false,
+      "derivation": "/nix/store/5djdbzwvwqg7acfvz74gxf54v23fbg90-corepack-0.36.0.drv",
+      "description": "Package manager version manager for Node.js projects",
+      "install_id": "corepack",
+      "license": "MIT",
+      "locked_url": "https://github.com/flox/nixpkgs?rev=e713fda5ec9fad59317d86214b1ee646a11896ea",
+      "name": "corepack-0.36.0",
+      "pname": "corepack",
+      "rev": "e713fda5ec9fad59317d86214b1ee646a11896ea",
+      "rev_count": 1132319,
+      "rev_date": "2026-11-29T00:24:59Z",
+      "scrape_date": "2026-11-30T06:21:12.209127Z",
+      "stabilities": [
+        "unstable"
+      ],
+      "unfree": false,
+      "version": "0.36.0",
+      "outputs_to_install": [
+        "out"
+      ],
+      "outputs": {
+        "out": "/nix/store/xdhgw45kh3awvn0szlrnycw6c4h2zn5k-corepack-0.36.0"
+      },
+      "system": "aarch64-linux",
+      "group": "nodejs",
+      "priority": 4
+    },
+    {
+      "attr_path": "corepack",
+      "broken": false,
+      "derivation": "/nix/store/l58zrya3ds4w08njnxqdqj25mix4pksc-corepack-0.36.0.drv",
+      "description": "Package manager version manager for Node.js projects",
+      "install_id": "corepack",
+      "license": "MIT",
+      "locked_url": "https://github.com/flox/nixpkgs?rev=e713fda5ec9fad59317d86214b1ee646a11896ea",
+      "name": "corepack-0.36.0",
+      "pname": "corepack",
+      "rev": "e713fda5ec9fad59317d86214b1ee646a11896ea",
+      "rev_count": 1132319,
+      "rev_date": "2026-11-29T00:24:59Z",
+      "scrape_date": "2026-11-30T06:54:37.657740Z",
+      "stabilities": [
+        "unstable"
+      ],
+      "unfree": false,
+      "version": "0.36.0",
+      "outputs_to_install": [
+        "out"
+      ],
+      "outputs": {
+        "out": "/nix/store/msazl9nrh3lijjiphgxhkyrqic6vnlh1-corepack-0.36.0"
+      },
+      "system": "x86_64-linux",
+      "group": "nodejs",
+      "priority": 4
+    },
+    {
+      "attr_path": "cyrus_sasl",
+      "broken": false,
+      "derivation": "/nix/store/2996grxvx8l0sdwax20nm1nm4x1j4rfw-cyrus-sasl-2.1.28.drv",
+      "description": "Library for adding authentication support to connection-based protocols",
+      "install_id": "cyrus_sasl",
+      "license": "BSD-4-Clause",
+      "locked_url": "https://github.com/flox/nixpkgs?rev=e713fda5ec9fad59317d86214b1ee646a11896ea",
+      "name": "cyrus-sasl-2.1.28",
+      "pname": "cyrus_sasl",
+      "rev": "e713fda5ec9fad59317d86214b1ee646a11896ea",
+      "rev_count": 1132319,
+      "rev_date": "2026-11-29T00:24:59Z",
+      "scrape_date": "2026-11-30T06:21:12.210914Z",
+      "stabilities": [
+        "unstable"
+      ],
+      "unfree": false,
+      "version": "2.1.28",
+      "outputs_to_install": [
+        "bin",
+        "man"
+      ],
+      "outputs": {
+        "bin": "/nix/store/a8a006j54r74g269qnhmmgq8bdh1xgvx-cyrus-sasl-2.1.28-bin",
+        "dev": "/nix/store/1595wpvabd7qiaz347pf68c11903k7c2-cyrus-sasl-2.1.28-dev",
+        "devdoc": "/nix/store/0jysw4l4g5pfwjvfkry3hrp12lyak3x4-cyrus-sasl-2.1.28-devdoc",
+        "man": "/nix/store/7jhdy9iaqpj5w32fcv698a4d7mrkhy96-cyrus-sasl-2.1.28-man",
+        "out": "/nix/store/2kd000bx2xsdj5k723c2chl7lhpkifm5-cyrus-sasl-2.1.28"
+      },
+      "system": "aarch64-linux",
+      "group": "nodejs",
+      "priority": 5
+    },
+    {
+      "attr_path": "cyrus_sasl",
+      "broken": false,
+      "derivation": "/nix/store/4j52a6vgwdf3zyixlw3w61ja5hrcpxdd-cyrus-sasl-2.1.28.drv",
+      "description": "Library for adding authentication support to connection-based protocols",
+      "install_id": "cyrus_sasl",
+      "license": "BSD-4-Clause",
+      "locked_url": "https://github.com/flox/nixpkgs?rev=e713fda5ec9fad59317d86214b1ee646a11896ea",
+      "name": "cyrus-sasl-2.1.28",
+      "pname": "cyrus_sasl",
+      "rev": "e713fda5ec9fad59317d86214b1ee646a11896ea",
+      "rev_count": 1132319,
+      "rev_date": "2026-11-29T00:24:59Z",
+      "scrape_date": "2026-11-30T06:54:37.659798Z",
+      "stabilities": [
+        "unstable"
+      ],
+      "unfree": false,
+      "version": "2.1.28",
+      "outputs_to_install": [
+        "bin",
+        "man"
+      ],
+      "outputs": {
+        "bin": "/nix/store/g5f6qfi9lih3ylsm8xr3f0vjazj89a77-cyrus-sasl-2.1.28-bin",
+        "dev": "/nix/store/brp0161lmwngp1xlx3jyplld3mdissrh-cyrus-sasl-2.1.28-dev",
+        "devdoc": "/nix/store/h0ccl61z2w8x3kbyn7pz06g456fhmsh2-cyrus-sasl-2.1.28-devdoc",
+        "man": "/nix/store/9qhdlfcsqychjhgilbi0npqm2sm8i561-cyrus-sasl-2.1.28-man",
+        "out": "/nix/store/k4rwpcyzakl8y8lp5l6ivhd150cxsjp8-cyrus-sasl-2.1.28"
+      },
+      "system": "x86_64-linux",
+      "group": "nodejs",
+      "priority": 5
+    },
+    {
+      "attr_path": "lz4",
+      "broken": false,
+      "derivation": "/nix/store/gd698rrzfwqrsaafks3js2xlkbqxa4zi-lz4-1.10.0.drv",
+      "description": "Extremely fast compression algorithm",
+      "install_id": "lz4",
+      "license": "[ BSD-2-Clause, GPL-2.0-or-later ]",
+      "locked_url": "https://github.com/flox/nixpkgs?rev=e713fda5ec9fad59317d86214b1ee646a11896ea",
+      "name": "lz4-1.10.0",
+      "pname": "lz4",
+      "rev": "e713fda5ec9fad59317d86214b1ee646a11896ea",
+      "rev_count": 1132319,
+      "rev_date": "2026-11-29T00:24:59Z",
+      "scrape_date": "2026-11-30T06:21:12.349753Z",
+      "stabilities": [
+        "unstable"
+      ],
+      "unfree": false,
+      "version": "1.10.0",
+      "outputs_to_install": [
+        "man",
+        "out",
+        "out"
+      ],
+      "outputs": {
+        "dev": "/nix/store/g1zwz379c8ahwkmpns30lrf841zxb70m-lz4-1.10.0-dev",
+        "lib": "/nix/store/plwr3al92mcq2gj0ki25hdxbbdy367pd-lz4-1.10.0-lib",
+        "man": "/nix/store/wiqfha8xfdqxi8cqyd8cg36waxfwaiy9-lz4-1.10.0-man",
+        "out": "/nix/store/hf5469lii3dva47zshkjiqziqca1q5v4-lz4-1.10.0"
+      },
+      "system": "aarch64-linux",
+      "group": "nodejs",
+      "priority": 5
+    },
+    {
+      "attr_path": "lz4",
+      "broken": false,
+      "derivation": "/nix/store/26rfn76y3vdrzcynkvnshz68n4i7gy0w-lz4-1.10.0.drv",
+      "description": "Extremely fast compression algorithm",
+      "install_id": "lz4",
+      "license": "[ BSD-2-Clause, GPL-2.0-or-later ]",
+      "locked_url": "https://github.com/flox/nixpkgs?rev=e713fda5ec9fad59317d86214b1ee646a11896ea",
+      "name": "lz4-1.10.0",
+      "pname": "lz4",
+      "rev": "e713fda5ec9fad59317d86214b1ee646a11896ea",
+      "rev_count": 1132319,
+      "rev_date": "2026-11-29T00:24:59Z",
+      "scrape_date": "2026-11-30T06:54:37.879448Z",
+      "stabilities": [
+        "unstable"
+      ],
+      "unfree": false,
+      "version": "1.10.0",
+      "outputs_to_install": [
+        "man",
+        "out",
+        "out"
+      ],
+      "outputs": {
+        "dev": "/nix/store/3a8r5vpqbjwy8vbhchf4xc37cfj16my1-lz4-1.10.0-dev",
+        "lib": "/nix/store/hx5r3zg73amm5xdw4wjqnyxp9lls3n7z-lz4-1.10.0-lib",
+        "man": "/nix/store/b41y70j6z5f2lm6x56qdcpmgwa5rfagx-lz4-1.10.0-man",
+        "out": "/nix/store/ra478fhd3y1fhk9dmibmb7j6bck58bvd-lz4-1.10.0"
+      },
+      "system": "x86_64-linux",
+      "group": "nodejs",
+      "priority": 5
+    },
+    {
+      "attr_path": "nodejs_26",
+      "broken": false,
+      "derivation": "/nix/store/p0fwzwji7fwcbn927db1r6a16vyyd1z1-nodejs-26.13.1.drv",
+      "description": "Event-driven I/O framework for the V8 JavaScript engine",
+      "install_id": "nodejs",
+      "license": "MIT",
+      "locked_url": "https://github.com/flox/nixpkgs?rev=e713fda5ec9fad59317d86214b1ee646a11896ea",
+      "name": "nodejs-26.13.1",
+      "pname": "nodejs_26",
+      "rev": "e713fda5ec9fad59317d86214b1ee646a11896ea",
+      "rev_count": 1132319,
+      "rev_date": "2026-11-29T00:24:59Z",
+      "scrape_date": "2026-11-30T05:52:02.360721Z",
+      "stabilities": [
+        "unstable"
+      ],
+      "unfree": false,
+      "version": "26.13.1",
+      "outputs_to_install": [
+        "out"
+      ],
+      "outputs": {
+        "out": "/nix/store/ss6jkzyk8k5c4w4nds02ar0858c8apyw-nodejs-26.13.1"
+      },
+      "system": "aarch64-darwin",
+      "group": "nodejs",
+      "priority": 5
+    },
+    {
+      "attr_path": "nodejs_26",
+      "broken": false,
+      "derivation": "/nix/store/cd8glmgb8ly8kv3mfk1lni9pywgdpbq4-nodejs-26.13.1.drv",
+      "description": "Event-driven I/O framework for the V8 JavaScript engine",
+      "install_id": "nodejs",
+      "license": "MIT",
+      "locked_url": "https://github.com/flox/nixpkgs?rev=e713fda5ec9fad59317d86214b1ee646a11896ea",
+      "name": "nodejs-26.13.1",
+      "pname": "nodejs_26",
+      "rev": "e713fda5ec9fad59317d86214b1ee646a11896ea",
+      "rev_count": 1132319,
+      "rev_date": "2026-11-29T00:24:59Z",
+      "scrape_date": "2026-11-30T06:21:12.359904Z",
+      "stabilities": [
+        "unstable"
+      ],
+      "unfree": false,
+      "version": "26.13.1",
+      "outputs_to_install": [
+        "out"
+      ],
+      "outputs": {
+        "out": "/nix/store/cx4xlma83nn7vvniig3f6wx1v78wxss9-nodejs-26.13.1"
+      },
+      "system": "aarch64-linux",
+      "group": "nodejs",
+      "priority": 5
+    },
+    {
+      "attr_path": "nodejs_26",
+      "broken": false,
+      "derivation": "/nix/store/1ygafncnb9lsjgs1rz0100xn16xzgm1k-nodejs-26.13.1.drv",
+      "description": "Event-driven I/O framework for the V8 JavaScript engine",
+      "install_id": "nodejs",
+      "license": "MIT",
+      "locked_url": "https://github.com/flox/nixpkgs?rev=e713fda5ec9fad59317d86214b1ee646a11896ea",
+      "name": "nodejs-26.13.1",
+      "pname": "nodejs_26",
+      "rev": "e713fda5ec9fad59317d86214b1ee646a11896ea",
+      "rev_count": 1132319,
+      "rev_date": "2026-11-29T00:24:59Z",
+      "scrape_date": "2026-11-30T06:54:37.889698Z",
+      "stabilities": [
+        "unstable"
+      ],
+      "unfree": false,
+      "version": "26.13.1",
+      "outputs_to_install": [
+        "out"
+      ],
+      "outputs": {
+        "out": "/nix/store/j5wwpv95xcv7w2j8hff804nrqs33gx5r-nodejs-26.13.1"
+      },
+      "system": "x86_64-linux",
+      "group": "nodejs",
+      "priority": 5
+    },
+    {
+      "attr_path": "zstd",
+      "broken": false,
+      "derivation": "/nix/store/anin66xssmmvrk65c7zk40zd4whq8306-zstd-1.5.7.drv",
+      "description": "Zstandard real-time compression algorithm",
+      "install_id": "zstd",
+      "license": "BSD-3-Clause",
+      "locked_url": "https://github.com/flox/nixpkgs?rev=e713fda5ec9fad59317d86214b1ee646a11896ea",
+      "name": "zstd-1.5.7",
+      "pname": "zstd",
+      "rev": "e713fda5ec9fad59317d86214b1ee646a11896ea",
+      "rev_count": 1132319,
+      "rev_date": "2026-11-29T00:24:59Z",
+      "scrape_date": "2026-11-30T05:52:02.738611Z",
+      "stabilities": [
+        "unstable"
+      ],
+      "unfree": false,
+      "version": "1.5.7",
+      "outputs_to_install": [
+        "bin",
+        "man"
+      ],
+      "outputs": {
+        "bin": "/nix/store/h8mn0vi4h3qvs3a6zx3rm0ws8gvdf2k5-zstd-1.5.7-bin",
+        "dev": "/nix/store/qciz2klnid5919mab2j0x1fjdxndb5rg-zstd-1.5.7-dev",
+        "man": "/nix/store/i4gpd0xyc8jisv8j880qn488zw6vbyyg-zstd-1.5.7-man",
+        "out": "/nix/store/chka23sm7p227bisv38vsnix3ljqw72l-zstd-1.5.7"
+      },
+      "system": "aarch64-darwin",
+      "group": "nodejs",
+      "priority": 5
+    },
+    {
+      "attr_path": "zstd",
+      "broken": false,
+      "derivation": "/nix/store/0xlf54fj2h8r9i6kf1ns33pg4hiilxm5-zstd-1.5.7.drv",
+      "description": "Zstandard real-time compression algorithm",
+      "install_id": "zstd",
+      "license": "BSD-3-Clause",
+      "locked_url": "https://github.com/flox/nixpkgs?rev=e713fda5ec9fad59317d86214b1ee646a11896ea",
+      "name": "zstd-1.5.7",
+      "pname": "zstd",
+      "rev": "e713fda5ec9fad59317d86214b1ee646a11896ea",
+      "rev_count": 1132319,
+      "rev_date": "2026-11-29T00:24:59Z",
+      "scrape_date": "2026-11-30T06:21:12.634621Z",
+      "stabilities": [
+        "unstable"
+      ],
+      "unfree": false,
+      "version": "1.5.7",
+      "outputs_to_install": [
+        "bin",
+        "bin",
+        "man"
+      ],
+      "outputs": {
+        "bin": "/nix/store/jn85zhi0wmnd9hbwn718wcilqiywyvsz-zstd-1.5.7-bin",
+        "dev": "/nix/store/3659cmb0c1zhcla9ngnx5bjrdw4k7v37-zstd-1.5.7-dev",
+        "man": "/nix/store/2arbhvkksfd46wc13a57n9z1kmjifac3-zstd-1.5.7-man",
+        "out": "/nix/store/slm8pf427mw8j69m7lr0jisvrvin0qfm-zstd-1.5.7"
+      },
+      "system": "aarch64-linux",
+      "group": "nodejs",
+      "priority": 5
+    },
+    {
+      "attr_path": "zstd",
+      "broken": false,
+      "derivation": "/nix/store/mzsclr9la951ij0q1m8cayzqjdlp1rln-zstd-1.5.7.drv",
+      "description": "Zstandard real-time compression algorithm",
+      "install_id": "zstd",
+      "license": "BSD-3-Clause",
+      "locked_url": "https://github.com/flox/nixpkgs?rev=e713fda5ec9fad59317d86214b1ee646a11896ea",
+      "name": "zstd-1.5.7",
+      "pname": "zstd",
+      "rev": "e713fda5ec9fad59317d86214b1ee646a11896ea",
+      "rev_count": 1132319,
+      "rev_date": "2026-11-29T00:24:59Z",
+      "scrape_date": "2026-11-30T06:54:38.148684Z",
+      "stabilities": [
+        "unstable"
+      ],
+      "unfree": false,
+      "version": "1.5.7",
+      "outputs_to_install": [
+        "bin",
+        "bin",
+        "man"
+      ],
+      "outputs": {
+        "bin": "/nix/store/fqmshcflvkmjci4si5701xp971dbzia4-zstd-1.5.7-bin",
+        "dev": "/nix/store/sfnb4k5hrk4bh2m5jw2wfl6xpnq8ambf-zstd-1.5.7-dev",
+        "man": "/nix/store/xgdv0qvkx1ffa887qi7cs6wmdfw240fj-zstd-1.5.7-man",
+        "out": "/nix/store/k9j95q6b9888dhfj4ymxxjh2m3ibdsyp-zstd-1.5.7"
+      },
+      "system": "x86_64-linux",
+      "group": "nodejs",
       "priority": 5
     }
   ]

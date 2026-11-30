@@ -20,7 +20,7 @@ minimum-cli-version = "1.19.1"
 # Python - Python itself is installed on activation via `uv sync`
 uv = { pkg-path = "flox/uv", pkg-group = "uv", version = "^0.13.4" }
 # Node
-nodejs = { pkg-path = "nodejs_26", pkg-group = "nodejs", version = "26.13.0" } # Same version as .nvmrc
+nodejs = { pkg-path = "nodejs_26", pkg-group = "nodejs", version = "26.13.1" } # Same version as .nvmrc
 # Node 25 and later no longer bundle corepack, so it comes from its own package, pinned like the Dockerfiles.
 # A lower priority keeps its pnpm shim ahead of any pnpm on the nodejs path.
 # https://flox.dev/docs/man/manifest.toml/#catalog-descriptors
@@ -43,7 +43,7 @@ rust-analyzer = { pkg-path = "rust-analyzer", pkg-group = "rust-analyzer" } # ru
 lld = { pkg-path = "lld", systems = ["aarch64-darwin"] } # Faster linker for Rust dev builds on macOS
 sccache = { pkg-path = "sccache" } # Compilation cache for Rust (also used in CI)
 # Go
-go = { pkg-path = "go", version = "1.26.4", pkg-group = "go" }
+go = { pkg-path = "go", version = "1.26.10", pkg-group = "go" }
 golangci-lint = { pkg-path = "golangci-lint", pkg-group = "go" }
 air = { pkg-path = "air" }
 # CLI tools
