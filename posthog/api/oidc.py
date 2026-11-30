@@ -1,5 +1,4 @@
 import time
-import unicodedata
 from dataclasses import field as dataclass_field
 from functools import cached_property
 from hashlib import sha256
@@ -76,12 +75,18 @@ class MultitenantOIDCAuth(OpenIdConnectAuth):
         self.authentication_started_at = int(time.time())
         return super().auth_complete(*args, **kwargs)
 
-    @staticmethod
-    def _normalized_authorization_code(code: str) -> str:
-        # Providers can treat different spellings as equivalent. Keep this comparison out of the token request.
-        folded = unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", code).casefold())
-        significant = "".join(char for char in folded if unicodedata.category(char)[0] in "LMN")
-        return significant or folded
+    def _normalized_authorization_code(self) -> str | None:
+        """Canonicalize the replay key while preserving the provider code's existing whitespace trim."""
+        from unicodedata import category, normalize
+
+        code = self.data.get("code")
+        if not isinstance(code, str):
+            return None
+        stripped = code.strip()
+        self.data["code"] = stripped
+        folded = normalize("NFKC", normalize("NFKC", stripped).casefold())
+        significant = "".join(char for char in folded if category(char)[0] in "LMN")
+        return significant or folded or None
 
     def _claim_authorization_code(self, code: str) -> None:
         """Refuse an authorization code that already reached the callback.
@@ -91,14 +96,8 @@ class MultitenantOIDCAuth(OpenIdConnectAuth):
         exchange.
         """
         key = f"oidc_authorization_code:{sha256(code.encode()).hexdigest()}"
-        normalized = self._normalized_authorization_code(code)
-        normalized_key = f"oidc_authorization_code_normalized:{sha256(normalized.encode()).hexdigest()}"
         try:
-            # Keep the original key so workers on either side of a rolling deploy honor existing claims.
-            with get_client().pipeline() as claims:
-                claims.set(key, 1, nx=True, ex=OIDC_AUTHORIZATION_CODE_CACHE_TTL_SECONDS)
-                claims.set(normalized_key, 1, nx=True, ex=OIDC_AUTHORIZATION_CODE_CACHE_TTL_SECONDS)
-                claimed = all(claims.execute())
+            claimed = get_client().set(key, 1, nx=True, ex=OIDC_AUTHORIZATION_CODE_CACHE_TTL_SECONDS)
         except redis_exceptions.RedisError as error:
             # Fail closed: without the cache a replay cannot be detected, so the login cannot proceed.
             logger.warning("oidc_authorization_code_cache_unavailable", exc_info=error)
@@ -107,14 +106,12 @@ class MultitenantOIDCAuth(OpenIdConnectAuth):
             raise AuthFailed(self, "This sign-in link has already been used. Start the sign-in again.")
 
     def auth_complete_params(self, state: str | None = None) -> dict[str, Any]:
-        code = self.data.get("code")
-        if isinstance(code, str):
-            self.data["code"] = code.strip()
+        self._normalized_authorization_code()
         return super().auth_complete_params(state)
 
     def request_access_token(self, *args: Any, **kwargs: Any) -> dict[Any, Any]:
-        code = self.data.get("code")
-        if isinstance(code, str) and code:
+        code = self._normalized_authorization_code()
+        if code:
             self._claim_authorization_code(code)
         return super().request_access_token(*args, **kwargs)
 

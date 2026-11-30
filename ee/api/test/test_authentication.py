@@ -92,6 +92,31 @@ CHATGPT_SIGNING_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2
 CURRENT_FOLDER = os.path.dirname(__file__)
 
 
+@pytest.mark.parametrize(
+    "code, replay_code, provider_code",
+    [
+        (" AbC ", "abc", "AbC"),
+        ("a\tb\u2003c", "abc", "a\tb\u2003c"),
+        ("a-b_.+/c\u200b", "abc", "a-b_.+/c\u200b"),
+        ("ＡＢⅢ", "abiii", "ＡＢⅢ"),
+        ("Straße", "strasse", "Straße"),
+        ("e\u0301x", "éx", "e\u0301x"),
+        (" _-+/ ", "_-+/", "_-+/"),
+        (" \t ", None, ""),
+        (42, None, 42),
+        (None, None, None),
+    ],
+)
+def test_oidc_normalizes_authorization_code_for_replay_detection(
+    code: str | int | None, replay_code: str | None, provider_code: str | int | None
+) -> None:
+    backend = MultitenantOIDCAuth(load_strategy())
+    backend.data = {} if code is None else {"code": code}
+
+    assert backend._normalized_authorization_code() == replay_code
+    assert backend.data.get("code") == provider_code
+
+
 class TestOIDCAuthentication(APILicensedTest):
     def setUp(self):
         super().setUp()
