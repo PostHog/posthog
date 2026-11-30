@@ -402,7 +402,7 @@ def enabled_native_configurations(
         rows = rows.filter(created_by_id=created_by_id)
     if subscribed_by_id is not None:
         rows = rows.filter(
-            id__in=alert_destinations.configuration_ids_subscribed_by(
+            id__in=alert_destinations.enabled_configuration_ids_subscribed_by(
                 team_ids=team_ids, source_kind=source_kind, user_id=subscribed_by_id
             )
         )

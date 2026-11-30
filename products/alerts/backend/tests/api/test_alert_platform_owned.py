@@ -1674,6 +1674,11 @@ class TestPlatformOwnedInsightAlertWrites(APIBaseTest):
         assert not AlertConfiguration.objects.filter(
             due_insight_alerts_q(timezone.now() + timedelta(days=1)), id=created.id
         ).exists()
+        assert [user["id"] for user in response.json()["subscribed_users"]] == [self.user.id]
+        with team_scope(self.team.id):
+            assert subscriber_user_ids_by_public_id(team_id=self.team.id, public_ids=[created.id]) == {
+                created.id: (self.user.id,)
+            }
 
     @parameterized.expand(
         [
@@ -1869,10 +1874,16 @@ class TestPlatformOwnedInsightAlertWrites(APIBaseTest):
         with team_scope(self.team.id):
             platform_testing.set_created_by(self.copy_id, former_owner.id)
 
+        subscribed = self.client.patch(
+            f"{self.url}/{self.alert.id}/", {"subscribed_users": [former_owner.id]}, format="json"
+        )
+        assert subscribed.status_code == status.HTTP_200_OK, subscribed.json()
+
         response = self.client.post(f"{self.url}/{self.alert.id}/take_ownership/")
 
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert self._copy().created_by_id == self.user.id
+        assert [user["id"] for user in response.json()["subscribed_users"]] == [former_owner.id]
 
     def _forget_the_insight_row(self) -> None:
         with team_scope(self.team.id):
