@@ -322,7 +322,7 @@ function notSentError(outcome: SesSendOutcomeOf<'not_sent'>): Error {
             return new SESThrottleError(outcome.errorName, pickThrottleRetryDelayMs(), outcome.message)
         case 'before_deadline':
             return new EmailSendDeadlineError(outcome.cause)
-        case 'before_connect':
+        case 'never_reached_ses':
             return new SesNotReachedError(outcome.message)
     }
 }
