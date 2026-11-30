@@ -252,3 +252,16 @@ def waiting_hints(team_id: int, source_id: UUID, table_name: str) -> QuerySet[Wa
 
 def hints_waiting(team_id: int, source_id: UUID, table_name: str) -> bool:
     return waiting_hints(team_id, source_id, table_name).exists()
+
+
+def hints_pending(team_id: int, source_id: UUID, table_name: str) -> bool:
+    """Whether the table has hints that no post-sync step has looked at since they were sent.
+
+    Unlike ``hints_waiting``, this leaves out hints dropped for a column the sync does not keep, which can
+    wait for good, for example a column a person chose not to sync.
+    """
+    return (
+        WarehouseCatalogHint.objects.for_team(team_id)
+        .filter(source_id=source_id, table_name=table_name, status=WarehouseCatalogHintStatus.PENDING)
+        .exists()
+    )

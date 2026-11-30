@@ -6,6 +6,7 @@ from posthog.test.base import BaseTest
 from django.utils import timezone
 
 from products.warehouse_sources.backend.logic.catalog_hint_application import HintOutcome, _record, apply_hints, decide
+from products.warehouse_sources.backend.logic.catalog_hints import hints_pending, hints_waiting
 from products.warehouse_sources.backend.models.catalog_hint import WarehouseCatalogHint
 from products.warehouse_sources.backend.models.column_annotation import WarehouseColumnAnnotation
 from products.warehouse_sources.backend.models.credential import DataWarehouseCredential
@@ -154,3 +155,27 @@ class TestApplyHints(BaseTest):
         _record(read_by_the_run, HintOutcome(status=WarehouseCatalogHintStatus.APPLIED), timezone.now())
 
         assert WarehouseCatalogHint.objects.for_team(self.team.pk).get(id=hint.id).status == "pending"
+
+    def test_a_hint_for_a_column_the_sync_skips_keeps_retrying_without_blocking_a_fast_return(self) -> None:
+        source = ExternalDataSource.objects.create(
+            team_id=self.team.pk,
+            source_id=str(uuid.uuid4()),
+            connection_id=str(uuid.uuid4()),
+            destination_id=str(uuid.uuid4()),
+            source_type="Postgres",
+        )
+        WarehouseCatalogHint.objects.for_team(self.team.pk).create(
+            team=self.team,
+            source=source,
+            table_name="orders",
+            column_name="ssn",
+            description="Social security number.",
+            code_path="a.py",
+            status="dropped",
+            drop_reason="column_not_synced",
+        )
+
+        assert (hints_waiting(self.team.pk, source.id, "orders"), hints_pending(self.team.pk, source.id, "orders")) == (
+            True,
+            False,
+        )

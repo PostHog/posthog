@@ -45,7 +45,7 @@ def _schema(**config_overrides) -> ExternalDataSchema:
 def _run(schema: ExternalDataSchema, *, enrichment=False, statistics=False, data_quality=False, hints=False):
     with (
         patch(f"{_MODULE}.data_quality_checks_needed_for", return_value=data_quality),
-        patch(f"{_MODULE}.hints_waiting", return_value=hints),
+        patch(f"{_MODULE}.hints_pending", return_value=hints),
     ):
         return _fast_return_eligible(
             schema=schema,
