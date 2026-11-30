@@ -2781,6 +2781,10 @@ export interface UtmAuditResponseApi {
  * * `keyword_tracking` - Keyword Tracking
  * * `conversion_mismatch` - Conversion Mismatch
  * * `search_settings` - Search Settings
+ * * `ad_copy` - Ad Copy
+ * * `auto_apply` - Auto Apply
+ * * `ad_assets` - Ad Assets
+ * * `review_ad_group` - Review Ad Group
  */
 export type RecommendationRuleEnumApi = (typeof RecommendationRuleEnumApi)[keyof typeof RecommendationRuleEnumApi]
 
@@ -2798,6 +2802,10 @@ export const RecommendationRuleEnumApi = {
     KeywordTracking: 'keyword_tracking',
     ConversionMismatch: 'conversion_mismatch',
     SearchSettings: 'search_settings',
+    AdCopy: 'ad_copy',
+    AutoApply: 'auto_apply',
+    AdAssets: 'ad_assets',
+    ReviewAdGroup: 'review_ad_group',
 } as const
 
 /**
@@ -2825,7 +2833,11 @@ export interface RecommendationIdentityApi {
      * * `striking_distance` - Striking Distance
      * * `keyword_tracking` - Keyword Tracking
      * * `conversion_mismatch` - Conversion Mismatch
-     * * `search_settings` - Search Settings */
+     * * `search_settings` - Search Settings
+     * * `ad_copy` - Ad Copy
+     * * `auto_apply` - Auto Apply
+     * * `ad_assets` - Ad Assets
+     * * `review_ad_group` - Review Ad Group */
     rule: RecommendationRuleEnumApi
     /** The ad platform the ids belong to.
      *
