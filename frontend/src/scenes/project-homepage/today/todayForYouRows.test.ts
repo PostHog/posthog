@@ -39,6 +39,8 @@ describe('forYouRows', () => {
             highlights: [highlight('risk-1', 'risk'), highlight('opportunity-1', 'opportunity')],
             doneHighlightKeys: ['risk-1'],
             reportStateOverrides: { b: 'resolved' },
+            monitoringReports: [],
+            pulseBriefs: [],
             shownSources: ALL_SOURCES,
         })
 
@@ -88,6 +90,8 @@ describe('forYouRows', () => {
             highlights: [highlight('risk-1', 'risk')],
             doneHighlightKeys: [],
             reportStateOverrides: {},
+            monitoringReports: [],
+            pulseBriefs: [],
             shownSources: ALL_SOURCES,
             productPush: { campaign: CAMPAIGN, slot },
         })
@@ -126,6 +130,8 @@ describe('forYouRows', () => {
             highlights: [],
             doneHighlightKeys: [],
             reportStateOverrides: {},
+            monitoringReports: [],
+            pulseBriefs: [],
             shownSources: ALL_SOURCES,
             productPush: { campaign: CAMPAIGN, slot: 'visible' },
         })

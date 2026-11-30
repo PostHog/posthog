@@ -8,7 +8,6 @@ import {
     FilterMenuTrigger,
 } from '@posthog/quill'
 
-import { TODAY_FOR_YOU_SOURCES } from './todayForYouSources'
 import { todayForYouSourcesLogic } from './todayForYouSourcesLogic'
 
 export function TodayForYouFilterMenu(): JSX.Element {
@@ -19,7 +18,7 @@ export function TodayForYouFilterMenu(): JSX.Element {
         <DropdownMenu>
             <FilterMenuTrigger active={sourcesFiltered} dataAttr="today-for-you-filter" />
             <DropdownMenuContent align="end">
-                {TODAY_FOR_YOU_SOURCES.filter((spec) => availableSources.includes(spec.source)).map((spec) => (
+                {availableSources.map((spec) => (
                     <DropdownMenuCheckboxItem
                         key={spec.source}
                         checked={shownSources.includes(spec.source)}

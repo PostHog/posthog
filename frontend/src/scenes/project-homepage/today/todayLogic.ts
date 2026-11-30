@@ -440,7 +440,8 @@ export interface todayLogicMeta {
         canLoadMoreReports: (
             currentMoreReports: TodayMoreReports | null,
             useSampleData: boolean,
-            moreReportCount: number
+            moreReportCount: number,
+            shownSources: TodayForYouSource[]
         ) => boolean
         moreReportsInInbox: (currentMoreReports: TodayMoreReports | null) => number
         growthSlotCard: (
@@ -482,8 +483,7 @@ export interface todayLogicMeta {
         forYouCanShowMore: (
             forYouRows: TodayForYouRows,
             listExpanded: Record<TodayList, boolean>,
-            canLoadMoreReports: boolean,
-            shownSources: TodayForYouSource[]
+            canLoadMoreReports: boolean
         ) => boolean
         forYouCanShowLess: (forYouRows: TodayForYouRows, listExpanded: Record<TodayList, boolean>) => boolean
         isNewProject: (currentTeam: TeamPublicType | TeamType | null, useSampleData: boolean) => boolean
@@ -786,9 +786,14 @@ export const todayLogic = kea<todayLogicType>([
             (currentMoreReports: TodayMoreReports | null): SignalReport[] => currentMoreReports?.results ?? [],
         ],
         canLoadMoreReports: [
-            (s) => [s.currentMoreReports, s.useSampleData, s.moreReportCount],
-            (currentMoreReports: TodayMoreReports | null, useSampleData: boolean, moreReportCount: number): boolean => {
-                if (useSampleData) {
+            (s) => [s.currentMoreReports, s.useSampleData, s.moreReportCount, s.shownSources],
+            (
+                currentMoreReports: TodayMoreReports | null,
+                useSampleData: boolean,
+                moreReportCount: number,
+                shownSources: TodayForYouSource[]
+            ): boolean => {
+                if (useSampleData || !shownSources.includes('reports')) {
                     return false
                 }
                 if (currentMoreReports) {
@@ -922,15 +927,12 @@ export const todayLogic = kea<todayLogicType>([
                 listExpanded.for_you ? rows : rows.slice(0, limit),
         ],
         forYouCanShowMore: [
-            (s) => [s.forYouRows, s.listExpanded, s.canLoadMoreReports, s.shownSources],
+            (s) => [s.forYouRows, s.listExpanded, s.canLoadMoreReports],
             (
                 { rows, limit }: TodayForYouRows,
                 listExpanded: Record<TodayList, boolean>,
-                canLoadMoreReports: boolean,
-                shownSources: TodayForYouSource[]
-            ): boolean =>
-                (!listExpanded.for_you && rows.length > limit) ||
-                (canLoadMoreReports && shownSources.includes('reports')),
+                canLoadMoreReports: boolean
+            ): boolean => (!listExpanded.for_you && rows.length > limit) || canLoadMoreReports,
         ],
         forYouCanShowLess: [
             (s) => [s.forYouRows, s.listExpanded],
@@ -1113,7 +1115,7 @@ export const todayLogic = kea<todayLogicType>([
             },
             showMoreForYou: () => {
                 actions.setListExpanded('for_you', true)
-                if (values.canLoadMoreReports && values.shownSources.includes('reports')) {
+                if (values.canLoadMoreReports) {
                     actions.loadMoreReports()
                 }
             },

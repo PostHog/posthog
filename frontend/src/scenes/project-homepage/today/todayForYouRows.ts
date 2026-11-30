@@ -35,8 +35,8 @@ interface TodayForYouInput {
     highlights: HighlightItemApi[]
     doneHighlightKeys: string[]
     reportStateOverrides: Record<string, string>
-    monitoringReports?: readonly SignalReportListApi[]
-    pulseBriefs?: readonly TodayPulseBrief[]
+    monitoringReports: readonly SignalReportListApi[]
+    pulseBriefs: readonly TodayPulseBrief[]
     shownSources: readonly TodayForYouSource[]
     productPush?: TodayProductPush | null
 }
@@ -58,12 +58,12 @@ export function forYouRows(input: TodayForYouInput): TodayForYouRows {
     // A fix being monitored is a report too, so it shows once, as the report, when both lists hold it.
     const listedReportIds = new Set(reportRows.map((row) => row.key))
     const monitoringRows: TodayForYouRow[] = shown('monitoring')
-        ? (input.monitoringReports ?? [])
+        ? input.monitoringReports
               .filter((report) => !listedReportIds.has(report.id))
               .map((report) => ({ kind: 'monitoring', key: `monitoring:${report.id}`, report, done: false }))
         : []
     const pulseRows: TodayForYouRow[] = shown('pulse')
-        ? (input.pulseBriefs ?? []).map((pulseBrief) => ({
+        ? input.pulseBriefs.map((pulseBrief) => ({
               kind: 'pulse_brief',
               key: `pulse_brief:${pulseBrief.brief.id}`,
               pulseBrief,
