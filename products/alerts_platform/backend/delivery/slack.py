@@ -68,12 +68,14 @@ IMAGE_REFUSAL: Final = "invalid_blocks"
 
 
 # Slack leaves a bare URL in a verbatim section as plain text, so a URL detail is written as a
-# `<url>` link. The URL is the visible text of its link, so it cannot disguise another destination.
+# `<url>` link. The URL is the visible text of its link, so it shows where it goes, and a host holds no
+# `user@` prefix that could make it read as another site.
 # Only a rule detail whose label ends `_url` becomes a link, so ingested data cannot choose the site it
 # opens: a rule label takes no template, and `validate_annotations` lets none into a `_url` host.
-# A rule label takes no URL check, so the value must be `https`, as a `_url` annotation must, and hold
-# no format character, which could reverse what the link shows.
-_LINK_VALUE: Final = re.compile(r"https://[^\s<>|]+")
+# A rule label takes no URL check, so the value must be `https` with a plain host, as a `_url` annotation
+# must (`_LINK_HOST` in `rule_metadata.py`), and hold no format character, which could reverse what the
+# link shows.
+_LINK_VALUE: Final = re.compile(r"https://[a-zA-Z0-9.-]+(?::[0-9]+)?(?:[/?#][^\s<>|]*)?")
 _LINK_LABEL: Final = re.compile(r"[\w .-]+")
 MAX_LINK_LINES: Final = 8
 

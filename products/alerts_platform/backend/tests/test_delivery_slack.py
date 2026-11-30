@@ -144,6 +144,8 @@ class TestSlackBlocks(SimpleTestCase):
             ("plain_http", "http://x.example.com/login"),
             ("bidi_override", "https://x.example.com/\u202egpj.exe"),
             ("zero_width_space", "https://x.example.com/\u200bpath"),
+            ("userinfo_before_host", "https://good.example@evil.example/"),
+            ("userinfo_with_password", "https://good.example:443@evil.example/"),
         ]
     )
     def test_a_url_label_value_that_is_not_plain_https_stays_plain_text(self, _name: str, value: str) -> None:
