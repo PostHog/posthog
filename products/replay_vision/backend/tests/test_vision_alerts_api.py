@@ -6,7 +6,8 @@ import time_machine
 from posthog.test.base import APIBaseTest
 from unittest.mock import patch
 
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connection, transaction
+from django.test.utils import CaptureQueriesContext
 
 from parameterized import parameterized
 
@@ -108,6 +109,23 @@ class TestVisionAlertCRUD(_VisionAlertAPITestCase):
         assert data["kind"] == "match"
         assert data["state"] == "not_firing"
         assert data["next_check_at"] is None
+
+    def test_child_environment_reads_back_its_own_alert(self) -> None:
+        child = Team.objects.create(organization=self.organization, project=self.team.project, parent_team=self.team)
+        sibling_alert = self._create_via_api()
+        scanner = self._create_scanner(team=child)
+        child_url = f"/api/environments/{child.id}/vision/alerts/"
+
+        created = self.client.post(
+            child_url, self._metric_payload(name="Child alert", scanner_id=str(scanner.id)), format="json"
+        )
+        assert created.status_code == 201, created.json()
+        alert_id = created.json()["id"]
+
+        assert [row["id"] for row in self.client.get(child_url).json()["results"]] == [alert_id]
+        assert self.client.get(f"{child_url}{alert_id}/").status_code == 200
+        assert self.client.get(f"{child_url}{sibling_alert['id']}/").status_code == 404
+        assert self.client.patch(f"{child_url}{sibling_alert['id']}/", {"name": "x"}, format="json").status_code == 404
 
     @parameterized.expand(
         [
@@ -282,11 +300,23 @@ class TestVisionAlertControlPlane(_VisionAlertAPITestCase):
         assert body["state"] == "not_firing"
         assert body["consecutive_failures"] == 0
 
-    def test_alert_cap_enforced(self) -> None:
+    @parameterized.expand([("main_environment", False), ("child_environment", True)])
+    def test_alert_cap_enforced(self, _name: str, from_child: bool) -> None:
+        url, payload = self.base_url, self._metric_payload(name="Second")
+        if from_child:
+            child = Team.objects.create(
+                organization=self.organization, project=self.team.project, parent_team=self.team
+            )
+            url = f"/api/environments/{child.id}/vision/alerts/"
+            payload["scanner_id"] = str(self._create_scanner(team=child).id)
         with patch("products.replay_vision.backend.api.vision_alerts.MAX_ALERTS_PER_TEAM", 1):
             self._create_via_api()
-            response = self.client.post(self.base_url, self._metric_payload(name="Second"), format="json")
+            with CaptureQueriesContext(connection) as queries:
+                response = self.client.post(url, payload, format="json")
             assert response.status_code == 400
+            assert "Maximum number of alerts" in response.json()["detail"]
+        cap_locks = [q["sql"] for q in queries.captured_queries if "replay-vision-alert-cap:" in q["sql"]]
+        assert len(cap_locks) == 1 and f"replay-vision-alert-cap:{self.team.id}'" in cap_locks[0], cap_locks
 
 
 class TestVisionAlertDestinations(_VisionAlertAPITestCase):
@@ -327,8 +357,15 @@ class TestVisionAlertDestinations(_VisionAlertAPITestCase):
             (set(ids), "webhook", "https://example.com")
         ]
 
-    def test_destroy_soft_deletes_destinations(self) -> None:
+    @parameterized.expand([("main_environment", False), ("child_environment", True)])
+    def test_destroy_soft_deletes_destinations(self, _name: str, in_child: bool) -> None:
         self._sync_destination_templates()
+        if in_child:
+            child = Team.objects.create(
+                organization=self.organization, project=self.team.project, parent_team=self.team
+            )
+            self.scanner = self._create_scanner(team=child)
+            self.base_url = f"/api/environments/{child.id}/vision/alerts/"
         created = self._create_via_api(self._match_payload())
         response = self.client.post(
             f"{self.base_url}{created['id']}/destinations/",
