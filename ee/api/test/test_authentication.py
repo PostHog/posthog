@@ -220,10 +220,12 @@ class TestOIDCAuthentication(APILicensedTest):
         invite_id: str | None = None,
         code: str | None = None,
         callback_delay_seconds: int = 0,
+        issuer_supported: bool = False,
     ) -> HttpResponse:
         private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         public_key = {**json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(private_key.public_key())), "kid": "example-key"}
         token_response: dict[str, Any] = {}
+        callback_code = code or uuid.uuid4().hex
 
         def oidc_response(url, method="GET", *args, **kwargs):
             response = Response()
@@ -236,6 +238,7 @@ class TestOIDCAuthentication(APILicensedTest):
                     "token_endpoint": "https://idp.example.com/token",
                     "userinfo_endpoint": "https://idp.example.com/userinfo",
                     "jwks_uri": "https://idp.example.com/keys",
+                    **({"authorization_response_iss_parameter_supported": True} if issuer_supported else {}),
                 }
             elif url.endswith("/keys"):
                 data = {"keys": [public_key]}
@@ -253,6 +256,7 @@ class TestOIDCAuthentication(APILicensedTest):
                 self.assertEqual(url, "https://idp.example.com/token")
                 self.assertEqual(method, "POST")
                 self.assertIn("code_verifier", kwargs["data"])
+                self.assertEqual(kwargs["data"]["code"], callback_code.strip())
                 data = token_response
             response._content = json.dumps(data).encode()
             return response
@@ -288,15 +292,29 @@ class TestOIDCAuthentication(APILicensedTest):
                     "id_token": jwt.encode(claims, private_key, algorithm="RS256", headers={"kid": "example-key"}),
                 }
             )
-            return self.client.get("/complete/oidc/", {"state": params["state"][0], "code": code or uuid.uuid4().hex})
+            callback = {"state": params["state"][0], "code": callback_code}
+            if issuer_supported:
+                callback["iss"] = self.config.oidc_issuer_url
+            return self.client.get("/complete/oidc/", callback)
 
-    @parameterized.expand([("verified", True), ("unverified", False), ("missing", None)])
-    def test_oidc_login_completes_without_storing_tokens(self, _name: str, email_verified: bool | None) -> None:
+    @parameterized.expand(
+        [
+            ("verified", True, False),
+            ("unverified", False, False),
+            ("missing", None, False),
+            ("response_issuer", True, True),
+        ]
+    )
+    def test_oidc_login_completes_without_storing_tokens(
+        self, _name: str, email_verified: bool | None, issuer_supported: bool
+    ) -> None:
         self.user.email = "member@example.com"
         self.user.save()
         self.client.logout()
 
-        response = self._complete_oidc_login("member@example.com", email_verified=email_verified)
+        response = self._complete_oidc_login(
+            "member@example.com", email_verified=email_verified, issuer_supported=issuer_supported
+        )
 
         self.assertEqual(response.status_code, 302)
         self.assertEqual(self.client.session["_auth_user_id"], str(self.user.pk))
@@ -1508,6 +1526,67 @@ class TestOIDCAuthentication(APILicensedTest):
             else:
                 with self.assertRaises(AuthFailed):
                     self.backend.oidc_config()
+
+    @parameterized.expand(
+        [
+            ("missing_required_issuer", True, (), False, "social_login_failure"),
+            ("support_removed_during_login", True, (), False, "social_login_failure", True),
+            ("different_issuer", True, ("https://other-idp.example.com",), False, "social_login_failure"),
+            ("different_unadvertised_issuer", False, ("https://other-idp.example.com",), False, "social_login_failure"),
+            ("trailing_slash_differs", True, ("https://idp.example.com/",), False, "social_login_failure"),
+            (
+                "duplicate_issuer",
+                True,
+                ("https://idp.example.com", "https://idp.example.com"),
+                False,
+                "social_login_failure",
+            ),
+            ("error_from_different_issuer", True, ("https://other-idp.example.com",), True, "social_login_failure"),
+            ("error_from_expected_issuer", True, ("https://idp.example.com",), True, "oauth_cancelled"),
+            ("error_with_unadvertised_issuer", False, ("https://idp.example.com",), True, "oauth_cancelled"),
+            ("legacy_error_without_issuer", False, (), True, "oauth_cancelled"),
+        ]
+    )
+    def test_oidc_callback_validates_the_issuer_before_exchange(
+        self,
+        _name: str,
+        issuer_supported: bool,
+        issuers: tuple[str, ...],
+        provider_error: bool,
+        error_code: str,
+        remove_support_before_callback: bool = False,
+    ) -> None:
+        issuer = self.config.oidc_issuer_url
+        metadata = {
+            "issuer": issuer,
+            "authorization_endpoint": f"{issuer}/authorize",
+            "token_endpoint": f"{issuer}/token",
+            "jwks_uri": f"{issuer}/keys",
+            **({"authorization_response_iss_parameter_supported": True} if issuer_supported else {}),
+        }
+
+        def discovery_only(url: str, *args: Any, **kwargs: Any) -> Response:
+            self.assertEqual(url, f"{issuer}/.well-known/openid-configuration")
+            response = Response()
+            response.status_code = 200
+            response._content = json.dumps(metadata).encode()
+            return response
+
+        with patch.object(MultitenantOIDCAuth, "request", side_effect=discovery_only):
+            start = self.client.get("/login/oidc/", {"email": "member@example.com"})
+            state = parse_qs(urlparse(start["Location"]).query)["state"][0]
+            if remove_support_before_callback:
+                metadata.pop("authorization_response_iss_parameter_supported")
+            callback = {"state": state, "iss": issuers}
+            if provider_error:
+                callback["error"] = "access_denied"
+            else:
+                callback["code"] = uuid.uuid4().hex
+            response = self.client.get("/complete/oidc/", callback)
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(parse_qs(urlparse(response["Location"]).query)["error_code"], [error_code])
+        self.assertNotIn("_auth_user_id", self.client.session)
 
     def test_oidc_does_not_share_discovery_between_tenants(self):
         other_backend = MultitenantOIDCAuth(self.backend.strategy, self.backend.redirect_uri)
