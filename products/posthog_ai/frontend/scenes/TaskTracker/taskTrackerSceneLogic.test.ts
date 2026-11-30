@@ -1039,19 +1039,24 @@ describe('taskTrackerSceneLogic', () => {
     })
 
     it.each([
-        { shown: 'a handed-off seed', send: 'seed', expected: 'request-1' },
-        { shown: 'a typed message', send: 'typed', expected: undefined },
-    ])('tags the run that $shown starts with its handoff request', async ({ send, expected }) => {
+        { shown: 'a handed-off seed', autoSubmit: true, typed: undefined, expected: 'request-1' },
+        { shown: 'a handed-off draft sent as is', autoSubmit: false, typed: undefined, expected: 'request-1' },
+        { shown: 'a handed-off draft sent after an edit', autoSubmit: false, typed: 'why?', expected: undefined },
+        { shown: 'a typed message', autoSubmit: undefined, typed: 'why the drop?', expected: undefined },
+    ])('tags the run that $shown starts with its handoff request', async ({ autoSubmit, typed, expected }) => {
         logic.mount()
         await expectLogic(logic, () => {
-            if (send === 'seed') {
+            if (autoSubmit !== undefined) {
                 composerSeedLogic().actions.setSeed({
                     prompt: 'why the drop?',
-                    autoSubmit: true,
+                    autoSubmit,
                     handoffRequestId: 'request-1',
                 })
-            } else {
-                logic.actions.setNewTaskData({ description: 'why the drop?' })
+            }
+            if (!autoSubmit) {
+                if (typed) {
+                    logic.actions.setNewTaskData({ description: typed })
+                }
                 logic.actions.submitNewTask()
             }
         }).toDispatchActions([

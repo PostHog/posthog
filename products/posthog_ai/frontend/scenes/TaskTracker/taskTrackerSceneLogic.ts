@@ -1111,8 +1111,6 @@ export const taskTrackerSceneLogic = kea<taskTrackerSceneLogicType>([
             }
         },
         submitNewTask: async () => {
-            const handoffRequestId = cache.seedHandoffRequestId
-            cache.seedHandoffRequestId = undefined
             if (cache.submittingTask && !cache.submittingTask.isDisposed) {
                 return
             }
@@ -1124,6 +1122,8 @@ export const taskTrackerSceneLogic = kea<taskTrackerSceneLogicType>([
             // The backend strips `pending_user_message`, and the live echo carries that stripped text. The
             // optimistic bubble must match it exactly, or the echo renders as a second copy of the message.
             const description = values.newTaskData.description.trim()
+            const handoffRequestId = cache.seedHandoff?.prompt.trim() === description ? cache.seedHandoff.id : undefined
+            cache.seedHandoff = undefined
             const onTaskCreated = props.onTaskCreated
             const { permissionMode } = values.newTaskData
             const repositoryConfig = values.effectiveRepositoryConfig
@@ -1523,6 +1523,7 @@ export const taskTrackerSceneLogic = kea<taskTrackerSceneLogicType>([
             // Consume-once: clear before applying so a re-entrant dispatch can't double-apply/submit.
             actions.consumeSeed()
             actions.setNewTaskData({ description: seed.prompt, seedContextItems: seed.contextItems })
+            cache.seedHandoff = seed.handoffRequestId ? { id: seed.handoffRequestId, prompt: seed.prompt } : undefined
             if (seed.handoffRequestId) {
                 aiPromptLogic.actions.acknowledgePrompt(seed.handoffRequestId)
             }
@@ -1530,7 +1531,6 @@ export const taskTrackerSceneLogic = kea<taskTrackerSceneLogicType>([
                 actions.addFiles(seed.files)
             }
             if (seed.autoSubmit) {
-                cache.seedHandoffRequestId = seed.handoffRequestId
                 actions.submitNewTask()
             }
         },
