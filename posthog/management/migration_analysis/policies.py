@@ -12,11 +12,11 @@ from typing import Any, Optional
 
 from django.conf import settings
 from django.db import migrations, models
-from django.db.migrations.loader import MigrationLoader
 from django.db.migrations.state import ProjectState
 
 from posthog.dataclasses import frozen
 from posthog.management.migration_analysis.operations import is_unmanaged_model
+from posthog.management.migration_analysis.utils import disk_loader, state_before_migration
 from posthog.management.migration_autodetector import PostHogAutodetector
 from posthog.products import is_product_module
 
@@ -803,41 +803,12 @@ class HotTableAlterPolicy(MigrationPolicy):
 # Registry of all PostHog policies
 _HOT_TABLES = {"posthog_team", "posthog_user", "posthog_organization", "posthog_project"}
 
-# Passing no connection keeps this off the database, so the policy still runs in CI against a
-# schema that does not exist yet.
-_loader: Optional[MigrationLoader] = None
-
-
-def _disk_loader() -> Optional[MigrationLoader]:
-    global _loader
-    if _loader is None:
-        try:
-            _loader = MigrationLoader(None)
-        except Exception:
-            return None
-    return _loader
-
 
 class _StatePolicy(MigrationPolicy):
     """Base for policies that read Django state as it stands before a migration."""
 
     def _state_before(self, migration) -> Any:
-        loader = _disk_loader()
-        if loader is None:
-            return None
-        node = (migration.app_label, migration.name)
-        try:
-            # Django resolves swappable and __first__ sentinels while it builds the graph, so
-            # asking for the node beats replaying migration.dependencies, which still holds
-            # the raw sentinels that project_state cannot take as nodes.
-            return loader.project_state(node, at_end=False)
-        except Exception:
-            pass
-        try:
-            return loader.project_state([parent.key for parent in loader.graph.node_map[node].parents])
-        except Exception:
-            # A migration the graph cannot place is not this policy's problem to report.
-            return None
+        return state_before_migration(migration)
 
     def _table_of(self, model_state, app_label: str, model_name: str) -> str:
         return model_state.options.get("db_table") or f"{app_label}_{model_name}"
@@ -862,7 +833,7 @@ class _StatePolicy(MigrationPolicy):
         constraint while the model keeps db_constraint=False, so the state flag alone does not
         prove the database is free of one.
         """
-        loader = _disk_loader()
+        loader = disk_loader()
         if loader is None:
             return False
         model_name = model_state.name.lower()
@@ -980,7 +951,7 @@ class OrphanedForeignKeyPolicy(_StatePolicy):
         the destination's, against the same db_table. Only the relations the destination
         actually declares survive, so the match is per column rather than per table.
         """
-        loader = _disk_loader()
+        loader = disk_loader()
         if loader is None:
             return set()
         try:

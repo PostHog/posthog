@@ -4,12 +4,15 @@ import re
 from typing import Any, Optional
 
 from django.db import models
+from django.db.migrations.state import ProjectState
 
+from posthog.management.migration_analysis.alter_field_sql import AlterFieldSql
 from posthog.management.migration_analysis.models import OperationRisk
 from posthog.management.migration_analysis.utils import (
     VolatileFunctionDetector,
     find_state_removal,
     sql_run_at_migration_time,
+    state_before_migration,
     state_removal_on_base_branch,
 )
 
@@ -264,33 +267,70 @@ class AlterFieldAnalyzer(OperationAnalyzer):
     operation_type = "AlterField"
     default_score = 3
 
-    def analyze(self, op) -> OperationRisk:
-        field = op.field
-        field_type = field.__class__.__name__
-
-        # Check for specific dangerous alterations
-        # Note: We can't easily compare old vs new field without loading the old migration state,
-        # so we look for markers that suggest dangerous changes
-
-        # Setting NOT NULL on existing column is very dangerous
-        if not field.null and hasattr(field, "_null_changed"):
+    def analyze(self, op, migration=None) -> OperationRisk:
+        details = {"model": op.model_name, "field": op.name, "field_type": op.field.__class__.__name__}
+        sql = self._emitted_sql(op, migration)
+        if sql is None:
             return OperationRisk(
                 type=self.operation_type,
-                score=5,
-                reason="Setting NOT NULL on existing column requires full table scan and locks table",
-                details={"model": op.model_name, "field": op.name},
+                score=3,
+                reason="Field alteration may cause table locks or data loss (check if changing type or constraints)",
+                details=details,
             )
 
-        # Changing to a more restrictive max_length could be dangerous
-        # (would need validation), but we can't detect this without old state
+        if not sql.statements:
+            return OperationRisk(
+                type=self.operation_type,
+                score=0,
+                reason="Field alteration runs no SQL",
+                details=details,
+            )
 
-        # Default case: needs review
+        risky_statement = sql.first_risky_statement()
+        if risky_statement is not None:
+            return OperationRisk(
+                type=self.operation_type,
+                score=3,
+                reason=sql.risk_reason(risky_statement),
+                details={**details, "sql": sql.statements},
+            )
+
         return OperationRisk(
             type=self.operation_type,
-            score=3,
-            reason="Field alteration may cause table locks or data loss (check if changing type or constraints)",
-            details={"model": op.model_name, "field": op.name, "field_type": field_type},
+            score=1,
+            reason="Field alteration changes only the catalog (no rewrite, no scan)",
+            details={**details, "sql": sql.statements},
+            guidance=f"""DROP NOT NULL, DROP DEFAULT, and a longer varchar or varchar to text change only the catalog. They still need a brief ACCESS EXCLUSIVE lock.
+
+While the lock request waits behind running queries, every new query on the table waits behind it, until `lock_timeout` cancels the request. On a busy table this queues traffic.
+
+[See the migration safety guide]({SAFE_MIGRATIONS_DOCS_URL}#altering-hot-tables)""",
         )
+
+    def _state_before(self, migration) -> Optional[ProjectState]:
+        return state_before_migration(migration)
+
+    def _emitted_sql(self, op, migration) -> Optional[AlterFieldSql]:
+        """The SQL this AlterField runs, rebuilt from the state the migration leaves it in.
+
+        Returns None for an AlterField nested in another operation, because its state is not the
+        state of the migration's own operation list.
+        """
+        if migration is None:
+            return None
+        index = next((i for i, top_level_op in enumerate(migration.operations) if top_level_op is op), None)
+        if index is None:
+            return None
+        state = self._state_before(migration)
+        if state is None:
+            return None
+        state = state.clone()
+        try:
+            for earlier_op in migration.operations[:index]:
+                earlier_op.state_forwards(migration.app_label, state)
+        except Exception:
+            return None
+        return AlterFieldSql.collect(state, migration.app_label, op)
 
 
 class RenameFieldAnalyzer(OperationAnalyzer):

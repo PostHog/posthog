@@ -4,9 +4,45 @@ import re
 from typing import TYPE_CHECKING, Any, Optional
 
 from django.apps import apps
+from django.db.migrations.loader import MigrationLoader
+from django.db.migrations.state import ProjectState
 
 if TYPE_CHECKING:
     from posthog.management.migration_analysis.models import OperationRisk
+
+# Passing no connection keeps this off the database, so the analysis still runs in CI against a
+# schema that does not exist yet.
+_loader: Optional[MigrationLoader] = None
+
+
+def disk_loader() -> Optional[MigrationLoader]:
+    global _loader
+    if _loader is None:
+        try:
+            _loader = MigrationLoader(None)
+        except Exception:
+            return None
+    return _loader
+
+
+def state_before_migration(migration: Any) -> Optional[ProjectState]:
+    """Django state as it stands before the migration runs, or None when the graph cannot place it."""
+    loader = disk_loader()
+    if loader is None:
+        return None
+    node = (migration.app_label, migration.name)
+    try:
+        # Django resolves swappable and __first__ sentinels while it builds the graph, so
+        # asking for the node beats replaying migration.dependencies, which still holds
+        # the raw sentinels that project_state cannot take as nodes.
+        return loader.project_state(node, at_end=False)
+    except Exception:
+        pass
+    try:
+        return loader.project_state([parent.key for parent in loader.graph.node_map[node].parents])
+    except Exception:
+        # A migration the graph cannot place is not the analyzer's problem to report.
+        return None
 
 
 class VolatileFunctionDetector:

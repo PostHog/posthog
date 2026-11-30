@@ -316,8 +316,8 @@ class RiskAnalyzer:
             # Pass migration context to the drop analyzers so they can check the staging
             if op_type in ("RunSQL", "SafeDropTable") and hasattr(self, "migration") and hasattr(self, "loader"):
                 return analyzer.analyze(op, migration=self.migration, loader=self.loader)  # type: ignore[call-arg]
-            # Pass migration context to RenameModelAnalyzer for db_table check
-            if op_type == "RenameModel" and hasattr(self, "migration"):
+            # RenameModel checks db_table in it, and AlterField rebuilds the state before the operation from it
+            if op_type in ("RenameModel", "AlterField") and hasattr(self, "migration"):
                 return analyzer.analyze(op, migration=self.migration)  # type: ignore[call-arg]
             return analyzer.analyze(op)
 

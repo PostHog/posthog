@@ -13,6 +13,7 @@ from parameterized import parameterized
 
 from posthog.management.migration_analysis.analyzer import RiskAnalyzer
 from posthog.management.migration_analysis.models import MigrationRisk, OperationRisk, RiskLevel
+from posthog.management.migration_analysis.operations import AlterFieldAnalyzer
 from posthog.management.migration_analysis.policies import (
     AtomicFalsePolicy,
     ConcurrentIndexIdempotencyPolicy,
@@ -237,7 +238,24 @@ class TestAlterOperations:
     def setup_method(self):
         self.analyzer = RiskAnalyzer()
 
-    def test_alter_field(self):
+    def _state(self):
+        state = ProjectState()
+        state.add_model(
+            ModelState(
+                app_label="posthog",
+                name="Widget",
+                fields=[
+                    ("id", models.AutoField(primary_key=True)),
+                    ("name", models.CharField(max_length=100)),
+                    ("slug", models.CharField(max_length=100, db_index=True)),
+                    ("note", models.CharField(max_length=100, null=True)),
+                    ("count", models.IntegerField(default=0)),
+                ],
+            )
+        )
+        return state
+
+    def test_alter_field_without_migration_context(self):
         op = create_mock_operation(
             migrations.AlterField,
             model_name="testmodel",
@@ -250,6 +268,75 @@ class TestAlterOperations:
         assert risk.score == 3
         assert "locks" in risk.reason.lower() or "data loss" in risk.reason.lower()
         assert risk.level == RiskLevel.NEEDS_REVIEW
+
+    @parameterized.expand(
+        [
+            ("longer_varchar", [migrations.AlterField("widget", "name", models.CharField(max_length=200))], 1),
+            ("varchar_to_text", [migrations.AlterField("widget", "name", models.TextField())], 1),
+            (
+                "indexed_longer_varchar",
+                [migrations.AlterField("widget", "slug", models.CharField(max_length=300, db_index=True))],
+                1,
+            ),
+            (
+                "drop_not_null",
+                [migrations.AlterField("widget", "name", models.CharField(max_length=100, null=True))],
+                1,
+            ),
+            (
+                "drop_not_null_and_longer",
+                [migrations.AlterField("widget", "name", models.CharField(max_length=300, null=True))],
+                1,
+            ),
+            ("python_default_only", [migrations.AlterField("widget", "count", models.IntegerField(default=5))], 0),
+            ("shorter_varchar", [migrations.AlterField("widget", "name", models.CharField(max_length=50))], 3),
+            ("set_not_null", [migrations.AlterField("widget", "note", models.CharField(max_length=100))], 3),
+            ("integer_to_bigint", [migrations.AlterField("widget", "count", models.BigIntegerField(default=0))], 3),
+            (
+                "new_unique_constraint",
+                [migrations.AlterField("widget", "name", models.CharField(max_length=100, unique=True))],
+                3,
+            ),
+            (
+                "indexed_varchar_to_text_rebuilds_like_index",
+                [migrations.AlterField("widget", "slug", models.TextField(db_index=True))],
+                3,
+            ),
+            (
+                "index_drop_needs_the_live_catalog",
+                [migrations.AlterField("widget", "slug", models.CharField(max_length=100))],
+                3,
+            ),
+            (
+                "shorter_than_an_earlier_op_in_the_same_migration",
+                [
+                    migrations.AlterField("widget", "name", models.CharField(max_length=200)),
+                    migrations.AlterField("widget", "name", models.CharField(max_length=150)),
+                ],
+                3,
+            ),
+            (
+                "nested_in_separate_database_and_state",
+                [
+                    migrations.SeparateDatabaseAndState(
+                        database_operations=[migrations.AlterField("widget", "name", models.CharField(max_length=200))]
+                    )
+                ],
+                3,
+            ),
+        ]
+    )
+    def test_alter_field_scores_the_sql_it_emits(self, _name, operations, expected_score):
+        migration = MagicMock()
+        migration.app_label = "posthog"
+        migration.name = "0001_test"
+        migration.operations = operations
+        state = self._state()
+
+        with patch.object(AlterFieldAnalyzer, "_state_before", lambda _self, _migration: state):
+            migration_risk = self.analyzer.analyze_migration(migration, "posthog/migrations/0001_test.py")
+
+        assert migration_risk.max_score == expected_score
 
 
 class TestRenameOperations:
