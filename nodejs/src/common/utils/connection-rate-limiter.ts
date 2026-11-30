@@ -19,6 +19,7 @@ const unavailableCounter = new Counter({
 // in Redis because a per-pod budget grows with the pod count and the NAT's ports do not.
 export class ConnectionRateLimiter {
     private queued: { key: string; cost: number; resolve: (paid: boolean | null) => void }[] = []
+    private flushing = false
 
     constructor(
         private readonly redis: RedisV2,
@@ -27,18 +28,24 @@ export class ConnectionRateLimiter {
 
     // A negative cost hands tokens back. null means Redis did not answer, so the connection goes through unpaid.
     // The pool lets only a few calls wait for a client, so a burst of separate checks would mostly fail open. Checks
-    // made in the same turn of the event loop share one pipeline instead.
+    // share one pipeline instead, and only one pipeline is in flight: checks made meanwhile go in the next.
     tryTake(keys: string[], cost = 1): Promise<(boolean | null)[]> {
         return Promise.all(
             keys.map(
                 (key) =>
                     new Promise<boolean | null>((resolve) => {
-                        if (this.queued.push({ key, cost, resolve }) === 1) {
-                            setImmediate(() => void this.flush())
-                        }
+                        this.queued.push({ key, cost, resolve })
+                        this.scheduleFlush()
                     })
             )
         )
+    }
+
+    private scheduleFlush(): void {
+        if (!this.flushing && this.queued.length > 0) {
+            this.flushing = true
+            setImmediate(() => void this.flush())
+        }
     }
 
     private async flush(): Promise<void> {
@@ -75,6 +82,8 @@ export class ConnectionRateLimiter {
             }
             resolve(Number(result[1]) >= 0)
         })
+        this.flushing = false
+        this.scheduleFlush()
     }
 }
 

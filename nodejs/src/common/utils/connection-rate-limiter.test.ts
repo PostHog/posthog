@@ -36,22 +36,36 @@ describe('ConnectionRateLimiter', () => {
         expect(await podA.tryTake(['limiter-test:1.1.1.1'])).toEqual([false])
     })
 
-    it('answers a burst of checks from one pool client', async () => {
-        const single = createRedisV2PoolFromConfig({
-            connection: { url: config.REDIS_URL },
-            poolMinSize: 1,
-            poolMaxSize: 1,
+    it('keeps one pipeline in flight and sends the checks made meanwhile in the next', async () => {
+        const pipelines: number[] = []
+        let release: () => void = () => {}
+        const held = new Promise<void>((resolve) => (release = resolve))
+        const fake = {
+            usePipeline: async (_options: unknown, build: (pipeline: unknown) => void) => {
+                let commands = 0
+                build({ checkRateLimitV2: () => commands++ })
+                pipelines.push(commands)
+                if (pipelines.length === 1) {
+                    await held
+                }
+                return Array.from({ length: commands }, () => [null, [1, 0]])
+            },
+        } as unknown as RedisV2
+        const limiter = new ConnectionRateLimiter(fake, { perSecond: 1, burst: 1 })
+
+        const first = limiter.tryTake(['limiter-test:1.1.1.1'])
+        await new Promise((resolve) => setImmediate(resolve))
+        const later = Array.from({ length: 50 }, () => limiter.tryTake(['limiter-test:2.2.2.2']))
+        await new Promise((resolve) => setImmediate(resolve))
+        const inFlightWhileHeld = pipelines.length
+        release()
+        const answers = [await first, ...(await Promise.all(later))].flat()
+
+        expect({ inFlightWhileHeld, pipelines, answers: new Set(answers) }).toEqual({
+            inFlightWhileHeld: 1,
+            pipelines: [1, 50],
+            answers: new Set([true]),
         })
-        const limiter = new ConnectionRateLimiter(single, { perSecond: 1, burst: 1, redisDeadlineMs: 50 })
-
-        const pending = Promise.all(Array.from({ length: 200 }, () => limiter.tryTake(['limiter-test:3.3.3.3'])))
-        // A busy worker runs nothing else for longer than the Redis deadline after it makes the checks.
-        const busyUntil = performance.now() + 100
-        while (performance.now() < busyUntil) {}
-        const answers = await pending
-
-        expect(answers.flat().filter((paid) => paid === true)).toHaveLength(1)
-        expect(answers.flat().filter((paid) => paid === false)).toHaveLength(199)
     })
 
     it('lets every connection through when Redis does not answer', async () => {
