@@ -7,8 +7,8 @@ from posthog.schema import AlertCalculationInterval, NodeKind
 from posthog.models import Organization, Team, User
 
 from products.alerts.backend.evaluation.validation import (
-    ONGOING_INTERVAL_EXCLUDED_MESSAGE,
     THRESHOLD_BOUNDS_REQUIRED_MESSAGE,
+    config_without_refused_ongoing_flag,
     should_default_check_ongoing_interval,
     validate_alert_config,
     validate_alert_insight_query,
@@ -89,24 +89,15 @@ def validate_alert_write(
             config = {**config, "check_ongoing_interval": True}
             attrs["config"] = config
 
-    # A stored flag the insight no longer allows would refuse every write that leaves the config
-    # alone, disabling the alert included. Clear it instead; a write that sends the flag is still refused.
-    if "config" not in attrs and isinstance(config, dict) and config.get("check_ongoing_interval"):
-        try:
-            validate_alert_config(
-                query,
-                condition,
-                config,
-                threshold_config,
-                calculation_interval,
-                detector_config=detector_config,
-                require_threshold_bounds=False,
-                reject_ongoing_on_excluded_periods=True,
-            )
-        except ValueError as e:
-            if str(e) == ONGOING_INTERVAL_EXCLUDED_MESSAGE:
-                config = {**config, "check_ongoing_interval": False}
-                attrs["config"] = config
+    # A write that leaves the config alone must not be refused for a flag the insight no longer allows.
+    # A write that sends the flag is still refused below.
+    if "config" not in attrs and (
+        cleared := config_without_refused_ongoing_flag(
+            query, condition, config, threshold_config, calculation_interval, detector_config
+        )
+    ):
+        config = cleared
+        attrs["config"] = config
 
     try:
         validate_evaluation_delay(query, config, evaluation_delay)

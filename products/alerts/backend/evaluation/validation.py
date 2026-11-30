@@ -346,6 +346,38 @@ def should_default_check_ongoing_interval(
     return False
 
 
+def config_without_refused_ongoing_flag(
+    query: dict,
+    condition: dict | None,
+    config: dict | None,
+    threshold_config: dict | None,
+    calculation_interval: str | None,
+    detector_config: dict | None,
+) -> dict | None:
+    """``config`` with ``check_ongoing_interval`` cleared when a write that sent it would be refused, else None.
+
+    A writer that keeps the stored config calls this instead of refusing, so a flag the insight no longer
+    allows never blocks an edit the user made to something else, disabling the alert included.
+    """
+    if not isinstance(config, dict) or not config.get("check_ongoing_interval"):
+        return None
+    try:
+        validate_alert_config(
+            query,
+            condition,
+            config,
+            threshold_config,
+            calculation_interval,
+            detector_config=detector_config,
+            require_threshold_bounds=False,
+            reject_ongoing_on_excluded_periods=True,
+        )
+    except ValueError as e:
+        if str(e) == ONGOING_INTERVAL_EXCLUDED_MESSAGE:
+            return {**config, "check_ongoing_interval": False}
+    return None
+
+
 def validate_alert_config(
     query: dict,
     condition: dict | None,
