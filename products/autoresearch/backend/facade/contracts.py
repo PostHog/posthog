@@ -294,6 +294,7 @@ class TrainingRunSummary:
     horizon_days: int
     best_holdout_score: float | None
     champion_promoted: bool
+    champion_refreshed: bool
     champion_model_class: str
     kept_ladder: list[TrainingRunSummaryLadderItem]
     dead_ends: list[TrainingRunSummaryLadderItem]
@@ -350,6 +351,7 @@ class Iteration:
     headline: str | None
     agent_confidence: float | None
     parent_suggestion: UUID | None
+    baseline_of_model: UUID | None
     created_at: datetime
 
 

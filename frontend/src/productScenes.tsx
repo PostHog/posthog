@@ -136,6 +136,7 @@ export const productScenes: Record<string, () => Promise<any>> = {
     ErrorTrackingFingerprint: () =>
         import('../../products/error_tracking/frontend/scenes/ErrorTrackingFingerprintScene/ErrorTrackingFingerprintScene'),
     Experiments: () => import('../../products/experiments/frontend/scenes/ExperimentsScene'),
+    ExperimentsSharedMetric: () => import('../../products/experiments/frontend/scenes/ExperimentsSharedMetricScene'),
     ExperimentsStaffTools: () => import('../../products/experiments/frontend/scenes/ExperimentsStaffToolsScene'),
     FeatureFlagTemplates: () => import('../../products/feature_flags/frontend/FeatureFlagTemplatesScene'),
     FeatureFlagsStaffTools: () => import('../../products/feature_flags/frontend/staff/FeatureFlagsStaffToolsScene'),
@@ -237,4 +238,5 @@ export const productScenes: Record<string, () => Promise<any>> = {
         import('../../products/workflows/frontend/Transactional/log/TransactionalEmailLogEntryScene'),
     TransactionalCodeEmail: () => import('../../products/workflows/frontend/Transactional/code/CodeEmailScene'),
     WorkflowsEmailDomain: () => import('../../products/workflows/frontend/Channels/EmailDomain/EmailDomainScene'),
+    WorkflowsAdventCalendar: () => import('../../products/workflows/frontend/AdventCalendar/AdventCalendarScene'),
 }

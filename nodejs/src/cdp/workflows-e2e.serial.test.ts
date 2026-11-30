@@ -87,7 +87,7 @@ import { JobQueue } from './services/job-queue/job-queue.interface'
 import { createFrequencyCapValkeyPool } from './services/messaging/frequency-cap-valkey-pool'
 import { HogInvocationResultsService } from './services/monitoring/hog-invocation-results.service'
 import { RateLimiterService } from './services/rate-limiter/rate-limiter.service'
-import { HogFunctionInvocationGlobals } from './types'
+import { CYCLOTRON_QUEUE_ROLES, HogFunctionInvocationGlobals } from './types'
 import { convertBatchHogFlowRequestToHogFunctionInvocationGlobals } from './utils'
 import { convertToHogFunctionFilterGlobal } from './utils/hog-function-filtering'
 
@@ -1416,7 +1416,14 @@ describe('Workflows E2E (postgres-v2)', () => {
         }
 
         beforeEach(() => {
-            matcher = new CdpHogflowSubscriptionMatcherConsumer({ ...hub }, deps)
+            matcher = new CdpHogflowSubscriptionMatcherConsumer(
+                {
+                    ...hub,
+                    CDP_HOGFLOW_SUBSCRIPTION_MATCHER_COMBINED_LOOKUP: true,
+                    CDP_HOGFLOW_SUBSCRIPTION_MATCHER_PREPARED_LOOKUPS: true,
+                },
+                deps
+            )
         })
 
         afterEach(async () => {
@@ -1434,7 +1441,7 @@ describe('Workflows E2E (postgres-v2)', () => {
             await expectParked()
 
             // A subscribed event fires for this person — the matcher wakes the job.
-            await matcher.processBatch([createGlobals({ event: 'wakeup_event' })])
+            await matcher.processBatch([createGlobals({ uuid: new UUIDT().toString(), event: 'wakeup_event' })])
 
             await waitForExpect(() => {
                 expect(mockFetch).toHaveBeenCalledTimes(1)
@@ -1460,7 +1467,7 @@ describe('Workflows E2E (postgres-v2)', () => {
                 expect((await queryCyclotronJobs()).map((j: any) => j.status)).toEqual(['running'])
             }, 5000)
 
-            await matcher.processBatch([createGlobals({ event: 'wakeup_event' })])
+            await matcher.processBatch([createGlobals({ uuid: new UUIDT().toString(), event: 'wakeup_event' })])
             openGate()
 
             await waitForExpect(() => {
@@ -1552,6 +1559,24 @@ describe('Workflows E2E (postgres-v2)', () => {
                 expect((await rowOf(id)).pending_wake.wait_condition).toMatchObject(match)
             })
 
+            it.each([
+                ['as its first event', { ...match, eventUuid: 'event-2' }],
+                [
+                    'behind a repeat of the recorded event',
+                    { ...match, next: { eventName: 'wakeup_event', eventUuid: 'event-2' } },
+                ],
+            ])('keeps a later match that arrives %s next to a recorded one', async (_name, later) => {
+                const id = await parkOutOfReach()
+
+                await record(id, match)
+                await (matcher as any).recordPendingWakes([{ id, wakes: { wait_condition: later } }])
+
+                expect((await rowOf(id)).pending_wake.wait_condition).toMatchObject({
+                    ...match,
+                    next: { eventName: 'wakeup_event', eventUuid: 'event-2' },
+                })
+            })
+
             it('records a match whose event name contains a NUL byte', async () => {
                 const id = await parkOutOfReach()
 
@@ -1585,7 +1610,7 @@ describe('Workflows E2E (postgres-v2)', () => {
 
             // The action's underlying event fires — the matcher must wake the job via the action
             // entry even though filters.events is empty.
-            await matcher.processBatch([createGlobals({ event: 'action_wakeup_event' })])
+            await matcher.processBatch([createGlobals({ uuid: new UUIDT().toString(), event: 'action_wakeup_event' })])
 
             await waitForExpect(() => {
                 expect(mockFetch).toHaveBeenCalledTimes(1)
@@ -1606,7 +1631,11 @@ describe('Workflows E2E (postgres-v2)', () => {
 
             // A later $pageview with a posthog URL satisfies the property condition.
             await matcher.processBatch([
-                createGlobals({ event: '$pageview', properties: { $current_url: 'https://posthog.com' } }),
+                createGlobals({
+                    uuid: new UUIDT().toString(),
+                    event: '$pageview',
+                    properties: { $current_url: 'https://posthog.com' },
+                }),
             ])
 
             await waitForExpect(() => {
@@ -1624,7 +1653,7 @@ describe('Workflows E2E (postgres-v2)', () => {
             await triggerWorkflow(createGlobals())
 
             // An unrelated event passes through the matcher but must not wake the job.
-            await matcher.processBatch([createGlobals({ event: 'some_other_event' })])
+            await matcher.processBatch([createGlobals({ uuid: new UUIDT().toString(), event: 'some_other_event' })])
 
             // After max_wait expires the job advances down the continue (timeout) branch.
             await waitForExpect(() => {
@@ -1643,7 +1672,7 @@ describe('Workflows E2E (postgres-v2)', () => {
             await expectParked()
 
             // An unrelated event must not wake the job.
-            await matcher.processBatch([createGlobals({ event: 'some_other_event' })])
+            await matcher.processBatch([createGlobals({ uuid: new UUIDT().toString(), event: 'some_other_event' })])
 
             const jobs = await queryCyclotronJobs()
             expect(jobs.every((j: any) => j.status === 'available' && new Date(j.scheduled) > new Date())).toBe(true)
@@ -1663,7 +1692,7 @@ describe('Workflows E2E (postgres-v2)', () => {
             await expectParked()
 
             // An unrelated event must not wake the job — the always-true bytecode would otherwise match.
-            await matcher.processBatch([createGlobals({ event: 'some_unrelated_event' })])
+            await matcher.processBatch([createGlobals({ uuid: new UUIDT().toString(), event: 'some_unrelated_event' })])
 
             const jobs = await queryCyclotronJobs()
             expect(jobs.every((j: any) => j.status === 'available' && new Date(j.scheduled) > new Date())).toBe(true)
@@ -1701,7 +1730,7 @@ describe('Workflows E2E (postgres-v2)', () => {
             await expectParked()
 
             // The configured event fires — the matcher wakes the job via the events entry.
-            await matcher.processBatch([createGlobals({ event: 'wakeup_event' })])
+            await matcher.processBatch([createGlobals({ uuid: new UUIDT().toString(), event: 'wakeup_event' })])
 
             await waitForExpect(() => {
                 expect(mockFetch).toHaveBeenCalledTimes(1)
@@ -1741,7 +1770,7 @@ describe('Workflows E2E (postgres-v2)', () => {
             await expectParked()
 
             // The wait's event fires during the delay — the job must stay parked in the delay.
-            await matcher.processBatch([createGlobals({ event: 'wakeup_event' })])
+            await matcher.processBatch([createGlobals({ uuid: new UUIDT().toString(), event: 'wakeup_event' })])
 
             const jobs = await queryCyclotronJobs()
             expect(jobs.every((j: any) => j.status === 'available' && new Date(j.scheduled) > new Date())).toBe(true)
@@ -1779,7 +1808,7 @@ describe('Workflows E2E (postgres-v2)', () => {
             await expectParked()
 
             // The conversion event fires during the delay — it must not pull the job out early.
-            await matcher.processBatch([createGlobals({ event: 'conversion_event' })])
+            await matcher.processBatch([createGlobals({ uuid: new UUIDT().toString(), event: 'conversion_event' })])
 
             const jobs = await queryCyclotronJobs()
             expect(jobs.every((j: any) => j.status === 'available' && new Date(j.scheduled) > new Date())).toBe(true)
@@ -1816,7 +1845,7 @@ describe('Workflows E2E (postgres-v2)', () => {
             await expectParked()
 
             // The conversion event fires during the delay — the workflow must exit early.
-            await matcher.processBatch([createGlobals({ event: 'conversion_event' })])
+            await matcher.processBatch([createGlobals({ uuid: new UUIDT().toString(), event: 'conversion_event' })])
 
             await waitForExpect(async () => {
                 const jobs = await queryCyclotronJobs()
@@ -1903,7 +1932,9 @@ describe('Workflows E2E (postgres-v2)', () => {
             })
             await triggerWorkflow(createGlobals({ event: 'custom_trigger', properties: {} }))
             await expectParked()
-            await matcher.processBatch([createGlobals({ event: 'billing_added', properties: {} })])
+            await matcher.processBatch([
+                createGlobals({ uuid: new UUIDT().toString(), event: 'billing_added', properties: {} }),
+            ])
             await waitForExpect(() => {
                 expect(mockFetch).toHaveBeenCalledTimes(1)
             }, 10000)
@@ -1951,14 +1982,22 @@ describe('Workflows E2E (postgres-v2)', () => {
             await expectParked()
             // Right event, wrong property — must not wake.
             await matcher.processBatch([
-                createGlobals({ event: 'cal_booking', properties: { trigger_event: 'OTHER' } }),
+                createGlobals({
+                    uuid: new UUIDT().toString(),
+                    event: 'cal_booking',
+                    properties: { trigger_event: 'OTHER' },
+                }),
             ])
             const jobs = await queryCyclotronJobs()
             expect(jobs.every((j: any) => j.status === 'available' && new Date(j.scheduled) > new Date())).toBe(true)
             expect(mockFetch).not.toHaveBeenCalled()
             // Right event and property — wakes.
             await matcher.processBatch([
-                createGlobals({ event: 'cal_booking', properties: { trigger_event: 'BOOKING_CREATED' } }),
+                createGlobals({
+                    uuid: new UUIDT().toString(),
+                    event: 'cal_booking',
+                    properties: { trigger_event: 'BOOKING_CREATED' },
+                }),
             ])
             await waitForExpect(() => {
                 expect(mockFetch).toHaveBeenCalledTimes(1)
@@ -2333,14 +2372,14 @@ describe('Workflows E2E (postgres-v2)', () => {
                     .reduce((sum: number, m: any) => sum + m.value.count, 0)
 
             // First match counts the conversion once.
-            await matcher.processBatch([createGlobals({ event: 'conversion_event' })])
+            await matcher.processBatch([createGlobals({ uuid: new UUIDT().toString(), event: 'conversion_event' })])
             await waitForExpect(() => {
                 expect(conversionCount()).toBe(1)
             }, 5000)
 
             // The same conversion event firing again must NOT increment the count — the run already converted.
-            await matcher.processBatch([createGlobals({ event: 'conversion_event' })])
-            await matcher.processBatch([createGlobals({ event: 'conversion_event' })])
+            await matcher.processBatch([createGlobals({ uuid: new UUIDT().toString(), event: 'conversion_event' })])
+            await matcher.processBatch([createGlobals({ uuid: new UUIDT().toString(), event: 'conversion_event' })])
             expect(conversionCount()).toBe(1)
 
             // Measurement-only: the run stays parked and the after-delay step never runs early.
@@ -2377,11 +2416,11 @@ describe('Workflows E2E (postgres-v2)', () => {
                     .filter((m: any) => m.value.app_source === 'hog_flow' && m.value.metric_name === 'conversion')
                     .reduce((sum: number, m: any) => sum + m.value.count, 0)
 
-            await matcher.processBatch([createGlobals({ event: 'conversion_event' })])
+            await matcher.processBatch([createGlobals({ uuid: new UUIDT().toString(), event: 'conversion_event' })])
             expect(conversionCount()).toBe(0)
 
             await matcher.processBatch(
-                [createGlobals({ event: 'conversion_event' })],
+                [createGlobals({ uuid: new UUIDT().toString(), event: 'conversion_event' })],
                 'events',
                 () => new Date(expiredAt.getTime() - 1000)
             )
@@ -4217,7 +4256,7 @@ describe('Workflows E2E (email queue)', () => {
         // it sits on the email queue, the email worker resumes it down the matched branch, and the
         // second email is sent. This is the end-to-end "the job wakes and the next step runs" check.
         matcher = new CdpHogflowSubscriptionMatcherConsumer({ ...hub }, deps)
-        await matcher.processBatch([createGlobals({ event: 'wakeup_event' })])
+        await matcher.processBatch([createGlobals({ uuid: new UUIDT().toString(), event: 'wakeup_event' })])
 
         await waitForExpect(() => {
             expect(emailsSent()).toBe(2)
@@ -4963,6 +5002,7 @@ describe('Workflows E2E: batch resolver dispatch via cdp-api', () => {
         deps = createCdpConsumerDeps(hub, kafkaProducer)
         batchResolverProducer = new CyclotronV2Manager({
             pool: { dbUrl: CYCLOTRON_NODE_DB_URL, maxConnections: 5 },
+            ...CYCLOTRON_QUEUE_ROLES,
         })
         api = new CdpApi(
             hub,
@@ -5007,6 +5047,7 @@ describe('Workflows E2E: batch resolver dispatch via cdp-api', () => {
         const cyclotronWorker = new CyclotronV2Worker({
             pool: { dbUrl: CYCLOTRON_NODE_DB_URL, maxConnections: 10 },
             queueName: HOGFLOW_BATCH_RESOLVE_QUEUE,
+            fairDequeueQueues: CYCLOTRON_QUEUE_ROLES.fairDequeueQueues,
             pollDelayMs: 100,
             batchMaxSize: 1,
             heartbeatTimeoutMs: hub.CDP_HOG_FLOW_BATCH_AUDIENCE_FETCH_TIMEOUT_MS + 30_000,

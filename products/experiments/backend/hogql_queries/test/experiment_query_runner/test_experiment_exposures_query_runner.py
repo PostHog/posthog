@@ -136,6 +136,9 @@ class TestExperimentExposuresQueryRunner(ExperimentQueryRunnerBaseTest):
         )
 
     def test_warehouse_native_exposures_come_from_the_warehouse(self):
+        # An excluded variant stays out of the exposures, but its rows aren't unknown to the diagnostic.
+        self.experiment.excluded_variants = ["holdout"]
+        self.experiment.save()
         connection = ExternalDataSource.objects.create(
             team=self.team,
             source_id="bigquery",
@@ -164,8 +167,8 @@ class TestExperimentExposuresQueryRunner(ExperimentQueryRunnerBaseTest):
                 ),
                 # The second statement counts the rows the first one left out, by reason.
                 HogQLQueryResponse(
-                    columns=["reason", "value", "rows"],
-                    results=[["unknown_variant", "Control", 3], ["empty_id", None, 1]],
+                    columns=["reason", "value", "row_count", "reason_row_count"],
+                    results=[["unknown_variant", "Control", 3, 7], ["empty_id", None, 1, 1]],
                 ),
             ]
             response = ExperimentExposuresQueryRunner(
@@ -178,15 +181,25 @@ class TestExperimentExposuresQueryRunner(ExperimentQueryRunnerBaseTest):
         assert "FROM exposures" in statement["query"]
         assert "DATE(" in statement["query"] and "'UTC'" in statement["query"]
         assert left_out["connection_id"] == str(connection.id) and "unknown_variant" in left_out["query"]
+        assert "'holdout'" in left_out["query"] and "'holdout'" not in statement["query"]
+        # The statement names at most 50 values, so the total of the reason comes with them.
         assert response.rows_left_out == ExperimentWarehouseNativeRowsLeftOut(
-            unknown_variants={"Control": 3}, empty_id=1
+            unknown_variants={"Control": 3}, unknown_variant_rows=7, empty_id=1
         )
         assert response.total_exposures == {"control": 4, "test": 2, MULTIPLE_VARIANT_KEY: 1}
         control = next(series for series in response.timeseries if series.variant == "control")
         assert control.exposure_counts == [0, 3, 4, 4, 4, 4, 4]
         assert response.exposed_by_library is None
-        # The exposure health checks read flag calls and exposure events, which a warehouse has neither of.
-        assert {check.status for check in response.health_checks} == {ExperimentExposureHealthCheckStatus.NOT_CHECKED}
+        # The rows the run left out become a finding. The other exposure health checks read flag calls and exposure
+        # events, which a warehouse has neither of.
+        statuses = {check.key: check.status for check in response.health_checks}
+        assert statuses.pop(ExperimentExposureHealthCheckKey.EXPOSURE_ROWS_LEFT_OUT) == (
+            ExperimentExposureHealthCheckStatus.FINDING
+        )
+        assert set(statuses.values()) == {ExperimentExposureHealthCheckStatus.NOT_CHECKED}
+        assert [(finding.code, finding.subcode) for finding in response.health_findings] == [
+            (ExperimentExposureHealthFindingCode.EXPOSURE_ROWS_LEFT_OUT, "unknown_variant")
+        ]
 
     def test_a_failing_diagnostic_keeps_the_exposures(self):
         connection = ExternalDataSource.objects.create(
@@ -215,6 +228,12 @@ class TestExperimentExposuresQueryRunner(ExperimentQueryRunnerBaseTest):
 
         assert response.total_exposures["control"] == 3
         assert response.rows_left_out is None
+        left_out = next(
+            check
+            for check in response.health_checks
+            if check.key == ExperimentExposureHealthCheckKey.EXPOSURE_ROWS_LEFT_OUT
+        )
+        assert (left_out.status, response.health_findings) == (ExperimentExposureHealthCheckStatus.NOT_CHECKED, [])
 
     def test_publishing_and_shared_links_need_access_to_the_connection(self):
         connection = ExternalDataSource.objects.create(
@@ -1745,7 +1764,7 @@ class TestExperimentExposuresQueryRunner(ExperimentQueryRunnerBaseTest):
         )
         srm_check = next(check for check in response.health_checks or [] if check.key == "srm")
         self.assertEqual(
-            (srm_check.values, srm_check.rule and srm_check.rule.model_dump(mode="json")),
+            (srm_check.values, srm_check.rule and srm_check.rule.model_dump(mode="json"), srm_check.as_of),
             (
                 {"p_value": response.sample_ratio_mismatch.p_value, "compared_count": 100, "multiple_variant_count": 0},
                 {
@@ -1755,12 +1774,53 @@ class TestExperimentExposuresQueryRunner(ExperimentQueryRunnerBaseTest):
                     "test": "chi_squared",
                     "minimum": {"value": "compared_count", "threshold": 100},
                 },
+                datetime(2024, 1, 7, tzinfo=UTC),
             ),
         )
 
         # Expected counts should be 50/50 of total (100)
         self.assertEqual(response.sample_ratio_mismatch.expected["control"], 50.0)
         self.assertEqual(response.sample_ratio_mismatch.expected["test"], 50.0)
+
+    @parameterized.expand(
+        [
+            ("direct", False, None, datetime(2024, 1, 7, 12, 20, tzinfo=UTC)),
+            ("precomputed", True, None, datetime(2024, 1, 7, 12, tzinfo=UTC)),
+            (
+                "direct_with_a_future_end_date",
+                False,
+                "2024-01-07T20:00:00+00:00",
+                datetime(2024, 1, 7, 12, 20, tzinfo=UTC),
+            ),
+        ]
+    )
+    def test_as_of_is_the_end_of_the_exposures_that_the_answer_counts(
+        self, _name: str, use_precomputation: bool, end_date: str | None, as_of: datetime
+    ) -> None:
+        self._setup_precomputation_test(use_precomputation)
+        for day, variant in [("2024-01-02", "control"), ("2024-01-07", "test")]:
+            _create_event(
+                distinct_id=f"{day}_{variant}",
+                event="$feature_flag_called",
+                timestamp=f"{day}T09:00:00Z",
+                properties={
+                    "$feature_flag_response": variant,
+                    f"$feature/{self.feature_flag.key}": variant,
+                    "$feature_flag": self.feature_flag.key,
+                },
+                team=self.team,
+            )
+        flush_persons_and_events()
+
+        with time_machine.travel("2024-01-07T12:00:00Z", tick=False):
+            self._save_experiment_with_precomputation(self.experiment, use_precomputation)
+            query = self._running_exposure_query().model_copy(update={"end_date": end_date})
+            ExperimentExposuresQueryRunner(team=self.team, query=query).calculate()
+        # Inside the TTL of today's precomputed window, so this read serves the build of the first read.
+        with time_machine.travel("2024-01-07T12:20:00Z", tick=False):
+            response = ExperimentExposuresQueryRunner(team=self.team, query=query).calculate()
+
+        self.assertEqual({check.as_of for check in response.health_checks or [] if check.key == "srm"}, {as_of})
 
     def _expose_users_behind_a_test_account_filter(
         self,
@@ -2017,6 +2077,7 @@ class TestExperimentExposuresQueryRunner(ExperimentQueryRunnerBaseTest):
             {key: value for key, value in finding.evidence.items() if not key.endswith("p_value")},
             {
                 "share_off_split": 0.1667,
+                "mismatch_started_on": "2024-01-03",
                 "located_dimensions": "library,library_version",
                 "library_1": "web",
                 "library_1_exposed_control": 100,

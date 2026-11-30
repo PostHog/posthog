@@ -48,7 +48,7 @@ class TestBingWebmasterToolsSource:
     @pytest.mark.parametrize(
         "fault, expected_fragment, unexpected_fragment",
         [
-            ("ThrottleUser", "page_query_stats and link_counts", "PostHog's side"),
+            ("ThrottleUser", "page_query_stats, url_links and link_counts", "PostHog's side"),
             ("ThrottleIP", "PostHog's side", "page_query_stats"),
         ],
     )

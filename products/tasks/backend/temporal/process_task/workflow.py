@@ -2238,7 +2238,7 @@ class ProcessTaskWorkflow(PostHogWorkflow):
                     enrollment=True,
                 ),
                 start_to_close_timeout=timedelta(seconds=10),
-                schedule_to_close_timeout=timedelta(minutes=3),
+                schedule_to_close_timeout=timedelta(minutes=6),
                 retry_policy=RetryPolicy(
                     initial_interval=timedelta(seconds=1),
                     maximum_interval=timedelta(seconds=5),

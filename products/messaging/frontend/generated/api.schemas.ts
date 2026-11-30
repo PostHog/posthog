@@ -7,149 +7,6 @@
  * PostHog API - generated
  * OpenAPI spec version: 1.0.0
  */
-export interface AttachmentUploadFileApi {
-    /**
-     * SHA-256 of the file's bytes, as 64 lowercase hex characters. PostHog stores the file under it.
-     * @pattern ^[0-9a-f]{64}$
-     */
-    sha256: string
-    /**
-     * Size of the file in bytes.
-     * @minimum 1
-     */
-    size: number
-}
-
-export interface AttachmentUploadsRequestApi {
-    /**
-     * The files one email will carry: 1 to 10, at most 40 MB after Base64 encoding, about 29 MB of files for the whole email.
-     * @minItems 1
-     * @maxItems 10
-     */
-    files: AttachmentUploadFileApi[]
-}
-
-/**
- * * `present` - Present
- * * `upload` - Upload
- */
-export type AttachmentUploadStatusEnumApi =
-    (typeof AttachmentUploadStatusEnumApi)[keyof typeof AttachmentUploadStatusEnumApi]
-
-export const AttachmentUploadStatusEnumApi = {
-    Present: 'present',
-    Upload: 'upload',
-} as const
-
-/**
- * For an `upload` file: the headers to send with the bytes, exactly as given. The upload is refused if the bytes don't match the size or SHA-256.
- */
-export type AttachmentUploadSlotApiHeaders = { [key: string]: string }
-
-export interface AttachmentUploadSlotApi {
-    /** SHA-256 of the file, as sent. */
-    sha256: string
-    /** `present` when PostHog already has the file and nothing needs uploading, `upload` when the file must be uploaded to `url` before the send.
-     *
-     * * `present` - Present
-     * * `upload` - Upload */
-    status: AttachmentUploadStatusEnumApi
-    /** For a `present` file: when PostHog deletes it unless a send uses it before then. */
-    expires_at?: string
-    /** For an `upload` file: where to send the file's bytes, without your PostHog API key. */
-    url?: string
-    /** For an `upload` file: the HTTP method, `PUT`. */
-    method?: string
-    /** For an `upload` file: the headers to send with the bytes, exactly as given. The upload is refused if the bytes don't match the size or SHA-256. */
-    headers?: AttachmentUploadSlotApiHeaders
-    /** For an `upload` file: when `url` stops accepting the upload. */
-    url_expires_at?: string
-}
-
-export interface AttachmentUploadsResponseApi {
-    /** One answer per requested file, in request order. */
-    files: AttachmentUploadSlotApi[]
-}
-
-/**
- * * `scheduled` - Scheduled
- * * `queued` - Queued
- * * `failed` - Failed
- * * `sent` - Sent
- * * `delivered` - Delivered
- * * `bounced` - Bounced
- * * `complained` - Complained
- */
-export type EmailSendStatusEnumApi = (typeof EmailSendStatusEnumApi)[keyof typeof EmailSendStatusEnumApi]
-
-export const EmailSendStatusEnumApi = {
-    Scheduled: 'scheduled',
-    Queued: 'queued',
-    Failed: 'failed',
-    Sent: 'sent',
-    Delivered: 'delivered',
-    Bounced: 'bounced',
-    Complained: 'complained',
-} as const
-
-export interface EmailStatusApi {
-    /** The `message_id` that the send returned. */
-    id: string
-    /** What happened to the email. `scheduled` means it waits for the time it was scheduled for. `queued` means it waits to go out. `sent` means PostHog handed it to the email provider. `failed` means it was not sent, and `reason` says why. A rerun of the send can still move it to `sent`. `delivered` means the recipient's mail server accepted it. `bounced` and `complained` come later from the recipient's mail provider.
-     *
-     * * `scheduled` - Scheduled
-     * * `queued` - Queued
-     * * `failed` - Failed
-     * * `sent` - Sent
-     * * `delivered` - Delivered
-     * * `bounced` - Bounced
-     * * `complained` - Complained */
-    status: EmailSendStatusEnumApi
-    /** When PostHog accepted the send. */
-    created_at: string
-    /** When the email reached its current status. */
-    status_at: string
-    /**
-     * Why a failed email was not sent, or the bounce type of a bounced email. A failed send has `provider_error`, or `provider_rejected` when the provider refused the email after it accepted the send. A skipped send has `recipient_suppressed`, `recipient_unreachable`, `recipient_opted_out`, `missing_recipient`, `sending_paused`, `sending_suspended` or `frequency_capped`. A run that stopped before the send has `canceled`, `workflow_unavailable` or an error kind such as `timeout`, and more error kinds can be added. A bounce has `hard`, `soft` or `unknown`. Null otherwise.
-     * @nullable
-     */
-    reason: string | null
-}
-
-/**
- * Topic key to `false` to opt the recipient out of that topic, or `true` to opt them back in. Opting back in to one marketing topic after an all-marketing opt-out lifts that opt-out, so `all_marketing` becomes `true`, and keeps the other marketing topics opted out. Topics you leave out keep their current choice.
- */
-export type SetPreferencesApiTopics = { [key: string]: boolean }
-
-export interface SetPreferencesApi {
-    /**
-     * The recipient's email address, exactly as Workflows sends to it. Matching is exact, so `Jane@example.com` and `jane@example.com` are two recipients.
-     * @maxLength 512
-     */
-    identifier: string
-    /** `false` opts the recipient out of every marketing topic. `true` lifts that opt-out. Applied before `topics`. */
-    all_marketing?: boolean
-    /** Topic key to `false` to opt the recipient out of that topic, or `true` to opt them back in. Opting back in to one marketing topic after an all-marketing opt-out lifts that opt-out, so `all_marketing` becomes `true`, and keeps the other marketing topics opted out. Topics you leave out keep their current choice. */
-    topics?: SetPreferencesApiTopics
-}
-
-/**
- * Topic key to `false` (opted out) or `true` (opted in), for every topic the recipient chose. A topic without a choice is not listed.
- */
-export type TopicPreferencesApiTopics = { [key: string]: boolean }
-
-export interface TopicPreferencesApi {
-    /** The recipient the preferences belong to. */
-    identifier: string
-    /**
-     * `false` when the recipient opted out of all marketing, `true` when they opted back in, `null` when they never chose.
-     * @nullable
-     */
-    all_marketing: boolean | null
-    /** Topic key to `false` (opted out) or `true` (opted in), for every topic the recipient chose. A topic without a choice is not listed. */
-    topics: TopicPreferencesApiTopics
-}
-
 /**
  * Data for the template's Liquid placeholders, available as `variables`. For example `{"reset_link": "https://..."}` fills `{{ variables.reset_link }}`.
  */
@@ -247,6 +104,11 @@ export interface SendEmailApi {
     /** Mark the email as sensitive when it carries login links, reset tokens, or codes. Sensitive emails leave the subject off engagement events, turn click tracking off by default (unless the matched sensitive template opted in or `tracking` enables clicks), record only the site address of a clicked link when click tracking is on, and keep the content out of logs. Pass `tracking: { clicks: false }` to keep links direct even on a sensitive template that opted in. Defaults to the matched template's setting, or true when no template matches. It can't be false when the matched template is sensitive. */
     sensitive?: boolean
     /**
+     * Key of one of the project's message categories, such as `newsletter`, for the email your code rendered. A marketing category skips recipients who opted out of it or of all marketing email, fills `{{ unsubscribe_url }}` with the recipient's preferences link, and adds List-Unsubscribe headers. A marketing email can't have `cc` or `bcc`. A send with `template_id` ignores this field and uses the template's own category. Categories on emails your code rendered are on only in some projects so far, and a project without them refuses this field with a 400.
+     * @maxLength 64
+     */
+    category?: string
+    /**
      * Sender of the email your code rendered, as `security@example.com` or `Example <security@example.com>`, on a verified domain of the project. Without it, the email goes out from the project's default sender, or from its only verified sender when it has no default. A project with no verified sending domain can send from the PostHog test sender only when PostHog offers that sender to its organization, and then only to members of the organization. That sender ignores this field and says so in the response's `warnings`.
      * @maxLength 1024
      */
@@ -303,6 +165,149 @@ export interface SendTransactionalEmailResponseApi {
      * @nullable
      */
     scheduled_at?: string | null
+}
+
+/**
+ * * `scheduled` - Scheduled
+ * * `queued` - Queued
+ * * `failed` - Failed
+ * * `sent` - Sent
+ * * `delivered` - Delivered
+ * * `bounced` - Bounced
+ * * `complained` - Complained
+ */
+export type EmailSendStatusEnumApi = (typeof EmailSendStatusEnumApi)[keyof typeof EmailSendStatusEnumApi]
+
+export const EmailSendStatusEnumApi = {
+    Scheduled: 'scheduled',
+    Queued: 'queued',
+    Failed: 'failed',
+    Sent: 'sent',
+    Delivered: 'delivered',
+    Bounced: 'bounced',
+    Complained: 'complained',
+} as const
+
+export interface EmailStatusApi {
+    /** The `message_id` that the send returned. */
+    id: string
+    /** What happened to the email. `scheduled` means it waits for the time it was scheduled for. `queued` means it waits to go out. `sent` means PostHog handed it to the email provider. `failed` means it was not sent, and `reason` says why. A rerun of the send can still move it to `sent`. `delivered` means the recipient's mail server accepted it. `bounced` and `complained` come later from the recipient's mail provider.
+     *
+     * * `scheduled` - Scheduled
+     * * `queued` - Queued
+     * * `failed` - Failed
+     * * `sent` - Sent
+     * * `delivered` - Delivered
+     * * `bounced` - Bounced
+     * * `complained` - Complained */
+    status: EmailSendStatusEnumApi
+    /** When PostHog accepted the send. */
+    created_at: string
+    /** When the email reached its current status. */
+    status_at: string
+    /**
+     * Why a failed email was not sent, or the bounce type of a bounced email. A failed send has `provider_error`, or `provider_rejected` when the provider refused the email after it accepted the send. A skipped send has `recipient_suppressed`, `recipient_unreachable`, `recipient_opted_out`, `missing_recipient`, `sending_paused`, `sending_suspended` or `frequency_capped`. A run that stopped before the send has `canceled`, `workflow_unavailable` or an error kind such as `timeout`, and more error kinds can be added. A bounce has `hard`, `soft` or `unknown`. Null otherwise.
+     * @nullable
+     */
+    reason: string | null
+}
+
+export interface AttachmentUploadFileApi {
+    /**
+     * SHA-256 of the file's bytes, as 64 lowercase hex characters. PostHog stores the file under it.
+     * @pattern ^[0-9a-f]{64}$
+     */
+    sha256: string
+    /**
+     * Size of the file in bytes.
+     * @minimum 1
+     */
+    size: number
+}
+
+export interface AttachmentUploadsRequestApi {
+    /**
+     * The files one email will carry: 1 to 10, at most 40 MB after Base64 encoding, about 29 MB of files for the whole email.
+     * @minItems 1
+     * @maxItems 10
+     */
+    files: AttachmentUploadFileApi[]
+}
+
+/**
+ * * `present` - Present
+ * * `upload` - Upload
+ */
+export type AttachmentUploadStatusEnumApi =
+    (typeof AttachmentUploadStatusEnumApi)[keyof typeof AttachmentUploadStatusEnumApi]
+
+export const AttachmentUploadStatusEnumApi = {
+    Present: 'present',
+    Upload: 'upload',
+} as const
+
+/**
+ * For an `upload` file: the headers to send with the bytes, exactly as given. The upload is refused if the bytes don't match the size or SHA-256.
+ */
+export type AttachmentUploadSlotApiHeaders = { [key: string]: string }
+
+export interface AttachmentUploadSlotApi {
+    /** SHA-256 of the file, as sent. */
+    sha256: string
+    /** `present` when PostHog already has the file and nothing needs uploading, `upload` when the file must be uploaded to `url` before the send.
+     *
+     * * `present` - Present
+     * * `upload` - Upload */
+    status: AttachmentUploadStatusEnumApi
+    /** For a `present` file: when PostHog deletes it unless a send uses it before then. */
+    expires_at?: string
+    /** For an `upload` file: where to send the file's bytes, without your PostHog API key. */
+    url?: string
+    /** For an `upload` file: the HTTP method, `PUT`. */
+    method?: string
+    /** For an `upload` file: the headers to send with the bytes, exactly as given. The upload is refused if the bytes don't match the size or SHA-256. */
+    headers?: AttachmentUploadSlotApiHeaders
+    /** For an `upload` file: when `url` stops accepting the upload. */
+    url_expires_at?: string
+}
+
+export interface AttachmentUploadsResponseApi {
+    /** One answer per requested file, in request order. */
+    files: AttachmentUploadSlotApi[]
+}
+
+/**
+ * Topic key to `false` to opt the recipient out of that topic, or `true` to opt them back in. Opting back in to one marketing topic after an all-marketing opt-out lifts that opt-out, so `all_marketing` becomes `true`, and keeps the other marketing topics opted out. Topics you leave out keep their current choice.
+ */
+export type SetPreferencesApiTopics = { [key: string]: boolean }
+
+export interface SetPreferencesApi {
+    /**
+     * The recipient's email address, exactly as Workflows sends to it. Matching is exact, so `Jane@example.com` and `jane@example.com` are two recipients.
+     * @maxLength 512
+     */
+    identifier: string
+    /** `false` opts the recipient out of every marketing topic. `true` lifts that opt-out. Applied before `topics`. */
+    all_marketing?: boolean
+    /** Topic key to `false` to opt the recipient out of that topic, or `true` to opt them back in. Opting back in to one marketing topic after an all-marketing opt-out lifts that opt-out, so `all_marketing` becomes `true`, and keeps the other marketing topics opted out. Topics you leave out keep their current choice. */
+    topics?: SetPreferencesApiTopics
+}
+
+/**
+ * Topic key to `false` (opted out) or `true` (opted in), for every topic the recipient chose. A topic without a choice is not listed.
+ */
+export type TopicPreferencesApiTopics = { [key: string]: boolean }
+
+export interface TopicPreferencesApi {
+    /** The recipient the preferences belong to. */
+    identifier: string
+    /**
+     * `false` when the recipient opted out of all marketing, `true` when they opted back in, `null` when they never chose.
+     * @nullable
+     */
+    all_marketing: boolean | null
+    /** Topic key to `false` (opted out) or `true` (opted in), for every topic the recipient chose. A topic without a choice is not listed. */
+    topics: TopicPreferencesApiTopics
 }
 
 /**
@@ -625,6 +630,18 @@ export interface ImportStepProgressApi {
     warnings_omitted: number
     /** How many more objects there were than `items` holds. In the list of runs, this counts every object. */
     items_omitted: number
+    /**
+     * While the step runs, about how many records it reads in all, when an earlier step of the run read the same records. Null otherwise.
+     * @nullable
+     */
+    total: number | null
+    /**
+     * While the step runs, an estimate of the seconds it needs to read the rest of `total`, from its pace so far. Null until the step has a pace and a total.
+     * @nullable
+     */
+    seconds_left: number | null
+    /** True when the step completed without reading anything, because the key can't read it. `warnings` says why. */
+    skipped: boolean
 }
 
 export interface ProviderImportRunApi {
@@ -1760,12 +1777,33 @@ export interface TransactionalEmailImpactApi {
     /** Delivered sends nobody clicked and how many converted. Null without an event. */
     without_click: TransactionalEmailConversionsApi | null
     /**
-     * Sessions with a pageview from a link in this email: the pageview URL carries the ph_workflow_run tag of one of its clicked sends, up to window_days after the period. Reads the newest 10,000 clicked sends at most. Sends that went out while link tagging was off carry no tag. Null when link_tagging_enabled is false, when the user has no access to querying events, or when the count could not be computed.
+     * Sessions with a pageview from a link in this email: the pageview URL carries the ph_workflow_run tag of one of its clicked sends, up to window_days after the period. Reads the newest 10,000 clicked sends at most, see sessions_capped_at. Sends that went out while link tagging was off carry no tag. Null when link_tagging_enabled is false, when the user has no access to querying events, or when the count could not be computed.
      * @nullable
      */
     sessions: number | null
+    /**
+     * Set when the period has more clicked sends than sessions reads: sessions then counts only the newest this many clicked sends. Null when sessions covers every clicked send, or when sessions is null.
+     * @nullable
+     */
+    sessions_capped_at: number | null
     /** Whether the project setting that tags tracked links on the sender's own domain with ph_workflow_run is on now. The tag connects a click to its session. When false, sessions is null. Set it with workflows_config.email_workflow_run_link_tag_enabled in the project settings. */
     link_tagging_enabled: boolean
+}
+
+export interface TransactionalEmailImpactSessionApi {
+    /** The session ID, the same one session recordings use. */
+    session_id: string
+    /** The send in the ph_workflow_run tag of the session's earliest pageview from the sends read. */
+    message_id: string
+    /** The session's earliest pageview from a link in the sends read. */
+    first_pageview_at: string
+}
+
+export interface TransactionalEmailImpactSessionsApi {
+    /** Sessions with a pageview whose URL carries the ph_workflow_run tag of a clicked send read, up to 7 days after the period, newest first pageview first, 200 at most. Empty while link tagging is off, when `impact` returns no session count. */
+    sessions: TransactionalEmailImpactSessionApi[]
+    /** True when sessions may be left out: there are more than 200, or only the newest clicked sends were read, because they reach 10,000 or more than one query holds. */
+    has_more: boolean
 }
 
 export interface TransactionalEmailResultsApi {
@@ -2099,6 +2137,25 @@ export type TransactionalEmailLogImpactRetrieveParams = {
      * The event that counts as a conversion, such as `signed_up`. Leave it out for the funnel alone.
      */
     event?: string
+    /**
+     * The workflow behind the transactional email.
+     */
+    workflow_id: string
+}
+
+export type TransactionalEmailLogImpactSessionsRetrieveParams = {
+    /**
+     * Only sends queued at or after this time. Defaults to 7 days ago. The log keeps sends for 30 days.
+     */
+    date_from?: string
+    /**
+     * Only sends queued before this time. Defaults to now.
+     */
+    date_to?: string
+    /**
+     * Only sessions whose first pageview from a link in the sends read came before this time. Applied before the 200-session limit.
+     */
+    landed_before?: string
     /**
      * The workflow behind the transactional email.
      */
