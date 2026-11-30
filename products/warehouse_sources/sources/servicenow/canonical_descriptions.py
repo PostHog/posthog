@@ -320,4 +320,35 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             longitude="Longitude of the location.",
         ),
     },
+    "catalog_items": {
+        "description": "An item that users can request from the Service Catalog, referenced by requested items and catalog tasks (ServiceNow `sc_cat_item` table).",
+        "docs_url": "https://www.servicenow.com/docs/r/australia/servicenow-platform/service-catalog/request-cat-use-case.html",
+        "columns": _columns(
+            name="Name of the catalog item.",
+            short_description="Brief summary of the catalog item.",
+            category="Catalog category that the item is shown in.",
+            active="Whether users can request the catalog item.",
+            sys_class_name="Catalog item class, such as `sc_cat_item_producer` for a record producer.",
+        ),
+    },
+    "approvals": {
+        "description": "One approval request for one approver, such as for a change request or a Service Catalog request (ServiceNow `sysapproval_approver` table).",
+        "docs_url": "https://www.servicenow.com/docs/r/australia/servicenow-platform/approvals/r_Approvals.html",
+        "columns": _columns(
+            approver="User who is responsible for approving the related record.",
+            state="Approval state: Not Yet Requested, Requested, Approved or Rejected.",
+            sysapproval="Task record that the approval is for.",
+            document_id="Record that is being approved, on any table.",
+            comments="Comments about the approval.",
+        ),
+    },
+    "user_roles": {
+        "description": "One role grant to a user, the join between users and roles (ServiceNow `sys_user_has_role` table).",
+        "docs_url": "https://www.servicenow.com/docs/r/australia/platform-security/access-control/Role-Mgmt-V2.html",
+        "columns": _columns(
+            user="User who has the role.",
+            role="Role that the user has.",
+            inh_count="Number of times the user inherits the role from another role or group.",
+        ),
+    },
 }
