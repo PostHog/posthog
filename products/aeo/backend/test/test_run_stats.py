@@ -240,11 +240,15 @@ class TestRunStats(RunStatsTestCase):
         computes: list[int] = []
         write = run_stats.write_run_stats
 
+        def compute() -> int:
+            computes.append(1)
+            return len(computes)
+
         def write_then_read(team_id: int, run_id: str, **kwargs: Any) -> bool:
             # Each run commits on its own, so what it queues for its commit runs before the next read.
             with self.captureOnCommitCallbacks(execute=True):
                 written = write(team_id, run_id, **kwargs)
-            stored_result(self.team.pk, "probe", (), lambda: computes.append(1) or len(computes))
+            stored_result(self.team.pk, "probe", (), compute)
             return written
 
         with patch.object(run_stats, "write_run_stats", write_then_read):
@@ -252,7 +256,7 @@ class TestRunStats(RunStatsTestCase):
 
         # The reads during the pass count the fact rows, which stay right until the last run is written.
         assert len(computes) == 1
-        stored_result(self.team.pk, "probe", (), lambda: computes.append(1) or len(computes))
+        stored_result(self.team.pk, "probe", (), compute)
         assert len(computes) == 2
 
     def test_runs_from_before_the_queue_get_their_stats_and_get_them_again_in_a_new_timezone(self) -> None:
