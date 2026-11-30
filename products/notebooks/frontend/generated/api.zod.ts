@@ -1440,6 +1440,10 @@ export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemVariableDefault =
 export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemVariableMax = 80
 
 export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemInputKindDefault = `auto`
+export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemTableColumnsItemMax = 80
+
+export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemTableColumnsMax = 9
+
 export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemOptionsItemMax = 1000
 
 export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemOptionsMax = 100
@@ -1556,12 +1560,19 @@ export const NotebooksAppDraftComputeCreateBody = /* @__PURE__ */ zod.object({
                         .default(notebooksAppDraftComputeCreateBodyLayoutBlocksItemVariableDefault)
                         .describe('Notebook variable controlled by an input.'),
                     input_kind: zod
-                        .enum(['auto', 'select', 'slider'])
-                        .describe('\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider')
+                        .enum(['auto', 'select', 'slider', 'table'])
+                        .describe(
+                            '\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider\n\* `table` - Editable table'
+                        )
                         .default(notebooksAppDraftComputeCreateBodyLayoutBlocksItemInputKindDefault)
                         .describe(
-                            'Control used for an input.\n\n\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider'
+                            'Control used for an input.\n\n\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider\n\* `table` - Editable table'
                         ),
+                    table_columns: zod
+                        .array(zod.string().max(notebooksAppDraftComputeCreateBodyLayoutBlocksItemTableColumnsItemMax))
+                        .max(notebooksAppDraftComputeCreateBodyLayoutBlocksItemTableColumnsMax)
+                        .optional()
+                        .describe('Additional list variables displayed alongside the first column of a table input.'),
                     options: zod
                         .array(zod.string().max(notebooksAppDraftComputeCreateBodyLayoutBlocksItemOptionsItemMax))
                         .max(notebooksAppDraftComputeCreateBodyLayoutBlocksItemOptionsMax)

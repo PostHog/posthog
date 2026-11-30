@@ -74,7 +74,14 @@ function AppSession({
     const { shortId, sessionId } = viewer
     const { layout } = release
     const logic = notebookAppViewerLogic(viewer)
-    const { variables, chartFilterVariables, results, privateCells, publishedResults, refreshFailed: error } = useValues(logic)
+    const {
+        variables,
+        chartFilterVariables,
+        results,
+        privateCells,
+        publishedResults,
+        refreshFailed: error,
+    } = useValues(logic)
     const { changeInput, changeInputs } = useActions(logic)
     const cells = useMemo(() => appSourceCells(release.markdown), [release.markdown])
     const [activeTab, setActiveTab] = useState(
