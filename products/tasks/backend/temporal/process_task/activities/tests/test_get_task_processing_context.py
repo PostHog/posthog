@@ -412,6 +412,129 @@ def test_git_route_requires_a_fresh_readonly_single_repository_run(case: str, tm
     )
 
 
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    "case,expected_image,enrolled,git_reads",
+    [
+        ("selected", None, True, True),
+        ("other_scout", DEV_STACK_IMAGE_NAME, False, False),
+        ("other_team", DEV_STACK_IMAGE_NAME, False, False),
+        ("other_repository", DEV_STACK_IMAGE_NAME, False, False),
+        ("flag_off", DEV_STACK_IMAGE_NAME, False, False),
+        ("missing_config", DEV_STACK_IMAGE_NAME, False, False),
+        ("legacy_workflow", DEV_STACK_IMAGE_NAME, False, False),
+        ("run_image", DEV_STACK_IMAGE_NAME, False, False),
+        ("environment_image", DEV_STACK_IMAGE_NAME, False, False),
+        ("unavailable_environment_image", DEV_STACK_IMAGE_NAME, False, False),
+        ("unavailable_image", DEV_STACK_IMAGE_NAME, False, False),
+        ("probe_only", DEV_STACK_IMAGE_NAME, True, False),
+        ("not_launching", DEV_STACK_IMAGE_NAME, False, False),
+        ("resumed", DEV_STACK_IMAGE_NAME, False, False),
+    ],
+)
+def test_git_scout_selection_replaces_only_the_organization_default_image(
+    activity_environment: ActivityEnvironment,
+    test_task: Task,
+    tmp_path: Path,
+    case: str,
+    expected_image: str | None,
+    enrolled: bool,
+    git_reads: bool,
+) -> None:
+    test_task.origin_product = Task.OriginProduct.SIGNALS_SCOUT
+    test_task.profile = "signals.scout_full_network"
+    test_task.save(update_fields=["origin_product", "profile"])
+    state: dict[str, Any] = {
+        "github_read_access": True,
+        "repositories": ["example/private"],
+        "ai_agent_name": "example-scout",
+    }
+    if case in {"run_image", "environment_image", "unavailable_environment_image"}:
+        image = SandboxCustomImage.objects.for_team(test_task.team_id).create(
+            team_id=test_task.team_id,
+            created_by=test_task.created_by,
+            name="selected-image",
+            status=SandboxCustomImage.Status.BUILD_FAILED
+            if case == "unavailable_environment_image"
+            else SandboxCustomImage.Status.READY,
+            modal_image_name=DEV_STACK_IMAGE_NAME,
+        )
+        if case == "run_image":
+            state["custom_image_id"] = str(image.id)
+        else:
+            environment = SandboxEnvironment.objects.create(
+                team_id=test_task.team_id,
+                created_by=test_task.created_by,
+                name="Selected image environment",
+                custom_image=image,
+                network_access_level=SandboxEnvironment.NetworkAccessLevel.FULL,
+            )
+            state["sandbox_environment_id"] = str(environment.id)
+    elif case == "unavailable_image":
+        state["custom_image_id"] = str(uuid4())
+    task_run = test_task.create_run(extra_state=state)
+    config_path = tmp_path / "enrollment.json"
+    config_path.write_text(
+        AgentEgressEnrollmentConfig(
+            endpoint_domain="egress.example.com",
+            region="test-us",
+            relay_image_id="im-example",
+            server_ca_file=tmp_path / "server.pem",
+            client_ca_file=tmp_path / "client.pem",
+            client_ca_key_file=tmp_path / "client-key.pem",
+            maintain_for_run=True,
+            renew_relay_certificate=True,
+            publish_git_read_grant=True,
+            route_git_reads=case != "probe_only",
+        ).model_dump_json()
+    )
+    flags = _flags(
+        flags={AGENT_EGRESS_ENROLLMENT_FEATURE_FLAG: case != "flag_off"},
+        payloads={
+            MODAL_VM_SANDBOX_FEATURE_FLAG: {
+                "origin_product_rollout_percentages": {"signals_scout": 100},
+                "default_custom_image": DEV_STACK_IMAGE_NAME,
+            },
+            AGENT_EGRESS_ENROLLMENT_FEATURE_FLAG: {
+                "scouts": [
+                    {
+                        "team_id": test_task.team_id + (case == "other_team"),
+                        "skill_name": "other-scout" if case == "other_scout" else "example-scout",
+                        "repository": "example/other" if case == "other_repository" else "example/private",
+                    }
+                ]
+            },
+        },
+    )
+    with (
+        override_settings(
+            DEBUG=False,
+            CLOUD_DEPLOYMENT="DEV",
+            SANDBOX_PROVIDER="modal",
+            AGENT_EGRESS_REGION="test-us",
+            AGENT_EGRESS_ENROLLMENT_CONFIG="" if case == "missing_config" else str(config_path),
+            AGENT_EGRESS_PROBE_CONFIG_DIR=str(tmp_path),
+            AGENT_EGRESS_OBSERVATION_CONFIG="",
+        ),
+        patch(ALL_FLAGS_TARGET, return_value=flags),
+    ):
+        context = async_to_sync(_run_context)(
+            activity_environment,
+            GetTaskProcessingContextInput(
+                run_id=str(task_run.id),
+                launches_agent=case != "not_launching",
+                supports_agent_egress_git_reads=case != "legacy_workflow",
+                resumed_sandbox_id="sb-current" if case == "resumed" else None,
+            ),
+        )
+    task_run.refresh_from_db()
+    assert context.use_modal_vm_sandbox
+    assert context.custom_image_name == expected_image
+    assert context.agent_egress_enrollment_enabled is enrolled
+    assert context.agent_egress_git_reads is git_reads
+    assert bool(task_run.state.get("agent_egress_git_reads")) is git_reads
+
+
 @pytest.mark.parametrize(
     "state,expected",
     [
