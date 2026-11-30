@@ -227,4 +227,21 @@ describe('CdpEventsConsumer when Cyclotron refuses an enqueue', () => {
                 )
         ).toThrow(limit)
     })
+
+    it('starts with the retry off whatever the limits are', () => {
+        expect(
+            () =>
+                new CdpEventsConsumer(
+                    {
+                        ...hub,
+                        CONSUMER_REBALANCE_TIMEOUT_MS: 0,
+                        CONSUMER_BACKGROUND_TASK_TIMEOUT_MS: 0,
+                        CYCLOTRON_NODE_JANITOR_CLEANUP_GRACE_MS: 0,
+                        CDP_EVENTS_ENQUEUE_RETRY_BUDGET_MS: 0,
+                    },
+                    createCdpConsumerDeps(hub),
+                    { hogQueue: createMockJobQueue(), hogflowQueue: createMockJobQueue() }
+                )
+        ).not.toThrow()
+    })
 })

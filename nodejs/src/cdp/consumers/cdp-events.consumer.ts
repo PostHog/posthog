@@ -233,6 +233,9 @@ export class CdpEventsConsumer<
 
     private assertEnqueueRetryBudgetFits(): void {
         const budgetMs = this.config.CDP_EVENTS_ENQUEUE_RETRY_BUDGET_MS
+        if (budgetMs <= 0) {
+            return
+        }
         const limits = {
             CONSUMER_REBALANCE_TIMEOUT_MS: this.config.CONSUMER_REBALANCE_TIMEOUT_MS,
             CONSUMER_BACKGROUND_TASK_TIMEOUT_MS: this.config.CONSUMER_BACKGROUND_TASK_TIMEOUT_MS,
