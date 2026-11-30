@@ -27,16 +27,11 @@ const readableText = (row: HTMLElement): string =>
         .join('')
 
 const markOf = (row: HTMLElement): { mark: string; isHidden: boolean } | null => {
-    const mark = row.querySelector<HTMLElement>('.AdventShare__mark')
+    const mark = row.querySelector<HTMLElement>('[aria-hidden]')
     if (!mark) {
         return null
     }
-    const shown = mark.querySelector('img')
-        ? mark.classList.contains('AdventShare__mark--portrait')
-            ? 'portrait'
-            : 'hog'
-        : (mark.textContent ?? '')
-    return { mark: shown, isHidden: isInaccessible(mark) }
+    return { mark: mark.querySelector('img') ? 'picture' : (mark.textContent ?? ''), isHidden: isInaccessible(mark) }
 }
 
 describe('AdventShareCard', () => {
@@ -82,9 +77,9 @@ describe('AdventShareCard', () => {
             Array.from({ length: 18 }, (_, index) => index + 1),
             { 2: 'tim', 5: 'no', 18: 'yes' },
             [
-                [ADVENT_QUESTIONS[2].prompt, 'Tim', 'portrait'],
+                [ADVENT_QUESTIONS[2].prompt, 'Tim', 'picture'],
                 [ADVENT_QUESTIONS[5].prompt, 'No', '🍕'],
-                [ADVENT_QUESTIONS[18].prompt, 'Ship it', 'hog'],
+                [ADVENT_QUESTIONS[18].prompt, 'Ship it', 'picture'],
             ],
         ],
     ])('shows %s', (_, opened, answers, expected) => {
