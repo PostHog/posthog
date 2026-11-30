@@ -3,6 +3,7 @@ import asyncio
 import inspect
 import itertools
 import threading
+from collections.abc import Callable
 from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -61,7 +62,6 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import ReplaceScopeRef
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.pipeline import (
-    MIN_RESUME_FLUSH_INTERVAL_SECONDS,
     PipelineV3,
     StagedSchemeWithoutResetError,
     should_coalesce_tables,
@@ -1963,10 +1963,13 @@ async def _run_attempt(
     shutdown_after_items: int | None = None,
     on_write: Any = None,
     id_column: str = "id",
+    configure: Callable[[PipelineV3], None] | None = None,
 ) -> tuple[list[Any], BaseException | None]:
     pipeline = _runnable_pipeline(manager, items)
     pipeline._batcher = Batcher(MagicMock(), chunk_size=chunk_size, primary_keys=["id"])
     pipeline._finalize = AsyncMock()  # type: ignore[method-assign]
+    if configure is not None:
+        configure(pipeline)
     written: list[Any] = []
 
     async def record(pa_table: pa.Table, batch_index: int, row_count: int) -> None:
@@ -2125,6 +2128,9 @@ class TestShouldCoalesceTables:
         self, resume_manager, is_webhook, is_cdc, expected
     ):
         assert should_coalesce_tables(resume_manager=resume_manager, is_webhook=is_webhook, is_cdc=is_cdc) is expected
+
+
+_LONG_RIDE_OUT = RideOutConfig(grace_seconds=7200.0, max_seconds=3600.0)
 
 
 class TestResumeCursorCommit:
@@ -2296,48 +2302,50 @@ class TestResumeCursorCommit:
         redis.set.assert_not_called()
 
     @pytest.mark.parametrize(
-        "ride_out,expected_seconds",
+        "ride_out,seconds_per_clock_read,opted_in,wrapped,expected_batches,expected_committed",
         [
-            pytest.param(RideOutConfig(grace_seconds=7200.0, max_seconds=3600.0), 1800.0, id="half_the_max"),
-            # A short grace ends the ride-out before its maximum, so a write at half the maximum would
-            # come after the deadline.
-            pytest.param(RideOutConfig(grace_seconds=2700.0, max_seconds=3600.0), 900.0, id="half_the_grace_deadline"),
+            pytest.param(_LONG_RIDE_OUT, 100.0, True, False, [[1, 2, 3]], [{"page": 2}], id="inside_the_interval"),
+            # A source that yields a few rows a second fills no chunk for hours. Past the interval its
+            # held rows are written, so a cursor commits while the run still reads the source, not
+            # only when the source ends.
+            pytest.param(
+                _LONG_RIDE_OUT, 1800.0, True, False, [[1], [2], [3]], [{"page": 1}, {"page": 2}], id="past_the_interval"
+            ),
+            # Other sources keep full chunks, so their batch count does not change.
+            pytest.param(_LONG_RIDE_OUT, 1800.0, False, False, [[1, 2, 3]], [{"page": 2}], id="not_opted_in"),
+            # A wrapper applies the state only when it asks for the next page, so the cursor is behind
+            # the held rows. Writing them would make a resumed attempt load them twice.
+            pytest.param(_LONG_RIDE_OUT, 1800.0, True, True, [[1, 2, 3]], [{"page": 2}], id="wrapped_cursor_behind"),
+            # A short grace ends the ride-out before its maximum. Half the maximum would write the first
+            # page only after that deadline.
+            pytest.param(
+                RideOutConfig(grace_seconds=2700.0, max_seconds=3600.0),
+                1000.0,
+                True,
+                False,
+                [[1], [2], [3]],
+                [{"page": 1}, {"page": 2}],
+                id="short_grace_deadline",
+            ),
+            # A ride-out of zero must not write each page as its own batch.
             pytest.param(
                 RideOutConfig(grace_seconds=7200.0, max_seconds=0.0),
-                MIN_RESUME_FLUSH_INTERVAL_SECONDS,
+                100.0,
+                True,
+                False,
+                [[1, 2, 3]],
+                [{"page": 2}],
                 id="ride_out_off_keeps_the_floor",
             ),
         ],
     )
-    def test_the_flush_interval_ends_before_the_ride_out_deadline(
-        self, ride_out: RideOutConfig, expected_seconds: float
-    ) -> None:
-        pipeline = _make_pipeline()
-        pipeline._ride_out = ride_out
-
-        assert pipeline._resume_flush_interval_seconds() == expected_seconds
-
-    @pytest.mark.parametrize(
-        "opted_in,wrapped,interval_fraction,expected_batches,expected_committed",
-        [
-            pytest.param(True, False, 0.1, [[1, 2, 3]], [{"page": 2}], id="inside_the_flush_interval"),
-            # A source that yields a few rows a second fills no chunk for hours. Past the interval its
-            # held rows are written, so a cursor commits while the run still reads the source, not
-            # only when the source ends.
-            pytest.param(True, False, 1.0, [[1], [2], [3]], [{"page": 1}, {"page": 2}], id="past_the_flush_interval"),
-            # Other sources keep full chunks, so their batch count does not change.
-            pytest.param(False, False, 1.0, [[1, 2, 3]], [{"page": 2}], id="source_not_opted_in"),
-            # A wrapper applies the state only when it asks for the next page, so the cursor is behind
-            # the held rows. Writing them would make a resumed attempt load them twice.
-            pytest.param(True, True, 1.0, [[1, 2, 3]], [{"page": 2}], id="wrapped_cursor_behind_the_held_rows"),
-        ],
-    )
     @pytest.mark.asyncio
-    async def test_a_slow_source_writes_its_held_rows_once_the_flush_interval_passes(
+    async def test_a_slow_source_writes_its_held_rows_before_the_ride_out_deadline(
         self,
+        ride_out: RideOutConfig,
+        seconds_per_clock_read: float,
         opted_in: bool,
         wrapped: bool,
-        interval_fraction: float,
         expected_batches: list[list[int]],
         expected_committed: list[dict],
     ) -> None:
@@ -2353,36 +2361,24 @@ class TestResumeCursorCommit:
             resume_hook=lambda next_page: manager.save_state(_PageCursor(next_page["page"])) if next_page else None,
         )
         items = (lambda: (page for page in resource)) if wrapped else (lambda: resource)
-        pipeline = _runnable_pipeline(cast(ResumableSourceManager[_Cursor], manager), items)
-        pipeline._resource = SourceResponse(
-            name="test_table", items=items, primary_keys=["id"], flushes_held_rows_on_a_timer=opted_in
-        )
-        cast(MagicMock, pipeline._shutdown_monitor).is_worker_shutdown.return_value = False
-        # Each read of the clock moves it on by this much, so every check sees one step pass.
-        ticks = itertools.count(step=pipeline._resume_flush_interval_seconds() * interval_fraction)
-        pipeline._clock = lambda: float(next(ticks))
+        ticks = itertools.count(step=seconds_per_clock_read)
+        batches: list[list[int]] = []
 
-        with ExitStack() as stack:
-            stack.enter_context(patch.object(ResumableSourceManager, "_get_redis", lambda self: nullcontext(redis)))
-            for name in (
-                "reset_rows_synced_if_needed",
-                "setup_row_tracking_with_billing_check",
-                "handle_reset_or_full_refresh",
-                "handle_corrupted_delta_log",
-            ):
-                stack.enter_context(patch(f"{_PIPELINE}.{name}", new_callable=AsyncMock))
-            for name in ("validate_incremental_sync", "record_source_item_stats"):
-                stack.enter_context(patch(f"{_PIPELINE}.{name}"))
-            stack.enter_context(patch(f"{_PIPELINE}.activity")).in_activity.return_value = False
-            pipeline._finalize = AsyncMock()  # type: ignore[method-assign]
-            await pipeline.run()
+        async def record_batch(ids: list[int]) -> None:
+            batches.append(ids)
 
-        batches = [
-            call.kwargs["pa_table"]["id"].to_pylist()
-            for call in cast(AsyncMock, pipeline._process_batch).await_args_list
-        ]
+        def configure(pipeline: PipelineV3) -> None:
+            pipeline._resource = SourceResponse(
+                name="test_table", items=items, primary_keys=["id"], flushes_held_rows_on_a_timer=opted_in
+            )
+            pipeline._ride_out = ride_out
+            pipeline._clock = lambda: float(next(ticks))
+            cast(MagicMock, pipeline._shutdown_monitor).is_worker_shutdown.return_value = False
+
+        _, error = await _run_attempt(redis, manager, items, on_write=record_batch, configure=configure)
+
         committed = [json.loads(call.args[1]) for call in redis.set.call_args_list]
-        assert (batches, committed) == (expected_batches, expected_committed)
+        assert (error, batches, committed) == (None, expected_batches, expected_committed)
 
     @pytest.mark.asyncio
     async def test_rows_buffered_when_the_source_raises_are_staged_with_their_cursor(self) -> None:
