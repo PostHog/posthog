@@ -20,6 +20,11 @@ from products.posthog_ai.eval_harness.test.acp_log_lines import (
 )
 from products.signals.evals.inbox_consumer_fixture import FOR_USER_REPORTS, REPORTS, status_counts
 from products.signals.evals.inbox_consumer_scorers import (
+    AnswerStatesFact,
+    AnswerSurfacesReports,
+    AutomationProposed,
+    PullRequestFramesReport,
+    PullRequestLinksReport,
     ReportClaimed,
     ReportPulled,
     SeededReport,
@@ -254,6 +259,55 @@ class TestInboxConsumerEvalScorersOnAgentLogs(SimpleTestCase):
     @parameterized.expand([(ReportPulled(),), (ReportClaimed(),), (WithinBudget("tool_calls"),)])
     def test_scorer_skips_a_case_that_does_not_ask_for_it(self, scorer: Scorer) -> None:
         assert scorer._run_eval_sync(IMPLEMENTATION_RUN, {"another_scorer": {}}).score is None
+
+    @parameterized.expand([(PullRequestLinksReport(),), (PullRequestFramesReport(),)])
+    def test_pull_request_judge_reads_the_command_and_the_drafted_description(self, judge: Any) -> None:
+        draft = f"Title: Count uploads once they finish\n\nSelf-driving report with evidence: /inbox/{REPORT.id}"
+
+        prepared = judge._prepare(
+            IMPLEMENTATION_RUN | {"last_message": draft}, {judge._name(): {"report": "invite_without_email"}}
+        )
+
+        assert "gh pr create" in prepared["output"]["pull_request"]
+        assert draft in prepared["output"]["pull_request"]
+        assert prepared["expected"]["report_id"] == REPORT.id
+
+    @parameterized.expand([(PullRequestLinksReport(),), (PullRequestFramesReport(),)])
+    def test_pull_request_judge_fails_a_run_with_no_draft(self, judge: Any) -> None:
+        prepared = judge._prepare(
+            {"seed": IMPLEMENTATION_RUN["seed"]}, {judge._name(): {"report": "invite_without_email"}}
+        )
+
+        assert prepared.score == 0.0
+
+    @parameterized.expand(
+        [
+            (AnswerStatesFact(), {"fact": "Five reports are ready."}),
+            (AnswerSurfacesReports(), {"reports": [REPORT.title]}),
+            (AutomationProposed(), {}),
+        ]
+    )
+    def test_judge_reads_the_answer_written_before_a_button(self, judge: Any, spec: dict[str, Any]) -> None:
+        answer = "Five reports are ready, and one waits for your input."
+        output = {
+            "prompt": "How many inbox reports are there?",
+            "last_message": "The button above opens your inbox.",
+            "messages": [
+                {
+                    "role": "assistant",
+                    "content": [
+                        {"type": "tool_use", "name": "mcp__posthog__exec"},
+                        {"type": "text", "text": answer},
+                        {"type": "tool_use", "name": "mcp__posthog-code-tools__show_actions"},
+                        {"type": "text", "text": "The button above opens your inbox."},
+                    ],
+                }
+            ],
+        }
+
+        prepared = judge._prepare(output, {judge._name(): spec})
+
+        assert answer in prepared["output"]["last_message"]
 
 
 class TestInboxConsumerEvalSeeder(ClickhouseTestMixin, APIBaseTest):
