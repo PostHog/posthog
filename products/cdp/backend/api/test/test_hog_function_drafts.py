@@ -11,6 +11,7 @@ from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 
 from products.cdp.backend.api.hog_function import HogFunctionViewSet
+from products.cdp.backend.models.hog_function_template import HogFunctionTemplate
 from products.cdp.backend.models.hog_functions.hog_function import HogFunction
 from products.cdp.backend.models.hog_functions.hog_function_revision import HogFunctionRevision
 from products.cdp.backend.templates.helpers import mock_transpile
@@ -581,6 +582,27 @@ class TestHogFunctionDrafts(DraftTestCase):
         configuration = mock_invoke.call_args.kwargs["payload"]["configuration"]
         assert configuration["hog"] == LIVE_HOG
         assert configuration["inputs"]["token"]["value"] == "live-token"
+
+    @parameterized.expand([("mocked", True, status.HTTP_400_BAD_REQUEST), ("real", False, status.HTTP_200_OK)])
+    def test_invocations_without_a_configuration_of_an_unmocked_destination(
+        self, _name: str, mock_async_functions: bool, expected: int
+    ):
+        HogFunctionTemplate.objects.create(
+            template_id="native-example",
+            sha="1.0.0",
+            name="Example",
+            code="return event",
+            code_language="hog",
+            inputs_schema=[],
+            type="destination",
+            status="stable",
+        )
+        function_id = self._create()
+        HogFunction.objects.filter(id=function_id).update(template_id="native-example")
+
+        response, _ = self._test_invoke(function_id, {"mock_async_functions": mock_async_functions})
+
+        assert response.status_code == expected, response.json()
 
     def test_invalid_invocation_configuration_names_the_field(self):
         function_id = self._create()

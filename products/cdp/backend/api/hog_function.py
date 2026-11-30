@@ -1555,6 +1555,16 @@ class HogFunctionViewSet(
         elif "configuration" not in data:
             if hog_function is None:
                 raise exceptions.ValidationError({"configuration": "Required to test an unsaved function."})
+            # Native and Segment destinations ignore the mock, so a mocked test of the saved config would deliver.
+            if data.get("mock_async_functions", True) and sends_real_requests(
+                {"template_id": hog_function.template_id}, mock_async_functions=True
+            ):
+                raise exceptions.ValidationError(
+                    {
+                        "mock_async_functions": "This destination sends real requests even in a mocked test. "
+                        "Set mock_async_functions to false to send them."
+                    }
+                )
             data = {**data, "configuration": self.get_serializer(hog_function).data}
 
         serializer = HogFunctionInvocationSerializer(
