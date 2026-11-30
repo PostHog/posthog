@@ -1,6 +1,12 @@
 import { dayjs } from 'lib/dayjs'
 
-import { type ReplayObservationApi, ScannerOriginEnumApi, ScannerTypeEnumApi } from '../generated/api.schemas'
+import {
+    type MonitorOutputVerdictEnumApi,
+    type ReplayObservationApi,
+    type ScannerModelOutputApi,
+    ScannerOriginEnumApi,
+    ScannerTypeEnumApi,
+} from '../generated/api.schemas'
 import { citedTextToPlainText } from './citations'
 
 /** The dock's built-in prompt and the observations it produces have to answer to one name. */
@@ -22,19 +28,24 @@ export function scannerLabel(obs: Pick<ReplayObservationApi, 'scanner_origin' | 
         : 'One-off scan'
 }
 
-export function readModelOutput(obs: ReplayObservationApi): Record<string, unknown> | null {
-    const out = obs.scanner_result?.model_output
-    return out && typeof out === 'object' ? (out as Record<string, unknown>) : null
+type OutputKey<T> = T extends unknown ? keyof T : never
+type OutputField<T, K extends PropertyKey> = T extends unknown ? (K extends keyof T ? T[K] : never) : never
+
+/** Every scanner type's output fields in one shape, each optional, so a reader can ask for a field without narrowing on the type first. */
+export type ModelOutput = {
+    [K in OutputKey<ScannerModelOutputApi>]?: OutputField<ScannerModelOutputApi, K>
+}
+
+export function readModelOutput(obs: ReplayObservationApi): ModelOutput | null {
+    return obs.scanner_result?.model_output ?? null
 }
 
 export function readScore(obs: ReplayObservationApi): number | null {
-    const raw = readModelOutput(obs)?.score
-    return typeof raw === 'number' ? raw : null
+    return readModelOutput(obs)?.score ?? null
 }
 
 export function readConfidence(obs: ReplayObservationApi): number | null {
-    const raw = readModelOutput(obs)?.confidence
-    return typeof raw === 'number' ? raw : null
+    return readModelOutput(obs)?.confidence ?? null
 }
 
 export type ConfidenceLevel = { type: 'success' | 'warning' | 'danger'; label: 'High' | 'Medium' | 'Low' }
@@ -47,18 +58,16 @@ export function confidenceLevel(value: number): ConfidenceLevel {
           : { type: 'danger', label: 'Low' }
 }
 
-export type MonitorVerdict = 'yes' | 'no' | 'inconclusive'
+export type MonitorVerdict = MonitorOutputVerdictEnumApi
 
 export const VERDICT_LABEL: Record<MonitorVerdict, string> = { yes: 'Yes', no: 'No', inconclusive: 'Inconclusive' }
 
 export function readVerdict(obs: ReplayObservationApi): MonitorVerdict | null {
-    const raw = readModelOutput(obs)?.verdict
-    return raw === 'yes' || raw === 'no' || raw === 'inconclusive' ? raw : null
+    return readModelOutput(obs)?.verdict ?? null
 }
 
 export function readReasoning(obs: ReplayObservationApi): string | null {
-    const raw = readModelOutput(obs)?.reasoning
-    return typeof raw === 'string' && raw ? raw : null
+    return readModelOutput(obs)?.reasoning || null
 }
 
 /** The experiment type stores the summarizer's output shape, so both read as summaries. */
@@ -74,14 +83,12 @@ export function isSummaryObservation(obs: ReplayObservationApi): boolean {
 
 /** Summarizer output: the one-line headline. */
 export function readTitle(obs: ReplayObservationApi): string | null {
-    const raw = readModelOutput(obs)?.title
-    return typeof raw === 'string' && raw ? raw : null
+    return readModelOutput(obs)?.title || null
 }
 
 /** Summarizer output: the narrative body. */
 export function readSummary(obs: ReplayObservationApi): string | null {
-    const raw = readModelOutput(obs)?.summary
-    return typeof raw === 'string' && raw ? raw : null
+    return readModelOutput(obs)?.summary || null
 }
 
 /** `error_reason` is stored as `kind:message`; the message is the half worth showing a person. */
@@ -93,21 +100,14 @@ export function readErrorMessage(obs: ReplayObservationApi): string | null {
     return separator === -1 ? obs.error_reason : obs.error_reason.slice(separator + 1)
 }
 
-function readStringArray(value: unknown): string[] {
-    if (!Array.isArray(value)) {
-        return []
-    }
-    return value.filter((t): t is string => typeof t === 'string')
-}
-
 /** Tags from the scanner's configured vocabulary. */
 export function readFixedTags(obs: ReplayObservationApi): string[] {
-    return readStringArray(readModelOutput(obs)?.tags)
+    return readModelOutput(obs)?.tags ?? []
 }
 
 /** Tags the model emits outside the vocabulary when `allow_freeform_tags` is on. */
 export function readFreeformTags(obs: ReplayObservationApi): string[] {
-    return readStringArray(readModelOutput(obs)?.tags_freeform)
+    return readModelOutput(obs)?.tags_freeform ?? []
 }
 
 export function readTags(obs: ReplayObservationApi): string[] {
@@ -127,8 +127,8 @@ export function observationClipboardText(obs: ReplayObservationApi): string | nu
     const headlineParts: string[] = []
     let body: string | null = null
     if (obs.scanner_snapshot?.scanner_type === 'summarizer') {
-        const title = typeof output.title === 'string' && output.title ? output.title : null
-        const summary = typeof output.summary === 'string' && output.summary ? output.summary : null
+        const title = output.title || null
+        const summary = output.summary || null
         if (title) {
             headlineParts.push(title)
         }
