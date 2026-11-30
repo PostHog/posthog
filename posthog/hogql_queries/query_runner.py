@@ -3032,6 +3032,7 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
             **self._runner_event_properties(),
             "cache_hit": isinstance(results, self.cached_response_type),
             "cache_age_override": self._cache_age_override,
+            "execution_path": execution_path if isinstance(results, self.cached_response_type) else "cache_miss",
             **self._staleness_event_properties(),
             "response_time_ms": query_run.elapsed_ms(),
             "clickhouse_rows_read": cached_query_scan.rows_read if cached_query_scan else None,
