@@ -164,6 +164,9 @@ export const windowPredicates = (window: PagePerformanceWindow): { cur: string; 
 
 export const pageKeyExpr = (pathExpr: string): string => `concat(coalesce(properties.$host, ''), ${pathExpr})`
 
+export const pageMatchPredicate = (page: string, pathExpr: string, anyHost: boolean = false): string =>
+    `${anyHost ? pathExpr : pageKeyExpr(pathExpr)} = ${escapeHogQLString(page)}`
+
 export const pageCandidatesPredicate = (pageKey: string, candidates: string[]): string =>
     candidates.length > 0 ? `${pageKey} IN (${candidates.map(escapeHogQLString).join(', ')})` : 'false'
 
@@ -172,10 +175,11 @@ export const buildBreakdownQuery = (
     page: string,
     window: PagePerformanceWindow,
     pathExpr: string,
-    groupByAssistant: boolean = false
+    groupByAssistant: boolean = false,
+    anyHost: boolean = false
 ): string | null => {
     const { cur } = windowPredicates(window)
-    const pageMatch = `${pageKeyExpr(pathExpr)} = ${escapeHogQLString(page)}`
+    const pageMatch = pageMatchPredicate(page, pathExpr, anyHost)
 
     if (metric === 'llm_referrals') {
         return `
@@ -387,13 +391,14 @@ const AI_ASSISTANTS_MAX_MONTHS = 12
 export const buildAiAssistantsQuery = (
     requestedWindow: PagePerformanceWindow,
     page: string | null,
-    pathExpr: string
+    pathExpr: string,
+    anyHost: boolean = false
 ): string => {
     const window = requestedWindow.currentFrom
         ? requestedWindow
         : { ...requestedWindow, currentFrom: requestedWindow.currentTo.subtract(AI_ASSISTANTS_MAX_MONTHS, 'month') }
     const { cur } = windowPredicates(window)
-    const pageMatch = page ? `${pageKeyExpr(pathExpr)} = ${escapeHogQLString(page)}` : 'true'
+    const pageMatch = page ? pageMatchPredicate(page, pathExpr, anyHost) : 'true'
     return `
 SELECT
     ${AI_ASSISTANT_EXPR} AS "Assistant",
@@ -412,12 +417,14 @@ export const loadAiAssistantRows = async (
         window,
         page,
         pathExpr,
+        anyHost,
         filterTestAccounts,
         properties,
     }: {
         window: PagePerformanceWindow
         page: string | null
         pathExpr: string
+        anyHost?: boolean
         filterTestAccounts: boolean
         properties: WebAnalyticsPropertyFilters
     },
@@ -425,7 +432,7 @@ export const loadAiAssistantRows = async (
 ): Promise<AiAssistantRow[]> => {
     const query: HogQLQuery = {
         kind: NodeKind.HogQLQuery,
-        query: buildAiAssistantsQuery(window, page, pathExpr),
+        query: buildAiAssistantsQuery(window, page, pathExpr, anyHost),
         filters: { filterTestAccounts, properties },
         tags: WEB_ANALYTICS_DEFAULT_QUERY_TAGS,
     }

@@ -1,5 +1,9 @@
 import { expectLogic } from 'kea-test-utils'
 
+import { FEATURE_FLAGS } from 'lib/constants'
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { pageReportsLogic } from 'scenes/web-analytics/pageReportsLogic'
+
 import { performQuery } from '~/queries/query'
 import { WebPageDirectoryQuery } from '~/queries/schema/schema-general'
 import { initKeaTests } from '~/test/init'
@@ -56,5 +60,26 @@ describe('pageReportDetailLogic', () => {
         expect(queriesAfterFirstPage).toEqual(3)
         expect(siteQueries()).toEqual(3)
         expect(second.values.siteTotals).toEqual(expect.objectContaining({ visitors: { current: 5000 } }))
+    })
+
+    it.each([
+        { name: 'matches any host for a bare hostless link', pageHasNoHost: false, matchesHost: false },
+        { name: 'matches only hostless traffic for a marked page', pageHasNoHost: true, matchesHost: true },
+    ])('$name in the AI crawler breakdown', async ({ pageHasNoHost, matchesHost }) => {
+        mockPerformQuery.mockImplementation(async () => ({ results: [] }))
+        featureFlagLogic.mount()
+        featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.WEB_ANALYTICS_PAGE_REPORTS_DIRECTORY], {
+            [FEATURE_FLAGS.WEB_ANALYTICS_PAGE_REPORTS_DIRECTORY]: true,
+        })
+        pageReportsLogic.mount()
+        pageReportsLogic.actions.setPageHasNoHost(pageHasNoHost)
+        const logic = pageReportDetailLogic({ pageKey: '/pricing', pageUrl: '/pricing' })
+        logic.mount()
+        await expectLogic(logic).toFinishAllListeners()
+
+        const query = (logic.values.aiCrawlersQuery.source as { query: string }).query
+
+        expect(query.includes("concat(coalesce(properties.$host, '')")).toEqual(matchesHost)
+        expect(query).toContain("= '/pricing'")
     })
 })
