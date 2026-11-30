@@ -7,8 +7,9 @@ use chrono::{DateTime, Utc};
 use metrics::histogram;
 use uuid::Uuid;
 
+use super::ai_content_redaction::{AiContentRedactor, Redaction};
 use super::constants::{
-    CAPTURE_V1_DISTINCT_ID_MAX_SIZE, CAPTURE_V1_EVENTS_DROPPED,
+    CAPTURE_V1_AI_CONTENT_REMOVED, CAPTURE_V1_DISTINCT_ID_MAX_SIZE, CAPTURE_V1_EVENTS_DROPPED,
     CAPTURE_V1_EVENTS_REROUTED_HISTORICAL, CAPTURE_V1_EVENTS_RESTRICTED,
     CAPTURE_V1_EVENT_ADJUSTMENTS_APPLIED, CAPTURE_V1_MAX_EVENT_NAME_LENGTH,
     CAPTURE_V1_OVERFLOW_ROUTED, CAPTURE_V1_PARSED_EVENTS, CAPTURE_V1_PROCESSING_DURATION_SECONDS,
@@ -1016,7 +1017,8 @@ fn on_ai_lane(event: &WrappedEvent) -> bool {
     is_ai_event(&event.event.event)
 }
 
-/// Drop AI-lane events past the deployment's per-event size ceiling.
+/// Strip the heavy content from AI-lane events past the deployment's per-event
+/// size ceiling, and drop the ones that are still over it.
 ///
 /// Runs before the byte budget so an event that will never be published spends
 /// none of the project's budget. Only the offending event is dropped: v1
@@ -1031,19 +1033,33 @@ fn apply_ai_event_size_limit(max_event_bytes: u64, events: &mut [WrappedEvent]) 
         return;
     }
 
+    let redactor = AiContentRedactor::new(max_event_bytes);
+    let mut stripped: u64 = 0;
     let mut dropped: u64 = 0;
 
     for event in events.iter_mut() {
         if event.result != EventResult::Ok || !on_ai_lane(event) {
             continue;
         }
-        if exceeds_max_ai_event_bytes(event.event.properties.get().len(), max_event_bytes) {
-            event.result = EventResult::Drop;
-            event.details = Some(DETAIL_AI_EVENT_TOO_BIG);
-            dropped += 1;
+        if !exceeds_max_ai_event_bytes(event.event.properties.get().len(), max_event_bytes) {
+            continue;
+        }
+        match redactor.redact(&event.event.properties) {
+            Redaction::Redacted(properties) => {
+                event.event.properties = properties;
+                stripped += 1;
+            }
+            Redaction::NothingToRemove | Redaction::StillTooLarge | Redaction::NotAnObject => {
+                event.result = EventResult::Drop;
+                event.details = Some(DETAIL_AI_EVENT_TOO_BIG);
+                dropped += 1;
+            }
         }
     }
 
+    if stripped > 0 {
+        metrics::counter!(CAPTURE_V1_AI_CONTENT_REMOVED).increment(stripped);
+    }
     if dropped > 0 {
         metrics::counter!(CAPTURE_V1_EVENTS_DROPPED, "reason" => "ai_event_too_big")
             .increment(dropped);
@@ -2248,42 +2264,83 @@ mod tests {
         assert_eq!(ev.destination, expected_destination);
     }
 
-    /// An AI event past the ceiling is dropped on its own: v1 reports per-event
-    /// outcomes, so the rest of the batch still publishes and the client is told
-    /// which event was refused. The legacy path refuses the whole request
-    /// instead, matching each pipeline's own convention.
+    fn over_cap_properties_without_content() -> Box<serde_json::value::RawValue> {
+        test_utils::raw_obj(&format!(r#"{{"notes":"{}"}}"#, "x".repeat(800)))
+    }
+
     #[tokio::test]
-    async fn oversize_ai_events_drop_individually() {
+    async fn oversize_ai_event_keeps_metadata_without_content() {
+        let properties = format!(
+            r#"{{"$ai_input":"{}","$ai_model":"m","$ai_input_tokens":10}}"#,
+            "x".repeat(800)
+        );
         let mut oversized = wrapped_event("$ai_generation", "user-big");
         oversized.destination = Destination::AiMain;
-        oversized.event.properties =
-            test_utils::raw_obj(&format!(r#"{{"$ai_input":"{}"}}"#, "x".repeat(800)));
+        oversized.event.properties = test_utils::raw_obj(&properties);
 
         let mut small = wrapped_event("$ai_generation", "user-1");
         small.destination = Destination::AiMain;
 
         let mut events = vec![oversized, small];
-
         apply_ai_event_size_limit(700, &mut events);
 
         let big = find_by_did(&events, "user-big");
-        assert_eq!(big.result, EventResult::Drop);
-        assert_eq!(big.details, Some(DETAIL_AI_EVENT_TOO_BIG));
+        assert_eq!(big.result, EventResult::Ok);
+        assert_eq!(big.details, None);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(big.event.properties.get()).unwrap(),
+            serde_json::json!({
+                "$ai_model": "m",
+                "$ai_input_tokens": 10,
+                "$ai_content_removal_reason": "event_too_large",
+                "$ai_event_bytes_before_removal": properties.len(),
+            })
+        );
 
         let kept = find_by_did(&events, "user-1");
-        assert_eq!(
-            kept.result,
-            EventResult::Ok,
-            "one oversize event must not take the rest of the batch with it"
-        );
+        assert_eq!(kept.result, EventResult::Ok);
+        assert_eq!(kept.event.properties.get(), "{}");
+    }
+
+    #[rstest]
+    #[case::still_over_the_cap_after_removal(format!(
+        r#"{{"$ai_input":"small","notes":"{}"}}"#,
+        "x".repeat(800)
+    ))]
+    #[case::no_content_to_remove(format!(r#"{{"notes":"{}"}}"#, "x".repeat(800)))]
+    #[case::not_an_object(format!(r#"[1,2,{{"$ai_input":"{}"}}]"#, "x".repeat(800)))]
+    #[tokio::test]
+    async fn oversize_ai_event_is_dropped_when_removal_cannot_fit_it(#[case] properties: String) {
+        let mut oversized = wrapped_event("$ai_generation", "user-big");
+        oversized.destination = Destination::AiMain;
+        oversized.event.properties = test_utils::raw_obj(&properties);
+
+        let mut events = vec![oversized];
+        apply_ai_event_size_limit(700, &mut events);
+
+        assert_eq!(events[0].result, EventResult::Drop);
+        assert_eq!(events[0].details, Some(DETAIL_AI_EVENT_TOO_BIG));
+        assert_eq!(events[0].event.properties.get(), properties);
+    }
+
+    #[tokio::test]
+    async fn under_cap_event_with_client_markers_is_untouched() {
+        let properties = r#"{"$ai_model":"m","$ai_content_removal_reason":"event_too_large","$ai_event_bytes_before_removal":9000}"#;
+        let mut event = wrapped_event("$ai_generation", "user-1");
+        event.event.properties = test_utils::raw_obj(properties);
+
+        let mut events = vec![event];
+        apply_ai_event_size_limit(700, &mut events);
+
+        assert_eq!(events[0].result, EventResult::Ok);
+        assert_eq!(events[0].event.properties.get(), properties);
     }
 
     #[tokio::test]
     async fn a_zero_ai_size_ceiling_disables_the_check() {
         let mut oversized = wrapped_event("$ai_generation", "user-big");
         oversized.destination = Destination::AiMain;
-        oversized.event.properties =
-            test_utils::raw_obj(&format!(r#"{{"$ai_input":"{}"}}"#, "x".repeat(800)));
+        oversized.event.properties = over_cap_properties_without_content();
 
         let mut events = vec![oversized];
         apply_ai_event_size_limit(0, &mut events);
@@ -2298,8 +2355,7 @@ mod tests {
     #[tokio::test]
     async fn ai_size_ceiling_follows_the_lane_not_the_destination() {
         let mut oversized = wrapped_event("$ai_generation", "user-1");
-        oversized.event.properties =
-            test_utils::raw_obj(&format!(r#"{{"$ai_input":"{}"}}"#, "x".repeat(800)));
+        oversized.event.properties = over_cap_properties_without_content();
         oversized.destination = Destination::AiOverflow;
 
         let mut events = vec![oversized];
@@ -4781,8 +4837,7 @@ mod tests {
         let mut ctx = test_utils::test_analytics_context();
 
         let mut oversized = named_event("$ai_generation");
-        oversized.properties =
-            test_utils::raw_obj(&format!(r#"{{"$ai_input":"{}"}}"#, "x".repeat(800)));
+        oversized.properties = over_cap_properties_without_content();
         let oversized_uuid = oversized.uuid.clone();
         let batch = valid_batch(vec![oversized, named_event("$ai_generation")]);
 
@@ -4804,6 +4859,41 @@ mod tests {
             emitted[0].extra_details.get("eventUuid"),
             Some(&serde_json::json!(oversized_uuid))
         );
+    }
+
+    #[tokio::test]
+    async fn stripped_ai_event_publishes_without_a_size_warning() {
+        let collector = Arc::new(CollectingEmitter::new());
+        let ts = TestStateBuilder::new()
+            .with_capture_mode(CaptureMode::Ai)
+            .with_ai_max_event_bytes(700)
+            .with_ingestion_warning_emitter(collector.clone())
+            .build();
+        let mut ctx = test_utils::test_analytics_context();
+
+        let mut oversized = named_event("$ai_generation");
+        oversized.properties = test_utils::raw_obj(&format!(
+            r#"{{"$ai_input":"{}","$ai_model":"m"}}"#,
+            "x".repeat(800)
+        ));
+
+        let resp = process_batch(&ts.state, &mut ctx, valid_batch(vec![oversized]))
+            .await
+            .unwrap();
+
+        let entries = resp.entries();
+        assert_eq!(entries[0].1.result, EventResult::Ok, "{entries:?}");
+        assert!(collector.emitted().is_empty());
+        let records = ts.mock_producer.get_records();
+        assert_eq!(records.len(), 1);
+        let captured: common_types::CapturedEvent =
+            serde_json::from_slice(&records[0].payload).unwrap();
+        let data: serde_json::Value = serde_json::from_str(&captured.data).unwrap();
+        let properties = &data["properties"];
+        assert_eq!(properties.get("$ai_input"), None);
+        assert_eq!(properties["$ai_model"], "m");
+        assert_eq!(properties["$ai_content_removal_reason"], "event_too_large");
+        assert_eq!(properties["$lib"], "posthog-rs");
     }
 
     #[rstest::rstest]
@@ -4830,8 +4920,7 @@ mod tests {
         let mut ctx = test_utils::test_analytics_context();
 
         let mut oversized = named_event("$ai_generation");
-        oversized.properties =
-            test_utils::raw_obj(&format!(r#"{{"$ai_input":"{}"}}"#, "x".repeat(800)));
+        oversized.properties = over_cap_properties_without_content();
 
         let resp = process_batch(&ts.state, &mut ctx, valid_batch(vec![oversized]))
             .await
@@ -4974,8 +5063,7 @@ mod tests {
         let mut ctx = test_utils::test_analytics_context();
 
         let mut oversized = named_event("$ai_generation");
-        oversized.properties =
-            test_utils::raw_obj(&format!(r#"{{"$ai_input":"{}"}}"#, "x".repeat(800)));
+        oversized.properties = over_cap_properties_without_content();
         let mut no_distinct_id = named_event("$ai_generation");
         no_distinct_id.distinct_id = String::new();
 

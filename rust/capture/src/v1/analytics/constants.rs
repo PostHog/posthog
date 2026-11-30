@@ -50,6 +50,10 @@ pub(super) const CAPTURE_V1_EVENTS_REROUTED_HISTORICAL: &str =
 /// Counter for events dropped (e.g. due to event restrictions).
 pub(super) const CAPTURE_V1_EVENTS_DROPPED: &str = "capture_v1_events_dropped";
 
+/// Counter for AI-lane events published without their heavy content because
+/// they were over the per-event size ceiling.
+pub(super) const CAPTURE_V1_AI_CONTENT_REMOVED: &str = "capture_v1_ai_content_removed";
+
 /// Counter for events marked as quota-limited, labeled by resource bucket.
 pub(crate) const CAPTURE_V1_EVENTS_QUOTA_LIMITED: &str = "capture_v1_events_quota_limited";
 

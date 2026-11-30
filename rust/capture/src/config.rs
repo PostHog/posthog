@@ -366,8 +366,11 @@ pub struct Config {
     ///
     /// * `/i/v0/ai/batch` and the diverted legacy path — 413, whole request
     ///   refused, like every other oversize check there.
-    /// * `/i/v1/analytics/events` — the one event is dropped and reported as
-    ///   `ai_event_too_big` in the 200 body; the rest of the batch publishes.
+    /// * `/i/v1/analytics/events` — the event's heavy AI properties are
+    ///   stripped and it publishes marked with `$ai_content_removal_reason`.
+    ///   Only an event still over the ceiling without them, or with none to
+    ///   strip, is dropped and reported as `ai_event_too_big` in the 200 body;
+    ///   the rest of the batch publishes.
     /// * `/i/v0/ai` (multipart) — 413, the endpoint's pre-existing behavior.
     /// * `/i/v0/ai/otel` — the span is shed and the export still succeeds. A
     ///   collector retries a rejected export, so refusing would stall every
@@ -375,7 +378,9 @@ pub struct Config {
     ///   response, so it raises a `MessageSizeTooLarge` ingestion warning.
     ///
     /// The legacy, v1, and OTEL paths count the loss under `ai_event_too_big`,
-    /// on `capture_events_dropped_total` or `capture_v1_events_dropped`. The
+    /// on `capture_events_dropped_total` or `capture_v1_events_dropped`. A v1
+    /// event published without its content counts on
+    /// `capture_v1_ai_content_removed` instead. The
     /// legacy path charges the whole batch, because the refusal loses every
     /// event in it, not just the offender. The multipart handler counts no
     /// drop at all: like every other error it raises, the refusal shows up

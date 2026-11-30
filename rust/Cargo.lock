@@ -2272,6 +2272,7 @@ dependencies = [
  "common-kafka",
  "common-redis",
  "common-types",
+ "criterion",
  "envconfig",
  "flate2",
  "futures",

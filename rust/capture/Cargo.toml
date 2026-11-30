@@ -6,6 +6,7 @@ publish = false
 
 [features]
 test-utils = []
+bench-internals = []
 
 [lints]
 workspace = true
@@ -73,6 +74,7 @@ capture = { path = ".", features = ["test-utils"] }
 tokio = { workspace = true, features = ["test-util"] }
 assert-json-diff = { workspace = true }
 brotli = "9"
+criterion = "0.5"
 zstd = "0.13"
 common-continuous-profiling = { path = "../common/continuous_profiling" }
 anyhow = { workspace = true }
@@ -87,3 +89,8 @@ rdkafka = { workspace = true }
 reqwest = { workspace = true, features = ["multipart"] }
 redis = { workspace = true }
 serde_json = { workspace = true }
+
+[[bench]]
+name = "ai_content_redaction"
+harness = false
+required-features = ["bench-internals"]
