@@ -189,25 +189,36 @@ def log_record_filter_group_error(node: Any) -> str | None:
             if error:
                 return error
         return None
+    return _log_record_leaf_error(node)
+
+
+def _log_record_leaf_error(node: dict[str, Any]) -> str | None:
     if node.get("type") not in LOG_RECORD_LEAF_TYPES:
         return f"Filter type '{node.get('type')}' is not supported on log records."
     operator = node.get("operator")
     if operator is not None and operator not in LOG_RECORD_OPERATORS:
         return f"Operator '{operator}' is not supported on log records."
-    value = node.get("value")
+    return _log_record_value_error(node.get("key"), operator, node.get("value"))
+
+
+def _log_record_value_error(key: Any, operator: Any, value: Any) -> str | None:
     if operator not in ("is_set", "is_not_set") and (value is None or value == []):
         # The matcher never matches a missing value, and an empty list matches every record.
-        return f"Filter on '{node.get('key')}' needs a value."
+        return f"Filter on '{key}' needs a value."
     if operator in _SUBSTRING_OPERATORS and isinstance(value, list) and len(value) > 1:
         # The matcher stringifies a list, so ["a", "b"] would match "a,b" rather than either value.
         return f"Operator '{operator}' takes a single value."
     if operator in ("regex", "not_regex"):
-        # The ingestion matcher compiles with RE2 and treats a pattern it rejects as never matching.
-        pattern = node.get("value")
-        if not isinstance(pattern, str):
-            return "Regex filters need a single pattern string."
-        try:
-            re2.compile(pattern, options=_RE2_QUIET)
-        except re2.error:
-            return f"Invalid regular expression: '{pattern}'. Lookarounds and backreferences are not supported."
+        return _log_record_regex_error(value)
+    return None
+
+
+def _log_record_regex_error(pattern: Any) -> str | None:
+    # The ingestion matcher compiles with RE2 and treats a pattern it rejects as never matching.
+    if not isinstance(pattern, str):
+        return "Regex filters need a single pattern string."
+    try:
+        re2.compile(pattern, options=_RE2_QUIET)
+    except re2.error:
+        return f"Invalid regular expression: '{pattern}'. Lookarounds and backreferences are not supported."
     return None
