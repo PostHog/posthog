@@ -1400,12 +1400,13 @@ SETUP_400_DESCRIPTION = (
 
 
 def _saved_source_uses_ssh_tunnel(source: ExternalDataSource) -> bool:
-    # Analytics only: saved inputs that no longer parse must not fail the update that reports them.
+    # Analytics only, and it runs after the update is saved, so no failure here may fail the request.
     try:
         config = base.SourceRegistry.get_source(source.source_type).parse_config(SourceInputsStore.load(source))
-    except (TypeError, ValueError, KeyError):
+        return uses_ssh_tunnel(config)
+    except Exception:
+        base.logger.warning("Could not read saved source inputs for analytics", source_id=str(source.pk), exc_info=True)
         return False
-    return uses_ssh_tunnel(config)
 
 
 def _reserved_name_response() -> Response:

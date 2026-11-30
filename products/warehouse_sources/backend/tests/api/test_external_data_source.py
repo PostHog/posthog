@@ -1866,6 +1866,26 @@ class TestExternalDataSource(APIBaseTest):
         assert properties["source_id"] == str(source.pk)
         assert properties["ssh_tunnel_enabled"] is False
 
+    @patch("posthog.event_usage.posthoganalytics.capture")
+    def test_patch_reports_no_tunnel_when_saved_inputs_cannot_be_read(self, mock_capture):
+        source = self._create_external_data_source()
+
+        with patch(
+            "products.warehouse_sources.backend.presentation.views.external_data_source.source_setup.uses_ssh_tunnel",
+            side_effect=RuntimeError("credentials store unavailable"),
+        ):
+            response = self.client.patch(
+                f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/",
+                data={"description": "edited"},
+            )
+
+        assert response.status_code == 200, response.json()
+        source.refresh_from_db()
+        assert source.description == "edited"
+        events = [c for c in mock_capture.call_args_list if c.kwargs.get("event") == "data warehouse source updated"]
+        assert len(events) == 1
+        assert events[0].kwargs["properties"]["ssh_tunnel_enabled"] is False
+
     @parameterized.expand([("tunnel_on", "True", True), ("tunnel_off", "False", False)])
     @patch("posthog.event_usage.posthoganalytics.capture")
     def test_patch_direct_mysql_source_reports_ssh_tunnel_use(self, _name, stored_enabled, expected, mock_capture):
