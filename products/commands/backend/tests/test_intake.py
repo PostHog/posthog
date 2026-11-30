@@ -177,6 +177,10 @@ def test_read_comment_command_copies_identifiers_and_the_command_only(
             "no_command",
         ),
         (_payload("**@posthog stamp**", comment={"performed_via_github_app": {"slug": "some-agent"}}), "no_command"),
+        (
+            _payload("@posthog stamp\r\rOnly a summary.", comment={"performed_via_github_app": {"slug": "some-agent"}}),
+            "no_command",
+        ),
         (_payload(comment={"author_association": "CONTRIBUTOR"}), "untrusted_association"),
         (_payload(comment={"author_association": "NONE"}), "untrusted_association"),
         (_payload(repository={"full_name": "acme/widgets/../../orgs"}), "malformed"),

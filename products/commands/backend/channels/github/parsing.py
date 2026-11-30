@@ -84,7 +84,8 @@ def parse_command(body: str) -> ParseResult:
 def is_bare_command(body: str) -> bool:
     """Whether the whole comment, trimmed, is one command line and nothing else."""
     stripped = body.strip()
-    if "\n" in stripped:
+    # Markdown breaks lines on CR as well as LF, so every line separator counts.
+    if len(stripped.splitlines()) != 1:
         return False
     return bool(_COMMAND_LINE_RE.match(stripped) or _BARE_MENTION_RE.match(stripped))
 
