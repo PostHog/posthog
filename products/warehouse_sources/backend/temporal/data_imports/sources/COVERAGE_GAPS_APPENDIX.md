@@ -107,7 +107,7 @@ Note: Fetched and parsed the official Postman collection linked by developers.ac
 
 ## AccuLynx — gaps
 
-Today (20): `calendar_appointments`, `calendars`, `contacts`, `custom_field_definitions`, `estimate_section_items`, `estimates`, `financial_amendments`, `financials`, `invoices`, `job_contacts`, `job_custom_fields`, `job_history`, `job_milestone_history`, `job_representatives`, `jobs`, `lead_sources`, `payments`, `supplement_items`, `supplements`, `users`
+Today (27): `account_types`, `calendar_appointments`, `calendars`, `contact_types`, `contacts`, `custom_field_definitions`, `estimate_section_items`, `estimates`, `financial_amendments`, `financials`, `insurance_companies`, `invoices`, `job_contacts`, `job_custom_fields`, `job_history`, `job_insurance`, `job_milestone_history`, `job_representatives`, `jobs`, `lead_history`, `lead_sources`, `payments`, `supplement_items`, `supplement_notations`, `supplements`, `users`, `workflow_milestones`
 
 Diffed against: <https://apidocs.acculynx.com/llms.txt>
 
@@ -128,10 +128,10 @@ Re-audited 2026-11-19 against: <https://apidocs.acculynx.com/llms.txt>
 - [x] `Insurance companies (GET /api/v2/company-settings/job-file-settings/insurance-companies)` — lookup of insurance carriers for claim and insurance analysis (medium)
 - [x] `Job insurance (GET /api/v2/jobs/{jobId}/insurance)` — per-job insurance claim details, a fan-out over jobs (medium)
 - [x] `Supplement notations (GET /api/v2/supplements/{supplementId}/notations)` — notes explaining each supplement, a fan-out under the synced supplements (medium)
-- [ ] `Contact types (GET /api/v2/contacts/contact-types)` — lookup that decodes the type of each synced contact (medium)
-- [ ] `Lead history (GET /api/v2/leads/{leadId}/history)` — status and change history of each lead (medium)
-- [ ] `Account types (GET /api/v2/company-settings/location-settings/account-types)` — lookup of active company account types (low)
-- [ ] `Job external references (GET /api/v2/jobs/external-references)` — maps jobs to IDs in outside systems, for joins to accounting or CRM data (low)
+- [x] `Contact types (GET /api/v2/contacts/contact-types)` — contact types defined for the company (medium)
+- [x] `Lead history (GET /api/v2/leads/{leadId}/history)` — actions for jobs at the Lead milestone (medium)
+- [x] `Account types (GET /api/v2/company-settings/location-settings/account-types)` — lookup of active company account types (low)
+- [ ] `Job external references (GET /api/v2/jobs/external-references)` — skipped: the endpoint requires a known integration name and a job or project ID. The API does not list integration names.
 
 Note (2026-11-19): Parsed the llms.txt index and read the OpenAPI embedded in each candidate reference page (.md) to confirm paths. Excluded webhooks, uploads, report schedules, single-record GETs and writes. Job categories, trade types and work types are already carried as names on jobs, so they are not listed. Job-level items need a request per job or supplement.
 
@@ -476,12 +476,12 @@ Re-audited 2026-11-19 against: <https://developer.alegra.com/llms.txt>
 
 - [x] `Users (GET /users)` — staff and seller identities for invoices and bills (high)
 - [x] `Payment terms (GET /terms)` — lookup of payment terms for invoices and bills (medium)
-- [ ] `Retentions (GET /retentions)` — tax withholding definitions applied to documents (medium)
+- [x] `Retentions (GET /retentions)` — tax withholding definitions applied to documents (medium)
 - [x] `Price lists (GET /price-lists)` — price list definitions used by items and sales (medium)
-- [ ] `Currencies (GET /currencies)` — currency definitions and rates for multi-currency documents (medium)
-- [ ] `Custom fields (GET /custom-fields)` — definitions of user-defined fields on documents and contacts (medium)
+- [x] `Currencies (GET /currencies)` — currency definitions and rates for multi-currency documents (medium)
+- [x] `Custom fields (GET /custom-fields)` — definitions of custom fields on items (medium)
 - [x] `Remissions (GET /remissions)` — delivery notes between orders and invoices (medium)
-- [ ] `Income debit notes (GET /income-debit-notes)` — debit notes issued to customers, the sales side of debit_notes (medium)
+- [x] `Income debit notes (GET /income-debit-notes)` — debit notes issued to customers, the sales side of debit_notes (medium)
 - [ ] `Global invoices (GET /global-invoices)` — summary invoices for sales without a named customer (low)
 - [ ] `Recurring payments (GET /recurring-payments)` — scheduled recurring payments (low)
 
@@ -15019,10 +15019,10 @@ Diffed against: <https://developers.thinkific.com/openapi/thinkific-admin-api-v1
 - [x] `GET /chapters/{id}/contents (+ /contents/{id})` — lesson-level records, the join target for lesson completion and drop-off analysis (high) → `contents` (full refresh, fan-out over each course's `chapter_ids`)
 - [x] `GET /collections/{id}/products (+ /collection_memberships/{id})` — join table linking the synced collections to the synced products (medium) → `collection_products` (full refresh, fan-out over `collections`; `/collection_memberships/{id}` is POST/DELETE only)
 - [x] `GET /custom_profile_field_definitions` — lookup decoding the custom profile fields carried on user records (medium) → `custom_profile_field_definitions` (full refresh)
-- [ ] `GET /bundles/{id}/courses` — bundle-to-course mapping, needed to attribute bundle revenue to individual courses (medium)
-- [ ] `GET /bundles/{id}/enrollments` — enrollments scoped to a bundle, distinguishing bundle-driven from direct enrollment (medium)
-- [ ] `GET /groups/{group_id}/analysts` — who administers each synced group, a small membership lookup (low)
-- [ ] `GET /products/{id}/related` — product relationship graph used for cross-sell reporting (low)
+- [x] `GET /bundles/{id}/courses` — bundle-to-course mapping, needed to attribute bundle revenue to individual courses (medium) → `bundle_courses` (full refresh)
+- [x] `GET /bundles/{id}/enrollments` — enrollments scoped to a bundle, distinguishing bundle-driven from direct enrollment (medium) → `bundle_enrollments` (full refresh or incremental on `updated_at`)
+- [x] `GET /groups/{group_id}/analysts` — who administers each synced group, a small membership lookup (low) → `group_analysts` (full refresh)
+- [x] `GET /products/{id}/related` — product relationship graph used for cross-sell reporting (low) → `related_products` (full refresh)
 - [ ] `GET /product_publish_requests` — publication request state per product, useful for content-pipeline reporting (low)
 
 Note: Same vendor API as the Thinkific source; this variant already covers coupons and course_reviews, so the remaining gaps are curriculum depth and the lookup tables. Worth flagging that two PostHog sources point at one Thinkific Admin API v1 with overlapping-but-unequal table sets.
@@ -16069,14 +16069,14 @@ Note: Static endpoint list, no dynamic table discovery. Deliberately excluded va
 
 ## Wise — **thin**
 
-Today (5): `activities`, `balances`, `profiles`, `recipients`, `transfers`
+Today (6): `activities`, `balance_statements`, `balances`, `profiles`, `recipients`, `transfers`
 
 Diffed against: <https://docs.wise.com/api-reference/legacy.md>
 
-- [ ] `Balance statement (GET /v1/profiles/{profileId}/balance-statements/{balanceId}/statement.json)` — per-balance ledger of every credit and debit with running balance, the base for reconciliation; fan-out over profiles and balances, needs intervalStart and intervalEnd (high)
-- [ ] `Cards (GET /v3/spend/profiles/{profileId}/cards)` — issued cards per profile with status and type; parent for card transactions (high)
-- [ ] `Card transactions (GET /v4/spend/profiles/{profileId}/cards/{cardToken}/transactions)` — card spend by merchant, amount and status; fan-out over profiles and cards (high)
-- [ ] `Account details (GET /v1/profiles/{profileId}/account-details)` — bank account details (IBAN, account numbers) assigned to each balance (medium)
+- [x] `Balance statement (GET /v1/profiles/{profileId}/balance-statements/{balanceId}/statement.json)` — per-balance ledger of every credit and debit with running balance, the base for reconciliation; fan-out over profiles and balances, needs intervalStart and intervalEnd (high). Shipped as `balance_statements` on the `2026Q4` route. Starts with up to 469 days per request and reduces the window when a response is too large.
+- [ ] `Cards (GET /v3/spend/profiles/{profileId}/cards)` — issued cards per profile with status and type; parent for card transactions (high). Skipped because the `2026Q4` endpoint requires an OAuth user token.
+- [ ] `Card transactions (GET /v4/spend/profiles/{profileId}/cards/{cardToken}/transactions)` — card spend by merchant, amount and status; fan-out over profiles and cards (high). Skipped because the `2026Q4` endpoint requires an OAuth user token.
+- [ ] `Account details (GET /v1/profiles/{profileId}/account-details)` — bank account details (IBAN, account numbers) assigned to each balance (medium). Skipped because `2026Q4` does not have the profile-wide list.
 - [ ] `Disputes (GET /v3/spend/profiles/{profileId}/disputes)` — card dispute cases and their status per profile (medium)
 - [ ] `Card orders (GET /v3/spend/profiles/{profileId}/card-orders)` — card ordering requests and their status per profile (low)
 - [ ] `Spend limits (GET /v4/spend/profiles/{profileId}/spend-limits)` — profile-level spend limits; a card-level variant exists under each card token (low)
@@ -16084,7 +16084,7 @@ Diffed against: <https://docs.wise.com/api-reference/legacy.md>
 - [ ] `Addresses (GET /v1/addresses)` — addresses held on profiles (low)
 - [ ] `Currencies (GET /v1/currencies)` — lookup for the currency codes on balances and transfers (low)
 
-Note: Parsed the GET index of the Wise Platform API reference (legacy.md). We sync profiles, balances, transfers, recipients and activities, but not the ledger or the card-issuing area. Card endpoints need Wise card-issuing access and several use SCA or client-credentials tokens, so some may not work for every key. Balance statements and card transactions are date-windowed and need fan-out. Excluded: KYC, SCA, JOSE, quotes, rates, receipts, PDFs, cases and webhooks.
+Note: The audit used the legacy API index. This source uses `2026Q4` and personal API tokens. Balance statements are off by default because Wise limits personal API token access by country. Excluded: KYC, SCA, JOSE, quotes, rates, receipts, PDFs, cases and webhooks.
 
 ## Wistia — gaps
 
