@@ -23,15 +23,18 @@ const PREVIEWS: CellLoads<TracePreviewApi> = new Map([
     ['trace-5', { status: 'error' }],
 ])
 
+// Kept out of args: the snapshot runner serializes args, and an attached ref pulls in the whole React fiber tree
+const CONTAINER_REF = createRef<HTMLElement>()
+
 const meta: Meta<typeof ErrorDrawerBody> = {
     title: 'Scenes-App/AI observability/Errors/Error drawer body',
     component: ErrorDrawerBody,
     parameters: { mockDate: '2026-09-08T09:00:00Z', testOptions: { snapshotBrowsers: [] } },
+    render: (args) => <ErrorDrawerBody {...args} containerRef={CONTAINER_REF} />,
     args: {
         rect: { top: 0, right: 360, height: 900, width: 360 },
         width: 360,
         resizer: null,
-        containerRef: createRef<HTMLElement>(),
         onClose: () => {},
         message: ITEM.message,
         item: ITEM,

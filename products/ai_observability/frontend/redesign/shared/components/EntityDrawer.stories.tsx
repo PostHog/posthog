@@ -51,6 +51,9 @@ function ViewTraces(): JSX.Element {
     )
 }
 
+// Kept out of args: the snapshot runner serializes args, and an attached ref pulls in the whole React fiber tree
+const CONTAINER_REF = createRef<HTMLElement>()
+
 const RECENT_TRACES: [string, string][] = [
     ['Summarize the attached meeting notes into three bullet points', 'Nov 24, 14:02'],
     ['What is the refund window for annual plans?', 'Nov 24, 13:47'],
@@ -61,13 +64,13 @@ const meta: Meta<typeof EntityDrawer> = {
     title: 'Scenes-App/AI observability/Shared/Entity drawer',
     component: EntityDrawer,
     parameters: { testOptions: { snapshotTargetSelector: 'aside', skipCanvasDraw: true } },
+    render: (args) => <EntityDrawer {...args} containerRef={CONTAINER_REF} />,
     args: {
         'aria-label': 'Error detail',
         'data-attr': 'error-drawer',
         rect: sceneRect(WIDE_SCENE),
         width: 360,
         resizer: null,
-        containerRef: createRef<HTMLElement>(),
         onClose: () => {},
         title: <span className="font-mono">RateLimitError: too many requests, retry after 20s</span>,
         tag: <LemonTag type="danger">Increasing</LemonTag>,
@@ -143,6 +146,7 @@ export const PersonDrawer: Story = {
 }
 
 export const Loading: Story = {
+    parameters: { testOptions: { waitForLoadersToDisappear: false, waitForSelector: '.LemonSkeleton' } },
     args: {
         tiles: [
             { label: 'Occurrences', value: null, loading: true },
