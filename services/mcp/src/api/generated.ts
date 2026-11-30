@@ -105188,6 +105188,26 @@ export namespace Schemas {
       condition: PlatformAlertEventCondition;
     }
 
+    export interface PlatformAlertSourceKindFacetValue {
+      /** The source kind, as `source_kind` takes it.
+       *
+       * * `logs` - Logs
+       * * `insight` - Insight
+       * * `warehouse_source` - Warehouse source
+       * * `warehouse_destination` - Warehouse destination
+       * * `metrics` - Metrics
+       * * `traces` - Traces
+       * * `error_tracking` - Error tracking */
+      value: PlatformAlertConfigurationSourceKindEnum;
+      /** How many alerts are of this source kind. */
+      count: number;
+    }
+
+    export interface PlatformAlertFacets {
+      /** Each source kind with at least one alert. */
+      source_kinds: PlatformAlertSourceKindFacetValue[];
+    }
+
     export interface PlatformAlertGroupSnooze {
       /**
          * Key of the group to snooze, as the grouping_key of one of the alert's instances.
@@ -154096,8 +154116,12 @@ export namespace Schemas {
      */
     offset?: number;
     /**
-     * Only alerts of this source kind, such as metrics. A kind the caller cannot read returns no alerts.
-     *
+     * Only alerts of these source kinds, such as metrics. Repeat the parameter for more than one kind. A kind the caller cannot read returns no alerts.
+     */
+    source_kind?: PlatformAlertsListSourceKindItem[];
+    };
+
+    /**
      * * `logs` - Logs
      * * `insight` - Insight
      * * `warehouse_source` - Warehouse source
@@ -154105,15 +154129,11 @@ export namespace Schemas {
      * * `metrics` - Metrics
      * * `traces` - Traces
      * * `error_tracking` - Error tracking
-     * @minLength 1
      */
-    source_kind?: PlatformAlertsListSourceKind;
-    };
-
-    export type PlatformAlertsListSourceKind = typeof PlatformAlertsListSourceKind[keyof typeof PlatformAlertsListSourceKind];
+    export type PlatformAlertsListSourceKindItem = typeof PlatformAlertsListSourceKindItem[keyof typeof PlatformAlertsListSourceKindItem];
 
 
-    export const PlatformAlertsListSourceKind = {
+    export const PlatformAlertsListSourceKindItem = {
       Logs: 'logs',
       Insight: 'insight',
       WarehouseSource: 'warehouse_source',

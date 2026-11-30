@@ -2853,6 +2853,26 @@ export interface PlatformAlertGroupSnoozeApi {
     snooze_until: string | null
 }
 
+export interface PlatformAlertSourceKindFacetValueApi {
+    /** The source kind, as `source_kind` takes it.
+     *
+     * * `logs` - Logs
+     * * `insight` - Insight
+     * * `warehouse_source` - Warehouse source
+     * * `warehouse_destination` - Warehouse destination
+     * * `metrics` - Metrics
+     * * `traces` - Traces
+     * * `error_tracking` - Error tracking */
+    value: PlatformAlertConfigurationSourceKindEnumApi
+    /** How many alerts are of this source kind. */
+    count: number
+}
+
+export interface PlatformAlertFacetsApi {
+    /** Each source kind with at least one alert. */
+    source_kinds: PlatformAlertSourceKindFacetValueApi[]
+}
+
 export type PlatformAlertsListParams = {
     /**
      * Only alerts created by the user with this UUID.
@@ -2872,24 +2892,24 @@ export type PlatformAlertsListParams = {
      */
     offset?: number
     /**
-     * Only alerts of this source kind, such as metrics. A kind the caller cannot read returns no alerts.
-     *
-     * * `logs` - Logs
-     * * `insight` - Insight
-     * * `warehouse_source` - Warehouse source
-     * * `warehouse_destination` - Warehouse destination
-     * * `metrics` - Metrics
-     * * `traces` - Traces
-     * * `error_tracking` - Error tracking
-     * @minLength 1
+     * Only alerts of these source kinds, such as metrics. Repeat the parameter for more than one kind. A kind the caller cannot read returns no alerts.
      */
-    source_kind?: PlatformAlertsListSourceKind
+    source_kind?: PlatformAlertsListSourceKindItem[]
 }
 
-export type PlatformAlertsListSourceKind =
-    (typeof PlatformAlertsListSourceKind)[keyof typeof PlatformAlertsListSourceKind]
+/**
+ * * `logs` - Logs
+ * * `insight` - Insight
+ * * `warehouse_source` - Warehouse source
+ * * `warehouse_destination` - Warehouse destination
+ * * `metrics` - Metrics
+ * * `traces` - Traces
+ * * `error_tracking` - Error tracking
+ */
+export type PlatformAlertsListSourceKindItem =
+    (typeof PlatformAlertsListSourceKindItem)[keyof typeof PlatformAlertsListSourceKindItem]
 
-export const PlatformAlertsListSourceKind = {
+export const PlatformAlertsListSourceKindItem = {
     Logs: 'logs',
     Insight: 'insight',
     WarehouseSource: 'warehouse_source',
