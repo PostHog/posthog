@@ -75,8 +75,13 @@ Find your API key under **Integrations > Enrichment > Data Import API** in Sprig
         return {
             "401 Client Error: Unauthorized for url: https://api.sprig.com": "Your Sprig API key is invalid or has been revoked. Create a new API key in Sprig under Integrations > Enrichment > Data Import API, then reconnect.",
             "403 Client Error: Forbidden for url: https://api.sprig.com": "Your Sprig API key does not have permission to read this data. Check the key's environment/permissions in Sprig, then reconnect.",
-            # The REST client refuses a 3xx so the key stays on the API host. A retry gets the same redirect.
-            "Unexpected redirect (": "Sprig redirected the API request away from its API host, so this table cannot sync. Check that your API key is valid in Sprig under Integrations > Enrichment > Data Import API. If this keeps happening, contact Sprig support.",
+        }
+
+    def get_retry_exhausted_errors(self) -> dict[str, str]:
+        # The REST client refuses every 3xx. That stays retryable (#101797): it is a vendor edge
+        # condition the customer cannot fix, so it must not disable the schema.
+        return {
+            "Unexpected redirect (": "Sprig answered the API request with a redirect. PostHog does not follow redirects, so your API key is only sent to Sprig's API host. This is usually temporary, and the next scheduled sync will try again. If it keeps happening, contact Sprig support.",
         }
 
     def get_canonical_descriptions(self) -> CanonicalDescriptions:

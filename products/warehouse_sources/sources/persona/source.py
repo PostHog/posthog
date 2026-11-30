@@ -100,8 +100,13 @@ Sandbox and production environments use separate API keys — use the one for th
             "401 Client Error: Unauthorized for url: https://api.withpersona.com": "Your Persona API key is invalid or has been revoked. Create a new API key in your Persona dashboard, then reconnect.",
             "Persona API not enabled for this account": "Persona has not enabled this API for your account, so this table cannot sync. Your API key is fine. Ask Persona to enable the API, then turn this table's sync back on.",
             "403 Client Error: Forbidden for url: https://api.withpersona.com": "Your Persona API key is missing the read permissions needed to sync this data. Grant the required access in your Persona dashboard, then reconnect.",
-            # `_refuse_redirect` keeps the key on the API host. A retry gets the same redirect.
-            "Persona redirected the API request to": "Persona redirected the API request away from its API host, so this table cannot sync. Check that your API key is valid and has API access in your Persona dashboard. If this keeps happening, contact Persona support.",
+        }
+
+    def get_retry_exhausted_errors(self) -> dict[str, str]:
+        # A refused redirect stays retryable (#101797): it is a vendor edge condition the customer
+        # cannot fix, so it must not disable the schema. This only replaces the raw error text.
+        return {
+            "Persona redirected the API request to": "Persona answered the API request with a redirect. PostHog does not follow redirects, so your API key is only sent to Persona's API host. This is usually temporary, and the next scheduled sync will try again. If it keeps happening, contact Persona support.",
         }
 
     def get_schemas(

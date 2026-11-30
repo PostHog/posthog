@@ -296,14 +296,17 @@ class TestRedirectsRefused:
         assert [request.origin for request in result.requests] == [SPRIG_API_BASE_URL]
         assert result.requests[0].headers["authorization"] == "Bearer key"
 
-        # A retry gets the same redirect, so the sync must fail with guidance.
-        non_retryable_errors = SprigSource().get_non_retryable_errors()
+        # A redirect is a vendor edge condition, so it must not disable the schema. Once retries run
+        # out, the job shows the redirect copy instead of the raw error.
+        source = SprigSource()
+        assert not error_message_matches(str(result.raised), source.get_non_retryable_errors())
+        retry_exhausted_errors = source.get_retry_exhausted_errors()
         matches = [
             message
-            for pattern, message in non_retryable_errors.items()
+            for pattern, message in retry_exhausted_errors.items()
             if error_message_matches(str(result.raised), [pattern])
         ]
-        assert matches == [non_retryable_errors["Unexpected redirect ("]]
+        assert matches == [retry_exhausted_errors["Unexpected redirect ("]]
 
     def test_validate_credentials_refuses_redirect_instead_of_reporting_a_valid_key(self) -> None:
         script = [
