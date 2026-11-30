@@ -755,17 +755,20 @@ class TestGetRowsOriginInspector:
         start: int | None = None,
         family: str = "origins",
         group_by: str = "host",
+        metrics: tuple[str, ...] = (),
     ) -> str:
         params: dict[str, Any] = {
             "downsample": "day",
             "group_by": group_by,
             "limit": INSPECTOR_PAGE_LIMIT,
         }
+        if metrics:
+            params["metric"] = ",".join(metrics)
         if start is not None:
             params["start"] = start
         if cursor is not None:
             params["cursor"] = cursor
-        return _build_url(f"{FASTLY_BASE_URL}/metrics/{family}/services/{service_id}", params)
+        return unquote(_build_url(f"{FASTLY_BASE_URL}/metrics/{family}/services/{service_id}", params))
 
     @parameterized.expand([("forbidden", 403), ("not_found", 404)])
     def test_service_without_the_origin_inspector_upgrade_is_skipped(self, _name: str, status_code: int) -> None:
@@ -800,9 +803,10 @@ class TestGetRowsOriginInspector:
     def test_incremental_run_sends_the_watermark_as_start(
         self, _name: str, endpoint: str, family: str, group_by: str
     ) -> None:
+        metrics = FASTLY_ENDPOINTS[endpoint].metrics
         pages = {
             f"{FASTLY_BASE_URL}/service?per_page=100": ([{"id": "S1"}], None),
-            self._url("S1", start=1_700_000_000, family=family, group_by=group_by): {
+            self._url("S1", start=1_700_000_000, family=family, group_by=group_by, metrics=metrics): {
                 "meta": {"start": "2026-09-01T00:00:00Z", "downsample": "day"},
                 "data": [{"dimensions": {group_by: "a"}, "values": [{"responses": 1}]}],
             },

@@ -81,8 +81,9 @@ class FastlyEndpointConfig:
     # Empty means the endpoint has no server-side timestamp filter, so it is full refresh only.
     incremental_fields: list[IncrementalField] = field(default_factory=list)
     incremental_lookback_seconds: int | None = None
-    # "inspector" only: the dimension each timeseries is grouped by.
+    # "inspector" only: the dimension each timeseries is grouped by, and the metrics to request.
     group_by: str | None = None
+    metrics: tuple[str, ...] = ()
 
 
 # Version-scoped resource paths carry `{service_id}` and `{version}` placeholders that the
@@ -189,6 +190,28 @@ FASTLY_ENDPOINTS: dict[str, FastlyEndpointConfig] = {
         path="/metrics/domains/services/{service_id}",
         kind="inspector",
         group_by="domain",
+        # Without `metric`, Domain Inspector returns only `edge_requests`.
+        metrics=(
+            "requests",
+            "edge_requests",
+            "edge_hit_requests",
+            "edge_miss_requests",
+            "edge_hit_ratio",
+            "edge_resp_header_bytes",
+            "edge_resp_body_bytes",
+            "resp_header_bytes",
+            "resp_body_bytes",
+            "bandwidth",
+            "origin_fetches",
+            "origin_fetch_resp_header_bytes",
+            "origin_fetch_resp_body_bytes",
+            "origin_offload",
+            "status_1xx",
+            "status_2xx",
+            "status_3xx",
+            "status_4xx",
+            "status_5xx",
+        ),
         partition_key="start_time",
         primary_keys=["service_id", "domain", "start_time"],
         incremental_fields=_BUCKET_START_INCREMENTAL_FIELDS,

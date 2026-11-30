@@ -586,6 +586,8 @@ def _get_inspector_rows(
         "group_by": config.group_by,
         "limit": INSPECTOR_PAGE_LIMIT,
     }
+    if config.metrics:
+        params["metric"] = ",".join(config.metrics)
     if incremental_start is not None:
         params["start"] = incremental_start
 
@@ -597,7 +599,7 @@ def _get_inspector_rows(
             page_params = {**params, "cursor": cursor} if cursor else params
             response = _fetch_optional(
                 session,
-                _build_url(url_base, page_params),
+                _build_url(url_base, page_params, safe=","),
                 headers,
                 logger,
                 INSPECTOR_UNAVAILABLE_STATUSES,
