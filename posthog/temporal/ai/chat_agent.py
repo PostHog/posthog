@@ -317,6 +317,7 @@ async def _process_chat_agent_activity(inputs: ChatAgentWorkflowInputs) -> ChatA
                 is_agent_billable=inputs.is_agent_billable,
                 is_impersonated=inputs.is_impersonated,
                 resume_payload=None,
+                credential_denied_scopes=inputs.credential_denied_scopes,
             )
 
             return queued_inputs, queued_message
