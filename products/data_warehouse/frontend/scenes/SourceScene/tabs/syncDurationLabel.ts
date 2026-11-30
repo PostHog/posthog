@@ -1,21 +1,17 @@
-import { Dayjs, dayjs } from 'lib/dayjs'
+import { dayjs } from 'lib/dayjs'
 import { humanFriendlyDuration } from 'lib/utils/durations'
 
-import { ExternalDataJobStatus } from '~/types'
+import type { ExternalDataJobSerializersApi } from 'products/warehouse_sources/frontend/generated/api.schemas'
 
-import { ExternalDataJobSerializersApi } from 'products/warehouse_sources/frontend/generated/api.schemas'
-
-/** Duration text for a sync run, or null when the run has no end time and is not running. */
+/** Duration text for a finished sync run, or null when the run has no end time yet. */
 export function syncDurationLabel(
-    job: Pick<ExternalDataJobSerializersApi, 'status' | 'created_at' | 'finished_at'>,
-    now: Dayjs = dayjs()
+    job: Pick<ExternalDataJobSerializersApi, 'created_at' | 'finished_at'>
 ): string | null {
-    const startedAt = dayjs(job.created_at)
-    const endedAt = job.finished_at ? dayjs(job.finished_at) : job.status === ExternalDataJobStatus.Running ? now : null
-    if (!endedAt) {
+    // The jobs poll refreshes only the newest jobs, so an older run can stay "Running" here after
+    // it ends. A live elapsed time for that run would keep growing, so unfinished runs show none.
+    if (!job.finished_at) {
         return null
     }
-    const seconds = Math.max(0, endedAt.diff(startedAt, 'millisecond') / 1000)
-    const duration = humanFriendlyDuration(seconds, { maxUnits: 2 })
-    return job.finished_at ? duration : `${duration} so far`
+    const seconds = Math.max(0, dayjs(job.finished_at).diff(dayjs(job.created_at), 'millisecond') / 1000)
+    return humanFriendlyDuration(seconds, { maxUnits: 2 })
 }
