@@ -1,5 +1,5 @@
-# Depot mirror of .github/actions/setup-sqlx-cli. Only the cache restore differs. It sets
-# timeout-minutes, which GitHub Actions rejects in a composite step.
+# Depot mirror of .github/actions/setup-sqlx-cli. The cache restore sets timeout-minutes, which
+# GitHub Actions rejects in a composite step, and `depot ci run` (event `api`) never saves the cache.
 name: Setup sqlx-cli
 description: |
     Installs sqlx-cli and adds it to PATH.

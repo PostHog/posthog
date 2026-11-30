@@ -1,5 +1,9 @@
 """Keeps the Depot CI mirrors of the local actions in sync with their canonical copies.
 
+A mirror equals its canonical action plus the delta recorded in `.depot/mirror-deltas/<name>.diff`,
+or equals it exactly when no delta is recorded. A canonical change that skips the mirror changes the
+delta, so the check fails until the change is ported or the new delta is recorded with `--record`.
+
 `.github/workflows/ci-depot-action-mirrors.yml` runs this file with the runner's python3 before any
 dependency install, and `hogli ci:preflight` imports it, so it must stay standard library only.
 """
@@ -8,25 +12,44 @@ from __future__ import annotations
 
 import re
 import sys
-import subprocess
+import difflib
 from pathlib import Path
 
-# These mirrors carry intentional deltas that each mirror's header documents.
-# Every other mirror stays byte-identical to its canonical action.
-DELTA_MIRRORS = frozenset({"commit-snapshots", "pnpm-install", "setup-pnpm", "setup-python-cached", "setup-sqlx-cli"})
+REPO_ROOT = Path(__file__).resolve().parents[3]
+DELTAS_DIR = ".depot/mirror-deltas"
+RECORD_COMMAND = "python3 tools/hogli-commands/hogli_commands/depot_mirrors.py --record"
 # Depot resolves both `./.github/actions/<name>` and `./.depot/actions/<name>` from .depot/actions/<name>.
 LOCAL_ACTION_USE = re.compile(r"""uses:\s*['"]?\./\.(?:github|depot)/actions/([A-Za-z0-9_.-]+)""")
+HUNK_HEADER = re.compile(r"^@@ .* @@$")
 
 
 def used_mirrors(root: Path) -> set[str]:
     return {name for path in (root / ".depot").rglob("*.y*ml") for name in LOCAL_ACTION_USE.findall(path.read_text())}
 
 
-def _file_bytes(directory: Path) -> dict[Path, bytes]:
-    return {path.relative_to(directory): path.read_bytes() for path in directory.rglob("*") if path.is_file()}
+def _file_texts(directory: Path) -> dict[str, str]:
+    return {path.relative_to(directory).as_posix(): path.read_text() for path in directory.rglob("*") if path.is_file()}
 
 
-def mirror_violations(root: Path, changed: set[str]) -> list[str]:
+def mirror_delta(root: Path, name: str) -> str:
+    """The mirror's diff from its canonical action, without line numbers so a change ported to both leaves it unchanged."""
+    canonical = _file_texts(root / ".github/actions" / name)
+    mirror = _file_texts(root / ".depot/actions" / name)
+    lines: list[str] = []
+    for path in sorted(canonical.keys() | mirror.keys()):
+        diff = difflib.unified_diff(
+            canonical.get(path, "").splitlines(),
+            mirror.get(path, "").splitlines(),
+            f".github/actions/{name}/{path}",
+            f".depot/actions/{name}/{path}",
+            n=0,
+            lineterm="",
+        )
+        lines.extend("@@" if HUNK_HEADER.match(line) else line for line in diff)
+    return "".join(f"{line}\n" for line in lines)
+
+
+def mirror_violations(root: Path) -> list[str]:
     violations: list[str] = []
     for name in sorted(used_mirrors(root)):
         canonical = f".github/actions/{name}/"
@@ -34,20 +57,32 @@ def mirror_violations(root: Path, changed: set[str]) -> list[str]:
         if not (root / mirror).is_dir():
             violations.append(f"A Depot file uses the {name} action, but {mirror} does not exist.")
             continue
-        violations.extend(
-            f"{path} changed without a matching update to {mirror}{path.removeprefix(canonical)}."
-            for path in sorted(changed)
-            if path.startswith(canonical) and mirror + path.removeprefix(canonical) not in changed
-        )
-        if name not in DELTA_MIRRORS and _file_bytes(root / canonical) != _file_bytes(root / mirror):
-            violations.append(f"{mirror} differs from its canonical copy {canonical}.")
+        recorded = root / DELTAS_DIR / f"{name}.diff"
+        expected = recorded.read_text() if recorded.is_file() else ""
+        if mirror_delta(root, name) != expected:
+            delta = f"by more than {DELTAS_DIR}/{name}.diff" if expected else "and has no recorded delta"
+            violations.append(
+                f"{mirror} differs from {canonical} {delta}. Port the change to both copies, "
+                f"or run `{RECORD_COMMAND}` if the difference is intended."
+            )
     return violations
 
 
-def main(base_sha: str) -> int:
-    diff = subprocess.run(["git", "diff", "--name-only", base_sha, "HEAD"], check=True, capture_output=True, text=True)
-    changed = set(diff.stdout.splitlines())
-    violations = mirror_violations(Path.cwd(), changed)
+def record_deltas(root: Path) -> None:
+    deltas_dir = root / DELTAS_DIR
+    deltas_dir.mkdir(exist_ok=True)
+    for stale in deltas_dir.glob("*.diff"):
+        stale.unlink()
+    for name in used_mirrors(root):
+        if delta := mirror_delta(root, name):
+            (deltas_dir / f"{name}.diff").write_text(delta)
+
+
+def main(args: list[str]) -> int:
+    if args == ["--record"]:
+        record_deltas(REPO_ROOT)
+        return 0
+    violations = mirror_violations(REPO_ROOT)
     sys.stdout.writelines(f"::error::{violation}\n" for violation in violations)
     if not violations:
         sys.stdout.write("The Depot action mirrors are in sync.\n")
@@ -55,4 +90,4 @@ def main(base_sha: str) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1]))
+    sys.exit(main(sys.argv[1:]))

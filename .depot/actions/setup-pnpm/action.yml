@@ -1,3 +1,6 @@
+# Depot mirror of .github/actions/setup-pnpm. The node-gyp permission fix tolerates a missing file,
+# the Node tool cache restore sets timeout-minutes, which GitHub Actions rejects in a composite step,
+# and `depot ci run` (event `api`) never saves the cache.
 name: Set up pnpm and Node
 description: |
     Puts pnpm and the `.nvmrc` Node on PATH. Installs nothing.

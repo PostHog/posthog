@@ -1,0 +1,39 @@
+--- .github/actions/commit-snapshots/action.yml
++++ .depot/actions/commit-snapshots/action.yml
+@@
++# Depot mirror of .github/actions/commit-snapshots. Only the CI report steps differ. On Depot CI
++# github.token is the Depot Code Access token that every Depot job shares, and it must not write,
++# so the section posts with inputs.ci-report-token. An empty token skips the section, because an
++# empty GITHUB_TOKEN leaves the ambient one in place. A checkout whose update-ci-report.mjs does
++# not adopt tests-posthog[bot] comments skips it too, because it would add a comment per write.
+@@
++    ci-report-token:
++        description: 'GitHub token that posts the CI report section; empty skips the section'
++        required: false
++        default: ''
+@@
+-          if: steps.verify.outputs.branch-advanced == 'true'
+-          shell: bash
+-          env:
+-              GITHUB_TOKEN: ${{ github.token }}
++          if: steps.verify.outputs.branch-advanced == 'true' && inputs.ci-report-token != ''
++          shell: bash
++          env:
++              GITHUB_TOKEN: ${{ inputs.ci-report-token }}
+@@
++              grep -qF 'tests-posthog[bot]' frontend/bin/ci-report/update-ci-report.mjs || { echo "Skipping snapshot section: this checkout predates Depot CI authorship"; exit 0; }
+@@
+-          if: steps.commit.outputs.committed == 'true'
+-          shell: bash
+-          env:
+-              # Deliberately the workflow token, NOT inputs.github-token (an app token):
+-              # the report engine only recognizes comments authored by github-actions[bot],
+-              # so a section posted under an app identity would be invisible to its own
+-              # verify pass and spawn duplicate report comments.
+-              GITHUB_TOKEN: ${{ github.token }}
++          if: steps.commit.outputs.committed == 'true' && inputs.ci-report-token != ''
++          shell: bash
++          env:
++              GITHUB_TOKEN: ${{ inputs.ci-report-token }}
+@@
++              grep -qF 'tests-posthog[bot]' frontend/bin/ci-report/update-ci-report.mjs || { echo "Skipping snapshot section: this checkout predates Depot CI authorship"; exit 0; }

@@ -987,7 +987,7 @@ def ci_preflight(
         click.echo(f"       {depth_detail}")
 
     if depot_mirrors_triggered:
-        violations = mirror_violations(REPO_ROOT, set(files))
+        violations = mirror_violations(REPO_ROOT)
         drift_status: Status = "fail" if violations else "pass"
         drift_detail = " · ".join(violations[:3]) if violations else "depot mirrors in sync"
         failures += drift_status == "fail"
