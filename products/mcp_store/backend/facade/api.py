@@ -84,8 +84,8 @@ from products.mcp_store.backend.tools import (
     resync_installation_tools,
 )
 
-# Re-exported for the presentation layer ("presentation must use facade"
-# import-linter contract): the single MCP URL policy entry point — shared SSRF
+# Re-exported for the presentation layer (hoglint's `presentation-uses-facade`
+# rule): the single MCP URL policy entry point — shared SSRF
 # validation, overridden only by the exact team-scoped internal allowlist.
 from products.mcp_store.backend.url_policy import check_mcp_url_policy as check_mcp_url_policy
 
@@ -325,7 +325,7 @@ def _mounts_for_agent_run(
     rows = (
         MCPServiceAccountServerAccess.objects.for_team(team_id)
         .filter(service_account=agent_account)
-        .filter(reachable_agent_grants(team_id, credential_owner_id))
+        .filter(reachable_agent_grants(team_id, credential_owner_id, service_account_id=agent_account.id))
         .select_related(
             "gateway_server",
             "installation__template",
@@ -490,6 +490,14 @@ def slack_mcp_user_scopes(team_id: int, user_id: int | None) -> tuple[str, ...]:
     nothing the server may not read. Empty when the team cannot use the Slack MCP."""
     template = _connectable_slack_template(team_id, user_id)
     return tuple(template.oauth_scope_allowlist or ()) if template is not None else ()
+
+
+def has_slack_mcp_connected(team_id: int, user_id: int) -> bool:
+    """Whether the member's tasks mount a working Slack MCP, so an agent can read Slack with the member's access."""
+    ready_ids = [installation.id for installation in get_active_installations(team_id, user_id)]
+    if not ready_ids:
+        return False
+    return MCPServerInstallation.objects.filter(team_id=team_id, id__in=ready_ids, url=SLACK_MCP_URL).exists()
 
 
 # The token keys of an installation that holds its own token. A linked installation has none of them.
@@ -876,7 +884,7 @@ def resolve_agent_gateway_server_ids(
     reachable_server_ids = set(
         MCPServiceAccountServerAccess.objects.for_team(team_id)
         .filter(service_account=account, gateway_server__is_team_enabled=True)
-        .filter(reachable_agent_grants(team_id, credential_owner_id))
+        .filter(reachable_agent_grants(team_id, credential_owner_id, service_account_id=account.id))
         .values_list("gateway_server_id", flat=True)
     )
     reachable = {str(server_id) for server_id in reachable_server_ids}
