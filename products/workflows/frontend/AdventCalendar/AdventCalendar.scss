@@ -37,10 +37,16 @@
     justify-content: center;
     font-size: 1.5rem;
     font-weight: 700;
+    color: var(--advent-door-color);
     background: var(--color-bg-surface-primary);
+    border-color: var(--advent-door-color);
     border-style: solid;
     border-width: 2px;
     border-radius: 0.75rem;
+}
+
+.AdventCard__door--locked {
+    color: var(--color-text-tertiary);
 }
 
 .AdventCard__fade {

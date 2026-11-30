@@ -3,7 +3,7 @@ import { ReactNode, RefObject } from 'react'
 
 import { adventCalendarLogic } from '../adventCalendarLogic'
 import { AdventCardFace, AdventDoorCard } from '../AdventDoorCard'
-import { AdventDoor, adventDayColor } from '../adventGraph'
+import { AdventDoor } from '../adventGraph'
 import { useAdventCard } from '../useAdventCard'
 import { ADVENT_FLOW_DOOR, AdventFlowLayout, AdventFlowNode } from './adventFlowLayout'
 import { useAdventCardFocus } from './useAdventCardFocus'
@@ -30,7 +30,6 @@ function faceOf(node: AdventFlowNode, zoom: number, rectOnStage: AdventFlowViewp
         top: y,
         size: width,
         zoom: (zoom * ADVENT_FLOW_DOOR.width) / FACE_DOOR_SIZE,
-        tint: node.door ? adventDayColor(node.door.day) : undefined,
     }
 }
 

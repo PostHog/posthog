@@ -1,9 +1,9 @@
 import { CSSProperties } from 'react'
 
-import { IconLock } from '@posthog/icons'
+import { cn } from 'lib/utils/css-classes'
 
 import { ADVENT_LAST_DAY } from './adventContent'
-import { ADVENT_DOOR_SIZE, AdventDoor, adventDoorColor } from './adventGraph'
+import { ADVENT_DOOR_SIZE, AdventDoor, adventDoorColorStyle } from './adventGraph'
 import { AdventPresent } from './AdventPresent'
 import { AdventRewardArt } from './AdventRewardArt'
 
@@ -12,13 +12,11 @@ export interface AdventDoorFaceProps {
     size: number
     zoom: number
     style?: CSSProperties
-    tint?: string
     tabIndex?: number
     onClick: () => void
 }
 
-export function AdventDoorFace({ door, size, zoom, style, tint, tabIndex, onClick }: AdventDoorFaceProps): JSX.Element {
-    const color = tint ?? adventDoorColor(door)
+export function AdventDoorFace({ door, size, zoom, style, tabIndex, onClick }: AdventDoorFaceProps): JSX.Element {
     return (
         <button
             type="button"
@@ -34,17 +32,15 @@ export function AdventDoorFace({ door, size, zoom, style, tint, tabIndex, onClic
                 <AdventPresent className="size-full" />
             ) : (
                 <span
-                    className="AdventCard__door"
+                    className={cn('AdventCard__door', door.status === 'locked' && 'AdventCard__door--locked')}
                     style={{
                         width: ADVENT_DOOR_SIZE,
                         height: ADVENT_DOOR_SIZE,
                         transform: `scale(${zoom})`,
-                        borderColor: color,
-                        color: tint || door.status === 'ready' ? color : 'var(--color-text-tertiary)',
+                        ...adventDoorColorStyle(door),
                     }}
                 >
                     {door.day}
-                    {door.status === 'locked' && !tint && <IconLock className="absolute right-1 top-1 text-sm" />}
                 </span>
             )}
         </button>

@@ -71,6 +71,10 @@ export function adventDoorColor(door: AdventDoor): string {
     return door.status === 'locked' ? 'var(--border-bold)' : adventDayColor(door.day)
 }
 
+export function adventDoorColorStyle(door: AdventDoor): Record<'--advent-door-color', string> {
+    return { '--advent-door-color': adventDoorColor(door) }
+}
+
 const DAYS = Array.from({ length: ADVENT_LAST_DAY }, (_, index) => index + 1)
 
 const TRAIL_COLUMNS = 8
