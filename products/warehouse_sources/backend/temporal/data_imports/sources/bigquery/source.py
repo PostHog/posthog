@@ -496,11 +496,11 @@ class BigQuerySource(SQLSource[BigQuerySourceConfig]):
             # project that hasn't been deleted.", which the table/dataset "Not found" keys don't cover, so
             # it slips through and retries forever. Retrying can't conjure a missing project; the user
             # must fix the project reference. Matched on the stable guidance wording rather than the
-            # volatile project id that appears earlier in the message. Shares its core wording with
-            # `classify_bigquery_validation_error`, which raises the same `NotFound` from the connection
-            # check's `list_tables` call, so the two stay in lockstep; this path appends the
-            # reconnect instruction every other non-retryable sync message ends with, which the
-            # validation wizard (no established source yet) doesn't need.
+            # volatile project id that appears earlier in the message. The connection check's
+            # `list_tables` call raises the same `NotFound`, which `classify_bigquery_validation_error`
+            # maps to the shared `BIGQUERY_PROJECT_NOT_FOUND_ERROR` constant; this sync-path entry
+            # appends a reconnect step, which the validation wizard (no established source yet)
+            # doesn't need.
             "Make sure it references valid GCP project": BIGQUERY_PROJECT_NOT_FOUND_ERROR
             + " Then reconnect the source.",
             # Raised as a 403 Forbidden by `bq_client.get_table(...)` in `_build_source_response` (and

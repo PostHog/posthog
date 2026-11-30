@@ -180,13 +180,15 @@ BIGQUERY_DATASET_NOT_FOUND_ERROR = (
 
 # User-facing message for a missing or deleted GCP project, surfaced by google-api-core as "...
 # Project <id> is not found. Make sure it references valid GCP project that hasn't been deleted.".
-# Raised below and matched in `BigQuerySource.get_non_retryable_errors`, so it must stay free of
-# volatile data (the project id).
+# Returned by `classify_bigquery_validation_error` below, and reused as the value
+# `BigQuerySource.get_non_retryable_errors` maps the same vendor substring to on the sync path.
+# Must stay free of volatile data (the project id), and must read correctly for both auth types
+# (a key file's project_id, or a Google Cloud service account connection's project).
 BIGQUERY_PROJECT_NOT_FOUND_ERROR = (
     "BigQuery couldn't find the Google Cloud project this source references. It may have been "
-    "deleted, or the Project ID in your service account key file (or the configured dataset "
-    "project) may be incorrect. Verify the project exists in Google Cloud and correct the "
-    "project details in your source configuration."
+    "deleted, or the project ID from your service account key file or Google Cloud service "
+    "account connection (or the configured dataset project) may be incorrect. Verify the "
+    "project exists in Google Cloud and correct the project details in your source configuration."
 )
 
 # User-facing message for a syntactically invalid project/dataset ID (e.g. a value carrying
