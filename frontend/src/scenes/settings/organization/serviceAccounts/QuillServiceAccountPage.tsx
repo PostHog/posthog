@@ -58,31 +58,31 @@ export function QuillServiceAccountPage(props: ServiceAccountLogicProps): JSX.El
                 ),
             },
             {
-                id: 'access',
-                header: 'Access',
+                id: 'scopes',
+                header: 'Scopes',
                 cell: ({ row: { original: key } }) => (
-                    <div className="flex flex-col gap-2">
-                        <QuillTagList
-                            tags={[...key.scopes].sort(
-                                (a, b) => Number(b.endsWith(':write')) - Number(a.endsWith(':write'))
-                            )}
-                        />
-                        <Text size="xs" variant="muted">
-                            {key.scoped_organizations?.length &&
-                            !key.scoped_organizations.includes(props.organizationId)
-                                ? 'No access to this organization'
-                                : key.scoped_teams?.length
-                                  ? key.scoped_teams
-                                        .map(
-                                            (id) =>
-                                                currentOrganization?.teams.find((team) => team.id === id)?.name ??
-                                                `Project ${id}`
-                                        )
-                                        .join(', ')
-                                  : 'All projects the account can access'}
-                        </Text>
-                    </div>
+                    <QuillTagList
+                        tags={[...key.scopes].sort(
+                            (a, b) => Number(b.endsWith(':write')) - Number(a.endsWith(':write'))
+                        )}
+                    />
                 ),
+            },
+            {
+                id: 'project_access',
+                header: 'Project access',
+                cell: ({ row: { original: key } }) =>
+                    key.scoped_organizations?.length && !key.scoped_organizations.includes(props.organizationId)
+                        ? 'No access to this organization'
+                        : key.scoped_teams?.length
+                          ? key.scoped_teams
+                                .map(
+                                    (id) =>
+                                        currentOrganization?.teams.find((team) => team.id === id)?.name ??
+                                        `Project ${id}`
+                                )
+                                .join(', ')
+                          : 'No project restrictions',
             },
             {
                 accessorKey: 'last_used_at',

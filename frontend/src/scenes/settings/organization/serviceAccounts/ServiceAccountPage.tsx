@@ -110,33 +110,34 @@ export function ServiceAccountPage(props: ServiceAccountLogicProps): JSX.Element
                                         ),
                                     },
                                     {
-                                        title: 'Access',
+                                        title: 'Scopes',
                                         key: 'scopes',
                                         render: (_, key) => (
-                                            <div className="flex flex-col gap-2">
-                                                <TagList
-                                                    tags={[...key.scopes].sort(
-                                                        (a, b) =>
-                                                            Number(b.endsWith(':write')) - Number(a.endsWith(':write'))
-                                                    )}
-                                                />
-                                                <span className="text-muted text-xs">
-                                                    {key.scoped_organizations?.length &&
-                                                    !key.scoped_organizations.includes(props.organizationId)
-                                                        ? 'No access to this organization'
-                                                        : key.scoped_teams?.length
-                                                          ? key.scoped_teams
-                                                                .map(
-                                                                    (id) =>
-                                                                        currentOrganization?.teams.find(
-                                                                            (team) => team.id === id
-                                                                        )?.name ?? `Project ${id}`
-                                                                )
-                                                                .join(', ')
-                                                          : 'All projects the account can access'}
-                                                </span>
-                                            </div>
+                                            <TagList
+                                                tags={[...key.scopes].sort(
+                                                    (a, b) =>
+                                                        Number(b.endsWith(':write')) - Number(a.endsWith(':write'))
+                                                )}
+                                            />
                                         ),
+                                    },
+                                    {
+                                        title: 'Project access',
+                                        key: 'project_access',
+                                        render: (_, key) =>
+                                            key.scoped_organizations?.length &&
+                                            !key.scoped_organizations.includes(props.organizationId)
+                                                ? 'No access to this organization'
+                                                : key.scoped_teams?.length
+                                                  ? key.scoped_teams
+                                                        .map(
+                                                            (id) =>
+                                                                currentOrganization?.teams.find(
+                                                                    (team) => team.id === id
+                                                                )?.name ?? `Project ${id}`
+                                                        )
+                                                        .join(', ')
+                                                  : 'No project restrictions',
                                     },
                                     {
                                         title: 'Last used',
