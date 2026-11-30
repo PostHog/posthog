@@ -2284,6 +2284,7 @@ level:isolated	annotations	1
 level:isolated	apm	1
 level:isolated	authorization	1
 level:isolated	autoresearch	1
+level:isolated	batch_exports	1
 level:isolated	canvas	1
 level:isolated	commands	1
 level:isolated	cross_project_dashboards	1
@@ -2311,6 +2312,7 @@ level:isolated	security	1
 level:isolated	stamphog	1
 level:isolated	streamlit_apps	1
 level:isolated	subscriptions	1
+level:isolated	tasks	1
 level:isolated	today	1
 level:isolated	ui_customization	1
 level:isolated	uptime_monitoring	1
