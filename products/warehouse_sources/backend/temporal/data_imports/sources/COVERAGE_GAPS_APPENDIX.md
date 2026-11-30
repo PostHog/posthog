@@ -16353,10 +16353,10 @@ Diffed against: <https://help.xmatters.com/xmapi/index.html>
 - [x] `services (GET /api/xm/1/services)` — lookup resolving the service referenced by incidents and signals (high)
 - [x] `event user deliveries (GET /api/xm/1/events/{id}/user-deliveries)` — per-recipient delivery and response outcomes for each event (medium)
 - [x] `signals (GET /api/xm/1/signals)` — the raw inbound alerts that events are created from (medium)
-- [ ] `shift members (GET /api/xm/1/groups/{id}/shifts/{id}/members)` — who is rostered on each shift, with rotation order (medium)
-- [ ] `on-call summary (GET /api/xm/1/on-call-summary)` — aggregated on-call load per person and group (medium)
-- [ ] `forms (GET /api/xm/1/forms)` — lookup resolving the form id carried on events and scenarios (medium)
-- [ ] `changes (GET /api/xm/1/changes)` — Change Intelligence records, used to correlate deploys with incidents (medium)
+- [x] `shift members (GET /api/xm/1/groups/{id}/shifts/{id}/members)` — who is rostered on each shift, with rotation order (medium)
+- [x] `on-call summary (GET /api/xm/1/on-call-summary)` — aggregated on-call load per person and group (medium)
+- [x] `forms (GET /api/xm/1/forms)` — lookup resolving the form id carried on events and scenarios (medium)
+- [x] `changes (GET /api/xm/1/changes)` — Change Intelligence records, used to correlate deploys with incidents (medium)
 
 Note: Also unsynced but lower value: /service-dependencies, /event-suppressions, /temporary-absences, /subscriptions/{id}/subscribers, /people/{id}/group-memberships, /groups/{id}/supervisors, /device-types, /device-names, /conference-bridges. The audits and events endpoints are timeframe-based historical queries that need an explicit permission on the API user, which is worth flagging when implementing.
 

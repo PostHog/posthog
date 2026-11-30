@@ -183,15 +183,15 @@ describe('weekly engineering analytics digest', () => {
             assert.equal(overviewUrl.searchParams.get('repo'), 'PostHog/posthog')
             assert.match(blocks[0].text.text, /2026-09-28 to 2026-10-04 UTC/)
             assert.deepEqual(tableText(blocks), [
-                ['Depot spend', '$2,200', '$700', '+214.3%'],
+                ['Depot spend, list price', '$2,200', '$700', '+214.3%'],
                 ['└ runners', '$600', '$200', '+200.0%'],
                 ['└ Depot CI', '$1,200', '$300', '+300.0%'],
                 ['└ container builds', '$400', '$200', '+100.0%'],
-                ['$ / merged PR', '$13', '$7', '+82.0%'],
+                ['posthog CI $ / merged PR', '$13', '$7', '+82.0%'],
                 ['merged PRs', '100', '70', '+42.9%'],
                 ['ready→merge median', '1h', '2h', '-50.0%'],
             ])
-            assert.match(blocks[2].text.text, /\$50,000 of \$60,000 used through 2026-10-04/)
+            assert.match(blocks[2].text.text, /\$50,000 of \$60,000 of list-price credit used through 2026-10-04/)
             assert.match(
                 blocks[2].text.text,
                 /runs out around 2026-11-05, 56 days before the contract ends on 2027-01-01\.$/
@@ -225,7 +225,7 @@ describe('weekly engineering analytics digest', () => {
                 blocks.slice(3).map((block) => block.text.text),
                 expected
             )
-            assert.equal(tableText(blocks)[0][0], 'Depot spend')
+            assert.equal(tableText(blocks)[0][0], 'Depot spend, list price')
         })
     }
 
@@ -246,7 +246,7 @@ describe('weekly engineering analytics digest', () => {
     ]) {
         it(`posts spend without the contract sentence when ${name}`, async (t) => {
             const { blocks } = await runDigest(t, override)
-            assert.equal(tableText(blocks)[0][0], 'Depot spend')
+            assert.equal(tableText(blocks)[0][0], 'Depot spend, list price')
             assert.ok(blocks.every((block) => !block.text?.text.startsWith('Depot contract')))
         })
     }
