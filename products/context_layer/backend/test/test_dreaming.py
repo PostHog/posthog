@@ -1,6 +1,9 @@
+import os
+import uuid
 import asyncio
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from posthog.test.base import BaseTest
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -9,6 +12,17 @@ from django.test import SimpleTestCase
 from django.utils import timezone
 
 from parameterized import parameterized
+from temporalio import activity
+from temporalio.exceptions import ApplicationError
+from temporalio.testing import WorkflowEnvironment
+from temporalio.worker import UnsandboxedWorkflowRunner, Worker
+
+from posthog.slack.context_channels import (
+    SYNC_SLACK_CONTEXT_CHANNELS_ACTIVITY,
+    SlackContextChannel,
+    SlackContextChannelState,
+    SyncSlackContextChannelsInput,
+)
 
 from products.context_layer.backend.admin import ContextLayerConfigAdmin
 from products.context_layer.backend.models import ContextLayerConfig
@@ -209,3 +223,54 @@ class TestDreamingLane(BaseTest):
         config.refresh_from_db()
         assert config.dreaming_paused is False
         assert config.dream_failure_streak == dreaming.FAILURE_STREAK_PAUSE_THRESHOLD
+
+
+@pytest.mark.asyncio
+async def test_each_dream_gets_its_slack_channels_and_a_failed_read_still_dreams() -> None:
+    channel = SlackContextChannel(
+        team_id=7,
+        slack_workspace_id="T0123ABCD",
+        slack_channel_id="C0123ABCD",
+        name="replay",
+        purpose="Session replay work",
+        topic="",
+        owner_handles=("team-replay",),
+        state=SlackContextChannelState.ACTIVE,
+    )
+    dispatched: dict[str, tuple[SlackContextChannel, ...]] = {}
+
+    @activity.defn(name="fetch_dream_candidates")
+    async def fetch() -> list[str]:
+        return ["org-with-slack", "org-slack-down"]
+
+    @activity.defn(name=SYNC_SLACK_CONTEXT_CHANNELS_ACTIVITY)
+    async def read_slack(input: SyncSlackContextChannelsInput) -> list[SlackContextChannel]:
+        if input.organization_id == "org-slack-down":
+            raise ApplicationError("slack down", non_retryable=True)
+        return [channel]
+
+    @activity.defn(name="dispatch_dream_run")
+    async def dispatch(input: dreaming.DispatchDreamRunInput) -> dreaming.DispatchDreamRunOutput:
+        dispatched[input.organization_id] = input.slack_channels
+        return dreaming.DispatchDreamRunOutput(dispatched=True)
+
+    async with await WorkflowEnvironment.start_time_skipping(
+        test_server_existing_path=os.environ.get("TEMPORAL_TEST_SERVER_PATH")
+    ) as env:
+        task_queue = str(uuid.uuid4())
+        async with Worker(
+            env.client,
+            task_queue=task_queue,
+            workflows=[dreaming.ContextLayerDreamCoordinatorWorkflow],
+            activities=[fetch, read_slack, dispatch],
+            workflow_runner=UnsandboxedWorkflowRunner(),
+        ):
+            result = await env.client.execute_workflow(
+                dreaming.ContextLayerDreamCoordinatorWorkflow.run,
+                dreaming.DreamCoordinatorInput(),
+                id=f"context-layer-dream-coordinator-test-{uuid.uuid4()}",
+                task_queue=task_queue,
+            )
+
+    assert result.dispatched == 2
+    assert dispatched == {"org-with-slack": (channel,), "org-slack-down": ()}
