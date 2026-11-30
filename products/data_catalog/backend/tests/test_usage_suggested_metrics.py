@@ -88,6 +88,19 @@ class TestBuildSuggestedMetrics(SimpleTestCase):
             ("slice", False),
         ]
 
+    def test_stores_the_proposal_of_a_stored_measure_even_past_the_cut(self) -> None:
+        uncovered = [
+            _group("merged_a", complexity=3, draft_name="revenue", draft_definition=_EVENTS_SQL),
+            _group("merged_b", complexity=3, draft_name="revenue", draft_definition=_EVENTS_SQL),
+            _group("other", complexity=1),
+        ]
+        proposed = [_proposal("revenue", digests=["merged_a", "merged_b"])]
+
+        with patch.object(usage_suggested_metrics, "STORED_SUGGESTED_METRICS", 2):
+            rows = build_suggested_metrics(uncovered, proposed)
+
+        assert [row.key for row in rows] == ["merged_a", "merged_b", "proposal-revenue"]
+
     @parameterized.expand(
         [
             (

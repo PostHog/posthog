@@ -131,9 +131,18 @@ def build_suggested_metrics(
             candidate.row.key,
         )
     )
+    stored = candidates[:STORED_SUGGESTED_METRICS]
+    # A read shows a merged measure on its own only when the reader may not see its proposal. A proposal can
+    # rank below its measures, so each stored measure's proposal is stored too, even past the cut.
+    merged_names = {candidate.row.name for candidate in stored if not candidate.row.is_proposal and candidate.row.name}
+    stored += [
+        candidate
+        for candidate in candidates[STORED_SUGGESTED_METRICS:]
+        if candidate.row.is_proposal and candidate.row.name in merged_names
+    ]
     groups = {group.fingerprint_digest: group for group in uncovered}
     rows = []
-    for candidate in candidates[:STORED_SUGGESTED_METRICS]:
+    for candidate in stored:
         tables = (
             _proposal_tables(candidate.source, groups)
             if isinstance(candidate.source, ProposedMetric)
