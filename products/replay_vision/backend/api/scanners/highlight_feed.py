@@ -220,6 +220,24 @@ class HighlightFeedResponseSerializer(serializers.Serializer):
     as_of = serializers.DateTimeField(
         help_text="The time this feed ranks as of. Send it back with later pages.",
     )
+    highlight_count = serializers.IntegerField(
+        help_text=(
+            "How many items across every page carry a finding (`embedding_pick`), so a reader can be told how "
+            "many highlights the window holds. Padding rows are not counted."
+        ),
+    )
+    highlight_counts_by_scanner = serializers.DictField(
+        child=serializers.IntegerField(),
+        help_text="`highlight_count` split by scanner id. A scanner with no highlights is left out.",
+    )
+    observation_count = serializers.IntegerField(
+        allow_null=True,
+        help_text=(
+            "Succeeded observations in the window from the scanners the feed reads, highlighted or not, so the "
+            "highlights can be shown against everything that was scanned. Null on later pages, which repeat the "
+            "first page's window."
+        ),
+    )
 
 
 class HighlightFeedImpressionsSerializer(serializers.Serializer):
@@ -296,6 +314,9 @@ class HighlightFeedMixin(viewset_base.ScannerViewSetBase):
                 "results": results,
                 "has_more": page.has_more,
                 "as_of": as_of,
+                "highlight_count": sum(page.highlight_counts_by_scanner.values()),
+                "highlight_counts_by_scanner": page.highlight_counts_by_scanner,
+                "observation_count": page.observation_count,
             }
         )
 

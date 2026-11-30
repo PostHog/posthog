@@ -1,6 +1,6 @@
 """Assembling one page of the Highlights feed: the window, the scanners it reads, its picks and filler, and the re-fetched rows."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
@@ -44,6 +44,9 @@ HIGHLIGHT_FEED_MAX_WINDOW_DAYS = 90
 # The most picks one load ranks, and the furthest `offset` may reach.
 HIGHLIGHT_FEED_CANDIDATE_CAP = 1000
 
+# The reason kind `rank_highlight_feed_by_embedding` gives a finding, as opposed to padding.
+EMBEDDING_PICK = "embedding_pick"
+
 
 @frozen
 class HighlightFeedBounds:
@@ -78,6 +81,9 @@ class HighlightFeedItem:
 class HighlightFeedPage:
     items: tuple[HighlightFeedItem, ...]
     has_more: bool
+    highlight_counts_by_scanner: Mapping[str, int]
+    # Null on later pages, which repeat the first page's window.
+    observation_count: int | None
 
 
 def resolve_feed_bounds(
@@ -184,6 +190,36 @@ def build_highlight_feed_page(query: HighlightFeedQuery) -> HighlightFeedPage:
         row["feed_impressions"] = impressions.get(row["id"], 0)
     ranked = rank_highlight_feed_by_embedding(candidate_rows)
     has_more = len(ranked) > page_end
+    scanner_by_observation = {row["id"]: row.get("scanner_id") for row in candidate_rows}
+    pick_ids = [entry.observation_id for entry in ranked if entry.reason["kind"] == EMBEDDING_PICK]
+    # The rank row can admit a pick its snapshot hides, so the counts take the same snapshot gate as the page rows.
+    readable_pick_ids = set(
+        accessible_observations(
+            query.access,
+            query.team_id,
+            ReplayObservation.objects.filter(team_id=query.team_id, id__in=pick_ids),
+        ).values_list("id", flat=True)
+    )
+    highlight_counts_by_scanner: dict[str, int] = {}
+    for entry in ranked:
+        if entry.reason["kind"] == EMBEDDING_PICK and entry.observation_id in readable_pick_ids:
+            scanner_key = str(scanner_by_observation[entry.observation_id])
+            highlight_counts_by_scanner[scanner_key] = highlight_counts_by_scanner.get(scanner_key, 0) + 1
+    # Counted on the first page only, because every later page covers the same window.
+    observation_count = None
+    if query.offset == 0:
+        observation_count = accessible_observations(
+            query.access,
+            query.team_id,
+            ReplayObservation.objects.filter(
+                team_id=query.team_id,
+                scanner_id__in=allowed_ids,
+                status=ObservationStatus.SUCCEEDED,
+                created_at__gte=query.bounds.date_from,
+                created_at__lte=query.bounds.window_end,
+                completed_at__lte=query.as_of,
+            ),
+        ).count()
     ranked = ranked[query.offset : page_end]
     reasons_by_id = {entry.observation_id: entry.reason for entry in ranked}
     rows = {
@@ -206,4 +242,9 @@ def build_highlight_feed_page(query: HighlightFeedQuery) -> HighlightFeedPage:
         for entry in ranked
         if entry.observation_id in rows
     )
-    return HighlightFeedPage(items=items, has_more=has_more)
+    return HighlightFeedPage(
+        items=items,
+        has_more=has_more,
+        highlight_counts_by_scanner=highlight_counts_by_scanner,
+        observation_count=observation_count,
+    )

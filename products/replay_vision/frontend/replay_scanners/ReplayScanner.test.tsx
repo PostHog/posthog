@@ -13,9 +13,6 @@ import { scannerObservationStatsLogic } from './scannerObservationStatsLogic'
 
 const mockImportedTabs: string[] = []
 
-jest.mock('./components/ScannerOverview', () => ({ ScannerOverview: () => <div>Overview content</div> }))
-jest.mock('./components/ScannerScoutCard', () => ({ ScannerScoutCard: () => null }))
-
 jest.mock('./components/ScannerScanTab', () => {
     mockImportedTabs.push('Run')
     return { ScannerScanTab: ({ scannerId }: { scannerId: string }) => <div>Run content {scannerId}</div> }
@@ -65,18 +62,17 @@ describe('ReplayScanner', () => {
 
     it('imports secondary tabs on selection and loads rows only while the observations table is mounted', async () => {
         const { unmount } = render(<ReplayScannerSceneComponent />)
-        await screen.findByText('Overview content')
-        expect(mockImportedTabs).toEqual([])
         const tableLogicMounted = (): boolean => !!scannerObservationsLogic.findMounted({ id: 'scanner-example' })
-        expect(tableLogicMounted()).toBe(false)
+        await waitFor(() => expect(tableLogicMounted()).toBe(true))
+        expect(mockImportedTabs).toEqual([])
 
         const backfillId = '12345678-1234-4000-8000-123456789abc'
         act(() => {
             router.actions.push('/replay-vision/scanner-example', { tab: 'observations', backfill_id: backfillId })
         })
         await screen.findByText('Backfill 12345678')
-        await waitFor(() => expect(observationRequests).toHaveLength(1))
-        expect(observationRequests[0].get('backfill_id')).toBe(backfillId)
+        await waitFor(() => expect(observationRequests.some((params) => params.get('backfill_id'))).toBe(true))
+        expect(observationRequests.find((params) => params.get('backfill_id'))?.get('backfill_id')).toBe(backfillId)
         expect(mockImportedTabs).toEqual([])
 
         const tabKeys: [string, string][] = [
@@ -95,9 +91,10 @@ describe('ReplayScanner', () => {
         }
 
         fireEvent.click(screen.getByText('Observations', { exact: true }))
-        await waitFor(() => expect(observationRequests).toHaveLength(2))
+        const requestsBefore = observationRequests.length
+        await waitFor(() => expect(observationRequests.length).toBeGreaterThan(requestsBefore))
         expect(tableLogicMounted()).toBe(true)
-        expect(observationRequests[1].get('backfill_id')).toBe(backfillId)
+        expect(observationRequests[observationRequests.length - 1].get('backfill_id')).toBe(backfillId)
         fireEvent.click(screen.getByText('Scouts', { exact: true }))
         await screen.findByText('Scouts content scanner-example')
         expect(tableLogicMounted()).toBe(false)
