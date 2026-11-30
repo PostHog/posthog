@@ -535,6 +535,44 @@ class TestAssistantQueryExecutor(NonAtomicBaseTest):
         self.assertEqual(mock_get_query_status.call_count, running_polls + 1)
         self.assertEqual([round(wait.args[0], 4) for wait in mock_sleep.await_args_list], expected_waits_s)
 
+    @parameterized.expand(
+        [("credential_lacks_tracing", {"tracing"}, True), ("credential_allows_tracing", set(), False)]
+    )
+    @patch("ee.hogai.context.insight.query_executor.process_query_dict")
+    @patch("ee.hogai.context.insight.query_executor.get_query_status")
+    async def test_joined_run_results_follow_the_readers_access(
+        self,
+        _name: str,
+        credential_denied: set[str],
+        refused: bool,
+        mock_get_query_status: Mock,
+        mock_process_query: Mock,
+    ) -> None:
+        from posthog.hogql.database.database import credential_denied_scopes
+
+        # The async run may be another principal's identical query, joined while in flight.
+        mock_process_query.return_value = {"query_status": {"id": "test-query-id", "complete": False}}
+        mock_get_query_status.return_value = Mock(
+            model_dump=lambda mode: {
+                "id": "test-query-id",
+                "complete": True,
+                "labels": ["read-scopes-recorded", "read-scope:tracing"],
+                "results": {"results": [{"data": [1], "label": "test", "days": ["2025-01-01"]}]},
+            }
+        )
+
+        with (
+            patch("ee.hogai.context.insight.query_executor.asyncio.sleep"),
+            credential_denied_scopes(credential_denied),
+        ):
+            if refused:
+                with self.assertRaises(MaxToolFatalError) as context:
+                    await self.query_runner.arun_and_format_query(AssistantTrendsQuery(series=[]))
+                self.assertIn("posthog.trace", str(context.exception))
+            else:
+                result, _ = await self.query_runner.arun_and_format_query(AssistantTrendsQuery(series=[]))
+                self.assertIn("Date|test", result)
+
     @patch("ee.hogai.context.insight.query_executor.process_query_dict")
     @patch("ee.hogai.context.insight.query_executor.get_query_status")
     async def test_async_query_polling_timeout(self, mock_get_query_status, mock_process_query):
