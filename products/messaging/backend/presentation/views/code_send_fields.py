@@ -49,7 +49,8 @@ CONTROL_CHARACTERS = re.compile(r"[\x00-\x1f\x7f]")
 
 ADDRESS_FIELDS = ("cc", "bcc")
 CODE_SEND_EXTRA_FIELDS = (*ADDRESS_FIELDS, "attachments", "headers")
-MAX_CUSTOM_HEADERS = 10
+# SES sends at most 15 headers, and PostHog adds up to 7 of its own.
+MAX_CUSTOM_HEADERS = 8
 # SES takes at most 870 characters per header value, and a non-ASCII value goes out RFC 2047 encoded at about
 # three times its UTF-8 size.
 MAX_HEADER_VALUE_LENGTH = 870

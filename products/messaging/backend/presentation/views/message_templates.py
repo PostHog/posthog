@@ -856,7 +856,7 @@ class SendEmailSerializer(TransactionalEmailMessageSerializer):
     headers = CustomHeadersField(
         required=False,
         allow_null=True,
-        help_text="Extra headers for the email your code rendered, as an object of name and value: up to 10 of "
+        help_text="Extra headers for the email your code rendered, as an object of name and value: up to 8 of "
         "`In-Reply-To`, `References`, `List-Unsubscribe`, `List-Unsubscribe-Post`, `List-Id` and your own `X-` "
         "headers. `X-PostHog-` and `X-SES-` are reserved. A header PostHog sets itself, such as the "
         "`List-Unsubscribe` of a marketing email, keeps PostHog's value.",

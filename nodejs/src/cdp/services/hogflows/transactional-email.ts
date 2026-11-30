@@ -142,7 +142,8 @@ const attachmentHeaderValue = (field: string, maxLength: number) => {
         .optional()
 }
 
-const MAX_CUSTOM_HEADERS = 10
+// SES sends at most 15 headers, and PostHog adds up to 7 of its own.
+const MAX_CUSTOM_HEADERS = 8
 const LIST_HEADERS: ReadonlySet<string> = new Set([
     'in-reply-to',
     'references',

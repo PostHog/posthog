@@ -4690,6 +4690,7 @@ describe('EmailService', () => {
             expect(headers['In-Reply-To']).toEqual('<parent@mail.example.com>')
             expect(headers['in-reply-to']).toBeUndefined()
             const names = Object.keys(headers)
+            expect(names.indexOf('X-PostHog-Tracking-Code')).toBeGreaterThanOrEqual(0)
             expect(names.indexOf('X-PostHog-Tracking-Code')).toBeLessThan(names.indexOf('X-Entity-Ref-ID'))
         })
 

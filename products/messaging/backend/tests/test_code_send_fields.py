@@ -184,6 +184,12 @@ class TestCodeSendFieldRefusals(SimpleTestCase):
                 "invalid_header",
             ),
             ("header_set_twice", {"headers": {"X-Note": "a", "x-note": "b"}}, ("headers",), "invalid_header"),
+            (
+                "more_headers_than_ses_sends",
+                {"headers": {f"X-Note-{i}": "a" for i in range(9)}},
+                ("headers",),
+                "invalid_header",
+            ),
             ("header_too_long_for_ses", {"headers": {"X-Note": "a" * 871}}, ("headers",), "invalid_header"),
             ("header_too_long_once_encoded", {"headers": {"X-Note": "é" * 101}}, ("headers",), "invalid_header"),
             ("header_that_is_not_a_string", {"headers": {"X-Count": 5}}, ("headers",), "invalid_header"),
