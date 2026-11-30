@@ -200,7 +200,7 @@ Decide whether it is a reusable metric worth proposing ("keep": true) or noise (
 a probe, a debugging query, a list of rows, or a number about one person or one record.
 
 When you keep it, propose:
-- "name": a short snake_case identifier
+- "name": a short camelCase identifier, such as "weeklyActiveUsers"
 - "description": one plain sentence that says what the metric counts
 - "definition": a HogQL query that computes it over the last 30 days
 - "merge_key": a lowercase phrase for the measure, so two spellings of one measure can share it
@@ -626,17 +626,32 @@ def _parses(sql: str) -> bool:
     return True
 
 
+def camel_case_name(name: str) -> str:
+    """The name in camelCase, so that two spellings of one name, such as ``user_signups`` and ``User Signups``, match.
+
+    A word in capitals only, such as ``MRR``, counts as one word. Returns an empty string when no letter starts a word.
+    """
+    words = [word for word in re.split(r"[^A-Za-z0-9]+", name) if word]
+    while words and not words[0][0].isalpha():
+        words.pop(0)
+    if not words:
+        return ""
+    first = words[0].lower() if words[0].isupper() else words[0][0].lower() + words[0][1:]
+    return first + "".join(word[0].upper() + word[1:] for word in words[1:])
+
+
 def parse_draft_reply(text: str) -> ProposalDraft | None:
     start, end = text.find("{"), text.rfind("}")
     try:
         reply = _DraftReply.model_validate(json.loads(text[start : end + 1]))
     except (ValueError, ValidationError) as error:
         raise DraftReplyUnreadable(f"The draft reply was unreadable: {error}") from error
-    if not reply.keep or not reply.name:
+    name = camel_case_name(reply.name)
+    if not reply.keep or not name:
         return None
     # The new metric form shows the definition, so a definition that does not parse is dropped and the name stays.
     return ProposalDraft(
-        name=reply.name,
+        name=name,
         description=reply.description,
         definition=reply.definition if _parses(reply.definition) else "",
         merge_key=reply.merge_key.lower(),
