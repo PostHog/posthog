@@ -80,8 +80,12 @@ pub fn validate_token(token: &str) -> Result<(), InvalidTokenReason> {
 // `Bearer phx_…` or ` phx_…`, is also found. A real project token is a single run.
 fn has_part_with_prefix(token: &str, prefixes: &[&str]) -> bool {
     token
-        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+        .split(|c: char| !is_token_char(c))
         .any(|part| prefixes.iter().any(|prefix| part.starts_with(prefix)))
+}
+
+fn is_token_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_' || c == '-'
 }
 
 pub(crate) fn mask_token(value: &str) -> String {
@@ -91,10 +95,10 @@ pub(crate) fn mask_token(value: &str) -> String {
     format!("{}...{}", &value[..4], &value[value.len() - 4..])
 }
 
-// A legacy project token has the same shape as a legacy personal API key, so only `phc_`
-// tokens are logged whole.
+// A legacy project token has the same shape as a legacy personal API key, and a client can
+// append a secret after a project token, so only a single `phc_` run is logged whole.
 pub(crate) fn loggable_token(token: &str) -> Cow<'_, str> {
-    if token.starts_with("phc_") {
+    if token.starts_with("phc_") && token.chars().all(is_token_char) {
         Cow::Borrowed(token)
     } else {
         Cow::Owned(mask_token(token))
@@ -148,6 +152,7 @@ mod tests {
 
     #[rstest]
     #[case::project_token("phc_0123456789abcdef", "phc_0123456789abcdef")]
+    #[case::key_after_project_token("phc_0123 phx_0123456789abcdef", "phc_...cdef")]
     #[case::legacy_token("0123456789abcdef0123456789abcdef0123456789a", "0123...789a")]
     #[case::personal_api_key("phx_0123456789abcdef", "phx_...cdef")]
     #[case::short_value("abc", "********")]

@@ -111,6 +111,14 @@ fn v1_legacy_key_with_missing_header() -> Request<Body> {
     v1_with_all_headers(&format!("Bearer {LEGACY_PERSONAL_API_KEY}"))
 )]
 #[case::v1_missing_header(CaptureMode::Events, v1_legacy_key_with_missing_header())]
+#[case::v1_key_after_project_token(
+    CaptureMode::Events,
+    v1_with_all_headers(&format!("Bearer phc_t {PERSONAL_API_KEY}"))
+)]
+#[case::v1_legacy_key_after_project_token(
+    CaptureMode::Events,
+    v1_with_all_headers(&format!("Bearer phc_t {LEGACY_PERSONAL_API_KEY}"))
+)]
 #[tokio::test]
 async fn request_credentials_stay_out_of_logs(
     #[case] mode: CaptureMode,
