@@ -36,7 +36,7 @@ Node writes lone surrogates as `\udXXX`, and serde_json rejects them.
 | `pipeline/log-processing-pipeline.ts`                                                         | `content_weights` | Done                                        |
 | `services/logs-rate-limiter.service.ts`, `common/services/keyed-rate-limiter.service.ts`     | `rate_limiter`    | Done (Redis behind `TokenBucketRedis`)      |
 | `pipeline/*.ts`, `logs-ingestion-consumer.ts`, `traces-ingestion-consumer.ts`, `processLogMessageBuffer`, `app-metrics-aggregator.ts` | `pipeline` | Done |
-| `transformations/hog-log-exec.ts`, `transformations/logs-transformer.service.ts`, `cdp/.../hog-function-monitoring.service.ts` (app metrics and `log_entries`), `sanitizeLogMessage` | `transformations` | Done |
+| `transformations/hog-log-exec.ts`, `transformations/logs-transformer.service.ts`, `transformations/log-transformation-filter.ts`, `cdp/.../hog-function-monitoring.service.ts` (app metrics and `log_entries`), `sanitizeLogMessage` | `transformations` | Done |
 | `cdp/.../hog-function-manager.service.ts` (the `transformation_log` reads), `EncryptedFields.decrypt`, `PubSub` (`reload-hog-functions`) | `service::hog_functions` | Done |
 | `servers/ingestion-logs-server.ts`, `servers/ingestion-traces-server.ts`, `logs/config.ts`, `logs/outputs/*`, `common/kafka/consumer/consumer-v2.ts` (batch loop) | `service`, `bin/logs-ingestion.rs` | Done, with shadow mode |
 | `common/utils/team-manager.ts`, `common/utils/lazy-loader.ts`, `quota-limiting.service.ts`, `sampling-rules-cache.ts`, `retention-rules-cache.ts`, `tracing-config-cache.ts`, `metric-rules-cache.ts`, `pattern-message-keys-cache.ts`, `metrics-emitter.ts` (POST), `usage-ingestion/*` | `service` | Done |

@@ -90,6 +90,7 @@ pub struct FunctionAggregates {
     pub failed: u64,
     pub dropped: u64,
     pub budget_skipped: u64,
+    pub filtered: u64,
     pub total_duration_ms: f64,
     pub error_logs: Vec<LogEntry>,
 }
@@ -252,7 +253,18 @@ impl RecordContext<'_> {
     fn transform_record(&mut self, record: &mut LogRecord) -> bool {
         let mut record_globals = build_record_globals(record);
         for (index, function) in self.run.functions.iter().enumerate() {
-            aggregates_for(&mut self.result.aggregates, &function.id);
+            // Filters read sender-controlled content, so matching counts toward the budgets like VM time.
+            let started = (self.run.clock)();
+            let matches = function.filter.matches(record);
+            let filter_ms = ((self.run.clock)() - started).max(0.0);
+            self.add_vm_ms(filter_ms);
+            let agg = aggregates_for(&mut self.result.aggregates, &function.id);
+            agg.total_duration_ms += filter_ms;
+            if !matches {
+                agg.filtered += 1;
+                record_counter("filtered");
+                continue;
+            }
             if index > 0 {
                 record_globals = build_record_globals(record);
             }
@@ -418,6 +430,7 @@ impl LogsTransformerService {
                 (agg.failed, "failure", "failed"),
                 (agg.dropped, "other", "dropped"),
                 (agg.budget_skipped, "other", "budget_skipped"),
+                (agg.filtered, "other", "filtered"),
             ] {
                 if count > 0 {
                     self.monitoring.queue_app_metric(

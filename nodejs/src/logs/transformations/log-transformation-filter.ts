@@ -36,7 +36,12 @@ export function compileLogTransformationFilter(filters: HogFunctionFilters | nul
         compiled = ALL
     } else {
         // Invalid groups match nothing: running a drop or redact on unintended records is worse than skipping.
-        const group = parseFilterGroup(filters.filter_group)
+        let group: FilterGroupNode | null = null
+        try {
+            group = parseFilterGroup(filters.filter_group)
+        } catch {
+            group = null
+        }
         compiled = group ? { kind: 'group', group } : NONE
     }
     compiledCache.set(filters, compiled)
@@ -54,5 +59,9 @@ export function logTransformationFilterMatches(
     if (compiled.kind === 'none') {
         return false
     }
-    return matchFilterGroup(compiled.group, record)
+    try {
+        return matchFilterGroup(compiled.group, record)
+    } catch {
+        return false
+    }
 }
