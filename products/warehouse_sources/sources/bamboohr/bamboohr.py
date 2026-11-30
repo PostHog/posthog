@@ -524,9 +524,8 @@ def _employee_benefit_pages(client: RESTClient, config: BambooHREndpointConfig) 
     filter_accepted = False
     refused: list[tuple[int, HTTPError]] = []
     for benefit in _rows_for(client, BAMBOOHR_ENDPOINTS[COMPANY_BENEFITS]):
-        try:
-            company_benefit_id = int(benefit.get("id"))
-        except (TypeError, ValueError):
+        company_benefit_id = _as_int(benefit.get("id"))
+        if company_benefit_id is None:
             continue
         rows: list[dict[str, Any]] = []
         try:
@@ -547,16 +546,16 @@ def _employee_benefit_pages(client: RESTClient, config: BambooHREndpointConfig) 
         else:
             filter_accepted = True
         if filter_accepted and refused:
-            plan_id, err = refused[0]
-            raise ValueError(f"{EMPLOYEE_BENEFIT_PLAN_REFUSED} {plan_id}: {err}") from err
+            plan_id, refusal = refused[0]
+            raise ValueError(f"{EMPLOYEE_BENEFIT_PLAN_REFUSED} {plan_id}: {refusal}") from refusal
         if rows:
             yield rows
         else:
             # Nothing is buffered between plans, so a plan with no enrollments is a safe point.
             reach_safe_point()
     if refused:
-        _, err = refused[0]
-        raise ValueError(f"{EMPLOYEE_BENEFITS_FILTER_REJECTED}: {err}") from err
+        _, refusal = refused[0]
+        raise ValueError(f"{EMPLOYEE_BENEFITS_FILTER_REJECTED}: {refusal}") from refusal
 
 
 def _employee_table_since(should_use_incremental_field: bool, db_incremental_field_last_value: Any) -> datetime:
