@@ -583,10 +583,11 @@ Logs checks also wait for room in a fleet-wide pool of batches, `ALERTS_PLATFORM
 Every copy adds ClickHouse load beside production's, so roll it out in steps.
 A full logs backfill hit ClickHouse's per-user concurrent query limit and had to be removed.
 
-The stored series values shadow, behind the `alerts-series-values-precompute` flag, has two rollout conditions of its own:
-
-- A shadow's build INSERT runs as `alerts_platform_insight`. Before the flag enrolls a project, that user needs INSERT on `posthog.series_values_preaggregated` and `posthog.sharded_series_values_preaggregated`. Without the grant every build fails, and enrolled checks record an `error` comparison. Their live result stands.
-- A comparison runs after its check is recorded and the check's deliveries have started, in a workflow of its own on the evaluation queue, so a notification never waits for it. While it builds, it holds an evaluation worker's activity slot, for up to `SHADOW_BUILD_BUDGET_SECONDS` plus `SHADOW_READ_MAX_SECONDS`. It runs once, so a worker that shuts down loses only that comparison. Watch the evaluation workers' activity slots when the flag widens.
+The stored series values shadow, behind the `alerts-series-values-precompute` flag, has a rollout condition of its own.
+A comparison runs after its check is recorded and the check's deliveries have started, in a workflow of its own on the evaluation queue, so a notification never waits for it.
+While it builds, it holds an evaluation worker's activity slot, for up to `SHADOW_BUILD_BUDGET_SECONDS` plus `SHADOW_READ_MAX_SECONDS`.
+It runs once, so a worker that shuts down loses only that comparison.
+Watch the evaluation workers' activity slots when the flag widens.
 
 1. Copy one internal team with `--team-id`, then a small sample with `--sample-percent`, for example 5. The sample is chosen by alert id, so a rerun copies the same alerts and a larger percentage only adds alerts.
 2. Watch the parallel run's ClickHouse cost in `query_log`: its `client_query_id` starts with `alerts-platform-insight:`.
