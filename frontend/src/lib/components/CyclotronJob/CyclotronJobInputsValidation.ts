@@ -247,11 +247,7 @@ const validateInput = (input: CyclotronJobInputType, inputSchema: CyclotronJobIn
         }
     }
 
-    if (
-        language === 'liquid' &&
-        inputSchema.templating !== false &&
-        ['string', 'json', 'dictionary'].includes(inputSchema.type)
-    ) {
+    if (language === 'liquid' && ['string', 'json', 'dictionary'].includes(inputSchema.type)) {
         return eachStringLeaf(value, getTemplatingError)
     }
 }
