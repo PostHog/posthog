@@ -13,6 +13,7 @@ from django.test import TestCase, override_settings
 from django.test.client import RequestFactory
 from django.utils import timezone
 
+import requests
 from parameterized import parameterized
 from PIL import Image
 from posthoganalytics import Client
@@ -794,35 +795,49 @@ class TestHandlePosthogLinkUnfurl(APIBaseTest):
         self.addCleanup(patcher.stop)
         return slack
 
-    def _advent_flag(self, *, on_for_team_id: int) -> Any:
-        flags = Client("phc_test", send=False, enable_local_evaluation=False)
+    def _advent_flag(self, *, on_for_team_id: int | None) -> list[str]:
+        flags = Client("phc_test", personal_api_key="phx_test", send=False, enable_local_evaluation=False)
         self.addCleanup(flags.shutdown)
         flags.group_type_mapping = {"0": "organization", "1": "instance", "2": "project"}
-        flags.feature_flags = [
-            {
-                "id": 1,
-                "key": "workflows-advent-calendar",
-                "active": True,
-                "filters": {
-                    "groups": [
-                        {
-                            "properties": [
-                                {
-                                    "key": "id",
-                                    "type": "group",
-                                    "group_type_index": 2,
-                                    "value": [str(on_for_team_id)],
-                                    "operator": "exact",
-                                }
-                            ],
-                            "rollout_percentage": 100,
-                            "aggregation_group_type_index": 2,
-                        }
-                    ]
-                },
-            }
-        ]
-        return patch("posthoganalytics.feature_enabled", side_effect=flags.feature_enabled)
+        if on_for_team_id is not None:
+            flags.feature_flags = [
+                {
+                    "id": 1,
+                    "key": "workflows-advent-calendar",
+                    "active": True,
+                    "filters": {
+                        "groups": [
+                            {
+                                "properties": [
+                                    {
+                                        "key": property_key,
+                                        "type": "group",
+                                        "group_type_index": 2,
+                                        "value": [value],
+                                        "operator": "exact",
+                                    }
+                                ],
+                                "rollout_percentage": 100,
+                                "aggregation_group_type_index": 2,
+                            }
+                            for property_key, value in (("id", str(on_for_team_id)), ("name", "Beta projects"))
+                        ]
+                    },
+                }
+            ]
+        sent: list[str] = []
+
+        def send(_session: requests.Session, method: str, url: str, *_: Any, **__: Any) -> None:
+            sent.append(f"{method} {url}")
+            raise requests.ConnectionError("tests make no flag requests")
+
+        for patcher in (
+            patch("posthoganalytics.feature_enabled", side_effect=flags.feature_enabled),
+            patch.object(requests.Session, "request", autospec=True, side_effect=send),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        return sent
 
     @parameterized.expand(
         [
@@ -854,8 +869,8 @@ class TestHandlePosthogLinkUnfurl(APIBaseTest):
         self._make_bot_ready()
         slack = self._fake_slack(sharer_email=self.user.email)
 
-        with self._advent_flag(on_for_team_id=self.team.pk):
-            self._unfurl_links([url])
+        flag_requests = self._advent_flag(on_for_team_id=self.team.pk)
+        self._unfurl_links([url])
 
         preview = workflows_advent_calendar.advent_link_preview()
         [posted] = slack.unfurls
@@ -872,6 +887,7 @@ class TestHandlePosthogLinkUnfurl(APIBaseTest):
         assert actions["elements"][0]["url"] == f"{opens}?utm_source=slack&utm_medium=unfurl&utm_content=page"
         tips = get_feature_tips_state(self.integration.integration_id, "U1")
         assert SlackFeature.INSIGHT_UNFURL not in tips.used
+        assert flag_requests == []
 
     @parameterized.expand(
         [
@@ -892,10 +908,11 @@ class TestHandlePosthogLinkUnfurl(APIBaseTest):
     ) -> None:
         slack = self._fake_slack(sharer_email=self.user.email if sharer_in_organization else "stranger@example.com")
 
-        with self._advent_flag(on_for_team_id=self.team.pk if flag_on else self.team.pk + 1):
-            self._unfurl_links([url])
+        flag_requests = self._advent_flag(on_for_team_id=self.team.pk if flag_on else self.team.pk + 1)
+        self._unfurl_links([url])
 
         assert slack.unfurls == []
+        assert flag_requests == []
 
     @parameterized.expand(
         [
@@ -943,15 +960,16 @@ class TestHandlePosthogLinkUnfurl(APIBaseTest):
         slack = self._fake_slack(sharer_email=self.user.email)
         links = [urls[resource] for resource in resources]
 
-        with patch("posthoganalytics.feature_enabled", side_effect=AssertionError("a flag was evaluated")):
-            self._unfurl_links([_ADVENT_URL, *links], channel="C_WITH")
-            tips = get_feature_tips_state(self.integration.integration_id, "U1")
-            self._unfurl_links(links, channel="C_WITHOUT")
+        flag_requests = self._advent_flag(on_for_team_id=None)
+        self._unfurl_links([_ADVENT_URL, *links], channel="C_WITH")
+        tips = get_feature_tips_state(self.integration.integration_id, "U1")
+        self._unfurl_links(links, channel="C_WITHOUT")
 
         without, with_calendar = (
             [posted.unfurls for posted in slack.unfurls if posted.channel == channel]
             for channel in ("C_WITHOUT", "C_WITH")
         )
+        assert flag_requests == []
         assert with_calendar == without
         assert [set(posted) for posted in with_calendar] == (
             [{urls[card] for card in posted_cards}] if posted_cards else []
