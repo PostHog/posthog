@@ -5,13 +5,10 @@ function parseApiDate(date: string): Date {
     return new Date(year, month - 1, day)
 }
 
+const apiDateFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
+
 function formatApiDate(date: string): string {
-    // oxlint-disable-next-line react-doctor/js-hoist-intl
-    return new Intl.DateTimeFormat(undefined, {
-        month: 'short',
-        day: 'numeric',
-        year: 'numeric',
-    }).format(parseApiDate(date))
+    return apiDateFormat.format(parseApiDate(date))
 }
 
 export function formatRecapDateRange(recap: Pick<WebAnalyticsRecapResponseApi, 'period_start' | 'period_end'>): string {

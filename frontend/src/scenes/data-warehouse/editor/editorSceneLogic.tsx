@@ -58,6 +58,8 @@ function setFiltersHashParam(url: URL, filters: HogQLFilters | null | undefined)
     url.hash = hashParams.toString()
 }
 
+const compactCountFormat = new Intl.NumberFormat('en', { notation: 'compact', compactDisplay: 'short' })
+
 export const renderTableCount = (count: undefined | number): null | JSX.Element => {
     if (!count) {
         return null
@@ -65,13 +67,7 @@ export const renderTableCount = (count: undefined | number): null | JSX.Element 
 
     return (
         <span className="text-xs mr-1 italic text-[color:var(--color-text-secondary-3000)]">
-            {/* oxlint-disable-next-line react-doctor/js-hoist-intl */}
-            {`(${new Intl.NumberFormat('en', {
-                notation: 'compact',
-                compactDisplay: 'short',
-            })
-                .format(count)
-                .toLowerCase()})`}
+            {`(${compactCountFormat.format(count).toLowerCase()})`}
         </span>
     )
 }

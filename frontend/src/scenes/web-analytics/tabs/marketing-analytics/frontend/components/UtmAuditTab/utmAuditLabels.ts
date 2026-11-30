@@ -83,7 +83,8 @@ export function issueLabel(record: CampaignAuditResult): string {
     return (kind && ISSUE_LABELS[kind]) || 'Source mismatch'
 }
 
+const numberFormat = new Intl.NumberFormat('en-US')
+
 export function formatNumber(value: number): string {
-    // oxlint-disable-next-line react-doctor/js-hoist-intl
-    return new Intl.NumberFormat('en-US').format(value)
+    return numberFormat.format(value)
 }
