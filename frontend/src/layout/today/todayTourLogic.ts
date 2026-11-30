@@ -16,12 +16,12 @@ export type TodayTourStep = {
     description: string
     kind: 'pane'
     pane: TodayRailPane
-    pointsAt: 'page' | 'sidebar' | 'intro'
+    pointsAt: 'page' | 'sidebar'
 }
 
 function introStep(pane: TodayIntroPane, title: string): TodayTourStep {
     const intro = TODAY_PANE_INTROS[pane]
-    return { kind: 'pane', pane, pointsAt: 'intro', title, description: `${intro.title} ${intro.description}` }
+    return { kind: 'pane', pane, pointsAt: 'sidebar', title, description: `${intro.title} ${intro.description}` }
 }
 
 const TODAY_TOUR_STEPS: TodayTourStep[] = [

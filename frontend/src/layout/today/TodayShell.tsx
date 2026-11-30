@@ -18,7 +18,6 @@ import { QuillSceneHeader } from '~/layout/scenes/components/QuillSceneHeader'
 import { TodayCustomizeRailDialog } from './TodayCustomizeRailDialog'
 import { TodayDesignChangelogCard } from './TodayDesignChangelogCard'
 import { TodayNavSwitchDialog } from './TodayNavSwitchDialog'
-import { TodayPaneIntro } from './TodayPaneIntro'
 import { TodayPhoneHeader } from './TodayPhoneHeader'
 import { TodayPreviewCardProvider } from './TodayPreviewCardProvider'
 import { TodayRail } from './TodayRail'
@@ -171,11 +170,11 @@ export function TodayShell({ className }: { className?: string }): JSX.Element {
                     </div>
                 }
                 actions={
-                    <div className="-me-2 flex items-center gap-2">
-                        {/* Keyed by pane, so one pane's open popover never carries over to the next pane. */}
-                        <TodayPaneIntro key={activePane} pane={activePane} />
-                        {PaneAction && <PaneAction />}
-                    </div>
+                    PaneAction && (
+                        <div className="-me-2 flex items-center gap-2">
+                            <PaneAction />
+                        </div>
+                    )
                 }
             />
             {paneContent}
