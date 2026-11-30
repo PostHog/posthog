@@ -169,24 +169,29 @@ class TestListEnabledAlerts(BaseTest):
 
 
 class TestInsightShortIdsWatchedBy(BaseTest):
-    def test_lists_enabled_alerts_the_insight_stack_owns_that_you_created(self) -> None:
+    def test_lists_enabled_alerts_the_insight_stack_owns_that_you_created_or_subscribe_to(self) -> None:
         other = self._user("other@example.com")
         rows = {
-            "created": (self.user, True),
-            "disabled": (self.user, False),
-            "someone_else": (other, True),
+            "created": (self.user, True, None),
+            "subscribed": (other, True, True),
+            "unsubscribed": (other, True, False),
+            "disabled": (self.user, False, None),
+            "someone_else": (other, True, None),
         }
-        for name, (creator, enabled) in rows.items():
+        for name, (creator, enabled, subscribed) in rows.items():
             insight = Insight.objects.create(team=self.team, name=name, short_id=name[:12])
             alert = AlertConfiguration.objects.create(
                 team=self.team, insight=insight, name=name, enabled=enabled, created_by=creator
             )
-            # The subscriptions of an alert are not read: its platform copy holds who subscribes.
-            AlertSubscription.objects.create(alert_configuration=alert, user=self.user)
+            if subscribed is not None:
+                AlertSubscription.objects.create(alert_configuration=alert, user=self.user, subscribed=subscribed)
 
         found = api.insight_short_ids_watched_by(team_id=self.team.id, user_id=self.user.id, limit=10)
 
-        assert found == ["created"]
+        assert sorted(found) == ["created", "subscribed"]
+        alerts = {alert.name: alert for alert in AlertConfiguration.objects.filter(team=self.team)}
+        assert api.first_subscriber_id(team_id=self.team.id, alert_id=alerts["subscribed"].id) == self.user.id
+        assert api.first_subscriber_id(team_id=self.team.id, alert_id=alerts["created"].id) is None
 
     def _user(self, email: str) -> User:
         return User.objects.create_and_join(self.organization, email, None)

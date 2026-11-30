@@ -14,7 +14,7 @@ from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 from django.db import transaction
-from django.db.models import Prefetch, Q, QuerySet
+from django.db.models import Exists, OuterRef, Prefetch, Q, QuerySet
 from django.utils import timezone
 
 import structlog
@@ -65,7 +65,12 @@ from products.alerts.backend.llm_detector_limits import (
     llm_detector_access_error,
 )
 from products.alerts.backend.logic.destinations import retire_alert_hog_functions
-from products.alerts.backend.models.alert import METRICS_INSIGHT_QUERY_FILTER, AlertCheck, AlertConfiguration
+from products.alerts.backend.models.alert import (
+    METRICS_INSIGHT_QUERY_FILTER,
+    AlertCheck,
+    AlertConfiguration,
+    AlertSubscription,
+)
 from products.alerts.backend.platform_hooks import key_scopes_lack_metrics
 from products.alerts.backend.platform_insight_alert import interval_of, native_insight_alert_view
 from products.alerts_platform.backend.facade.api import (
@@ -768,9 +773,12 @@ WATCHED_ROWS_PER_INSIGHT = 4
 def insight_short_ids_watched_by(*, team_id: int, user_id: int, limit: int) -> list[str]:
     """Short ids of insights with an enabled alert that the user created or subscribes to, newest alert first."""
     candidates = limit * WATCHED_ROWS_PER_INSIGHT
+    # An alert the insight stack owns may have no platform copy, so its subscriptions name who follows it.
+    follows = AlertSubscription.objects.filter(alert_configuration=OuterRef("pk"), user_id=user_id, subscribed=True)
     rows = list(
         _insight_owned_rows()
-        .filter(team_id=team_id, insight__deleted=False, enabled=True, created_by_id=user_id)
+        .filter(team_id=team_id, insight__deleted=False, enabled=True)
+        .filter(Q(created_by_id=user_id) | Q(Exists(follows)))
         .order_by("-created_at")
         .values_list("created_at", "insight__short_id")[:candidates]
     )

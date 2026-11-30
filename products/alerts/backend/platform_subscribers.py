@@ -143,5 +143,15 @@ def platform_subscriber_ids(*, team_id: int, alert_ids: Collection[UUID]) -> dic
 
 
 def first_subscriber_id(*, team_id: int, alert_id: UUID) -> int | None:
-    """One subscriber, from the platform copy's destinations. None when nobody subscribes."""
-    return min(platform_subscriber_ids(team_id=team_id, alert_ids=[alert_id]).get(alert_id, ()), default=None)
+    """One subscriber, from the platform copy's destinations, or from the subscriptions of an alert the
+    insight stack owns that has none, such as one with no copy. None when nobody subscribes."""
+    copied = platform_subscriber_ids(team_id=team_id, alert_ids=[alert_id]).get(alert_id)
+    if copied is not None:
+        return min(copied, default=None)
+    return (
+        AlertSubscription.objects.filter(alert_configuration_id=alert_id, alert_configuration__team_id=team_id)
+        .exclude(alert_configuration__owner=PlatformAlertOwner.PLATFORM)
+        .order_by("user_id")
+        .values_list("user_id", flat=True)
+        .first()
+    )
