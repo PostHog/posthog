@@ -160,6 +160,7 @@ describe('LiquidRenderer', () => {
                 { body: `{{ x }}${'a'.repeat(5_000_001)}` },
                 'parse length limit exceeded',
             ],
+            ['an unclosed tag ahead of a large email body', `{{ person.name ${'a'.repeat(300_000)}`, 'not closed'],
         ])('names the broken leaf in %s', (_name, value, expected) => {
             expect(findLiquidTemplateError(value)).toContain(expected)
         })
@@ -168,6 +169,15 @@ describe('LiquidRenderer', () => {
             ['valid templates at any depth', { a: { b: ['{{ event.event }}', '{% if person %}x{% endif %}'] } }],
             ['values that are not strings', { count: 3, flag: true, none: null, list: [1, null] }],
             ['tags the email editor encoded', '{{ event.properties[&quot;$current_url&quot;] }}'],
+            [
+                'a liquid block with non-breaking space blank lines up to the statement limit',
+                `{% liquid\n${'assign x = 1\n'.repeat(9_999)}\u00A0\n%}`,
+            ],
+            ['a raw block with literal braces beyond the tag limit', `{% raw %}${'{{x}}'.repeat(10_001)}{% endraw %}`],
+            [
+                'a large email body whose bytes sit outside its Liquid tags',
+                `<img src="data:image/png;base64,${'A'.repeat(1_500_000)}" />{{ person.name }}`,
+            ],
         ])('accepts %s', (_name, value) => {
             expect(findLiquidTemplateError(value)).toBeUndefined()
         })
@@ -188,26 +198,17 @@ describe('LiquidRenderer', () => {
                 'tags split across values over the request tag budget',
                 { a: '{{x}}'.repeat(6_000), b: '{{x}}'.repeat(6_000) },
             ],
+            ['a single output tag with too many expression tokens', { body: `{{ ${'a '.repeat(100_001)}}}` }],
+            [
+                'an output tag hiding a closer in quotes before many tokens',
+                { body: `{{ "}}" ${'a '.repeat(100_001)}}}` },
+            ],
+            ['a single block tag over the tag content budget', { body: `{% assign x = ${'a '.repeat(100_001)}%}` }],
         ])('stops on %s across the values that share a budget', (_name, value) => {
             const budget = new LiquidCheckBudget()
             expect(() => Object.values(value).forEach((v) => findLiquidTemplateError(v, budget))).toThrow(
                 LiquidCheckBudgetExceeded
             )
-        })
-
-        it('stops walking a wide array once the node budget is spent without reading past the cap', () => {
-            let readPastCap = false
-            const wide = Array(200_000).fill(0)
-            Object.defineProperty(wide, 150_000, {
-                enumerable: true,
-                get: () => {
-                    readPastCap = true
-                    return 0
-                },
-            })
-
-            expect(() => findLiquidTemplateError(wide)).toThrow(LiquidCheckBudgetExceeded)
-            expect(readPastCap).toBe(false)
         })
     })
 

@@ -375,6 +375,29 @@ describe('HogFunctionHandler', () => {
             expect(String(error)).toContain('memory alloc limit exceeded')
             expect(invocation.state.currentAction?.renderTimeoutAttempts).toBeUndefined()
         })
+
+        it('retries a secret input that ran out of render time without logging its template', async () => {
+            const secretTemplate = await insertHogFunctionTemplate(hub.postgres, {
+                id: `template-test-secret-liquid-timeout-${team.id}`,
+                name: 'Secret Liquid Timeout Template',
+                code: `fetch('http://localhost/test', { 'method': 'POST', 'body': inputs })`,
+                inputs_schema: [{ key: 'token', type: 'string', secret: true, required: true }],
+            })
+            action.config.template_id = secretTemplate.template_id
+            action.config.inputs = {
+                token: {
+                    value: '{% assign hunter2 = (1..100) %}{% for i in hunter2 %}{% for j in hunter2 %}{% for k in hunter2 %}{% for l in hunter2 %}{% endfor %}{% endfor %}{% endfor %}{% endfor %}',
+                    templating: 'liquid',
+                },
+            }
+
+            const [handlerResult, error, invocationResult] = await runStep()
+
+            expect(error).toBeUndefined()
+            expect(handlerResult?.scheduledAt).toBeDefined()
+            expect(invocationResult.logs.map((l) => l.message).join('\n')).toContain('Retrying in 10s')
+            expect(invocationResult.logs.map((l) => l.message).join('\n')).not.toContain('hunter2')
+        })
     })
 
     describe('missing variable references', () => {

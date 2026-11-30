@@ -2612,8 +2612,12 @@ describe('CDP API', () => {
     describe('liquid validation', () => {
         const mintLiquidToken = (
             teamId: number,
-            { secret = 'local-dev-cdp-liquid-validate-jwt', audience = 'posthog:cdp:liquid_validate' } = {}
-        ) => jwt.sign({ team_id: teamId }, secret, { audience, expiresIn: '2m' })
+            {
+                secret = 'local-dev-cdp-liquid-validate-jwt',
+                audience = 'posthog:cdp:liquid_validate',
+                expiresIn = '2m' as jwt.SignOptions['expiresIn'] | null,
+            } = {}
+        ) => jwt.sign({ team_id: teamId }, secret, expiresIn === null ? { audience } : { audience, expiresIn })
         const values = { body: { nested: { name: '{% invalid %}' } }, url: '{{ event.event }}' }
 
         it('answers a Django-minted token with the error of each broken input', async () => {
@@ -2662,11 +2666,7 @@ describe('CDP API', () => {
             ["another team's token", () => ({ Authorization: `Bearer ${mintLiquidToken(team.id + 1)}` })],
             [
                 'a token without an exp claim',
-                () => ({
-                    Authorization: `Bearer ${jwt.sign({ team_id: team.id }, 'local-dev-cdp-liquid-validate-jwt', {
-                        audience: 'posthog:cdp:liquid_validate',
-                    })}`,
-                }),
+                () => ({ Authorization: `Bearer ${mintLiquidToken(team.id, { expiresIn: null })}` }),
             ],
         ])('rejects a request with %s', async (_desc, headers) => {
             const res = await supertest(app)
