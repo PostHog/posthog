@@ -991,9 +991,16 @@ def _reads_tables_the_walk_cannot_name(
     def key(name: str) -> str:
         return name.rsplit(".", 1)[-1].lower()
 
-    class _ReadFinder(TraversingVisitor):
+    class _ExpandingCallFinder(TraversingVisitor):
         found = False
 
+        def visit_call(self, node: ast.Call) -> None:
+            # The resolver expands these into a stored action's or insight's HogQL, which can read any table.
+            if node.name in ("matchesAction", "matchesInsight"):
+                self.found = True
+            super().visit_call(node)
+
+    class _ReadFinder(_ExpandingCallFinder):
         def visit_select_query(self, node: ast.SelectQuery) -> None:
             self.found = True
 
@@ -1008,9 +1015,14 @@ def _reads_tables_the_walk_cannot_name(
     names = {key(name) for name in read_names}
     for definition in definitions:
         collector = TableCollector()
+        call_finder = _ExpandingCallFinder()
         try:
-            collector.visit(parse_select(definition))
+            parsed = parse_select(definition)
         except BaseHogQLError:
+            return True
+        collector.visit(parsed)
+        call_finder.visit(parsed)
+        if call_finder.found:
             return True
         names |= {key(name) for name in collector.table_names}
 
