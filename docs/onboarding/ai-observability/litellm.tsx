@@ -213,7 +213,7 @@ export const getLiteLLMSteps = (ctx: OnboardingComponentsContext): StepDefinitio
                                 start = time.time()
                                 result = run_tool(call.function.name, json.loads(call.function.arguments))
 
-                                posthog.capture(
+                                posthog.capture_ai(
                                     distinct_id="user_123",
                                     event="$ai_span",
                                     properties={
