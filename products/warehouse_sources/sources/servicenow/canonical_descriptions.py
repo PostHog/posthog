@@ -336,7 +336,7 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         "docs_url": "https://www.servicenow.com/docs/r/australia/servicenow-platform/approvals/r_Approvals.html",
         "columns": _columns(
             approver="User who is responsible for approving the related record.",
-            state="Approval state: Not Yet Requested, Requested, Approved or Rejected.",
+            state="Approval state, such as Requested, Approved, Rejected or Cancelled.",
             sysapproval="Task record that the approval is for.",
             document_id="Record that is being approved, on any table.",
             comments="Comments about the approval.",
