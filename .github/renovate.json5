@@ -215,8 +215,8 @@
       matchPackageNames: ['@connectrpc/connect', '@connectrpc/connect-node'],
       groupName: 'npm connectrpc non-major',
     },
-    // Toolchain versions wait for approval, because Dockerfiles and workflows repeat them and Renovate does not update those copies.
-    // This rule covers the Python and package manager versions. `.node-version` and `.nvmrc` updates wait by default
+    // A Python or package manager version changes the toolchain of every install, so it waits for approval.
+    // Node updates also wait, by default. Dockerfiles repeat the version in `.nvmrc`, and Renovate does not update them
     {
       matchDepTypes: ['requires-python', 'packageManager'],
       groupName: null,
