@@ -281,6 +281,14 @@ tools:
             user before you change any of those.
 
 
+            When a feature flag or survey save is refused because a cohort has an event-based condition, has realtime
+            off or isn't ready, the cohort the error names can be one that the targeted cohort includes. Find it with
+            'cohorts-list' and its 'search' param, act on its 'realtime.state' as described above, and save again once
+            the state is 'ready'. A 'daily' cohort can't be targeted, so tell the user why. If that cohort has no
+            'realtime', read 'realtime_cohorts.access' with 'project-get'. 'off' means the project hasn't joined the
+            beta, described below. 'serving' means the state is briefly unavailable, so read the cohort again later.
+
+
             Realtime cohorts are in beta. On a project that hasn't joined the beta, the call fails with "Realtime
             cohorts aren't available for this project." API keys can't join the beta. Ask the user to open the Cohorts
             page in PostHog, which shows whether the project can join and offers the beta when it can.
