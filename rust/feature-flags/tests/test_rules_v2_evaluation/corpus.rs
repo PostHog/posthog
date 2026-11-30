@@ -17,10 +17,18 @@ pub fn load(path: &str) -> Value {
 }
 
 pub fn cases() -> Vec<Value> {
-    load("corpus/v2_boolean_evaluation.json")["cases"]
+    let mut cases = load("corpus/v2_boolean_evaluation.json")["cases"]
         .as_array()
         .unwrap()
-        .clone()
+        .clone();
+    // Contract 12.0.0 stores this text predicate's value as the string "7", with the same expected
+    // match, and makes the number malformed. Remove this when that release is vendored.
+    for case in &mut cases {
+        if case["id"] == "v2_boolean.property.exact_scalar" {
+            case["config"]["rules"][0]["targeting"]["properties"][0]["value"] = json!("7");
+        }
+    }
+    cases
 }
 
 pub fn value_cases() -> Vec<Value> {
