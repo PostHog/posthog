@@ -21,6 +21,7 @@ from posthog.models import Team, User
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.models.organization import OrganizationMembership
+from posthog.test.id_jag import id_jag_access_token
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.signals.backend.models import SignalScoutRun
@@ -101,7 +102,14 @@ class TestLLMSkillAPI(APIBaseTest):
 
     # --- Create ---
 
-    def test_create_skill_succeeds(self):
+    @parameterized.expand([("session",), ("id_jag",)])
+    def test_create_skill_succeeds(self, credential: str):
+        if credential == "id_jag":
+            self.client.logout()
+            self.client.credentials(
+                HTTP_AUTHORIZATION=f"Bearer {id_jag_access_token(self.user, self.organization, 'llm_skill:write')}"
+            )
+
         response = self.client.post(
             self._url(),
             data={
@@ -312,7 +320,7 @@ class TestLLMSkillAPI(APIBaseTest):
                 "name": "many-files-skill",
                 "description": "Has too many files.",
                 "body": "# Body",
-                "files": [{"path": f"file-{i}.txt", "content": "content"} for i in range(201)],
+                "files": [{"path": f"file-{i}.txt", "content": "content"} for i in range(MAX_SKILL_FILE_COUNT + 1)],
             },
             format="json",
         )
@@ -741,6 +749,63 @@ class TestLLMSkillAPI(APIBaseTest):
 
         assert response.status_code == status.HTTP_200_OK
         assert [result["name"] for result in response.json()["results"]] == ([name] if should_match else [])
+
+    def test_search_skills_matches_body_and_file_words_through_each_write_path(self):
+        body_skill = self.create_skill(name="body-words", description="Body.", body="# Guide\nRun a query.")
+        file_skill = self.create_skill(name="file-words", description="File.", body="# Guide")
+        LLMSkillFile.objects.bulk_create(
+            [
+                LLMSkillFile(
+                    skill=file_skill,
+                    path="references/guide.md",
+                    content="Studied cohorts.",
+                    content_type="text/markdown",
+                ),
+                LLMSkillFile(
+                    skill=file_skill, path="scripts/run.py", content="print('cohorts')", content_type="text/x-python"
+                ),
+            ]
+        )
+
+        def indexed_paths() -> list[str]:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT path FROM llm_analytics_llmskillfile WHERE skill_id = %s AND search_vector IS NOT NULL "
+                    "ORDER BY path",
+                    [file_skill.id],
+                )
+                return [row[0] for row in cursor.fetchall()]
+
+        def search(query: str) -> list[tuple[str, list[str]]]:
+            response = self.client.get(self._url(f"search?query={query}"))
+            assert response.status_code == status.HTTP_200_OK, response.content
+            return [
+                (result["name"], [match["excerpt"] for match in result["matches"]])
+                for result in response.json()["results"]
+            ]
+
+        assert search("running") == [("body-words", ["Run a query."])]
+        assert search("studies") == [("file-words", ["Studied cohorts."])]
+        assert indexed_paths() == ["references/guide.md"]
+
+        LLMSkillFile.objects.filter(skill=file_skill, path="scripts/run.py").update(path="scripts/run.md")
+        LLMSkillFile.objects.filter(skill=file_skill, path="references/guide.md").update(content_type="text/plain")
+        assert indexed_paths() == ["references/guide.md", "scripts/run.md"]
+        LLMSkillFile.objects.filter(skill=file_skill, path="references/guide.md").update(path="references/guide.txt")
+        assert indexed_paths() == ["scripts/run.md"]
+
+        LLMSkill.objects.filter(pk=body_skill.pk).update(body="# Guide\nNothing relevant.")
+
+        assert search("running") == []
+
+    def test_search_skills_saves_and_searches_a_body_past_the_vector_size_limit(self):
+        unique_tokens = " ".join(uuid.UUID(int=index).hex for index in range(30_000))
+        self.create_skill(name="large-body", description="Large.", body=f"Onboarding checklist.\n{unique_tokens}")
+
+        response = self.client.get(self._url("search?query=onboarding"))
+
+        assert response.status_code == status.HTTP_200_OK, response.content
+        assert [result["name"] for result in response.json()["results"]] == ["large-body"]
 
     def test_search_skills_does_not_stem_singular_s_words(self):
         self.create_skill(name="statue", description="Sculpture reference.", body="# Statue")
@@ -1313,6 +1378,27 @@ class TestLLMSkillAPI(APIBaseTest):
         versions = resolve.json()["versions"]
         assert versions[0]["version_description"] == "Tightened the steps."
         assert versions[1]["version_description"] is None
+
+    @parameterized.expand(
+        [
+            ("note", {"version_description": "  Ported from a repo skill.  "}, "Ported from a repo skill."),
+            ("blank", {"version_description": "   "}, None),
+            ("absent", {}, None),
+        ]
+    )
+    @patch(SKILL_ANALYTICS_REPORT)
+    def test_create_stores_version_description_on_version_one(self, _label, extra, expected, mock_report):
+        response = self.client.post(
+            self._url(),
+            data={"name": "origin-skill", "description": "Has an origin.", "body": "# V1", **extra},
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_201_CREATED, response.content
+        assert response.json()["version_description"] == expected
+        versions = self.client.get(self._url("resolve/name/origin-skill")).json()["versions"]
+        assert [v["version_description"] for v in versions] == [expected]
+        assert mock_report.call_args.args[2]["version_description_set"] is (expected is not None)
 
     def test_publish_carries_forward_unchanged_fields(self):
         self.create_skill(
@@ -2006,10 +2092,16 @@ class TestLLMSkillAPI(APIBaseTest):
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST
 
-    def test_create_file_enforces_max_file_count(self):
+    @parameterized.expand(
+        [
+            ("last_file_fits", MAX_SKILL_FILE_COUNT - 1, status.HTTP_201_CREATED),
+            ("one_past_the_limit", MAX_SKILL_FILE_COUNT, status.HTTP_400_BAD_REQUEST),
+        ]
+    )
+    def test_create_file_enforces_max_file_count(self, _name: str, existing_count: int, expected_status: int):
         skill = self.create_skill(name="crud-max")
         LLMSkillFile.objects.bulk_create(
-            [LLMSkillFile(skill=skill, path=f"f{i}.md", content="x") for i in range(MAX_SKILL_FILE_COUNT)]
+            [LLMSkillFile(skill=skill, path=f"f{i}.md", content="x") for i in range(existing_count)]
         )
 
         response = self.client.post(
@@ -2018,8 +2110,11 @@ class TestLLMSkillAPI(APIBaseTest):
             format="json",
         )
 
-        assert response.status_code == status.HTTP_400_BAD_REQUEST
-        assert str(MAX_SKILL_FILE_COUNT) in response.json()["detail"]
+        assert response.status_code == expected_status, response.json()
+        if expected_status == status.HTTP_400_BAD_REQUEST:
+            assert str(MAX_SKILL_FILE_COUNT) in response.json()["detail"]
+        else:
+            assert len(response.json()["files"]) == MAX_SKILL_FILE_COUNT
 
     def test_create_file_on_unknown_skill_returns_404(self):
         response = self.client.post(

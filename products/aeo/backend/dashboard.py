@@ -1,10 +1,9 @@
 """The "AI visibility weekly" dashboard: SQL insights over `system.aeo_citation_checks`.
 
-Every query reads the brand catalog from `system.aeo_brands` when it runs, so the
-branded split and the own and competitor pages follow catalog edits without
-anyone touching the dashboard. A prompt is branded when it names one of the
-team's own brands, as in `brand.py`: the first label of an own domain, as a
-word, case ignored.
+The tiles count the columns stored on each check: `cited`, `names_brand` and `prompt_branded`. The
+reconcile in `catalog.py` recomputes them when the own brands change, so the numbers follow catalog
+edits without anyone touching the dashboard, and a tile never reads the answer or prompt text. The
+pages tile reads the catalog from `system.aeo_brands` to tell own pages from competitor pages.
 """
 
 from __future__ import annotations
@@ -25,44 +24,34 @@ TREND_WEEKS = 8
 
 # A brand a person ignored counts as neither own nor competitor.
 _BRANDS_OF_KIND = "SELECT groupArray({expr}) FROM system.aeo_brands WHERE kind = '{kind}' AND status != 'ignored'"
-# A citation-sourced domain comes from a third-party URL, whose host can hold characters a real domain label
-# cannot, such as "|" or "(". A brand name goes into a regex unescaped, so a name with any character other than
-# a letter, a digit or a hyphen is dropped. One such name could otherwise mark every prompt as branded, or make
-# the regex invalid and fail the tile.
-_BRAND_NAMES = (
-    r"SELECT arrayFilter(name -> match(name, '^[\\p{L}\\p{N}-]+$'), groupArray(lower(splitByChar('.', domain)[1]))) "
-    "FROM system.aeo_brands WHERE kind = 'own' AND status != 'ignored'"
-)
 _OWN_DOMAINS = _BRANDS_OF_KIND.format(expr="lower(domain)", kind="own")
 _COMPETITOR_DOMAINS = _BRANDS_OF_KIND.format(expr="lower(domain)", kind="competitor")
-_BRAND_REGEX = r"concat('(?i)\\b(', arrayStringConcat(brand_names, '|'), ')\\b')"
-_NAMES_BRAND = "notEmpty(brand_names) AND match({field}, brand_regex)"
 
 
-def _answers(days: int) -> str:
+def _answers(days: int, *, with_urls: bool = False) -> str:
     """Answered non-branded checks from the last `days` complete days in the project's timezone.
 
     `days_ago` is 1 for yesterday, so days 1-7 are the report week and days 8-14 the week before.
-    An answer is cited when it cites a page on a current own domain. The stored `cited` column is not used,
-    because it was computed at ingestion from the domains configured then, and the pages tile reads the catalog.
     A cited answer counts as a mention even when its text only carries the URL, as in `brand.mention_filter`.
+    `with_urls` adds the cited URLs, which only the pages tile needs.
     """
+    urls = (
+        ",\n            arrayDistinct(JSONExtract(ifNull(cited_urls, '[]'), 'Array(String)')) AS urls"
+        if with_urls
+        else ""
+    )
     return f"""
-        WITH ({_BRAND_NAMES}) AS brand_names, {_BRAND_REGEX} AS brand_regex, ({_OWN_DOMAINS}) AS own_domains
         SELECT
             dateDiff('day', toDate(created_at), toDate(now())) AS days_ago,
             prompt_topic,
-            arrayDistinct(JSONExtract(ifNull(cited_urls, '[]'), 'Array(String)')) AS urls,
-            arrayExists(
-                url -> arrayExists(d -> lower(domain(url)) = d OR endsWith(lower(domain(url)), concat('.', d)), own_domains),
-                urls
-            ) AS cites_own,
-            cites_own OR ({_NAMES_BRAND.format(field="ifNull(answer_text, '')")}) AS mentioned
+            cited AS cites_own,
+            cited OR ifNull(names_brand, false) AS mentioned{urls}
         FROM system.aeo_citation_checks
-        WHERE NOT check_failed
+        -- A no-search engine never cites, so its answers would pull every rate here down.
+        WHERE NOT check_failed AND mode = 'web_search'
             AND created_at >= toStartOfDay(now()) - INTERVAL {days} DAY
             AND created_at < toStartOfDay(now())
-            AND NOT ({_NAMES_BRAND.format(field="prompt_text")})
+            AND NOT ifNull(prompt_branded, false)
     """
 
 
@@ -86,15 +75,16 @@ SELECT
 FROM ({_answers(14)})
 """
 
+# Topics that differ only in letter case are one topic, shown with the spelling that sorts first.
 TOPICS_SQL = f"""
 SELECT
-    if(prompt_topic = '', 'No topic', prompt_topic) AS topic,
+    if(min(prompt_topic) = '', 'No topic', min(prompt_topic)) AS topic,
     {_rate("mentioned", _THIS_WEEK)} AS visibility,
     {_rate("mentioned", _WEEK_BEFORE)} AS previous_visibility,
     round(visibility - previous_visibility, 1) AS change,
     countIf({_THIS_WEEK}) AS answers
 FROM ({_answers(14)})
-GROUP BY prompt_topic
+GROUP BY lowerUTF8(prompt_topic)
 HAVING answers > 0
 ORDER BY abs(change) DESC NULLS LAST, answers DESC, topic
 LIMIT 100
@@ -109,7 +99,7 @@ WITH
 SELECT topic, role, url, citation_rate, previous_citation_rate, change
 FROM (
     SELECT
-        if(pages.prompt_topic = '', 'No topic', pages.prompt_topic) AS topic,
+        if(topics.label = '', 'No topic', topics.label) AS topic,
         pages.url AS url,
         lower(domain(url)) AS host,
         round(100 * pages.cites / topics.answers, 1) AS citation_rate,
@@ -125,17 +115,25 @@ FROM (
         ) AS role,
         row_number() OVER (PARTITION BY topic, role ORDER BY abs(change) DESC, url) AS rank
     FROM (
-        SELECT prompt_topic, url, countIf({_THIS_WEEK}) AS cites, countIf({_WEEK_BEFORE}) AS previous_cites
-        FROM ({_answers(14)})
+        SELECT
+            lowerUTF8(prompt_topic) AS topic_key,
+            url,
+            countIf({_THIS_WEEK}) AS cites,
+            countIf({_WEEK_BEFORE}) AS previous_cites
+        FROM ({_answers(14, with_urls=True)})
         ARRAY JOIN urls AS url
-        GROUP BY prompt_topic, url
+        GROUP BY topic_key, url
     ) AS pages
     JOIN (
-        SELECT prompt_topic, countIf({_THIS_WEEK}) AS answers, countIf({_WEEK_BEFORE}) AS previous_answers
+        SELECT
+            lowerUTF8(prompt_topic) AS topic_key,
+            min(prompt_topic) AS label,
+            countIf({_THIS_WEEK}) AS answers,
+            countIf({_WEEK_BEFORE}) AS previous_answers
         FROM ({_answers(14)})
-        GROUP BY prompt_topic
+        GROUP BY topic_key
         HAVING answers > 0 AND previous_answers > 0
-    ) AS topics ON pages.prompt_topic = topics.prompt_topic
+    ) AS topics ON pages.topic_key = topics.topic_key
 )
 WHERE role != '' AND rank = 1
 ORDER BY topic, role
@@ -163,6 +161,12 @@ Own and competitor pages come from the brand catalog, and branded prompts from t
 """
 
 _TILE_HEIGHT = 5
+# The rates are already in percent, so they only gain a sign. Changes stay bare, since they are percentage points.
+_PERCENT = {"formatting": {"suffix": "%"}}
+
+
+def _percent_columns(*columns: str) -> dict[str, Any]:
+    return {"tableSettings": {"columns": [{"column": column, "settings": _PERCENT} for column in columns]}}
 
 
 def _sql_tile(
@@ -198,6 +202,7 @@ def build_dashboard_tiles() -> list[dict[str, Any]]:
             x=0,
             y=3,
             w=6,
+            **_percent_columns("visibility", "previous_visibility", "citation_rate", "previous_citation_rate"),
         ),
         _sql_tile(
             "Visibility trend",
@@ -209,7 +214,10 @@ def build_dashboard_tiles() -> list[dict[str, Any]]:
             display="ActionsLineGraph",
             chartSettings={
                 "xAxis": {"column": "week_ending"},
-                "yAxis": [{"column": "visibility"}, {"column": "citation_rate"}],
+                "yAxis": [
+                    {"column": "visibility", "settings": _PERCENT},
+                    {"column": "citation_rate", "settings": _PERCENT},
+                ],
             },
         ),
         _sql_tile(
@@ -220,6 +228,7 @@ def build_dashboard_tiles() -> list[dict[str, Any]]:
             x=0,
             y=8,
             w=12,
+            **_percent_columns("visibility", "previous_visibility"),
         ),
         _sql_tile(
             "Pages to watch",
@@ -229,6 +238,7 @@ def build_dashboard_tiles() -> list[dict[str, Any]]:
             x=0,
             y=13,
             w=12,
+            **_percent_columns("citation_rate", "previous_citation_rate"),
         ),
     ]
 

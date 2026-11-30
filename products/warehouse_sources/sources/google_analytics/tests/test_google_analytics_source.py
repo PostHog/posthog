@@ -115,6 +115,8 @@ def test_validate_credentials_rejects_non_numeric_property_id(bad_property_id):
         ("G-ABC123XYZ", "Measurement ID"),
         ("g-abc123xyz", "Measurement ID"),
         ("UA-12345678-1", "Universal Analytics"),
+        ("GTM-ABC1234", "Google Tag Manager container ID"),
+        ("gtm-abc1234", "Google Tag Manager container ID"),
     ],
 )
 def test_validate_credentials_names_common_wrong_ids(wrong_id, expected_substring):
@@ -247,6 +249,16 @@ def test_retryable_errors_cover_exhausted_quota_retries():
     error_msg = "Data API quota for property '123456789' still exhausted after 5 retries (retryable)"
     patterns = GoogleAnalyticsSource().get_retryable_errors()
     assert any(pattern in error_msg for pattern in patterns)
+
+
+def test_retryable_errors_cover_exhausted_conflict_retries():
+    # `_run_report` already retries a 409 inline as a transient Google-side concurrency conflict;
+    # once that budget is spent too, it must still be treated as retryable rather than page as a bug.
+    error_msg = (
+        "409 Client Error: Conflict for url: https://analyticsdata.googleapis.com/v1beta/properties/123456789:runReport"
+    )
+    patterns = GoogleAnalyticsSource().get_retryable_errors()
+    assert error_message_matches(error_msg, patterns)
 
 
 @pytest.mark.parametrize(

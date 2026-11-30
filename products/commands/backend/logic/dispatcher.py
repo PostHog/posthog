@@ -7,6 +7,8 @@ Every command passes the same steps, in this order, before its handler runs:
    to make it post, unless the channel answers it: a Slack command that skipped the agent must
    not leave the person waiting. Everyone past it gets a reply that says what happened.
 2. The request holds exactly one command, the command exists, and its arguments match its grammar.
+   A request a GitHub App posted for the requester runs only a command that accepts that, with
+   no argument the app may not pass.
 3. The command's product names the projects it acts in, out of the rolled-out candidates: for
    ``review``, the project that owns the repository in PostHog Review. Membership and access are
    checked only there, and the requester's linked accounts must include a member of one of them.
@@ -27,9 +29,17 @@ from posthog.exceptions_capture import capture_exception
 from posthog.github.requesters import Requester, members_with_resource_access, resolve_requester
 from posthog.models.user import User
 
-from .commands import SUBJECT_NAMES, Answer, CommandContext, CommandRequest, DispatchOutcome, FollowUpAddress
+from .commands import (
+    CHANNEL_NAMES,
+    SUBJECT_NAMES,
+    Answer,
+    CommandContext,
+    CommandRequest,
+    DispatchOutcome,
+    FollowUpAddress,
+)
 from .registry import COMMANDS, CommandSpec, Invocation, help_text
-from .schema import HELP_VERB, ArgumentError, resolve_verb, usage
+from .schema import HELP_VERB, MENTION, ArgumentError, argument_refused_from_app, resolve_verb, usage
 from .subjects import Subject
 
 logger = structlog.get_logger(__name__)
@@ -122,14 +132,35 @@ class CommandDispatcher:
             return Answer(
                 outcome="unknown_command", message="I don't know that command.\n\n" + help_text(request.subject)
             )
+        if self._channel.name not in spec.declaration.channels:
+            only = " or ".join(CHANNEL_NAMES[channel] for channel in spec.declaration.channels)
+            return Answer(outcome="wrong_channel", message=f"`{spec.declaration.verb}` only runs from {only}.")
         if request.subject.kind not in spec.declaration.subject_kinds:
             return Answer(
                 outcome="wrong_subject",
                 message=f"`{spec.declaration.verb}` doesn't run on {SUBJECT_NAMES[request.subject.kind]}.",
             )
+        if request.posted_by_app and not spec.declaration.accepts_app_authored:
+            return Answer(
+                outcome="app_not_accepted",
+                message=(
+                    f"`{MENTION} {spec.declaration.verb}` can't be run by a GitHub App on someone's behalf. "
+                    "Type it yourself or use the PostHog MCP."
+                ),
+            )
         invocation = spec.parse(request.argument)
         if isinstance(invocation, ArgumentError):
             return Answer(outcome="invalid_arguments", message=f"{invocation.reason} Use `{usage(spec.declaration)}`.")
+        if request.posted_by_app:
+            refused = argument_refused_from_app(spec.declaration, invocation.args)
+            if refused is not None:
+                return Answer(
+                    outcome="app_argument_refused",
+                    message=(
+                        f"A GitHub App can't pass `{refused}` on someone's behalf. "
+                        "Type the command yourself or use the PostHog MCP."
+                    ),
+                )
         return invocation
 
     def _command_context(self, spec: CommandSpec[Any], admission: Admission) -> CommandContext | Answer:

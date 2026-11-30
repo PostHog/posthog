@@ -16,11 +16,12 @@ import { TraceViewHost } from './TraceViewHost'
 
 export interface TraceDrawerHostProps {
     listId: TraceDrawerListId
+    back?: { label: string; onBack: () => void }
 }
 
-export function TraceDrawerHost({ listId }: TraceDrawerHostProps): JSX.Element | null {
+export function TraceDrawerHost({ listId, back }: TraceDrawerHostProps): JSX.Element | null {
     const logic = traceDrawerLogic({ listId })
-    const { hostId, isEnabled, openRef, position, previousTrace, nextTrace, fullPageHref } = useValues(logic)
+    const { hostId, openRef, openLabel, position, canStepPrevious, nextTrace, fullPageHref } = useValues(logic)
     const { stepTo, close } = useActions(logic)
     const showNavigation = TRACE_DRAWER_LISTS[listId].showNavigation !== false
     const { mainContentRect } = useValues(panelLayoutLogic)
@@ -47,7 +48,7 @@ export function TraceDrawerHost({ listId }: TraceDrawerHostProps): JSX.Element |
         intent: 'Previous trace',
         interaction: 'function',
         callback: () => stepUnlessOverlayOpen('previous'),
-        disabled: !previousTrace,
+        disabled: !canStepPrevious,
     })
     useShortcut({
         name: 'TraceDrawerNext',
@@ -58,7 +59,7 @@ export function TraceDrawerHost({ listId }: TraceDrawerHostProps): JSX.Element |
         disabled: !nextTrace,
     })
 
-    if (!isEnabled || !openRef || !fullPageHref || !mainContentRect) {
+    if (!openRef || !fullPageHref || !mainContentRect) {
         return null
     }
 
@@ -74,11 +75,13 @@ export function TraceDrawerHost({ listId }: TraceDrawerHostProps): JSX.Element |
                 <TraceDrawerToolbar
                     showNavigation={showNavigation}
                     position={position}
-                    onPrevious={previousTrace ? () => stepTo('previous') : null}
+                    label={openLabel}
+                    onPrevious={canStepPrevious ? () => stepTo('previous') : null}
                     onNext={nextTrace ? () => stepTo('next') : null}
                     fullPageHref={fullPageHref}
                     fullPageInNewTab={TRACE_DRAWER_LISTS[listId].fullPageInNewTab}
                     onClose={close}
+                    back={back}
                 />
             }
         >
