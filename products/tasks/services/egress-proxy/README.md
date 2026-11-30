@@ -156,16 +156,21 @@ Observation failures stop that probe and are logged. They do not change the agen
 }
 ```
 
-When `route_git_reads` is enabled, the flag also requires a payload naming each selected team, Scout skill and repository:
+When `route_git_reads` is enabled, the flag also requires a payload naming each selected team, Scout skill and complete repository access set:
 
 ```json
 {
-  "scouts": [{ "team_id": 123, "skill_name": "repository-review", "repository": "example/private" }]
+  "scouts": [
+    { "team_id": 123, "skill_name": "repository-review", "repositories": ["example/private", "example/other"] }
+  ]
 }
 ```
 
-Every field must match the same entry.
-Selection uses the server-stamped Scout name and requires the `signals.scout_full_network` profile, read-only Git access and one private repository.
+Every field must match the same entry, including the complete approved access set.
+Repository order and case do not affect matching. Separate entries are not combined, and a subset or superset does not match.
+The legacy `repository` field still selects exactly one repository; an entry cannot contain both fields.
+Selection uses the server-stamped Scout name and requires the `signals.scout_full_network` profile and read-only Git access.
+Checkout repositories must belong to the approved set. A run can also use its approved repositories without an initial checkout.
 Missing or invalid payloads, other Scouts belonging to the same actor, interactive runs, resume, snapshots and explicitly selected custom images are excluded.
 For a selected Git run already eligible for the Modal VM runtime, the worker uses the plain VM base instead of the organization's default custom image.
 This does not require an actor-wide VM image override. Nonmatching runs and enrollment without Git routing keep their existing image; explicit run or environment images are not replaced.
@@ -441,8 +446,9 @@ Both default to system certificate validation. Smokescreen is required; denied o
 The grant client connects directly to its configured regional endpoint, refuses redirects and fetches a current grant for each Git request.
 Reload builds new clients and swaps them only after all material validates; a failed reload retains the previous configuration.
 
-Upload-pack requests accept plain or gzip bodies, with a 1 MiB limit on both wire
-and decoded sizes. The adapter buffers this bounded negotiation before forwarding
+Upload-pack requests accept plain or gzip bodies, with a 4 MiB limit on both wire
+and decoded sizes. Partial-clone checkouts can request tens of thousands of blobs
+at once. The adapter buffers this bounded negotiation before forwarding
 it uncompressed. Pack responses stream without whole-response buffering.
 Transfer deadlines cannot exceed either
 registration lease, credential expiry, the caller deadline or the configured timeout.
@@ -465,30 +471,36 @@ The existing Django encrypted field protects the payload at rest in the regional
 The trusted worker must authorize the repository, resolve the correct actor's token, and supply a validity deadline no later than the upstream token's expiry.
 Publication accepts at most one hour of validity; it does not infer expiry from token prefixes or change the minting identity.
 Set `publish_git_read_grant: true` in the regional enrollment config to publish grants
-for read-only runs with exactly one pinned repository. It is off by default.
-The worker uses the team's GitHub installation, scopes the token to that repository's
-contents and metadata, and keeps GitHub's actual expiry. It does not reuse the legacy
+for read-only runs. It is off by default.
+The worker reads the protected `github_access_repositories` set independently of checkouts, falling back to `repositories` or the task repository only when the access field is absent.
+An explicit empty or malformed access set denies publication; it cannot fall back to checkout access.
+The set can contain up to ten repositories from the team's GitHub installation.
+The worker mints a separate contents-and-metadata read token for each repository, validates the complete set, rechecks the permissions and installation, then publishes one version atomically.
+It keeps GitHub's actual expiry and does not reuse the legacy
 token cache, which does not store expiry.
 
 Enrollment publishes the first grant. The existing GitHub credential refresh activity
 rotates it, reading the live execution from run state. Publication checks authority
 again after minting; a delayed refresh cannot overwrite a newer grant or a withdrawal.
+If any mint fails transiently, no partial set is published. The previous set keeps its original expiries only if every repository in it is still authorized; otherwise it is cleared.
+A rejected repository scope or changed permission set clears the previous grant.
 The execution keeps the opt-in separately, so refresh can retry first publication
 after a temporary owner lookup failure. A withdrawn grant stays withdrawn.
-A failed refresh emits `agent_egress_git_refresh_failed` without token values and leaves
-the previous grant valid only until its original expiry. Ineligible runs receive no
+A failed refresh emits `agent_egress_git_refresh_failed` without token values. Ineligible runs receive no
 grant. Losing the repository or integration clears the existing grant at refresh.
 
 This opt-in only exercises worker publication. Sandbox tokens and Git routing stay
 on their existing path; initial enrollment still follows cloning and agent launch.
 Initial publication runs in its own activity while the workflow renews the execution lease.
+The activity has three minutes for serial minting and route setup across the set. The parent waits up to six minutes for enrollment and publication before failing the required Git path.
+Heartbeats detect a lost worker within ten seconds, leaving room to retry within the publication budget.
 Slow minting does not suspend renewal; cancellation or loss of authority stops publication and closes the execution.
 If optional publication exhausts its retries, enrollment continues without a Git grant and the existing refresh activity can retry later.
 Public sandbox repositories need no token; GitHub's rejection of a repository scope leaves it without a grant.
 Set `route_git_reads: true` alongside `publish_git_read_grant`, `maintain_for_run`
 and `renew_relay_certificate` to use the adapter for the initial Git cohort. Deploy
 the proxy's `git_read` configuration, HTTPS grant endpoint and lookup key first.
-Only fresh, noninteractive, read-only runs with one pinned GitHub repository and
+Only fresh, noninteractive, read-only runs with an explicitly selected GitHub repository access set and
 the default image qualify; public sandbox repositories are excluded. Repository snapshots, baked clones, sandbox rotation
 and workflow continuation are disabled for this pilot.
 
@@ -512,7 +524,7 @@ rotation cannot deliver a user token to a scoped run. If required relay maintena
 ends unexpectedly, the parent fails the run; optional observation remains non-fatal.
 
 Git's credential helper reads the capability file on each authentication challenge.
-It returns it as the Basic password for that relay and repository only; it does not
+It returns it as the Basic password for that relay and an explicitly granted repository path only; it does not
 store it in Git config or remotes. The proxy accepts this form only on enabled Git
 routes and still requires the bound relay certificate. The guest-to-relay hop uses
 the provider's private HTTP bridge; relay-to-proxy traffic uses mTLS.
@@ -523,7 +535,7 @@ Transfers remain bounded by the relay timeout and the grant's authorization leas
 long transfers need a separate continued-authorization design before rollout.
 
 ```text
-Worker: publish(version, previous_version, repository, token, expiry)
+Worker: publish_repositories(version, previous_version, repository credentials)
   -> active execution + matching previous version
   -> encrypted grant
 Proxy: scoped HTTPS lookup
@@ -537,6 +549,16 @@ A delayed rotation cannot overwrite a newer version.
 Execution revocation, replacement and sandbox cleanup erase the payload.
 Expiry denies access even when cleanup has not run; an abandoned row can retain expired ciphertext until cleanup.
 Registration metadata lookups do not load or return the credential.
+
+`publish_repositories` replaces a complete set of up to ten repository credentials under one version.
+Each repository has its own token and expiry; lookup returns only the exact repository named in the service JWT.
+Duplicate repositories, empty sets and invalid lifetimes are refused before the stored set changes.
+Reordering an identical retry is safe. Omitting a repository removes its grant; a stale publisher cannot add it back.
+The proxy can retain previously fetched authority until its existing lease expires.
+Single-repository publication keeps the existing stored format and lookup response.
+Deploy compatible readers and refresh workers before enrolling multiple repositories; older readers refuse the set and older workers can clear it.
+The worker and Git route setup support sets, and the cohort payload must select the complete set before enrollment.
+Existing single-repository entries do not select larger sets. GitHub API access remains separate work.
 
 The grant endpoint has its own `posthog:agent_egress_credentials` audience and `AGENT_EGRESS_CREDENTIALS_JWT_SECRETS` key list, newest first.
 Provision separate values per region; there is no default or fallback to the registration key.

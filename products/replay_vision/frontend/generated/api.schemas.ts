@@ -733,12 +733,199 @@ export interface ScannerSnapshotApi {
     variant_sampling_rates?: ScannerSnapshotApiVariantSamplingRates
 }
 
+export type ClassifierOutputApiScannerType =
+    (typeof ClassifierOutputApiScannerType)[keyof typeof ClassifierOutputApiScannerType]
+
+export const ClassifierOutputApiScannerType = {
+    Classifier: 'classifier',
+} as const
+
+export interface TextSegmentApi {
+    kind?: 'text'
+    value: string
+}
+
+export interface ChipSegmentApi {
+    kind?: 'chip'
+    /** @minimum 0 */
+    timestamp_ms: number
+}
+
+export interface ClassifierOutputApi {
+    /**
+     * Calibrated confidence, 0.0 to 1.0 with one decimal. Apply the calibration rules from the system prompt.
+     * @minimum 0
+     * @maximum 1
+     */
+    confidence: number
+    key_moment_ms?: number | null
+    scanner_type: ClassifierOutputApiScannerType
+    /** Subset of the scanner's configured tag vocabulary. */
+    tags: string[]
+    /** Open-text tags emitted by the LLM when the scanner has `allow_freeform_tags=True`; lowercase, deduped. */
+    tags_freeform?: string[]
+    /** One or more short paragraphs of two to four sentences, separated by a blank line, grounding the tag choice in concrete moments. */
+    reasoning: string
+    reasoning_segments?: (TextSegmentApi | ChipSegmentApi)[]
+}
+
+export type ExperimentOutputApiScannerType =
+    (typeof ExperimentOutputApiScannerType)[keyof typeof ExperimentOutputApiScannerType]
+
+export const ExperimentOutputApiScannerType = {
+    Experiment: 'experiment',
+} as const
+
+export type SummaryChapterKindEnumApi = (typeof SummaryChapterKindEnumApi)[keyof typeof SummaryChapterKindEnumApi]
+
+export const SummaryChapterKindEnumApi = {
+    Activity: 'activity',
+    Idle: 'idle',
+} as const
+
+/**
+ * One persisted chapter, on the session clock the player seeks to; chapters are in order and never overlap.
+ *
+ * Inactive time between chapters is a gap, listed in `SummarizerOutput.inactive_periods`. Chapters stored
+ * before that list existed can carry `kind: idle` entries, which readers skip.
+ */
+export interface SummaryChapterApi {
+    kind?: SummaryChapterKindEnumApi
+    /** @minimum 0 */
+    start_ms: number
+    /** @minimum 0 */
+    end_ms: number
+    title: string
+    thumbnail_ms?: number | null
+}
+
+/**
+ * A stretch the replay player marked inactive, which the analysis video cut out.
+ */
+export interface InactivePeriodApi {
+    /** @minimum 0 */
+    start_ms: number
+    /** @minimum 0 */
+    end_ms: number
+}
+
+/**
+ * Persisted output: the summarizer's shape under its own discriminator, so search and the
+ * summary readers work unchanged. The session's variant is not model output; the workflow
+ * stores it beside `model_output` in `scanner_result`.
+ */
+export interface ExperimentOutputApi {
+    /**
+     * Calibrated confidence, 0.0 to 1.0 with one decimal. Apply the calibration rules from the system prompt.
+     * @minimum 0
+     * @maximum 1
+     */
+    confidence: number
+    key_moment_ms?: number | null
+    scanner_type: ExperimentOutputApiScannerType
+    title?: string
+    summary?: string
+    summary_segments?: (TextSegmentApi | ChipSegmentApi)[]
+    chapters?: SummaryChapterApi[]
+    inactive_periods?: InactivePeriodApi[]
+}
+
+export type MonitorOutputApiScannerType = (typeof MonitorOutputApiScannerType)[keyof typeof MonitorOutputApiScannerType]
+
+export const MonitorOutputApiScannerType = {
+    Monitor: 'monitor',
+} as const
+
+export type MonitorOutputVerdictEnumApi = (typeof MonitorOutputVerdictEnumApi)[keyof typeof MonitorOutputVerdictEnumApi]
+
+export const MonitorOutputVerdictEnumApi = {
+    Yes: 'yes',
+    No: 'no',
+    Inconclusive: 'inconclusive',
+} as const
+
+/**
+ * Persisted output: `reasoning` is plain prose; `reasoning_segments` is the same prose pre-split into render-ready text + chip segments.
+ */
+export interface MonitorOutputApi {
+    /**
+     * Calibrated confidence, 0.0 to 1.0 with one decimal. Apply the calibration rules from the system prompt.
+     * @minimum 0
+     * @maximum 1
+     */
+    confidence: number
+    key_moment_ms?: number | null
+    scanner_type: MonitorOutputApiScannerType
+    /** Did the condition described in the scanner intent occur during the session? `yes` if it did, `no` if it didn't, `inconclusive` only when the session genuinely does not provide enough signal to decide. */
+    verdict: MonitorOutputVerdictEnumApi
+    /** One or more short paragraphs of two to four sentences, separated by a blank line, grounding the verdict in concrete moments from the video and events. */
+    reasoning: string
+    reasoning_segments?: (TextSegmentApi | ChipSegmentApi)[]
+}
+
+export type ScorerOutputApiScannerType = (typeof ScorerOutputApiScannerType)[keyof typeof ScorerOutputApiScannerType]
+
+export const ScorerOutputApiScannerType = {
+    Scorer: 'scorer',
+} as const
+
+export interface ScorerOutputApi {
+    /**
+     * Calibrated confidence, 0.0 to 1.0 with one decimal. Apply the calibration rules from the system prompt.
+     * @minimum 0
+     * @maximum 1
+     */
+    confidence: number
+    key_moment_ms?: number | null
+    scanner_type: ScorerOutputApiScannerType
+    /** Numeric score on the configured scale. */
+    score: number
+    /** One or more short paragraphs of two to four sentences, separated by a blank line, grounding the score in concrete moments. */
+    reasoning: string
+    reasoning_segments?: (TextSegmentApi | ChipSegmentApi)[]
+    /** Echoes `scanner_config.scale.label`; workflow-stamped, not model-generated. */
+    label?: string | null
+}
+
+export type SummarizerOutputApiScannerType =
+    (typeof SummarizerOutputApiScannerType)[keyof typeof SummarizerOutputApiScannerType]
+
+export const SummarizerOutputApiScannerType = {
+    Summarizer: 'summarizer',
+} as const
+
+/**
+ * Persisted output: the summary turn's fields.
+ */
+export interface SummarizerOutputApi {
+    /**
+     * Calibrated confidence, 0.0 to 1.0 with one decimal. Apply the calibration rules from the system prompt.
+     * @minimum 0
+     * @maximum 1
+     */
+    confidence: number
+    key_moment_ms?: number | null
+    scanner_type: SummarizerOutputApiScannerType
+    title?: string
+    summary?: string
+    summary_segments?: (TextSegmentApi | ChipSegmentApi)[]
+    chapters?: SummaryChapterApi[]
+    inactive_periods?: InactivePeriodApi[]
+}
+
+export type ScannerModelOutputApi =
+    | ClassifierOutputApi
+    | ExperimentOutputApi
+    | MonitorOutputApi
+    | ScorerOutputApi
+    | SummarizerOutputApi
+
 /**
  * Mirrors `temporal.types.ScannerResult` for OpenAPI generation.
  */
 export interface ScannerResultApi {
     /** Validated scanner output. Shape depends on `scanner_snapshot.scanner_type`; always carries `confidence` and `scanner_type`. */
-    model_output: unknown
+    model_output: ScannerModelOutputApi
     /**
      * Number of PostHog Signals emitted from this observation.
      * @minimum 0

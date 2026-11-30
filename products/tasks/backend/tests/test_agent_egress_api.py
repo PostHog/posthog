@@ -164,6 +164,70 @@ class TestAgentEgressRegistrationAPI(BaseTest):
             404,
         )
 
+    def test_git_grant_lookup_returns_only_the_repository_in_the_service_token(self) -> None:
+        credentials = tuple(
+            GitReadCredential(
+                repository=f"example/repo-{index}",
+                token=f"synthetic-repository-token-{index}",
+                expires_at=timezone.now() + timedelta(minutes=10),
+            )
+            for index in range(2)
+        )
+        version = uuid4()
+        AgentEgressGitGrants(region="test-region").publish_repositories(
+            team_id=self.team.id,
+            run_id=self.task_run.id,
+            execution_id=self.execution_id,
+            credentials=credentials,
+            version=version,
+            previous_version=None,
+        )
+        url = self.url + "/git_read_grant/"
+        for credential in credentials:
+            response = self.client.get(url, headers=self._git_headers(repository=credential.repository), secure=True)
+            self.assertEqual(response.status_code, 200, response.content)
+            self.assertEqual(response["Cache-Control"], "no-store")
+            self.assertEqual(response.json()["repository"], credential.repository)
+            self.assertEqual(response.json()["token"], credential.token.get_secret_value())
+            self.assertEqual(response.json()["credential_version"], str(version))
+            for other in credentials:
+                if other.repository != credential.repository:
+                    self.assertNotIn(other.repository, response.content.decode())
+                    self.assertNotIn(other.token.get_secret_value(), response.content.decode())
+        denied = self.client.get(url, headers=self._git_headers(repository="example/unlisted"), secure=True)
+        self.assertEqual(denied.status_code, 404)
+        metadata = self.client.get(self.url, headers=self._headers())
+        self.assertEqual(metadata.status_code, 200)
+        for credential in credentials:
+            self.assertNotIn(credential.token.get_secret_value(), denied.content.decode())
+            self.assertNotIn(credential.token.get_secret_value(), metadata.content.decode())
+
+    @parameterized.expand([("duplicate",), ("missing_token",), ("unknown_field",)])
+    def test_unreadable_repository_set_returns_no_credentials(self, invalid: str) -> None:
+        credential = {
+            "repository": "example/repo",
+            "token": "synthetic-git-token",
+            "expires_at": (timezone.now() + timedelta(minutes=10)).isoformat(),
+        }
+        other = {**credential, "repository": "example/second"}
+        if invalid == "duplicate":
+            other["repository"] = credential["repository"]
+        elif invalid == "missing_token":
+            del other["token"]
+        else:
+            other["unexpected"] = "value"
+        self.registration.git_read_grant = {"credentials": [credential, other]}
+        self.registration.git_read_grant_version = uuid4()
+        self.registration.save(update_fields=["git_read_grant", "git_read_grant_version"])
+        with self.assertLogs("products.tasks.backend.presentation.views.agent_egress_git", level="WARNING") as logs:
+            response = self.client.get(
+                self.url + "/git_read_grant/", headers=self._git_headers(repository="example/repo"), secure=True
+            )
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response["Cache-Control"], "no-store")
+        self.assertNotIn("synthetic-git-token", response.content.decode())
+        self.assertNotIn("synthetic-git-token", str(logs.output))
+
     @parameterized.expand(
         [
             ("sub", "00000000-0000-0000-0000-000000000001", 403),
