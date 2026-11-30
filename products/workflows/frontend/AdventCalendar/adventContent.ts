@@ -29,7 +29,10 @@ export interface AdventOption {
 
 const emoji = (value: string): AdventMark => ({ kind: 'emoji', emoji: value })
 const hog = (image: HoggiePngModule): AdventMark => ({ kind: 'hog', image })
-const portrait = (reward: AdventReward): AdventMark => ({ kind: 'portrait', image: reward.image })
+const founderPick = (founder: AdventReward): Pick<AdventOption, 'reward' | 'mark'> => ({
+    reward: founder,
+    mark: { kind: 'portrait', image: founder.image },
+})
 
 export interface AdventQuestion {
     topic: string
@@ -54,15 +57,13 @@ export const ADVENT_QUESTIONS: Record<number, AdventQuestion> = {
                 id: 'james',
                 label: 'James',
                 reply: 'Noted. Tim will hear about this.',
-                reward: ADVENT_FOUNDERS.james,
-                mark: portrait(ADVENT_FOUNDERS.james),
+                ...founderPick(ADVENT_FOUNDERS.james),
             },
             {
                 id: 'tim',
                 label: 'Tim',
                 reply: 'Noted. James will hear about this.',
-                reward: ADVENT_FOUNDERS.tim,
-                mark: portrait(ADVENT_FOUNDERS.tim),
+                ...founderPick(ADVENT_FOUNDERS.tim),
             },
         ],
     },
