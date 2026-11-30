@@ -38,6 +38,7 @@ if TYPE_CHECKING:
 MAX_LOOKBACK_SECONDS = 60 * 60 * 24 * 30
 
 FIRST_BUILD_STATE_KEYS = ("first_build_in_progress", "backfill_until", "backfill_span")
+SINK_CATCH_UP_STATE_KEYS = ("sink_pending_since", "sink_pending_since_type")
 
 # The incremental_state key under which the managed warehouse's Trino shadow keeps its own progress.
 TRINO_INCREMENTAL_SCOPE = "trino"
@@ -97,6 +98,7 @@ def get_incremental_state(saved_query, *, scope: Optional[str] = None) -> Increm
         backfill_until=raw.get("backfill_until"),
         backfill_span=raw.get("backfill_span"),
         progress_job_id=raw.get("progress_job_id"),
+        sink_pending_since=deserialize_watermark(raw.get("sink_pending_since"), raw.get("sink_pending_since_type")),
     )
 
 
@@ -274,7 +276,7 @@ def clear_incremental_state(saved_query, *, scope: Optional[str] = None) -> None
         target.pop("watermark_type", None)
         target.pop("definition_fingerprint", None)
         target.pop("progress_job_id", None)
-        for key in FIRST_BUILD_STATE_KEYS:
+        for key in (*FIRST_BUILD_STATE_KEYS, *SINK_CATCH_UP_STATE_KEYS):
             target.pop(key, None)
         locked.incremental_state = state
         locked.save(update_fields=["incremental_state"])
@@ -298,6 +300,25 @@ def start_first_build(
 def finish_first_build(saved_query: "DataWarehouseSavedQuery") -> None:
     def unmark(state: dict[str, Any]) -> None:
         for key in FIRST_BUILD_STATE_KEYS:
+            state.pop(key, None)
+
+    _mutate_state(saved_query, unmark)
+
+
+def start_sink_catch_up(saved_query: "DataWarehouseSavedQuery", since: Any) -> None:
+    """Keeps a start that is already saved, because that run's earlier windows are not staged yet."""
+
+    def mark(state: dict[str, Any]) -> None:
+        if state.get("sink_pending_since") is None:
+            state["sink_pending_since"] = _serialize_watermark(since)
+            state["sink_pending_since_type"] = _watermark_type(since)
+
+    _mutate_state(saved_query, mark)
+
+
+def finish_sink_catch_up(saved_query: "DataWarehouseSavedQuery") -> None:
+    def unmark(state: dict[str, Any]) -> None:
+        for key in SINK_CATCH_UP_STATE_KEYS:
             state.pop(key, None)
 
     _mutate_state(saved_query, unmark)

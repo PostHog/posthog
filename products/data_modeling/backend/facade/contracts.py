@@ -572,6 +572,10 @@ class IncrementalState:
     backfill_span: Optional[int] = None
     # The job that last moved the watermark forward. A failed job that did is partly done, not stuck.
     progress_job_id: Optional[str] = None
+    # The start of a windowed catch-up whose rows are not staged for other products yet. A catch-up
+    # stages its rows after its last window, so a run that stopped before then leaves this set and
+    # the next run stages from here.
+    sink_pending_since: Any = None
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True, slots=True)

@@ -17,6 +17,7 @@ from django.utils import timezone
 import aiohttp
 import pyarrow as pa
 import deltalake
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 from opentelemetry import trace
 from pyarrow.lib import concat_batches
@@ -86,7 +87,12 @@ from products.data_modeling.backend.facade.contracts import IncrementalConfig, I
 from products.data_modeling.backend.facade.modeling import bounded_resolver_factory_for_view
 from products.data_modeling.backend.facade.models import DataModelingJob, DataWarehouseSavedQuery, Node, NodeType
 from products.data_modeling.backend.facade.system_tables import DATA_MODELING_ALLOWED_SYSTEM_TABLES
-from products.data_modeling.backend.logic.incremental import finish_first_build, start_first_build
+from products.data_modeling.backend.logic.incremental import (
+    finish_first_build,
+    finish_sink_catch_up,
+    start_first_build,
+    start_sink_catch_up,
+)
 from products.data_modeling.backend.logic.incremental_eligibility import key_filter_reaches_source
 from products.data_modeling.backend.logic.incremental_filter import ungrouped_key_rows
 from products.data_modeling.backend.logic.incremental_windows import (
@@ -1351,6 +1357,7 @@ HAS_ROWS_ALIAS = "__ph_has_rows"
 # without an error still ends and the window is retried at half its span.
 WINDOW_DEADLINE_MARGIN = dt.timedelta(minutes=5)
 FIRST_BUILD_RESUMED_REASON = "first build resumed"
+SINK_STAGING_BATCH_ROWS = 100_000
 # HogQL prints a date bound as toDate(), which ClickHouse clamps to 1970-01-01, so a window cannot
 # bound a Date32 or DateTime64 key earlier than that. Such data builds in one query.
 UNIX_EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
@@ -1543,11 +1550,6 @@ async def _plan_windows(
         return None
     if not await database_sync_to_async_pool(windowed_materialization_enabled)(objects.team.pk):
         return None
-    if cdp_sink.enabled or person_property_sink is not None:
-        # Staged rows are kept per job and cleared when an attempt fails, so a build that resumed in
-        # a later attempt or job would not deliver the rows of the windows before it.
-        await logger.ainfo("Building in one query: this view stages its rows for other products")
-        return None
     progress.enter("planning windows")
     if not await database_sync_to_async_pool(_key_filter_reaches_source)(
         objects.team, objects.saved_query.name, hogql_query, config.incremental_key
@@ -1576,7 +1578,7 @@ def _catch_up_windows(since: IncrementalKeyValue, state: IncrementalState) -> _W
         fits = fits_in_one_window(since, end, span)
     except TypeError:
         return None
-    if fits and not state.first_build_in_progress:
+    if fits and not state.first_build_in_progress and state.sink_pending_since is None:
         return None
     return _WindowPlan(
         start=since, end=end, span=span, first_build=False, resumed_first_build=state.first_build_in_progress
@@ -1757,9 +1759,12 @@ async def _materialize_in_windows(
     table_uri: str,
     storage_options: dict[str, str],
     logger: FilteringBoundLogger,
+    cdp_sink: "_CDPRowSink",
+    person_property_sink: PersonPropertyRowSink | None,
+    person_property_staging_cleared: bool,
     *,
     progress: _AttemptProgress,
-) -> tuple[int, list[str]]:
+) -> _FullMaterializationResult:
     """Read and write the key range one bounded window at a time.
 
     The largest key written is saved after every window, so a failed attempt, or a later job, resumes
@@ -1787,6 +1792,9 @@ async def _materialize_in_windows(
             await asyncio.to_thread(s3.delete, table_uri, recursive=True)
         except FileNotFoundError:
             pass
+    stages_rows = cdp_sink.enabled or person_property_sink is not None
+    if stages_rows and not windows.rebuilds:
+        await database_sync_to_async_pool(start_sink_catch_up)(objects.saved_query, windows.start)
     target_schema = None if seeding else await _target_schema(table_uri, storage_options)
     # A window that only re-reads the rows at the saved key saves the same key again, which is not
     # progress, so a job counts as moving the build only when the saved key changes.
@@ -1889,9 +1897,75 @@ async def _materialize_in_windows(
         progress.enter("writing an empty parquet file")
         file_uris = [await _write_empty_parquet_for_zero_rows(table_uri, written.schema, logger)]
 
+    # Staged before the state is cleared. A failure while staging leaves the state set, so the next
+    # attempt or run stages the same rows again.
+    person_property_complete_table_read = False
     if windows.rebuilds:
+        person_property_complete_table_read = await _stage_table_for_sinks(
+            delta_table,
+            cdp_sink,
+            person_property_sink,
+            person_property_staging_cleared,
+            progress=progress,
+        )
         await database_sync_to_async_pool(finish_first_build)(objects.saved_query)
-    return written.row_count, file_uris
+    else:
+        pending_since = get_incremental_state(objects.saved_query).sink_pending_since
+        if pending_since is not None:
+            await _stage_table_for_sinks(
+                delta_table,
+                cdp_sink,
+                person_property_sink,
+                False,
+                since=(key, pending_since),
+                progress=progress,
+            )
+            await database_sync_to_async_pool(finish_sink_catch_up)(objects.saved_query)
+    return _FullMaterializationResult(
+        row_count=written.row_count,
+        file_uris=file_uris,
+        person_property_complete_table_read=person_property_complete_table_read,
+    )
+
+
+async def _stage_table_for_sinks(
+    delta_table: deltalake.DeltaTable,
+    cdp_sink: "_CDPRowSink",
+    person_property_sink: PersonPropertyRowSink | None,
+    person_property_staging_cleared: bool,
+    *,
+    since: tuple[str, IncrementalKeyValue] | None = None,
+    progress: _AttemptProgress,
+) -> bool:
+    """Stage the rows of the finished table for CDP and person properties, and say whether every
+    row reached person-property staging. With ``since``, stage only the rows whose key is at or
+    after it.
+
+    A windowed build stages from the table and not from each window. Windows overlap when a build
+    resumes from its watermark, and a window that is retried reads its rows again, so rows staged per
+    window would reach a subscriber more than once. The table holds each row once, which is what a
+    run in one query stages. Each attempt clears the staging it starts with, so a retry stages the
+    same rows again from the start.
+    """
+    if not cdp_sink.enabled and person_property_sink is None:
+        return False
+    progress.enter("staging rows for other products")
+    complete = person_property_sink is not None and person_property_staging_cleared and since is None
+    row_filter = None if since is None else pc.field(since[0]) >= since[1]
+    batches = iter(
+        await asyncio.to_thread(
+            lambda: delta_table.to_pyarrow_dataset().to_batches(filter=row_filter, batch_size=SINK_STAGING_BATCH_ROWS)
+        )
+    )
+    batch_index = 0
+    while (batch := await asyncio.to_thread(next, batches, None)) is not None:
+        if batch.num_rows == 0:
+            continue
+        staged = await _stage_person_property_batch(person_property_sink, batch_index, batch, fatal=False)
+        complete = complete and staged
+        batch_index += 1
+        await cdp_sink.stage(batch)
+    return complete
 
 
 @tracer.start_as_current_span("materialize_view.compact")
@@ -2063,7 +2137,7 @@ async def materialize_view_activity(inputs: MaterializeViewInputs) -> Materializ
                         objects.job.full_refresh_reason = FIRST_BUILD_RESUMED_REASON
                         await database_sync_to_async_pool(objects.job.save)()
                     if windows is not None:
-                        row_count, file_uris = await _materialize_in_windows(
+                        windowed = await _materialize_in_windows(
                             objects,
                             plan,
                             windows,
@@ -2071,8 +2145,14 @@ async def materialize_view_activity(inputs: MaterializeViewInputs) -> Materializ
                             table_uri,
                             storage_options,
                             logger,
+                            cdp_sink,
+                            person_property_sink,
+                            person_property_staging_cleared,
                             progress=progress,
                         )
+                        row_count = windowed.row_count
+                        file_uris = windowed.file_uris
+                        person_property_complete_table_read = windowed.person_property_complete_table_read
                     elif plan.incremental:
                         row_count, file_uris = await _materialize_incrementally(
                             objects,

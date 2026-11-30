@@ -27,6 +27,7 @@ from posthog.sync import database_sync_to_async
 from posthog.temporal.common.clickhouse import ClickHouseQueryTimeoutError
 
 from products.data_modeling.backend.facade.api import get_incremental_state, set_incremental_state
+from products.data_modeling.backend.facade.models import DataModelingJob
 from products.data_modeling.backend.temporal.activities import (
     MaterializeViewInputs,
     materialize_view as materialize_view_module,
@@ -1475,45 +1476,67 @@ class TestWindowedMaterialization:
         assert windows[0].until is None
 
     @pytest.mark.parametrize("sink", ["cdp", "person_property"])
-    async def test_a_view_that_stages_rows_for_subscribers_builds_in_one_query(
+    async def test_a_view_that_stages_rows_for_subscribers_builds_in_windows_and_stages_each_row_once(
         self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag, sink
     ):
         await _configure(asaved_query)
         windows: list[Any] = []
-        rows = [(RECENT_0, 10), (RECENT_2, 30)]
+        rows = [(RECENT_0, 10), (RECENT_1, 20), (RECENT_2, 30)]
+        source = _WindowedSource(
+            rows,
+            windows=windows,
+            fail=_fails_when_window_holds(
+                RECENT_1, ClickHouseQueryTimeoutError("Code: 159. Timeout exceeded"), wider_than=timedelta(days=1)
+            ),
+            partial_on_failure=True,
+        )
+        producer = _RecordingProducer()
+        person_property_chunks: list[Any] = []
+
+        async def stage_person_property_chunk(chunk: int, table: pa.Table) -> None:
+            person_property_chunks.append((chunk, table.to_batches()[0]))
+
         sink_patches: Any = (
-            _patch_producer(_RecordingProducer())
+            _patch_producer(producer)
             if sink == "cdp"
             else unittest.mock.patch.multiple(
                 f"{MATERIALIZE_VIEW}.PersonPropertyRowSink",
                 should_run=unittest.mock.AsyncMock(return_value=True),
                 clear=unittest.mock.AsyncMock(),
-                stage_chunk=unittest.mock.AsyncMock(),
+                stage_chunk=unittest.mock.AsyncMock(side_effect=stage_person_property_chunk),
             )
         )
 
-        with _settings(bucket_name), sink_patches:
-            result = await _run_windowed(
-                activity_environment,
-                ateam,
-                anode,
-                ajob,
-                adag,
-                _WindowedSource(rows, windows=windows),
-                (RECENT_0, RECENT_2),
-            )
+        with (
+            _settings(bucket_name),
+            _short_window_deadline(),
+            sink_patches,
+            unittest.mock.patch(f"{MATERIALIZE_VIEW}.SINK_STAGING_BATCH_ROWS", 1),
+        ):
+            result = await _run_windowed(activity_environment, ateam, anode, ajob, adag, source, (RECENT_0, RECENT_2))
 
-        assert windows == [None]
+        assert len(windows) > 1
         assert _rows(result.table_uri) == rows
+        if sink == "cdp":
+            assert len(producer.staged) == len(rows)
+            assert producer.staged_rows() == rows
+            assert result.should_trigger_cdp_producer is True
+        else:
+            producer.staged = person_property_chunks
+            assert producer.staged_rows() == rows
+            assert result.person_property_complete_table_read is True
 
-    @pytest.mark.skip(
-        reason="Not built: stage CDP and person-property rows per window, publish them when the build finishes"
-    )
+    @pytest.mark.parametrize("resumed_by", ["retry", "new_job"])
     async def test_a_view_that_stages_rows_for_subscribers_resumes_and_delivers_each_row_once(
-        self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag
+        self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag, resumed_by
     ):
         await _configure(asaved_query)
         rows = [(RECENT_0, 10), (RECENT_1, 20), (RECENT_2, 30)]
+        resuming_job = ajob
+        if resumed_by == "new_job":
+            resuming_job = await database_sync_to_async(DataModelingJob.objects.create)(
+                team=ateam, saved_query=asaved_query, status=DataModelingJob.Status.RUNNING, workflow_id="next-run"
+            )
 
         with _settings(bucket_name):
             with (
@@ -1527,11 +1550,48 @@ class TestWindowedMaterialization:
                     ajob,
                     adag,
                     _WindowedSource(
-                        rows, windows=[], fail=_fails_when_window_holds(RECENT_2, RuntimeError("worker restarted"))
+                        rows,
+                        windows=[],
+                        fail=_fails_when_window_holds(RECENT_2, RuntimeError("worker restarted")),
+                        partial_on_failure=True,
                     ),
                     (RECENT_0, RECENT_2),
                 )
             interrupted = await _state(asaved_query)
+
+            producer = _RecordingProducer()
+            with _patch_producer(producer):
+                await _run_windowed(
+                    activity_environment,
+                    ateam,
+                    anode,
+                    resuming_job,
+                    adag,
+                    _WindowedSource(rows, windows=[]),
+                    (RECENT_0, RECENT_2),
+                )
+
+        assert interrupted.first_build_in_progress is True
+        assert producer.staged_rows() == rows
+
+    async def test_a_view_that_stages_rows_for_subscribers_is_retried_after_a_crash_while_staging(
+        self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag
+    ):
+        await _configure(asaved_query)
+        rows = [(RECENT_0, 10), (RECENT_1, 20), (RECENT_2, 30)]
+
+        with _settings(bucket_name):
+            with _patch_producer(_RecordingProducer(cancel_on_chunk=0)), pytest.raises(asyncio.CancelledError):
+                await _run_windowed(
+                    activity_environment,
+                    ateam,
+                    anode,
+                    ajob,
+                    adag,
+                    _WindowedSource(rows, windows=[]),
+                    (RECENT_0, RECENT_2),
+                )
+            crashed = await _state(asaved_query)
 
             producer = _RecordingProducer()
             with _patch_producer(producer):
@@ -1545,5 +1605,84 @@ class TestWindowedMaterialization:
                     (RECENT_0, RECENT_2),
                 )
 
-        assert interrupted.watermark is not None, "a view with subscribers saves progress like any other"
+        assert crashed.first_build_in_progress is True
         assert producer.staged_rows() == rows
+        assert (await _state(asaved_query)).first_build_in_progress is False
+
+    async def test_a_view_that_stages_rows_for_subscribers_catches_up_in_windows(
+        self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag
+    ):
+        await _configure(asaved_query)
+        windows: list[Any] = []
+        rows = [(RECENT_0, 10), (RECENT_1, 20), (RECENT_2, 30)]
+        oversized = _fails_when_window_holds(
+            RECENT_1, ClickHouseQueryTimeoutError("Code: 159. Timeout exceeded"), wider_than=timedelta(days=1)
+        )
+
+        with _settings(bucket_name), _short_window_deadline():
+            await _run(
+                activity_environment,
+                ateam,
+                anode,
+                ajob,
+                adag,
+                _batch([RECENT_0 - timedelta(days=1), RECENT_0], [5, 10]),
+            )
+            producer = _RecordingProducer()
+            with _patch_producer(producer):
+                await _run_windowed(
+                    activity_environment,
+                    ateam,
+                    anode,
+                    ajob,
+                    adag,
+                    _WindowedSource(rows, windows=windows, fail=oversized),
+                    (RECENT_0, RECENT_2),
+                )
+
+        assert len(windows) > 1
+        assert producer.staged_rows() == rows
+        assert (await _state(asaved_query)).sink_pending_since is None
+
+    @pytest.mark.parametrize("crashed_while", ["reading a window", "staging"])
+    async def test_an_interrupted_catch_up_stages_the_rows_of_its_earlier_windows_on_the_next_run(
+        self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag, crashed_while
+    ):
+        await _configure(asaved_query)
+        rows = [(RECENT_0, 10), (RECENT_1, 20), (TODAY, 30)]
+        oversized = _fails_when_window_holds(
+            RECENT_1, ClickHouseQueryTimeoutError("Code: 159. Timeout exceeded"), wider_than=timedelta(days=1)
+        )
+        if crashed_while == "reading a window":
+            crash = _fails_when_window_holds(TODAY, RuntimeError("worker restarted"))
+            interrupted_producer = _RecordingProducer()
+            expected_error: type[BaseException] = RuntimeError
+        else:
+            crash = _fails_when_window_holds(TODAY, RuntimeError("worker restarted"), times=0)
+            interrupted_producer = _RecordingProducer(cancel_on_chunk=0)
+            expected_error = asyncio.CancelledError
+
+        with _settings(bucket_name), _short_window_deadline():
+            await _run(activity_environment, ateam, anode, ajob, adag, _batch([RECENT_0], [10]))
+            with _patch_producer(interrupted_producer), pytest.raises(expected_error):
+                await _run_windowed(
+                    activity_environment,
+                    ateam,
+                    anode,
+                    ajob,
+                    adag,
+                    _WindowedSource(rows, windows=[], fail=lambda window: oversized(window) or crash(window)),
+                    (RECENT_0, TODAY),
+                )
+            interrupted = await _state(asaved_query)
+
+            producer = _RecordingProducer()
+            with _patch_producer(producer):
+                await _run_windowed(
+                    activity_environment, ateam, anode, ajob, adag, _WindowedSource(rows, windows=[]), (RECENT_0, TODAY)
+                )
+
+        assert interrupted.sink_pending_since == RECENT_0
+        assert interrupted.watermark != RECENT_0.isoformat()
+        assert producer.staged_rows() == rows
+        assert (await _state(asaved_query)).sink_pending_since is None
