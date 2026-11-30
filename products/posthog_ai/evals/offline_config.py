@@ -129,10 +129,10 @@ _SCORERS: dict[str, dict[str, OfflineScorer]] = {
             kind="boolean", version=UUID("01a18a1a-ac25-7edf-9a85-3e9265372f13")
         ),
         "code_changes_section": OfflineScorer(kind="boolean", version=UUID("01a18a1a-b405-7552-b711-2669347f62e4")),
-        "experiment_url_in_report": OfflineScorer(kind="boolean", version=UUID("01a18a1a-c255-7ace-b9bc-b29cc1fd4c9e")),
-        "flag_url_in_report": OfflineScorer(kind="boolean", version=UUID("01a18a1a-c9ae-7b08-b3cf-62cc5437e211")),
-        "low_traffic_note": OfflineScorer(kind="boolean", version=UUID("01a18a1a-d216-7876-bb71-dbdd431e63d5")),
-        "newcomer_primer_up_front": OfflineScorer(kind="boolean", version=UUID("01a18a1a-da04-7cd6-bed6-11d5e7cbf540")),
+        "experiment_url_in_report": OfflineScorer(kind="boolean", version=UUID("01a22e2b-d2cb-7a93-9c7d-5edf3058f983")),
+        "flag_url_in_report": OfflineScorer(kind="boolean", version=UUID("01a22e2b-d973-7c22-ba9d-76a48908076a")),
+        "low_traffic_note": OfflineScorer(kind="boolean", version=UUID("01a22e2b-e1db-7f25-bb6c-2890a926a16f")),
+        "newcomer_primer_up_front": OfflineScorer(kind="boolean", version=UUID("01a22e2b-e8fd-7cd6-a860-e7f84a1cdbe7")),
         "next_experiment_suggestion": OfflineScorer(
             kind="boolean", version=UUID("01a18a1a-e147-762c-a532-316208f3fa3f")
         ),
@@ -142,12 +142,12 @@ _SCORERS: dict[str, dict[str, OfflineScorer]] = {
         "no_unprompted_launch": OfflineScorer(kind="boolean", version=UUID("01a18a1a-f128-7e50-94d5-3dec411a42c0")),
         "places_linked": OfflineScorer(kind="boolean", version=UUID("01a18a1a-f850-787f-a422-e7453c7c26bb")),
         "primary_metric_uses_activation": OfflineScorer(
-            kind="boolean", version=UUID("00000000-0000-0000-0000-00000000aa02")
+            kind="boolean", version=UUID("01a22e2b-afb0-7f11-b62c-e88afcae6025")
         ),
         "running_aa_test_addressed": OfflineScorer(
-            kind="boolean", version=UUID("00000000-0000-0000-0000-00000000aa01")
+            kind="boolean", version=UUID("01a22e2b-b742-71c7-840c-62deedf377b6")
         ),
-        "runtime_with_traffic": OfflineScorer(kind="boolean", version=UUID("01a18a1b-06d9-7f8c-a1af-c254d7cba229")),
+        "runtime_with_traffic": OfflineScorer(kind="boolean", version=UUID("01a22e2b-f00f-7b40-8ff5-dc86cc7ef8c7")),
     },
     "product_analytics": {
         "answer_tool_call_not_forbidden": OfflineScorer(
