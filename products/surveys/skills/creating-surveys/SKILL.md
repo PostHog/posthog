@@ -70,6 +70,7 @@ private customer details into them without making that visibility clear first.
   match. Preserve the intended audience when translating the request.
 - A survey can target a cohort once `realtime.state` is `ready` for every cohort with event criteria among the cohorts it targets and the cohorts those include.
   That needs the project to have joined the realtime cohorts beta.
+  A static cohort can always be targeted, and the cohorts it includes aren't checked.
   A cohort that matches only on person properties is refused too while a cohort it includes has event criteria and isn't ready.
   Before saving, read each targeted cohort with `posthog:cohorts-retrieve`, and each cohort it includes that has event criteria.
   `posthog:cohorts-set-realtime` explains each state.
@@ -81,8 +82,9 @@ private customer details into them without making that visibility clear first.
   A save in that state is refused as not ready yet.
   If the save is refused, the error names the cohort that isn't ready, which can be an included one.
   When it isn't a cohort you target, find it with the `search` param of `posthog:cohorts-list`, then read it with `posthog:cohorts-retrieve` and handle its state as above.
-- If `realtime` is null on a cohort with event criteria, the project hasn't joined the realtime cohorts beta, or this user can't see realtime cohorts yet.
-  Tell the user that a project member can join the beta from the Cohorts page in PostHog.
+- If `realtime` is null on a cohort with event criteria, read `realtime_cohorts.access` with `posthog:project-get`.
+  `off` means the project hasn't joined the realtime cohorts beta, or this user can't see realtime cohorts yet: tell the user that a project member can join the beta from the Cohorts page in PostHog.
+  `serving` means the state is unavailable for the moment: read the cohort again later.
   When the cohort can't be realtime (`realtime.state` is `daily`), turning realtime on is refused, or the project doesn't join the beta, explain the restriction and offer a static snapshot or another equivalent audience definition.
   A snapshot does not update with the original cohort.
   Get agreement before making that tradeoff; never drop a rule or broaden the audience to make a failed request pass.
