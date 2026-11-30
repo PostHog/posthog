@@ -205,32 +205,30 @@ describe('hog api', () => {
         expect(result.json()).toEqual(backfill)
     })
 
-    // A real library calls `capture` from inside `call`. This stand-in does the same, so the test sees
-    // where hog sends the event.
     test.each([
-        ['goes out with the usage event', [], ['$mcp_tool_call', 'posthog cli command run']],
-        ['stays home with --no-telemetry', ['--no-telemetry'], []],
-    ])("the library's tool-call event %s", async (_name, flags, sent) => {
-        const library = fakeLibrary(['*'])
-        const result = await runHog(['api', 'call', 'flag-list', '{}', ...flags], {
-            env: TEST_CREDENTIALS,
-            telemetryToken: 'phc_test',
-            apiTools: (options) => ({
-                ...library,
-                call: async (...args) => {
-                    options.capture?.('$mcp_tool_call', { $mcp_tool_name: args[0] })
-                    return library.call(...args)
-                },
-            }),
-            respond: () => ({ status: 200, body: {} }),
-        })
+        ['a call that works', { ok: true, value: {} }, { api_tool: 'flag-list', success: true }],
+        [
+            'a call PostHog refuses',
+            { ok: false, error: { code: 'api_error', message: 'Not found', status: 404 } },
+            { api_tool: 'flag-list', api_error_code: 'api_error', success: false },
+        ],
+    ] satisfies [string, ApiToolResult<unknown>, Record<string, unknown>][])(
+        'the usage event names the tool for %s',
+        async (_name, callResult, expected) => {
+            const result = await runHog(['api', 'call', 'flag-list', '{}'], {
+                env: TEST_CREDENTIALS,
+                telemetryToken: 'phc_test',
+                apiTools: fakeLibrary(['*'], { callResult }),
+                respond: () => ({ status: 200, body: {} }),
+            })
 
-        const events = result.requests
-            .filter((request) => request.url === 'https://us.i.posthog.com/batch/')
-            .flatMap((request: any) => request.body.batch)
-        expect(events.map((event: any) => event.event)).toEqual(sent)
-        expect(new Set(events.map((event: any) => event.distinct_id)).size).toBeLessThanOrEqual(1)
-    })
+            const usage = result.requests
+                .filter((request) => request.url === 'https://us.i.posthog.com/batch/')
+                .flatMap((request: any) => request.body.batch)
+                .filter((event: any) => event.event === 'posthog cli command run')
+            expect(usage).toEqual([expect.objectContaining({ properties: expect.objectContaining(expected) })])
+        }
+    )
 
     test.each([
         ['names every scope the key is missing', false, 'insight:write, query:read'],

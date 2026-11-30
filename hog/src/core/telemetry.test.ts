@@ -54,19 +54,24 @@ describe('telemetry', () => {
     })
 
     test.each([
-        ['the overview', [], null, 'overview', []],
-        ['--version', ['--version'], null, 'version', ['version']],
-        ['help for a command', ['auth', 'login', '--help'], 'auth login', 'help', ['help']],
-        ['`hog help`', ['help', 'query', 'run'], 'query run', 'help', ['help']],
-    ])('%s sends a usage event', async (_name, argv, command, shown, options) => {
+        ['a word hog has no command for', ['nonsense'], 'nonsense', null],
+        ['a command that lives in a group', ['login'], 'login', 'auth login'],
+        ['an unknown command in a group', ['auth', 'frob'], 'auth frob', null],
+        ['a word that does not look like a command', ['phc_SECRET_token'], null, null],
+    ])('%s is recorded as an unknown command', async (_name, argv, tried, suggested) => {
         const result = await runHog(argv, { ...ON, env: AGENT, respond: () => ({ status: 200, body: {} }) })
 
         expect(events(result)).toEqual([
             expect.objectContaining({
                 event: 'posthog cli command run',
-                properties: expect.objectContaining({ command_path: command, shown, options, success: true }),
+                properties: expect.objectContaining({
+                    error_code: 'unknown_command',
+                    unknown_command: tried,
+                    suggested_command: suggested,
+                }),
             }),
         ])
+        expect(JSON.stringify(events(result))).not.toContain('SECRET')
     })
 
     test.each([

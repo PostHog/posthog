@@ -58,6 +58,7 @@ export default defineCommand({
     async run({ args, options, ctx }) {
         const library = await ctx.apiTools()
         const tool = findTool(library, args.tool)
+        ctx.usage.api_tool = tool.name
         const validation = library.validate(tool.name, parseInput(args.input))
         if (!validation.valid) {
             throw new HogError(
@@ -86,6 +87,7 @@ export default defineCommand({
         if (result.ok) {
             return result.value
         }
+        ctx.usage.api_error_code = result.error.code
         if (result.error.code !== 'permission_denied') {
             throw withStaleToolsHint(result.error, toHogError(result.error, tool.name))
         }

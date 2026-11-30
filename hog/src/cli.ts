@@ -198,6 +198,7 @@ interface RunState {
     options?: string[]
     command?: string
     properties?: Record<string, unknown>
+    usage?: Record<string, unknown>
 }
 
 // commander reads `--no-fail` as turning off an option named `fail`, so `noFail` is set from it.
@@ -284,6 +285,7 @@ function createProgram(runtime: Runtime, mode: Mode, state: RunState, telemetry:
             }
 
             ctx = new Context(commandRuntime, globals, mode, COMMANDS, config, telemetry)
+            state.usage = ctx.usage
             if (node.refusesCI && inCIWithoutAPerson(ctx)) {
                 throw new HogError(
                     'not_in_ci',
@@ -460,6 +462,23 @@ function feedbackCommand(route: ResolvedRoute, failure: HogError): string | unde
 
 // posthog-cli commands that hog groups under a new name, with the flags that changed. It helps people and
 // agents move off posthog-cli, so delete it when posthog-cli stops working on 2027-02-27.
+// A word typed in place of a command is kept only when it looks like a command name, so a pasted
+// value or a stray token never reaches telemetry.
+const COMMAND_WORD = /^[a-z][a-z0-9-]{0,39}$/
+
+// What a person tried and what hog pointed them to, for the usage event of a run that named no command.
+function unknownCommandProperties(caught: unknown, route: ResolvedRoute): Record<string, unknown> {
+    const name = caught instanceof CommanderError ? /unknown command '([^']+)'/.exec(caught.message)?.[1] : undefined
+    if (name === undefined || !COMMAND_WORD.test(name)) {
+        return { unknown_command: null, suggested_command: null }
+    }
+    const renamed = Object.hasOwn(RENAMED, name) ? RENAMED[name]?.to : undefined
+    return {
+        unknown_command: [...route.names, name].join(' '),
+        suggested_command: renamed ?? nestedMatches(COMMANDS, name)[0] ?? null,
+    }
+}
+
 const RENAMED: Readonly<Record<string, { to: string; hint: string }>> = {
     sourcemap: {
         to: 'error-tracking inject|upload|process',
@@ -626,9 +645,6 @@ function captureFailure(telemetry: Telemetry, command: string | undefined, error
     })
 }
 
-// posthog-cli's usage event, so one dashboard covers both CLIs. Option names only, never values.
-const COMMAND_RUN_EVENT = 'posthog cli command run'
-
 export async function run(argv: readonly string[], baseRuntime: Runtime): Promise<number> {
     const notices = new Notices(baseRuntime)
     const runtime: Runtime = { ...baseRuntime, fetch: notices.watch(baseRuntime.fetch) }
@@ -648,31 +664,15 @@ export async function run(argv: readonly string[], baseRuntime: Runtime): Promis
         )
     )
     const program = createProgram(runtime, mode, state, telemetry)
-    const started = runtime.now()
-    const debugOn = (): boolean => state.debug ?? (debug || safeEnvFlag(runtime.env, GLOBAL_OPTIONS.debug.env))
-    // Runs that answer without a command, like `hog`, `hog --version` and help, count too. `shown`
-    // tells them apart from a run that failed before its command started, which also has no command.
-    const recordAnswer = async (shown: 'overview' | 'version' | 'help', command: string | null): Promise<number> => {
-        telemetry.capture(COMMAND_RUN_EVENT, {
-            command_path: command,
-            exit_code: EXIT_SUCCESS,
-            success: true,
-            error_code: null,
-            duration_ms: runtime.now() - started,
-            options: shown === 'overview' ? [] : [shown],
-            shown,
-        })
-        await telemetry.flush(debugOn())
-        return EXIT_SUCCESS
-    }
     if (argv.length === 0) {
         if (mode.format === 'json') {
             program.outputHelp()
         } else {
             runtime.writeStdout(overview(await Output.forBrand(runtime, mode, 'logo')))
         }
-        return recordAnswer('overview', null)
+        return EXIT_SUCCESS
     }
+    const started = runtime.now()
     const commandIndex = tokens.find((token) => token.kind === 'positional')?.index
     // Not commander's --version, which would also catch `hog upgrade --version <version>`.
     if (
@@ -690,8 +690,7 @@ export async function run(argv: readonly string[], baseRuntime: Runtime): Promis
         // Scripts read the version alone. The strip is only for a person at a terminal.
         const strip = (await Output.forBrand(runtime, mode, 'strip')).strip()
         runtime.writeStdout(strip ? `${strip} hog ${VERSION}\n` : `${VERSION}\n`)
-        // An install check is the installer making sure hog runs, not a person using it.
-        return runtime.env.HOG_CHECK_INSTALL ? EXIT_SUCCESS : recordAnswer('version', null)
+        return EXIT_SUCCESS
     }
     const isHelp = commandIndex !== undefined && argv[commandIndex] === 'help'
     const args = expandShortcut(
@@ -717,9 +716,12 @@ export async function run(argv: readonly string[], baseRuntime: Runtime): Promis
         exitCode = state.noFail && UNFINISHED_CODES.has(state.exitCode) ? EXIT_SUCCESS : state.exitCode
     } catch (caught) {
         if (caught instanceof CommanderError && caught.exitCode === EXIT_SUCCESS) {
-            return recordAnswer('help', route.names.join(' ') || null)
+            return EXIT_SUCCESS
         }
         failure = toHogError(caught)
+        if (failure.code === 'unknown_command') {
+            state.properties = unknownCommandProperties(caught, route)
+        }
         new Output(runtime, mode).error(failure, feedbackCommand(route, failure))
         if (UNFINISHED_CODES.has(failure.exitCode)) {
             captureFailure(telemetry, state.command, failure, caught)
@@ -734,7 +736,8 @@ export async function run(argv: readonly string[], baseRuntime: Runtime): Promis
         await notices.show({ mode, telemetry })
     }
 
-    telemetry.capture(COMMAND_RUN_EVENT, {
+    // posthog-cli's usage event, so one dashboard covers both CLIs. Option names only, never values.
+    telemetry.capture('posthog cli command run', {
         command_path: state.command ?? null,
         exit_code: exitCode,
         // Before --no-fail, so a push that reports failures still counts as one. A result that stops for
@@ -743,9 +746,10 @@ export async function run(argv: readonly string[], baseRuntime: Runtime): Promis
         error_code: failure?.code ?? null,
         duration_ms: runtime.now() - started,
         options: state.options ?? [],
+        ...state.usage,
         ...state.properties,
     })
     // A run that failed before its command started has no state.debug, but --debug still applies.
-    await telemetry.flush(debugOn())
+    await telemetry.flush(state.debug ?? (debug || safeEnvFlag(runtime.env, GLOBAL_OPTIONS.debug.env)))
     return exitCode
 }

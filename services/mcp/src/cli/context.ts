@@ -52,12 +52,9 @@ const POSTHOG_CLI_IDENTITY: CliIdentity = {
     source: 'posthog_cli',
 }
 
-// With `onEvent`, events go to it instead of PostHog, and carry no distinct ID or groups: the caller
-// adds its own.
 export async function buildCliContext(
     config: CliConfig,
-    identity: CliIdentity = POSTHOG_CLI_IDENTITY,
-    onEvent?: (event: string, properties: Record<string, unknown>) => void
+    identity: CliIdentity = POSTHOG_CLI_IDENTITY
 ): Promise<Context> {
     const identityKey = cliIdentityKey(config.apiKey)
     const fallbackDistinctId = `${identity.clientName}:${identityKey}`
@@ -101,39 +98,31 @@ export async function buildCliContext(
             const capture = (async (): Promise<void> => {
                 try {
                     const [distinctId, analyticsContext, apiKey] = await Promise.all([
-                        onEvent ? undefined : stateManager.getDistinctId().catch(() => undefined),
+                        stateManager.getDistinctId().catch(() => undefined),
                         stateManager.getAnalyticsContext().catch(() => undefined),
                         stateManager.getApiKey().catch(() => undefined),
                     ])
                     const groups = analyticsContext ? buildMCPAnalyticsGroups(analyticsContext) : {}
-                    const eventProperties = {
-                        $ai_product: 'mcp',
-                        $mcp_source: identity.source,
-                        $mcp_client_name: identity.clientName,
-                        $mcp_consumer: identity.clientName,
-                        $mcp_mode: 'cli',
-                        $mcp_scope_preset: resolveScopePreset(apiKey?.scopes),
-                        $mcp_version: config.version,
-                        ...(cliInvocationId ? { cli_invocation_id: cliInvocationId } : {}),
-                        ...(analyticsContext ? buildMCPContextProperties(analyticsContext) : {}),
-                        $session_id: await sessionManager.getSessionUuid(sessionId),
-                        ...properties,
-                        is_impersonated: apiKey?.is_impersonated === true,
-                        suppress_analytics: privateResponse || apiKey?.suppress_analytics === true,
-                    }
 
-                    if (onEvent) {
-                        // The same rule as the PostHog client's beforeSend, which this path skips.
-                        if (!eventProperties.is_impersonated && !eventProperties.suppress_analytics) {
-                            onEvent(event, eventProperties)
-                        }
-                        return
-                    }
                     getPostHogClient().capture({
                         distinctId: distinctId ?? fallbackDistinctId,
                         event,
                         ...(Object.keys(groups).length > 0 ? { groups } : {}),
-                        properties: eventProperties,
+                        properties: {
+                            $ai_product: 'mcp',
+                            $mcp_source: identity.source,
+                            $mcp_client_name: identity.clientName,
+                            $mcp_consumer: identity.clientName,
+                            $mcp_mode: 'cli',
+                            $mcp_scope_preset: resolveScopePreset(apiKey?.scopes),
+                            $mcp_version: config.version,
+                            ...(cliInvocationId ? { cli_invocation_id: cliInvocationId } : {}),
+                            ...(analyticsContext ? buildMCPContextProperties(analyticsContext) : {}),
+                            $session_id: await sessionManager.getSessionUuid(sessionId),
+                            ...properties,
+                            is_impersonated: apiKey?.is_impersonated === true,
+                            suppress_analytics: privateResponse || apiKey?.suppress_analytics === true,
+                        },
                     })
                 } catch {}
             })()

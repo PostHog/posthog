@@ -58,6 +58,11 @@ export class Context {
         this.loaded = loaded
     }
 
+    // Properties for this run's usage event that a command learns while it runs, such as the tool
+    // `hog api call` ran. They go out even when the command then fails. Names from PostHog or hog
+    // and codes only, never text the caller typed.
+    readonly usage: Record<string, unknown> = {}
+
     // Undefined unless a person is at the terminal, so a command asks questions only when someone can
     // answer them.
     get prompts(): Prompts | undefined {
@@ -131,12 +136,7 @@ export class Context {
             insecureTls: tlsVerificationOff(this.runtime.env, this.globals),
         })
         this.catalog = resolved
-        // The library's own events, such as `$mcp_tool_call`, go out with hog's usage event, after the
-        // command ends and only when telemetry is on.
-        const library = await this.runtime.loadApiTools({
-            ...(resolved.catalog ? { catalog: resolved.catalog } : {}),
-            capture: (event, properties) => this.telemetry.capture(event, properties),
-        })
+        const library = await this.runtime.loadApiTools(resolved.catalog ? { catalog: resolved.catalog } : {})
 
         if (this.globals.debug) {
             const status = library.catalog()
