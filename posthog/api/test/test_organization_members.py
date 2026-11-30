@@ -13,24 +13,30 @@ from social_django.models import UserSocialAuth
 
 from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.organization_domain import OrganizationDomain
-from posthog.models.user import User
+from posthog.models.user import User, UserType
 from posthog.models.webauthn_credential import WebauthnCredential
 
 
 class TestOrganizationMembersAPI(APIBaseTest, QueryMatchingTest):
-    def test_list_organization_members(self):
-        User.objects.create_and_join(self.organization, "1@posthog.com", None)
+    def test_list_organization_members(self) -> None:
+        member = User.objects.create_and_join(self.organization, "member@example.com", None)
         User.objects.create_and_join(self.organization, "2@posthog.com", None, is_active=False)
+        User.objects.create_and_join(self.organization, "service@example.com", None, type=UserType.SERVICE_ACCOUNT)
 
-        response = self.client.get("/api/organizations/@current/members/")
+        response = self.client.get("/api/organizations/@current/members/", {"limit": 2})
         response_data = response.json()["results"]
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         instance = OrganizationMembership.objects.get(id=response_data[0]["id"])
-        # self.user + first created user should be counted, second created user shouldn't as they're deactivated
+        self.assertEqual(response.json()["count"], 2)
+        self.assertIsNone(response.json()["next"])
         self.assertEqual(len(response_data), 2)
         self.assertEqual(response_data[0]["user"]["uuid"], str(instance.user.uuid))
         self.assertEqual(response_data[0]["user"]["first_name"], instance.user.first_name)
+        self.assertEqual(
+            {item["user"]["uuid"] for item in response_data},
+            {str(self.user.uuid), str(member.uuid)},
+        )
 
     # def test_list_organization_members_is_not_nplus1(self):
     #     self.user.totpdevice_set.create(name="default", key=random_hex(), digits=6)  # type: ignore

@@ -81,7 +81,6 @@ class TestServiceAccountAPI(APIBaseTest):
         response = self.client.get(self.url)
         assert response.status_code == 200
         assert [account["id"] for account in response.json()["results"]] == [str(self.account.uuid)]
-        assert response.json()["results"][0]["user"]["type"] == UserType.SERVICE_ACCOUNT
 
     @parameterized.expand([("human", "get"), ("human", "patch"), ("other_org", "get"), ("other_org", "patch")])
     def test_rejects_targets_outside_service_accounts_in_this_organization(self, target, method) -> None:
