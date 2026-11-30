@@ -95,6 +95,8 @@ Until the copy is rebuilt, it is gated on every product scope when its definitio
 It is also gated on every product scope when a definition it walks may read a table by no name: a HogQLX tag that expands to a query, anywhere in the definition, a warehouse join chain from a table it reads to a product table or a saved view, or a saved expression with a subquery or tag on such a table.
 The same query tags make a raw HogQL query partition the cache on every scope, as placeholders do.
 A change to the team's warehouse joins or saved expressions after the last build counts as a definition change, since the build read the ones that existed then.
+A copy is dated by its last full ClickHouse build, because an incremental run keeps the rows outside its window.
+So an incremental view that saw such a change stays gated until someone forces a full refresh: its scheduled runs stay incremental and never clear it.
 
 ### Object-level access
 

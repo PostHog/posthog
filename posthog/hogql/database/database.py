@@ -211,6 +211,7 @@ if TYPE_CHECKING:
         HogQLQueryModifiers,
     )
 
+    from posthog.hogql_queries.access_controlled_resources import _WarehouseCatalog
     from posthog.models import User
     from posthog.models.team.team import Team
     from posthog.shared_link_user import SharedLinkUser
@@ -848,46 +849,50 @@ def materialized_view_read_scopes(table: S3Table, team: Team, lookups: Any = Non
         view_query = catalog.view_queries.get(name)
         if isinstance(view_query, dict) and isinstance(view_query.get("query"), str):
             definitions.append(view_query["query"])
-    reached_views: set[str] = set()
-    if _reads_tables_the_walk_cannot_name(
-        definitions,
-        catalog.looked_up_names,
-        catalog.walked_views,
-        catalog.view_queries,
-        frozenset(gated_tables),
-        team,
-        catalog.virtual_fields,
-        reached_views,
-    ):
+    walk = _walk_virtual_fields(definitions, catalog, frozenset(gated_tables), team)
+    if walk is None:
         return gated
     # A view reached only through a join or foreign key can be edited or recreated after the build too.
-    fresh_as_of = _copy_fresh_as_of(table.saved_query_id, {*catalog.looked_up_names, *reached_views}, team)
+    fresh_as_of = _copy_fresh_as_of(table.saved_query_id, walk.read_names | walk.reached_views, team)
     if fresh_as_of is None:
         return gated
     # A name that resolves to nothing, such as a view renamed after the build (renames aren't in the activity
     # log), still names whatever the copy read through it.
-    if _reads_a_name_that_resolves_to_nothing(catalog, team, fresh_as_of):
+    if _reads_a_name_that_resolves_to_nothing(walk.read_names, catalog, team, fresh_as_of):
         return gated
     return frozenset(scopes & gated)
 
 
-def _reads_a_name_that_resolves_to_nothing(catalog: Any, team: Team, fresh_as_of: datetime) -> bool:
+@cache
+def _builtin_table_paths() -> frozenset[str]:
+    """Every dotted name a built-in table answers to (`events`, `posthog.events`, `system.dashboards`)."""
+    paths: set[str] = set()
+    stack: list[tuple[str, Any]] = [("", build_database_root_node())]
+    while stack:
+        prefix, node = stack.pop()
+        for name, child in (getattr(node, "children", None) or {}).items():
+            path = f"{prefix}{name}"
+            paths.add(path)
+            stack.append((f"{path}.", child))
+    return frozenset(paths)
+
+
+@cache
+def _builtin_posthog_table_keys() -> frozenset[str]:
+    return frozenset(name.lower() for name in build_database_root_node().children["posthog"].children)
+
+
+def _reads_a_name_that_resolves_to_nothing(
+    read_names: Collection[str], catalog: _WarehouseCatalog, team: Team, fresh_as_of: datetime
+) -> bool:
     """True when the definition reads a name that is no saved view, built-in table or warehouse table now, or only
     a warehouse table created after `fresh_as_of`, which is not what the copy read under that name."""
     from products.warehouse_sources.backend.facade.models import DataWarehouseTable  # noqa: PLC0415
 
-    root = build_database_root_node()
+    builtin = _builtin_table_paths()
     table_names: set[str] = set()
-    for name in catalog.looked_up_names:
-        if name in catalog.view_queries:
-            continue
-        node: Any = root
-        for part in name.split("."):
-            children = getattr(node, "children", None)
-            node = children.get(part) if children is not None else None
-            if node is None:
-                break
-        if node is not None:
+    for name in read_names:
+        if name in catalog.view_queries or name in builtin:
             continue
         if not catalog.has_table({name}):
             return True
@@ -912,13 +917,16 @@ def _reads_a_name_that_resolves_to_nothing(catalog: Any, team: Team, fresh_as_of
     return False
 
 
-def _last_full_clickhouse_build(
-    saved_query_id: str, team: Team, last_run_at: datetime | None, before: datetime | None = None
-) -> datetime | None:
-    """When the view's ClickHouse copy was last fully rebuilt, the point its rows are as fresh as.
+@frozen
+class _FullBuild:
+    started_at: datetime
+    finished_at: datetime
+
+
+def _full_clickhouse_builds(saved_query_ids: Collection[str], team: Team) -> dict[str, list[_FullBuild]]:
+    """Each view's completed full ClickHouse builds, newest finish first.
 
     An incremental run keeps the rows outside its window, and other engines build their own copy, so neither counts.
-    `before` asks for the copy that existed then, the one a downstream build at that time read.
     """
     from products.data_modeling.backend.facade.models import (  # noqa: PLC0415
         DataModelingJob,
@@ -927,27 +935,39 @@ def _last_full_clickhouse_build(
         DataModelingJobStatus,
     )
 
-    built_at = (
+    builds: dict[str, list[_FullBuild]] = defaultdict(list)
+    for saved_query_id, started_at, finished_at in (
         DataModelingJob.objects.filter(
             team_id=team.pk,
-            saved_query_id=saved_query_id,
+            saved_query_id__in=list(saved_query_ids),
             status=DataModelingJobStatus.COMPLETED,
             engine=DataModelingJobEngine.CLICKHOUSE,
         )
         .exclude(run_mode=DataModelingJobRunMode.INCREMENTAL)
-        # A job finished by `before` is the copy that existed then; one still running had not replaced it yet.
-        .filter(**({"last_run_at__lte": before} if before is not None else {}))
         .order_by("-last_run_at")
-        .values_list("created_at", flat=True)
-        .first()
-    )
-    if built_at is None and not DataModelingJob.objects.filter(team_id=team.pk, saved_query_id=saved_query_id).exists():
-        # Views built before jobs were recorded only have the view's own timestamp. Once jobs exist,
-        # `last_run_at` may come from another engine's run, which left this copy as it was.
-        if before is not None and last_run_at is not None and last_run_at > before:
-            return None
-        return last_run_at
-    return built_at
+        .values_list("saved_query_id", "created_at", "last_run_at")
+    ):
+        builds[str(saved_query_id)].append(_FullBuild(started_at=started_at, finished_at=finished_at))
+    return builds
+
+
+def _copy_built_at(
+    builds: Sequence[_FullBuild], has_jobs: bool, last_run_at: datetime | None, before: datetime | None = None
+) -> datetime | None:
+    """When the view's ClickHouse copy that existed at `before` (or now) was built, the point its rows are as fresh as.
+
+    A build finished by `before` is the copy that existed then; one still running had not replaced it yet.
+    """
+    for build in builds:
+        if before is None or build.finished_at <= before:
+            return build.started_at
+    if builds or has_jobs:
+        return None
+    # Views built before jobs were recorded only have the view's own timestamp. Once jobs exist,
+    # `last_run_at` may come from another engine's run, which left this copy as it was.
+    if before is not None and last_run_at is not None and last_run_at > before:
+        return None
+    return last_run_at
 
 
 def _saved_query_definition(saved_query_id: str, team_id: int) -> str | None:
@@ -962,40 +982,48 @@ def _saved_query_definition(saved_query_id: str, team_id: int) -> str | None:
         return None
 
 
-def _reads_tables_the_walk_cannot_name(
-    definitions: Sequence[str],
-    read_names: Collection[str],
-    walked_views: Collection[str],
-    view_queries: Mapping[str, object],
-    gated_tables: frozenset[str],
-    team: Team,
-    cache: dict[str, Any],
-    reached_views: set[str],
-) -> bool:
-    """True when a definition may read a table through a field its text doesn't name, which the name walk misses.
+def _name_key(name: str) -> str:
+    """Names match on their last segment, case-insensitively, so every queryable form of a table matches."""
+    return name.rsplit(".", 1)[-1].lower()
 
-    Warehouse joins and saved expressions add fields to a table. A join reaches its target, and that target's own
-    joins, by no name; an expression with a subquery or query tag reads whatever it selects. Names match on their
-    last segment, case-insensitively, so every queryable form of a table (`posthog.events`, `models.x`) matches.
+
+@frozen
+class VirtualFieldGraph:
+    """A team's warehouse joins, reading saved expressions, saved views and linked table groups, keyed by `_name_key`.
+
+    Loaded once per query and shared by every materialized view it reads.
     """
-    from posthog.hogql.errors import BaseHogQLError  # noqa: PLC0415
-    from posthog.hogql.hogqlx import HOGQLX_COMPONENTS, HOGQLX_TAGS  # noqa: PLC0415
-    from posthog.hogql.metadata import TableCollector  # noqa: PLC0415
-    from posthog.hogql.parser import parse_expr, parse_select  # noqa: PLC0415
+
+    joins: Mapping[str, frozenset[str]]
+    reading_expressions: frozenset[str]
+    # (name, query, deleted). Deleted views stay in: the staleness check reads when they went.
+    views: tuple[tuple[str, object, bool], ...]
+    # Tables, and namespaced views, that foreign-key lazy fields link to each other.
+    linked_groups: tuple[frozenset[str], ...]
+
+
+@frozen
+class _VirtualFieldWalk:
+    # The exact names the definitions read, CTEs excluded.
+    read_names: frozenset[str]
+    # Saved views reached through a join or a foreign key rather than by name.
+    reached_views: frozenset[str]
+
+
+def _expression_reads_tables(node: ast.AST) -> bool:
+    from posthog.hogql_queries.access_controlled_resources import _has_query_tag, _has_subquery  # noqa: PLC0415
+
+    return _has_subquery(node) or _has_query_tag(node) or _has_expanding_call(node)
+
+
+def _has_expanding_call(node: ast.AST) -> bool:
+    """True when the resolver expands a call in the tree into a stored action's, insight's or cohort's HogQL."""
     from posthog.hogql.visitor import TraversingVisitor  # noqa: PLC0415
-
-    from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery  # noqa: PLC0415
-    from products.data_tools.backend.facade.models import DataWarehouseExpression, DataWarehouseJoin  # noqa: PLC0415
-    from products.warehouse_sources.backend.facade.models import DataWarehouseTable  # noqa: PLC0415
-
-    def key(name: str) -> str:
-        return name.rsplit(".", 1)[-1].lower()
 
     class _ExpandingCallFinder(TraversingVisitor):
         found = False
 
         def visit_call(self, node: ast.Call) -> None:
-            # The resolver expands these into a stored action's, insight's or cohort's HogQL, which can read any table.
             if node.name in ("matchesAction", "matchesInsight", "cohort"):
                 self.found = True
             super().visit_call(node)
@@ -1006,123 +1034,130 @@ def _reads_tables_the_walk_cannot_name(
                 self.found = True
             super().visit_compare_operation(node)
 
-    class _ReadFinder(_ExpandingCallFinder):
-        def visit_select_query(self, node: ast.SelectQuery) -> None:
-            self.found = True
+    finder = _ExpandingCallFinder()
+    finder.visit(node)
+    return finder.found
 
-        def visit_select_set_query(self, node: ast.SelectSetQuery) -> None:
-            self.found = True
 
-        def visit_hogqlx_tag(self, node: ast.HogQLXTag) -> None:
-            if node.kind not in HOGQLX_TAGS and node.kind not in HOGQLX_COMPONENTS:
-                self.found = True
-            super().visit_hogqlx_tag(node)
+def _load_virtual_field_graph(team: Team) -> VirtualFieldGraph:
+    from posthog.hogql.errors import BaseHogQLError  # noqa: PLC0415
+    from posthog.hogql.parser import parse_expr  # noqa: PLC0415
 
-    names = {key(name) for name in read_names}
+    from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery  # noqa: PLC0415
+    from products.data_tools.backend.facade.models import DataWarehouseExpression, DataWarehouseJoin  # noqa: PLC0415
+    from products.warehouse_sources.backend.facade.models import DataWarehouseTable  # noqa: PLC0415
+
+    def selects(expression: str) -> bool:
+        try:
+            return _expression_reads_tables(parse_expr(expression))
+        except BaseHogQLError:
+            return True
+
+    joins: dict[str, set[str]] = defaultdict(set)
+    reading: set[str] = set()
+    for source, target, source_key, target_key in (
+        DataWarehouseJoin.objects.filter(team_id=team.pk)
+        .exclude(deleted=True)
+        .values_list("source_table_name", "joining_table_name", "source_table_key", "joining_table_key")
+    ):
+        joins[_name_key(source)].add(_name_key(target))
+        # Join keys are HogQL expressions too, evaluated whenever the joined field is read.
+        if selects(source_key) or selects(target_key):
+            reading.add(_name_key(source))
+    for table_name, expression in (
+        DataWarehouseExpression.objects.for_team(team.parent_team_id or team.pk, canonical=True)
+        .exclude(deleted=True)
+        .values_list("table_name", "expression")
+    ):
+        if selects(expression):
+            reading.add(_name_key(table_name))
+    # Soft deletion moves the name to `deleted_name`.
+    views = tuple(
+        (deleted_name if deleted and deleted_name else name, query, bool(deleted))
+        for name, query, deleted, deleted_name in DataWarehouseSavedQuery.objects.filter(team_id=team.pk).values_list(
+            "name", "query", "deleted", "deleted_name"
+        )
+    )
+    groups: dict[str, set[str]] = defaultdict(set)
+    for table in (
+        # Deleted tables stay in: a copy built before the delete read through their links.
+        DataWarehouseTable.objects.filter(team_id=team.pk)
+        .select_related(None)
+        .prefetch_related(None)
+        .select_related("external_data_source")
+        .only(
+            "name",
+            "external_data_source__source_type",
+            "external_data_source__prefix",
+            "external_data_source__access_method",
+        )
+    ):
+        # A synced table is queryable under its stored and its dotted name, and joins attach under either.
+        # Foreign keys link tables that share a queryable namespace, even across sources.
+        dotted = get_data_warehouse_table_name(table.external_data_source, table.name)
+        data_source = table.external_data_source
+        if data_source is not None and data_source.access_method == ExternalDataSourceAccessMethod.DIRECT:
+            group = f"source:{data_source.pk}"
+        elif "." in dotted:
+            group = dotted.rsplit(".", 1)[0]
+        else:
+            group = f"table:{table.pk}"
+        groups[group] |= {_name_key(table.name), _name_key(dotted)}
+    # Inferred foreign keys can target a saved view whose name shares a table's namespace.
+    for name, _query, _deleted in views:
+        if "." in name:
+            groups[name.rsplit(".", 1)[0].lower()].add(_name_key(name))
+    return VirtualFieldGraph(
+        joins={source: frozenset(targets) for source, targets in joins.items()},
+        reading_expressions=frozenset(reading),
+        views=views,
+        linked_groups=tuple(frozenset(group) for group in groups.values()),
+    )
+
+
+def _walk_virtual_fields(
+    definitions: Sequence[str], catalog: _WarehouseCatalog, gated_tables: frozenset[str], team: Team
+) -> _VirtualFieldWalk | None:
+    """What the definitions read by name, or None when they may read a table through a field their text doesn't name.
+
+    Warehouse joins and saved expressions add fields to a table. A join reaches its target, and that target's own
+    joins, by no name; an expression with a subquery, query tag or expanding call reads whatever it selects.
+    """
+    from posthog.hogql.errors import BaseHogQLError  # noqa: PLC0415
+    from posthog.hogql.metadata import TableCollector  # noqa: PLC0415
+    from posthog.hogql.parser import parse_select  # noqa: PLC0415
+
+    read_names: set[str] = set()
     for definition in definitions:
         collector = TableCollector()
-        call_finder = _ExpandingCallFinder()
         try:
             parsed = parse_select(definition)
         except BaseHogQLError:
-            return True
+            return None
+        if _has_expanding_call(parsed):
+            return None
         collector.visit(parsed)
-        call_finder.visit(parsed)
-        if call_finder.found:
-            return True
-        names |= {key(name) for name in collector.table_names}
+        read_names |= collector.table_names - collector.ctes
+    if catalog.virtual_fields.graph is None:
+        catalog.virtual_fields.graph = _load_virtual_field_graph(team)
+    graph = catalog.virtual_fields.graph
+    walk = _VirtualFieldWalk(read_names=frozenset(read_names), reached_views=frozenset())
+    namespaced_views = any("." in name for name, _query, _deleted in graph.views)
+    if not graph.joins and not graph.reading_expressions and not namespaced_views:
+        return walk
 
-    def selects(expression: str) -> bool:
-        finder = _ReadFinder()
-        try:
-            finder.visit(parse_expr(expression))
-        except BaseHogQLError:
-            return True
-        return finder.found
-
-    if "graph" not in cache:
-        join_targets: dict[str, set[str]] = defaultdict(set)
-        reading: set[str] = set()
-        for source, target, source_key, target_key in (
-            DataWarehouseJoin.objects.filter(team_id=team.pk)
-            .exclude(deleted=True)
-            .values_list("source_table_name", "joining_table_name", "source_table_key", "joining_table_key")
-        ):
-            join_targets[key(source)].add(key(target))
-            # Join keys are HogQL expressions too, evaluated whenever the joined field is read.
-            if selects(source_key) or selects(target_key):
-                reading.add(key(source))
-        for table_name, expression in (
-            DataWarehouseExpression.objects.for_team(team.parent_team_id or team.pk, canonical=True)
-            .exclude(deleted=True)
-            .values_list("table_name", "expression")
-        ):
-            if selects(expression):
-                reading.add(key(table_name))
-        cache["graph"] = (dict(join_targets), frozenset(reading))
-    joins: dict[str, set[str]] = cache["graph"][0]
-    reading_expressions: frozenset[str] = cache["graph"][1]
-    if "views" not in cache:
-        # Deleted views stay in, as deleted tables do: the staleness check reads when they went.
-        # Soft deletion moves the name to `deleted_name`.
-        cache["views"] = [
-            (deleted_name if deleted and deleted_name else name, query, deleted)
-            for name, query, deleted, deleted_name in DataWarehouseSavedQuery.objects.filter(
-                team_id=team.pk
-            ).values_list("name", "query", "deleted", "deleted_name")
-        ]
-    live_views = [(name, query) for name, query, deleted in cache["views"] if not deleted]
-    # Inferred foreign keys can target a saved view whose name shares a table's namespace.
-    namespaced_views: dict[str, set[str]] = defaultdict(set)
-    for name, _query, _deleted in cache["views"]:
-        if "." in name:
-            namespaced_views[name.rsplit(".", 1)[0].lower()].add(name)
-    if not joins and not reading_expressions and not namespaced_views:
-        return False
-    if "sources" not in cache:
-        source_tables: dict[str, set[str]] = defaultdict(set)
-        for table in (
-            # Deleted tables stay in: a copy built before the delete read through their links.
-            DataWarehouseTable.objects.filter(team_id=team.pk)
-            .select_related(None)
-            .prefetch_related(None)
-            .select_related("external_data_source")
-            .only(
-                "name",
-                "external_data_source__source_type",
-                "external_data_source__prefix",
-                "external_data_source__access_method",
-            )
-        ):
-            # A synced table is queryable under its stored and its dotted name, and joins attach under either.
-            # Foreign keys link tables that share a queryable namespace, even across sources.
-            dotted = get_data_warehouse_table_name(table.external_data_source, table.name)
-            data_source = table.external_data_source
-            if data_source is not None and data_source.access_method == ExternalDataSourceAccessMethod.DIRECT:
-                group = f"source:{data_source.pk}"
-            elif "." in dotted:
-                group = dotted.rsplit(".", 1)[0]
-            else:
-                group = f"table:{table.pk}"
-            source_tables[group] |= {key(table.name), key(dotted)}
-        for namespace, view_names in namespaced_views.items():
-            source_tables[namespace] |= {key(name) for name in view_names}
-        cache["sources"] = [frozenset(tables) for tables in source_tables.values()]
-    # Foreign-key lazy fields, declared or inferred, link the tables of one group to each other.
     linked: dict[str, set[str]] = defaultdict(set)
-    for tables in cache["sources"]:
-        for name in tables:
-            linked[name] |= tables
-
-    gated = {key(name) for name in gated_tables}
-    root = build_database_root_node()
+    for group in graph.linked_groups:
+        for name in group:
+            linked[name] |= group
+    gated = {_name_key(name) for name in gated_tables}
     # Built-in tables reach each other through lazy fields such as `events.person`, so a join stored on one
     # is reachable from all of them.
-    builtin = {key(name) for name in root.children["posthog"].children}
-    view_keys = {key(name) for name, _query, _deleted in cache["views"]}
+    builtin = _builtin_posthog_table_keys()
+    view_keys = {_name_key(name) for name, _query, _deleted in graph.views}
     reached: set[str] = set()
     joined: set[str] = set()
-    frontier = list(names)
+    frontier = [_name_key(name) for name in read_names]
     while frontier:
         name = frontier.pop()
         if name in reached:
@@ -1132,24 +1167,30 @@ def _reads_tables_the_walk_cannot_name(
             frontier.extend(builtin - reached)
         frontier.extend(linked.get(name, set()) - reached)
         joined |= linked.get(name, set()) & view_keys - {name}
-        if name in reading_expressions:
-            return True
-        for target in joins.get(name, ()):
+        if name in graph.reading_expressions:
+            return None
+        for target in graph.joins.get(name, ()):
             if target in gated:
-                return True
+                return None
             joined.add(target)
             frontier.append(target)
     if not joined:
-        return False
-    live_view_keys = {key(name) for name, _query in live_views}
-    known = linked.keys() | live_view_keys | {key(name) for node in root.children.values() for name in node.children}
+        return walk
+    live_views = [(name, query) for name, query, deleted in graph.views if not deleted]
+    known = (
+        linked.keys()
+        | {_name_key(name) for name, _query in live_views}
+        | {_name_key(path) for path in _builtin_table_paths()}
+    )
     if joined - known:
         # A join to a view renamed or deleted since the build still names what the copy read through it.
-        return True
+        return None
     # A joined view can read a gated table itself, so it fails closed unless the name walk read that definition.
-    walked_queries = [view_queries.get(name) for name in walked_views]
-    reached_views.update(name for name, _query, _deleted in cache["views"] if key(name) in joined)
-    return any(key(name) in joined and query not in walked_queries for name, query in live_views)
+    walked_queries = [catalog.view_queries.get(name) for name in catalog.walked_views]
+    if any(_name_key(name) in joined and query not in walked_queries for name, query in live_views):
+        return None
+    reached_views = frozenset(name for name, _query, _deleted in graph.views if _name_key(name) in joined)
+    return _VirtualFieldWalk(read_names=walk.read_names, reached_views=reached_views)
 
 
 def _virtual_fields_changed_since(built_at: datetime, team: Team) -> bool:
@@ -1197,6 +1238,9 @@ def _copy_fresh_as_of(saved_query_id: str, view_names: Collection[str], team: Te
     current definition, and so on down the chain. So the bound is the oldest copy any build in the chain read: each
     materialized upstream's last full build before the bound, repeated until it stops moving. Every view, join and
     expression the definition reaches must be unchanged since then.
+
+    An incremental view is dated by its last full refresh, which scheduled runs never repeat, so a change since then
+    keeps it gated until someone forces a full refresh.
     """
     from django.db.models import Max  # noqa: PLC0415
     from django.db.models.functions import Greatest  # noqa: PLC0415
@@ -1213,11 +1257,6 @@ def _copy_fresh_as_of(saved_query_id: str, view_names: Collection[str], team: Te
     if root is None:
         return None
     query_updated_at, last_run_at = root
-    built_at = _last_full_clickhouse_build(saved_query_id, team, last_run_at)
-    if built_at is None:
-        return None
-    if query_updated_at is not None and query_updated_at > built_at:
-        return None
     names = {name.removeprefix("models.") for name in view_names} | set(view_names)
     # Soft deletion moves the name to `deleted_name`.
     upstream = DataWarehouseSavedQuery.objects.filter(
@@ -1225,18 +1264,35 @@ def _copy_fresh_as_of(saved_query_id: str, view_names: Collection[str], team: Te
     ).exclude(id=saved_query_id)
     # Reverting materialization clears the flag and `last_run_at`, but a copy built from the old copy still holds
     # what it held, so a view counts while any build of it is on record.
-    materialized = list(
-        upstream.filter(
+    materialized = {
+        str(upstream_id): upstream_last_run_at
+        for upstream_id, upstream_last_run_at in upstream.filter(
             Q(is_materialized=True)
             | Q(last_run_at__isnull=False)
             | Q(id__in=DataModelingJob.objects.filter(team_id=team.pk).values("saved_query_id"))
         ).values_list("id", "last_run_at")
-    )
+    }
+    builds = _full_clickhouse_builds({saved_query_id, *materialized}, team)
+    with_jobs = {
+        str(job_view_id)
+        for job_view_id in DataModelingJob.objects.filter(
+            team_id=team.pk, saved_query_id__in=[saved_query_id, *materialized]
+        )
+        .values_list("saved_query_id", flat=True)
+        .distinct()
+    }
+    built_at = _copy_built_at(builds.get(saved_query_id, []), saved_query_id in with_jobs, last_run_at)
+    if built_at is None:
+        return None
+    if query_updated_at is not None and query_updated_at > built_at:
+        return None
     fresh_as_of = built_at
     while True:
         bound = fresh_as_of
-        for upstream_id, upstream_last_run_at in materialized:
-            upstream_built_at = _last_full_clickhouse_build(str(upstream_id), team, upstream_last_run_at, before=bound)
+        for upstream_id, upstream_last_run_at in materialized.items():
+            upstream_built_at = _copy_built_at(
+                builds.get(upstream_id, []), upstream_id in with_jobs, upstream_last_run_at, before=bound
+            )
             if upstream_built_at is None:
                 return None
             fresh_as_of = min(fresh_as_of, upstream_built_at)

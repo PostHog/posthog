@@ -27,6 +27,8 @@ from posthog.dataclasses import frozen
 from products.access_control.backend.facade.user_access_control import RESOURCE_FALLBACK_MAP
 
 if TYPE_CHECKING:
+    from posthog.hogql.database.database import VirtualFieldGraph
+
     from posthog.models import Team
 
 
@@ -99,6 +101,13 @@ class _SavedViewRow:
 
 
 @frozen(frozen=False)
+class _VirtualFieldCache:
+    """Holds the team's virtual field graph once a walk loads it, shared by every fingerprint of one query."""
+
+    graph: "VirtualFieldGraph | None" = None
+
+
+@frozen(frozen=False)
 class _WarehouseCatalog:
     """Warehouse reads shared by one fingerprint and every view definition it walks.
 
@@ -112,7 +121,7 @@ class _WarehouseCatalog:
     view_queries: dict[str, object] = field(default_factory=dict)
     looked_up_names: set[str] = field(default_factory=set)
     walked_views: set[str] = field(default_factory=set)
-    virtual_fields: dict[str, object] = field(default_factory=dict)
+    virtual_fields: _VirtualFieldCache = field(default_factory=_VirtualFieldCache)
 
     def for_next_fingerprint(self) -> "_WarehouseCatalog":
         """A catalog that reuses these name lookups but walks views afresh. Walked views must not carry
