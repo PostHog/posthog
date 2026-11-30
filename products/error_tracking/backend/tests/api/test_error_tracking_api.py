@@ -3232,7 +3232,7 @@ class TestErrorTracking(APIBaseTest):
 
         response = self.client.get(
             f"/api/projects/{self.team.id}/error_tracking/releases/",
-            data={"project": "my-app", "version": "1.2.3", "limit": 2},
+            data={"project": "my-app", "version": "1.2.3", "limit": "2"},
         )
 
         assert response.status_code == status.HTTP_200_OK
