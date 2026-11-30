@@ -15,6 +15,7 @@ import {
 } from './due-rows-sql'
 import { SqlRunner, allocateEmailDequeueSeqs, batchEmailDequeueSeqs, timeEnqueuePhase } from './manager'
 import { createCyclotronPool } from './pg-pool'
+import { PoolSlots } from './pool-slots'
 import {
     CYCLOTRON_COUNTER_MAX,
     CYCLOTRON_TRANSITION_CHURN_RATE_PER_HOUR,
@@ -93,49 +94,6 @@ const NODE_PG_CONNECTION_LOST_MESSAGE = /^Connection terminated|is not queryable
 
 type ReleaseDb = SqlRunner
 type ReleaseAttempt = (db: ReleaseDb) => Promise<{ rowCount: number | null }>
-
-class ReleaseRetrySlots {
-    private free: number
-    private readonly waiters: (() => void)[] = []
-
-    constructor(size: number) {
-        this.free = size
-    }
-
-    acquire(waitMs: number): Promise<(() => void) | null> {
-        if (this.free > 0) {
-            this.free--
-            return Promise.resolve(this.releaser())
-        }
-        return new Promise((resolve) => {
-            const grant = (): void => {
-                clearTimeout(timer)
-                resolve(this.releaser())
-            }
-            const timer = setTimeout(() => {
-                this.waiters.splice(this.waiters.indexOf(grant), 1)
-                resolve(null)
-            }, waitMs)
-            this.waiters.push(grant)
-        })
-    }
-
-    private releaser(): () => void {
-        let released = false
-        return () => {
-            if (released) {
-                return
-            }
-            released = true
-            const next = this.waiters.shift()
-            if (next) {
-                next()
-            } else {
-                this.free++
-            }
-        }
-    }
-}
 
 function isConnectionLost(error: unknown): boolean {
     if (!(error instanceof Error)) {
@@ -350,7 +308,7 @@ export class CyclotronV2Worker {
     private readonly ownershipReadTimeoutMs: number
     private readonly boundedFairDequeue: boolean
     private readonly assignEmailDequeueSeq: (teamId: number) => Promise<string>
-    private readonly releaseRetrySlots: ReleaseRetrySlots
+    private readonly releaseRetrySlots: PoolSlots
 
     constructor(private config: CyclotronV2WorkerConfig) {
         this.pool = createCyclotronPool('worker', {
@@ -361,7 +319,7 @@ export class CyclotronV2Worker {
         this.assignEmailDequeueSeq = batchEmailDequeueSeqs(this.pool)
         // One dropped query can fail a whole batch at once, such as every
         // email slot reservation a team coalesced into it.
-        this.releaseRetrySlots = new ReleaseRetrySlots(config.pool.maxConnections ?? 10)
+        this.releaseRetrySlots = new PoolSlots(config.pool.maxConnections ?? 10)
         this.queueName = config.queueName
         this.batchMaxSize = config.batchMaxSize ?? 100
         this.pollDelayMs = config.pollDelayMs ?? 50
