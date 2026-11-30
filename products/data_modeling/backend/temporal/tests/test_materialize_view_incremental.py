@@ -7,7 +7,7 @@ would assert our idea of deltalite rather than deltalite.
 
 import asyncio
 import threading
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any, cast
@@ -20,22 +20,34 @@ from django.test import override_settings
 
 import pyarrow as pa
 import deltalake
+import structlog
+from structlog.testing import capture_logs
 
 from posthog.sync import database_sync_to_async
+from posthog.temporal.common.clickhouse import ClickHouseQueryTimeoutError
 
 from products.data_modeling.backend.facade.api import get_incremental_state, set_incremental_state
-from products.data_modeling.backend.temporal.activities import MaterializeViewInputs, materialize_view_activity
+from products.data_modeling.backend.temporal.activities import (
+    MaterializeViewInputs,
+    materialize_view as materialize_view_module,
+    materialize_view_activity,
+)
 from products.data_modeling.backend.temporal.activities.arrow_batch_transforms import InvalidUtf8KeyError
 from products.data_modeling.backend.temporal.activities.incremental_write import (
     DuplicateUniqueKeyError,
     IncrementalWriteError,
     TableUnreadableError,
+    UniqueKeyCapError,
 )
 from products.data_modeling.backend.temporal.activities.materialize_view import (
     FAILED_UPDATE_REASON_PREFIX,
+    FIRST_BUILD_RESUMED_REASON,
+    IncrementalWindow,
+    WindowCannotShrinkError,
     _build_model_table_uri,
     get_aws_storage_options,
 )
+from products.data_modeling.backend.temporal.activities.utils import is_externally_aborted
 from products.data_modeling.backend.temporal.workflows.materialize_view import NON_RETRYABLE_ERRORS
 from products.data_warehouse.backend.facade.api import get_s3_client
 from products.warehouse_sources.backend.facade.models import DataWarehouseTable
@@ -976,3 +988,553 @@ class TestCDPRowStaging:
                 await _run(activity_environment, ateam, anode, ajob, adag, _batch([DAY1, DAY1], [10, 11]))
 
         assert producer.staged == []
+
+
+MATERIALIZE_VIEW = "products.data_modeling.backend.temporal.activities.materialize_view"
+TODAY = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+RECENT_0, RECENT_1, RECENT_2 = (TODAY - timedelta(days=days) for days in (6, 4, 2))
+TIMESTAMP_TYPES = [("day", "DateTime64(6, 'UTC')"), ("c", "Int64")]
+INTEGER_TYPES = [("day", "Int64"), ("c", "Int64")]
+
+HANG = RuntimeError("this window never returns")
+WindowFailure = Callable[[IncrementalWindow], BaseException | None]
+
+
+def _windowing_enabled():
+    return unittest.mock.patch(f"{MATERIALIZE_VIEW}.windowed_materialization_enabled", return_value=True)
+
+
+def _in_window(key: Any, window: IncrementalWindow | None) -> bool:
+    if window is None:
+        return True
+    if key is None:
+        return window.include_null_keys
+    return key >= window.since and (window.until is None or key < window.until)
+
+
+class _WindowedSource:
+    """Stands in for ClickHouse: returns only the rows inside each window it is asked for."""
+
+    def __init__(
+        self,
+        rows: list[tuple[Any, int]],
+        *,
+        windows: list[Any],
+        integer_keys: bool = False,
+        fail: WindowFailure | None = None,
+        partial_on_failure: bool = False,
+        first_slot_wait: float = 0,
+    ) -> None:
+        self.rows = rows
+        self._windows = windows
+        self._fail = fail
+        self._partial_on_failure = partial_on_failure
+        self._first_slot_wait = first_slot_wait
+        self._key_type = pa.int64() if integer_keys else pa.timestamp("us", tz="UTC")
+        self._types = INTEGER_TYPES if integer_keys else TIMESTAMP_TYPES
+
+    def _batch(self, selected: list[tuple[Any, int]]) -> pa.RecordBatch:
+        arrays = cast(
+            Collection[pa.Array],
+            [
+                pa.array([key for key, _ in selected], type=self._key_type),
+                pa.array([value for _, value in selected], type=pa.int64()),
+            ],
+        )
+        return pa.RecordBatch.from_arrays(arrays, names=["day", "c"])
+
+    def __call__(self, *args, window: IncrementalWindow | None = None, on_query_start=None, **kwargs):
+        self._windows.append(window)
+        slot_wait = self._first_slot_wait if len(self._windows) == 1 else 0
+
+        async def generator():
+            # Stands in for a wait on the worker's ClickHouse slots, which happens before the query starts.
+            await asyncio.sleep(slot_wait)  # nosemgrep: no-fixed-sleeps-in-tests
+            if on_query_start is not None:
+                on_query_start()
+            selected = [row for row in self.rows if _in_window(row[0], window)]
+            error = self._fail(window) if self._fail is not None and window is not None else None
+            if error is HANG:
+                await asyncio.Event().wait()
+            if error is not None:
+                if self._partial_on_failure and selected:
+                    yield self._batch([max(selected, key=lambda row: row[0])]), self._types
+                raise error
+            yield self._batch(selected), self._types
+
+        return generator()
+
+    async def has_rows(self, *args, since: Any = None, until: Any = None, **kwargs) -> bool:
+        return any(
+            key is not None and (since is None or key >= since) and (until is None or key < until)
+            for key, _ in self.rows
+        )
+
+    async def sample_key(self, *args, **kwargs) -> Any:
+        return next((key for key, _ in self.rows if key is not None), None)
+
+
+def _short_window_deadline(margin: timedelta = timedelta(seconds=2)):
+    return unittest.mock.patch.multiple(
+        MATERIALIZE_VIEW, HOGQL_INCREASED_MAX_EXECUTION_TIME=0, WINDOW_DEADLINE_MARGIN=margin
+    )
+
+
+def _fails_when_window_holds(key: Any, error: BaseException, *, wider_than: Any = None, times: int | None = None):
+    failures: list[IncrementalWindow] = []
+
+    def fail(window: IncrementalWindow) -> BaseException | None:
+        if not _in_window(key, window) or (times is not None and len(failures) >= times):
+            return None
+        if wider_than is not None and (window.until is None or window.until - window.since <= wider_than):
+            return None
+        failures.append(window)
+        return error
+
+    return fail
+
+
+async def _run_windowed(
+    activity_environment, ateam, anode, ajob, adag, source: _WindowedSource, key_range: tuple[Any, Any]
+):
+    with (
+        _windowing_enabled(),
+        unittest.mock.patch(f"{MATERIALIZE_VIEW}.hogql_table", source),
+        unittest.mock.patch(f"{MATERIALIZE_VIEW}._probe_key_range", return_value=key_range),
+        unittest.mock.patch(f"{MATERIALIZE_VIEW}._has_rows", source.has_rows),
+        unittest.mock.patch(f"{MATERIALIZE_VIEW}._sample_key", source.sample_key),
+    ):
+        return await activity_environment.run(
+            materialize_view_activity,
+            MaterializeViewInputs(team_id=ateam.pk, dag_id=str(adag.id), node_id=str(anode.id), job_id=str(ajob.id)),
+        )
+
+
+def _captured_run_log():
+    # The module logger may be cached against a configuration capture_logs cannot see.
+    return unittest.mock.patch(f"{MATERIALIZE_VIEW}.LOGGER", structlog.get_logger(MATERIALIZE_VIEW))
+
+
+async def _state(asaved_query):
+    await database_sync_to_async(asaved_query.refresh_from_db)()
+    return get_incremental_state(asaved_query)
+
+
+@pytest.mark.usefixtures("minio_client")
+class TestWindowedMaterialization:
+    async def test_a_first_build_in_windows_lands_every_row_once(
+        self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag
+    ):
+        await _configure(asaved_query, {**CONFIG, "unique_key": ["c"]})
+        windows: list[Any] = []
+        source = _WindowedSource([(RECENT_0, 1), (None, 5), (RECENT_2, 1)], windows=windows)
+
+        with _settings(bucket_name), _captured_run_log(), capture_logs() as logs:
+            result = await _run_windowed(activity_environment, ateam, anode, ajob, adag, source, (RECENT_0, RECENT_2))
+
+        assert _rows(result.table_uri) == [(RECENT_2, 1), (None, 5)]
+        assert len(windows) > 1
+        assert windows[0].since <= RECENT_0 and windows[0].include_null_keys
+        assert not any(window.include_null_keys for window in windows[1:])
+        assert windows[-1].until is None
+        state = await _state(asaved_query)
+        assert state.watermark == RECENT_2.isoformat()
+        assert state.first_build_in_progress is False
+        await database_sync_to_async(ajob.refresh_from_db)()
+        assert ajob.run_mode == "full_refresh"
+        assert result.incremental is False
+        finished = [entry["event"] for entry in logs if entry["event"].startswith("Finished window")]
+        assert len(finished) == len(windows)
+        assert any(entry.get("rows_deduped") == 1 for entry in logs)
+
+    @pytest.mark.parametrize(
+        "rows,key_range,failing_key,integer_keys",
+        [
+            pytest.param(
+                [(RECENT_0, 10), (RECENT_1, 20), (RECENT_2, 30)],
+                (RECENT_0, RECENT_2),
+                RECENT_1,
+                False,
+                id="datetime_key",
+            ),
+            pytest.param([(0, 10), (20, 20), (40, 30)], (0, 40), 20, True, id="integer_key"),
+        ],
+    )
+    async def test_a_retry_after_a_failed_window_resumes_from_the_saved_window(
+        self,
+        activity_environment,
+        ateam,
+        anode,
+        asaved_query,
+        ajob,
+        bucket_name,
+        adag,
+        rows,
+        key_range,
+        failing_key,
+        integer_keys,
+    ):
+        await _configure(asaved_query)
+        retry: list[Any] = []
+        failing = _WindowedSource(
+            rows,
+            windows=[],
+            integer_keys=integer_keys,
+            fail=_fails_when_window_holds(failing_key, RuntimeError("worker restarted")),
+        )
+
+        with _settings(bucket_name):
+            with pytest.raises(RuntimeError, match="worker restarted"):
+                await _run_windowed(activity_environment, ateam, anode, ajob, adag, failing, key_range)
+            interrupted = await _state(asaved_query)
+
+            result = await _run_windowed(
+                activity_environment,
+                ateam,
+                anode,
+                ajob,
+                adag,
+                _WindowedSource(rows, windows=retry, integer_keys=integer_keys),
+                key_range,
+            )
+
+        assert interrupted.first_build_in_progress is True
+        assert interrupted.watermark == (rows[0][0] if integer_keys else rows[0][0].isoformat())
+        assert retry[0].since == rows[0][0]
+        assert _rows(result.table_uri) == rows
+        finished = await _state(asaved_query)
+        assert finished.first_build_in_progress is False
+        assert finished.backfill_until is None
+        await database_sync_to_async(ajob.refresh_from_db)()
+        assert ajob.run_mode == "full_refresh"
+        assert ajob.full_refresh_reason == FIRST_BUILD_RESUMED_REASON
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            pytest.param(ClickHouseQueryTimeoutError("Code: 159. Timeout exceeded"), id="timeout"),
+            pytest.param(UniqueKeyCapError("too many unique keys"), id="unique_key_cap"),
+            pytest.param(HANG, id="stream_never_returns"),
+        ],
+    )
+    async def test_an_oversized_window_is_halved_and_the_build_finishes(
+        self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag, error
+    ):
+        await _configure(asaved_query)
+        windows: list[Any] = []
+        rows = [(RECENT_0, 10), (RECENT_1, 20), (RECENT_2, 30)]
+        source = _WindowedSource(
+            rows,
+            windows=windows,
+            fail=_fails_when_window_holds(RECENT_1, error, wider_than=timedelta(days=1)),
+            partial_on_failure=True,
+        )
+
+        with _settings(bucket_name), _short_window_deadline():
+            result = await _run_windowed(activity_environment, ateam, anode, ajob, adag, source, (RECENT_0, RECENT_2))
+
+        assert _rows(result.table_uri) == rows
+        assert result.row_count == len(rows)
+        holding = [window for window in windows if window.until is not None and _in_window(RECENT_1, window)]
+        assert holding[-1].until - holding[-1].since <= timedelta(days=1)
+
+    async def test_a_window_retried_smaller_saves_only_the_rows_it_wrote(
+        self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag
+    ):
+        await _configure(asaved_query)
+        rows = [(RECENT_0 + timedelta(hours=6 * step), step) for step in range(17)]
+        windows: list[Any] = []
+        timed_out: list[int] = []
+
+        def fail(window: IncrementalWindow) -> BaseException | None:
+            position = len(windows) - 1
+            if window.until is None:
+                return None
+            if not timed_out and window.until - window.since > timedelta(days=1):
+                timed_out.append(position)
+                return ClickHouseQueryTimeoutError("Code: 159. Timeout exceeded")
+            if timed_out and position >= timed_out[0] + 2:
+                return RuntimeError("worker restarted")
+            return None
+
+        with _settings(bucket_name):
+            with pytest.raises(RuntimeError, match="worker restarted"):
+                await _run_windowed(
+                    activity_environment,
+                    ateam,
+                    anode,
+                    ajob,
+                    adag,
+                    _WindowedSource(rows, windows=windows, fail=fail, partial_on_failure=True),
+                    (RECENT_0, RECENT_2),
+                )
+            interrupted = await _state(asaved_query)
+            result = await _run_windowed(
+                activity_environment, ateam, anode, ajob, adag, _WindowedSource(rows, windows=[]), (RECENT_0, RECENT_2)
+            )
+
+        retried = windows[timed_out[0] + 1]
+        assert datetime.fromisoformat(interrupted.watermark) < retried.until
+        assert _rows(result.table_uri) == rows
+
+    async def test_a_stray_ancient_key_does_not_make_the_build_crawl_through_the_gap(
+        self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag
+    ):
+        await _configure(asaved_query)
+        rows = [(datetime(2001, 1, 1, tzinfo=UTC), 1), (RECENT_0, 10), (RECENT_2, 30)]
+        windows: list[Any] = []
+
+        with _settings(bucket_name):
+            result = await _run_windowed(
+                activity_environment,
+                ateam,
+                anode,
+                ajob,
+                adag,
+                _WindowedSource(rows, windows=windows),
+                (rows[0][0], RECENT_2),
+            )
+
+        assert _rows(result.table_uri) == rows
+        assert len(windows) < 40
+
+    async def test_a_key_before_1970_builds_in_one_query(
+        self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag
+    ):
+        await _configure(asaved_query)
+        rows = [(datetime(1950, 1, 1, tzinfo=UTC), 1), (RECENT_2, 30)]
+        windows: list[Any] = []
+
+        with _settings(bucket_name):
+            result = await _run_windowed(
+                activity_environment,
+                ateam,
+                anode,
+                ajob,
+                adag,
+                _WindowedSource(rows, windows=windows),
+                (rows[0][0], RECENT_2),
+            )
+
+        assert windows == [None]
+        assert _rows(result.table_uri) == rows
+
+    async def test_an_existence_check_closes_its_stream_as_soon_as_it_returns(self, ateam):
+        closed: list[bool] = []
+
+        def stream(*args, **kwargs):
+            async def generator():
+                try:
+                    yield _batch([RECENT_0], [1]), TIMESTAMP_TYPES
+                    yield _batch([RECENT_1], [2]), TIMESTAMP_TYPES
+                finally:
+                    closed.append(True)
+
+            return generator()
+
+        with unittest.mock.patch(f"{MATERIALIZE_VIEW}.hogql_table", stream):
+            found = await materialize_view_module._has_rows(
+                "SELECT toStartOfDay(timestamp) AS day FROM events",
+                ateam,
+                structlog.get_logger(__name__),
+                "day",
+                until=TODAY,
+            )
+
+        assert found is True
+        assert closed == [True]
+
+    async def test_a_window_at_the_minimum_span_fails_without_losing_progress(
+        self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag
+    ):
+        await _configure(asaved_query)
+        source = _WindowedSource(
+            [(RECENT_0, 10), (RECENT_1, 20)],
+            windows=[],
+            fail=_fails_when_window_holds(RECENT_1, ClickHouseQueryTimeoutError("Code: 159. Timeout exceeded")),
+        )
+
+        with _settings(bucket_name), _captured_run_log(), capture_logs() as logs:
+            with pytest.raises(WindowCannotShrinkError) as raised:
+                await _run_windowed(activity_environment, ateam, anode, ajob, adag, source, (RECENT_0, RECENT_1))
+
+        state = await _state(asaved_query)
+        assert state.watermark == RECENT_0.isoformat()
+        assert "WindowCannotShrinkError" in NON_RETRYABLE_ERRORS
+        assert not is_externally_aborted(str(raised.value)), "the failure must count toward suspension"
+        [failed] = [entry["event"] for entry in logs if entry["event"].startswith("Attempt 1 failed")]
+        assert "in the window from" in failed
+
+    async def test_waiting_for_a_query_slot_does_not_shrink_the_window(
+        self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag
+    ):
+        await _configure(asaved_query)
+        windows: list[Any] = []
+        rows = [(RECENT_0, 10), (RECENT_1, 20)]
+        source = _WindowedSource(rows, windows=windows, first_slot_wait=1.0)
+
+        with _settings(bucket_name), _short_window_deadline(timedelta(milliseconds=500)):
+            result = await _run_windowed(activity_environment, ateam, anode, ajob, adag, source, (RECENT_0, RECENT_1))
+
+        assert _rows(result.table_uri) == rows
+        assert len({window.since for window in windows}) == len(windows)
+
+    async def test_adjacent_integer_keys_build_in_separate_windows(
+        self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag
+    ):
+        await _configure(asaved_query)
+        windows: list[Any] = []
+        rows = [(15, 10), (16, 20)]
+
+        with _settings(bucket_name):
+            result = await _run_windowed(
+                activity_environment,
+                ateam,
+                anode,
+                ajob,
+                adag,
+                _WindowedSource(rows, windows=windows, integer_keys=True),
+                (15, 16),
+            )
+
+        assert _rows(result.table_uri) == rows
+        assert windows[0].until == 16
+
+    async def test_a_sampled_datetime_key_reads_as_a_datetime(self, ateam):
+        def stream(*args, **kwargs):
+            async def generator():
+                seconds = pa.array([int(RECENT_0.timestamp())], type=pa.uint32())
+                yield pa.RecordBatch.from_arrays([seconds], names=["key_sample"]), [("key_sample", "DateTime('UTC')")]
+
+            return generator()
+
+        with unittest.mock.patch(f"{MATERIALIZE_VIEW}.hogql_table", stream):
+            sample = await materialize_view_module._sample_key(
+                "SELECT toStartOfDay(timestamp) AS day, count() AS c FROM events GROUP BY day",
+                ateam,
+                structlog.get_logger(__name__),
+                "day",
+            )
+
+        assert sample == RECENT_0
+
+    async def test_a_key_the_filter_cannot_push_down_builds_in_one_query(
+        self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag
+    ):
+        asaved_query.query = {
+            "kind": "HogQLQuery",
+            "query": "WITH daily AS (SELECT toStartOfDay(timestamp) AS day, count() AS c FROM events GROUP BY day) "
+            "SELECT day, c FROM daily",
+        }
+        await database_sync_to_async(asaved_query.save)(update_fields=["query"])
+        await _configure(asaved_query)
+        windows: list[Any] = []
+
+        with _settings(bucket_name):
+            await _run_windowed(
+                activity_environment,
+                ateam,
+                anode,
+                ajob,
+                adag,
+                _WindowedSource([(RECENT_0, 10), (RECENT_2, 30)], windows=windows),
+                (RECENT_0, RECENT_2),
+            )
+
+        assert windows == [None]
+
+    async def test_a_run_that_fits_one_window_issues_one_unbounded_query(
+        self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag
+    ):
+        await _configure(asaved_query)
+        recent = datetime.now(UTC) - timedelta(hours=6)
+        windows: list[Any] = []
+
+        with _settings(bucket_name):
+            await _run(activity_environment, ateam, anode, ajob, adag, _batch([recent], [10]))
+            await _run_windowed(
+                activity_environment,
+                ateam,
+                anode,
+                ajob,
+                adag,
+                _WindowedSource([(recent, 10)], windows=windows),
+                (recent, recent),
+            )
+
+        assert len(windows) == 1
+        assert windows[0].until is None
+
+    @pytest.mark.parametrize("sink", ["cdp", "person_property"])
+    async def test_a_view_that_stages_rows_for_subscribers_builds_in_one_query(
+        self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag, sink
+    ):
+        await _configure(asaved_query)
+        windows: list[Any] = []
+        rows = [(RECENT_0, 10), (RECENT_2, 30)]
+        sink_patches: Any = (
+            _patch_producer(_RecordingProducer())
+            if sink == "cdp"
+            else unittest.mock.patch.multiple(
+                f"{MATERIALIZE_VIEW}.PersonPropertyRowSink",
+                should_run=unittest.mock.AsyncMock(return_value=True),
+                clear=unittest.mock.AsyncMock(),
+                stage_chunk=unittest.mock.AsyncMock(),
+            )
+        )
+
+        with _settings(bucket_name), sink_patches:
+            result = await _run_windowed(
+                activity_environment,
+                ateam,
+                anode,
+                ajob,
+                adag,
+                _WindowedSource(rows, windows=windows),
+                (RECENT_0, RECENT_2),
+            )
+
+        assert windows == [None]
+        assert _rows(result.table_uri) == rows
+
+    @pytest.mark.skip(
+        reason="Not built: stage CDP and person-property rows per window, publish them when the build finishes"
+    )
+    async def test_a_view_that_stages_rows_for_subscribers_resumes_and_delivers_each_row_once(
+        self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag
+    ):
+        await _configure(asaved_query)
+        rows = [(RECENT_0, 10), (RECENT_1, 20), (RECENT_2, 30)]
+
+        with _settings(bucket_name):
+            with (
+                _patch_producer(_RecordingProducer()),
+                pytest.raises(RuntimeError, match="worker restarted"),
+            ):
+                await _run_windowed(
+                    activity_environment,
+                    ateam,
+                    anode,
+                    ajob,
+                    adag,
+                    _WindowedSource(
+                        rows, windows=[], fail=_fails_when_window_holds(RECENT_2, RuntimeError("worker restarted"))
+                    ),
+                    (RECENT_0, RECENT_2),
+                )
+            interrupted = await _state(asaved_query)
+
+            producer = _RecordingProducer()
+            with _patch_producer(producer):
+                await _run_windowed(
+                    activity_environment,
+                    ateam,
+                    anode,
+                    ajob,
+                    adag,
+                    _WindowedSource(rows, windows=[]),
+                    (RECENT_0, RECENT_2),
+                )
+
+        assert interrupted.watermark is not None, "a view with subscribers saves progress like any other"
+        assert producer.staged_rows() == rows

@@ -93,6 +93,7 @@ NON_RETRYABLE_ERRORS = [
     "DuplicateOutputColumnError",
     "HogQLModelQueryError",
     "DuplicateUniqueKeyError",
+    "WindowCannotShrinkError",
     "UnstorableIntegerError",
     "EndpointMaterializationTurnedOffError",
 ]
