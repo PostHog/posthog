@@ -13,7 +13,7 @@ __all__ = [
 
 
 # execute_async imports the schema/celery layers, and this package loads at django.setup()
-# (async_migrations, kafka client). PEP 562 keeps the lazy name working for consumers.
+# (kafka client). PEP 562 keeps the lazy name working for consumers.
 def __getattr__(name: str) -> object:
     if name == "execute_process_query":
         from posthog.clickhouse.client.execute_async import execute_process_query  # noqa: PLC0415

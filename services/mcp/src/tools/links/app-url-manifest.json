@@ -254,21 +254,6 @@
         "params": [],
         "scope": "project"
     },
-    "asyncMigrations": {
-        "template": "/instance/async_migrations",
-        "params": [],
-        "scope": "global"
-    },
-    "asyncMigrationsFuture": {
-        "template": "/instance/async_migrations/future",
-        "params": [],
-        "scope": "global"
-    },
-    "asyncMigrationsSettings": {
-        "template": "/instance/async_migrations/settings",
-        "params": [],
-        "scope": "global"
-    },
     "autoresearch": {
         "template": "/autoresearch",
         "params": [],

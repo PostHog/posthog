@@ -2,8 +2,9 @@ use std::future::ready;
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::body::Body;
 use axum::extract::DefaultBodyLimit;
-use axum::http::{Method, StatusCode};
+use axum::http::{header, Method, Request, StatusCode};
 use axum::Extension;
 use axum::{
     routing::{get, post},
@@ -13,6 +14,7 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use lifecycle::{LivenessHandler, ReadinessHandler};
 use tower::limit::ConcurrencyLimitLayer;
 use tower_http::cors::{AllowHeaders, AllowOrigin, CorsLayer};
+use tower_http::sensitive_headers::SetSensitiveRequestHeadersLayer;
 use tower_http::trace::TraceLayer;
 
 use crate::event_restrictions::EventRestrictionService;
@@ -501,9 +503,24 @@ pub fn router<TZ: TimeSource + Send + Sync + 'static, R: Client + Send + Sync + 
         }));
     }
 
+    // The default span records the full URI, and a sender can put a key in the query string.
     let router = router
-        .layer(TraceLayer::new_for_http())
+        .layer(
+            TraceLayer::new_for_http().make_span_with(|request: &Request<Body>| {
+                tracing::debug_span!(
+                    "request",
+                    method = %request.method(),
+                    path = %request.uri().path(),
+                    version = ?request.version(),
+                )
+            }),
+        )
         .layer(axum::middleware::from_fn(track_metrics))
+        .layer(SetSensitiveRequestHeadersLayer::new([
+            header::AUTHORIZATION,
+            header::PROXY_AUTHORIZATION,
+            header::COOKIE,
+        ]))
         .with_state(state);
 
     // The caller installs the recorder, before anything can emit; here we only
