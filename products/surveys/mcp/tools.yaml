@@ -115,15 +115,13 @@ tools:
                     cohort always works. Any other cohort works once 'realtime.state' is 'ready' for every cohort with
                     event criteria among it and those it includes. Cohorts included through a static cohort don't count.
                     A refused save names the cohort that isn't ready: search for it with 'cohorts-list', read it with
-                    'cohorts-retrieve', and follow 'cohorts-set-realtime' for its state. If 'off', turn realtime on; if
-                    that is refused, tell the user the error. If 'building' or 'rebuilding', save again once it is
-                    'ready', and don't poll in a tight loop. When 'realtime' is null on a cohort with event criteria,
-                    read 'realtime_cohorts.access' with 'project-get'. 'off' means the project hasn't joined the
-                    realtime cohorts beta or the user can't see it yet: tell the user a project member can join from the
-                    Cohorts page in PostHog. 'serving' means the state is briefly unavailable: read the cohort again
-                    later. Only for a 'daily' cohort, a refused turn-on, or a project that doesn't join, offer a static
-                    cohort snapshot with user approval and say it won't update. Never remove targeting rules to work
-                    around validation.
+                    'cohorts-retrieve', follow 'cohorts-set-realtime' for its state, and save again once it is 'ready'.
+                    When 'realtime' is null on a cohort with event criteria, read 'realtime_cohorts.access' with
+                    'project-get'. 'off' means the project hasn't joined the realtime cohorts beta or the user can't see
+                    it yet: tell the user a project member can join from the Cohorts page in PostHog. 'serving' means
+                    the state is briefly unavailable: read the cohort again later. Only for a 'daily' cohort, a refused
+                    turn-on, or a project that doesn't join, offer a static cohort snapshot with user approval and say
+                    it won't update. Never remove targeting rules to work around validation.
             enable_iframe_embedding:
                 description: >
                     Allows an external_survey form to be embedded in an iframe. Use only when the user explicitly asks
@@ -329,15 +327,14 @@ tools:
                     for external_survey forms. A static cohort always works. Any other cohort works once
                     'realtime.state' is 'ready' for every cohort with event criteria among it and those it includes.
                     Cohorts included through a static cohort don't count. A refused save names the cohort that isn't
-                    ready: search for it with 'cohorts-list', read it with 'cohorts-retrieve', and follow
-                    'cohorts-set-realtime' for its state. If 'off', turn realtime on; if that is refused, tell the user
-                    the error. If 'building' or 'rebuilding', save again once it is 'ready', and don't poll in a tight
-                    loop. When 'realtime' is null on a cohort with event criteria, read 'realtime_cohorts.access' with
-                    'project-get'. 'off' means the project hasn't joined the realtime cohorts beta or the user can't see
-                    it yet: tell the user a project member can join from the Cohorts page in PostHog. 'serving' means
-                    the state is briefly unavailable: read the cohort again later. Only for a 'daily' cohort, a refused
-                    turn-on, or a project that doesn't join, offer a static cohort snapshot with user approval and say
-                    it won't update. Never remove targeting rules to work around validation.
+                    ready: search for it with 'cohorts-list', read it with 'cohorts-retrieve', follow
+                    'cohorts-set-realtime' for its state, and save again once it is 'ready'. When 'realtime' is null on
+                    a cohort with event criteria, read 'realtime_cohorts.access' with 'project-get'. 'off' means the
+                    project hasn't joined the realtime cohorts beta or the user can't see it yet: tell the user a
+                    project member can join from the Cohorts page in PostHog. 'serving' means the state is briefly
+                    unavailable: read the cohort again later. Only for a 'daily' cohort, a refused turn-on, or a project
+                    that doesn't join, offer a static cohort snapshot with user approval and say it won't update. Never
+                    remove targeting rules to work around validation.
             translations:
                 description: >
                     Complete replacement survey-level translations object. Do not provide this field unless changing

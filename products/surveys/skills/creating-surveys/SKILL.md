@@ -85,7 +85,7 @@ private customer details into them without making that visibility clear first.
 - If `realtime` is null on a cohort with event criteria, read `realtime_cohorts.access` with `posthog:project-get`.
   `off` means the project hasn't joined the realtime cohorts beta, or this user can't see realtime cohorts yet: tell the user that a project member can join the beta from the Cohorts page in PostHog.
   `serving` means the state is unavailable for the moment: read the cohort again later.
-  When the cohort can't be realtime (`realtime.state` is `daily`), turning realtime on is refused, or the project doesn't join the beta, explain the restriction and offer a static snapshot or another equivalent audience definition.
+- When the cohort can't be realtime (`realtime.state` is `daily`), turning realtime on is refused, or the project doesn't join the beta, explain the restriction and offer a static snapshot or another equivalent audience definition.
   A snapshot does not update with the original cohort.
   Get agreement before making that tradeoff; never drop a rule or broaden the audience to make a failed request pass.
 - Hosted forms (`external_survey`) do not use in-app display conditions or
