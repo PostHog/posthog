@@ -119,12 +119,9 @@ def recorded_analytics_events() -> Iterator[list[dict[str, Any]]]:
         if error:
             return 400, {}, json.dumps({"error": error})
         try:
-            body = json.loads(request.body or "")
-            batch = body["batch"]
+            batch = json.loads(request.body or "")["batch"]
         except (ValueError, KeyError, TypeError):
             return 400, {}, json.dumps({"error": "invalid body"})
-        if not _is_rfc3339(body.get("created_at")):
-            return 400, {}, json.dumps({"error": "created_at is not valid RFC 3339"})
         if not isinstance(batch, list) or not batch or not all(isinstance(event, dict) for event in batch):
             return 400, {}, json.dumps({"error": "empty or invalid batch"})
         if not all(_is_uuid(event.get("uuid")) for event in batch):
