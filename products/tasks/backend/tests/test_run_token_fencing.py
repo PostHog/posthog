@@ -238,3 +238,34 @@ class TestRunTokenFencing(TestCase):
 
         assert sorted(len(call.kwargs["json"]["token_hashes"]) for call in post.call_args_list) == [20, 100]
         assert rows == [FencedRunTokensRow(profile=USER.key, outcome="revoked", count=120)]
+
+    @parameterized.expand(
+        [
+            (
+                "only_the_django_gateway_url",
+                {"SANDBOX_AI_GATEWAY_URL": "", "AI_GATEWAY_URL": "https://django-gateway.example.com/v1"},
+                "https://django-gateway.example.com",
+            ),
+            (
+                "both_urls",
+                {
+                    "SANDBOX_AI_GATEWAY_URL": "https://sandbox-gateway.example.com",
+                    "AI_GATEWAY_URL": "https://django-gateway.example.com/v1",
+                },
+                "https://sandbox-gateway.example.com",
+            ),
+        ]
+    )
+    def test_fencing_reaches_the_gateway_through_the_address_the_pod_has(
+        self, _name: str, urls: dict[str, str], host: str
+    ) -> None:
+        self._run()
+
+        with (
+            override_settings(**urls),
+            patch(FLAG_PAYLOAD, return_value={USER.key: "enforce"}),
+            patch(GATEWAY_POST, return_value=_answer(200, {"revoked": True})) as post,
+        ):
+            tasks_facade.fence_ended_task_runs()
+
+        assert [call.args[0] for call in post.call_args_list] == [f"{host}/v1/tokens/revoke"]
