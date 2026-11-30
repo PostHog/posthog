@@ -55,13 +55,17 @@ export function AiTaskReturns(): JSX.Element {
 
     const variableFor = (key: string): NonNullable<typeof workflow.variables>[number] | undefined =>
         workflow.variables?.find((v) => v.key === key)
-    const rows = mappings.map((mapping: OutputMapping, index) => ({
-        mapping,
-        index,
-        builtIn: AI_TASK_BUILT_IN_RESULTS.find((result) => result.result_path === mapping.result_path),
-        // A saved mapping of the whole result or a result field, such as `run_id`, stays as it is until removed.
-        isResultMapping: !!mapping.key && mapping.result_path !== `output.${mapping.key}`,
-    }))
+    const rows = mappings.map((mapping: OutputMapping, index) => {
+        const builtIn = AI_TASK_BUILT_IN_RESULTS.find((result) => result.result_path === mapping.result_path)
+        return {
+            mapping,
+            index,
+            builtIn,
+            // A saved mapping of the whole result or a result field, such as `run_id`, stays as it is until removed.
+            isResultMapping: !!mapping.key && mapping.result_path !== `output.${mapping.key}`,
+            label: builtIn?.label ?? (mapping.result_path || 'Whole result'),
+        }
+    })
     const agentFields = rows.filter((row) => !row.builtIn && !row.isResultMapping && row.mapping.key)
     const hasJsonField = agentFields.some((row) => variableFor(row.mapping.key)?.type === 'json')
     const overBudget =
@@ -77,7 +81,7 @@ export function AiTaskReturns(): JSX.Element {
                     <span className="text-xs text-secondary font-semibold">Type</span>
                     <span className="text-xs text-secondary font-semibold">What the agent puts here</span>
                     <span />
-                    {rows.map(({ mapping, index, builtIn, isResultMapping }) => {
+                    {rows.map(({ mapping, index, builtIn, isResultMapping, label }) => {
                         const variable = variableFor(mapping.key)
                         const remove = (
                             <LemonButton
@@ -102,7 +106,7 @@ export function AiTaskReturns(): JSX.Element {
                                     </code>
                                 ),
                                 <span key={`type-${index}`} className="text-xs text-secondary px-2">
-                                    {builtIn?.label ?? (mapping.result_path || 'Whole result')}
+                                    {label}
                                 </span>,
                                 <span key={`desc-${index}`} />,
                                 builtIn ? <span key={`remove-${index}`} /> : remove,
