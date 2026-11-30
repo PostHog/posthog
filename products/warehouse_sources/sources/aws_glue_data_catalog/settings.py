@@ -181,6 +181,8 @@ ENDPOINTS: dict[str, GlueEndpoint] = {
 # GetColumnStatisticsForTable accepts at most 100 column names per request.
 COLUMN_STATISTICS_BATCH_SIZE = 100
 TABLE_OPTIMIZER_TYPES = ("compaction", "retention", "orphan_file_deletion")
+# Workflow graphs hold job arguments and run properties, so their responses are not copied into HTTP samples.
+NO_CAPTURE_ENDPOINTS = frozenset({"workflows"})
 CLASSIFIER_TYPES = {
     "GrokClassifier": "grok",
     "XMLClassifier": "xml",
@@ -221,7 +223,7 @@ ENDPOINT_DESCRIPTIONS = {
     "schema_versions": "Version history for each schema registry schema.",
     "connections": "Connections that jobs and crawlers use to reach data stores. Passwords and other secrets are not synced.",
     "data_quality_ruleset_evaluation_runs": "Data quality ruleset evaluation runs, with status, start time, and the evaluated data source.",
-    "workflows": "Workflow definitions, with the graph of jobs, crawlers, and triggers in each workflow. Job arguments are not synced.",
+    "workflows": "Workflow definitions, with the graph of jobs, crawlers, and triggers in each workflow. Job arguments and run properties are not synced.",
     "crawler_metrics": "Crawler metrics, such as tables created, updated, and deleted, and the last and median runtimes.",
     "classifiers": "Custom classifiers that crawlers use to find the format of data.",
 }

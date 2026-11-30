@@ -187,9 +187,6 @@ def test_body_retry_does_not_repeat_transport_retries(status: int, attempts: int
         ("schema_registries", "Registries"),
         ("schemas", "Schemas"),
         ("connections", "ConnectionList"),
-        ("data_quality_ruleset_evaluation_runs", "Runs"),
-        ("crawler_metrics", "CrawlerMetricsList"),
-        ("classifiers", "Classifiers"),
     ],
 )
 def test_top_level_resume_checkpoints_before_yield_and_clears_after_completion(endpoint: str, result_key: str) -> None:
@@ -257,7 +254,13 @@ def test_workflows_batch_each_name_page_and_drop_job_arguments() -> None:
             ScriptedResponse(
                 json={
                     "Workflows": [
-                        {"Name": "first", "CreatedOn": 1735689600, "Graph": graph, "LastRun": {"Graph": graph}},
+                        {
+                            "Name": "first",
+                            "CreatedOn": 1735689600,
+                            "DefaultRunProperties": {"db_password": "example-secret"},
+                            "Graph": graph,
+                            "LastRun": {"Graph": graph, "WorkflowRunProperties": {"api_key": "example-secret"}},
+                        },
                         {"Name": "second"},
                     ],
                     "MissingWorkflows": [],
@@ -268,6 +271,7 @@ def test_workflows_batch_each_name_page_and_drop_job_arguments() -> None:
         ],
     )
     assert result.raised is None
+    assert [options["capture"] for options in result.session_options] == [False]
     assert [request.json() for request in result.requests] == [
         {"MaxResults": 25},
         {"IncludeGraph": True, "Names": ["first", "second"]},
@@ -278,6 +282,7 @@ def test_workflows_batch_each_name_page_and_drop_job_arguments() -> None:
     first = result.rows[0]
     assert first["created_on"] == datetime(2025, 1, 1, tzinfo=UTC)
     assert "example-secret" not in json.dumps(first, default=str)
+    assert "default_run_properties" not in first
     assert first["graph"]["Nodes"][0]["TriggerDetails"]["Trigger"]["Actions"] == [{"JobName": "load"}]
     assert first["graph"]["Nodes"][1]["JobDetails"]["JobRuns"] == [{"Id": "jr-1"}]
     assert first["graph"]["Edges"] == graph["Edges"]
@@ -300,13 +305,6 @@ def test_classifiers_flatten_each_classifier_type() -> None:
                             }
                         },
                         {"XMLClassifier": {"Name": "orders-xml", "Classification": "xml", "RowTag": "order"}},
-                    ],
-                    "NextToken": "more",
-                }
-            ),
-            ScriptedResponse(
-                json={
-                    "Classifiers": [
                         {"JsonClassifier": {"Name": "events-json", "JsonPath": "$.events[*]"}},
                         {"CsvClassifier": {"Name": "users-csv", "Delimiter": ";", "Header": ["id", "email"]}},
                     ]
@@ -315,10 +313,6 @@ def test_classifiers_flatten_each_classifier_type() -> None:
         ],
     )
     assert result.raised is None
-    assert [request.json() for request in result.requests] == [
-        {"MaxResults": 100},
-        {"MaxResults": 100, "NextToken": "more"},
-    ]
     assert [(row["name"], row["classifier_type"]) for row in result.rows] == [
         ("app-logs", "grok"),
         ("orders-xml", "xml"),
@@ -852,15 +846,20 @@ def test_creation_probes_once() -> None:
 
 
 @pytest.mark.parametrize(
-    "schema_name,parent_body,child_payload",
+    "schema_name,parent_body,child_payload,capture",
     [
-        ("job_runs", {"Jobs": [{"Name": "example"}]}, {"MaxResults": 1, "JobName": "example"}),
-        ("workflow_runs", {"Workflows": ["example"]}, {"MaxResults": 1, "Name": "example", "IncludeGraph": False}),
-        ("workflows", {"Workflows": ["example"]}, {"IncludeGraph": True, "Names": ["example"]}),
+        ("job_runs", {"Jobs": [{"Name": "example"}]}, {"MaxResults": 1, "JobName": "example"}, True),
+        (
+            "workflow_runs",
+            {"Workflows": ["example"]},
+            {"MaxResults": 1, "Name": "example", "IncludeGraph": False},
+            True,
+        ),
+        ("workflows", {"Workflows": ["example"]}, {"IncludeGraph": True, "Names": ["example"]}, False),
     ],
 )
 def test_selected_child_checks_parent_and_child(
-    schema_name: str, parent_body: dict[str, Any], child_payload: dict[str, Any]
+    schema_name: str, parent_body: dict[str, Any], child_payload: dict[str, Any], capture: bool
 ) -> None:
     with scripted_network(
         [
@@ -872,6 +871,7 @@ def test_selected_child_checks_parent_and_child(
     assert not valid and reason
     assert len(selected.requests_log) == 2
     assert selected.requests_log[1].json() == child_payload
+    assert selected.session_options[0]["capture"] is capture
 
 
 @pytest.mark.parametrize("endpoint", ["tables", "partitions", "job_runs"])

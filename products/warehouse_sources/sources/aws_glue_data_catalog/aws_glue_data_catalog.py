@@ -18,6 +18,7 @@ from products.warehouse_sources.sources.aws_glue_data_catalog.settings import (
     CONTENT_TYPE,
     ENDPOINTS,
     ERROR_MESSAGES,
+    NO_CAPTURE_ENDPOINTS,
     PARENT_ENDPOINTS,
     REQUEST_TIMEOUT_SECONDS,
     SAFE_AUTHENTICATION_FIELDS,
@@ -101,7 +102,13 @@ def page_items(endpoint: GlueEndpoint, body: dict[str, Any]) -> list[dict[str, A
 
 
 class AwsGlueClient:
-    def __init__(self, config: AwsGlueDataCatalogSourceConfig, credentials: Credentials, api_version: str) -> None:
+    def __init__(
+        self,
+        config: AwsGlueDataCatalogSourceConfig,
+        credentials: Credentials,
+        api_version: str,
+        capture: bool = True,
+    ) -> None:
         if not _REGION_PATTERN.fullmatch(config.aws_region):
             raise ValueError("Enter an AWS region such as us-east-1.")
         if api_version not in TARGET_PREFIXES:
@@ -114,6 +121,7 @@ class AwsGlueClient:
         self.session = make_tracked_session(
             retry=TRANSPORT_RETRY,
             redact_values=aws_redact_values(credentials),
+            capture=capture,
         )
 
     def close(self) -> None:
@@ -255,10 +263,13 @@ def safe_trigger(item: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+WORKFLOW_SECRET_KEYS = frozenset({"Arguments", "DefaultRunProperties", "WorkflowRunProperties"})
+
+
 def without_job_arguments(value: Any) -> Any:
-    # Workflow graphs hold trigger actions and job runs, whose arguments often carry plaintext secrets.
+    # Job arguments and the run properties that jobs read often carry plaintext secrets.
     if isinstance(value, dict):
-        return {key: without_job_arguments(item) for key, item in value.items() if key != "Arguments"}
+        return {key: without_job_arguments(item) for key, item in value.items() if key not in WORKFLOW_SECRET_KEYS}
     if isinstance(value, list):
         return [without_job_arguments(item) for item in value]
     return value
@@ -381,7 +392,7 @@ def aws_glue_data_catalog_source(
     supports_resume = spec.parent is None
 
     def get_rows() -> Iterator[list[dict[str, Any]]]:
-        client = AwsGlueClient(config, credentials, api_version)
+        client = AwsGlueClient(config, credentials, api_version, capture=endpoint not in NO_CAPTURE_ENDPOINTS)
         try:
             yield from walk_rows(client, endpoint, manager, checkpoint=supports_resume)
         finally:
@@ -421,7 +432,7 @@ def validate_credentials(
     if schema_name is not None and schema_name not in ENDPOINTS:
         return False, f"Unknown AWS Glue table: {schema_name}"
     try:
-        client = AwsGlueClient(config, credentials, api_version)
+        client = AwsGlueClient(config, credentials, api_version, capture=schema_name not in NO_CAPTURE_ENDPOINTS)
     except ValueError as error:
         return False, str(error)
     try:
@@ -443,7 +454,7 @@ def probe_endpoint_permissions(
     config: AwsGlueDataCatalogSourceConfig, credentials: Credentials, api_version: str, endpoints: list[str]
 ) -> dict[str, str | None]:
     try:
-        client = AwsGlueClient(config, credentials, api_version)
+        client = AwsGlueClient(config, credentials, api_version, capture=NO_CAPTURE_ENDPOINTS.isdisjoint(endpoints))
     except ValueError as error:
         return dict.fromkeys(endpoints, str(error))
     permissions: dict[str, str | None] = {}

@@ -315,15 +315,14 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         },
     },
     "workflows": {
-        "description": "Workflow definitions, with the jobs, crawlers, and triggers in each workflow. Job arguments are not synced.",
+        "description": "Workflow definitions, with the jobs, crawlers, and triggers in each workflow. Job arguments and run properties are not synced.",
         "docs_url": "https://docs.aws.amazon.com/glue/latest/webapi/API_Workflow.html",
         "columns": {
             "name": "Name of the workflow.",
             "description": "Description of the workflow.",
-            "default_run_properties": "Properties that each run of the workflow makes available to its jobs.",
             "created_on": "Time when the workflow was created.",
             "last_modified_on": "Time when the workflow was last modified.",
-            "last_run": "Details of the last run of the workflow.",
+            "last_run": "Details of the last run of the workflow, without its run properties.",
             "graph": "Jobs, crawlers, and triggers in the workflow as nodes, and the connections between them as edges.",
             "max_concurrent_runs": "Maximum number of concurrent runs allowed for the workflow.",
             "blueprint_details": "Details of the blueprint that the workflow was created from.",
