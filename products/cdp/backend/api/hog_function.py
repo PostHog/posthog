@@ -601,6 +601,7 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
 
         # Override some default values from the instance that should always be set
         inputs_provided = "inputs" in data
+        inputs_schema_provided = "inputs_schema" in data
         data["type"] = data.get("type", instance.type if instance else "destination")
         data["template_id"] = instance.template_id if instance else data.get("template_id")
         data["inputs_schema"] = data.get("inputs_schema", instance.inputs_schema if instance else [])
@@ -693,6 +694,7 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
             and instance.enabled
             and not instance.deleted
             and not inputs_provided
+            and not inputs_schema_provided
             and getattr(view, "action", None) != "publish"
         ):
             self.context["skip_top_level_liquid_validation"] = True
