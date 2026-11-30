@@ -4,6 +4,7 @@ import re
 import json
 import time
 import uuid
+import shlex
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
@@ -22,6 +23,8 @@ from products.tasks.backend.facade.agents import (
     create_task_and_trigger,
     poll_for_turn,
 )
+from products.tasks.backend.facade.api import get_task_run
+from products.tasks.backend.facade.sandbox import get_sandbox_class_for_sandbox_id, sandbox_repo_path
 from products.tasks.backend.facade.temporal import ProcessTaskWorkflow
 
 from .config import AgentArtifacts, SandboxedEvalCase
@@ -45,6 +48,8 @@ LINT_TITLE_RE = re.compile(r"\b(ruff|lint)\b")
 WORKFLOW_COMPLETION_GRACE_SECONDS = 60
 WORKFLOW_CANCELLATION_GRACE_SECONDS = 30
 CASE_FINALIZATION_RESERVE_SECONDS = 120
+SANDBOX_CHANGES_TIMEOUT_SECONDS = 30
+_SANDBOX_DIFF_MARKER = "__POSTHOG_EVAL_GIT_DIFF__"
 
 
 class AgentNeverRanError(RuntimeError):
@@ -191,6 +196,7 @@ async def run_eval_case(
         duration = time.monotonic() - start
         logger.info("Eval case '%s' completed in %.1fs, log size=%d", case.name, duration, len(full_log))
         artifacts = _parse_artifacts_from_log(full_log, duration, agent_finished=True)
+        artifacts = await _with_sandbox_changes(artifacts, state.run_id, context)
         completion_task = asyncio.create_task(_finish_workflow(state.handle, status="completed", reason=None))
         await _report_cleanup(on_cleanup)
         cleanup_confirmed = await asyncio.shield(completion_task)
@@ -242,6 +248,7 @@ class _CaseRunState:
 
     task_id: uuid.UUID | None = None
     handle: WorkflowHandle | None = None
+    run_id: uuid.UUID | None = None
 
 
 async def _run_single_turn_case(
@@ -255,6 +262,7 @@ async def _run_single_turn_case(
     """The historical one-prompt path: create, poll once, return the full log."""
     task_run = await create_task_and_trigger(case.prompt, context, step_name=case.name, profile=POSTHOG_AI)
     state.task_id = task_run.task_id
+    state.run_id = task_run.run_id
     provider.register_task(str(task_run.task_id))
     # Handle to the case's workflow so a timeout/error can shut the agent down.
     client = await async_connect()
@@ -286,6 +294,7 @@ async def _run_multi_turn_case(
 
     async def task_created(task_run: TaskRun) -> None:
         state.task_id = task_run.task_id
+        state.run_id = task_run.id
         provider.register_task(str(task_run.task_id))
         client = await async_connect()
         state.handle = client.get_workflow_handle(task_run.get_workflow_id(task_run.task_id, task_run.id))
@@ -301,6 +310,7 @@ async def _run_multi_turn_case(
         on_task_run_created=task_created,
     )
     state.task_id = session.task.id
+    state.run_id = session.task_run.id
     state.handle = session.workflow_handle
     # One entry per completed turn: the line count of the cumulative log at that
     # turn's end. Turn 1 starts at line 0; turn i's lines sit between marks[i-1]
@@ -342,6 +352,59 @@ def _slice_turn_logs(full_log: str, line_marks: list[int]) -> list[str] | None:
         return None
     bounds = [0, *line_marks]
     return ["\n".join(lines[bounds[i] : bounds[i + 1]]) for i in range(len(line_marks))]
+
+
+def _case_repository(context: CustomPromptSandboxContext) -> str | None:
+    return context.repository or (context.repositories[0] if context.repositories else None)
+
+
+async def _with_sandbox_changes(
+    artifacts: AgentArtifacts, run_id: uuid.UUID | None, context: CustomPromptSandboxContext
+) -> AgentArtifacts:
+    if run_id is None:
+        return artifacts
+    try:
+        repository = _case_repository(context)
+        if not repository:
+            return artifacts
+        changes = await asyncio.to_thread(_read_sandbox_changes, run_id, context.team_id, repository)
+    except Exception:
+        logger.warning("Could not read the sandbox's git changes for run %s", run_id, exc_info=True)
+        return artifacts
+    if changes is None:
+        return artifacts
+    files_changed, git_diff = changes
+    return artifacts.model_copy(update={"files_changed": files_changed, "git_diff": git_diff})
+
+
+def _read_sandbox_changes(run_id: uuid.UUID, team_id: int, repository: str) -> tuple[list[str], str] | None:
+    run = get_task_run(run_id, team_id=team_id)
+    sandbox_id = run.state.get("sandbox_id") if run is not None else None
+    if not sandbox_id:
+        return None
+    sandbox = get_sandbox_class_for_sandbox_id(str(sandbox_id)).get_by_id(str(sandbox_id))
+    result = sandbox.execute_in_task_filesystem(
+        _sandbox_changes_command(repository), timeout_seconds=SANDBOX_CHANGES_TIMEOUT_SECONDS
+    )
+    if result.exit_code != 0:
+        logger.warning("Reading the sandbox's git changes exited %s: %.500s", result.exit_code, result.stderr)
+        return None
+    return _parse_sandbox_changes(result.stdout)
+
+
+def _sandbox_changes_command(repository: str) -> str:
+    return (
+        f"cd {shlex.quote(sandbox_repo_path(repository))}"
+        " && git add --all --intent-to-add"
+        " && git diff --name-only HEAD"
+        f" && echo {_SANDBOX_DIFF_MARKER}"
+        " && git diff HEAD"
+    )
+
+
+def _parse_sandbox_changes(stdout: str) -> tuple[list[str], str]:
+    names, _, diff = stdout.partition(f"{_SANDBOX_DIFF_MARKER}\n")
+    return [name.strip() for name in names.splitlines() if name.strip()], diff
 
 
 def _parse_artifacts_from_log(log_content: str, duration_seconds: float, agent_finished: bool) -> AgentArtifacts:

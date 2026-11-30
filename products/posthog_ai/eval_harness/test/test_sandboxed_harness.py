@@ -39,6 +39,7 @@ from products.tasks.backend.facade.agents import (
     TurnPollTimeout,
 )
 from products.tasks.backend.facade.contracts import AgentTaskRunDTO
+from products.tasks.backend.facade.sandbox import ExecutionResult
 from products.tasks.backend.logic.services import custom_prompt_internals
 from products.tasks.backend.temporal.process_task.activities.get_task_processing_context import TaskProcessingContext
 from products.tasks.backend.temporal.process_task.utils import mcp_exec_skills_env_vars
@@ -123,6 +124,7 @@ def _patch_runner_boundaries(monkeypatch: pytest.MonkeyPatch, handle: _FakeWorkf
     monkeypatch.setattr(runner, "create_task_and_trigger", AsyncMock(return_value=task_run))
     monkeypatch.setattr(runner, "async_connect", AsyncMock(return_value=client))
     monkeypatch.setattr(runner, "poll_for_turn", poll)
+    monkeypatch.setattr(runner, "get_task_run", lambda *_args, **_kwargs: None)
 
 
 def test_eval_live_server_routes_event_ingest_through_asgi() -> None:
@@ -572,6 +574,76 @@ class TestAgentRunFailureDetection:
     ) -> None:
         artifacts = AgentArtifacts(exit_code=1 if stderr else 0, stderr=stderr, tool_call_count=tool_call_count)
         assert runner.agent_never_ran(artifacts) is expected
+
+
+_RUN_ID = UUID("00000000-0000-0000-0000-000000000003")
+_BASH_EDIT_LOG = (
+    '{"notification": {"method": "session/update", "params": {"update": {"sessionUpdate": "tool_call", '
+    '"title": "python3 - <<\'EOF\'", "content": {"type": "text", "text": "edited src/app/page.tsx"}}}}}'
+)
+_PAGE_DIFF = "diff --git a/src/app/page.tsx b/src/app/page.tsx\n--- a/src/app/page.tsx\n+++ b/src/app/page.tsx\n"
+
+
+def _sandbox_returning(result: ExecutionResult) -> tuple[MagicMock, MagicMock]:
+    sandbox = MagicMock()
+    sandbox.execute_in_task_filesystem.return_value = result
+    return MagicMock(get_by_id=MagicMock(return_value=sandbox)), sandbox
+
+
+class TestSandboxChanges:
+    def test_a_bash_edit_reaches_the_artifacts_through_the_sandbox(self) -> None:
+        artifacts = runner._parse_artifacts_from_log(_BASH_EDIT_LOG, duration_seconds=1.0, agent_finished=True)
+        assert artifacts.files_changed == []
+        stdout = f"src/app/page.tsx\nsrc/lib/flags.ts\n{runner._SANDBOX_DIFF_MARKER}\n{_PAGE_DIFF}"
+        sandbox_class, sandbox = _sandbox_returning(ExecutionResult(stdout=stdout, stderr="", exit_code=0))
+        context = CustomPromptSandboxContext(team_id=1, user_id=1, repository="posthog/hedgebox")
+
+        with (
+            patch.object(runner, "get_task_run", return_value=SimpleNamespace(state={"sandbox_id": "sb-1"})) as read,
+            patch.object(runner, "get_sandbox_class_for_sandbox_id", return_value=sandbox_class) as resolve,
+        ):
+            updated = asyncio.run(runner._with_sandbox_changes(artifacts, _RUN_ID, context))
+
+        assert updated.files_changed == ["src/app/page.tsx", "src/lib/flags.ts"]
+        assert updated.git_diff == _PAGE_DIFF
+        read.assert_called_once_with(_RUN_ID, team_id=1)
+        resolve.assert_called_once_with("sb-1")
+        command = sandbox.execute_in_task_filesystem.call_args.args[0]
+        assert command.startswith("cd /tmp/workspace/repos/posthog/hedgebox && git add --all --intent-to-add")
+
+    @parameterized.expand(
+        [
+            ("no sandbox id", {}, ExecutionResult(stdout="", stderr="", exit_code=0), None),
+            ("git fails", {"sandbox_id": "sb-1"}, ExecutionResult(stdout="", stderr="not a repo", exit_code=128), None),
+            ("sandbox gone", {"sandbox_id": "sb-1"}, None, RuntimeError("sandbox not found")),
+        ]
+    )
+    def test_a_failed_read_keeps_the_log_parsed_artifacts(
+        self, _name: str, state: dict[str, Any], result: ExecutionResult | None, error: Exception | None
+    ) -> None:
+        artifacts = AgentArtifacts(exit_code=0, files_changed=["from-the-log.py"], git_diff="log diff")
+        sandbox_class, _ = _sandbox_returning(result or ExecutionResult(stdout="", stderr="", exit_code=0))
+        if error is not None:
+            sandbox_class.get_by_id.side_effect = error
+        context = CustomPromptSandboxContext(team_id=1, user_id=1, repository="posthog/hedgebox")
+
+        with (
+            patch.object(runner, "get_task_run", return_value=SimpleNamespace(state=state)),
+            patch.object(runner, "get_sandbox_class_for_sandbox_id", return_value=sandbox_class),
+        ):
+            updated = asyncio.run(runner._with_sandbox_changes(artifacts, _RUN_ID, context))
+
+        assert updated == artifacts
+
+    def test_a_case_without_a_repository_skips_the_read(self) -> None:
+        artifacts = AgentArtifacts(exit_code=0, files_changed=["from-the-log.py"])
+        context = CustomPromptSandboxContext(team_id=1, user_id=1)
+
+        with patch.object(runner, "get_task_run") as read:
+            updated = asyncio.run(runner._with_sandbox_changes(artifacts, _RUN_ID, context))
+
+        assert updated == artifacts
+        read.assert_not_called()
 
 
 class TestSliceTurnLogs:
