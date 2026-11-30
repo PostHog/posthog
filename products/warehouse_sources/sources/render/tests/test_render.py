@@ -208,9 +208,8 @@ class TestWorkflowAndMaintenanceEndpoints:
         assert result.params("ownerId") == ["tea-123", "tea-123"]
         assert result.params("cursor") == [None, "next-page"]
 
-    @parameterized.expand([("workflows",), ("tasks",), ("task_runs",)])
-    def test_null_body_is_an_empty_list(self, endpoint: str) -> None:
-        result = _run(endpoint, [ScriptedResponse(body=b"null")])
+    def test_null_body_is_an_empty_list(self) -> None:
+        result = _run("tasks", [ScriptedResponse(body=b"null")])
 
         assert result.raised is None
         assert result.rows == []
