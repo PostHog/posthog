@@ -891,8 +891,7 @@ describe('Hogflow Executor', () => {
                 event: { ...createHogExecutionGlobals().event, properties: { name: 'John Doe' } },
             })
 
-            const result = await executor.execute(invocation)
-            random.mockRestore()
+            const result = await executor.execute(invocation).finally(() => random.mockRestore())
 
             expect(result.finished).toEqual(false)
             expect(result.invocation.queueScheduledAt?.toISO()).toBe('2025-01-01T00:01:00.500Z')
