@@ -1,8 +1,10 @@
 # Meta Ads Marketing Source Adapter
 
-from posthog.schema import NativeMarketingSource
+from posthog.schema import MarketingAnalyticsDrillDownLevel, NativeMarketingSource
 
 from posthog.hogql import ast
+
+from products.warehouse_sources.backend.facade.models import DataWarehouseTable
 
 from ..constants import INTEGRATION_DEFAULT_SOURCES, INTEGRATION_PRIMARY_SOURCE, META_CONVERSION_ACTION_TYPES
 from .base import MarketingSourceAdapter, MetaAdsConfig, ValidationResult
@@ -12,6 +14,12 @@ from .base import MarketingSourceAdapter, MetaAdsConfig, ValidationResult
 META_OMNI_ACTION_TYPES = META_CONVERSION_ACTION_TYPES["omni"]
 META_FALLBACK_ACTION_TYPES = META_CONVERSION_ACTION_TYPES["fallback"]
 META_SPECIFIC_ACTION_TYPES = META_CONVERSION_ACTION_TYPES["specific"]
+
+# `actions` reports every custom pixel event under one `offsite_conversion.fb_pixel_custom` total.
+# Only `conversions` breaks that total down by event name, with this prefix.
+META_CUSTOM_PIXEL_EVENT_ACTION_TYPE_PREFIX = "offsite_conversion.fb_pixel_custom."
+META_ADSET_OPTIMIZED_ACTION_TYPES_ALIAS = "meta_adset_optimized_action_types"
+_ADSET_LEVELS = (MarketingAnalyticsDrillDownLevel.AD_GROUP, MarketingAnalyticsDrillDownLevel.AD)
 
 
 class MetaAdsAdapter(MarketingSourceAdapter[MetaAdsConfig]):
@@ -137,6 +145,9 @@ class MetaAdsAdapter(MarketingSourceAdapter[MetaAdsConfig]):
 
     def _build_array_sum_for_action_types(self, json_array_expr: ast.Expr, action_types: list[str]) -> ast.Expr:
         """Build arraySum expression for specified action types"""
+        return self._build_array_sum(json_array_expr, self._build_action_type_filter(action_types))
+
+    def _build_array_sum(self, json_array_expr: ast.Expr, action_filter: ast.Expr) -> ast.Expr:
         return ast.Call(
             name="arraySum",
             args=[
@@ -150,21 +161,143 @@ class MetaAdsAdapter(MarketingSourceAdapter[MetaAdsConfig]):
                 ast.Call(
                     name="arrayFilter",
                     args=[
-                        ast.Lambda(args=["x"], expr=self._build_action_type_filter(action_types)),
+                        ast.Lambda(args=["x"], expr=action_filter),
                         ast.Call(name="JSONExtractArrayRaw", args=[json_array_expr]),
                     ],
                 ),
             ],
         )
 
-    def _build_actions_conversion_sum(self, column_name: str, apply_currency: bool = False) -> ast.Expr:
+    def _adset_table_with_promoted_object(self) -> DataWarehouseTable | None:
+        adset_table = self.config.adset_table
+        if adset_table is not None and self._table_has_column(adset_table, "promoted_object"):
+            return adset_table
+        return None
+
+    def _reads_optimized_action_types_per_campaign(self) -> bool:
+        return (
+            self.context.drill_down_level not in _ADSET_LEVELS
+            and self._adset_table_with_promoted_object() is not None
+            and self._table_has_column(self.config.stats_table, "conversions")
+        )
+
+    @staticmethod
+    def _optimized_custom_event(adset_table_name: str) -> ast.Expr:
+        return ast.Call(
+            name="JSONExtractString",
+            args=[
+                ast.Call(
+                    name="coalesce",
+                    args=[ast.Field(chain=[adset_table_name, "promoted_object"]), ast.Constant(value="{}")],
+                ),
+                ast.Constant(value="custom_event_str"),
+            ],
+        )
+
+    @classmethod
+    def _optimized_custom_event_action_type(cls, adset_table_name: str) -> ast.Expr:
+        return ast.Call(
+            name="concat",
+            args=[
+                ast.Constant(value=META_CUSTOM_PIXEL_EVENT_ACTION_TYPE_PREFIX),
+                cls._optimized_custom_event(adset_table_name),
+            ],
+        )
+
+    def _build_optimized_action_types_per_campaign(self, adset_table_name: str) -> ast.SelectQuery:
+        campaign_id = ast.Call(
+            name="toString", args=[ast.Field(chain=[adset_table_name, self._adset_campaign_fk_column])]
+        )
+        return ast.SelectQuery(
+            select=[
+                ast.Alias(alias="adset_campaign_id", expr=campaign_id),
+                ast.Alias(
+                    alias="action_types",
+                    expr=ast.Call(
+                        name="groupUniqArray", args=[self._optimized_custom_event_action_type(adset_table_name)]
+                    ),
+                ),
+            ],
+            select_from=ast.JoinExpr(table=ast.Field(chain=[adset_table_name])),
+            where=ast.Call(name="notEmpty", args=[self._optimized_custom_event(adset_table_name)]),
+            group_by=[campaign_id],
+        )
+
+    def _get_from(self) -> ast.JoinExpr:
+        from_expr = super()._get_from()
+        adset_table = self._adset_table_with_promoted_object()
+        if adset_table is None or not self._reads_optimized_action_types_per_campaign():
+            return from_expr
+
+        last_join = from_expr
+        while last_join.next_join is not None:
+            last_join = last_join.next_join
+        last_join.next_join = ast.JoinExpr(
+            table=self._build_optimized_action_types_per_campaign(adset_table.name),
+            alias=META_ADSET_OPTIMIZED_ACTION_TYPES_ALIAS,
+            join_type="LEFT JOIN",
+            constraint=ast.JoinConstraint(
+                expr=ast.CompareOperation(
+                    left=ast.Call(
+                        name="toString",
+                        args=[ast.Field(chain=[self.config.campaign_table.name, self._campaign_pk_column])],
+                    ),
+                    op=ast.CompareOperationOp.Eq,
+                    right=ast.Field(chain=[META_ADSET_OPTIMIZED_ACTION_TYPES_ALIAS, "adset_campaign_id"]),
+                ),
+                constraint_type="ON",
+            ),
+        )
+        return from_expr
+
+    def _build_optimized_action_type_filter(self) -> ast.Expr | None:
+        action_type = ast.Call(
+            name="JSONExtractString", args=[ast.Field(chain=["x"]), ast.Constant(value="action_type")]
+        )
+        if self._reads_optimized_action_types_per_campaign():
+            return ast.Call(
+                name="has",
+                args=[ast.Field(chain=[META_ADSET_OPTIMIZED_ACTION_TYPES_ALIAS, "action_types"]), action_type],
+            )
+
+        adset_table = self._adset_table_with_promoted_object()
+        if adset_table is None or self.context.drill_down_level not in _ADSET_LEVELS:
+            return None
+        return ast.And(
+            exprs=[
+                ast.Call(name="notEmpty", args=[self._optimized_custom_event(adset_table.name)]),
+                ast.CompareOperation(
+                    left=action_type,
+                    op=ast.CompareOperationOp.Eq,
+                    right=self._optimized_custom_event_action_type(adset_table.name),
+                ),
+            ]
+        )
+
+    def _build_optimized_conversion_sum(self) -> ast.Expr | None:
+        stats_table = self._level_tables().stats_table
+        action_filter = self._build_optimized_action_type_filter()
+        if action_filter is None or not self._table_has_column(stats_table, "conversions"):
+            return None
+        conversions = ast.Call(
+            name="coalesce", args=[ast.Field(chain=[stats_table.name, "conversions"]), ast.Constant(value="[]")]
+        )
+        return self._build_array_sum(conversions, action_filter)
+
+    def _build_actions_conversion_sum(
+        self, column_name: str, apply_currency: bool = False, count_optimized_custom_event: bool = False
+    ) -> ast.Expr:
         """Build a SUM over conversion action types from a JSON array column.
 
-        Uses a 3-tier priority to avoid double counting when users have both
+        Uses a tiered priority to avoid double counting when users have both
         pixel and server-side (CAPI) events configured:
         1. Omni types (omni_lead, omni_purchase) — fully deduplicated by Meta
         2. Aggregated types (lead, purchase) — already deduplicated across channels
         3. Specific types (offsite_conversion.fb_pixel_lead) — channel-specific breakdowns
+        4. With `count_optimized_custom_event`, the custom pixel event that the ad set optimizes for.
+           An ad set or ad row counts only that event, and a campaign row counts the events that
+           its ad sets optimize for. Other custom action types stay out because they overlap:
+           a custom conversion built on a custom event repeats the count of that event.
 
         Previously, tiers 2 and 3 were combined into a single fallback, causing
         double counting (e.g. lead=2 + offsite_conversion.fb_pixel_lead=2 = 4 instead of 2).
@@ -184,10 +317,21 @@ class MetaAdsAdapter(MarketingSourceAdapter[MetaAdsConfig]):
         fallback_sum = self._build_array_sum_for_action_types(field_non_null, META_FALLBACK_ACTION_TYPES)
         specific_sum = self._build_array_sum_for_action_types(field_non_null, META_SPECIFIC_ACTION_TYPES)
 
-        # 3-tier priority: omni > aggregated > specific
+        optimized_sum = self._build_optimized_conversion_sum() if count_optimized_custom_event else None
+        if optimized_sum is not None:
+            specific_sum = ast.Call(
+                name="if",
+                args=[
+                    ast.CompareOperation(left=specific_sum, op=ast.CompareOperationOp.Gt, right=ast.Constant(value=0)),
+                    specific_sum,
+                    optimized_sum,
+                ],
+            )
+
+        # Tier priority: omni > aggregated > specific > optimized custom event
         # if omni > 0 then omni
         # else if aggregated > 0 then aggregated
-        # else specific
+        # else specific, which falls through to the optimized custom event when it is 0
         array_sum = ast.Call(
             name="if",
             args=[
@@ -220,7 +364,7 @@ class MetaAdsAdapter(MarketingSourceAdapter[MetaAdsConfig]):
         return ast.Call(name="toFloat", args=[ast.Call(name="SUM", args=[array_sum])])
 
     def _get_reported_conversion_field(self) -> ast.Expr:
-        return self._build_actions_conversion_sum("actions")
+        return self._build_actions_conversion_sum("actions", count_optimized_custom_event=True)
 
     def _get_reported_conversion_value_field(self) -> ast.Expr:
         return self._build_actions_conversion_sum("action_values", apply_currency=True)
