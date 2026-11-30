@@ -47,15 +47,15 @@ Focus is an accent ring, not a shadow.
 
 ## Theme contract: roles, not literal colors
 
-| Purpose                          | Token / component                                                    |
-| -------------------------------- | -------------------------------------------------------------------- |
-| Main reading surface and text    | `canvas` + `ink`; prefer `Page`, `Reading`, `Text`                   |
-| Supporting text                  | `secondary`; prefer `Caption`                                        |
-| Recessed surface or selected row | `inset` / `selected`, with `ink` text                                |
-| Border or divider                | `rule`                                                               |
-| Primary action                   | `Button({ variant: "primary" })`: an ink pill with `canvas` text     |
-| Highlight                        | `Card({ tone })`, `Notice(..., { tone })`, `Badge(..., { tone })`    |
-| Error / success                  | `danger` / `positive`, with explicit wording or an icon              |
+| Purpose                          | Token / component                                                 |
+| -------------------------------- | ----------------------------------------------------------------- |
+| Main reading surface and text    | `canvas` + `ink`; prefer `Page`, `Reading`, `Text`                |
+| Supporting text                  | `secondary`; prefer `Caption`                                     |
+| Recessed surface or selected row | `inset` / `selected`, with `ink` text                             |
+| Border or divider                | `rule`                                                            |
+| Primary action                   | `Button({ variant: "primary" })`: an ink pill with `canvas` text  |
+| Highlight                        | `Card({ tone })`, `Notice(..., { tone })`, `Badge(..., { tone })` |
+| Error / success                  | `danger` / `positive`, with explicit wording or an icon           |
 
 Primary and checked states are ink.
 The accent is for focus, live state, progress and one highlighted data point.

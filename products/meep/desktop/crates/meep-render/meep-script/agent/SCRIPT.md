@@ -185,17 +185,17 @@ Every element is a function returning a plain object. Containers take an optiona
 
 **Layout**
 
-| Element                                             | Use                                                                                                                                       |
-| --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `Page(props, ...children)`                          | The root. Full size, 40 px side insets, 36 px top, 13.5 px system type. Return one `Page` from `render`.                                  |
-| `Reading(...)`                                      | A centered reading column (≤640 px, 15/24 text, 12 px paragraph gap). Put it in `Page({ align: "center" })`.                               |
-| `Column(...)`, `Row(...)`                           | Vertical and horizontal stacks with an 8 px gap. `Row` centers vertically.                                                                |
-| `Box(...)`                                          | A plain container with no defaults.                                                                                                       |
-| `Scroll({ id }, ...)`                               | A vertically scrolling column that fills the remaining height.                                                                            |
+| Element                                             | Use                                                                                                                                      |
+| --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `Page(props, ...children)`                          | The root. Full size, 40 px side insets, 36 px top, 13.5 px system type. Return one `Page` from `render`.                                 |
+| `Reading(...)`                                      | A centered reading column (≤640 px, 15/24 text, 12 px paragraph gap). Put it in `Page({ align: "center" })`.                             |
+| `Column(...)`, `Row(...)`                           | Vertical and horizontal stacks with an 8 px gap. `Row` centers vertically.                                                               |
+| `Box(...)`                                          | A plain container with no defaults.                                                                                                      |
+| `Scroll({ id }, ...)`                               | A vertically scrolling column that fills the remaining height.                                                                           |
 | `Card({ tone, border }, ...)`                       | An `inset` surface: 16 px radius, 18 × 20 padding, no border. `border: true` makes it `canvas` with a hairline. `tone` tints it (below). |
-| `Header({ title, subtitle, overline }, ...actions)` | The view's title row: a New York 26 px title, an optional `overline` above it, and actions centered on the right.                         |
-| `Report({ ... }, ...children)`                      | A finished document: a brief, a recap, a weekly report. See **Reports** below.                                                            |
-| `Divider()`, `Spacer()`                             | A 1 px rule; flexible space.                                                                                                              |
+| `Header({ title, subtitle, overline }, ...actions)` | The view's title row: a New York 26 px title, an optional `overline` above it, and actions centered on the right.                        |
+| `Report({ ... }, ...children)`                      | A finished document: a brief, a recap, a weekly report. See **Reports** below.                                                           |
+| `Divider()`, `Spacer()`                             | A 1 px rule; flexible space.                                                                                                             |
 
 `Card` takes `tone`: `accent`, `positive`, `danger`, `orange` or `purple`.
 A toned card fills with that color at 9% over `canvas` (12% in dark),
@@ -229,7 +229,7 @@ Icons are [Lucide](https://lucide.dev) names: `refresh-cw`, `plus`, `trash`, `se
 | Element                   | Props                                                                                                                                                                                                            |
 | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `Button(label, props)`    | `onClick`, `variant: "primary" \| "secondary"` (default ghost), `icon`, `disabled`, `size: "small"` (26 px, for cards, notices and rows)                                                                         |
-| `IconButton(icon, props)` | `label` (required accessible name), `onClick`, `disabled`, `size: "small"`, `variant: "primary"` (an ink circle for the one action a surface exists for, such as Send)                                          |
+| `IconButton(icon, props)` | `label` (required accessible name), `onClick`, `disabled`, `size: "small"`, `variant: "primary"` (an ink circle for the one action a surface exists for, such as Send)                                           |
 | `Input(props)`            | `id`, `value`, `placeholder`, `label`, `masked`, `invalid`, `onChange(text)`, `onSubmit(text)` (Enter)                                                                                                           |
 | `Textarea(props)`         | `id`, `value`, `placeholder`, `label`, `rows`, `h`, `onChange(text)`, `bare` (no border or fill, inside a surface that draws its own, like a composer)                                                           |
 | `Checkbox(props)`         | `checked`, `label`, `disabled`, `onChange(bool)`                                                                                                                                                                 |
@@ -325,7 +325,14 @@ Use it for anything the agent produces as a finished piece: a brief, a recap, a 
 
 ```js
 Report(
-  { overline: 'Weekly recap', title: 'Signups grew on mobile', dek: 'Most of the gain came from the new onboarding.', sources: ['PostHog'], byline: 'From 3 dashboards', time: 'Nov 30' },
+  {
+    overline: 'Weekly recap',
+    title: 'Signups grew on mobile',
+    dek: 'Most of the gain came from the new onboarding.',
+    sources: ['PostHog'],
+    byline: 'From 3 dashboards',
+    time: 'Nov 30',
+  },
   Stat({ label: 'Signups', value: '1,204', delta: '+12%', trend: 'up' }),
   Stat({ label: 'Churn', value: '2.1%', delta: '+0.3 pts', trend: 'up', good: 'down' }),
   Column(Label('What changed'), Heading('Onboarding'), Text('The shorter flow shipped on Tuesday.')),
@@ -444,19 +451,19 @@ Two different requests should rarely get the same structure.
 `Header` plus `List` is one option among many, not the default.
 Combine layouts when it helps, for example a glance grid above a table.
 
-| The request is about…                                  | Layout        | Structure                                                                                                                      |
-| ------------------------------------------------------ | ------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| A finished summary: a brief, a recap, an explanation   | Document      | `Report(...)` or `Page({ align: 'center' }, Reading(...))`                                                                     |
-| Going through items one by one: an inbox, triage       | Split         | `Row({ grow: true }, Column({ w: 320 }, List(...)), Scroll({ id: 'detail' }, ...))`                                           |
-| Items moving through stages: a pipeline, a launch      | Board         | `Row({ gap: 12, overflow: 'scroll-x' }, stages.map((st) => Column({ w: 280 }, Label(st.name), ...cards)))`                     |
-| Watching several numbers or charts at once             | Glance grid   | `Box({ grid: cols, gap: 12 }, Card(Stat(...)), Card({ border: true, span: 2 }, Chart(...)))`                                     |
-| One number, one decision, one task, a countdown        | Focus         | `Page({ align: 'center', justify: 'center' }, Label(...), Heading(value, { level: 'display' }), Row(...actions))`               |
-| Many records to sort, filter and compare               | Workspace     | `Header(...)`, a `Row` of filters, then `Table(...)` with a dataset                                                            |
-| Things that happened over time: activity, releases     | Timeline      | Days as `Label` headers, each followed by its events in time order, times in `Mono`                                            |
-| A schedule: days, slots, a plan for the week           | Planner       | `Box({ grid: 7, gap: 8 }, days.map(...))` or hour rows with `Mono` times                                                       |
-| Something the person writes and returns to             | Editor        | `Row({ grow: true }, BlockEditor({ grow: true, ... }), Column({ w: 260 }, ...properties))`                                     |
-| Visual items: screenshots, designs, logos              | Gallery       | `Box({ grid: cols, gap: 12 }, items.map((it) => Card(Image(it.url, { aspect: 4 / 3 }), Text(it.name))))`                         |
-| Relations: a graph, a map, a flow                      | Canvas        | `Scene(...)` filling the page, with a small floating `Card` (`position: 'absolute'`, `layer: 2`) for the selection            |
+| The request is about…                                | Layout      | Structure                                                                                                          |
+| ---------------------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------ |
+| A finished summary: a brief, a recap, an explanation | Document    | `Report(...)` or `Page({ align: 'center' }, Reading(...))`                                                         |
+| Going through items one by one: an inbox, triage     | Split       | `Row({ grow: true }, Column({ w: 320 }, List(...)), Scroll({ id: 'detail' }, ...))`                                |
+| Items moving through stages: a pipeline, a launch    | Board       | `Row({ gap: 12, overflow: 'scroll-x' }, stages.map((st) => Column({ w: 280 }, Label(st.name), ...cards)))`         |
+| Watching several numbers or charts at once           | Glance grid | `Box({ grid: cols, gap: 12 }, Card(Stat(...)), Card({ border: true, span: 2 }, Chart(...)))`                       |
+| One number, one decision, one task, a countdown      | Focus       | `Page({ align: 'center', justify: 'center' }, Label(...), Heading(value, { level: 'display' }), Row(...actions))`  |
+| Many records to sort, filter and compare             | Workspace   | `Header(...)`, a `Row` of filters, then `Table(...)` with a dataset                                                |
+| Things that happened over time: activity, releases   | Timeline    | Days as `Label` headers, each followed by its events in time order, times in `Mono`                                |
+| A schedule: days, slots, a plan for the week         | Planner     | `Box({ grid: 7, gap: 8 }, days.map(...))` or hour rows with `Mono` times                                           |
+| Something the person writes and returns to           | Editor      | `Row({ grow: true }, BlockEditor({ grow: true, ... }), Column({ w: 260 }, ...properties))`                         |
+| Visual items: screenshots, designs, logos            | Gallery     | `Box({ grid: cols, gap: 12 }, items.map((it) => Card(Image(it.url, { aspect: 4 / 3 }), Text(it.name))))`           |
+| Relations: a graph, a map, a flow                    | Canvas      | `Scene(...)` filling the page, with a small floating `Card` (`position: 'absolute'`, `layer: 2`) for the selection |
 
 The structures show the shape only. Fill them with the elements that fit the data.
 Make the most important thing the largest thing on the page.
