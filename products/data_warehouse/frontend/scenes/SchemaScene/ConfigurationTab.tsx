@@ -1766,6 +1766,7 @@ function DangerZoneSection({
 
 const DESCRIPTION_SOURCE_LABELS: Record<string, string> = {
     native_comment: 'From source',
+    code_derived: 'From code',
     ai_generated: 'AI generated',
     user_edited: 'Edited',
 }
