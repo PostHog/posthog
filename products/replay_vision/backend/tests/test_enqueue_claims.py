@@ -13,6 +13,7 @@ from products.replay_vision.backend.enqueue_claims import (
     _RELEASE_GRACE_SECONDS,
     _scanner_key,
     _team_key,
+    claim_enqueue_slot_prefix,
     pending_enqueue_claims_for_scanner,
     pending_enqueue_claims_for_team,
     release_enqueue_claim,
@@ -102,3 +103,23 @@ class TestEnqueueClaims(SimpleTestCase):
             assert self._claim("wf-1") is True
             release_enqueue_claim(team_id=self.team_id, scanner_id=self.scanner_id, workflow_id="wf-1")
             assert pending_enqueue_claims_for_team(self.team_id) == 0
+
+    def test_batch_claim_stops_calling_redis_after_the_first_failure(self) -> None:
+        evals: list[str] = []
+
+        class TimingOutRedis:
+            def eval(self, *args: object) -> None:
+                evals.append(str(args[-4]))
+                raise TimeoutError("timed out")
+
+        with patch("products.replay_vision.backend.enqueue_claims.redis.get_client", return_value=TimingOutRedis()):
+            admitted = claim_enqueue_slot_prefix(
+                team_id=self.team_id,
+                scanner_id=self.scanner_id,
+                workflow_ids=["wf-1", "wf-2", "wf-3"],
+                team_in_flight_rows=0,
+                scanner_in_flight_rows=0,
+            )
+
+        assert admitted == 3
+        assert evals == ["wf-1"]
