@@ -612,10 +612,6 @@ class TestStripeSource:
             # An Organization API key was used — Stripe rejects every request that omits the
             # Stripe-Context header these keys require, matched on the stable boilerplate text.
             "Please include the Stripe-Context header with your target account when using an Organization API key.",
-            # The connected account's custom plan doesn't include billing credit grants in
-            # livemode — matched on the stable phrase, ignoring the request id prefix.
-            "Request req_kviXw9ZSV0KZGO: Your custom plan does not include billing credit grants in livemode. "
-            "Contact the sales team at https://stripe.com/contact/sales to upgrade your plan.",
         ],
     )
     def test_non_retryable_errors_match_permission_failures(self, observed_error):
@@ -659,7 +655,7 @@ class TestStripeSource:
             # share this call and stop syncing too, since both are listed through the same
             # `credit_grants.list` parent.
             (
-                "Request req_kviXw9ZSV0KZGO: Your custom plan does not include billing credit grants in "
+                "Request req_abc123: Your custom plan does not include billing credit grants in "
                 "livemode. Contact the sales team at https://stripe.com/contact/sales to upgrade your plan.",
                 "BillingCreditBalanceTransaction",
             ),
