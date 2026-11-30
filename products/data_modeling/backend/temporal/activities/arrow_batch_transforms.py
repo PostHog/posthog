@@ -165,7 +165,7 @@ def _force_nullable(batch: pa.RecordBatch) -> pa.RecordBatch:
 
 
 class UnstorableDecimalError(NonReportableApplicationError):
-    """A column holds a decimal, at any depth, with more digits than the 128-bit decimals Delta Lake has.
+    """A column holds a decimal, at any depth, that does not fit the 128-bit decimal Delta Lake stores it as.
 
     Non-retryable here rather than in the workflow's retry policy, so that a retry of the same
     query does not repeat the read and the writes before it fails on the same value again.
@@ -173,8 +173,9 @@ class UnstorableDecimalError(NonReportableApplicationError):
 
     def __init__(self, column: str) -> None:
         super().__init__(
-            f'Column "{column}" has decimal values with more than 38 digits, which is the most a '
-            f"materialized table can store. Round the values, or wrap the column in toString() to store it as text.",
+            f'Column "{column}" has decimal values that a materialized table cannot store. A stored decimal has '
+            f"at most 38 digits, and at most 37 of them after the decimal point. Round the values, or wrap the "
+            f"column in toString() to store it as text.",
             type="UnstorableDecimalError",
             non_retryable=True,
         )
