@@ -9,15 +9,18 @@ import { ToolDrawerBody } from './ToolDrawerBody'
 const ITEM = makeToolListItem()
 const traces = (ids: string[]): TraceListItemApi[] =>
     ids.map((id, index) => makeTraceListItem({ id, createdAt: `2026-09-07T1${index}:30:00Z` }))
+// Kept out of args: the snapshot runner serializes args, and an attached ref pulls in the whole React fiber tree
+const CONTAINER_REF = createRef<HTMLElement>()
+
 const meta: Meta<typeof ToolDrawerBody> = {
     title: 'Scenes-App/AI observability/Tools/Tool drawer body',
     component: ToolDrawerBody,
     parameters: { mockDate: '2026-09-08T09:00:00Z', testOptions: { snapshotBrowsers: [] } },
+    render: (args) => <ToolDrawerBody {...args} containerRef={CONTAINER_REF} />,
     args: {
         rect: { top: 0, right: 360, height: 900, width: 360 },
         width: 360,
         resizer: null,
-        containerRef: createRef<HTMLElement>(),
         onClose: () => {},
         name: ITEM.name,
         item: ITEM,
