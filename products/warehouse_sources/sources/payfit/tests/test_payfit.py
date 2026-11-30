@@ -35,6 +35,7 @@ from products.warehouse_sources.sources.sdk.testing import (
 _fetch_page_unwrapped = payfit._fetch_page.__wrapped__  # type: ignore[attr-defined]
 _fetch_payslips_unwrapped = payfit._fetch_payslips.__wrapped__  # type: ignore[attr-defined]
 _introspect_unwrapped = payfit._introspect.__wrapped__  # type: ignore[attr-defined]
+_fetch_unpaginated_unwrapped = payfit._fetch_unpaginated.__wrapped__  # type: ignore[attr-defined]
 
 COMPANY_ID = "company-1"
 
@@ -81,13 +82,59 @@ class TestGetRows:
         assert result.rows == [{"id": "5"}]
         assert result.params("nextPageToken") == [None, "tok-99"]
 
-    def test_company_object_is_one_row(self) -> None:
-        company = {"id": COMPANY_ID, "name": "Example company", "country": "FR", "nbActiveContracts": 3}
-        result = _driver().run("company", [_introspection_response(), ScriptedResponse(json=company)])
+    @parameterized.expand(
+        [
+            (
+                "company_object_is_one_row",
+                "company",
+                "",
+                {"id": COMPANY_ID, "name": "Example company", "country": "FR", "nbActiveContracts": 3},
+                [{"id": COMPANY_ID, "name": "Example company", "country": "FR", "nbActiveContracts": 3}],
+            ),
+            (
+                "health_insurance_contracts_unwrap_envelope",
+                "health_insurance_contracts",
+                "/health-insurance-contracts",
+                {
+                    "contracts": [
+                        {
+                            "idContrat": "hi-1",
+                            "affiliatedContractIds": ["ct-1", "ct-2"],
+                            "tauxCotisationPatronale": 0.5,
+                        },
+                        {"idContrat": "hi-2", "affiliatedContractIds": [], "tauxCotisationPatronale": None},
+                    ]
+                },
+                [
+                    {"idContrat": "hi-1", "affiliatedContractIds": ["ct-1", "ct-2"], "tauxCotisationPatronale": 0.5},
+                    {"idContrat": "hi-2", "affiliatedContractIds": [], "tauxCotisationPatronale": None},
+                ],
+            ),
+            (
+                "provident_fund_contracts_unwrap_envelope",
+                "provident_fund_contracts",
+                "/provident-fund-contracts",
+                {"contracts": [{"idContrat": "pf-1", "baseDeCotisation": "6"}]},
+                [{"idContrat": "pf-1", "baseDeCotisation": "6"}],
+            ),
+            (
+                "empty_contract_list_yields_nothing",
+                "provident_fund_contracts",
+                "/provident-fund-contracts",
+                {"contracts": []},
+                [],
+            ),
+        ]
+    )
+    def test_unpaginated_endpoint_rows(
+        self, _name: str, endpoint: str, path: str, body: Any, expected: list[dict[str, Any]]
+    ) -> None:
+        result = _driver().run(endpoint, [_introspection_response(), ScriptedResponse(json=body)])
 
         assert result.raised is None
-        assert result.items == [[company]]
-        assert result.paths == ["/introspect", f"/companies/{COMPANY_ID}"]
+        assert result.items == ([expected] if expected else [])
+        assert result.paths == ["/introspect", f"/companies/{COMPANY_ID}{path}"]
+        assert result.params("maxResults") == [None, None]
 
 
 class TestGetMonthlyRows:
@@ -96,27 +143,37 @@ class TestGetMonthlyRows:
         with time_machine.travel(datetime.datetime(2026, 3, 15, 12, tzinfo=datetime.UTC), tick=False):
             yield
 
-    def test_walks_pay_periods_paging_within_each_month(self) -> None:
+    @parameterized.expand(
+        [
+            ("contracts_worked_time", "contracts_worked_time", "/contracts/time", "contracts", "contractId"),
+            ("meal_vouchers", "meal_vouchers", "/collaborators/meal-vouchers", "mealVouchers", "collaboratorId"),
+        ]
+    )
+    def test_walks_pay_periods_paging_within_each_month(
+        self, _name: str, endpoint: str, path: str, data_key: str, id_key: str
+    ) -> None:
         result = _driver().run(
-            "contracts_worked_time",
+            endpoint,
             [
                 _introspection_response(),
-                ScriptedResponse(json={"contracts": [{"contractId": "c1"}], "meta": {"nextPageToken": "tok-2"}}),
-                ScriptedResponse(json={"contracts": [{"contractId": "c2"}], "meta": {"nextPageToken": None}}),
+                ScriptedResponse(json={data_key: [{id_key: "c1"}], "meta": {"nextPageToken": "tok-2"}}),
+                ScriptedResponse(json={data_key: [{id_key: "c2"}], "meta": {"nextPageToken": None}}),
                 # A pay period PayFit holds nothing for answers 404 and is skipped.
                 ScriptedResponse(status=404, json={"error": "Ressource not found"}),
-                ScriptedResponse(json={"contracts": [{"contractId": "c1"}], "meta": {}}),
+                ScriptedResponse(json={data_key: [{id_key: "c1"}], "meta": {}}),
             ],
             history_start=datetime.datetime(2026, 1, 10, tzinfo=datetime.UTC),
         )
 
         assert result.raised is None
         assert result.items == [
-            [{"contractId": "c1", "month": datetime.date(2026, 1, 1)}],
-            [{"contractId": "c2", "month": datetime.date(2026, 1, 1)}],
-            [{"contractId": "c1", "month": datetime.date(2026, 3, 1)}],
+            [{id_key: "c1", "month": datetime.date(2026, 1, 1)}],
+            [{id_key: "c2", "month": datetime.date(2026, 1, 1)}],
+            [{id_key: "c1", "month": datetime.date(2026, 3, 1)}],
         ]
+        assert set(result.paths[1:]) == {f"/companies/{COMPANY_ID}{path}"}
         assert result.params("date") == [None, "202601", "202601", "202602", "202603"]
+        assert result.params("maxResults") == [None, "50", "50", "50", "50"]
         assert result.params("nextPageToken") == [None, None, "tok-2", None, None]
         assert result.saved_states == [
             PayFitResumeConfig(next_page_token="tok-2", month="202601"),
@@ -305,6 +362,23 @@ class TestFetchPage(_ResponseSessionMixin):
         assert kwargs["params"] == {"maxResults": PAGE_SIZE, "nextPageToken": "tok-42"}
 
 
+class TestFetchUnpaginated(_ResponseSessionMixin):
+    @parameterized.expand(
+        [
+            ("missing_data_key", {"meta": {}}),
+            ("data_key_not_a_list", {"contracts": {"idContrat": "hi-1"}}),
+            ("non_dict_rows", {"contracts": ["hi-1"]}),
+            ("bare_array_body", [{"idContrat": "hi-1"}]),
+        ]
+    )
+    def test_envelope_mismatch_is_retryable(self, _name: str, body: Any) -> None:
+        session = self._session_returning(200, body)
+        with pytest.raises(PayFitRetryableError):
+            _fetch_unpaginated_unwrapped(
+                session, "/companies/c/health-insurance-contracts", {}, MagicMock(), data_key="contracts"
+            )
+
+
 class TestFetchPayslips(_ResponseSessionMixin):
     def test_stamps_collaborator_id_onto_rows(self) -> None:
         body = {"payslips": [{"payslipId": "p1", "year": "2026", "month": "01"}]}
@@ -407,6 +481,17 @@ class TestCheckSchemaAccess:
             f"/companies/{COMPANY_ID}/contracts",
         ]
         assert network.requests_log[1].param("maxResults") == "1"
+
+    @parameterized.expand([("health_insurance_contracts",), ("provident_fund_contracts",)])
+    def test_unpaginated_probe_names_missing_scope(self, schema_name: str) -> None:
+        with scripted_network([_introspection_response(), ScriptedResponse(status=403, json={})]) as network:
+            valid, message = check_schema_access("payfit-key", schema_name)
+
+        assert valid is False
+        assert (
+            message == f"Your PayFit API key is missing the `health-insurance:read` scope required for `{schema_name}`"
+        )
+        assert network.requests_log[1].param("maxResults") is None
 
     def test_payslips_probe_uses_collaborators_dependency(self) -> None:
         with scripted_network([_introspection_response(), ScriptedResponse(json={})]) as network:
