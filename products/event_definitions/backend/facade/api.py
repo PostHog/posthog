@@ -70,5 +70,12 @@ def batch_definition_metadata_copies() -> Iterator[None]:
         yield
 
 
+@contextmanager
+def lock_definition_for_delete(kind: contracts.DefinitionKind, definition_id: UUID | str) -> Iterator[None]:
+    """A transaction to delete one definition in, which locks its rows in the order the metadata copy needs."""
+    with definition_metadata.lock_definition_for_delete(kind, definition_id):
+        yield
+
+
 def next_enterprise_definition_ids(kind: contracts.DefinitionKind, *, after: str | None, limit: int) -> list[str]:
     return definition_metadata.next_enterprise_definition_ids(kind, after=after, limit=limit)
