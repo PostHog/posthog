@@ -29,6 +29,7 @@ from .usage_proposed_metrics import query_log_team_ids
 # - A scout run. The MCP server sends the name of the OAuth application that minted the token, and every
 #   scout token comes from the Signals application, so its names mark scout traffic.
 # - A scout experiment run, which suppresses its analytics, so the MCP telemetry never held it either.
+# - A query text longer than the length limit below.
 # A metadata search stays in, because the measure folder drops it.
 AGENT_QUERY_FILTER = """
     team_id IN %(team_ids)s
@@ -36,6 +37,7 @@ AGENT_QUERY_FILTER = """
     AND event_time < %(window_end)s
     AND type = 'QueryFinish'
     AND lc_query__query != ''
+    AND length(lc_query__query) <= %(max_sql_bytes)s
     AND lc_user_id != 0
     AND JSONExtractString(log_comment, 'source') = %(mcp_source)s
     AND NOT lc_is_impersonated
@@ -65,8 +67,14 @@ GROUP BY session_key, lc_user_id, lc_query__query
 LIMIT %(row_limit)s
 """
 
-# One row is one SQL text in one session, so the cap bounds the worker's memory, not the runs.
+# One row is one SQL text in one session, so this cap bounds the rows of the read, not the runs.
 MAX_AGENT_ROWS = 200_000
+# A query text longer than this is almost always generated SQL, such as a long list of literals. It stays out of
+# the read, so the measures that it computes lose those agent runs. The limit counts bytes, as ClickHouse does.
+_MAX_SQL_BYTES = 64 * 1024
+# The row cap alone allows a result of many gigabytes, because each row holds a whole query text. ClickHouse
+# stops a larger result and the read fails, as it does at the row cap, so this bounds the worker's memory.
+_MAX_RESULT_BYTES = 256 * 1024 * 1024
 # The team activity of the proposed metrics flow fails after 30 minutes without a heartbeat, and it sends no
 # heartbeat during this read. So the server stops the query first, and the socket timeout stops a read from a
 # server that stopped answering. Both stay well below that heartbeat timeout.
@@ -115,8 +123,13 @@ def fetch_agent_runs(
                 "mcp_source": EventSource.MCP.value,
                 "scout_client_names": sorted(excluded_client_names),
                 "row_limit": MAX_AGENT_ROWS + 1,
+                "max_sql_bytes": _MAX_SQL_BYTES,
             },
-            settings={"max_execution_time": _READ_SECONDS},
+            settings={
+                "max_execution_time": _READ_SECONDS,
+                "max_result_bytes": _MAX_RESULT_BYTES,
+                "result_overflow_mode": "throw",
+            },
             team_id=team.id,
             workload=Workload.OFFLINE,
             send_receive_timeout=_SOCKET_SECONDS,
