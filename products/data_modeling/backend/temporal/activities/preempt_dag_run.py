@@ -1,6 +1,4 @@
-import asyncio
 import dataclasses
-from datetime import timedelta
 
 from django.utils import timezone
 
@@ -14,20 +12,20 @@ from posthog.exceptions_capture import capture_exception
 from posthog.sync import database_sync_to_async_pool
 from posthog.temporal.common.client import async_connect
 
-from products.data_modeling.backend.facade.api import clamp_dag_targets_to_plan_floor
+from products.data_modeling.backend.facade.api import clamp_dag_targets_to_plan_floor, is_node_suspended
 from products.data_modeling.backend.facade.models import (
+    SAVED_QUERY_NODE_TYPES,
     DataModelingJob,
     DataModelingJobEngine,
     DataModelingJobStatus,
     Node,
+    NodeType,
 )
 
 LOGGER = get_logger(__name__)
 
 PREEMPTED_ERROR = "Preempted: a new DAG run started before this job completed"
 ABANDONED_ERROR = "Abandoned: the materialization workflow is no longer running"
-SINGLE_NODE_LOOKUP_CONCURRENCY = 20
-SINGLE_NODE_LOOKUP_TIMEOUT = timedelta(seconds=5)
 
 
 @dataclasses.dataclass(frozen=False)
@@ -73,59 +71,37 @@ def _get_running_jobs_for_dag(team_id: int, dag_id: str, engine: str) -> list[Da
     )
 
 
-@database_sync_to_async_pool
-def _resolve_owned_node_ids(team_id: int, dag_id: str, node_ids: list[str] | None) -> list[str]:
-    """The nodes this run owns. An unset or empty `node_ids` means a whole-DAG run, which owns every node."""
+def _nodes_the_run_builds(team_id: int, dag_id: str, node_ids: list[str] | None) -> list[str]:
+    """The owned nodes a ClickHouse run of this DAG materializes. An unset or empty `node_ids` owns every node.
+
+    Mirrors get_dag_structure: the run treats views as ephemeral and skips suspended nodes, so a
+    single-node run of such a node is the only run that builds it.
+    """
+    nodes = Node.objects.filter(team_id=team_id, dag_id=dag_id, type__in=SAVED_QUERY_NODE_TYPES - {NodeType.VIEW})
     if node_ids:
-        return node_ids
-    return [
-        str(node_id) for node_id in Node.objects.filter(team_id=team_id, dag_id=dag_id).values_list("id", flat=True)
-    ]
+        nodes = nodes.filter(id__in=node_ids)
+    nodes = nodes.exclude(saved_query__deleted=True)
+    return [str(node.id) for node in nodes if not is_node_suspended(node, DataModelingJobEngine.CLICKHOUSE)]
 
 
 @database_sync_to_async_pool
-def _get_running_single_node_jobs(team_id: int, node_ids: list[str]) -> list[DataModelingJob]:
-    """Every RUNNING ClickHouse job of a single-node run of these nodes.
+def _get_running_single_node_jobs(team_id: int, dag_id: str, node_ids: list[str] | None) -> list[DataModelingJob]:
+    """Every RUNNING ClickHouse job of a single-node run of a node this DAG run builds.
 
     A single-node run writes the same table as a DAG child of that node, but its workflow id has
     no DAG prefix, so the lookup above cannot find it.
     """
-    if not node_ids:
+    built = _nodes_the_run_builds(team_id, dag_id, node_ids)
+    if not built:
         return []
     return list(
         DataModelingJob.objects.filter(
             team_id=team_id,
             status=DataModelingJobStatus.RUNNING,
             engine=DataModelingJobEngine.CLICKHOUSE,
-            workflow_id__in=[single_node_workflow_id(node_id) for node_id in node_ids],
+            workflow_id__in=[single_node_workflow_id(node_id) for node_id in built],
         )
     )
-
-
-async def _running_single_node_runs(temporal: Client, node_ids: list[str]) -> list[tuple[str, str | None]]:
-    """The workflow id and run id of each running single-node run of these nodes.
-
-    A single-node run writes its job row only after a worker picks up its first activity, so a
-    backed-up queue leaves a live run with no row. Its fixed workflow id finds it anyway.
-    A lookup that fails counts as no run, so a slow Temporal cannot fail the whole DAG run.
-    """
-    limit = asyncio.Semaphore(SINGLE_NODE_LOOKUP_CONCURRENCY)
-
-    async def describe(node_id: str) -> tuple[str, str | None] | None:
-        workflow_id = single_node_workflow_id(node_id)
-        try:
-            async with limit:
-                description = await temporal.get_workflow_handle(workflow_id).describe(
-                    rpc_timeout=SINGLE_NODE_LOOKUP_TIMEOUT
-                )
-        except Exception:
-            return None
-        if description.status != WorkflowExecutionStatus.RUNNING:
-            return None
-        return workflow_id, description.run_id
-
-    runs = await asyncio.gather(*(describe(node_id) for node_id in node_ids))
-    return [run for run in runs if run is not None]
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True, slots=True)
@@ -234,19 +210,14 @@ async def preempt_dag_run_activity(inputs: PreemptDAGRunInputs) -> None:
 
     running_jobs = await _get_running_jobs_for_dag(inputs.team_id, inputs.dag_id, inputs.engine)
     partitioned = partition_running_jobs(running_jobs, inputs.dag_id, inputs.node_ids)
-    # Two full refreshes of one table delete each other's files, so the writes of both runs fail.
-    # A ClickHouse run must therefore also preempt the single-node runs of its nodes.
-    single_node_ids: list[str] = []
     if inputs.engine == DataModelingJobEngine.CLICKHOUSE:
-        owned_node_ids = await _resolve_owned_node_ids(inputs.team_id, inputs.dag_id, inputs.node_ids)
-        single_node_jobs = await _get_running_single_node_jobs(inputs.team_id, owned_node_ids)
+        # Two full refreshes of one table delete each other's files, so the writes of both runs fail.
+        single_node_jobs = await _get_running_single_node_jobs(inputs.team_id, inputs.dag_id, inputs.node_ids)
         partitioned = PartitionedJobs(owned=partitioned.owned + single_node_jobs, others=partitioned.others)
-        with_rows = {job.workflow_id for job in single_node_jobs}
-        single_node_ids = [node_id for node_id in owned_node_ids if single_node_workflow_id(node_id) not in with_rows]
     if inputs.engine == DataModelingJobEngine.MANAGED_WAREHOUSE:
         # The Trino client cannot kill a running statement. The fixed Trino child id stops a second build instead.
         partitioned = PartitionedJobs(owned=[], others=partitioned.owned + partitioned.others)
-    if not partitioned.owned and not partitioned.others and not single_node_ids:
+    if not partitioned.owned and not partitioned.others:
         await logger.adebug("No previous DAG run to preempt")
         return
 
@@ -280,13 +251,6 @@ async def preempt_dag_run_activity(inputs: PreemptDAGRunInputs) -> None:
                 await logger.awarning(f"Could not cancel materialize workflow {workflow_id}: {str(e)}")
         updated_count = await _mark_jobs_failed([str(job.id) for job in partitioned.owned], PREEMPTED_ERROR)
         await logger.ainfo(f"Marked {updated_count} jobs as preempted", dag_id=inputs.dag_id)
-
-    for workflow_id, run_id in await _running_single_node_runs(temporal, single_node_ids):
-        try:
-            await temporal.get_workflow_handle(workflow_id, run_id=run_id).cancel()
-            await logger.ainfo(f"Requested cancellation of single-node workflow {workflow_id} before its job row")
-        except Exception as e:
-            await logger.awarning(f"Could not cancel single-node workflow {workflow_id}: {str(e)}")
 
     if not partitioned.others:
         return
