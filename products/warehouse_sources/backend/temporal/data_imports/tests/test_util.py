@@ -272,9 +272,17 @@ class TestPrepareS3FilesForQuerying:
             # fail the whole sync on the first attempt instead of retrying, unlike the identical
             # ambiguity _purge_s3_prefix already retries.
             ("credential_resolution_race", PermissionError("Forbidden")),
+            # aiobotocore raises this directly from its own exhausted retries when the destination
+            # endpoint refuses the connection, never wrapped in an OSError the way the cases above
+            # are. Regression: this used to escape the `except OSError` entirely and fail the whole
+            # sync on the first attempt instead of retrying the (idempotent) copy batch.
+            (
+                "endpoint_connection_refused",
+                botocore.exceptions.EndpointConnectionError(endpoint_url="http://example-bucket:8333/job/my_table"),
+            ),
         ]
     )
-    async def test_retries_transient_s3_error_during_copy(self, name: str, transient_error: OSError):
+    async def test_retries_transient_s3_error_during_copy(self, name: str, transient_error: BaseException):
         # Regression for these surfacing straight through the activity instead of retrying the
         # (idempotent) copy batch.
         cp_file = AsyncMock(side_effect=[transient_error, None])

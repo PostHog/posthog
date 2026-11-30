@@ -44,11 +44,13 @@ LOGGER = get_logger(__name__)
 P = ParamSpec("P")
 T = TypeVar("T")
 
-# A best-effort delete of old query folders can hit a transient S3 connectivity blip
-# (connect/read timeout, dropped connection). The folder is timestamped and simply gets
-# picked up by the age-based GC on a later sync, so these aren't worth an error-tracking
-# issue - unlike a failure that needs a human (denied permissions, a storage backend with no
-# free space), which still gets captured.
+# botocore raises these directly from aiobotocore's own exhausted retries, never wrapped in an
+# OSError the way s3fs translates a response it got back - so a bare `except OSError` never sees
+# them (see is_transient_object_store_error's docstring for the same point). A best-effort delete
+# of old query folders hitting one of these is not worth an error-tracking issue - the folder is
+# timestamped and simply gets picked up by the age-based GC on a later sync - and the file-copy
+# loop in prepare_s3_files_for_querying retries them with backoff the same way it retries an
+# OSError-wrapped blip.
 _TRANSIENT_S3_CONNECTION_EXCEPTIONS = (
     botocore.exceptions.ConnectionError,  # covers ConnectTimeoutError, EndpointConnectionError
     botocore.exceptions.ReadTimeoutError,
@@ -683,7 +685,7 @@ async def prepare_s3_files_for_querying(
                         f"{attempt}/{_COPY_FILES_MAX_ATTEMPTS}), retrying: {refresh_error}",
                         level="error",
                     )
-            except OSError as e:
+            except (OSError, *_TRANSIENT_S3_CONNECTION_EXCEPTIONS) as e:
                 if is_object_store_permission_denied(e):
                     # An explicit AccessDenied/lacked-privileges response is never a race - every
                     # retry would repeat the same refused call, so fail on the first attempt.
@@ -691,6 +693,10 @@ async def prepare_s3_files_for_querying(
                 # s3fs wraps a CopyObject/PutObject 5xx (e.g. S3's InternalError, already retried to
                 # exhaustion at the boto layer) as a plain OSError. That's a blip on S3's side, not a
                 # bug here - retry the whole (idempotent) copy batch with backoff before giving up.
+                # A connection that aiobotocore's own retries gave up on (a refused/unreachable
+                # endpoint, a stalled read, a connection dropped mid-response) surfaces as a bare
+                # ConnectionError/HTTPClientError instead, never wrapped in an OSError, so it needs
+                # its own branch in this except tuple to reach is_transient_object_store_error below.
                 # A bare PermissionError is included too: AWS omits the error code from a HeadObject
                 # response body, so s3fs's _cp_file (which HEADs the destination) raises the same
                 # PermissionError("Forbidden") for a brief credential-resolution race as it does for a
