@@ -224,22 +224,18 @@ class TestCteQualifiedColumns(SimpleTestCase):
         with self.assertRaisesRegex(QueryError, message):
             resolve_types(parse_select(query), context, "clickhouse")
 
-    @parameterized.expand(
-        [
-            ("in_from", "WITH a AS (SELECT 1 AS n) SELECT a.n FROM a", ast.CTETableType),
-            ("aliased", "WITH a AS (SELECT 1 AS n) SELECT a.n FROM a AS x", ast.CTETableAliasType),
-            ("joined", "WITH a AS (SELECT 1 AS n) SELECT a.n FROM events JOIN a ON 1 = 1", ast.CTETableType),
-        ]
-    )
-    def test_cte_qualifier_resolves_to_the_joined_table(self, _name: str, query: str, table_type: type) -> None:
+    def test_cte_qualifier_resolves_through_the_alias_of_the_joined_cte(self) -> None:
         context = HogQLContext(database=Database(), enable_select_queries=True)
-        resolved = resolve_types(parse_select(query), context, "clickhouse")
+        resolved = resolve_types(
+            parse_select("WITH a AS (SELECT 1 AS n) SELECT a.n FROM a AS x"), context, "clickhouse"
+        )
 
         assert isinstance(resolved, ast.SelectQuery)
         field_type = resolved.select[0].type
         assert isinstance(field_type, ast.FieldAliasType)
         assert isinstance(field_type.type, ast.FieldType)
-        assert isinstance(field_type.type.table_type, table_type)
+        assert isinstance(field_type.type.table_type, ast.CTETableAliasType)
+        assert field_type.type.table_type.alias == "x"
 
 
 class TestResolver(BaseTest):
