@@ -10,7 +10,7 @@ import { DashboardCompatibleScenes } from 'lib/components/SceneDashboardChoice/s
 // eslint-disable-next-line import/no-cycle
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { getAppContext } from 'lib/utils/getAppContext'
-import { clearLogoutScopedStorage } from 'lib/utils/logoutScopedStorage'
+import { claimLogoutScopedStorage, clearLogoutScopedStorage } from 'lib/utils/logoutScopedStorage'
 import { clearSession, isOAuthMode, setOAuthContextIds } from 'lib/utils/oauthClient'
 import { identifyUserInPostHog } from 'lib/utils/posthogIdentity'
 import { clearPendingVerificationEmail } from 'scenes/authentication/shared/verificationCode'
@@ -749,6 +749,7 @@ export const userLogic = kea<userLogicType>([
         },
         loadUserSuccess: ({ user }) => {
             if (user && user.uuid) {
+                claimLogoutScopedStorage(user.uuid)
                 // OAuth mode has no server-rendered app context, so seed the current ids from the
                 // freshly loaded remote user. This makes them available synchronously before the first
                 // project-scoped URL is built, avoiding "Project ID is not known." (and the sibling

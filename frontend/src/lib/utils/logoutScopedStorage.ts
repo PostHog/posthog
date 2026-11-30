@@ -1,6 +1,8 @@
-// Keys under this prefix hold data of the signed-in account. Logout removes them, so the next person on a shared
-// browser cannot read them. Do not rename the prefix: stored entries of earlier sessions would survive logout.
+// Keys under this prefix hold data of the signed-in account. Logout removes them, and so does a load of a different
+// user, which covers expired sessions and the end of an impersonation. Do not rename the prefix: stored entries of
+// earlier sessions would survive.
 const LOGOUT_SCOPED_PREFIX = 'logout-scoped:'
+const OWNER_KEY = `${LOGOUT_SCOPED_PREFIX}owner`
 
 export function readLogoutScoped<T>(key: string): T | null {
     try {
@@ -30,5 +32,16 @@ export function clearLogoutScopedStorage(): void {
         }
     } catch {
         // Disabled storage must not prevent logout.
+    }
+}
+
+export function claimLogoutScopedStorage(userUuid: string): void {
+    try {
+        if (window.localStorage.getItem(OWNER_KEY) !== userUuid) {
+            clearLogoutScopedStorage()
+            window.localStorage.setItem(OWNER_KEY, userUuid)
+        }
+    } catch {
+        // Disabled storage holds nothing to protect.
     }
 }

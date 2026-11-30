@@ -2,7 +2,12 @@ import { MOCK_TEAM_ID } from 'lib/api.mock'
 
 import { expectLogic } from 'kea-test-utils'
 
-import { clearLogoutScopedStorage, readLogoutScoped, writeLogoutScoped } from 'lib/utils/logoutScopedStorage'
+import {
+    claimLogoutScopedStorage,
+    clearLogoutScopedStorage,
+    readLogoutScoped,
+    writeLogoutScoped,
+} from 'lib/utils/logoutScopedStorage'
 
 import { initKeaTests } from '~/test/init'
 import { AccessControlLevel, AccessControlResourceType, AppContext } from '~/types'
@@ -91,6 +96,17 @@ describe('metricsOverviewLogic', () => {
         clearLogoutScopedStorage()
         expect(readLogoutScoped(`metrics-overview:${MOCK_TEAM_ID}`)).toBeNull()
         expect(window.localStorage.getItem('unrelated-key')).toEqual('kept')
+    })
+
+    it('drops the stored overview when a different user loads, and keeps it for the same user', () => {
+        claimLogoutScopedStorage('user-a')
+        writeLogoutScoped(`metrics-overview:${MOCK_TEAM_ID}`, OVERVIEW_FIXTURE)
+
+        claimLogoutScopedStorage('user-a')
+        expect(readLogoutScoped(`metrics-overview:${MOCK_TEAM_ID}`)).toEqual(OVERVIEW_FIXTURE)
+
+        claimLogoutScopedStorage('user-b')
+        expect(readLogoutScoped(`metrics-overview:${MOCK_TEAM_ID}`)).toBeNull()
     })
 
     it('flags a failed load and clears the flag when a retry succeeds', async () => {
