@@ -277,13 +277,15 @@ export const isFetchResponseRetriable = (response: FetchResponse | null, error: 
 const MAX_RETRY_AFTER_MS = 5 * 60 * 1000
 
 const DELTA_SECONDS = /^(\d+(\.\d*)?|\.\d+)$/
+const LEAP_SECOND = /(\d{2}:\d{2}):60(?= )/
 
 function retryAfterDelayMs(header: string): number {
     if (DELTA_SECONDS.test(header)) {
         return Number(header) * 1000
     }
-    const date = DateTime.fromHTTP(header)
-    return date.isValid ? date.toMillis() - Date.now() : NaN
+    const leapSecondMs = LEAP_SECOND.test(header) ? 1000 : 0
+    const date = DateTime.fromHTTP(header.replace(LEAP_SECOND, '$1:59'))
+    return date.isValid ? date.toMillis() + leapSecondMs - Date.now() : NaN
 }
 
 export function parseRetryAfterMs(response: FetchResponse | null | undefined): number | undefined {

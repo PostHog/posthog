@@ -135,6 +135,8 @@ describe('Retry-After', () => {
             ['an HTTP-date', 'Wed, 01 Jan 2025 00:00:45 GMT', 45_000],
             ['an RFC 850 date', 'Wednesday, 01-Jan-25 00:00:45 GMT', 45_000],
             ['an asctime date', 'Wed Jan  1 00:00:45 2025', 45_000],
+            ['an HTTP-date on a leap second', 'Wed, 01 Jan 2025 00:00:60 GMT', 60_000],
+            ['an asctime date on a leap second', 'Wed Jan  1 00:00:60 2025', 60_000],
             ['a day of delta-seconds, capped', '86400', 300_000],
             ['more delta-seconds than a number holds, capped', '9'.repeat(400), 300_000],
             ['an HTTP-date a day away, capped', 'Thu, 02 Jan 2025 00:00:00 GMT', 300_000],
