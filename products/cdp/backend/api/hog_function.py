@@ -708,13 +708,17 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
             for schema in attrs.get("inputs_schema") or []
             if isinstance(schema, dict) and schema.get("templating") is False
         }
-        stored = {**(instance.inputs or {}), **(instance.encrypted_inputs or {})}
+        stored_values = {
+            key: item.get("value")
+            for key, item in {**(instance.inputs or {}), **(instance.encrypted_inputs or {})}.items()
+            if isinstance(item, dict)
+        }
         reading = sorted(
             key
             for key, item in (attrs.get("inputs") or {}).items()
             if key not in unevaluated
             and isinstance(item, dict)
-            and item.get("value") != (stored.get(key) if isinstance(stored.get(key), dict) else {}).get("value")
+            and item.get("value") != stored_values.get(key)
             and template_reads_inputs(item.get("value"), item.get("templating"))
         )
         if reading:

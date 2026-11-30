@@ -769,7 +769,7 @@ class TestHogFunctionAPIWithoutAvailableFeature(ClickhouseTestMixin, APIBaseTest
         self.assertEqual(invoke_response.status_code, status.HTTP_400_BAD_REQUEST, invoke_response.json())
         self.assertEqual(invoke_response.json()["attr"], f"configuration__{attr}")
         managed.refresh_from_db()
-        self.assertEqual((managed.hog, managed.inputs["channel"]["value"]), ("return event", "#alerts"))
+        self.assertEqual((managed.hog, (managed.inputs or {})["channel"]["value"]), ("return event", "#alerts"))
 
     def test_generic_api_keeps_an_alert_destination_editable_when_a_stored_input_reads_inputs(self):
         managed = self._create_alert_destination_with_secret(channel="{inputs.routing_key}")
