@@ -44,8 +44,7 @@ def _custom_default():
 
 def create_mock_operation(op_class, **kwargs):
     """Helper to create mock migration operations"""
-    op = MagicMock(spec=op_class)
-    op.__class__.__name__ = op_class.__name__
+    op = op_class.__new__(op_class)
     for key, value in kwargs.items():
         setattr(op, key, value)
     return op
@@ -2251,6 +2250,56 @@ class TestCombinationRisks:
         # Index on existing table should still be score 4
         assert migration_risk.operations[0].score == 4
         assert migration_risk.level == RiskLevel.BLOCKED
+
+
+def _run_extra_sql(self, app_label, schema_editor, from_state, to_state):
+    schema_editor.execute("UPDATE posthog_team SET name = ''")
+
+
+# Named AddField, the way a migration file would subclass the Django operation.
+_CustomAddField = type("AddField", (migrations.AddField,), {"database_forwards": _run_extra_sql})
+_CustomAddFieldClaimingDjangoClass = type(
+    "AddField",
+    (migrations.AddField,),
+    {"database_forwards": _run_extra_sql, "__class__": property(lambda _self: migrations.AddField)},
+)
+
+
+class TestCustomOperationClasses:
+    @parameterized.expand(
+        [
+            ("migration_defined_subclass", _CustomAddField, 2),
+            ("subclass_that_claims_the_django_class", _CustomAddFieldClaimingDjangoClass, 2),
+            ("real_django_class", migrations.AddField, 1),
+        ]
+    )
+    def test_only_known_classes_are_scored_by_name(self, _name, op_class, expected_score):
+        op = op_class(model_name="dashboard", name="note", field=models.CharField(max_length=10, null=True))
+        migration = MagicMock()
+        migration.app_label = "posthog"
+        migration.name = "0001_test"
+        migration.operations = [op]
+
+        migration_risk = RiskAnalyzer().analyze_migration(migration, "posthog/migrations/0001_test.py")
+
+        assert migration_risk.max_score == expected_score
+
+    def test_custom_class_nested_in_separate_database_and_state_needs_review(self):
+        op = _CustomAddField(model_name="dashboard", name="note", field=models.CharField(null=True))
+        migration = MagicMock()
+        migration.app_label = "posthog"
+        migration.name = "0001_test"
+        migration.operations = [migrations.SeparateDatabaseAndState(database_operations=[op])]
+
+        migration_risk = RiskAnalyzer().analyze_migration(migration, "posthog/migrations/0001_test.py")
+
+        assert migration_risk.max_score == 2
+        assert any("Custom operation class" in risk.reason for risk in migration_risk.operations)
+
+    def test_known_posthog_helper_keeps_its_score(self):
+        risk = RiskAnalyzer().analyze_operation(DropForeignKey("posthog_mymodel", column="owner_id"))
+
+        assert risk.score == 1
 
 
 class TestUnmanagedModels:

@@ -83,6 +83,22 @@ _SESSION_LOCK_TIMEOUT_RE = re.compile(
 )
 
 
+# The analyzer scores an operation by its class name only when the class comes from one of these
+# modules. A subclass defined anywhere else, a migration file included, can override
+# database_forwards to run any SQL, so its name says nothing about what it runs.
+_KNOWN_OPERATION_MODULES = (
+    "django.db.migrations.operations",
+    "django.contrib.postgres.operations",
+    "posthog.migration_helpers",
+)
+
+
+def is_known_operation_class(op: object) -> bool:
+    # type() and not op.__class__, because a class can override __class__ to claim another class.
+    module = type(op).__module__
+    return any(module == known or module.startswith(f"{known}.") for known in _KNOWN_OPERATION_MODULES)
+
+
 class RiskAnalyzer:
     """
     Analyzes Django migration operations and assigns risk scores.
@@ -183,7 +199,7 @@ class RiskAnalyzer:
         self.unmanaged_models = set()
 
         for op in migration.operations:
-            if op.__class__.__name__ == "CreateModel" and hasattr(op, "name"):
+            if op.__class__.__name__ == "CreateModel" and hasattr(op, "name") and is_known_operation_class(op):
                 model_name = op.name.lower()
                 if is_unmanaged_model(op, migration):
                     self.unmanaged_models.add(model_name)
@@ -197,8 +213,9 @@ class RiskAnalyzer:
         operation_risks = []
 
         for op in migration.operations:
-            # Skip operations on managed=False models - Django won't execute DDL for them
-            if is_unmanaged_model(op, migration):
+            # Skip operations on managed=False models - Django won't execute DDL for them.
+            # A custom class decides for itself what it runs, so it is never skipped.
+            if is_known_operation_class(op) and is_unmanaged_model(op, migration):
                 continue
 
             risk = self.analyze_operation(op)
@@ -266,7 +283,7 @@ class RiskAnalyzer:
         if not migration.operations or not _SQUASH_TAIL_NAME_RE.match(migration.name):
             return False
         for op in migration.operations:
-            cls = op.__class__
+            cls = type(op)
             if cls.__module__ == _SQUASH_IDEMPOTENT_MODULE:
                 continue
             if cls.__name__ in _PROBE_FIRST_HELPER_OPS and cls.__module__.startswith("posthog.migration_helpers"):
@@ -307,6 +324,16 @@ class RiskAnalyzer:
         return model_name in self.newly_created_models
 
     def analyze_operation(self, op) -> OperationRisk:
+        if not is_known_operation_class(op):
+            op_class = f"{type(op).__module__}.{type(op).__qualname__}"
+            return OperationRisk(
+                type=op_class,
+                score=2,
+                reason=f"Custom operation class {op_class}: the analyzer cannot see what it runs",
+                details={},
+                guidance="Use the Django operation or the posthog.migration_helpers helper directly, so the analyzer can score it.",
+            )
+
         op_type = op.__class__.__name__
 
         # Look up specific analyzer for this operation type
