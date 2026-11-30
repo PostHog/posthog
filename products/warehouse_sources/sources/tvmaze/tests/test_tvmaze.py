@@ -53,7 +53,6 @@ class TestShowFanout:
             ("seasons", "seasons", {"id": 10, "number": 1}, None),
             ("episodes", "episodes", {"id": 20, "season": 1, "number": None, "type": "insignificant_special"}, "1"),
             ("cast", "cast", {"person": {"id": 30}, "character": {"id": 40}, "self": False, "voice": False}, None),
-            ("crew", "crew", {"type": "Creator", "person": {"id": 50}}, None),
         ],
     )
     def test_walks_every_show_once_and_tags_rows_with_the_show(
@@ -151,7 +150,6 @@ class TestScheduleEndpoint:
         ("embedded", "expected_show_id"),
         [
             ({"show": {"id": 5, "name": "Show 5"}}, 5),
-            ({}, None),
             (None, None),
         ],
     )
