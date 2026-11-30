@@ -25,10 +25,15 @@ from products.warehouse_sources.sources.sdk import (
     frozen,
     make_tracked_session,
     parse_datetime_value,
+    resolve_incremental_start,
     rest_api_resource,
     schema_for_resource,
     validate_via_probe,
 )
+
+
+class QuoAccessError(Exception):
+    pass
 
 
 @frozen
@@ -37,9 +42,10 @@ class QuoResumeConfig:
     # The dated version the cursor was issued under. None is the v1 wire, which pages with incompatible cursors.
     api_version: str | None = None
     # Dated fan-out only: the parent (contact or call) whose rows were last yielded, and its next
-    # child page. A None child cursor means that parent is done.
-    parent_id: str | None = None
-    child_cursor: str | None = None
+    # child page. A None cursor means that parent is done. The names predate the call tables and
+    # stay, because stored state with other names would not resume.
+    contact_id: str | None = None
+    notes_cursor: str | None = None
 
 
 def _to_iso(value: Any) -> Optional[str]:
@@ -216,9 +222,9 @@ def _dated_fan_out_rows(
         start = 0
         child_cursor: Optional[str] = None
         # A resume parent missing from the page was deleted, so the page is read from its start.
-        if resume is not None and resume.parent_id in parent_ids:
-            start = parent_ids.index(resume.parent_id)
-            child_cursor = resume.child_cursor
+        if resume is not None and resume.contact_id in parent_ids:
+            start = parent_ids.index(resume.contact_id)
+            child_cursor = resume.notes_cursor
             if child_cursor is None:
                 start += 1
         resume = None
@@ -236,7 +242,10 @@ def _dated_fan_out_rows(
                 )
                 # A parent deleted after its page was read answers 404; its rows are gone too.
                 if child_response.status_code == 404:
+                    resumable_source_manager.safe_point()
                     break
+                if child_response.status_code == 403 and config.forbidden_message is not None:
+                    raise QuoAccessError(config.forbidden_message)
                 child_response.raise_for_status()
                 child_body = child_response.json()
                 rows = child_body.get("data") or []
@@ -246,8 +255,8 @@ def _dated_fan_out_rows(
                         QuoResumeConfig(
                             page_token=parent_cursor or "",
                             api_version=QUO_API_VERSION_2026_03_30,
-                            parent_id=parent_id,
-                            child_cursor=child_cursor,
+                            contact_id=parent_id,
+                            notes_cursor=child_cursor,
                         )
                     )
                     yield [{**row, **columns} for row in rows]
@@ -391,7 +400,12 @@ def quo_source(
     cursor_field = incremental_field or (config.incremental_fields[0]["field"] if config.incremental_fields else None)
 
     if config.dated_parent is not None:
-        parent_params = _dated_parent_params(config, _to_iso(last_value))
+        parent_watermark = last_value
+        if last_value is not None and config.incremental_lookback is not None:
+            parent_watermark = resolve_incremental_start(
+                True, last_value, default=config.incremental_lookback, lookback=config.incremental_lookback
+            )
+        parent_params = _dated_parent_params(config, _to_iso(parent_watermark))
         if config.embedded_section is not None:
             return _source_response(
                 endpoint,

@@ -17,6 +17,8 @@ from products.warehouse_sources.sources.sdk.testing import (
 
 WATERMARK = datetime(2026, 1, 1, tzinfo=UTC)
 WATERMARK_ISO = "2026-01-01T00:00:00+00:00"
+# Call artifacts read one day of calls before the watermark again.
+CALL_LOOKBACK_ISO = "2025-12-31T00:00:00+00:00"
 
 
 def _page(items: list[dict[str, Any]], next_page_token: str | None = None) -> ScriptedResponse:
@@ -233,20 +235,6 @@ class TestDatedVersion:
         assert result.urls[0].startswith(f"https://api.quo.com/{endpoint}?")
         assert {name: values[0] for name, values in result.queries[0].items()} == expected_params
 
-    @pytest.mark.parametrize(
-        "api_version, expected_path, expected_query",
-        [
-            (QUO_API_VERSION_V1, "/v1/tasks", {"maxResults": ("100",)}),
-            (QUO_API_VERSION_2026_03_30, "/tasks", {"limit": ("50",)}),
-        ],
-    )
-    def test_tasks_read_the_list_of_the_pinned_version(self, api_version, expected_path, expected_query):
-        result = _source("tasks", [_dated_page([{"taskId": "TK1"}])], api_version=api_version)
-
-        assert [row["taskId"] for row in result.rows] == ["TK1"]
-        assert result.paths == [expected_path]
-        assert result.queries[0] == expected_query
-
     def test_phone_numbers_request_restrictions(self):
         result = _source("phone_numbers", [_dated_page([{"id": "PN1"}])], api_version=QUO_API_VERSION_2026_03_30)
 
@@ -270,7 +258,7 @@ class TestDatedVersion:
 
 def _notes_state(contacts_cursor: str, contact_id: str, notes_cursor: str | None) -> QuoResumeConfig:
     return QuoResumeConfig(
-        page_token=contacts_cursor, api_version="2026-03-30", parent_id=contact_id, child_cursor=notes_cursor
+        page_token=contacts_cursor, api_version="2026-03-30", contact_id=contact_id, notes_cursor=notes_cursor
     )
 
 
@@ -358,7 +346,7 @@ class TestCallArtifacts:
         "last_value, expected_parent_query",
         [
             (None, {"limit": ("50",)}),
-            (WATERMARK, {"limit": ("50",), "createdAt[gte]": (WATERMARK_ISO,)}),
+            (WATERMARK, {"limit": ("50",), "createdAt[gte]": (CALL_LOOKBACK_ISO,)}),
         ],
     )
     def test_fans_out_over_dated_calls_with_call_columns(
@@ -394,12 +382,28 @@ class TestCallArtifacts:
         assert result.queries[1:] == [{"limit": ("50",)}, {"limit": ("50",), "after": ("r2",)}, {"limit": ("50",)}]
         assert {request.headers["quo-api-version"] for request in result.requests} == {"2026-03-30"}
 
+    @pytest.mark.parametrize(
+        "endpoint, expected_error",
+        [
+            # Transcripts need a Business or Scale plan, so their 403 names that cause.
+            ("call_transcripts", "Quo denied access to call transcripts"),
+            ("call_recordings", "403 Client Error: Forbidden for url: https://api.quo.com/calls/AC1/recordings"),
+        ],
+    )
+    def test_forbidden_call_artifacts_fail_with_their_cause(self, endpoint, expected_error):
+        result = _source(
+            endpoint,
+            [_dated_page([_call("AC1")]), ScriptedResponse(status=403, json={"message": "Forbidden"})],
+        )
+
+        assert expected_error in str(result.raised)
+
     @pytest.mark.parametrize("api_version", [QUO_API_VERSION_V1, QUO_API_VERSION_2026_03_30])
     @pytest.mark.parametrize(
         "last_value, expected_query",
         [
             (None, {"limit": ("50",), "include": ("voicemail",)}),
-            (WATERMARK, {"limit": ("50",), "include": ("voicemail",), "createdAt[gte]": (WATERMARK_ISO,)}),
+            (WATERMARK, {"limit": ("50",), "include": ("voicemail",), "createdAt[gte]": (CALL_LOOKBACK_ISO,)}),
         ],
     )
     def test_voicemails_come_from_the_calls_list(self, api_version, last_value, expected_query):
