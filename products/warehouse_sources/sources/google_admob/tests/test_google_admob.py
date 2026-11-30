@@ -376,7 +376,7 @@ class TestReportSync:
         assert any(key in str(result.raised) for key in GoogleAdMobSource().get_non_retryable_errors())
 
     def test_full_day_is_split_by_app_then_country(self) -> None:
-        matching = {None: 4, ("app-b", "app-c"): 3, ("app-c",): 2}
+        matching: dict[tuple[str, ...] | None, int] = {None: 4, ("app-b", "app-c"): 3, ("app-c",): 2}
 
         def full(app: tuple[str, ...] | None) -> ScriptedResponse:
             return _report(*[_network_row("20260314", str(i)) for i in range(4)], matching=matching[app])
