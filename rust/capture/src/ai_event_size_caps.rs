@@ -102,9 +102,9 @@ mod tests {
     use super::*;
     use rstest::rstest;
 
-    use crate::ai_event_limits::AI_MAX_EVENT_BYTES_CEILING;
+    use crate::ai_event_limits::{AI_MAX_EVENT_BYTES_CEILING, AI_MAX_EVENT_BYTES_DEFAULT};
 
-    const DEFAULT: u64 = 8_388_608;
+    const DEFAULT: u64 = AI_MAX_EVENT_BYTES_DEFAULT;
     const CEILING: u64 = AI_MAX_EVENT_BYTES_CEILING;
 
     #[rstest]

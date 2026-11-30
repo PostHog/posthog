@@ -113,6 +113,7 @@ fn over_quota_details(resource: &QuotaResource) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ai_event_limits::AI_MAX_EVENT_BYTES_DEFAULT;
     use crate::v1::types::Destination;
     use std::num::NonZeroU32;
     use std::sync::Arc;
@@ -227,7 +228,7 @@ mod tests {
             s3_fallback_endpoint: None,
             s3_fallback_prefix: String::new(),
             ai_max_sum_of_parts_bytes: 26_214_400,
-            ai_max_event_bytes: 8_388_608,
+            ai_max_event_bytes: AI_MAX_EVENT_BYTES_DEFAULT,
             ai_max_event_bytes_overrides_csv: None,
             ai_gateway_signing_secret: None,
             http1_header_read_timeout_ms: Some(5000),

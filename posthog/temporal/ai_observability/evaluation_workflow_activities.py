@@ -417,7 +417,7 @@ async def emit_generation_evaluation_event(inputs: EmitEvaluationEventInputs) ->
     evaluation = inputs.evaluation
     # The judge path reads the same generation twice, once here and once in the judge activity.
     # Both are point lookups on the ai_events sort key, which is cheaper than pushing an event
-    # that capture accepts up to 8 MiB through a Temporal payload capped near 2 MiB.
+    # that capture accepts at several times the size of a Temporal payload, which is capped near 2 MiB.
     event_data = await database_sync_to_async(hydrate_event_reference, thread_sensitive=False)(inputs.event_data)
     result = inputs.result
     start_time = inputs.start_time

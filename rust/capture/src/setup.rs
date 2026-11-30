@@ -850,6 +850,7 @@ fn create_event_restriction_service(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ai_event_limits::AI_MAX_EVENT_BYTES_DEFAULT;
     use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
     use rstest::rstest;
     use std::collections::HashMap;
@@ -1323,8 +1324,8 @@ mod tests {
     /// A deployment that raises the producer keeps its headroom; one that never
     /// touched it gets told the default is too high for its broker.
     #[rstest::rstest]
-    #[case::default_ceiling_on_a_default_producer(8_388_608, 1_000_000, true)]
-    #[case::default_ceiling_under_a_raised_producer(8_388_608, 10_485_760, false)]
+    #[case::default_ceiling_on_a_default_producer(AI_MAX_EVENT_BYTES_DEFAULT, 1_000_000, true)]
+    #[case::default_ceiling_under_a_raised_producer(AI_MAX_EVENT_BYTES_DEFAULT, 25_000_000, false)]
     #[case::equal_still_warns(1_000_000, 1_000_000, true)]
     #[case::disabled_ceiling_never_warns(0, 1_000_000, false)]
     fn ai_ceiling_is_checked_against_the_producer_cap(

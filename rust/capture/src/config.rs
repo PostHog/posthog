@@ -387,7 +387,7 @@ pub struct Config {
     /// warning says so when the two are out of order.
     ///
     /// Must equal `AI_MAX_EVENT_BYTES_DEFAULT`, or `tests/ai_event_limits_parity.rs` fails.
-    #[envconfig(default = "8388608")] // 8MiB
+    #[envconfig(default = "12000000")]
     pub ai_max_event_bytes: u64,
 
     /// CSV list of `token=bytes` pairs raising `ai_max_event_bytes` for those
