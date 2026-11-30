@@ -1,0 +1,100 @@
+from datetime import date
+from uuid import uuid4
+
+from posthog.test.base import BaseTest
+from unittest.mock import patch
+
+from django.core.cache import cache
+
+from posthog.constants import AvailableFeature
+
+from products.access_control.backend.facade.testing import create_access_control
+from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
+from products.data_quality.backend.facade.enums import CheckRunStatus, CheckSeverity, CheckType, SubjectType
+from products.data_quality.backend.facade.today_highlights import HIGHLIGHT_SOURCES
+from products.data_quality.backend.models import DataQualityCheck
+from products.today.backend.facade.testing import highlight_context
+
+FAILING_URL = "/models?tab=data-quality&status=failing"
+
+
+class TestDataQualityTodayHighlights(BaseTest):
+    def setUp(self) -> None:
+        super().setUp()
+        self.orders = self._view("orders")
+        self.refunds = self._view("refunds")
+
+    def _view(self, name: str) -> DataWarehouseSavedQuery:
+        return DataWarehouseSavedQuery.objects.create(
+            team=self.team, name=name, query={"kind": "HogQLQuery", "query": "SELECT 1 AS customer_id"}
+        )
+
+    def _check(self, view: DataWarehouseSavedQuery, **kwargs) -> DataQualityCheck:
+        defaults = {
+            "team": self.team,
+            "subject_type": SubjectType.VIEW,
+            "saved_query_id": view.id,
+            "subject_name": view.name,
+            "check_type": CheckType.NOT_NULL,
+            "column_name": "customer_id",
+            "fingerprint": uuid4().hex,
+            "last_status": CheckRunStatus.FAILED,
+        }
+        return DataQualityCheck.objects.for_team(self.team.id).create(**{**defaults, **kwargs})
+
+    def _find(self) -> list[tuple[str, str, str, str | None]]:
+        source = next(s for s in HIGHLIGHT_SOURCES if s.name == "data_quality_failing_checks")
+        found = source.find(highlight_context(team=self.team, user=self.user, today=date(2026, 11, 30)))
+        return [(c.key, c.title, c.detail, c.url) for c in found.items]
+
+    def _deny_view(self, view: DataWarehouseSavedQuery) -> None:
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save(update_fields=["available_product_features"])
+        create_access_control(
+            team_id=self.team.id,
+            resource="warehouse_view",
+            resource_id=str(view.id),
+            organization_member_id=self.organization_membership.id,
+            access_level="none",
+        )
+        warehouse_ac = patch(
+            "posthog.hogql.database.database.feature_enabled_or_false",
+            side_effect=lambda name, *a, **k: name == "hogql-warehouse-access-control",
+        )
+        warehouse_ac.start()
+        self.addCleanup(warehouse_ac.stop)
+        cache.clear()
+
+    def test_failing_checks_are_counted_by_severity(self) -> None:
+        self._check(self.orders, severity=CheckSeverity.ERROR)
+        self._check(self.orders, severity=CheckSeverity.WARN, column_name="amount")
+        self._check(self.refunds, severity=CheckSeverity.WARN)
+        self._check(self.refunds, severity=CheckSeverity.ERROR, column_name="amount", last_status=CheckRunStatus.PASSED)
+        self._check(self.refunds, severity=CheckSeverity.ERROR, column_name="id", enabled=False)
+        self._check(self.refunds, severity=CheckSeverity.ERROR, column_name="sku", deleted=True)
+
+        self.assertEqual(
+            self._find(),
+            [
+                (
+                    "data_quality_failing:error",
+                    "Data quality check on ‘orders’ is failing",
+                    "Review it in Data quality",
+                    FAILING_URL,
+                ),
+                (
+                    "data_quality_failing:warn",
+                    "2 data quality checks have warnings",
+                    "Review them in Data quality",
+                    FAILING_URL,
+                ),
+            ],
+        )
+
+    def test_checks_on_a_view_the_viewer_cannot_read_are_not_counted(self) -> None:
+        self._check(self.orders, severity=CheckSeverity.ERROR)
+        self._deny_view(self.orders)
+
+        self.assertEqual(self._find(), [])

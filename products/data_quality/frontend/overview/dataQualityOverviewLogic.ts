@@ -1,5 +1,6 @@
 import { MakeLogicType, actions, afterMount, kea, listeners, path, reducers, selectors } from 'kea'
 import { loaders } from 'kea-loaders'
+import { urlToAction } from 'kea-router'
 
 import { ApiConfig } from 'lib/api'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
@@ -32,7 +33,13 @@ import {
 
 export const CHECKS_LIMIT = 500
 
-export type OverviewStatusFilter = 'all' | 'failing' | 'never_run'
+const OVERVIEW_STATUS_FILTERS = ['all', 'failing', 'never_run'] as const
+
+export type OverviewStatusFilter = (typeof OVERVIEW_STATUS_FILTERS)[number]
+
+function isOverviewStatusFilter(value: unknown): value is OverviewStatusFilter {
+    return OVERVIEW_STATUS_FILTERS.some((filter) => filter === value)
+}
 
 export type OverviewChecksStatus = 'unknown' | 'none' | 'all-passed' | 'some-not-passed'
 
@@ -782,6 +789,13 @@ export const dataQualityOverviewLogic = kea<dataQualityOverviewLogicType>([
             },
         }
     }),
+    urlToAction(({ actions }) => ({
+        [urls.models()]: (_, { status }) => {
+            if (isOverviewStatusFilter(status)) {
+                actions.setFilters({ status })
+            }
+        },
+    })),
     afterMount(({ actions }) => {
         actions.loadOverview()
     }),
