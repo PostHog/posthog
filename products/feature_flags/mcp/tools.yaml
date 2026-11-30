@@ -967,25 +967,25 @@ tools:
     flag-windows-list:
         operation: flag_windows_list
         enabled: true
-        feature_flag: flag-rollback-windows
         title: List suspicious flag windows
         description: >
-            List the flag edits whose errors look suspicious and wait for a verdict from the flag rollback scout,
-            oldest first. Each window has the flag config before and after the edit. Judge the windows it returns,
-            and leave the rest for a later run.
+            List the flag edits whose errors look suspicious and wait for a verdict from the flag rollback scout, oldest
+            first. Each window has the flag config before and after the edit. Judge the windows it returns, and leave
+            the rest for a later run.
+        feature_flag: flag-rollback-windows
     flag-windows-record-verdict:
         operation: flag_windows_record_verdict_create
         enabled: true
-        feature_flag: flag-rollback-windows
-        title: Record a verdict on a suspicious flag window
-        description: >
-            Record whether the edit of a suspicious flag window explains its errors, and whether turning the edit back
-            is safe for the code it gates. Record each verdict as soon as it is ready. Only the flag rollback scout
-            can call it.
         annotations:
             readOnly: false
             destructive: false
             idempotent: false
+        title: Record a verdict on a suspicious flag window
+        description: >
+            Record whether the edit of a suspicious flag window explains its errors, and whether turning the edit back
+            is safe for the code it gates. Record each verdict as soon as it is ready. Only the flag rollback scout can
+            call it.
+        feature_flag: flag-rollback-windows
     scheduled-changes-create:
         operation: scheduled_changes_create
         enabled: true
