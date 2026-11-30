@@ -30,12 +30,16 @@ const instanceSettingPrefix = "constance:posthog:"
 
 func decodeStoredSetting(raw string) string {
 	var decoded any
-	if err := json.Unmarshal([]byte(raw), &decoded); err != nil {
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&decoded); err != nil || dec.More() {
 		return raw
 	}
 	switch v := decoded.(type) {
 	case string:
 		return v
+	case json.Number:
+		return v.String()
 	case nil:
 		return ""
 	default:
@@ -75,13 +79,13 @@ func CopyInstanceSettingsToEnv() ([]string, error) {
 			continue
 		}
 		value := decodeStoredSetting(raw)
-		if value == "" {
-			continue
-		}
 		if envHasKey(key) {
 			if ReadEnvValue(key) != value {
 				unmoved = append(unmoved, key)
 			}
+			continue
+		}
+		if value == "" {
 			continue
 		}
 		if strings.ContainsAny(value, "'\n\\") {

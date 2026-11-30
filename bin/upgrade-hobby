@@ -250,8 +250,11 @@ else
     DELETE_MOVED_SECRETS=1
     UNMOVED=""
     for KEY in $MOVED_SETTINGS; do
-        VALUE=$(docker-compose exec -T db psql -U posthog -d posthog -tAc "SELECT raw_value FROM posthog_instancesetting WHERE key = 'constance:posthog:$KEY'" 2>/dev/null || true)
-        [[ -z "$VALUE" || "$VALUE" == '""' ]] && continue
+        if ! VALUE=$(docker-compose exec -T db psql -U posthog -d posthog -tAc "SELECT raw_value FROM posthog_instancesetting WHERE key = 'constance:posthog:$KEY'" 2>/dev/null); then
+            UNMOVED="$UNMOVED $KEY"
+            continue
+        fi
+        [[ -z "$VALUE" ]] && continue
         if [[ "$VALUE" == \"*\" ]]; then
             VALUE="${VALUE:1:${#VALUE}-2}"
         fi
@@ -264,6 +267,7 @@ else
             fi
             continue
         fi
+        [[ -z "$VALUE" ]] && continue
         if [[ "$VALUE" == *"'"* || "$VALUE" == *$'\n'* || "$VALUE" == *\\* ]]; then
             UNMOVED="$UNMOVED $KEY"
             continue
@@ -273,8 +277,8 @@ else
     done
     if [[ -n "$UNMOVED" ]]; then
         echo ""
-        echo "❌ These settings are saved on the instance settings page, but .env has a different value"
-        echo "   or the value has a quote, backslash or newline:$UNMOVED"
+        echo "❌ These settings are saved on the instance settings page, but could not be read, .env has a"
+        echo "   different value, or the value has a quote, backslash or newline:$UNMOVED"
         echo "   Put the value you want in .env, delete the setting's row from posthog_instancesetting"
         echo "   if it differs, then run the upgrade again."
         exit 1

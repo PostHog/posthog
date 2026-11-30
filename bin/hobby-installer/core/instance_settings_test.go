@@ -10,6 +10,8 @@ func TestDecodeStoredSetting(t *testing.T) {
 		`587`:                          "587",
 		`true`:                         "true",
 		`"910200304849.3717532025908"`: "910200304849.3717532025908",
+		`910200304849.3717532025908`:   "910200304849.3717532025908",
+		`587 trailing`:                 "587 trailing",
 		`bare-value`:                   "bare-value",
 		`null`:                         "",
 	}
