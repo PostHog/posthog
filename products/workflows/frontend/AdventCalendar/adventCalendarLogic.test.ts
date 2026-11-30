@@ -372,21 +372,43 @@ describe('adventCalendarLogic', () => {
         expect(logic.values.missedTicketDays).toEqual(missedTicketDays)
     })
 
-    it('marks no door as opened without a ticket while its on-time open is still in flight after midnight', async () => {
-        jest.setSystemTime(new Date(2026, 11, 3, 23, 59, 30))
-        window.localStorage.setItem(KEY, JSON.stringify({ [UUID]: { opened: [1, 2], answers: { 2: 'james' } } }))
-        useMocks(calendarApi({ ticketDays: [1, 2], openHeld: new Promise(() => {}) }).mocks)
-        await remount()
+    it.each<[string, Date, number, number, number[], number[]]>([
+        ['an on-time open still in flight after midnight', new Date(2026, 11, 3, 23, 59, 30), 0, 60_000, [1, 2, 3], []],
+        ['a late open of a door another device opened on its day', new Date(2026, 11, 4, 9, 0), 0, 100, [1, 2, 3], []],
+        ['a late open the server gives no ticket', new Date(2026, 11, 4, 9, 0), 0, 100, [1, 2], [3]],
+        [
+            'a late open just after midnight, before the clock ticks',
+            new Date(2026, 11, 3, 23, 59, 50),
+            20_000,
+            100,
+            [1, 2],
+            [3],
+        ],
+    ])(
+        'marks no door while the open is in flight, then follows the reply, for %s',
+        async (_, mountAt, waitMs, heldMs, serverDays, settled) => {
+            jest.setSystemTime(mountAt)
+            window.localStorage.setItem(KEY, JSON.stringify({ [UUID]: { opened: [1, 2], answers: { 2: 'james' } } }))
+            useMocks(calendarApi({ ticketDays: [1, 2], lateOpens: true }).mocks)
+            await remount()
+            await jest.advanceTimersByTimeAsync(waitMs)
+            let release: () => void = () => {}
+            const openHeld = new Promise<void>((resolve) => (release = resolve))
+            useMocks(calendarApi({ ticketDays: serverDays, lateOpens: true, openHeld }).mocks)
 
-        logic.actions.activateDoor('door-3-upper')
-        await jest.advanceTimersByTimeAsync(60_000)
+            logic.actions.activateDoor('door-3-upper')
+            await jest.advanceTimersByTimeAsync(heldMs)
+            const inFlight = logic.values.missedTicketDays
+            release()
+            await jest.advanceTimersByTimeAsync(100)
 
-        expect({
-            door: doorOf(logic, 'door-3-upper')?.status,
-            localDay: new Date(logic.values.localDate).getDate(),
-            missed: logic.values.missedTicketDays,
-        }).toEqual({ door: 'open', localDay: 4, missed: [] })
-    })
+            expect({
+                door: doorOf(logic, 'door-3-upper')?.status,
+                inFlight,
+                settled: logic.values.missedTicketDays,
+            }).toEqual({ door: 'open', inFlight: [], settled })
+        }
+    )
 
     it('marks the last door as opened without a ticket when it is opened after 24 December', async () => {
         jest.setSystemTime(new Date(2026, 11, 26, 9, 0))

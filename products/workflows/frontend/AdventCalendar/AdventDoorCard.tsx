@@ -135,7 +135,7 @@ function AdventCardText({ door, withRaffle }: { door: AdventDoor; withRaffle: bo
             )}
             {door.status === 'open' && missedTicketDays.includes(door.day) && (
                 <span className="mt-1 text-xs font-semibold leading-snug" data-attr="advent-door-missed-ticket">
-                    This door's day has passed, so it adds no raffle ticket. Open each door on its day to collect one.
+                    This door adds no raffle ticket. Open each door on its day to collect one.
                 </span>
             )}
             {withRaffle && <AdventRaffleDetails />}

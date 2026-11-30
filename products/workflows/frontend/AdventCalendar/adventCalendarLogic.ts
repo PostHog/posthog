@@ -143,6 +143,7 @@ export interface adventCalendarLogicValues {
     localDate: number
     missedTicketDays: number[]
     openCount: number
+    pendingOpenDays: number[]
     pollReply: {
         read: number
         results: AdventCalendarResultsApi | null
@@ -297,7 +298,7 @@ export interface adventCalendarLogicMeta {
         missedTicketDays: (
             graph: AdventGraph,
             serverTicketDays: number[] | null,
-            sendingTicketDay: number | null,
+            pendingOpenDays: number[],
             localDate: number,
             isLive: boolean
         ) => number[]
@@ -404,6 +405,14 @@ export const adventCalendarLogic = kea<adventCalendarLogicType>([
                 openDoor: (state, { day, isLive, isOnTime }) => (isLive && isOnTime ? day : state),
                 receiveOpen: (state, { day }) => (state === day ? null : state),
                 dropOpen: (state, { day }) => (state === day ? null : state),
+            },
+        ],
+        pendingOpenDays: [
+            [] as number[],
+            {
+                openDoor: (state, { day, isLive }) => (isLive ? withDay(state, day) : state),
+                receiveOpen: (state, { day }) => state.filter((pending) => pending !== day),
+                dropOpen: (state, { day }) => state.filter((pending) => pending !== day),
             },
         ],
         previewProgress: [
@@ -544,11 +553,11 @@ export const adventCalendarLogic = kea<adventCalendarLogicType>([
                     : tickets - (ticketFlight !== null && ticketDays.includes(ticketFlight) ? 1 : 0),
         ],
         missedTicketDays: [
-            (s) => [s.graph, s.serverTicketDays, s.sendingTicketDay, s.localDate, s.isLive],
+            (s) => [s.graph, s.serverTicketDays, s.pendingOpenDays, s.localDate, s.isLive],
             (
                 graph: adventCalendarLogicValues['graph'],
                 serverTicketDays: adventCalendarLogicValues['serverTicketDays'],
-                sendingTicketDay: adventCalendarLogicValues['sendingTicketDay'],
+                pendingOpenDays: adventCalendarLogicValues['pendingOpenDays'],
                 localDate: adventCalendarLogicValues['localDate'],
                 isLive: adventCalendarLogicValues['isLive']
             ): number[] =>
@@ -560,7 +569,7 @@ export const adventCalendarLogic = kea<adventCalendarLogicType>([
                               (day) =>
                                   adventDayHasPassed(day, localDate) &&
                                   !serverTicketDays.includes(day) &&
-                                  day !== sendingTicketDay
+                                  !pendingOpenDays.includes(day)
                           ),
         ],
         selectedDoor: [
@@ -711,6 +720,7 @@ export const adventCalendarLogic = kea<adventCalendarLogicType>([
                 }
             },
             openDoor: ({ userUuid, day, isLive, isOnTime }) => {
+                actions.refreshClock()
                 captureLive(isLive, EVENTS.doorOpened, { day, on_time: isOnTime })
                 if (isLive) {
                     sendOpen(day, -new Date().getTimezoneOffset(), userUuid)
