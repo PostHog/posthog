@@ -149,9 +149,10 @@ class ExternalDataSourceCatalogHintsMixin(base.ExternalDataSourceViewSetBase):
         source: ExternalDataSource = self.get_object()
         hints = [DescriptionHint(**hint) for hint in request.validated_data["descriptions"]]
         # Editor access on the source does not cover a table locked below it, so check each named table.
+        # The project route also serves a child environment's sources, whose tables keep the environment's team.
         self._assert_can_write_schemas(
             ExternalDataSchema.objects.filter(
-                team_id=self.team_id,
+                team_id=source.team_id,
                 source_id=source.id,
                 deleted=False,
                 name__in=candidate_table_names(hint.table_name for hint in hints),
@@ -159,7 +160,7 @@ class ExternalDataSourceCatalogHintsMixin(base.ExternalDataSourceViewSetBase):
         )
         try:
             saved = save_description_hints(
-                team_id=self.team_id, source_id=source.id, hints=hints, user=cast(User, request.user)
+                team_id=source.team_id, source_id=source.id, hints=hints, user=cast(User, request.user)
             )
         except HintsRefused as refused:
             raise ValidationError({"descriptions": [_refusal_message(refused.reasons)]})

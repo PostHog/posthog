@@ -70,6 +70,7 @@ FAKE_SECRETS = [
     "SECRET_KEY = '" + "k" * 50 + "'",
     "secret_key_base: " + "l" * 64,
     "django-" + "insecure-" + "m" * 40,
+    "glpat-" + "n" * 24,
 ]
 
 
@@ -154,13 +155,15 @@ class TestCatalogHintsEndpoint(APIBaseTest):
 
         assert self._post([first])["status"] == status.HTTP_200_OK
         WarehouseCatalogHint.objects.for_team(self.team.pk).update(status="applied")
+        self.client.force_login(User.objects.create_and_join(self.organization, "second@example.com", "testtest"))
         result = self._post([second])
 
         assert result == {"status": status.HTTP_200_OK, "body": {"saved": 1}}
         assert self._stored() == [
             {"table_name": "public.orders", "column_name": "status", "description": "1 is paid, 2 is refunded."}
         ]
-        assert WarehouseCatalogHint.objects.for_team(self.team.pk).get().status == "pending"
+        stored = WarehouseCatalogHint.objects.for_team(self.team.pk).get()
+        assert (stored.status, stored.created_by_id) == ("pending", self.user.id)
 
     def test_a_refused_batch_stores_nothing_and_names_every_refused_hint(self) -> None:
         valid = {
