@@ -167,8 +167,7 @@ class CountBatchPlanner:
             if value != ast.Call(name="toDateTime", args=value.args) or not 1 <= len(value.args) <= 2:
                 return False
             return all(isinstance(arg, ast.Constant) and isinstance(arg.value, str) for arg in value.args)
-        # Date range filters and pinned relative times arrive as datetime and date constants. A constant prints the same
-        # way inside the combined query as in the separate one, so both compare against the same bound.
+        # Date ranges and pinned now() values arrive as date constants, which print identically in the combined query.
         return isinstance(value, ast.Constant) and isinstance(value.value, str | datetime.date)
 
     @staticmethod

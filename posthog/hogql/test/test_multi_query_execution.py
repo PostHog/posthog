@@ -65,7 +65,6 @@ class TestMultiQueryExecutorPrepare(SimpleTestCase):
                 "UTC",
                 BATCH_NOW - timedelta(weeks=1, minutes=90, seconds=-30),
             ),
-            # 12:00 CEST minus two days keeps 12:00 on the wall clock, which is 12:00 CET across the DST change.
             (
                 "days_across_dst",
                 "timestamp >= now() - INTERVAL 2 DAY",
@@ -104,7 +103,6 @@ class TestMultiQueryExecutorPrepare(SimpleTestCase):
             ("explicit_timezone", "timestamp >= now('UTC') - INTERVAL 1 DAY", "UTC", BATCH_NOW),
             ("non_constant_interval", "timestamp >= now() - toIntervalDay(toInt('1'))", "UTC", BATCH_NOW),
             ("unknown_timezone", "timestamp >= now() - INTERVAL 1 DAY", None, BATCH_NOW),
-            # 02:30 on 2026-03-29 does not exist in Berlin, and 02:30 on 2026-10-25 happens twice.
             (
                 "lands_in_dst_gap",
                 "timestamp >= now() - INTERVAL 1 DAY",
