@@ -1826,6 +1826,29 @@ class TestSQLV2RunResult(APIBaseTest):
         )
         self.assertEqual(self.client.get(self._url(str(run.id))).status_code, expected)
 
+    @parameterized.expand([("none", 403), ("viewer", 200)])
+    @patch(
+        "products.notebooks.backend.presentation.views.notebook.introspect_in_kernel",
+        return_value={"found": True, "text": "GET /api"},
+    )
+    def test_kernel_inspection_follows_what_the_kernel_read(self, access_level, expected, _introspect):
+        _set_tracing_access(self, access_level)
+        KernelRuntime.objects.create(
+            team=self.team,
+            notebook=self.notebook,
+            notebook_short_id=self.notebook.short_id,
+            user=self.user,
+            status=KernelRuntime.Status.RUNNING,
+            sandbox_id="sandbox-1",
+            read_scopes=["tracing"],
+        )
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/notebooks/{self.notebook.short_id}/kernel/inspect/",
+            data={"code": "spans", "cursor_pos": 5, "detail_level": 1},
+            format="json",
+        )
+        self.assertEqual(response.status_code, expected)
+
     @patch("products.notebooks.backend.sql_v2_direct.get_query_status")
     def test_completed_query_never_overwrites_an_interrupt(self, mock_status):
         # The race: the user interrupts while a poller holds a stale RUNNING row and the

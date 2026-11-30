@@ -202,7 +202,7 @@ from products.notebooks.backend.sql_v2 import (
     sql_v2_page_lock_key,
 )
 from products.notebooks.backend.sql_v2_direct import cancel_direct_run, stored_run_read_scopes, sync_direct_run
-from products.notebooks.backend.sql_v2_runs import expire_stale_kernel_run, finish_node_run
+from products.notebooks.backend.sql_v2_runs import expire_stale_kernel_run, finish_node_run, running_kernel_read_scopes
 from products.notebooks.backend.sql_v2_serializers import (
     MAX_VARIABLES_PER_NOTEBOOK,
     NotebookComputeOptionsResponseSerializer,
@@ -2117,13 +2117,19 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
         user = self._current_user()
         notebook = self._get_notebook_for_kernel()
         self._require_query_access()
+        self._require_kernel_readable(notebook, user)
         return introspect_in_kernel(notebook, user, route, payload)
+
+    def _require_kernel_readable(self, notebook: Notebook, user: User | None) -> None:
+        # Inspection and execution read the kernel's namespace directly, which holds every frame it fetched.
+        assert_read_scopes_readable(running_kernel_read_scopes(notebook, user), self.team, user, self.request)
 
     @action(methods=["POST"], url_path="kernel/execute", detail=True)
     def kernel_execute(self, request: Request, **kwargs):
         serializer = NotebookKernelExecuteSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         notebook = self._get_notebook_for_kernel()
+        self._require_kernel_readable(notebook, self._current_user())
 
         try:
             analysis = analyze_python_globals(serializer.validated_data["code"])
