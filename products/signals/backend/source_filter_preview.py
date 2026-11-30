@@ -564,6 +564,32 @@ def _preview_table_filters(
     )
 
 
+def _filters_outcome(status: SourceFilterPreviewStatus, error: str | None = None) -> SourceFilterPreview:
+    return SourceFilterPreview(status=status, error=error, catalog_version=None, lookback_days=PREVIEW_LOOKBACK_DAYS)
+
+
+def _invalid_filters(error: FilterValidationError) -> SourceFilterPreview:
+    return replace(
+        _filters_outcome(SourceFilterPreviewStatus.INVALID_EXPRESSION, str(error)),
+        error_code=error.code,
+        error_start=error.start,
+        error_end=error.end,
+    )
+
+
+def _failed_table_preview(error: Exception, team: Team, source_product: str, source_type: str) -> SourceFilterPreview:
+    """The preview that says why a table could not be read."""
+    if isinstance(error, TableAccessDeniedError):
+        return _filters_outcome(SourceFilterPreviewStatus.ACCESS_DENIED)
+    if isinstance(error, FilterValidationError):
+        if error.code in _TABLE_ERROR_CODES:
+            return _filters_outcome(SourceFilterPreviewStatus.INCOMPATIBLE_TABLE, str(error))
+        return _invalid_filters(error)
+    return _filters_outcome(
+        SourceFilterPreviewStatus.QUERY_FAILED, _query_failure(error, team, source_product, source_type)
+    )
+
+
 def preview_source_filters(
     *,
     team: Team,
@@ -584,41 +610,19 @@ def preview_source_filters(
         str(team.organization_id)
     ):
         raise FilterValidationError("not_available", "Filters are not available for this source.")
-
-    def outcome(status: SourceFilterPreviewStatus, error: str | None = None) -> SourceFilterPreview:
-        return SourceFilterPreview(
-            status=status, error=error, catalog_version=None, lookback_days=PREVIEW_LOOKBACK_DAYS
-        )
-
-    def invalid(error: FilterValidationError) -> SourceFilterPreview:
-        return replace(
-            outcome(SourceFilterPreviewStatus.INVALID_EXPRESSION, str(error)),
-            error_code=error.code,
-            error_start=error.start,
-            error_end=error.end,
-        )
-
     try:
         saved = SavedSourceFilters.from_config(filters)
     except FilterValidationError as error:
-        return invalid(error)
+        return _invalid_filters(error)
     inputs = _preview_inputs(team, user, source_product, source_type)
     if isinstance(inputs, SourceFilterPreviewStatus):
-        return outcome(inputs)
+        return _filters_outcome(inputs)
     previews: list[SourceFilterPreview] = []
     for table in inputs.tables:
         try:
             previews.append(
                 _preview_table_filters(team, user, inputs.database, table, saved, inputs.source_config, scope_ids)
             )
-        except TableAccessDeniedError:
-            return outcome(SourceFilterPreviewStatus.ACCESS_DENIED)
-        except FilterValidationError as error:
-            if error.code in _TABLE_ERROR_CODES:
-                return outcome(SourceFilterPreviewStatus.INCOMPATIBLE_TABLE, str(error))
-            return invalid(error)
         except Exception as error:
-            return outcome(
-                SourceFilterPreviewStatus.QUERY_FAILED, _query_failure(error, team, source_product, source_type)
-            )
+            return _failed_table_preview(error, team, source_product, source_type)
     return _combine(None, previews)
