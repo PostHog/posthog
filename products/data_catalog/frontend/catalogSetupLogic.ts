@@ -3,7 +3,7 @@ import posthog from 'posthog-js'
 
 import { copyToClipboard } from 'lib/utils/copyToClipboard'
 import { getCurrentTeamId } from 'lib/utils/getAppContext'
-import { autoRunMaxPrompt } from 'scenes/max/maxPrompt'
+import { openAiPrompt } from 'lib/utils/openAiPrompt'
 import { organizationLogic } from 'scenes/organizationLogic'
 import { projectLogic } from 'scenes/projectLogic'
 import { userLogic } from 'scenes/userLogic'
@@ -289,7 +289,7 @@ export const catalogSetupLogic = kea<catalogSetupLogicType>([
             // pinned: analytics event name, renaming it breaks the setup funnel
             posthog.capture('data catalog setup with ai started', { source })
             actions.recordSetupStarted()
-            actions.openSidePanel(SidePanelTab.Max, autoRunMaxPrompt(buildPostHogAISetupPrompt()))
+            void openAiPrompt(buildPostHogAISetupPrompt())
         },
         copyAgentSetupPrompt: async ({ source }) => {
             const copied = await copyToClipboard(buildAgentSetupPrompt(values.currentProjectId), 'prompt')

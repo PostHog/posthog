@@ -333,11 +333,9 @@ def batch_get_stack_frames(
 ) -> QuerySet[ErrorTrackingStackFrame]:
     qs = stack_frame_queryset(team_id)
     if raw_ids:
-        id_query = Q()
-        for raw_id in raw_ids:
-            hash_id, part = split_stack_frame_raw_id(raw_id)
-            id_query |= Q(raw_id=hash_id, part=part)
-        qs = qs.filter(id_query)
+        # Built in one call: `|=` in a loop copies the accumulated Q each time, which is quadratic.
+        frame_keys = {split_stack_frame_raw_id(raw_id) for raw_id in raw_ids}
+        qs = qs.filter(Q(*(Q(raw_id=hash_id, part=part) for hash_id, part in frame_keys), _connector=Q.OR))
     if symbol_set:
         qs = qs.filter(symbol_set=symbol_set)
     return qs

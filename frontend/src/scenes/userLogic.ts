@@ -14,6 +14,7 @@ import { clearSession, isOAuthMode, setOAuthContextIds } from 'lib/utils/oauthCl
 import { identifyUserInPostHog } from 'lib/utils/posthogIdentity'
 import { clearPendingVerificationEmail } from 'scenes/authentication/shared/verificationCode'
 
+import { clearPendingAiPrompt } from '~/layout/ai/aiPromptRequest'
 import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
 import { ProductKey } from '~/queries/schema/schema-general'
 import { AvailableFeature, NotificationSettings, OrganizationBasicType, UserRole, UserTheme, UserType } from '~/types'
@@ -702,6 +703,7 @@ export const userLogic = kea<userLogicType>([
             // Drop the address a signup or login attempt stored for the verify page
             clearPendingVerificationEmail()
             clearSQLEditorDrafts()
+            clearPendingAiPrompt()
 
             // OAuth mode: there's no local Django session to end — just drop the stored cloud
             // token and return to the local login. (A cross-origin /logout POST would do nothing.)
