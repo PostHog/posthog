@@ -207,6 +207,7 @@ describe('credential redaction', () => {
             input: `${'a.'.repeat(160_000)} https://user:${OTHER_SECRET}@example.com`,
             expected: `${'a.'.repeat(160_000)} https://user:[REDACTED]@example.com`,
         },
+        { name: 'a 1MB run of quotes', input: "'".repeat(1_000_000), expected: "'".repeat(1_000_000) },
         { name: 'repeated = values', input: '(key='.repeat(80_000), expected: '(key=[REDACTED]' },
         { name: 'repeated : values', input: 'token: '.repeat(80_000), expected: 'token: [REDACTED] ' },
     ])('masks $name in linear time', ({ input, expected }) => {

@@ -139,19 +139,18 @@ interface Assignment {
 
 type WhitespaceEnd = (index: number) => number
 
-// Many quoted names can close at the same quote, so each whitespace run is scanned once and its end remembered.
+// Many quoted names can close at the same quote, so whitespace ends come from one backward pass.
 function whitespaceEnds(text: string): WhitespaceEnd {
-    const ends = new Map<number, number>()
+    let ends: Int32Array | undefined
     return (index) => {
-        let end = ends.get(index)
-        if (end === undefined) {
-            end = index
-            while (end < text.length && WHITESPACE_PATTERN.test(text[end]!)) {
-                end++
+        if (!ends) {
+            ends = new Int32Array(text.length + 1)
+            ends[text.length] = text.length
+            for (let i = text.length - 1; i >= 0; i--) {
+                ends[i] = WHITESPACE_PATTERN.test(text[i]!) ? ends[i + 1]! : i
             }
-            ends.set(index, end)
         }
-        return end
+        return ends[index]!
     }
 }
 
