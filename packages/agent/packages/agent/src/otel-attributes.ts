@@ -6,6 +6,7 @@ import {
   contextWikiPageKind,
   contextWikiRelativePath,
 } from "@posthog/harness/extensions/context-wiki";
+import { isPostHogExecDescriptor } from "@posthog/harness/extensions/posthog-mcp-policy";
 
 const MAX_BODY_CHARS = 2000;
 // PostHog Logs only facets attribute key/value pairs shorter than 256 chars,
@@ -116,7 +117,7 @@ function mcpRetrievedPagePath(
   if (!mcp) return undefined;
   const input = asRecord(update.rawInput);
   if (WIKI_PAGE_RETRIEVE_TOOL.test(mcp.tool)) return asString(input?.path);
-  if (mcp.tool !== "exec") return undefined;
+  if (!isPostHogExecDescriptor(mcp)) return undefined;
   const call = MCP_EXEC_CALL.exec(asString(input?.command) ?? "");
   if (!call || !WIKI_PAGE_RETRIEVE_TOOL.test(call[1])) return undefined;
   try {
