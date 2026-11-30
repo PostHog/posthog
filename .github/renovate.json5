@@ -4,9 +4,10 @@
     'config:best-practices',
     ':dependencyDashboardApproval',
   ],
-  // Wednesdays from 10:00 to 13:59 UTC, so that the week's PRs are complete before DevEx starts to review them.
-  // The hosted Renovate app chooses its own run times, so the window spans several hours
-  schedule: ['* 10-13 * * 3'],
+  // Wednesdays from 10:00 to 11:59 UTC, so that the week's PRs are complete before DevEx starts to review them.
+  // The hosted Renovate app runs several times an hour, and each run in the window can rebuild an open PR
+  // whose updates changed, which restarts its CI. Two hours leave room for every group to open
+  schedule: ['* 10-11 * * 3'],
   // A PR does not change between its review and its merge. To rebase a conflicted PR outside
   // the window, tick the rebase box in the PR body
   updateNotScheduled: false,
