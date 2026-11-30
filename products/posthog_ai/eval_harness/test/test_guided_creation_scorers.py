@@ -279,6 +279,18 @@ def test_code_changes_section_lists_the_changed_files_for_the_judge() -> None:
     assert prepared["output"]["files"] == "src/pages/index.tsx, src/lib/headline.ts"
 
 
+def test_code_changes_section_takes_the_harness_file_list_for_a_bash_edit() -> None:
+    output = _output(
+        _tool("Bash", {"command": "python3 - <<'EOF'\nopen('src/app/page.tsx', 'w').write('x')\nEOF"}),
+        _create(),
+        _text("Draft ready."),
+        last_message="Draft ready.",
+    ) | {"files_changed": ["src/app/page.tsx"]}
+    prepared = CodeChangesSection()._prepare(output, {})
+    assert isinstance(prepared, dict)
+    assert prepared["output"]["files"] == "src/app/page.tsx"
+
+
 def test_metric_events_reads_every_events_node() -> None:
     funnel = {
         "kind": "ExperimentMetric",

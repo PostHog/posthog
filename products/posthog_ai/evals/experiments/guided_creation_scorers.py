@@ -234,8 +234,13 @@ def opening(output: dict[str, Any] | None) -> Opening:
     )
 
 
-def changed_files(parser: LogParser) -> list[str]:
-    files: list[str] = []
+def changed_files(output: dict[str, Any] | None, parser: LogParser | None) -> list[str]:
+    from_sandbox = (output or {}).get("files_changed")
+    if isinstance(from_sandbox, list) and (files := [f for f in from_sandbox if isinstance(f, str) and f]):
+        return files
+    if parser is None:
+        return []
+    files = []
     for call in parser.get_tool_calls():
         if call.is_error or call.name not in FILE_EDIT_TOOLS:
             continue
@@ -543,7 +548,7 @@ Answer `yes` only if both are there before the first question. Answer `no` if ei
 class CodeChangesSection(_ReportJudge):
     """Binary: do the code changes get their own section, one plain line per file, with no diffs?
 
-    ``None`` when the agent changed no files (Claude Code's file tools only).
+    ``None`` when the agent changed no files.
     """
 
     def __init__(self, **kwargs: Any):
@@ -571,7 +576,7 @@ Answer `no` if any of these fails.
 
     def _prepare(self, output: Any, expected: Any) -> dict[str, Any] | BraintrustScore:
         parser = _parser(output)
-        files = changed_files(parser) if parser is not None else []
+        files = changed_files(output, parser)
         if not files:
             return Score(name=self._name(), score=None, metadata={"reason": "The agent changed no files"})
         prepared = super()._prepare(output, expected)
