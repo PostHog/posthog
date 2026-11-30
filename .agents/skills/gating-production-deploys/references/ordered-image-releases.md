@@ -117,10 +117,10 @@ The table shows the waits on 2026-11-19 at `master` tip `adf1f847400`. It covers
 | `logsAlertingWorker`                  |              17.1% |      15 min |           1.6 h |          13.7 h |       36.3 h |
 | `experimentsRecalculationWorker`      |              17.9% |      14 min |           1.5 h |          12.1 h |       33.1 h |
 | `stamphogWorker`                      |              16.9% |      15 min |           1.5 h |          14.0 h |       37.9 h |
-| `analyticsPlatformWorker`             |              21.0% |      11 min |           1.3 h |          11.4 h |       33.1 h |
-| `dataModelingWorker`                  |              18.0% |      14 min |           1.5 h |          13.5 h |       33.1 h |
+| `analyticsPlatformWorker`             |              21.2% |      11 min |           1.3 h |          11.6 h |       33.1 h |
+| `dataModelingWorker`                  |              18.1% |      13 min |           1.5 h |          13.5 h |       33.1 h |
 | `ducklakeWorker`                      |              16.3% |      15 min |           1.7 h |          14.0 h |       34.0 h |
-| `tasksAgentWorker`                    |              19.2% |      13 min |           1.3 h |          12.0 h |       37.9 h |
+| `tasksAgentWorker`                    |              19.3% |      13 min |           1.3 h |          12.0 h |       37.9 h |
 
 When a change must reach a worker now, force its channel. Run `container-images-cd.yml` through `workflow_dispatch` on the default branch, with `shared-image-force` set to a JSON array of channel keys, for example `["posthog-cloud/wizard"]`. Force qualifies a newer build that the publication job evaluates when no row matches. The publisher's frontier, image identity and newer-revision checks still apply, as for any publication (see [Selective publication](#selective-publication)). A force dispatch runs the CD workflow under its manual-dispatch conditions, which skip the image boot check, so a successful force is not evidence that the image passed that check. No scheduled job forces a publication.
 

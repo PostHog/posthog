@@ -2618,8 +2618,18 @@ filters:
         - products/warehouse_sources/backend/logic/source_credentials.py
         - products/warehouse_sources/backend/logic/source_credentials_rollout.py
         - products/warehouse_sources/backend/logic/credential_auth_types.py
+        - products/warehouse_sources/backend/facade/credential_auth_types.py
+        - products/warehouse_sources/backend/facade/credential_kinds.py
+        - products/managed_warehouse/backend/facade/access.py
+        - products/managed_warehouse/backend/facade/contracts.py
+        - products/managed_warehouse/backend/facade/feature_flags.py
         - products/managed_warehouse/backend/facade/query_execution.py
         - products/managed_warehouse/backend/facade/query_labels.py
+        - products/managed_warehouse/backend/logic/access.py
+        - products/managed_warehouse/backend/query_execution.py
+        - products/managed_warehouse/backend/query_schema.py
+        - products/managed_warehouse/backend/trino_compiler.py
+        - products/managed_warehouse/backend/trino_connection.py
         - 'products/*/backend/hogql_queries/**'
         - '!products/*/backend/hogql_queries/**/test/**'
         - '!products/*/backend/hogql_queries/**/test_*.py'
@@ -2654,7 +2664,9 @@ filters:
         - products/ml_inference/backend/facade/contracts.py
         - products/ml_inference/backend/facade/enums.py
         - products/ml_inference/backend/logic/decisions.py
+        - ee/billing/billing_manager.py
         - ee/billing/quota_limiting.py
+        - ee/models/license.py
         - ee/clickhouse/materialized_columns/columns.py
         - ee/hogai/chat_agent/sql/prompts.py
         - ee/hogai/context/insight/clickhouse_rejections.py
@@ -2679,6 +2691,7 @@ filters:
         - posthog/api/services/query.py
         - posthog/api/shared.py
         - posthog/api/utils.py
+        - posthog/direct_query_cancellation.py
         - posthog/auth.py
         - posthog/permissions.py
         - posthog/user_permissions.py
@@ -2705,8 +2718,9 @@ filters:
         - posthog/token_bucket.py
         - posthog/llm_prompt.py
         - posthog/llm/billing.py
-        - posthog/llm/forecast_client.py
         - posthog/llm/gateway_client.py
+        - posthog/llm/gateway_usage.py
+        - posthog/llm/managed_decision_model.py
         - posthog/storage/llm_prompt_cache.py
         - posthog/storage/llm_prompt_cache_keys.py
         - posthog/storage/llm_prompt_cache_payloads.py
@@ -2763,7 +2777,6 @@ filters:
         - products/data_modeling/backend/logic/describe_columns.py
         - products/data_modeling/backend/logic/enrich_view_semantics.py
         - products/data_modeling/backend/logic/freshness.py
-        - products/data_modeling/backend/logic/graph_traversal.py
         - products/data_modeling/backend/logic/incremental.py
         - products/data_modeling/backend/logic/incremental_eligibility.py
         - products/data_modeling/backend/logic/incremental_filter.py
@@ -2912,6 +2925,9 @@ filters:
         - posthog/shared_link_user.py
         - posthog/synthetic_user.py
         - posthog/helpers/encrypted_fields.py
+        - posthog/llm/gateway_client.py
+        - posthog/llm/system_one.py
+        - posthog/llm/system_one_client.py
         - posthog/security/outbound_proxy.py
         - 'posthog/hogql*/**'
         - 'posthog/clickhouse/**'
@@ -3010,6 +3026,8 @@ filters:
         - '!products/slack_app/backend/routes.py'
         - '!products/slack_app/backend/slack_link_unfurl.py'
         - '!products/slack_app/backend/temporal/schedule.py'
+        - '!products/slack_app/backend/logic/settings_page.py'
+        - '!products/slack_app/backend/services/slack_app_home_stats.py'
         - 'products/*/backend/task_profiles.py'
         - products/autoresearch/backend/signals.py
         - products/autoresearch/backend/training/ingestion.py
@@ -3076,8 +3094,10 @@ filters:
         - products/signals/backend/assignment_flags.py
         - products/signals/backend/billing.py
         - products/signals/backend/claim_display_name.py
+        - products/signals/backend/credential_redaction.py
         - products/signals/backend/enums.py
         - products/signals/backend/free_trial.py
+        - products/signals/backend/implementation_authorization.py
         - products/signals/backend/implementation_pr.py
         - products/signals/backend/implementation_pr_cache.py
         - products/signals/backend/implementation_pr_notification_tasks.py
@@ -3091,6 +3111,7 @@ filters:
         - products/signals/backend/pull_requests.py
         - products/signals/backend/quota.py
         - products/signals/backend/receivers.py
+        - products/signals/backend/report_access.py
         - products/signals/backend/report_assignments.py
         - products/signals/backend/report_check_artefacts.py
         - products/signals/backend/report_check_evidence.py
@@ -3106,6 +3127,7 @@ filters:
         - products/signals/backend/report_task_actions.py
         - products/signals/backend/reviewer_pr_assignment.py
         - products/signals/backend/reviewer_pr_ready.py
+        - products/signals/backend/scout_authorship.py
         - products/signals/backend/scout_harness/deprecation.py
         - products/signals/backend/scout_harness/lazy_seed.py
         - products/signals/backend/scout_harness/limits.py
@@ -3114,6 +3136,7 @@ filters:
         - products/signals/backend/scout_harness/tags.py
         - products/signals/backend/scout_harness/tools/structured_output.py
         - products/signals/backend/signal_metadata.py
+        - products/signals/backend/slack_inbox_notifications.py
         - products/signals/backend/slack_report_threads.py
         - products/signals/backend/spend.py
         - products/signals/backend/spend_billing.py
@@ -3146,7 +3169,10 @@ filters:
         - products/mcp_store/backend/agents.py
         - products/mcp_store/backend/borrowed_credential.py
         - products/mcp_store/backend/gateway.py
+        - products/mcp_store/backend/oauth.py
+        - products/mcp_store/backend/policy.py
         - products/mcp_store/backend/proxy.py
+        - products/mcp_store/backend/url_policy.py
         - products/notebooks/backend/facade/api.py
         - products/notebooks/backend/logic.py
         - products/notebooks/backend/models.py
@@ -3188,6 +3214,8 @@ filters:
         - posthog/security/oob_domains.py
         - posthog/security/crosslang/oob_domains.json
         - posthog/security/outbound_proxy.py
+        - 'posthog/security/pinned_httpx.py'
+        - 'posthog/security/pinned_requests.py'
         - posthog/llm/gateway_client.py
         - posthog/llm/gateway_internal_client.py
         - posthog/llm/gateway_usage.py
@@ -3340,11 +3368,11 @@ images:
             analytics-platform:
                 repository: posthog-temporal-workers/analytics-platform
                 filter: analyticsPlatformWorker
-                bootstrapPolicyDigest: 729fffaeda68604c9e5b00963f8f5d8c3abacc6bf2381e79578b559912b9493d
+                bootstrapPolicyDigest: 1212d2d81b201bed9f508fa64012f78bfde3b50c8bf26d2acfc80ed73b9f0ba4
             data-modeling:
                 repository: posthog-temporal-workers/data-modeling
                 filter: dataModelingWorker
-                bootstrapPolicyDigest: afbdc4b5503dd53bf82a5375eecfa9cc767d6e3ad31dd16446e1a99e124d3c76
+                bootstrapPolicyDigest: 8e2f15553869c51ff8a04564cad1787bb99d297892b783175d747039b5b98447
             ducklake:
                 repository: posthog-temporal-workers/ducklake
                 filter: ducklakeWorker
@@ -3352,4 +3380,4 @@ images:
             tasks-agent:
                 repository: posthog-temporal-workers/tasks-agent
                 filter: tasksAgentWorker
-                bootstrapPolicyDigest: 2d9fda4d20a8e1879950730d193cf276e9f744fdafd8d66f974f2b7fa9360dbd
+                bootstrapPolicyDigest: c0eff9a03bffbc3ded28fde77323531404872dd1761287a99039dfa30545b11e
