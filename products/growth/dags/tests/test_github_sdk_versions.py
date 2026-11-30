@@ -6,6 +6,8 @@ from unittest.mock import MagicMock, patch
 
 from django.test import override_settings
 
+import fakeredis
+
 from products.growth.dags.github_sdk_versions import (
     LOCAL_RELEASES_CACHE_TTL_SECONDS,
     SDK_TYPES,
@@ -840,10 +842,10 @@ class TestCacheGithubSdkVersionsJob:
         mock_fetch.side_effect = lambda lib_name: (
             None if lib_name == "web" else {"latestVersion": "1.0.0", "releaseDates": {}}
         )
-        redis_client = MagicMock()
+        redis_client = fakeredis.FakeRedis()
 
         result = cache_github_sdk_versions_job.execute_in_process(resources={"redis_client": redis_client})
 
         assert result.success
-        cached_keys = {call.args[0] for call in redis_client.setex.call_args_list}
+        cached_keys = {key.decode() for key in redis_client.keys("github:sdk_versions:*")}
         assert cached_keys == {github_sdk_versions_key(sdk_type) for sdk_type in SDK_TYPES if sdk_type != "web"}
