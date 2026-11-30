@@ -7,7 +7,7 @@ import type { Pool } from 'pg'
 import { assertKindAllowed } from '../auth/integrations'
 import type { JsonObject } from '../crypto/canonical'
 import type { Envelope } from '../crypto/envelope'
-import { type MirrorRow, listMirroredForDigest } from '../db/mirror'
+import { type MirrorRow, listDigestSizes, listMirroredForDigest } from '../db/mirror'
 import { type StoredSecret, getSecretsOf } from '../db/secrets'
 import { withTransaction } from '../db/transaction'
 import { type AuditEntry, insertAuditRows, logAuditEntries } from './audit'
@@ -36,6 +36,7 @@ export interface DigestPage {
 }
 
 type DigestOutcome = { digest: string; keys: readonly string[] } | { digest: null; error: 'unreadable_secret' | null }
+const BATCH_BYTES = 2 * 1024 * 1024
 
 export interface MirrorDigestDeps {
     pool: Pool
@@ -49,49 +50,68 @@ export async function mirrorDigests(
 ): Promise<DigestPage> {
     // One snapshot for both reads, so a write that commits between them cannot pair a new secret
     // with an old row.
-    const { rows, hasMore, secrets } = await withTransaction(deps.pool, async (tx) => {
+    const { results, fields, hasMore } = await withTransaction(deps.pool, async (tx) => {
         await tx.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
-        const found = await listMirroredForDigest(tx, {
+        const found = await listDigestSizes(tx, {
             kind: body.kind,
             afterLegacyId: body.after_legacy_id,
-            // One extra row tells whether another page follows.
-            limit: body.limit + 1,
+            limit: body.legacy_ids === null ? body.limit + 1 : body.legacy_ids.length,
             legacyIds: body.legacy_ids,
         })
         const more = body.legacy_ids === null && found.length > body.limit
         const page = more ? found.slice(0, body.limit) : found
         for (const row of page) {
-            assertKindAllowed(caller.auth, row.kind, { sourceRow: row.isSourceRow })
+            assertKindAllowed(caller.auth, body.kind, { sourceRow: row.isSourceRow })
         }
-        const live = page.filter((row) => row.deletedAt === null).map((row) => row.id)
-        return { rows: page, hasMore: more, secrets: await getSecretsOf(tx, live) }
+        const results: DigestResult[] = []
+        const fields = new Set<string>()
+        for (let start = 0; start < page.length; ) {
+            let end = start
+            let bytes = 0
+            while (
+                end < page.length &&
+                end - start < DECRYPT_CONCURRENCY &&
+                (end === start || bytes + page[end]!.bytes <= BATCH_BYTES)
+            ) {
+                bytes += page[end++]!.bytes
+            }
+            const rows = await listMirroredForDigest(tx, {
+                kind: body.kind,
+                afterLegacyId: null,
+                limit: end - start,
+                legacyIds: page.slice(start, end).map((row) => row.legacyId),
+            })
+            const secrets = await getSecretsOf(
+                tx,
+                rows.filter((row) => row.deletedAt === null).map((row) => row.id)
+            )
+            const outcomes = new Map<string, DigestOutcome>()
+            await forEachLimit(rows, DECRYPT_CONCURRENCY, async (row) => {
+                outcomes.set(row.id, await digestRow(deps.envelope, body.salt, row, secrets.get(row.id)))
+            })
+            for (const row of rows) {
+                const outcome = outcomes.get(row.id)!
+                if (outcome.digest !== null) outcome.keys.forEach((key) => fields.add(key))
+                results.push({
+                    legacy_id: row.legacyId!,
+                    team_id: row.ownerId,
+                    kind: row.kind,
+                    deleted: row.deletedAt !== null,
+                    source_version: row.sourceVersion!,
+                    created_by_id: row.createdById,
+                    digest: outcome.digest,
+                    digest_error: outcome.digest === null ? outcome.error : null,
+                })
+            }
+            start = end
+        }
+        return { results, fields, hasMore: more }
     })
 
-    const outcomes = new Map<string, DigestOutcome>()
-    await forEachLimit(rows, DECRYPT_CONCURRENCY, async (row) => {
-        outcomes.set(row.id, await digestRow(deps.envelope, body.salt, row, secrets.get(row.id)))
-    })
-
-    const results: DigestResult[] = []
-    const fields = new Set<string>()
-    for (const row of rows) {
-        const outcome = outcomes.get(row.id)!
-        if (outcome.digest !== null) {
-            outcome.keys.forEach((key) => fields.add(key))
-        }
+    for (const result of results) {
         mirrorDigestRowsTotal
-            .labels({ outcome: outcome.digest !== null ? 'digest' : (outcome.error ?? 'deleted') })
+            .labels({ outcome: result.digest !== null ? 'digest' : (result.digest_error ?? 'deleted') })
             .inc()
-        results.push({
-            legacy_id: row.legacyId!,
-            team_id: row.ownerId,
-            kind: row.kind,
-            deleted: row.deletedAt !== null,
-            source_version: row.sourceVersion!,
-            created_by_id: row.createdById,
-            digest: outcome.digest,
-            digest_error: outcome.digest === null ? outcome.error : null,
-        })
     }
 
     // One audit row per page, not per row: the page reads many teams, and a reconcile pass reads
@@ -114,6 +134,7 @@ export async function mirrorDigests(
             rows: results.length,
             first_legacy_id: results[0]?.legacy_id ?? null,
             last_legacy_id: results[results.length - 1]?.legacy_id ?? null,
+            ...(body.legacy_ids === null ? {} : { legacy_ids: results.map((row) => row.legacy_id) }),
         },
     }
     await insertAuditRows(deps.pool, [entry])

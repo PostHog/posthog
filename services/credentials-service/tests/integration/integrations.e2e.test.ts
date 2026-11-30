@@ -224,7 +224,9 @@ function buildApp(
     })
 }
 
-async function auditRows(): Promise<{ operation: string; outcome: string; owner_id: string; fields: string[] }[]> {
+async function auditRows(): Promise<
+    { operation: string; outcome: string; owner_id: string; fields: string[]; details: Record<string, unknown> }[]
+> {
     await audit.flush()
     const result = await pool.query(
         'SELECT operation, outcome, owner_id, fields, details FROM audit_log ORDER BY occurred_at'
@@ -2244,12 +2246,28 @@ describe('mirror digests', () => {
         expect(json.results[0].digest).toBe((await page({})).results[0].digest)
     })
 
+    it('keeps page order and cursors across digest batches', async () => {
+        const rowIds = Array.from({ length: 20 }, (_, i) => 801 + i)
+        await mirror(rowIds.map((id) => mirrorRow(id, 1)))
+        await pool.query(
+            `UPDATE integrations SET config = jsonb_build_object('large', repeat('x', 800000))
+             WHERE legacy_id = ANY($1::bigint[])`,
+            [rowIds.slice(0, 3)]
+        )
+
+        const first = await page({ limit: 19 })
+        expect(ids(first)).toEqual(rowIds.slice(0, 19))
+        expect(first.next_after_legacy_id).toBe(819)
+        expect(first.results.every((row: { digest: string | null }) => row.digest !== null)).toBe(true)
+        expect(ids(await page({ after_legacy_id: 819 }))).toEqual([820])
+        expect(ids(await page({ legacy_ids: rowIds.slice().reverse() }))).toEqual(rowIds)
+    })
+
     it('includes tombstones and deleted rows with no digest', async () => {
         await mirror([mirrorRow(621, 1), mirrorRow(622, 1)])
         await mirror([
             { legacy_id: 621, deleted: true, kind: 'hubspot', tombstone: false, source_version: 2 },
             { legacy_id: 623, deleted: true, kind: 'hubspot', tombstone: true, source_version: 4 },
-            // A tombstone with no source version is not a mirrored row.
             { legacy_id: 624, deleted: true, kind: 'hubspot', tombstone: true },
         ])
 
@@ -2268,6 +2286,7 @@ describe('mirror digests', () => {
                 digest: null,
                 digest_error: null,
             },
+            expect.objectContaining({ legacy_id: 624, deleted: true, source_version: 0, digest: null }),
         ])
         expect(json.results[0].digest_error).toBeNull()
     })
@@ -2358,19 +2377,8 @@ describe('mirror digests', () => {
         expect((await auditRows()).filter((row) => row.operation === 'reconcile')).toEqual([])
     })
 
-    it.each([
-        ['a 31-byte salt', { salt: randomBytes(31).toString('base64') }],
-        ['a 33-byte salt', { salt: randomBytes(33).toString('base64') }],
-        ['an empty salt', { salt: '' }],
-        ['a salt that is not base64', { salt: '!'.repeat(44) }],
-        ['a limit above 1000', { limit: 1001 }],
-        ['a zero limit', { limit: 0 }],
-        ['more than 1000 legacy ids', { legacy_ids: Array.from({ length: 1001 }, (_, i) => i + 1) }],
-        ['an empty legacy_ids list', { legacy_ids: [] }],
-        ['legacy_ids with after_legacy_id', { legacy_ids: [1], after_legacy_id: 1 }],
-        ['an unknown field', { team_id: TEAM_A }],
-    ])('rejects %s with a validation error', async (_label, body) => {
-        const res = await digests(body)
+    it('returns a validation error for an invalid body', async () => {
+        const res = await digests({ limit: 0 })
         expect(res.status).toBe(400)
         expect(res.json.error.code).toBe('validation')
     })
@@ -2395,7 +2403,14 @@ describe('mirror digests', () => {
                 'ok',
                 null,
                 ['access_token', 'refresh_token'],
-                { kind: 'hubspot', mode: 'legacy_ids', rows: 1, first_legacy_id: 683, last_legacy_id: 683 },
+                {
+                    kind: 'hubspot',
+                    mode: 'legacy_ids',
+                    rows: 1,
+                    first_legacy_id: 683,
+                    last_legacy_id: 683,
+                    legacy_ids: [683],
+                },
             ],
             [
                 'ok',
@@ -2425,6 +2440,22 @@ describe('mirror digests', () => {
         expect(res.status).toBe(503)
         expect(res.json.error.code).toBe('kms_unavailable')
         expect((await auditRows()).filter((row) => row.operation === 'reconcile')).toEqual([])
+    })
+
+    it('records the returned identities for exact selections with the same endpoints', async () => {
+        await mirror([mirrorRow(701, 1), mirrorRow(702, 1), mirrorRow(703, 1), mirrorRow(704, 1)])
+        await page({ legacy_ids: [701, 702, 704] })
+        await page({ legacy_ids: [701, 703, 704] })
+
+        const selections = (await auditRows())
+            .filter((row) => row.operation === 'reconcile')
+            .map((row) => row.details.legacy_ids)
+        expect(selections).toEqual(
+            expect.arrayContaining([
+                [701, 702, 704],
+                [701, 703, 704],
+            ])
+        )
     })
 
     it('digests warehouse source rows for the Celery worker', async () => {

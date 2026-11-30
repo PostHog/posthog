@@ -234,13 +234,21 @@ export async function forEachLimit<T>(
     fn: (item: T) => Promise<void>
 ): Promise<void> {
     let next = 0
+    let failed = false
     async function worker(): Promise<void> {
-        while (next < items.length) {
+        while (!failed && next < items.length) {
             const item = items[next++] as T
-            await fn(item)
+            try {
+                await fn(item)
+            } catch (error) {
+                failed = true
+                throw error
+            }
         }
     }
-    await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker))
+    const settled = await Promise.allSettled(Array.from({ length: Math.min(limit, items.length) }, worker))
+    const failure = settled.find((result): result is PromiseRejectedResult => result.status === 'rejected')
+    if (failure) throw failure.reason
 }
 
 export function encryptionContext(row: { id: string; ownerId: number; kind: string }): {
