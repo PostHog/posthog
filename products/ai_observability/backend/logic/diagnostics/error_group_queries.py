@@ -17,7 +17,7 @@ from ..traces.trace_metrics import BucketSize, bucket_size_for, bucket_starts, h
 from ..traces.trace_metrics_queries import last_moment, period_bucket
 from ..traces.trace_selection import TraceSelection, TraceWindow
 from ..traces.trace_selection_queries import counted_events, execute_selection, period_membership
-from .entity_keys import keyed_in
+from .entity_keys import entity_key, keyed_in
 from .error_groups import DEFAULT_ERROR_ORDER, ErrorCountsRow, ErrorGroupRow, ErrorView, series_of
 from .group_page_queries import groups_to_sort, page_of
 from .trend_queries import trend_expression
@@ -25,6 +25,8 @@ from .trends import Trend
 
 ERRORS_PAGE_QUERY_NAME = "ai_diagnostics_errors_page"
 ERROR_GROUP_QUERY_NAME = "ai_diagnostics_error_group"
+ERROR_FIRST_SEEN_QUERY_NAME = "ai_diagnostics_error_first_seen"
+ERRORS_NEW_COUNT_QUERY_NAME = "ai_diagnostics_errors_new_count"
 ERRORS_CAPTURED_QUERY_NAME = "ai_diagnostics_errors_captured"
 
 # Each value is ascending in the page's sort, so a descending order negates its value.
@@ -373,6 +375,35 @@ def load_error_group(team: Team, user: User | None, selection: TraceSelection, k
         row=_row(values, starts, has_previous=has_previous),
         previous_series=series_of(dict(zip(*previous_series)), starts) if has_previous else (),
     )
+
+
+def count_new_errors(team: Team, user: User | None, selection: TraceSelection, *, search: str | None) -> int:
+    query = parse_select(
+        "SELECT count() FROM (SELECT DISTINCT message FROM {events} WHERE in_current) WHERE message NOT IN {seen}",
+        placeholders={
+            "events": _errored_events(team, selection, None, _searched(search)),
+            "seen": _seen_before(team, selection),
+        },
+    )
+    [[count]] = execute_selection(team, user, selection, query, ERRORS_NEW_COUNT_QUERY_NAME, list_time_limit=False)
+    return count
+
+
+def load_error_first_seen(
+    team: Team, user: User | None, selection: TraceSelection, keys: Sequence[str]
+) -> dict[str, datetime]:
+    """The earliest flagged event from the lookback start to the range end of each message whose entity key is one of
+    `keys`, keyed by that key. A key whose message has no such event has no entry."""
+    if not keys:
+        return {}
+    query = parse_select(
+        "SELECT {message} AS message, min(timestamp) FROM events WHERE {from_lookback} GROUP BY message",
+        placeholders={"message": _message(), "from_lookback": _from_lookback(team, selection, _keyed(keys))},
+    )
+    results = execute_selection(
+        team, user, lookback_selection(selection), query, ERROR_FIRST_SEEN_QUERY_NAME, list_time_limit=False
+    )
+    return {entity_key(message): earliest.astimezone(UTC) for message, earliest in results}
 
 
 def has_any_error(team: Team, user: User | None, selection: TraceSelection) -> bool:
