@@ -161,6 +161,7 @@ A reply never repeats the issue's name, because the name comes from captured exc
    - `access`: when the target product has a resource in PostHog access control, at the level its own API asks for the same action.
    - `channels`: to limit where the command runs. A command that needs the requester's GitHub write access lists only `github`.
    - For pull requests, `pull_request_states` and `allows_forks`. Leave `allows_forks` off unless the command reads nothing from the pull request head.
+   - `accepts_app_authored`: to let a GitHub App post the command for a person. Leave it off when the command's main argument is free text. A `text()` field is not trusted from an app unless it sets `trusted_from_app=True`, and a `flag()` or `option()` that reaches other people or ships code sets `trusted_from_app=False`.
 3. Write a handler in `logic/handlers.py` that takes the args dataclass and calls the target product's facade, then bind the two in `logic/registry.py`.
 4. Run `hogli build:projections` and commit the regenerated command reference.
 
@@ -190,7 +191,11 @@ So a command can only do what the requester could already do in PostHog, and a c
 - **Who is asking.** The webhook's `author_association` filters out outside contributors before a task is queued. The task then asks GitHub for the commenter's permission on the repository and requires write access, for the commenter's numeric account id, so a login that changed hands does not count.
 - **Which accounts.** The match is on GitHub's numeric user id, never on the login, and only through identities GitHub confirmed to PostHog: a connected GitHub account or GitHub login. When two linked accounts are members of the project, the one linked most recently acts.
 - **Which projects.** Only projects whose GitHub integration uses the installation the comment came from, in the `github-commands` rollout.
-- **What the person typed.** Only a new comment counts, so an edit cannot turn a reviewed comment into a command. Comments by bots, and comments a GitHub App posted with a person's token, never run a command. That covers PostHog's own replies and coding agents that act as a user.
+- **What the person typed.** Only a new comment counts, so an edit cannot turn a reviewed comment into a command. Comments by bots never run a command, and that covers PostHog's own replies.
+- **What an app posted.** A GitHub App, such as a coding agent, can post a comment with a person's token. The person is the requester, and every check above runs on them.
+  - The comment runs only a command whose declaration sets `accepts_app_authored`, and only with arguments marked `trusted_from_app`. Free text is not trusted from an app by default, because the app could pass its own words to another agent or to Slack as the person's instruction. `--allow-broadcast` and `--enqueue` are not trusted either, because they reach Slack and the merge queue.
+  - A refusal gets a reply that says to type the command or use the PostHog MCP, so an agent does not read silence as success.
+  - A comment posted through the PostHog GitHub App or the Stamphog App never runs and gets no reply, so PostHog's own agents cannot start more PostHog work. The channel matches the app's slug. When `GITHUB_APP_SLUG` is not set, every app counts as PostHog's.
 - **One run per comment.** Ingress dedups the delivery, and the channel claims the comment id. When GitHub cannot answer the permission lookup, the channel releases the claim, because nothing ran.
 - **Silence.** Every refusal before the shared steps is silent, a rate limit included: no reaction and no reply.
 
@@ -219,6 +224,7 @@ The defenses do not depend on an agent ignoring instructions.
   Text that GitHub shows as a quote, code, a list item, a table or an HTML block never counts, and neither do inline code, images, inline HTML with the text after it, or a paragraph with a table row, so text that shows or repeats a command does not run it.
   A comment longer than 10,000 characters is ignored, because a command comment is short.
 - People without write access get no reply, so the bot is no oracle and no amplifier for them.
+- A comment a GitHub App posted carries no free text into a command, because the app, not the person, wrote it. The [trust model](#trust-model) says what such a comment may run.
 
 ### Pull requests as subjects
 
