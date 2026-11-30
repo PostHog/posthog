@@ -2306,77 +2306,6 @@ filters:
         - 'posthog/hogql*/**'
         - 'posthog/clickhouse/**'
         - 'common/hogvm/**'
-    logsAlertingWorker:
-        - *sharedWorkerBase
-        - products/logs/backend/temporal/__init__.py
-        - products/logs/backend/temporal/activities.py
-        - products/logs/backend/temporal/constants.py
-        - products/logs/backend/temporal/workflow.py
-        - products/logs/backend/activity_log_config.py
-        - products/logs/backend/alert_check_query.py
-        - products/logs/backend/alert_destinations.py
-        - products/logs/backend/alert_event_properties.py
-        - products/logs/backend/alert_incidents.py
-        - products/logs/backend/alert_signal_emitter.py
-        - products/logs/backend/alert_state_machine.py
-        - products/logs/backend/alert_utils.py
-        - products/logs/backend/column_expressions.py
-        - products/logs/backend/logs_query_runner.py
-        - products/logs/backend/logs_url_params.py
-        - products/logs/backend/models.py
-        - products/alerts/backend/facade/destinations.py
-        - products/alerts/backend/logic/destinations.py
-        - products/alerts/backend/logic/insight_alert_destinations.py
-        - products/alerts/backend/logic/destination_configs.py
-        - products/alerts_platform/backend/facade/check_errors.py
-        - products/alerts_platform/backend/facade/contracts.py
-        - products/alerts_platform/backend/facade/delivery_slo.py
-        - products/alerts_platform/backend/facade/enums.py
-        - products/alerts_platform/backend/facade/ingestion_checkpoint.py
-        - products/alerts_platform/backend/facade/lifecycle.py
-        - products/alerts_platform/backend/facade/rolling_checks.py
-        - products/alerts_platform/backend/facade/scheduling.py
-        - products/cdp/backend/internal_events.py
-        - products/cdp/backend/models/hog_functions/hog_function.py
-        - products/signals/backend/facade/api.py
-        - 'products/signals/backend/trial/**'
-        - products/signals/backend/temporal/buffer.py
-        - products/signals/backend/temporal/emitter.py
-        - products/signals/backend/temporal/types.py
-        - products/signals/backend/models.py
-        - products/signals/backend/contracts.py
-        - products/signals/backend/enums.py
-        - products/signals/backend/spend.py
-        - products/signals/backend/spend_billing.py
-        - products/signals/backend/quota.py
-        - products/signals/backend/daily_limit.py
-        - products/signals/backend/free_trial.py
-        - products/signals/backend/usage.py
-        - products/tasks/backend/facade/access.py
-        - products/access_control/backend/property_access_control.py
-        - products/access_control/backend/facade/user_access_control.py
-        - products/access_control/backend/facade/contracts.py
-        - 'products/access_control/backend/models/**'
-        - 'products/warehouse_sources/backend/models/**'
-        - ee/billing/billing_manager.py
-        - ee/billing/access_token.py
-        - ee/billing/grants.py
-        - ee/billing/quota_limiting.py
-        - ee/models/license.py
-        - posthog/interval_specs.py
-        - posthog/helpers/encrypted_fields.py
-        - posthog/plugins/plugin_server_api.py
-        - posthog/helpers/tiktoken_encoding.py
-        - posthog/event_usage.py
-        - posthog/errors.py
-        - posthog/schema.py
-        - posthog/sync.py
-        - 'posthog/slo/**'
-        - 'posthog/integrations/**'
-        - posthog/hogql_queries/utils/query_date_range.py
-        - 'posthog/hogql/**'
-        - 'posthog/clickhouse/**'
-        - 'common/hogvm/**'
     experimentsRecalculationWorker:
         - *sharedWorkerBase
         - products/experiments/backend/temporal/registry.py
@@ -2582,10 +2511,6 @@ images:
                 repository: posthog-temporal-workers/weekly-digest
                 filter: weeklyDigestWorker
                 bootstrapPolicyDigest: 7bf16001f592144e9e052102776f40f9819116587ff78553fc9faaa5f309ed8a
-            logs-alerting:
-                repository: posthog-temporal-workers/logs-alerting
-                filter: logsAlertingWorker
-                bootstrapPolicyDigest: 16fe52e0725770010af1c44f96e5a56ee915b4884b8fa4d9702b49b26b959fa5
             experiments-recalculation:
                 repository: posthog-temporal-workers/experiments-recalculation
                 filter: experimentsRecalculationWorker
