@@ -55,8 +55,8 @@ function notFound(response: ServerResponse): void {
     response.end()
 }
 
-function isPageRequest(request: IncomingMessage, pathname: string): boolean {
-    return request.method === 'GET' && !!request.headers.accept?.includes('text/html') && !extname(pathname)
+function isPageRequest(request: IncomingMessage): boolean {
+    return request.method === 'GET' && !!request.headers.accept?.includes('text/html')
 }
 
 export function mockAppPlugin(): Plugin {
@@ -94,7 +94,7 @@ export function mockAppPlugin(): Plugin {
                 if (MOUNTS.some(({ url }) => pathname.startsWith(url))) {
                     return notFound(response)
                 }
-                if (!isPageRequest(request, pathname)) {
+                if (!isPageRequest(request)) {
                     return next()
                 }
                 try {
@@ -112,7 +112,12 @@ export function mockAppPlugin(): Plugin {
                 const pathname = decodeURIComponent(new URL(request.url ?? '/', 'http://localhost').pathname)
                 const ext = extname(pathname)
                 const file = resolve(outDir, `.${pathname}`)
-                if (ext && ext !== '.html' && (!file.startsWith(outDir) || !existsSync(file))) {
+                if (
+                    ext &&
+                    ext !== '.html' &&
+                    !isPageRequest(request) &&
+                    (!file.startsWith(outDir) || !existsSync(file))
+                ) {
                     return notFound(response)
                 }
                 next()
