@@ -291,6 +291,8 @@ class TestFanOut:
         [
             # Render 400s /custom-domains for service types that can't have them (cron jobs, etc.).
             ("custom_domains_unsupported_service", "custom_domains", "customDomain", 400, "serviceId", "srv-2"),
+            # Render 400s /instances for service types with no running instances (cron jobs).
+            ("instances_unsupported_service", "instances", "instance", 400, "serviceId", "srv-2"),
             # Audit logs need a Pro workspace and an admin key: one ineligible workspace must not
             # fail the table for a key that spans several workspaces.
             ("audit_logs_bad_request", "audit_logs", "auditLog", 400, "ownerId", "tea-2"),

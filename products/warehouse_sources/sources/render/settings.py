@@ -245,6 +245,9 @@ RENDER_ENDPOINTS: dict[str, RenderEndpointConfig] = {
         parent="services",
         inject_parent_key="serviceId",
         paginated=False,
+        # Render 400s /instances for service types with no running instances (cron jobs run as
+        # discrete job executions, not instances). Skip those parents rather than failing the sync.
+        skip_parent_on_bad_request=True,
     ),
     "members": RenderEndpointConfig(
         name="members",
