@@ -718,6 +718,23 @@ export const ServiceAccountsPartialUpdateBody = /* @__PURE__ */ zod.object({
         .describe('Display name of the service account.'),
 })
 
+export const serviceAccountsApiKeysCreateBodyLabelMax = 40
+
+export const ServiceAccountsApiKeysCreateBody = /* @__PURE__ */ zod.object({
+    label: zod.string().max(serviceAccountsApiKeysCreateBodyLabelMax).describe('Name given to the API key.'),
+    scopes: zod.array(zod.string()).describe("API scopes granted to the key. Use '\*' for all scopes."),
+    scoped_teams: zod
+        .array(zod.number())
+        .optional()
+        .describe(
+            'Project IDs to restrict the key to within this organization. Empty means all projects the account can access.'
+        ),
+    expires_at: zod.iso
+        .datetime({ offset: true })
+        .nullish()
+        .describe('When the key stops working. Null means the key never expires.'),
+})
+
 /**
  * Create a new password for the sharing configuration.
  */

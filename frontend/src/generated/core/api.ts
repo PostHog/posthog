@@ -119,6 +119,8 @@ import type {
     SearchIntentRequestApi,
     SearchIntentResponseApi,
     ServiceAccountAPIKeyApi,
+    ServiceAccountAPIKeyCreateApi,
+    ServiceAccountAPIKeyCreatedApi,
     ServiceAccountApi,
     ServiceAccountWriteApi,
     ServiceAccountsListParams,
@@ -1622,6 +1624,24 @@ export const serviceAccountsApiKeysList = async (
     return apiMutator<ServiceAccountAPIKeyApi[]>(getServiceAccountsApiKeysListUrl(organizationId, id), {
         ...options,
         method: 'GET',
+    })
+}
+
+export const getServiceAccountsApiKeysCreateUrl = (organizationId: string, id: string) => {
+    return `/api/organizations/${organizationId}/service_accounts/${id}/api_keys/`
+}
+
+export const serviceAccountsApiKeysCreate = async (
+    organizationId: string,
+    id: string,
+    serviceAccountAPIKeyCreateApi: ServiceAccountAPIKeyCreateApi,
+    options?: RequestInit
+): Promise<ServiceAccountAPIKeyCreatedApi> => {
+    return apiMutator<ServiceAccountAPIKeyCreatedApi>(getServiceAccountsApiKeysCreateUrl(organizationId, id), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(serviceAccountAPIKeyCreateApi),
     })
 }
 

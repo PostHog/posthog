@@ -1,14 +1,22 @@
+from datetime import timedelta
+
 from posthog.test.base import APIBaseTest
 from unittest.mock import patch
 
+from django.test import override_settings
+from django.utils import timezone
+
 from parameterized import parameterized
 
-from posthog.models import Organization, OrganizationMembership, PersonalAPIKey, User
+from posthog.constants import AvailableFeature
+from posthog.models import Organization, OrganizationMembership, PersonalAPIKey, Team, User
 from posthog.models.file_system.file_system_shortcut import FileSystemShortcut
+from posthog.models.organization_ip_restrictions import OrganizationIPRestrictions
 from posthog.models.user import UserType
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.service_accounts.emails import generated_service_account_email
 
+from products.access_control.backend.models.access_control import AccessControl
 from products.access_control.backend.models.role import Role, RoleMembership
 
 
@@ -49,12 +57,25 @@ class TestServiceAccountAPI(APIBaseTest):
         assert second.json()["user"]["email"] != account.email
 
     @parameterized.expand([False, None])
-    def test_creation_flag_fails_closed(self, enabled) -> None:
+    def test_creation_flag_fails_closed(self, enabled: bool | None) -> None:
         self.flag.return_value = enabled
         count = User.objects.count()
         response = self.client.post(self.url, {"name": "Deploy bot"})
         assert response.status_code == 403
         assert User.objects.count() == count
+        key_count = PersonalAPIKey.objects.count()
+        assert (
+            self.client.post(
+                f"{self.url}{self.account.uuid}/api_keys/",
+                {
+                    "label": "Terraform",
+                    "scopes": ["insight:read"],
+                },
+                format="json",
+            ).status_code
+            == 403
+        )
+        assert PersonalAPIKey.objects.count() == key_count
         assert self.client.get(self.url).status_code == 200
         assert self.client.patch(f"{self.url}{self.account.uuid}/", {"name": "Renamed"}).status_code == 200
 
@@ -66,15 +87,16 @@ class TestServiceAccountAPI(APIBaseTest):
         assert self.client.patch(f"{self.url}{self.account.uuid}/", {"name": "Renamed"}).status_code == 200
         assert self.client.post(self.url, {"name": "New bot"}).status_code == 201
 
-    @parameterized.expand(["get", "post", "retrieve", "patch", "api_keys"])
-    def test_members_cannot_manage_accounts(self, method) -> None:
+    @parameterized.expand(["get", "post", "retrieve", "patch", "api_keys", "create_api_key"])
+    def test_members_cannot_manage_accounts(self, method: str) -> None:
         self.organization.memberships.filter(user=self.user).update(level=OrganizationMembership.Level.MEMBER)
         url = self.url if method in ("get", "post") else f"{self.url}{self.account.uuid}/"
-        if method == "api_keys":
+        if method in ("api_keys", "create_api_key"):
             url += "api_keys/"
-        response = getattr(self.client, "get" if method in ("retrieve", "api_keys") else method)(
-            url, {"name": "Changed"}
-        )
+        response = getattr(
+            self.client,
+            "get" if method in ("retrieve", "api_keys") else "post" if method == "create_api_key" else method,
+        )(url, {"label": "Test", "scopes": ["insight:read"]} if method == "create_api_key" else {"name": "Changed"})
         assert response.status_code == 403
         self.account.refresh_from_db()
         assert self.account.first_name == "Deploy"
@@ -94,18 +116,22 @@ class TestServiceAccountAPI(APIBaseTest):
             ("other_org", "patch"),
             ("human", "api_keys"),
             ("other_org", "api_keys"),
+            ("human", "create_api_key"),
+            ("other_org", "create_api_key"),
         ]
     )
-    def test_rejects_targets_outside_service_accounts_in_this_organization(self, target, method) -> None:
+    def test_rejects_targets_outside_service_accounts_in_this_organization(self, target: str, method: str) -> None:
         if target == "human":
             user = self.user
         else:
             other_org = Organization.objects.create(name="Other organization")
             user = User.objects.create_and_join(other_org, "other@example.com", None, type=UserType.SERVICE_ACCOUNT)
         url = f"{self.url}{user.uuid}/"
-        if method == "api_keys":
+        if method in ("api_keys", "create_api_key"):
             url += "api_keys/"
-        response = getattr(self.client, "get" if method == "api_keys" else method)(url, {"name": "Changed"})
+        response = getattr(
+            self.client, "get" if method == "api_keys" else "post" if method == "create_api_key" else method
+        )(url, {"label": "Test", "scopes": ["insight:read"]} if method == "create_api_key" else {"name": "Changed"})
         assert response.status_code == 404
         user.refresh_from_db()
         assert user.first_name != "Changed"
@@ -155,9 +181,11 @@ class TestServiceAccountAPI(APIBaseTest):
             ("get", "insight:read", 403),
             ("api_keys", "organization_member:read", 200),
             ("api_keys", "insight:read", 403),
+            ("create_api_key", "organization_member:write", 403),
+            ("create_api_key", "*", 403),
         ]
     )
-    def test_personal_api_key_scopes(self, method, scope, expected_status) -> None:
+    def test_personal_api_key_scopes(self, method: str, scope: str, expected_status: int) -> None:
         token = generate_random_token_personal()
         PersonalAPIKey.objects.create(
             user=self.user, label="Management", secure_value=hash_key_value(token), scopes=[scope]
@@ -165,9 +193,11 @@ class TestServiceAccountAPI(APIBaseTest):
         self.client.logout()
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
         url = f"{self.url}{self.account.uuid}/" if method == "patch" else self.url
-        if method == "api_keys":
+        if method in ("api_keys", "create_api_key"):
             url = f"{self.url}{self.account.uuid}/api_keys/"
-        response = getattr(self.client, "get" if method == "api_keys" else method)(url, {"name": "Renamed"})
+        response = getattr(
+            self.client, "get" if method == "api_keys" else "post" if method == "create_api_key" else method
+        )(url, {"label": "Test", "scopes": ["insight:read"]} if method == "create_api_key" else {"name": "Renamed"})
         assert response.status_code == expected_status, response.json()
 
     def test_token_cannot_manage_an_organization_outside_its_scope(self) -> None:
@@ -228,3 +258,140 @@ class TestServiceAccountAPI(APIBaseTest):
         }
         assert token not in response.content.decode()
         assert key.secure_value not in response.content.decode()
+
+    @parameterized.expand([False, True])
+    def test_create_api_key_belongs_to_account_and_reveals_secret_once(self, restricted: bool) -> None:
+        url = f"{self.url}{self.account.uuid}/api_keys/"
+        expires_at = (timezone.now() + timedelta(days=30)).isoformat()
+        response = self.client.post(
+            url,
+            {
+                "label": "Terraform",
+                "scopes": ["feature_flag:read"],
+                "scoped_teams": [self.team.id] if restricted else [],
+                "expires_at": expires_at,
+            },
+            format="json",
+        )
+        assert response.status_code == 201, response.json()
+        data = response.json()
+        key = PersonalAPIKey.objects.get(id=data["id"])
+        assert key.user_id == self.account.id
+        assert key.secure_value == hash_key_value(data["value"])
+        assert key.scoped_organizations == [str(self.organization.id)]
+        assert key.scoped_teams == ([self.team.id] if restricted else [])
+        assert key.expires_at is not None
+        listed = self.client.get(url).json()
+        assert listed == [{k: v for k, v in data.items() if k != "value"}]
+        assert data["value"] not in str(listed)
+        assert key.secure_value not in str(data)
+        self.client.logout()
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {data['value']}")
+        identity = self.client.get("/api/personal_api_keys/@current/")
+        assert identity.status_code == 200, identity.json()
+        assert identity.json()["user_id"] == self.account.id
+        assert self.client.get(f"/api/projects/{self.team.id}/feature_flags/").status_code == 200
+        assert self.client.post(f"/api/projects/{self.team.id}/feature_flags/", {"key": "denied"}).status_code == 403
+
+    @parameterized.expand(
+        [
+            ("empty_scopes", {"scopes": []}),
+            ("invalid_scope", {"scopes": ["made_up:write"]}),
+            ("owner_override", {"user_id": 123}),
+            ("organization_override", {"scoped_organizations": []}),
+            ("expired", {"expires_at": "2000-01-01T00:00:00Z"}),
+        ]
+    )
+    def test_create_api_key_rejects_invalid_grants(self, _name: str, invalid: dict[str, object]) -> None:
+        count = PersonalAPIKey.objects.count()
+        response = self.client.post(
+            f"{self.url}{self.account.uuid}/api_keys/",
+            {
+                "label": "Terraform",
+                "scopes": ["insight:read"],
+                **invalid,
+            },
+            format="json",
+        )
+        assert response.status_code == 400, response.json()
+        assert PersonalAPIKey.objects.count() == count
+
+    @parameterized.expand(["other_organization", "private_project", "missing_project"])
+    def test_create_api_key_rejects_projects_the_account_cannot_access(self, target: str) -> None:
+        if target == "other_organization":
+            other, _, team = Organization.objects.bootstrap(self.user, name="Other organization")
+            self.account.join(organization=other)
+            team_id = team.id
+        elif target == "private_project":
+            self.organization.available_product_features = [
+                {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+            ]
+            self.organization.save(update_fields=["available_product_features"])
+            team = Team.objects.create(organization=self.organization, name="Private")
+            AccessControl.objects.create(team=team, resource="project", resource_id=str(team.id), access_level="none")
+            team_id = team.id
+        else:
+            team_id = 2147483647
+        count = PersonalAPIKey.objects.count()
+        response = self.client.post(
+            f"{self.url}{self.account.uuid}/api_keys/",
+            {
+                "label": "Terraform",
+                "scopes": ["insight:read"],
+                "scoped_teams": [team_id],
+            },
+            format="json",
+        )
+        assert response.status_code == 400, response.json()
+        assert PersonalAPIKey.objects.count() == count
+
+    @parameterized.expand(["inactive", "limit"])
+    def test_create_api_key_rejects_inactive_or_full_account(self, condition: str) -> None:
+        if condition == "inactive":
+            self.account.is_active = False
+            self.account.save(update_fields=["is_active"])
+        else:
+            for i in range(10):
+                PersonalAPIKey.objects.create(user=self.account, label=f"Key {i}")
+        count = PersonalAPIKey.objects.count()
+        response = self.client.post(
+            f"{self.url}{self.account.uuid}/api_keys/",
+            {
+                "label": "Terraform",
+                "scopes": ["insight:read"],
+            },
+            format="json",
+        )
+        assert response.status_code == 400, response.json()
+        assert PersonalAPIKey.objects.count() == count
+
+    @parameterized.expand(["ip", "two_factor", "impersonation"])
+    @override_settings(IS_BEHIND_PROXY=False, TRUST_ALL_PROXIES=False)
+    def test_create_api_key_enforces_admin_session_policies(self, policy: str) -> None:
+        other, _, team = Organization.objects.bootstrap(self.user, name="Current organization")
+        self.user.current_organization = other
+        self.user.current_team = team
+        self.user.save(update_fields=["current_organization", "current_team"])
+        if policy == "ip":
+            OrganizationIPRestrictions.objects.create(
+                organization=self.organization, enabled=True, ip_restrictions=["203.0.113.0/24"]
+            )
+        elif policy == "two_factor":
+            self.organization.enforce_2fa = True
+            self.organization.save(update_fields=["enforce_2fa"])
+        else:
+            session = self.client.session
+            session["loginas_from_user"] = str(self.user.id)
+            session.save()
+        count = PersonalAPIKey.objects.count()
+        response = self.client.post(
+            f"{self.url}{self.account.uuid}/api_keys/",
+            {
+                "label": "Terraform",
+                "scopes": ["insight:read"],
+            },
+            format="json",
+            REMOTE_ADDR="198.51.100.7",
+        )
+        assert response.status_code == 403, response.json()
+        assert PersonalAPIKey.objects.count() == count

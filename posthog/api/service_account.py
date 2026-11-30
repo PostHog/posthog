@@ -1,21 +1,31 @@
+from datetime import datetime
 from typing import Any, cast
 from uuid import UUID
 
+from django.db import transaction
 from django.db.models import QuerySet
 
 from drf_spectacular.utils import extend_schema
+from loginas.utils import is_impersonated_session
 from rest_framework import mixins, serializers, status, viewsets
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.request import Request
 from rest_framework.response import Response
 
+from posthog.accessible_teams import AccessibleTeams, CredentialScopeDenied
 from posthog.api.mixins import ValidatedRequest, validated_request
+from posthog.api.personal_api_key import validate_future_expiry, validate_personal_api_key_scopes
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.shared import UserBasicSerializer
 from posthog.api.utils import action
-from posthog.models import OrganizationMembership, PersonalAPIKey, User
+from posthog.auth import SessionAuthentication
+from posthog.helpers.two_factor_session import enforce_credential_two_factor
+from posthog.ip_restrictions import enforce_credential_ip_restrictions
+from posthog.models import OrganizationMembership, PersonalAPIKey, Team, User
+from posthog.models.personal_api_key import max_personal_api_keys_for_user
 from posthog.models.utils import strict_fetch
 from posthog.permissions import OrganizationAdminReadPermissions, TimeSensitiveActionPermission
+from posthog.personal_api_key_minting import mint_personal_api_key
 from posthog.service_accounts import operations
 from posthog.utils import posthoganalytics
 
@@ -94,6 +104,43 @@ class ServiceAccountAPIKeySerializer(serializers.ModelSerializer):
         ]
 
 
+class ServiceAccountAPIKeyCreateSerializer(serializers.Serializer):
+    label = serializers.CharField(max_length=40, help_text="Name given to the API key.")
+    scopes = serializers.ListField(
+        child=serializers.CharField(),
+        allow_empty=False,
+        help_text="API scopes granted to the key. Use '*' for all scopes.",
+    )
+    scoped_teams = serializers.ListField(
+        child=serializers.IntegerField(),
+        required=False,
+        default=list,
+        help_text="Project IDs to restrict the key to within this organization. Empty means all projects the account can access.",
+    )
+    expires_at = serializers.DateTimeField(
+        required=False,
+        allow_null=True,
+        default=None,
+        help_text="When the key stops working. Null means the key never expires.",
+    )
+
+    def validate_expires_at(self, expires_at: datetime | None) -> datetime | None:
+        return validate_future_expiry(expires_at)
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        unknown_fields = set(self.initial_data) - self.fields.keys()
+        if unknown_fields:
+            raise serializers.ValidationError(dict.fromkeys(unknown_fields, "This field cannot be set."))
+        return attrs
+
+
+class ServiceAccountAPIKeyCreatedSerializer(ServiceAccountAPIKeySerializer):
+    value = serializers.CharField(read_only=True, help_text="Secret key value, returned only when the key is created.")
+
+    class Meta(ServiceAccountAPIKeySerializer.Meta):
+        fields = [*ServiceAccountAPIKeySerializer.Meta.fields, "value"]
+
+
 @extend_schema(extensions={"x-product": "core"})
 class ServiceAccountViewSet(
     TeamAndOrgViewSetMixin,
@@ -103,6 +150,7 @@ class ServiceAccountViewSet(
 ):
     scope_object = "organization_member"
     scope_object_read_actions = ["list", "retrieve", "api_keys"]
+    scope_object_write_actions = ["create", "partial_update", "create_api_key"]
     queryset = OrganizationMembership.objects.none()
     serializer_class = ServiceAccountSerializer
     permission_classes = [OrganizationAdminReadPermissions, TimeSensitiveActionPermission]
@@ -113,7 +161,10 @@ class ServiceAccountViewSet(
     time_sensitive_allow_actions = ["partial_update"]
 
     def safely_get_queryset(self, queryset: QuerySet) -> QuerySet:
-        return operations.service_accounts(self.organization)
+        queryset = operations.service_accounts(self.organization)
+        if self.action == "create_api_key":
+            queryset = queryset.select_for_update(of=("self", "user"), no_key=True)
+        return queryset
 
     @extend_schema(operation_id="service_accounts_api_keys_list", responses=ServiceAccountAPIKeySerializer(many=True))
     @action(methods=["GET"], detail=True, pagination_class=None)
@@ -122,8 +173,51 @@ class ServiceAccountViewSet(
         keys = strict_fetch(PersonalAPIKey.objects.filter(user_id=membership.user_id).order_by("-created_at", "id"))
         return Response(ServiceAccountAPIKeySerializer(keys, many=True).data)
 
-    @validated_request(ServiceAccountWriteSerializer, responses={201: ServiceAccountSerializer})
-    def create(self, request: ValidatedRequest, **kwargs) -> Response:
+    @api_keys.mapping.post
+    @validated_request(
+        ServiceAccountAPIKeyCreateSerializer,
+        responses={201: ServiceAccountAPIKeyCreatedSerializer},
+        operation_id="service_accounts_api_keys_create",
+    )
+    @transaction.atomic
+    def create_api_key(self, request: ValidatedRequest, **kwargs: Any) -> Response:
+        if not isinstance(request.successful_authenticator, SessionAuthentication) or is_impersonated_session(request):
+            raise PermissionDenied("Sign in with your own account to create API keys.")
+        self.check_creation_enabled(request)
+        membership = self.get_object()
+        owner = membership.user
+        if not owner.is_active:
+            raise serializers.ValidationError("Enable this service account before creating an API key.")
+        limit = max_personal_api_keys_for_user(owner)
+        if PersonalAPIKey.objects.filter(user=owner).count() >= limit:
+            raise serializers.ValidationError(f"This service account can have at most {limit} API keys.")
+
+        data = request.validated_data
+        organization_ids = [str(self.organization.id)]
+        team_ids = data["scoped_teams"]
+        validate_personal_api_key_scopes(data["scopes"], owner)
+        enforce_credential_ip_restrictions(request, organization_ids, team_ids)
+        enforce_credential_two_factor(request, organization_ids, team_ids)
+        if Team.objects.filter(organization=self.organization, pk__in=team_ids).count() != len(set(team_ids)):
+            raise serializers.ValidationError({"scoped_teams": "Select projects in this organization."})
+        try:
+            teams = AccessibleTeams.for_user(owner, team_ids) if team_ids else AccessibleTeams.all_for(owner)
+            minted = mint_personal_api_key(
+                owner,
+                label=data["label"],
+                scopes=data["scopes"],
+                teams=teams,
+                organization_ids=organization_ids,
+                expires_at=data["expires_at"],
+            )
+        except CredentialScopeDenied:
+            raise serializers.ValidationError(
+                {"scoped_teams": "The service account cannot access these projects."}
+            ) from None
+        result = {**ServiceAccountAPIKeySerializer(minted.key).data, "value": minted.value}
+        return Response(result, status=status.HTTP_201_CREATED)
+
+    def check_creation_enabled(self, request: Request) -> None:
         if not posthoganalytics.feature_enabled(
             "service-accounts",
             str(cast(User, request.user).distinct_id),
@@ -133,6 +227,10 @@ class ServiceAccountViewSet(
             send_feature_flag_events=False,
         ):
             raise PermissionDenied("Service account creation is not enabled for this organization.")
+
+    @validated_request(ServiceAccountWriteSerializer, responses={201: ServiceAccountSerializer})
+    def create(self, request: ValidatedRequest, **kwargs: Any) -> Response:
+        self.check_creation_enabled(request)
         membership = operations.create_service_account(self.organization, name=request.validated_data["name"])
         return Response(self.get_serializer(membership).data, status=status.HTTP_201_CREATED)
 
