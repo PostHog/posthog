@@ -75,6 +75,15 @@ _GATE_CASES = [
         view_sql="WITH base AS (SELECT event FROM events) SELECT event AS name FROM base",
         denied=False,
     ),
+    _GateCase(
+        name="cte_named_after_a_table_read_elsewhere",
+        view_sql=(
+            "SELECT events.event AS name FROM events "
+            "CROSS JOIN (WITH events AS (SELECT 1 AS x) SELECT x FROM events) AS dummy"
+        ),
+        denied=True,
+        joins=(("events", "posthog.trace_spans"),),
+    ),
     _GateCase(name="edited_after_build", view_sql="SELECT '' AS name", denied=True, edited_after_build=True),
     _GateCase(name="unedited_without_trace_read", view_sql="SELECT '' AS name", denied=False),
     _GateCase(name="trace_read_in_a_query_tag", view_sql=_TAG_TRACE_READ, denied=True),

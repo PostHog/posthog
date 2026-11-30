@@ -991,7 +991,14 @@ def _walk_virtual_fields(
         if _has_expanding_call(parsed):
             return None
         collector.visit(parsed)
-        read_names |= collector.table_names - collector.ctes
+        # CTE names are collected without their scope, so one named after a real table may hide a read of that
+        # table elsewhere in the query. Only a name nothing else answers to is dropped.
+        pure_ctes = {
+            name
+            for name in collector.ctes
+            if name not in _builtin_table_paths() and name not in catalog.view_queries and not catalog.has_table({name})
+        }
+        read_names |= collector.table_names - pure_ctes
     if catalog.virtual_fields.graph is None:
         catalog.virtual_fields.graph = _load_virtual_field_graph(team)
     graph = catalog.virtual_fields.graph
