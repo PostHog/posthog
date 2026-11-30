@@ -19,7 +19,8 @@ import {
     Skeleton,
 } from '@posthog/quill'
 
-import { AnalyticsSearchInput } from './AnalyticsSearchInput'
+import { QuillSearchInput } from 'lib/components/QuillSearchInput'
+
 import { analyticsShareLogic } from './analyticsShareLogic'
 import { ShareToSpaceBreadcrumbs } from './ShareToSpaceBreadcrumbs'
 import { ShareToSpaceDialogRow } from './ShareToSpaceDialogRow'
@@ -55,7 +56,7 @@ export function ShareToSpaceDialog(): JSX.Element {
                     <DialogDescription className="sr-only">
                         {target ? `Pick a collection or folder for "${target.name}".` : ''}
                     </DialogDescription>
-                    <AnalyticsSearchInput
+                    <QuillSearchInput
                         value={pickerSearch}
                         onChange={setPickerSearch}
                         label="Search collections and folders"

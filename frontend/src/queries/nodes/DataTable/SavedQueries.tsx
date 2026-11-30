@@ -1,7 +1,18 @@
 import { deepEqual as equal } from 'fast-equals'
 import { useValues } from 'kea'
 
+import { IconChevronDown } from '@posthog/icons'
+import {
+    Button,
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuRadioGroup,
+    DropdownMenuRadioItem,
+    DropdownMenuTrigger,
+} from '@posthog/quill'
+
 import { LemonButton, LemonButtonWithDropdown } from 'lib/lemon-ui/LemonButton'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { teamLogic } from 'scenes/teamLogic'
 
 import { getEventsQueriesForTeam } from '~/queries/nodes/DataTable/defaultEventsQuery'
@@ -14,6 +25,7 @@ interface SavedQueriesProps {
 
 export function SavedQueries({ query, setQuery }: SavedQueriesProps): JSX.Element | null {
     const { currentTeam } = useValues(teamLogic)
+    const quillSurface = useQuillSurface()
 
     if (!setQuery || !currentTeam) {
         return null
@@ -36,6 +48,44 @@ export function SavedQueries({ query, setQuery }: SavedQueriesProps): JSX.Elemen
         selectedTitle = 'Custom query'
     }
 
+    const applyQuery = (eventsQuery: EventsQuery): void =>
+        setQuery({
+            ...query,
+            source: filterTestAccounts !== undefined ? { ...eventsQuery, filterTestAccounts } : eventsQuery,
+        })
+
+    if (quillSurface) {
+        return (
+            <DropdownMenu>
+                <DropdownMenuTrigger
+                    render={
+                        <Button variant="outline">
+                            {selectedTitle}
+                            <IconChevronDown />
+                        </Button>
+                    }
+                />
+                <DropdownMenuContent align="start">
+                    <DropdownMenuRadioGroup
+                        value={selectedTitle}
+                        onValueChange={(title) => {
+                            const eventsQuery = eventsQueries[title as string]
+                            if (eventsQuery) {
+                                applyQuery(eventsQuery)
+                            }
+                        }}
+                    >
+                        {Object.keys(eventsQueries).map((title) => (
+                            <DropdownMenuRadioItem key={title} value={title}>
+                                {title}
+                            </DropdownMenuRadioItem>
+                        ))}
+                    </DropdownMenuRadioGroup>
+                </DropdownMenuContent>
+            </DropdownMenu>
+        )
+    }
+
     return (
         <LemonButtonWithDropdown
             dropdown={{
@@ -45,15 +95,7 @@ export function SavedQueries({ query, setQuery }: SavedQueriesProps): JSX.Elemen
                         key={title}
                         fullWidth
                         active={title === selectedTitle}
-                        onClick={() =>
-                            setQuery?.({
-                                ...query,
-                                source:
-                                    filterTestAccounts !== undefined
-                                        ? { ...eventsQuery, filterTestAccounts }
-                                        : eventsQuery,
-                            })
-                        }
+                        onClick={() => applyQuery(eventsQuery)}
                     >
                         {title}
                     </LemonButton>

@@ -14,9 +14,9 @@ import {
     TooltipTrigger,
 } from '@posthog/quill'
 
+import { QuillSearchInput } from 'lib/components/QuillSearchInput'
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { lazyWithRetry } from 'lib/utils/retryImport'
-import { AnalyticsSearchInput } from 'scenes/analytics/AnalyticsSearchInput'
 import { teamLogic } from 'scenes/teamLogic'
 import { TileId } from 'scenes/web-analytics/common'
 import { WebTileHeader } from 'scenes/web-analytics/WebTileHeader'
@@ -224,7 +224,7 @@ export const MarketingAnalyticsTable = ({
                 }}
             />,
             todayRailNav ? (
-                <AnalyticsSearchInput
+                <QuillSearchInput
                     key="search"
                     value={searchTerm}
                     onChange={setSearchTerm}

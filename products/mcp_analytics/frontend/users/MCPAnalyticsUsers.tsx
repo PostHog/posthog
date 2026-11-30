@@ -5,9 +5,9 @@ import { useEffect, useState } from 'react'
 import { LemonBanner, LemonButton } from '@posthog/lemon-ui'
 import { Button, Card, DataTable, type DataTableProps } from '@posthog/quill'
 
+import { QuillSearchInput } from 'lib/components/QuillSearchInput'
 import { TZLabel } from 'lib/components/TZLabel'
 import { formatPercentage } from 'lib/utils/numbers'
-import { AnalyticsSearchInput } from 'scenes/analytics/AnalyticsSearchInput'
 import { urls } from 'scenes/urls'
 
 import { PersonDisplay } from 'products/persons/frontend/components/PersonDisplay'
@@ -197,7 +197,7 @@ export function MCPAnalyticsUsers(): JSX.Element {
                 hasPageFilters={!!search}
                 onClearPageFilters={() => setSearch('')}
             >
-                <AnalyticsSearchInput
+                <QuillSearchInput
                     value={search}
                     onChange={setSearch}
                     label="Search users"

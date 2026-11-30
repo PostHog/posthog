@@ -21,6 +21,7 @@ import {
 } from '@posthog/quill'
 
 import { NotFound } from 'lib/components/NotFound'
+import { QuillSearchInput } from 'lib/components/QuillSearchInput'
 import { dayjs } from 'lib/dayjs'
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
@@ -36,7 +37,6 @@ import { todayAnalyticsLogic } from 'products/today/frontend/analytics/todayAnal
 import { TodayAnalyticsNewFolderDialog } from 'products/today/frontend/analytics/TodayAnalyticsNewFolderDialog'
 
 import { AnalyticsCreateModals } from './AnalyticsCreateModals'
-import { AnalyticsSearchInput } from './AnalyticsSearchInput'
 import { AnalyticsSpaceGlyph } from './AnalyticsSpaceGlyph'
 import { AnalyticsSpace, analyticsSpacesLogic } from './analyticsSpacesLogic'
 import { AnalyticsTypeIcon } from './AnalyticsTypeIcon'
@@ -176,7 +176,7 @@ function AnalyticsSpacesContent(): JSX.Element {
                     </Empty>
                 ) : (
                     <>
-                        <AnalyticsSearchInput
+                        <QuillSearchInput
                             value={search}
                             onChange={setSearch}
                             label="Search collections"

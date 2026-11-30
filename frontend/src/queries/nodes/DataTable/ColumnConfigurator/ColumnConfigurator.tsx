@@ -8,6 +8,7 @@ import { BindLogic, useActions, useValues } from 'kea'
 import { useState } from 'react'
 
 import { IconPencil, IconX } from '@posthog/icons'
+import { Button } from '@posthog/quill'
 
 import { AutoSizer } from 'lib/components/AutoSizer'
 import { PropertyFilterIcon } from 'lib/components/PropertyFilters/components/PropertyFilterIcon'
@@ -21,6 +22,7 @@ import { LemonButton } from 'lib/lemon-ui/LemonButton'
 import { LemonCheckbox } from 'lib/lemon-ui/LemonCheckbox'
 import { LemonModal } from 'lib/lemon-ui/LemonModal'
 import { Tooltip } from 'lib/lemon-ui/Tooltip'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 
 import { dataTableLogic } from '~/queries/nodes/DataTable/dataTableLogic'
 import { isActorsQuery } from '~/queries/schema/node-guards'
@@ -103,18 +105,26 @@ export function ColumnConfigurator({ query, setQuery }: ColumnConfiguratorProps)
         showTableViews: query.showTableViews,
     }
     const { showModal } = useActions(columnConfiguratorLogic(columnConfiguratorLogicProps))
+    const quillSurface = useQuillSurface()
 
     return (
         <BindLogic logic={columnConfiguratorLogic} props={columnConfiguratorLogicProps}>
-            <LemonButton
-                type="secondary"
-                data-attr="events-table-column-selector"
-                icon={<IconTuning />}
-                onClick={showModal}
-                size="small"
-            >
-                Configure columns
-            </LemonButton>
+            {quillSurface ? (
+                <Button variant="outline" data-attr="events-table-column-selector" onClick={showModal}>
+                    <IconTuning />
+                    Configure columns
+                </Button>
+            ) : (
+                <LemonButton
+                    type="secondary"
+                    data-attr="events-table-column-selector"
+                    icon={<IconTuning />}
+                    onClick={showModal}
+                    size="small"
+                >
+                    Configure columns
+                </LemonButton>
+            )}
             <ColumnConfiguratorModal query={query} setQuery={setQuery} />
         </BindLogic>
     )

@@ -3,8 +3,8 @@ import { useRef } from 'react'
 import { IconSearch, IconX } from '@posthog/icons'
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput, InputGroupText } from '@posthog/quill'
 
-/** The search field of the Analytics pages, with a clear button once there is text, like the chat search. */
-export function AnalyticsSearchInput({
+/** A quill search field, with a clear button once there is text, like the chat search. */
+export function QuillSearchInput({
     value,
     onChange,
     label,
@@ -12,6 +12,7 @@ export function AnalyticsSearchInput({
     dataAttr,
     className = 'w-56 max-w-full',
     autoFocus,
+    disabledReason,
 }: {
     value: string
     onChange: (value: string) => void
@@ -20,6 +21,7 @@ export function AnalyticsSearchInput({
     dataAttr: string
     className?: string
     autoFocus?: boolean
+    disabledReason?: string
 }): JSX.Element {
     const inputRef = useRef<HTMLInputElement>(null)
     // The clear button unmounts once the field empties, which would drop focus to the page mid-search.
@@ -38,6 +40,7 @@ export function AnalyticsSearchInput({
                 ref={inputRef}
                 type="search"
                 autoFocus={autoFocus}
+                disabledReason={disabledReason}
                 aria-label={label}
                 placeholder={placeholder}
                 value={value}

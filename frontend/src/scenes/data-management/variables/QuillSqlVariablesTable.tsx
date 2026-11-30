@@ -26,9 +26,9 @@ import {
     TooltipTrigger,
 } from '@posthog/quill'
 
+import { QuillSearchInput } from 'lib/components/QuillSearchInput'
 import { QuillTableSkeleton } from 'lib/components/QuillTableSkeleton/QuillTableSkeleton'
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
-import { AnalyticsSearchInput } from 'scenes/analytics/AnalyticsSearchInput'
 import { urls } from 'scenes/urls'
 
 import { Variable } from '~/queries/nodes/DataVisualization/types'
@@ -202,7 +202,7 @@ export function QuillSqlVariablesTable(): JSX.Element {
 
     return (
         <div className="flex flex-col gap-2">
-            <AnalyticsSearchInput
+            <QuillSearchInput
                 value={searchTerm}
                 onChange={setSearchTerm}
                 label="Search variables"

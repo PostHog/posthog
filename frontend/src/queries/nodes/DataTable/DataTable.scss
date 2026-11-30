@@ -38,6 +38,16 @@
         background-color: var(--color-bg-primary);
     }
 
+    // Links in cells keep the text color, as in the Lemon table, so a column of links does not read as a wall of accent.
+    &.DataTable--quill a.Link {
+        color: var(--foreground);
+        text-decoration: none;
+
+        &:hover {
+            text-decoration: underline;
+        }
+    }
+
     @keyframes DataTable__highlight {
         0% {
             background-color: var(--mark);

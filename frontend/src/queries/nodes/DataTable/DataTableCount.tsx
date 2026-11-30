@@ -1,5 +1,8 @@
 import { useValues } from 'kea'
 
+import { Text } from '@posthog/quill'
+
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { pluralize } from 'lib/utils/strings'
 
 import { dataNodeLogic } from '~/queries/nodes/DataNode/dataNodeLogic'
@@ -9,11 +12,18 @@ import { isEventsQuery, isGroupsQuery, isSessionsQuery } from '~/queries/utils'
 export function DataTableCount({ nouns }: { nouns?: [string, string] }): JSX.Element | null {
     const { totalCount, totalCountLoading, filteredCount, filteredCountLoading, hasActiveFilters, query } =
         useValues(dataNodeLogic)
+    const quillSurface = useQuillSurface()
 
     const loading = totalCountLoading || filteredCountLoading
 
     if (loading) {
-        return <span className="text-muted-alt text-xs">Loading count...</span>
+        return quillSurface ? (
+            <Text size="xs" variant="muted">
+                Loading count…
+            </Text>
+        ) : (
+            <span className="text-muted-alt text-xs">Loading count...</span>
+        )
     }
 
     if (totalCount === null) {
@@ -27,7 +37,13 @@ export function DataTableCount({ nouns }: { nouns?: [string, string] }): JSX.Ele
         ? `${pluralize(displayFilteredCount, entityType.singular, entityType.plural)} matched out of ${totalCount.toLocaleString()}`
         : `Total count: ${pluralize(totalCount, entityType.singular, entityType.plural)}`
 
-    return <span className="text-small">{text}</span>
+    return quillSurface ? (
+        <Text size="xs" variant="muted">
+            {text}
+        </Text>
+    ) : (
+        <span className="text-small">{text}</span>
+    )
 }
 
 function getEntityType(query: any): { singular: string; plural: string } {

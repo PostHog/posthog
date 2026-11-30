@@ -3,21 +3,27 @@ import React from 'react'
 
 import { IconLlmAnalytics, IconWarning } from '@posthog/icons'
 
-import { hiddenEventNames } from 'lib/components/TaxonomicFilter/utils/hiddenEvents'
 import ViewRecordingButton, { RecordingPlayerType } from 'lib/components/ViewRecordingButton/ViewRecordingButton'
 import { IconLink } from 'lib/lemon-ui/icons'
 import { LemonButton } from 'lib/lemon-ui/LemonButton'
 import { More } from 'lib/lemon-ui/LemonButton/More'
-import { copyToClipboard } from 'lib/utils/copyToClipboard'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { getCurrentTeamId } from 'lib/utils/getAppContext'
 import { insightUrlForEvent } from 'scenes/insights/utils'
 import { ArchiveSurveyButton } from 'scenes/surveys/components/ArchiveSurveyButton'
 import { isSurveyResponseEvent } from 'scenes/surveys/utils'
 import { teamLogic } from 'scenes/teamLogic'
-import { urls } from 'scenes/urls'
 
-import { saveActionFromEvent } from '~/models/saveAsActionDialog'
 import { EventType } from '~/types'
+
+import {
+    copyEventLink,
+    createActionDisabledReason,
+    createActionFromEvent,
+    errorTrackingIssueUrlForEvent,
+    llmTraceUrlForEvent,
+} from './eventRowActionTargets'
+import { QuillEventRowActions } from './QuillEventRowActions'
 
 export function EventRowActions({
     event,
@@ -26,6 +32,12 @@ export function EventRowActions({
     event: EventType
     hideRecordingButton?: boolean
 }): JSX.Element {
+    const quillSurface = useQuillSurface()
+
+    if (quillSurface) {
+        return <QuillEventRowActions event={event} hideRecordingButton={hideRecordingButton} />
+    }
+
     return (
         <div className="flex items-center justify-end gap-1">
             {!hideRecordingButton && (
@@ -48,20 +60,16 @@ export function EventRowActions({
 
 function EventRowActionsDropdown({ event }: { event: EventType }): JSX.Element {
     const insightUrl = insightUrlForEvent(event)
+    const issueUrl = errorTrackingIssueUrlForEvent(event)
+    const traceUrl = llmTraceUrlForEvent(event)
     const { currentTeam } = useValues(teamLogic)
 
     return (
         <>
             {getCurrentTeamId() && (
                 <LemonButton
-                    onClick={() =>
-                        saveActionFromEvent(event, teamLogic.findMounted()?.values.currentTeam?.data_attributes || [])
-                    }
-                    disabledReason={
-                        hiddenEventNames(currentTeam?.flag_evaluations_mode).includes(event.event)
-                            ? 'PostHog still collects this event, but its data is moving, so a new action on it would stop working.'
-                            : undefined
-                    }
+                    onClick={() => createActionFromEvent(event)}
+                    disabledReason={createActionDisabledReason(event, currentTeam?.flag_evaluations_mode)}
                     fullWidth
                     data-attr="events-table-create-action"
                 >
@@ -72,30 +80,17 @@ function EventRowActionsDropdown({ event }: { event: EventType }): JSX.Element {
                 <ArchiveSurveyButton surveyId={event.properties.$survey_id} responseUuid={event.uuid} />
             ) : null}
             {event.uuid && event.timestamp && <EventCopyLinkButton event={event} />}
-            {event.event === '$exception' && '$exception_issue_id' in event.properties ? (
-                <LemonButton
-                    fullWidth
-                    sideIcon={<IconWarning />}
-                    data-attr="events-table-issue-link"
-                    to={urls.errorTrackingIssue(event.properties.$exception_issue_id, {
-                        fingerprint: event.properties.$exception_fingerprint,
-                        timestamp: event.timestamp,
-                    })}
-                >
+            {issueUrl ? (
+                <LemonButton fullWidth sideIcon={<IconWarning />} data-attr="events-table-issue-link" to={issueUrl}>
                     Visit issue
                 </LemonButton>
             ) : null}
-            {'$ai_trace_id' in event.properties ? (
+            {traceUrl ? (
                 <LemonButton
                     fullWidth
                     sideIcon={<IconLlmAnalytics />}
                     data-attr="events-table-trace-link"
-                    to={urls.aiObservabilityTrace(
-                        event.properties.$ai_trace_id,
-                        event.event === '$ai_trace'
-                            ? { event: event.id, exception_ts: event.timestamp }
-                            : { event: event.id }
-                    )}
+                    to={traceUrl}
                 >
                     View LLM trace
                 </LemonButton>
@@ -119,12 +114,7 @@ export const EventCopyLinkButton = React.forwardRef<
             fullWidth
             sideIcon={<IconLink />}
             data-attr="events-table-event-link"
-            onClick={() =>
-                void copyToClipboard(
-                    urls.absolute(urls.currentProject(urls.event(String(event.uuid), event.timestamp, event.event))),
-                    'link to event'
-                )
-            }
+            onClick={() => copyEventLink(event)}
         >
             Copy link to event
         </LemonButton>

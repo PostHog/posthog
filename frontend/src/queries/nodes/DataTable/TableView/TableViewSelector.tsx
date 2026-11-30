@@ -14,9 +14,12 @@ import {
 } from '@posthog/lemon-ui'
 
 import { LemonField } from 'lib/lemon-ui/LemonField'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 
 import { ColumnConfigurationApi } from 'products/product_analytics/frontend/generated/api.schemas'
 
+import { promptToRenameView } from './promptToRenameView'
+import { QuillTableViewControls } from './QuillTableViewControls'
 import { TableViewSupportedQueryType, tableViewLogic } from './tableViewLogic'
 
 export interface TableViewSelectorProps {
@@ -30,6 +33,17 @@ export function TableViewSelector({ contextKey, query, setQuery }: TableViewSele
     const logic = tableViewLogic(tableViewLogicProps)
     const { views, currentView, hasUnsavedChanges, viewsLoading, canEditCurrentView, user } = useValues(logic)
     const { applyView, updateView, setShowDeleteConfirm, setIsCreating } = useActions(logic)
+    const quillSurface = useQuillSurface()
+
+    if (quillSurface) {
+        return (
+            <BindLogic logic={tableViewLogic} props={tableViewLogicProps}>
+                <QuillTableViewControls />
+                <CreateViewModal />
+                <DeleteConfirmationModal />
+            </BindLogic>
+        )
+    }
 
     const menuItems: LemonMenuItems = [
         {
@@ -50,12 +64,7 @@ export function TableViewSelector({ contextKey, query, setQuery }: TableViewSele
                                         <LemonButton
                                             size="small"
                                             fullWidth
-                                            onClick={() => {
-                                                const newName = prompt('Rename view', view.name)
-                                                if (newName && newName !== view.name) {
-                                                    updateView(view.id, { name: newName })
-                                                }
-                                            }}
+                                            onClick={() => promptToRenameView(view, updateView)}
                                         >
                                             Rename
                                         </LemonButton>

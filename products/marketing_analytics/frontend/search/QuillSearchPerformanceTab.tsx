@@ -17,8 +17,8 @@ import {
     ToggleGroupItem,
 } from '@posthog/quill'
 
+import { QuillSearchInput } from 'lib/components/QuillSearchInput'
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
-import { AnalyticsSearchInput } from 'scenes/analytics/AnalyticsSearchInput'
 import { urls } from 'scenes/urls'
 import { QuillOptionSelect } from 'scenes/web-analytics/tabs/marketing-analytics/frontend/components/common/QuillOptionSelect'
 
@@ -146,7 +146,7 @@ export function QuillSearchPerformanceTab({
                         <div className="flex flex-col gap-2">
                             <div className="flex flex-wrap items-center gap-2">
                                 {readySources.length > 0 && (
-                                    <AnalyticsSearchInput
+                                    <QuillSearchInput
                                         value={search}
                                         onChange={setSearch}
                                         label={searchPlaceholder}

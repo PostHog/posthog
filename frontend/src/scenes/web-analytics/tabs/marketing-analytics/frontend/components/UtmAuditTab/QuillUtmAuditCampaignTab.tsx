@@ -17,8 +17,8 @@ import {
     cn,
 } from '@posthog/quill'
 
+import { QuillSearchInput } from 'lib/components/QuillSearchInput'
 import { IconLink } from 'lib/lemon-ui/icons'
-import { AnalyticsSearchInput } from 'scenes/analytics/AnalyticsSearchInput'
 
 import { CurrencyCode } from '~/queries/schema/schema-general'
 
@@ -182,7 +182,7 @@ export function QuillUtmAuditCampaignTab({
                         <Heading size="sm" render={<h4 className="m-0" />}>
                             Ad platform campaigns
                         </Heading>
-                        <AnalyticsSearchInput
+                        <QuillSearchInput
                             value={campaignSearch}
                             onChange={onCampaignSearchChange}
                             label="Search ad platform campaigns"
@@ -224,7 +224,7 @@ export function QuillUtmAuditCampaignTab({
                         <Heading size="sm" render={<h4 className="m-0" />}>
                             UTM campaigns
                         </Heading>
-                        <AnalyticsSearchInput
+                        <QuillSearchInput
                             value={utmSearch}
                             onChange={onUtmSearchChange}
                             label="Search UTM campaigns"

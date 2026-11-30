@@ -98,7 +98,6 @@ export function QuillDataTableView({
     const rowCount = rows.length
     // Only the first pinned column freezes: quill pins one column per side, and a second would cover the first.
     const pinnedColumn = pinnedColumns?.[0]
-    const expandColumnKey = columns.find((column) => column.title !== '' && column.width !== 0)?.dataIndex
 
     const quillColumns = useMemo<ColumnDef<DataTableRow>[]>(() => {
         const definitions: ColumnDef<DataTableRow>[] = columns.map((column) => {
@@ -126,7 +125,6 @@ export function QuillDataTableView({
                 },
                 meta: {
                     align: column.align,
-                    expand: column.dataIndex === expandColumnKey,
                     sticky: pinnedColumn !== undefined && key === pinnedColumn ? 'left' : undefined,
                     headerActions: column.menu ? (
                         <QuillDataTableColumnMenu
@@ -149,7 +147,7 @@ export function QuillDataTableView({
             })
         }
         return definitions
-    }, [columns, rowActions, rowCount, pinnedColumn, expandColumnKey, groupTypes, metadataSource])
+    }, [columns, rowActions, rowCount, pinnedColumn, groupTypes, metadataSource])
 
     const quillSorting = useMemo<SortingState>(
         () => (sorting ? [{ id: sorting.columnKey, desc: sorting.order === -1 }] : []),
@@ -196,7 +194,8 @@ export function QuillDataTableView({
             columns={quillColumns}
             data={rows}
             size="sm"
-            fullWidth={expandColumnKey !== undefined}
+            // No column expands, so the spare width spreads across the columns, as in the Lemon table.
+            fullWidth
             stickyHeader={stickyHeader}
             className={allowContentScroll ? 'h-full' : undefined}
             getRowId={(_, index) => String(index)}
@@ -246,7 +245,10 @@ export function QuillDataTableView({
             {showResultsTable ? (
                 <div
                     data-attr={dataAttr}
-                    className={cn('DataTable relative', allowContentScroll && 'min-h-0 flex-1 overflow-hidden')}
+                    className={cn(
+                        'DataTable DataTable--quill relative',
+                        allowContentScroll && 'min-h-0 flex-1 overflow-hidden'
+                    )}
                 >
                     {badge}
                     {embedded ? (

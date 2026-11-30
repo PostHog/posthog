@@ -1,7 +1,9 @@
 import { IconInfo } from '@posthog/icons'
 
+import { QuillSearchInput } from 'lib/components/QuillSearchInput'
 import { LemonInput } from 'lib/lemon-ui/LemonInput/LemonInput'
 import { Tooltip } from 'lib/lemon-ui/Tooltip'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 
 import { useDebouncedQuery } from '~/queries/hooks/useDebouncedQuery'
 import { GroupsQuery } from '~/queries/schema/schema-general'
@@ -19,6 +21,22 @@ export function GroupsSearch({ query, setQuery, groupTypeLabel = 'groups' }: Gro
         (query) => query.search || '',
         (query, value) => ({ ...query, search: value })
     )
+    const quillSurface = useQuillSurface()
+
+    if (quillSurface) {
+        // The hint the Lemon field shows in a tooltip becomes the field's accessible name.
+        return (
+            <QuillSearchInput
+                value={value}
+                onChange={onChange}
+                label="Search by name or identifier"
+                placeholder={`Search for ${groupTypeLabel}`}
+                dataAttr="groups-search"
+                className="w-64 max-w-full"
+                disabledReason={setQuery ? undefined : 'This list is read-only here.'}
+            />
+        )
+    }
 
     return (
         <div className="flex items-center gap-2">

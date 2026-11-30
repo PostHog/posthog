@@ -13,8 +13,8 @@ import {
     cn,
 } from '@posthog/quill'
 
+import { QuillSearchInput } from 'lib/components/QuillSearchInput'
 import { IconLink } from 'lib/lemon-ui/icons'
-import { AnalyticsSearchInput } from 'scenes/analytics/AnalyticsSearchInput'
 
 import type { AggregatedUtmSource } from '../../logic/utmAuditLogic'
 import { QuillTableLoadingRows } from '../common/QuillTableLoadingRows'
@@ -92,7 +92,7 @@ export function QuillUtmAuditSourceTab({
                 <Heading size="sm" render={<h4 className="m-0" />}>
                     UTM sources
                 </Heading>
-                <AnalyticsSearchInput
+                <QuillSearchInput
                     value={utmSearch}
                     onChange={onUtmSearchChange}
                     label="Search UTM sources"

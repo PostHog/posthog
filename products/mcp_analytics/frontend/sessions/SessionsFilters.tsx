@@ -1,6 +1,6 @@
 import { useActions, useValues } from 'kea'
 
-import { AnalyticsSearchInput } from 'scenes/analytics/AnalyticsSearchInput'
+import { QuillSearchInput } from 'lib/components/QuillSearchInput'
 
 import { McpDateFilter } from '../components/McpDateFilter'
 import { McpSharedFilters } from '../components/McpSharedFilters'
@@ -19,7 +19,7 @@ export function SessionsFilters(): JSX.Element {
             hasPageFilters={!!filters.search}
             onClearPageFilters={() => setFilters(DEFAULT_SESSIONS_FILTERS)}
         >
-            <AnalyticsSearchInput
+            <QuillSearchInput
                 value={filters.search}
                 onChange={(search) => setFilters({ search })}
                 label="Search sessions"

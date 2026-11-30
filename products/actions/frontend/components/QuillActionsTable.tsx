@@ -19,13 +19,13 @@ import {
     cn,
 } from '@posthog/quill'
 
+import { QuillSearchInput } from 'lib/components/QuillSearchInput'
 import { QuillTablePagination } from 'lib/components/QuillTablePagination/QuillTablePagination'
 import { QuillTableSkeleton } from 'lib/components/QuillTableSkeleton/QuillTableSkeleton'
 import { QuillTagsCell } from 'lib/components/QuillTagsCell/QuillTagsCell'
 import { TZLabel } from 'lib/components/TZLabel'
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
 import { AnalyticsOwner } from 'scenes/analytics/AnalyticsOwner'
-import { AnalyticsSearchInput } from 'scenes/analytics/AnalyticsSearchInput'
 import { projectLogic } from 'scenes/projectLogic'
 import { urls } from 'scenes/urls'
 
@@ -263,7 +263,7 @@ export function QuillActionsTable(): JSX.Element {
     return (
         <div className="flex flex-col gap-2" data-attr="manage-events-table">
             <div className="flex flex-wrap items-center gap-2">
-                <AnalyticsSearchInput
+                <QuillSearchInput
                     value={searchTerm}
                     onChange={setSearchTerm}
                     label="Search for actions"

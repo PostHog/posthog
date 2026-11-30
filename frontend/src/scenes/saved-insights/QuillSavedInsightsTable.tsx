@@ -5,12 +5,12 @@ import { useMemo } from 'react'
 import { IconCheck, IconPlus } from '@posthog/icons'
 import { Button, Card, DataTable, Text, cn } from '@posthog/quill'
 
+import { QuillSearchInput } from 'lib/components/QuillSearchInput'
 import { QuillTablePagination } from 'lib/components/QuillTablePagination/QuillTablePagination'
 import { QuillTableSkeleton } from 'lib/components/QuillTableSkeleton/QuillTableSkeleton'
 import { QuillTagsCell } from 'lib/components/QuillTagsCell/QuillTagsCell'
 import { TZLabel } from 'lib/components/TZLabel'
 import { AnalyticsOwner } from 'scenes/analytics/AnalyticsOwner'
-import { AnalyticsSearchInput } from 'scenes/analytics/AnalyticsSearchInput'
 import { useSummarizeInsight } from 'scenes/insights/summarizeInsight'
 
 import { InsightModel } from '~/types'
@@ -196,7 +196,7 @@ export function QuillSavedInsightsTable({
     return (
         <div className="flex flex-col gap-2">
             <div className="flex items-center gap-2">
-                <AnalyticsSearchInput
+                <QuillSearchInput
                     value={filters.search || ''}
                     onChange={(search) => setModalFilters({ search })}
                     label="Search for insights"

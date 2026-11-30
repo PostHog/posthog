@@ -1,12 +1,14 @@
 import { useState } from 'react'
 
-import { IconPlusSmall, IconX } from '@posthog/icons'
+import { IconPlus, IconPlusSmall, IconX } from '@posthog/icons'
 import { LemonButton } from '@posthog/lemon-ui'
 
 import { PropertyKeyInfo } from 'lib/components/PropertyKeyInfo'
 import { TaxonomicFilter } from 'lib/components/TaxonomicFilter/TaxonomicFilter'
 import { TaxonomicFilterGroupType } from 'lib/components/TaxonomicFilter/types'
+import { TaxonomicPopover } from 'lib/components/TaxonomicPopover/TaxonomicPopover'
 import { Popover } from 'lib/lemon-ui/Popover'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 
 import { EventsQuery } from '~/queries/schema/schema-general'
 
@@ -20,6 +22,7 @@ interface EventsFilterProps {
 export function EventsFilter({ query, setQuery, includeHiddenEvents }: EventsFilterProps): JSX.Element {
     const events = query.events || []
     const [adding, setAdding] = useState(false)
+    const quillSurface = useQuillSurface()
 
     const handleAddEvent = (value: string): void => {
         if (value && !events.includes(value)) {
@@ -44,6 +47,50 @@ export function EventsFilter({ query, setQuery, includeHiddenEvents }: EventsFil
                 setQuery?.({ ...query, events: newEvents })
             }
         }
+    }
+
+    if (quillSurface) {
+        // Each event is a picker that replaces it, with a clear button that removes it.
+        const shared = {
+            groupType: TaxonomicFilterGroupType.Events,
+            groupTypes: [TaxonomicFilterGroupType.Events],
+            excludedProperties: { [TaxonomicFilterGroupType.Events]: [null] },
+            includeHiddenEvents,
+            selectedProperties: { [TaxonomicFilterGroupType.Events]: events },
+            disabledReason: !setQuery ? 'Cannot edit filters' : undefined,
+        }
+        return (
+            <div className="flex flex-wrap items-center gap-2">
+                {events.map((event, index) => (
+                    <TaxonomicPopover
+                        key={`${event}-${index}`}
+                        {...shared}
+                        value={event}
+                        allowClear={!!setQuery}
+                        renderValue={(value) => (
+                            <PropertyKeyInfo
+                                value={String(value)}
+                                disablePopover
+                                type={TaxonomicFilterGroupType.Events}
+                                ellipsis
+                            />
+                        )}
+                        onChange={(value) =>
+                            value ? handleUpdateEvent(index, String(value)) : handleRemoveEvent(index)
+                        }
+                    />
+                ))}
+                <TaxonomicPopover
+                    {...shared}
+                    value={null}
+                    icon={<IconPlus />}
+                    placeholder="Select events"
+                    sideIcon={null}
+                    data-attr="events-filter-add-button"
+                    onChange={(value) => handleAddEvent(String(value))}
+                />
+            </div>
+        )
     }
 
     return (

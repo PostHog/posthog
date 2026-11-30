@@ -15,8 +15,8 @@ import {
     Text,
 } from '@posthog/quill'
 
+import { QuillSearchInput } from 'lib/components/QuillSearchInput'
 import { cn } from 'lib/utils/css-classes'
-import { AnalyticsSearchInput } from 'scenes/analytics/AnalyticsSearchInput'
 import { SceneExport } from 'scenes/sceneTypes'
 
 import { SceneContent } from '~/layout/scenes/components/SceneContent'
@@ -178,7 +178,7 @@ function ReleaseAllContent(): JSX.Element {
             />
             <div data-quill className="flex min-h-0 flex-1 flex-col gap-3">
                 <div className="flex flex-wrap items-center gap-2">
-                    <AnalyticsSearchInput
+                    <QuillSearchInput
                         value={searchInput}
                         onChange={setSearchInput}
                         label={

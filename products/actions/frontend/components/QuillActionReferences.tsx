@@ -3,10 +3,10 @@ import { useMemo } from 'react'
 
 import { Button, DataTable, DataTableProps, Empty, EmptyHeader, EmptyTitle, SkeletonText, Text } from '@posthog/quill'
 
+import { QuillSearchInput } from 'lib/components/QuillSearchInput'
 import { TZLabel } from 'lib/components/TZLabel'
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
 import { AnalyticsOwner } from 'scenes/analytics/AnalyticsOwner'
-import { AnalyticsSearchInput } from 'scenes/analytics/AnalyticsSearchInput'
 
 import type { ActionReferenceApi } from '../generated/api.schemas'
 import { ActionEditLogicProps, REFERENCE_TYPE_LABELS, actionEditLogic } from '../logics/actionEditLogic'
@@ -69,7 +69,7 @@ export function QuillActionReferences({ logicProps }: { logicProps: ActionEditLo
             title="Used in analytics"
             description="Insights, experiments, and cohorts that reference this action."
         >
-            <AnalyticsSearchInput
+            <QuillSearchInput
                 value={referencesSearch}
                 onChange={setReferencesSearch}
                 label="Search references"

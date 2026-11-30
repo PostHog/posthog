@@ -2,8 +2,11 @@ import { useValues } from 'kea'
 import { router } from 'kea-router'
 
 import { IconArrowLeft } from '@posthog/icons'
+import { Button } from '@posthog/quill'
 
 import { LemonButton } from 'lib/lemon-ui/LemonButton'
+import { LinkPrimitive } from 'lib/lemon-ui/Link'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { summarizeInsightQuery } from 'scenes/insights/summarizeInsight'
 import { urls } from 'scenes/urls'
 
@@ -19,6 +22,7 @@ export function BackToSource(): JSX.Element | null {
     const { mathDefinitions } = useValues(mathsLogic)
 
     const { backToSourceQuery } = useValues(dataNodeLogic)
+    const quillSurface = useQuillSurface()
 
     if (!backToSourceQuery) {
         return null
@@ -30,12 +34,22 @@ export function BackToSource(): JSX.Element | null {
         mathDefinitions,
     })
     const summary = `Viewing actors query based on insight: ${insightSummary}`
+    const sourceUrl = urls.insightNew({ query: backToSourceQuery })
+
+    if (quillSurface) {
+        return (
+            <Button variant="primary" tooltip={summary} render={<LinkPrimitive to={sourceUrl} />}>
+                <IconArrowLeft />
+                View source insight
+            </Button>
+        )
+    }
 
     return (
         <LemonButton
             tooltip={summary}
             type="primary"
-            onClick={() => router.actions.push(urls.insightNew({ query: backToSourceQuery }))}
+            onClick={() => router.actions.push(sourceUrl)}
             size="small"
             className="mr-2"
         >

@@ -83,6 +83,8 @@ export function TestAccountFilters({ query, setQuery }: TestAccountFiltersProps)
                 checked={checked}
                 onChange={onToggle}
                 applicableFilterTypes={applicableFilterTypes}
+                // A toolbar control sizes to its content, so the row's other controls stay beside it.
+                className="w-auto"
             />
         )
     }

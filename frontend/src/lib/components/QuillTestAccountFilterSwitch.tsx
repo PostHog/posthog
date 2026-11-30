@@ -1,7 +1,7 @@
 import { useValues } from 'kea'
 
 import { IconExternal, IconGear } from '@posthog/icons'
-import { Button, Field, FieldLabel, Switch } from '@posthog/quill'
+import { Button, Field, FieldLabel, Switch, cn } from '@posthog/quill'
 
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
 import { teamLogic } from 'scenes/teamLogic'
@@ -15,6 +15,7 @@ export type QuillTestAccountFilterSwitchProps = Pick<
 > & {
     id?: string
     'data-attr'?: string
+    className?: string
 }
 
 export function QuillTestAccountFilterSwitch({
@@ -26,13 +27,14 @@ export function QuillTestAccountFilterSwitch({
     disabledReason,
     id = 'test-account-filter',
     'data-attr': dataAttr,
+    className,
 }: QuillTestAccountFilterSwitchProps): JSX.Element {
     const { currentTeam } = useValues(teamLogic)
     const showNewTabIcon = settingsLinkIcon === 'new-tab' && !onConfigure
     const settingsIcon = showNewTabIcon ? <IconExternal /> : <IconGear />
 
     return (
-        <Field orientation="horizontal" className="min-h-6">
+        <Field orientation="horizontal" className={cn('min-h-6', className)}>
             <Switch
                 id={id}
                 size="sm"

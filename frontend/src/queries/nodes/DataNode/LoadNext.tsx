@@ -2,9 +2,11 @@ import { useActions, useValues } from 'kea'
 import { useMemo } from 'react'
 
 import { IconInfo } from '@posthog/icons'
+import { Button, Text } from '@posthog/quill'
 
 import { TZLabel } from 'lib/components/TZLabel'
 import { LemonButton } from 'lib/lemon-ui/LemonButton'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { humanFriendlyNumber } from 'lib/utils/numbers'
 
 import { dataNodeLogic } from '~/queries/nodes/DataNode/dataNodeLogic'
@@ -22,6 +24,7 @@ interface LoadNextProps {
 export function LoadNext({ query, nouns = ['entry', 'entries'], expectedTotalRows }: LoadNextProps): JSX.Element {
     const { canLoadNextData, nextDataLoading, numberOfRows, hasMoreData, dataLimit } = useValues(dataNodeLogic)
     const { loadNextData } = useActions(dataNodeLogic)
+    const quillSurface = useQuillSurface()
 
     const text = useMemo(() => {
         // if hogql based viz, show a different text
@@ -68,6 +71,23 @@ export function LoadNext({ query, nouns = ['entry', 'entries'], expectedTotalRow
         (!numberOfRows || numberOfRows > DEFAULT_PAGE_SIZE)
     ) {
         return <></>
+    }
+
+    if (quillSurface) {
+        // Nothing more to load is a status, not a disabled action, so it shows as text.
+        return (
+            <div className="flex items-center justify-center p-1">
+                {canLoadNextData || nextDataLoading ? (
+                    <Button className="w-full" loading={nextDataLoading} onClick={loadNextData}>
+                        {text}
+                    </Button>
+                ) : (
+                    <Text size="sm" variant="muted" className="py-1.5">
+                        {text}
+                    </Text>
+                )}
+            </div>
+        )
     }
 
     return (

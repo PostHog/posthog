@@ -9,6 +9,7 @@ import { exportsLogic } from 'lib/components/ExportButton/exportsLogic'
 import { SaveToCohortModalContent } from 'lib/components/SaveToCohortModalContent/SaveToCohortModalContent'
 import { PERSON_DEFAULT_DISPLAY_NAME_PROPERTIES } from 'lib/constants'
 import { LemonField } from 'lib/lemon-ui/LemonField'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { getAccessControlDisabledReason } from 'lib/utils/accessControlUtils'
 import { pluralize } from 'lib/utils/strings'
 import { teamLogic } from 'scenes/teamLogic'
@@ -32,7 +33,9 @@ import { isEventsQuery, isGroupsQuery, isMarketingAnalyticsTableQuery, isSession
 import { AccessControlLevel, AccessControlResourceType, ExportContext, ExporterFormat } from '~/types'
 
 import { DataTableExportColumnsModal } from './DataTableExportColumnsModal'
+import { DataTableExportMenuItem } from './dataTableExportMenu'
 import { dataTableLogic } from './dataTableLogic'
+import { QuillDataTableExportMenu } from './QuillDataTableExportMenu'
 
 // Sync with posthog/hogql/constants.py
 export const MAX_SELECT_RETURNED_ROWS = 50000
@@ -129,6 +132,7 @@ export function DataTableExport({
     const { dataTableRows, columnsInResponse, columnsInQuery, queryWithDefaults } = useValues(dataTableLogic)
     const { startExport, createStaticCohort } = useActions(exportsLogic)
     const [isColumnsModalOpen, setIsColumnsModalOpen] = useState(false)
+    const quillSurface = useQuillSurface()
     const responseColumns = columnsInResponse ?? columnsInQuery
     const exportColumns = responseColumns.filter((column) => !excludedColumns.includes(column))
     const exportQuery = downloadQuery ?? (excludedColumns.length ? { ...query, columns: exportColumns } : query)
@@ -153,164 +157,149 @@ export function DataTableExport({
         AccessControlLevel.Editor
     )
 
+    const menuItems = [
+        {
+            label: 'Export selected columns…',
+            onClick: () => setIsColumnsModalOpen(true),
+            'data-attr': 'data-table-export-selected-columns',
+        },
+        {
+            label: 'Export current columns',
+            items: [
+                {
+                    label: 'CSV',
+                    onClick: () => {
+                        void startDownload(exportQuery, true, startExport, ExporterFormat.CSV, fileNameForExport)
+                    },
+                },
+                {
+                    label: 'XLSX',
+                    onClick: () => {
+                        void startDownload(exportQuery, true, startExport, ExporterFormat.XLSX, fileNameForExport)
+                    },
+                },
+            ],
+        },
+        canExportAllColumns && {
+            label: 'Export all columns',
+            items: [
+                {
+                    label: 'CSV',
+                    onClick: () =>
+                        void startDownload(exportQuery, false, startExport, ExporterFormat.CSV, fileNameForExport),
+                },
+                {
+                    label: 'XLSX',
+                    onClick: () =>
+                        void startDownload(exportQuery, false, startExport, ExporterFormat.XLSX, fileNameForExport),
+                },
+            ],
+        },
+        showExportClipboardButtons && {
+            label: 'Copy to clipboard',
+            items: [
+                {
+                    label: 'CSV',
+                    onClick: () => {
+                        if (exportRows) {
+                            copyTableToCsv(exportRows, exportColumns, queryWithDefaults)
+                        }
+                    },
+                    'data-attr': 'copy-csv-to-clipboard',
+                },
+                {
+                    label: 'JSON',
+                    onClick: () => {
+                        if (exportRows) {
+                            copyTableToJson(exportRows, exportColumns, queryWithDefaults)
+                        }
+                    },
+                    'data-attr': 'copy-json-to-clipboard',
+                },
+                {
+                    label: 'Excel',
+                    onClick: () => {
+                        if (exportRows) {
+                            copyTableToExcel(exportRows, exportColumns, queryWithDefaults)
+                        }
+                    },
+                    'data-attr': 'copy-excel-to-clipboard',
+                },
+            ],
+        },
+        canSaveAsCohort && {
+            label: 'Save to cohort',
+            items: [
+                {
+                    label: 'Save as static cohort',
+                    onClick: () => {
+                        LemonDialog.openForm({
+                            title: 'Save as static cohort',
+                            description: 'This will create a cohort with the current list of people.',
+                            initialValues: {
+                                name: '',
+                            },
+                            content: (
+                                <LemonField name="name">
+                                    <LemonInput
+                                        type="text"
+                                        data-attr="insight-name"
+                                        placeholder="Name of the new cohort"
+                                        autoFocus
+                                    />
+                                </LemonField>
+                            ),
+                            errors: {
+                                name: (name) => (!name ? 'You must enter a name' : undefined),
+                            },
+                            onSubmit: async ({ name }) => createStaticCohort(name, source),
+                        })
+                    },
+                },
+                {
+                    label: 'Add to existing cohort',
+                    onClick: () => {
+                        LemonDialog.open({
+                            title: 'Add to existing cohort',
+                            description: 'This will add the current list of people to a static cohort.',
+                            content: (closeDialog) => (
+                                <SaveToCohortModalContent closeModal={closeDialog} query={source} />
+                            ),
+                            primaryButton: null,
+                            secondaryButton: {
+                                children: 'Cancel',
+                            },
+                        })
+                    },
+                },
+            ],
+        },
+    ].filter((item): item is DataTableExportMenuItem => !!item)
+
     return (
         <>
-            <LemonMenu
-                items={[
-                    {
-                        label: 'Export selected columns…',
-                        onClick: () => setIsColumnsModalOpen(true),
-                        'data-attr': 'data-table-export-selected-columns',
-                    },
-                    {
-                        label: 'Export current columns',
-                        items: [
-                            {
-                                label: 'CSV',
-                                onClick: () => {
-                                    void startDownload(
-                                        exportQuery,
-                                        true,
-                                        startExport,
-                                        ExporterFormat.CSV,
-                                        fileNameForExport
-                                    )
-                                },
-                            },
-                            {
-                                label: 'XLSX',
-                                onClick: () => {
-                                    void startDownload(
-                                        exportQuery,
-                                        true,
-                                        startExport,
-                                        ExporterFormat.XLSX,
-                                        fileNameForExport
-                                    )
-                                },
-                            },
-                        ],
-                    },
-                    canExportAllColumns && {
-                        label: 'Export all columns',
-                        items: [
-                            {
-                                label: 'CSV',
-                                onClick: () =>
-                                    void startDownload(
-                                        exportQuery,
-                                        false,
-                                        startExport,
-                                        ExporterFormat.CSV,
-                                        fileNameForExport
-                                    ),
-                            },
-                            {
-                                label: 'XLSX',
-                                onClick: () =>
-                                    void startDownload(
-                                        exportQuery,
-                                        false,
-                                        startExport,
-                                        ExporterFormat.XLSX,
-                                        fileNameForExport
-                                    ),
-                            },
-                        ],
-                    },
-                    showExportClipboardButtons && {
-                        label: 'Copy to clipboard',
-                        items: [
-                            {
-                                label: 'CSV',
-                                onClick: () => {
-                                    if (exportRows) {
-                                        copyTableToCsv(exportRows, exportColumns, queryWithDefaults)
-                                    }
-                                },
-                                'data-attr': 'copy-csv-to-clipboard',
-                            },
-                            {
-                                label: 'JSON',
-                                onClick: () => {
-                                    if (exportRows) {
-                                        copyTableToJson(exportRows, exportColumns, queryWithDefaults)
-                                    }
-                                },
-                                'data-attr': 'copy-json-to-clipboard',
-                            },
-                            {
-                                label: 'Excel',
-                                onClick: () => {
-                                    if (exportRows) {
-                                        copyTableToExcel(exportRows, exportColumns, queryWithDefaults)
-                                    }
-                                },
-                                'data-attr': 'copy-excel-to-clipboard',
-                            },
-                        ],
-                    },
-                    canSaveAsCohort && {
-                        label: 'Save to cohort',
-                        items: [
-                            {
-                                label: 'Save as static cohort',
-                                onClick: () => {
-                                    LemonDialog.openForm({
-                                        title: 'Save as static cohort',
-                                        description: 'This will create a cohort with the current list of people.',
-                                        initialValues: {
-                                            name: '',
-                                        },
-                                        content: (
-                                            <LemonField name="name">
-                                                <LemonInput
-                                                    type="text"
-                                                    data-attr="insight-name"
-                                                    placeholder="Name of the new cohort"
-                                                    autoFocus
-                                                />
-                                            </LemonField>
-                                        ),
-                                        errors: {
-                                            name: (name) => (!name ? 'You must enter a name' : undefined),
-                                        },
-                                        onSubmit: async ({ name }) => createStaticCohort(name, source),
-                                    })
-                                },
-                            },
-                            {
-                                label: 'Add to existing cohort',
-                                onClick: () => {
-                                    LemonDialog.open({
-                                        title: 'Add to existing cohort',
-                                        description: 'This will add the current list of people to a static cohort.',
-                                        content: (closeDialog) => (
-                                            <SaveToCohortModalContent closeModal={closeDialog} query={source} />
-                                        ),
-                                        primaryButton: null,
-                                        secondaryButton: {
-                                            children: 'Cancel',
-                                        },
-                                    })
-                                },
-                            },
-                        ],
-                    },
-                ].filter(Boolean)}
-            >
-                <LemonButton
-                    type="secondary"
-                    icon={<IconDownload />}
-                    data-attr="data-table-export-menu"
-                    size="small"
+            {quillSurface ? (
+                <QuillDataTableExportMenu
+                    items={menuItems}
+                    label={exportLabel}
+                    iconOnly={iconOnly}
                     disabledReason={accessControlDisabledReason ?? undefined}
-                    tooltip={iconOnly ? exportLabel : undefined}
-                    aria-label={iconOnly ? exportLabel : undefined}
-                >
-                    {iconOnly ? null : exportLabel}
-                </LemonButton>
-            </LemonMenu>
+                />
+            ) : (
+                <LemonMenu items={menuItems}>
+                    <LemonButton
+                        type="secondary"
+                        icon={<IconDownload />}
+                        data-attr="data-table-export-menu"
+                        size="small"
+                        disabledReason={accessControlDisabledReason ?? undefined}
+                        tooltip={iconOnly ? exportLabel : undefined}
+                        aria-label={iconOnly ? exportLabel : undefined}
+                    >
+                        {iconOnly ? null : exportLabel}
+                    </LemonButton>
+                </LemonMenu>
+            )}
             <DataTableExportColumnsModal
                 isOpen={isColumnsModalOpen}
                 onClose={() => setIsColumnsModalOpen(false)}

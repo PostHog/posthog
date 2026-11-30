@@ -1,6 +1,6 @@
 import { useActions, useValues } from 'kea'
 
-import { AnalyticsSearchInput } from 'scenes/analytics/AnalyticsSearchInput'
+import { QuillSearchInput } from 'lib/components/QuillSearchInput'
 
 import { McpDateFilter } from './components/McpDateFilter'
 import { McpSharedFilters } from './components/McpSharedFilters'
@@ -33,7 +33,7 @@ export function MCPAnalyticsToolQuality(): JSX.Element {
                 hasPageFilters={!!searchTerm}
                 onClearPageFilters={() => setSearchTerm('')}
             >
-                <AnalyticsSearchInput
+                <QuillSearchInput
                     value={searchTerm}
                     onChange={setSearchTerm}
                     label="Search tools"

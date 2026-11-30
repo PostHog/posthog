@@ -1,6 +1,6 @@
 import { useActions, useValues } from 'kea'
 
-import { AnalyticsSearchInput } from 'scenes/analytics/AnalyticsSearchInput'
+import { QuillSearchInput } from 'lib/components/QuillSearchInput'
 
 import { McpDateFilter } from '../components/McpDateFilter'
 import { activityFiltersLogic } from './activityFiltersLogic'
@@ -11,7 +11,7 @@ export function ActivityFilters(): JSX.Element {
 
     return (
         <>
-            <AnalyticsSearchInput
+            <QuillSearchInput
                 value={search}
                 onChange={setSearch}
                 label="Search tool calls"

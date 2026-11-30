@@ -9,9 +9,9 @@ import { pngHoggie } from 'lib/brand/hoggies'
 import { BrandMark } from 'lib/components/BrandMark/BrandMark'
 import { ProductEmptyState } from 'lib/components/ProductEmptyState/ProductEmptyState'
 import type { ProductEmptyStateConfig } from 'lib/components/ProductEmptyState/types'
+import { QuillSearchInput } from 'lib/components/QuillSearchInput'
 import { TZLabel } from 'lib/components/TZLabel'
 import { Button, Tooltip, TooltipContent, TooltipTrigger } from 'lib/ui/quill'
-import { AnalyticsSearchInput } from 'scenes/analytics/AnalyticsSearchInput'
 
 import { MCPMissingCapabilitiesItem, ProductKey } from '~/queries/schema/schema-general'
 
@@ -91,7 +91,7 @@ function FilterBar(): JSX.Element {
             onRefresh={loadReports}
             refreshing={reportsLoading}
         >
-            <AnalyticsSearchInput
+            <QuillSearchInput
                 value={search}
                 onChange={setSearch}
                 label="Search what agents asked for"
