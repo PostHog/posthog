@@ -38,6 +38,7 @@ import { PART_OF_WHOLE_DISPLAY_TYPES } from 'lib/constants'
 import { useCellCopyContextMenu } from 'lib/hooks/useCellCopyContextMenu'
 import { IconTableChart } from 'lib/lemon-ui/icons'
 import { KeyboardShortcut } from 'lib/lemon-ui/KeyboardShortcut/KeyboardShortcut'
+import { LemonCollapse } from 'lib/lemon-ui/LemonCollapse'
 import { LoadingBar } from 'lib/lemon-ui/LoadingBar'
 import { Resizer } from 'lib/lemon-ui/Resizer/Resizer'
 import { type ResizerLogicProps, resizerLogic } from 'lib/lemon-ui/Resizer/resizerLogic'
@@ -53,6 +54,7 @@ import { dataNodeLogic } from '~/queries/nodes/DataNode/dataNodeLogic'
 import { ElapsedTime } from '~/queries/nodes/DataNode/ElapsedTime'
 import { LoadPreviewText } from '~/queries/nodes/DataNode/LoadNext'
 import { QueryExecutionDetails } from '~/queries/nodes/DataNode/QueryExecutionDetails'
+import { QueryScanState, queryScanHasActionableFinding } from '~/queries/nodes/DataNode/queryScan'
 import { WarehouseSyncWarningList } from '~/queries/nodes/DataNode/WarehouseSyncWarningList'
 import { warehouseSyncWarnings } from '~/queries/nodes/DataNode/warehouseSyncWarnings'
 import { DataTableRow } from '~/queries/nodes/DataTable/dataTableLogic'
@@ -1167,7 +1169,7 @@ const QueryWarningsBanner = ({ warnings }: { warnings?: HogQLQueryResponse['warn
         return null
     }
     const syncWarnings = warehouseSyncWarnings(warnings)
-    const acWarnings = warnings.filter((w): w is AccessControlFilterWarning => w.type === 'access_control')
+    const acWarnings = accessControlWarnings(warnings)
     return (
         <>
             {syncWarnings.length > 0 && (
@@ -1198,18 +1200,66 @@ const QueryWarningsBanner = ({ warnings }: { warnings?: HogQLQueryResponse['warn
     )
 }
 
+const SOURCES_OUT_OF_DATE_SUMMARY = 'Some sources are out of date'
+const QUERY_CAN_READ_LESS_SUMMARY = 'This query could run faster'
+const WARNING_SUMMARY_SEPARATOR = ' · '
+
+function accessControlWarnings(warnings: HogQLQueryResponse['warnings']): AccessControlFilterWarning[] {
+    return (warnings ?? []).filter((w): w is AccessControlFilterWarning => w.type === 'access_control')
+}
+
+function warningSummaries(warnings: HogQLQueryResponse['warnings'], queryScan: QueryScanState | null): string[] {
+    const summaries: string[] = []
+    if (warehouseSyncWarnings(warnings).length > 0) {
+        summaries.push(SOURCES_OUT_OF_DATE_SUMMARY)
+    }
+    summaries.push(...accessControlWarnings(warnings).map((warning) => warning.message))
+    if (queryScan && queryScanHasActionableFinding(queryScan.findings)) {
+        summaries.push(QUERY_CAN_READ_LESS_SUMMARY)
+    }
+    return summaries
+}
+
 const OutputWarnings = ({
     warnings,
     showQueryScan,
 }: {
     warnings?: HogQLQueryResponse['warnings']
     showQueryScan: boolean
-}): JSX.Element => (
-    <div className="shrink-0 max-h-[40%] overflow-y-auto" data-attr="sql-editor-output-pane-warnings">
-        <QueryWarningsBanner warnings={warnings} />
-        {showQueryScan && <EditorQueryScanBanner />}
-    </div>
-)
+}): JSX.Element | null => {
+    const { queryScan } = useValues(dataNodeLogic)
+    const summaries = warningSummaries(warnings, showQueryScan ? queryScan : null)
+
+    if (summaries.length === 0) {
+        return showQueryScan ? <EditorQueryScanBanner /> : null
+    }
+
+    return (
+        <LemonCollapse
+            embedded
+            size="small"
+            className="border-b rounded-none shrink-0"
+            panels={[
+                {
+                    key: 'warnings',
+                    dataAttr: 'sql-editor-output-pane-warnings',
+                    header: (
+                        <span className="flex items-center gap-2 text-xs">
+                            <IconWarning className="text-warning shrink-0" />
+                            {summaries.join(WARNING_SUMMARY_SEPARATOR)}
+                        </span>
+                    ),
+                    content: (
+                        <>
+                            <QueryWarningsBanner warnings={warnings} />
+                            {showQueryScan && <EditorQueryScanBanner />}
+                        </>
+                    ),
+                },
+            ]}
+        />
+    )
+}
 
 const ErrorState = ({
     responseError,
