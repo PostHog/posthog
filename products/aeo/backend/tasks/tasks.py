@@ -29,7 +29,7 @@ from posthog.ph_client import feature_enabled_or_false
 from posthog.redis import get_client
 from posthog.scoping_audit import skip_team_scope_audit
 
-from products.aeo.backend import auto_setup, keyword_suggestions, run_stop, suggestions
+from products.aeo.backend import auto_setup, jev, keyword_suggestions, run_stop, shadow, suggestions
 from products.aeo.backend.catalog import recompute_own_citations, sync_brands_from_run
 from products.aeo.backend.check_brands import enrich_check_brands, enrich_lock, has_stale_brands, has_unresolved_checks
 from products.aeo.backend.credits import out_of_ai_credits
@@ -429,3 +429,19 @@ def enrich_aeo_check_brands_task(self: Task, team_id: int, run_id: str | None = 
             lock.release()
         except LockError:
             logger.warning("aeo_check_brands_enrich_lock_expired", team_id=team_id)
+
+
+@shared_task(ignore_result=True, queue=CeleryQueue.LONG_RUNNING.value, soft_time_limit=5 * 60, time_limit=5 * 60 + 30)
+@skip_team_scope_audit  # The payload carries everything the models read; nothing is written to team tables
+def shadow_aeo_competitors_task(team_id: int, payload: dict) -> None:
+    """Run the models the live competitor read did not use, and capture every model's decisions."""
+    # The gate is read again here: the task can wait in the queue after the flag or AI approval is turned off.
+    if jev.mode(team_id) is None:
+        return
+    shadow.run(team_id, payload)
+
+
+@shared_task(ignore_result=True)
+@skip_team_scope_audit  # The payload carries the review; nothing is read from team tables
+def capture_aeo_brand_reviewed_task(team_id: int, review: dict) -> None:
+    shadow.capture_brand_reviewed(team_id, review)
