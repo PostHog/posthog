@@ -85,10 +85,7 @@ export type HogExecutorExecuteAsyncOptions = HogExecutorExecuteOptions & {
     // unworked), and messaging channels skip metrics/assets so a test doesn't pollute the workflow's
     // Metrics and Assets tabs.
     isTest?: boolean
-    // False once an earlier action ran in this dequeue. The email queue sends an email only as the
-    // first action of its dequeue, so the job row has saved every earlier action before the send and
-    // a crash mid-send replays that one send, never an earlier one.
-    startsDequeue?: boolean
+    isFirstActionInDequeue?: boolean
 }
 
 /**
@@ -189,7 +186,7 @@ export class HogExecutorAsyncService {
                         // reset its queuePriority to 0, so reading nextInvocation here would restore 0
                         // on return and jump the run to the front of the origin queue.
                         result = this.routeEmailToQueue(nextInvocation, invocation.queuePriority)
-                    } else if (isEmailQueue(invocation.queue) && options?.startsDequeue === false) {
+                    } else if (isEmailQueue(invocation.queue) && options?.isFirstActionInDequeue === false) {
                         result = this.sendInNextDequeue(nextInvocation, invocation)
                     } else {
                         // A flow already on the email queue sends inline, so this send never went

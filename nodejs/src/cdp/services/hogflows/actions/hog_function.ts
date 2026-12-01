@@ -340,8 +340,7 @@ export class HogFunctionHandler implements ActionHandler {
             //
             // The queue-changed check is what keeps async pauses (fetches, SES throttle
             // retries) out of this branch: both keep `queueScheduledAt` set OR leave the
-            // queue unchanged, so they don't satisfy both halves of the condition. An email the
-            // email queue holds for the next dequeue stays on its queue, so it is marked instead.
+            // queue unchanged, so they don't satisfy both halves of the condition.
             const queueChanged = functionResult.invocation.queue !== invocation.queue
             if (functionResult.routingOnly || (queueChanged && !functionResult.invocation.queueScheduledAt)) {
                 result.invocation.state.currentAction!.routingOnlyReschedule = true
