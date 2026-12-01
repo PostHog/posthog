@@ -472,8 +472,6 @@ def _search(
     )
     range_from = {interval_range.interval: interval_range.date_from for interval_range in ranges}
 
-    # Each ClickHouse read starts once its inputs are known, and the Postgres lookups that do not need its result run
-    # while it does.
     team_scored_days = reads.start(lambda: scored_days(team, now=now))
     scope = requested if requested is None or len(requested) <= MAX_SCOPED_INSIGHTS else None
     found = reads.start(

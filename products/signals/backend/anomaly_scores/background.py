@@ -10,7 +10,6 @@ from posthog.settings import TEST
 
 _T = TypeVar("_T")
 
-# One request waits on at most this many reads at once.
 MAX_BACKGROUND_READS = 2
 
 
