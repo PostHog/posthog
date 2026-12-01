@@ -36,10 +36,11 @@ def _get_json(
     url: str,
     logger: FilteringBoundLogger,
     params: Optional[dict[str, Any]] = None,
+    allow_404: bool = False,
 ) -> Optional[dict[str, Any]]:
-    """One GET. A 404 is `None`: a dispute without evidence or scheme files has nothing to read."""
+    """One GET. With `allow_404`, a 404 is `None`: a dispute without evidence or scheme files has nothing to read."""
     response = session.get(url, params=params, auth=auth, timeout=REQUEST_TIMEOUT_SECONDS)
-    if response.status_code == 404:
+    if allow_404 and response.status_code == 404:
         return None
     if not response.ok:
         logger.error(
@@ -102,20 +103,18 @@ def _get_rows(
     skip = resume.skip if resume is not None else 0
 
     while True:
-        # The cursor points at the start of the page being fanned out, so an attempt that stops
-        # mid-page reads the page again (merge dedupes) rather than skipping its rest.
-        if skip:
-            resumable_source_manager.save_state(CheckoutComResumeConfig(skip=skip))
         payload = _get_json(session, auth, f"{api_base}/disputes", logger, params={**base_params, "skip": skip})
         data = payload.get("data") if payload else None
         disputes = [row for row in data if isinstance(row, dict)] if isinstance(data, list) else []
 
-        for dispute in disputes:
+        for index, dispute in enumerate(disputes):
             dispute_id = dispute.get("id")
             if not isinstance(dispute_id, str) or not dispute_id:
                 continue
-            child = _get_json(session, auth, f"{api_base}/disputes/{dispute_id}/{child_path}", logger)
+            child = _get_json(session, auth, f"{api_base}/disputes/{dispute_id}/{child_path}", logger, allow_404=True)
             rows = to_rows(child, dispute)
+            # A full refresh does not dedupe on primary key, so a resume must not repeat a dispute.
+            resumable_source_manager.save_state(CheckoutComResumeConfig(skip=skip + index + 1))
             if rows:
                 yield rows
             else:

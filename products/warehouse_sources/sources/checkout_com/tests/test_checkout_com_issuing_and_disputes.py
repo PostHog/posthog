@@ -65,7 +65,6 @@ class TestIssuingTransactions:
                             _transaction("trx_2", "2024-03-02T10:00:00Z"),
                             _transaction("trx_1b", "2024-03-01T10:00:00Z"),
                         ),
-                        # The new range re-reads the boundary row and continues past the cap.
                         _transactions_page(
                             _transaction("trx_1b", "2024-03-01T10:00:00Z"),
                             _transaction("trx_1a", "2024-03-01T09:00:00Z"),
@@ -88,33 +87,40 @@ class TestIssuingTransactions:
             "2024-03-01T10:00:01Z",
         ]
         assert [request.param("limit") for request in requests] == ["2"] * 4
-        assert [row["id"] for row in result.rows] == ["trx_4", "trx_3", "trx_2", "trx_1b", "trx_1b", "trx_1a", "trx_0"]
+        assert [row["id"] for row in result.rows] == ["trx_4", "trx_3", "trx_2", "trx_1b", "trx_1a", "trx_0"]
         assert all("_links" not in row for row in result.rows)
         assert result.response is not None
         assert result.response.sort_mode == "desc"
 
+    @pytest.mark.parametrize(
+        ("watermark", "last_page", "expected_ids"),
+        [
+            (None, _transactions_page(), ["trx_2", "trx_1"]),
+            (
+                "2024-03-01T10:00:00Z",
+                _transactions_page(
+                    _transaction("trx_0b", "2024-03-01T10:00:00Z"),
+                    _transaction("trx_0a", "2024-03-01T10:00:00Z"),
+                ),
+                ["trx_2", "trx_1", "trx_0b", "trx_0a"],
+            ),
+        ],
+    )
     @mock.patch(f"{ISSUING_MODULE}.ISSUING_MAX_SKIP", 0)
     @mock.patch(f"{ISSUING_MODULE}.ISSUING_PAGE_LIMIT", 2)
-    def test_a_full_range_within_one_second_moves_past_that_second(self) -> None:
+    def test_a_full_range_within_one_second_moves_past_that_second(
+        self, watermark: str | None, last_page: ScriptedResponse, expected_ids: list[str]
+    ) -> None:
+        saturated = _transactions_page(
+            _transaction("trx_2", "2024-03-01T10:00:00.900Z"),
+            _transaction("trx_1", "2024-03-01T10:00:00.500Z"),
+        )
         result = _driver().run(
             "issuing_transactions",
-            _script(
-                {
-                    "/issuing/transactions": [
-                        _transactions_page(
-                            _transaction("trx_2", "2024-03-01T10:00:00.900Z"),
-                            _transaction("trx_1", "2024-03-01T10:00:00.500Z"),
-                        ),
-                        _transactions_page(
-                            _transaction("trx_2", "2024-03-01T10:00:00.900Z"),
-                            _transaction("trx_1", "2024-03-01T10:00:00.500Z"),
-                        ),
-                        _transactions_page(),
-                    ]
-                }
-            ),
+            _script({"/issuing/transactions": [saturated, saturated, last_page]}),
             incremental_field="created_on",
-            should_use_incremental_field=False,
+            should_use_incremental_field=watermark is not None,
+            db_incremental_field_last_value=watermark,
         )
 
         assert result.raised is None
@@ -123,6 +129,7 @@ class TestIssuingTransactions:
             "2024-03-01T10:00:01Z",
             "2024-03-01T10:00:00Z",
         ]
+        assert [row["id"] for row in result.rows] == expected_ids
 
     @pytest.mark.parametrize(
         ("should_use_incremental_field", "last_value", "expected_from"),
@@ -238,8 +245,22 @@ class TestDisputeFanout:
                 "dispute_received_on": "2024-01-15T08:00:00Z",
             }
         ]
-        # The second page's cursor points at its own start, so a stop mid-page reads it again.
-        assert result.committed_states == [CheckoutComResumeConfig(skip=2)]
+        assert result.committed_states == [
+            CheckoutComResumeConfig(skip=1),
+            CheckoutComResumeConfig(skip=2),
+            CheckoutComResumeConfig(skip=3),
+        ]
+
+    def test_a_missing_disputes_listing_fails_the_run(self) -> None:
+        result = _driver().run(
+            "dispute_evidence",
+            _script({"/disputes": [ScriptedResponse(status=404, json={"error_type": "not_found"})]}),
+            incremental_field="dispute_last_update",
+            should_use_incremental_field=False,
+        )
+
+        assert result.raised is not None
+        assert "404" in str(result.raised)
 
     def test_scheme_files_become_one_row_per_file(self) -> None:
         result = _driver().run(

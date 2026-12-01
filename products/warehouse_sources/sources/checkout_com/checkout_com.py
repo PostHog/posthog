@@ -30,7 +30,7 @@ PAGE_SIZE = 250
 ENDPOINTS = ("disputes",)
 
 
-@dataclasses.dataclass
+@dataclasses.dataclass(frozen=True)
 class CheckoutComResumeConfig:
     """Checkpoint for whichever endpoint the running job syncs.
 

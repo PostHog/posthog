@@ -203,7 +203,7 @@ class CheckoutComSource(ResumableSource[CheckoutComSourceConfig, CheckoutComResu
         }
         for host in ("https://api.checkout.com", "https://api.sandbox.checkout.com"):
             errors[f"403 Client Error: Forbidden for url: {host}/disputes"] = (
-                "Checkout.com denied access. Please check that your access key has the disputes scope."
+                "Checkout.com denied access. Please check that your access key has the disputes scope, and the disputes:scheme-files scope for the dispute scheme files table."
             )
             errors[f"403 Client Error: Forbidden for url: {host}/issuing/transactions"] = (
                 "Checkout.com denied access to issuing transactions. Please check that your access key has the issuing:transactions-read scope."
