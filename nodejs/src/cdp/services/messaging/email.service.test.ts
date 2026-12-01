@@ -2358,8 +2358,10 @@ describe('EmailService', () => {
             await sendStep({ actionStepCount: 2, attempts: 0, rerunAttempts: 1 })
             await sendStep({ actionStepCount: 5, attempts: 0, rerunAttempts: 0 })
 
-            const [first, retry, rerun, loop] = ses.sent.map((sent) => sent.tags.ph_msg)
-            expect(first).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+            const tags = ses.sent.map((sent) => sent.tags.ph_msg)
+            const uuidV5 = expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+            expect(tags).toEqual([uuidV5, uuidV5, uuidV5, uuidV5])
+            const [first, retry, rerun, loop] = tags
             expect([retry, rerun]).toEqual([first, first])
             expect(loop).not.toEqual(first)
         })
