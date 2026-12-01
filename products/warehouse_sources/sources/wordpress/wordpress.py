@@ -40,13 +40,18 @@ TLS_CERTIFICATE_ERROR = (
     "verification. Install a publicly trusted certificate (not a self-signed one) on the site and try again."
 )
 
-CREDENTIALS_REQUIRED_ERROR = "WordPress revisions require a username and application password"
+CREDENTIALS_REQUIRED_ERROR = "WordPress revisions and patterns require a username and application password"
+CANNOT_EDIT_ERROR = (
+    "WordPress only shows patterns to users who can edit posts. "
+    "Use an application password for a user with the Contributor role or higher."
+)
 
 # Parent rows only carry their id, so a fan-out reads parents in the largest page WordPress allows.
 PARENT_PAGE_SIZE = 100
 # A revisions request answers 403 when the user can't edit that parent, and 404 when the parent was
 # deleted after its page was read. Neither should fail the whole table.
 SKIPPED_CHILD_STATUSES = frozenset({403, 404})
+EDIT_CONTEXT_PROBE_PARAMS = {"context": "edit", "per_page": 1, "_fields": "id"}
 
 # WordPress `after`/`modified_after` filter on the site-LOCAL post_date/post_modified columns, which
 # can be non-monotonic across a DST transition. We re-request a small overlap on each incremental run
@@ -323,6 +328,30 @@ def validate_credentials(
     )
 
 
+def edit_access_error(
+    site_url: str | None, username: str | None, application_password: str | None, path: str, team_id: int
+) -> str | None:
+    """Probe `path` with `context=edit` and return a reason when the user can't edit it.
+
+    Only a 403 is a missing capability. Throttles, server errors and network failures are left to
+    the sync, so they never hide a table."""
+    if not _has_credentials(username, application_password) or _scheme(site_url) != "https":
+        return None
+    host_ok, _ = _is_host_safe(_host_only(site_url), team_id)
+    if not host_ok:
+        return None
+    try:
+        response = make_tracked_session().get(
+            f"{_base_url(site_url)}{path}?{urlencode(EDIT_CONTEXT_PROBE_PARAMS)}",
+            headers=_get_headers(username, application_password),
+            timeout=10,
+            allow_redirects=False,
+        )
+    except requests.exceptions.RequestException:
+        return None
+    return CANNOT_EDIT_ERROR if response.status_code == 403 else None
+
+
 def _parse_retry_after(response: requests.Response) -> float | None:
     """Respect a whole-second ``Retry-After`` on 429; ignore HTTP-date forms."""
     raw = response.headers.get("Retry-After")
@@ -453,6 +482,8 @@ def _get_fan_out_rows(
 ) -> Iterator[Any]:
     assert config.parent_path is not None
     parent_params: dict[str, Any] = {"per_page": PARENT_PAGE_SIZE, "_fields": "id", "orderby": "id", "order": "asc"}
+    if config.edit_context:
+        parent_params["context"] = "edit"
     # A parent's revisions list is never filtered by date, so an incremental run also drops the
     # revisions older than the cutoff itself rather than re-writing every revision of an edited parent.
     child_cutoff: str | None = None
@@ -552,6 +583,9 @@ def get_rows(
             incremental_field,
         )
         return
+
+    if config.edit_context:
+        _fetch_page(f"{_base_url(site_url)}{config.path}?{urlencode(EDIT_CONTEXT_PROBE_PARAMS)}", headers, logger)
 
     batcher = Batcher(logger=logger, chunk_size=2000, chunk_size_bytes=100 * 1024 * 1024)
 
