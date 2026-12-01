@@ -19,8 +19,8 @@ on:
             timeout-minutes:
                 description: 'Per-image build timeout'
                 type: number
-                # Fits both build attempts plus the debug symbol export and upload.
-                default: 65
+                # Fits both build attempts, the debug symbol export and upload, and job setup.
+                default: 70
             event-name:
                 description: 'PostHog event name for failure reporting'
                 type: string
