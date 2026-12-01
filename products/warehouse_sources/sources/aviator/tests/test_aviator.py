@@ -195,6 +195,39 @@ class TestFanOutExtraction:
         ]
 
 
+class TestRepositoryConfigsFanOut:
+    @parameterized.expand(
+        [
+            (
+                "yaml_body",
+                b"merge_rules:\n  labels:\n    trigger: mergequeue\n",
+                "merge_rules:\n  labels:\n    trigger: mergequeue\n",
+            ),
+            # A repo with no saved config can answer with an empty body; it must not fail JSON parsing.
+            ("empty_body", b"", ""),
+        ]
+    )
+    def test_yaml_body_is_kept_as_text_per_repo(self, _name: str, body: bytes, expected_config: str) -> None:
+        result = _driver().run(
+            "repository_configs",
+            [
+                ScriptedResponse(json=[{"org": "o", "name": "a"}, {"org": "o", "name": "b"}]),
+                ScriptedResponse(body=body, headers={"Content-Type": "text/plain"}),
+                ScriptedResponse(body=b"merge_rules: {}\n", headers={"Content-Type": "text/plain"}),
+            ],
+        )
+        assert result.raised is None
+        assert result.paths == ["/api/v1/repo", "/api/v1/config", "/api/v1/config"]
+        assert [(request.param("org"), request.param("repo")) for request in result.requests[1:]] == [
+            ("o", "a"),
+            ("o", "b"),
+        ]
+        assert _rows(result) == [
+            {"org": "o", "repo": "a", "config": expected_config},
+            {"org": "o", "repo": "b", "config": "merge_rules: {}\n"},
+        ]
+
+
 class TestBranchesFanOut:
     def test_branch_without_a_pattern_is_skipped(self) -> None:
         # pattern is part of the (org, repo, pattern) primary key; a null-keyed row would collapse
@@ -372,6 +405,7 @@ class TestSourceResponseSortMode:
             ("queued_pull_requests", "desc", "created_at"),
             ("queue_stats", "desc", None),
             ("config_history", "desc", "applied_at"),
+            ("repository_configs", "desc", None),
             ("branches", "desc", None),
             ("bot_pull_requests", "desc", None),
             # Top-level, but the endpoint documents newest-first ordering, so it is desc too.
