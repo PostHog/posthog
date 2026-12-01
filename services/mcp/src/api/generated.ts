@@ -4426,6 +4426,18 @@ export namespace Schemas {
     }
 
     /**
+     * * `human` - Human
+     * * `service_account` - Service account
+     */
+    export type UserTypeEnum = typeof UserTypeEnum[keyof typeof UserTypeEnum];
+
+
+    export const UserTypeEnum = {
+      Human: 'human',
+      ServiceAccount: 'service_account',
+    } as const;
+
+    /**
      * * `engineering` - Engineering
      * * `data` - Data
      * * `product` - Product Management
@@ -4471,6 +4483,11 @@ export namespace Schemas {
          * @nullable
          */
       distinct_id?: string | null;
+      /** Whether this user is a human or a service account.
+       *
+       * * `human` - Human
+       * * `service_account` - Service account */
+      readonly type: UserTypeEnum;
       /** @maxLength 150 */
       first_name?: string;
       /** @maxLength 150 */
@@ -40267,10 +40284,10 @@ export namespace Schemas {
       use_as_profile: boolean;
     }
 
-    export type Type = typeof Type[keyof typeof Type];
+    export type UserTypeEnumApi = typeof UserTypeEnumApi[keyof typeof UserTypeEnumApi];
 
 
-    export const Type = {
+    export const UserTypeEnumApi = {
       Human: 'human',
       ServiceAccount: 'service_account',
     } as const;
@@ -40284,7 +40301,7 @@ export namespace Schemas {
       is_email_verified?: unknown;
       last_name?: string | null;
       role_at_organization?: string | null;
-      type?: Type | null;
+      type?: UserTypeEnumApi | null;
       uuid: string;
     }
 
@@ -91548,6 +91565,11 @@ export namespace Schemas {
       readonly uuid: string;
       /** @nullable */
       readonly distinct_id: string | null;
+      /** Whether this user is a human or a service account.
+       *
+       * * `human` - Human
+       * * `service_account` - Service account */
+      readonly type: UserTypeEnum;
       /** @maxLength 150 */
       first_name?: string;
       /** @maxLength 150 */
@@ -104358,6 +104380,11 @@ export namespace Schemas {
       readonly uuid?: string;
       /** @nullable */
       readonly distinct_id?: string | null;
+      /** Whether this user is a human or a service account.
+       *
+       * * `human` - Human
+       * * `service_account` - Service account */
+      readonly type?: UserTypeEnum;
       /** @maxLength 150 */
       first_name?: string;
       /** @maxLength 150 */
