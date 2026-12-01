@@ -49,8 +49,10 @@ Choices the build contract left open, with the reason for each.
   this launch or an earlier one, and the dot cannot announce a new report.
   The inbox saves that page only after the full read-state request succeeds.
   Opening a report while that request is pending preserves the saved unread states until a full response arrives.
-  `mobile_inbox_opened` sends `had_unread`, the dot's state when the Inbox opened. iOS native tabs show the dot as an
-  empty badge.
+  `mobile_inbox_opened` sends `had_unread`, the dot's state when the Inbox opened. iOS native tabs draw the dot into
+  the Inbox icon, an 8pt blue dot in the 24pt icon with light and dark versions, using `renderingMode="original"`.
+  The system can't resize it the way it resizes a tab badge. The tab's accessibility label becomes
+  "Inbox, unread reports".
 - **A report opened from a push on a cold start sits above the inbox.** The app would open on Home, so routing
   navigates to `/inbox` before it pushes the report, and Back returns to the inbox. A tap while the app runs pushes
   the report above the current screen.
