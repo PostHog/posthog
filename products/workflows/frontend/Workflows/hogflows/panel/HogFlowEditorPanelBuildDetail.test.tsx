@@ -4,6 +4,9 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { BindLogic, Provider } from 'kea'
 import { expectLogic } from 'kea-test-utils'
 
+import { FEATURE_FLAGS } from 'lib/constants'
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 
@@ -119,6 +122,90 @@ async function renderEmailStep(): Promise<ReturnType<typeof render>> {
     )
 }
 
+const SLACK_WORKFLOW_ID = 'wf-slack-step'
+const SLACK_NODE_ID = 'slack_step'
+
+const slackStepWorkflow = (): HogFlow => ({
+    ...transactionalEmailWorkflow(null),
+    id: SLACK_WORKFLOW_ID,
+    actions: [
+        transactionalEmailWorkflow(null).actions[0],
+        {
+            id: SLACK_NODE_ID,
+            type: 'function',
+            name: 'Post to Slack',
+            description: '',
+            created_at: 0,
+            updated_at: 0,
+            config: {
+                template_id: 'template-slack',
+                inputs: { channel: { value: 'C123' }, text: { value: 'Ticket needs you' } },
+            },
+            output_variable: { key: 'slack_ts', result_path: 'ts' },
+        } as HogFlow['actions'][number],
+        transactionalEmailWorkflow(null).actions[2],
+    ],
+    edges: [
+        { from: 'trigger_node', to: SLACK_NODE_ID, type: 'continue' },
+        { from: SLACK_NODE_ID, to: 'exit_node', type: 'continue' },
+    ],
+})
+
+const slackTemplate = (id: string, name: string, inputLabel: string, inputKey: string): Record<string, unknown> => ({
+    id,
+    name,
+    type: 'destination',
+    inputs_schema: [{ key: inputKey, type: 'string', label: inputLabel, required: true }],
+})
+
+const slackStepMocks = (): Parameters<typeof useMocks>[0] => ({
+    get: {
+        '/api/environments/:team_id/hog_flows/:id/': slackStepWorkflow(),
+        '/api/projects/:team_id/hog_function_templates/': {
+            results: [slackTemplate('template-slack', 'Slack', 'Channel to post to', 'channel')],
+            count: 2,
+        },
+        '/api/projects/:team_id/hog_function_templates/template-posthog-slack-dm-team-member/': slackTemplate(
+            'template-posthog-slack-dm-team-member',
+            'Message team member on Slack',
+            'Email or user ID of the team member',
+            'recipient'
+        ),
+        '/api/environments/:team_id/messaging_categories/': { results: [], count: 0, next: null },
+    },
+    patch: {
+        '/api/environments/:team_id/hog_flows/:id/': async ({ request }) => [
+            200,
+            { ...slackStepWorkflow(), ...((await request.json()) as Partial<HogFlow>) },
+        ],
+    },
+})
+
+async function renderSlackStep(): Promise<ReturnType<typeof render>> {
+    initKeaTests()
+    featureFlagLogic.mount()
+    featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.WORKFLOW_SLACK_DM_TEAM_MEMBER_ACTION], {
+        [FEATURE_FLAGS.WORKFLOW_SLACK_DM_TEAM_MEMBER_ACTION]: true,
+    })
+    const props = { id: SLACK_WORKFLOW_ID }
+    logic = workflowLogic(props)
+    logic.mount()
+    await expectLogic(logic).toDispatchActions(['loadWorkflowSuccess'])
+    const editorLogic = hogFlowEditorLogic(props)
+    editorLogic.mount()
+    editorLogic.actions.setSelectedNodeId(SLACK_NODE_ID)
+
+    return render(
+        <Provider>
+            <BindLogic logic={workflowLogic} props={props}>
+                <BindLogic logic={hogFlowEditorLogic} props={props}>
+                    <HogFlowEditorPanelBuildDetail />
+                </BindLogic>
+            </BindLogic>
+        </Provider>
+    )
+}
+
 let logic: ReturnType<typeof workflowLogic.build>
 
 describe('HogFlowEditorPanelBuildDetail', () => {
@@ -164,4 +251,20 @@ describe('HogFlowEditorPanelBuildDetail', () => {
         expect(container.querySelector('[data-attr="workflow-email-tracking-toggle"]')).toBeInTheDocument()
         expect(container.querySelector('[data-attr="workflow-email-run-link-tag-toggle"]')).not.toBeInTheDocument()
     })
+
+    it('switching a Slack step to a team member shows the recipient field and drops the channel step output rows', async () => {
+        useMocks(slackStepMocks())
+        await renderSlackStep()
+        await screen.findByText(/Channel to post to/, {}, { timeout: 5000 })
+        fireEvent.click(screen.getByText('Output variables'))
+        expect(screen.getByText('Variable')).toBeInTheDocument()
+
+        fireEvent.click(screen.getByText('Team member'))
+
+        await screen.findByText(/Email or user ID of the team member/, {}, { timeout: 5000 })
+        expect(screen.queryByText('Template not found!')).not.toBeInTheDocument()
+        fireEvent.click(screen.getByText('Add mapping'))
+        const slackStep = logic.values.workflow.actions.find((action) => action.id === SLACK_NODE_ID)
+        expect(slackStep?.output_variable).toBeNull()
+    }, 20000)
 })

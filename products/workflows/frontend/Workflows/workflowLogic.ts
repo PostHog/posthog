@@ -5294,14 +5294,26 @@ export const workflowLogic = kea<workflowLogicType>([
             actions.saveWorkflow(merged)
         },
         loadHogFunctionTemplatesByIdSuccess: () => {
-            const missing = missingStepTemplateIds(values.originalWorkflow, values.hogFunctionTemplatesById)
+            const missing = [
+                ...new Set(
+                    [values.originalWorkflow, values.workflow].flatMap((flow) =>
+                        missingStepTemplateIds(flow, values.hogFunctionTemplatesById)
+                    )
+                ),
+            ]
             if (missing.length) {
                 actions.loadMissingHogFunctionTemplates(missing)
             }
         },
         loadWorkflowSuccess: async ({ originalWorkflow }, _, __, previousState) => {
             reportWorkflowName(props, originalWorkflow)
-            const missingTemplates = missingStepTemplateIds(originalWorkflow, values.hogFunctionTemplatesById)
+            const missingTemplates = [
+                ...new Set(
+                    [originalWorkflow, withStagedDraft(originalWorkflow)].flatMap((flow) =>
+                        missingStepTemplateIds(flow, values.hogFunctionTemplatesById)
+                    )
+                ),
+            ]
             if (missingTemplates.length) {
                 actions.loadMissingHogFunctionTemplates(missingTemplates)
             }

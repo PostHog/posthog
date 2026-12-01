@@ -72,7 +72,9 @@ describe('workflowLogic load errors', () => {
         ])
     })
 
-    it('loads the template a step switches to when the template list leaves it out', async () => {
+    it('keeps the template a step switched to when the template list answers after it', async () => {
+        let answerList: () => void = () => {}
+        const listAnswered = new Promise<void>((resolve) => (answerList = resolve))
         useMocks({
             get: {
                 '/api/environments/:team_id/hog_flows/:id/': {
@@ -86,30 +88,40 @@ describe('workflowLogic load errors', () => {
                         },
                     ],
                 },
-                '/api/projects/:team_id/hog_function_templates/': {
-                    results: [{ id: 'template-slack', name: 'Slack' }],
-                    count: 2,
+                '/api/projects/:team_id/hog_function_templates/': async () => {
+                    await listAnswered
+                    return [200, { results: [{ id: 'template-slack', name: 'Slack' }], count: 2 }]
                 },
                 '/api/projects/:team_id/hog_function_templates/template-posthog-slack-dm-team-member/': {
                     id: 'template-posthog-slack-dm-team-member',
                     name: 'Message team member on Slack',
                 },
             },
+            patch: {
+                '/api/environments/:team_id/hog_flows/:id/': () => new Promise(() => {}),
+            },
         })
         initKeaTests()
         const logic = workflowLogic({ id: 'slack-workflow' })
         logic.mount()
-        await expectLogic(logic).toDispatchActions(['loadWorkflowSuccess', 'loadHogFunctionTemplatesByIdSuccess'])
+        await expectLogic(logic).toDispatchActions(['loadWorkflowSuccess'])
 
         const slackStep = logic.values.workflow.actions.find((action) => action.id === 'slack')!
         logic.actions.setWorkflowAction('slack', {
             ...slackStep,
             config: { template_id: 'template-posthog-slack-dm-team-member', inputs: {} },
         } as typeof slackStep)
-
         await expectLogic(logic).toDispatchActions(['loadMissingHogFunctionTemplatesSuccess'])
-        expect(logic.values.hogFunctionTemplatesById['template-posthog-slack-dm-team-member']).toMatchObject({
-            name: 'Message team member on Slack',
-        })
+        answerList()
+
+        await expectLogic(logic)
+            .toDispatchActions(['loadHogFunctionTemplatesByIdSuccess', 'loadMissingHogFunctionTemplatesSuccess'])
+            .toMatchValues({
+                hogFunctionTemplatesById: expect.objectContaining({
+                    'template-posthog-slack-dm-team-member': expect.objectContaining({
+                        name: 'Message team member on Slack',
+                    }),
+                }),
+            })
     })
 })
