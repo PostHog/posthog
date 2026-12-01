@@ -44,9 +44,9 @@ new stamp alone doesn't rewrite the entries. The teams of one organization can c
 same values. Each stamp names a status whose values the entry holds.
 
 The gateway decides the AI usage of the calls it admits from 00:00 UTC on `ai_start_day` up to 00:00 UTC on
-`ai_end_day`. `ai_seed_micros` is each AI billing product's usage from billing's old counters for the billing
-period's days before the organization's first shadow day, in micro-dollars. The gateway counts it with its shadow
-amounts toward its spend limits and free allocation. It is null until billing sends a start day. Each debit
+`ai_end_day`. `ai_seed_micros` is each AI billing product's usage from billing's old counters that the gateway's
+shadow amounts miss, in micro-dollars. The gateway counts it with its shadow amounts toward its spend limits and
+free allocation. It is null outside the billing period that holds the organization's first shadow day. Each debit
 records the entry's `settings_computed_at`. At the threshold the gateway posts a signed
 reload request to PostHog's reload route, and PostHog passes it to billing. Billing's signed
 `ai_reload_outcome` comes back on its queue, and PostHog relays it to the gateway.

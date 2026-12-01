@@ -151,9 +151,9 @@ AI_DAY_KEYS: tuple[Literal["ai_start_day", "ai_end_day"], ...] = ("ai_start_day"
 SUBSCRIPTION_PAST_DUE_KEY: Literal["subscription_past_due_since"] = "subscription_past_due_since"
 
 
-# Each AI billing product's usage from the old counters for the billing period's days before the organization's
-# first shadow day, in micro-dollars. Billing sends it with the start day, and the AI gateway counts it with its
-# shadow amounts.
+# Each AI billing product's usage from the old counters that the AI gateway's shadow amounts miss, in micro-dollars.
+# Billing sends it in the billing period that holds the organization's first shadow day, and null outside it. The
+# gateway counts it with its shadow amounts.
 AI_SEED_KEY: Literal["ai_seed_micros"] = "ai_seed_micros"
 
 
