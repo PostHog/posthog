@@ -190,10 +190,10 @@ describe('agentTranscriptSceneLogic', () => {
             const organizationResponse = new Promise<void>((resolve) => {
                 releaseOrganization = resolve
             })
-            initKeaTests()
-            useUploadEndpointMocks([200, PRESIGNED_UPLOAD])
+            initKeaTests(false)
             useMocks({
                 get: {
+                    [SUBMISSION_URL]: () => [200, NOT_STARTED],
                     '/api/organizations/@current/': async () => {
                         await organizationResponse
                         return [200, MOCK_DEFAULT_ORGANIZATION]
