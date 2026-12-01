@@ -126,7 +126,8 @@ def claim_apply_scanner_slot(
     workflow_id = build_apply_scanner_workflow_id(scanner.id, session_id)
     if team_in_flight_rows is None or scanner_in_flight_rows is None:
         rows = count_in_flight_rows(scanner.team_id, scanner.id)
-        team_in_flight_rows, scanner_in_flight_rows = rows.team, rows.scanner
+        team_in_flight_rows = rows.team if team_in_flight_rows is None else team_in_flight_rows
+        scanner_in_flight_rows = rows.scanner if scanner_in_flight_rows is None else scanner_in_flight_rows
     if not try_claim_enqueue_slot(
         team_id=scanner.team_id,
         scanner_id=scanner.id,

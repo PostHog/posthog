@@ -155,10 +155,7 @@ class TestObserveAction(_VisionAPITestCase):
             status=ObservationStatus.PENDING,
         )
 
-        with (
-            patch("products.replay_vision.backend.core.constants.MAX_IN_FLIGHT_APPLIES_PER_TEAM", 1),
-            patch("products.replay_vision.backend.core.constants.MAX_IN_FLIGHT_APPLIES_PER_TEAM", 1),
-        ):
+        with patch("products.replay_vision.backend.core.constants.MAX_IN_FLIGHT_APPLIES_PER_TEAM", 1):
             _, outcome = start_apply_scanner_workflow(
                 self.scanner,
                 "sess-stale",

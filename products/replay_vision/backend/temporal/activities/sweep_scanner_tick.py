@@ -1,6 +1,6 @@
 from temporalio import activity
 
-from products.replay_vision.backend.capacity import InFlight, count_in_flight_rows, in_flight_headroom
+from products.replay_vision.backend.capacity import count_in_flight_rows, in_flight_headroom
 from products.replay_vision.backend.core.constants import build_apply_scanner_workflow_id
 from products.replay_vision.backend.enqueue_claims import claim_enqueue_slot_prefix
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner
@@ -14,7 +14,6 @@ from products.replay_vision.backend.temporal.metrics import record_sweep_outcome
 from products.replay_vision.backend.temporal.query_budget import bounded_queries
 from products.replay_vision.backend.temporal.sweep_types import (
     CheckScannerBudgetInputs,
-    CountInFlightAppliesInputs,
     FindScannerCandidatesInputs,
     FindScannerCandidatesOutput,
     SweepScannerInputs,
@@ -42,9 +41,7 @@ def sweep_scanner_tick_activity(inputs: SweepScannerInputs) -> SweepScannerTickO
         )
 
     try:
-        in_flight = count_in_flight_applies(
-            CountInFlightAppliesInputs(scanner_id=inputs.scanner_id, team_id=inputs.team_id)
-        )
+        in_flight = count_in_flight_applies(inputs.team_id, inputs.scanner_id)
     except Exception:
         # Ends the tick rather than retrying it or dispatching against an unknown load; the next tick counts again.
         record_sweep_outcome("in_flight_count_failed")
@@ -52,7 +49,7 @@ def sweep_scanner_tick_activity(inputs: SweepScannerInputs) -> SweepScannerTickO
             "replay_vision.in_flight_count_failed", extra={"scanner_id": str(inputs.scanner_id)}, exc_info=True
         )
         return SweepScannerTickOutput()
-    headroom = in_flight_headroom(InFlight(team=in_flight.team, scanner=in_flight.scanner), scheduled=True)
+    headroom = in_flight_headroom(in_flight, scheduled=True)
     if headroom <= 0:
         # At a cap, so drain before fetching more. The watermark holds and the next tick resumes from it.
         activity.logger.info(

@@ -54,6 +54,7 @@ from products.exports.backend.models.exported_asset import ExportedAsset
 from products.replay_vision.backend import quota
 from products.replay_vision.backend.api.observation_progress import _ObservationState, stream_observation_progress
 from products.replay_vision.backend.billing import observation_credits_for_model
+from products.replay_vision.backend.capacity import InFlight
 from products.replay_vision.backend.core.scanners.base import ChipSegment, Segment, SignalFinding, TextSegment
 from products.replay_vision.backend.core.scanners.classifier import ClassifierOutput, ClassifierScanner
 from products.replay_vision.backend.core.scanners.monitor import MonitorOutput, MonitorScanner
@@ -135,7 +136,6 @@ from products.replay_vision.backend.temporal.state import (
     get_data_class_from_redis,
     store_data_in_redis,
 )
-from products.replay_vision.backend.temporal.sweep_types import CountInFlightAppliesInputs, InFlightApplyCounts
 from products.replay_vision.backend.temporal.types import (
     ApplyScannerInputs,
     CallScannerProviderInputs,
@@ -249,9 +249,9 @@ class TestCountInFlightAppliesActivity:
         _make_observation(sibling, session_id="s4", status=ObservationStatus.PENDING)  # team only
         _make_observation(other_team_scanner, session_id="s5", status=ObservationStatus.PENDING)  # other team
 
-        result = count_in_flight_applies(CountInFlightAppliesInputs(scanner_id=scanner.id, team_id=scanner.team_id))
+        result = count_in_flight_applies(scanner.team_id, scanner.id)
 
-        assert result == InFlightApplyCounts(scanner=2, team=3)
+        assert result == InFlight(team=3, scanner=2)
 
     def test_counts_include_enqueued_claims(self) -> None:
         # Missing claims here lets the sweep dispatch on top of an on-demand burst.
@@ -265,9 +265,9 @@ class TestCountInFlightAppliesActivity:
             scanner_in_flight_rows=1,
         )
 
-        result = count_in_flight_applies(CountInFlightAppliesInputs(scanner_id=scanner.id, team_id=scanner.team_id))
+        result = count_in_flight_applies(scanner.team_id, scanner.id)
 
-        assert result == InFlightApplyCounts(scanner=2, team=2)
+        assert result == InFlight(team=2, scanner=2)
 
 
 @pytest.mark.django_db(transaction=True)

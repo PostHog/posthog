@@ -29,7 +29,7 @@ def count_in_flight_rows(team_id: int, scanner_id: UUID | None = None, backfill_
 
     Rows rather than Temporal visibility, so concurrency shares the quota system's single notion of in-flight.
     """
-    aggregates = {"team": Count("id")}
+    aggregates = {"team": Count("*")}
     if scanner_id is not None:
         aggregates["scanner"] = Count("id", filter=Q(scanner_id=scanner_id))
     if backfill_id is not None:
