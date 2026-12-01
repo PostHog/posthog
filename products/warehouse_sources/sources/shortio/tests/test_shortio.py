@@ -1,3 +1,6 @@
+from collections.abc import Callable
+from typing import Any
+
 from parameterized import parameterized
 from requests.exceptions import HTTPError
 
@@ -97,7 +100,7 @@ class TestShortioSource:
         statistics = (
             [{"lnk_a": 0, "lnk_z": 3}, {"lnk_b": 12}]
             if endpoint == "link_clicks"
-            else [{"clickStatistics": []}, {"clickStatistics": [{"x": "2026-01-01T00:00:00Z", "y": 12}]}]
+            else [{"clicksStatistics": []}, {"clicksStatistics": [{"x": "2026-01-01T00:00:00Z", "y": 12}]}]
         )
         result = _driver().run(
             endpoint,
@@ -248,13 +251,23 @@ class TestShortioSource:
             assert result.raised is None
         assert result.rows == []
 
-    def test_domain_by_interval_walks_all_domains(self) -> None:
+    @parameterized.expand(
+        [
+            ("live_key", "clicksStatistics", lambda points: points),
+            ("documented_key", "clickStatistics", lambda points: points),
+            ("datasets", "clicksStatistics", lambda points: {"datasets": [{"data": points}]}),
+            ("null", "clicksStatistics", lambda points: points or None),
+        ]
+    )
+    def test_domain_by_interval_walks_all_domains(
+        self, _name: str, key: str, wrap: Callable[[list[dict[str, Any]]], Any]
+    ) -> None:
         result = _driver().run(
             "domain_by_interval",
             [
                 ScriptedResponse(json=[{"id": 1}, {"id": 2}]),
-                ScriptedResponse(json={"clickStatistics": [{"x": "2026-01-01T00:00:00Z", "y": 4}]}),
-                ScriptedResponse(json={"clickStatistics": []}),
+                ScriptedResponse(json={key: wrap([{"x": "2026-01-01T00:00:00Z", "y": 4}])}),
+                ScriptedResponse(json={key: wrap([])}),
             ],
         )
 
@@ -268,6 +281,17 @@ class TestShortioSource:
             for request in result.requests[1:]
         )
         assert result.rows == [{"domain_id": 1, "x": "2026-01-01T00:00:00Z", "y": 4}]
+
+    @parameterized.expand([({"message": "Invalid request"},), ({"clicksStatistics": "invalid"},)])
+    def test_domain_by_interval_rejects_unknown_shapes(self, body: dict[str, Any]) -> None:
+        result = _driver().run(
+            "domain_by_interval",
+            [ScriptedResponse(json=[{"id": 1}]), ScriptedResponse(json=body)],
+        )
+
+        assert isinstance(result.raised, ValueError)
+        assert "interval statistics" in str(result.raised)
+        assert result.rows == []
 
     @parameterized.expand(
         [

@@ -28,6 +28,8 @@ TOP_LIMIT = 100
 TOP_DIMENSIONS = ("country", "city", "browser", "os", "refhost", "social", "utm_source", "utm_medium", "utm_campaign")
 # A link has one path, so path rankings only apply to a whole domain.
 DOMAIN_TOP_DIMENSIONS = ("path", *TOP_DIMENSIONS)
+# The by_interval reference documents "clickStatistics", but the live API returns "clicksStatistics".
+INTERVAL_STATISTICS_KEYS = ("clicksStatistics", "clickStatistics")
 
 
 def _auth_headers(api_key: str) -> dict[str, str]:
@@ -145,10 +147,34 @@ def _click_rows(row: dict[str, Any]) -> list[dict[str, Any]]:
     return [{"domain_id": domain_id, "link_id": link_id, "clicks": clicks} for link_id, clicks in row.items()]
 
 
-def _interval_row(row: dict[str, Any]) -> dict[str, Any]:
-    row["domain_id"] = row.pop("_links_domain_id")
-    row["link_id"] = row.pop("_links_idString")
-    return row
+def _interval_points(body: dict[str, Any]) -> list[Any]:
+    key = next((key for key in INTERVAL_STATISTICS_KEYS if key in body), None)
+    if key is None:
+        keys = sorted(key for key in body if not key.startswith("_"))[:20]
+        raise ValueError(
+            f"Short.io interval statistics had none of {list(INTERVAL_STATISTICS_KEYS)} (body keys: {keys}). "
+            "The API response shape may have changed."
+        )
+    statistics = body[key]
+    if isinstance(statistics, dict):
+        # Short.io's other click charts wrap the points as {"datasets": [{"data": [...]}]}.
+        datasets = statistics.get("datasets")
+        statistics = datasets[0].get("data") if datasets else None
+    if statistics is None:
+        return []
+    if not isinstance(statistics, list):
+        raise ValueError("Short.io returned invalid interval statistics")
+    return statistics
+
+
+def _link_interval_rows(row: dict[str, Any]) -> list[dict[str, Any]]:
+    parent = {"domain_id": row.pop("_links_domain_id"), "link_id": row.pop("_links_idString")}
+    return [{**parent, **point} for point in _interval_points(row)]
+
+
+def _domain_interval_rows(row: dict[str, Any]) -> list[dict[str, Any]]:
+    domain_id = row.pop("_domains_id")
+    return [{"domain_id": domain_id, **point} for point in _interval_points(row)]
 
 
 def _domain_stat_row(row: dict[str, Any]) -> dict[str, Any]:
@@ -204,7 +230,8 @@ def _domain_resource(endpoint: str) -> EndpointResource:
     if endpoint == "last_clicks":
         child_endpoint["paginator"] = LastClicksPaginator()
     elif endpoint == "domain_by_interval":
-        child_endpoint.update({"paginator": StatisticsPaginator(), "data_selector": "clickStatistics"})
+        child_endpoint.update({"paginator": StatisticsPaginator(), "data_selector": "$"})
+        resource["data_map"] = _domain_interval_rows
     else:
         domain_params["dimension"] = {"type": "resolve", "resource": "domains", "field": "dimension"}
         child_endpoint["paginator"] = TopPaginator()
@@ -278,13 +305,13 @@ def _resources(endpoint: str) -> list[EndpointResource]:
         stats_endpoint.update(
             {
                 "method": "POST",
-                "data_selector": "clickStatistics",
+                "data_selector": "$",
                 "data_selector_required": True,
                 "paginator": StatisticsPaginator(),
             }
         )
         resource["include_from_parent"] = ["domain_id", "idString"]
-        resource["data_map"] = _interval_row
+        resource["data_map"] = _link_interval_rows
     resources.append(resource)
     return resources
 
