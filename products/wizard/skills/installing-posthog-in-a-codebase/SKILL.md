@@ -23,11 +23,13 @@ If you can't access their code, as is common in ChatGPT on the web or Claude on 
 `hog setup`, from PostHog's command line, takes a project from signup to events arriving.
 The [hog README](https://github.com/PostHog/posthog/blob/master/hog/README.md#setup) describes each step.
 
-1. Run `hog --version`. If hog is missing, install it with `npm install -g hog`, or with another method from the [README's install section](https://github.com/PostHog/posthog/blob/master/hog/README.md#install).
+1. Run `hog --version`. If hog is missing, install it with `npm install -g hog`, or with another method from the [README's install section](https://github.com/PostHog/posthog/blob/master/hog/README.md#install). If no method can install it, for example because the sandbox blocks downloads, follow sections 1 to 7 below instead.
 2. If you have PostHog's MCP tools, call `posthog:project-get`. Its `api_host` is on `us.i.posthog.com` for an account on US Cloud and on `eu.i.posthog.com` for EU Cloud.
-3. In the app's folder, run `hog setup`. When it asks for its answers, pass `--region us` or `--region eu` to match the account, together with `--reason` and `--products`.
+3. In the app's folder, run `hog setup`. When it asks for its answers, pass `--reason` and `--products`. Add `--region us` or `--region eu` only when you know the account's region, from `posthog:project-get` or because the user said so. Otherwise leave it out, and hog's login message offers the user the other region.
 4. Follow the `next` instructions in each result, and run `hog setup` again after each step until setup is done.
-5. Send the user the login message that hog returns. Only the user approves the login. If they reject it or it expires, stop and ask them how to go on, and don't fall back to the steps below.
+5. Send the user the login message that hog returns. Only the user approves the login.
+   - If the user rejects it, follow hog's instructions: install nothing and end your turn.
+   - If no one approves it within the time hog gives, and you have PostHog's MCP tools, don't end your turn. Finish with sections 1 to 7 below, which take the token and host from `posthog:project-get`. Without those tools, end your turn as hog says.
 6. When setup is done, do section 7 below.
 
 When hog can't run where you work, for example without network access to install it, follow sections 1 to 7 below instead.
@@ -80,6 +82,10 @@ That resolves the newest release.
 Don't type a version into the manifest from memory, because that pins an old release.
 
 In a monorepo, install into the package that runs the app, not the workspace root.
+
+If the sandbox blocks package installs, don't stop.
+For a website, use the JavaScript snippet from the [JavaScript docs](https://posthog.com/docs/libraries/js.md), which loads posthog-js from PostHog's servers instead of from a package.
+For server code, send events with the [capture API](https://posthog.com/docs/api/capture.md) over HTTP.
 
 ## 3. Get the token and host
 
