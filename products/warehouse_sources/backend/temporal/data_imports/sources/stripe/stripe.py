@@ -4,7 +4,7 @@ import time
 import inspect
 import itertools
 import dataclasses
-from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
+from collections.abc import AsyncGenerator, Callable, Generator, Iterable, Iterator, Mapping
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal, Optional, Union, cast, get_args, get_type_hints
 from urllib.parse import urlsplit
@@ -1973,7 +1973,7 @@ def stripe_source(
         and parent_gated_expand_enabled()
     )
 
-    def items():
+    def items() -> AsyncGenerator[pa.Table] | Iterator[pa.Table]:
         if webhook_enabled:
             # History tables keep every event as its own row; everything else collapses each
             # batch to the latest state per object id and upserts it.
