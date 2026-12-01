@@ -304,12 +304,14 @@ describe('billing spend load triggers', () => {
     let requests: number
     let startDates: string[]
     let endDates: string[]
+    let results: BillingSpendResponse['results']
 
     beforeEach(() => {
         initKeaTests()
         requests = 0
         startDates = []
         endDates = []
+        results = []
         useMocks({
             get: {
                 '/api/organizations/:organization_id/billing/': () => [200, billingJson],
@@ -318,7 +320,7 @@ describe('billing spend load triggers', () => {
                     const params = new URL(request.url).searchParams
                     startDates.push(params.get('start_date') ?? '')
                     endDates.push(params.get('end_date') ?? '')
-                    return [200, { count: 0, next: null, previous: null, results: [] }]
+                    return [200, { count: results.length, next: null, previous: null, results }]
                 },
             },
         })
@@ -364,6 +366,44 @@ describe('billing spend load triggers', () => {
         expect(logic.values.dateFrom).toEqual('yStart')
         expect(logic.values.dateTo).toBeNull()
         expect(endDates[endDates.length - 1]).toEqual(dayjs().subtract(1, 'day').format('YYYY-MM-DD'))
+    })
+
+    it.each([
+        { answer: 'no series', series: 0, reported: true },
+        { answer: 'a series', series: 1, reported: false },
+    ])('reports an empty chart only when billing answers with $answer', async ({ series, reported }) => {
+        results = Array.from({ length: series }, (_, id) => ({
+            id,
+            label: 'Events',
+            data: [1],
+            dates: ['2026-01-01'],
+            breakdown_type: BillingSpendResponseBreakdownType.TYPE,
+            breakdown_value: 'product_analytics',
+        }))
+        billingLogic.mount()
+        await expectLogic(billingLogic, () => billingLogic.actions.loadBilling()).toFinishAllListeners()
+        logic = billingSpendLogic({ dateFrom: '2026-01-01', dateTo: '2026-01-31' })
+        logic.mount()
+
+        if (reported) {
+            await expectLogic(logic)
+                .toDispatchActions([
+                    logic.actionCreators.reportBillingSpendEmptyResult({
+                        start_date: '2026-01-01',
+                        end_date: '2026-01-31',
+                        interval: 'day',
+                        breakdowns: ['type'],
+                        usage_types_count: 0,
+                        teams_count: 0,
+                    }),
+                ])
+                .toFinishAllListeners()
+        } else {
+            await expectLogic(logic)
+                .toFinishAllListeners()
+                .toNotHaveDispatchedActions(['reportBillingSpendEmptyResult'])
+        }
+        expect(logic.values.showEmptyState).toBe(reported)
     })
 })
 

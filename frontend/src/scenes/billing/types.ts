@@ -41,6 +41,16 @@ export type BillingUsageInteractionProps = {
     interval: BillingFilters['interval']
 }
 
+/** A spend read that billing answered with no series. The page shows its empty state for it, not an error. */
+export type BillingSpendEmptyResultProps = {
+    start_date: string
+    end_date: string
+    interval: BillingFilters['interval']
+    breakdowns: BillingFilters['breakdowns']
+    usage_types_count: number
+    teams_count: number
+}
+
 /** How the usage and spend breakdowns are drawn.
  *
  * A line shows each series' own shape over time. A stacked bar shows what the total is made of,

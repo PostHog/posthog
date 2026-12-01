@@ -7,7 +7,7 @@ import { TimeToSeeDataPayload } from 'lib/internalMetrics'
 import { preflightLogic } from 'lib/logic/preflightLogic'
 import { objectClean } from 'lib/utils/objects'
 import { retryImport } from 'lib/utils/retryImport'
-import { BillingUsageInteractionProps } from 'scenes/billing/types'
+import { BillingSpendEmptyResultProps, BillingUsageInteractionProps } from 'scenes/billing/types'
 import type { ExperimentWizardStepNavigation } from 'scenes/experiments/ExperimentWizard/experimentWizardLogic'
 import { SURVEY_CREATED_SOURCE } from 'scenes/surveys/constants'
 import { userLogic } from 'scenes/userLogic'
@@ -744,6 +744,9 @@ export interface eventUsageLogicActions {
     }
     reportBillingCTAShown: () => {
         value: true
+    }
+    reportBillingSpendEmptyResult: (properties: BillingSpendEmptyResultProps) => {
+        properties: BillingSpendEmptyResultProps
     }
     reportBillingSpendInteraction: (properties: BillingUsageInteractionProps) => {
         properties: BillingUsageInteractionProps
@@ -1723,6 +1726,7 @@ export const eventUsageLogic = kea<eventUsageLogicType>([
         reportBillingCTAShown: true,
         reportBillingUsageInteraction: (properties: BillingUsageInteractionProps) => ({ properties }),
         reportBillingSpendInteraction: (properties: BillingUsageInteractionProps) => ({ properties }),
+        reportBillingSpendEmptyResult: (properties: BillingSpendEmptyResultProps) => ({ properties }),
         reportSDKSelected: (sdk: SDK) => ({ sdk }),
         reportSDKSetupInstructionsSDKSelected: (sdkKey: string, surface: SDKSetupInstructionsSurface) => ({
             sdkKey,
@@ -1845,6 +1849,9 @@ export const eventUsageLogic = kea<eventUsageLogicType>([
         },
         reportBillingSpendInteraction: ({ properties }) => {
             posthog.capture('billing spend interaction', properties)
+        },
+        reportBillingSpendEmptyResult: ({ properties }) => {
+            posthog.capture('billing spend empty result', properties)
         },
         reportAxisUnitsChanged: (properties) => {
             posthog.capture('axis units changed', properties)
