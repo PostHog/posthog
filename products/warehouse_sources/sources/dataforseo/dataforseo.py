@@ -300,6 +300,56 @@ def _parse_lookup_rows(results: list[dict[str, Any]], target: str | None) -> Ite
     yield from results
 
 
+def _parse_keyword_rows(results: list[dict[str, Any]], _value: str | None) -> Iterator[dict[str, Any]]:
+    # Google Ads search volume puts one row per keyword directly on tasks[].result[]. The keyword
+    # is the whole primary key, so keep only its first row in case the API repeats one.
+    seen: set[str] = set()
+    for result in results:
+        keyword = result.get("keyword")
+        if not keyword or keyword in seen:
+            continue
+        seen.add(keyword)
+        yield result
+
+
+def _parse_keyword_items(results: list[dict[str, Any]], seed_keyword: str | None) -> Iterator[dict[str, Any]]:
+    # A per-keyword fan-out stamps the seed it was fetched for; the batched keyword_ideas request
+    # covers the whole seed set, so its rows carry no seed.
+    for result in results:
+        items = result.get("items")
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if not isinstance(item, dict) or not item.get("keyword"):
+                continue
+            yield item if seed_keyword is None else {**item, "seed_keyword": seed_keyword}
+
+
+def _parse_related_keywords(results: list[dict[str, Any]], seed_keyword: str | None) -> Iterator[dict[str, Any]]:
+    # The same keyword can be reached through more than one branch of the related-searches tree,
+    # so keep its shallowest occurrence. The configured depth fits every seed in one page, so
+    # de-duplicating within the page covers the whole seed.
+    by_keyword: dict[str, dict[str, Any]] = {}
+    for result in results:
+        items = result.get("items")
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            keyword = (item.get("keyword_data") or {}).get("keyword")
+            if not keyword:
+                continue
+            existing = by_keyword.get(keyword)
+            depth = item.get("depth")
+            if existing is not None and not (
+                isinstance(depth, int) and isinstance(existing.get("depth"), int) and depth < existing["depth"]
+            ):
+                continue
+            by_keyword[keyword] = {**item, "seed_keyword": seed_keyword, "keyword": keyword}
+    yield from by_keyword.values()
+
+
 _PARSERS: dict[ParseKind, Callable[[list[dict[str, Any]], str | None], Iterator[dict[str, Any]]]] = {
     "items": _parse_items,
     "ranked_keywords": _parse_ranked_keywords,
@@ -308,6 +358,9 @@ _PARSERS: dict[ParseKind, Callable[[list[dict[str, Any]], str | None], Iterator[
     "lookup_rows": _parse_lookup_rows,
     "keyword_monthly_searches": _parse_keyword_monthly_searches,
     "serp_items": _parse_serp_items,
+    "keyword_rows": _parse_keyword_rows,
+    "keyword_items": _parse_keyword_items,
+    "related_keywords": _parse_related_keywords,
 }
 
 
@@ -400,14 +453,27 @@ def get_rows(
     parser = _PARSERS[config.kind]
     session = _make_session(api_login, api_password)
 
-    # A lookup has no fan-out and the batched keyword endpoint covers every keyword in one
-    # request, so neither has a cursor to resume from.
+    # A lookup has no fan-out and a batched keyword endpoint sends every keyword in each request,
+    # so only a paginated batch has a cursor: the page offset, saved with no target or keyword.
     if config.scope in ("global", "keyword_batch"):
-        payload = _payload(config, keywords, location_name, language_name)
-        rows = list(parser(_request_task(session, config.method, config.path, payload, logger), None))
-        if rows:
-            yield rows
-        return
+        offset = 0
+        if config.paginated and resumable_source_manager.can_resume():
+            resume = resumable_source_manager.load_state()
+            if resume is not None and not resume.target and not resume.keyword:
+                offset = resume.offset
+
+        while True:
+            payload = _payload(config, keywords, location_name, language_name, offset)
+            results = _request_task(session, config.method, config.path, payload, logger)
+            rows = list(parser(results, None))
+            next_offset = _next_page_offset(config, results, offset, endpoint, "keyword batch", logger)
+            if next_offset is not None:
+                resumable_source_manager.save_state(DataForSEOResumeConfig(offset=next_offset))
+            if rows:
+                yield rows
+            if next_offset is None:
+                return
+            offset = next_offset
 
     values = keywords if config.scope == "keyword" else targets
 

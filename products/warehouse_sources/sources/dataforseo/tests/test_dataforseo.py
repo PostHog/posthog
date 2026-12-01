@@ -214,6 +214,28 @@ class TestGetRows:
                     "offset": 0,
                 },
             ),
+            (
+                "backlinks_domain_pages",
+                "/backlinks/domain_pages/live",
+                {
+                    "target": "example.com",
+                    "include_subdomains": True,
+                    "order_by": ["page_summary.backlinks,desc"],
+                    "limit": PAGE_SIZE,
+                    "offset": 0,
+                },
+            ),
+            (
+                "backlinks_domain_pages_summary",
+                "/backlinks/domain_pages_summary/live",
+                {
+                    "target": "example.com",
+                    "include_subdomains": True,
+                    "order_by": ["backlinks,desc"],
+                    "limit": PAGE_SIZE,
+                    "offset": 0,
+                },
+            ),
             ("backlinks_history", "/backlinks/history/live", {"target": "example.com"}),
             (
                 "backlinks_timeseries_summary",
@@ -354,6 +376,113 @@ class TestGetRows:
                     "datetime": "2024-08-11 13:24:34 +00:00",
                 }
             ]
+        ]
+
+    def test_search_volume_sends_every_keyword_once_and_keys_rows_on_keyword(self) -> None:
+        rows: list[dict[str, Any]] = [
+            {"keyword": "posthog", "search_volume": 1000, "cpc": 2.5, "monthly_searches": []},
+            {"keyword": "posthog", "search_volume": 990},
+            {"keyword": None, "search_volume": 5},
+            {"keyword": "session replay", "search_volume": 300, "competition": "LOW"},
+        ]
+        result = _driver(targets="a.com, b.com", keywords="posthog, session replay").run(
+            "search_volume", [_answer(rows)]
+        )
+
+        assert [(request.url, request.json()[0]) for request in result.requests] == [
+            (
+                f"{DATAFORSEO_BASE_URL}/keywords_data/google_ads/search_volume/live",
+                {
+                    "keywords": ["posthog", "session replay"],
+                    "location_name": "United States",
+                    "language_name": "English",
+                },
+            )
+        ]
+        assert result.items == [[rows[0], rows[3]]]
+
+    def test_keyword_ideas_pages_through_the_whole_seed_set_and_stages_the_offset(self) -> None:
+        full_page = [{"keyword": f"idea {i}"} for i in range(PAGE_SIZE)]
+        result = _driver(keywords="posthog, session replay").run(
+            "keyword_ideas",
+            [
+                _answer([_items_result(full_page, total_count=PAGE_SIZE + 2)]),
+                _answer([_items_result([{"keyword": "last idea"}, {"keyword": None}], total_count=PAGE_SIZE + 2)]),
+            ],
+        )
+
+        assert [request.json()[0] for request in result.requests] == [
+            {
+                "keywords": ["posthog", "session replay"],
+                "location_name": "United States",
+                "language_name": "English",
+                "limit": PAGE_SIZE,
+                "offset": offset,
+            }
+            for offset in (0, PAGE_SIZE)
+        ]
+        # The batch covers the seed set as a whole, so rows carry no seed or target column.
+        assert result.rows[-1] == {"keyword": "last idea"}
+        assert len(result.rows) == PAGE_SIZE + 1
+        assert result.saved_states == [DataForSEOResumeConfig(offset=PAGE_SIZE)]
+
+    @pytest.mark.parametrize(
+        ("resume_state", "expected_offset"),
+        [
+            (DataForSEOResumeConfig(offset=2 * PAGE_SIZE), 2 * PAGE_SIZE),
+            # State that names a fan-out value was not written by the batch, so it starts over.
+            (DataForSEOResumeConfig(keyword="posthog", offset=2 * PAGE_SIZE), 0),
+        ],
+    )
+    def test_keyword_ideas_resumes_from_a_batch_offset_only(
+        self, resume_state: DataForSEOResumeConfig, expected_offset: int
+    ) -> None:
+        result = _driver(keywords="posthog").run(
+            "keyword_ideas",
+            [_answer([_items_result([{"keyword": "idea"}], total_count=1)])],
+            resume_state=resume_state,
+        )
+
+        assert [request.json()[0]["offset"] for request in result.requests] == [expected_offset]
+
+    def test_keyword_suggestions_fans_out_per_keyword_and_stamps_the_seed(self) -> None:
+        result = _driver(keywords="posthog, session replay").run(
+            "keyword_suggestions",
+            [
+                _answer([_items_result([{"keyword": "posthog pricing"}, {"se_type": "google"}], total_count=2)]),
+                _answer([_items_result([{"keyword": "session replay tool"}], total_count=1)]),
+            ],
+        )
+
+        assert [request.json()[0]["keyword"] for request in result.requests] == ["posthog", "session replay"]
+        assert result.rows == [
+            {"keyword": "posthog pricing", "seed_keyword": "posthog"},
+            {"keyword": "session replay tool", "seed_keyword": "session replay"},
+        ]
+
+    def test_related_keywords_lifts_the_keyword_and_keeps_its_shallowest_occurrence(self) -> None:
+        items: list[dict[str, Any]] = [
+            {"depth": 2, "keyword_data": {"keyword": "analytics tool"}, "related_keywords": []},
+            {"depth": 1, "keyword_data": {"keyword": "product analytics"}, "related_keywords": ["analytics tool"]},
+            {"depth": 1, "keyword_data": {"keyword": "analytics tool"}, "related_keywords": []},
+            {"depth": 2, "keyword_data": {"keyword": "product analytics"}, "related_keywords": []},
+            {"depth": 1, "keyword_data": {}},
+        ]
+        result = _driver(keywords="posthog").run(
+            "related_keywords", [_answer([_items_result(items, total_count=len(items))])]
+        )
+
+        assert result.requests[0].json()[0] == {
+            "keyword": "posthog",
+            "depth": 2,
+            "location_name": "United States",
+            "language_name": "English",
+            "limit": PAGE_SIZE,
+            "offset": 0,
+        }
+        assert [(row["keyword"], row["depth"], row["seed_keyword"]) for row in result.rows] == [
+            ("analytics tool", 1, "posthog"),
+            ("product analytics", 1, "posthog"),
         ]
 
     def test_lookup_endpoint_ignores_saved_resume_state(self) -> None:
