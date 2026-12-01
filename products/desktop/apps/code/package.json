@@ -74,7 +74,6 @@
     "tsx": "^4.23.15",
     "typescript": "^5.9.3",
     "vite": "catalog:",
-    "vite-tsconfig-paths": "^6.0.0",
     "vitest": "^4.1.12",
     "yaml": "^2.9.1"
   },

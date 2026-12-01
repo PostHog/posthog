@@ -27,7 +27,7 @@ catalog:
     '@types/node': ^20.19.43
     '@types/react': ^19.2.15
     '@types/react-dom': ^19.2.3
-    '@vitejs/plugin-react': ^5.2.0
+    '@vitejs/plugin-react': ^6.3.0
     hono: ^4.13.21
     inversify: ^7.10.6
     react: 19.2.6

@@ -8,7 +8,6 @@ import { TanStackRouterVite } from "@tanstack/router-plugin/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "electron-vite";
 import { loadEnv } from "vite";
-import tsconfigPaths from "vite-tsconfig-paths";
 import { buildExternals } from "./runtime-dependencies";
 import {
   createCustomCloudDefine,
@@ -91,7 +90,6 @@ export default defineConfig(({ mode }) => {
   return {
     main: {
       plugins: [
-        tsconfigPaths({ ignoreConfigErrors: true }),
         autoServicesPlugin(path.join(__dirname, "src/main/services")),
         fixFilenameCircularRef(),
         copyClaudeExecutable(),
@@ -122,6 +120,7 @@ export default defineConfig(({ mode }) => {
       },
       resolve: {
         alias: mainAliases,
+        tsconfigPaths: true,
         conditions: ["node"],
         mainFields: ["module", "jsnext:main", "jsnext"],
       },
@@ -172,8 +171,8 @@ export default defineConfig(({ mode }) => {
     },
 
     preload: {
-      plugins: [tsconfigPaths({ ignoreConfigErrors: true })],
       resolve: {
+        tsconfigPaths: true,
         conditions: ["node"],
         mainFields: ["module", "jsnext:main", "jsnext"],
       },
@@ -186,7 +185,7 @@ export default defineConfig(({ mode }) => {
           input: { preload: path.resolve(__dirname, "src/main/preload.ts") },
           output: {
             format: "cjs",
-            inlineDynamicImports: true,
+            codeSplitting: false,
             entryFileNames: "preload.js",
             chunkFileNames: "[name].js",
             assetFileNames: "[name].[ext]",
@@ -226,7 +225,6 @@ export default defineConfig(({ mode }) => {
         }),
         tailwindcss(),
         react(),
-        tsconfigPaths({ ignoreConfigErrors: true }),
         createPosthogPlugin(env, "posthog-code-renderer"),
       ].filter(Boolean),
       worker: {
@@ -240,6 +238,7 @@ export default defineConfig(({ mode }) => {
       },
       resolve: {
         alias: rendererAliases,
+        tsconfigPaths: true,
         dedupe: ["react", "react-dom"],
       },
       server: {
