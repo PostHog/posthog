@@ -152,6 +152,7 @@ def _make_pipeline() -> PipelineV3:
     pipeline._continues_incremental_handoff = False
     pipeline._resumed_incremental_run_uuid = None
     pipeline._sent_resumed_run_finalization = False
+    pipeline._run_sinks = []
 
     return pipeline
 

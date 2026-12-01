@@ -200,6 +200,8 @@ class _Import:
                 "update_row_tracking_after_batch",
             ):
                 stack.enter_context(patch(f"{_PIPELINE}.{name}", new_callable=AsyncMock))
+            # Sink runs live in the app DB, which this test does not have.
+            stack.enter_context(patch(f"{_PIPELINE}.reopen_sink_runs"))
             stack.enter_context(patch(f"{_PIPELINE}.handle_reset_or_full_refresh", side_effect=reset_table))
             stack.enter_context(patch(f"{_PIPELINE}.validate_incremental_sync"))
             stack.enter_context(patch(f"{_EXTRACT}.is_young_first_attempt", return_value=attempt == 1))
