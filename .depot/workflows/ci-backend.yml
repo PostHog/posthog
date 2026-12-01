@@ -1334,7 +1334,7 @@ jobs:
             - name: Set up Python
               uses: ./.depot/actions/setup-python-cached
               with:
-                  python-version: 3.14.7
+                  python-version: 3.14.10
                   token: ${{ steps.setup-gh-token.outputs.token || github.token }}
             # Needs pnpm from the step above.
             - name: Install turbo
@@ -1857,7 +1857,7 @@ jobs:
             - name: Set up Python
               uses: ./.depot/actions/setup-python-cached
               with:
-                  python-version: 3.14.7
+                  python-version: 3.14.10
                   token: ${{ steps.setup-gh-token.outputs.token || github.token }}
             - name: Install uv
               uses: ./.depot/actions/setup-uv
@@ -2128,7 +2128,7 @@ jobs:
             - name: Set up Python
               uses: ./.depot/actions/setup-python-cached
               with:
-                  python-version: 3.14.7
+                  python-version: 3.14.10
                   token: ${{ steps.app-token.outputs.token || github.token }}
             - name: Install uv
               uses: ./.depot/actions/setup-uv
@@ -2210,7 +2210,7 @@ jobs:
             - name: Set up Python
               uses: ./.depot/actions/setup-python-cached
               with:
-                  python-version: 3.14.7
+                  python-version: 3.14.10
                   token: ${{ steps.setup-gh-token.outputs.token || github.token }}
             # Direct install: The job later checks out the PR head, which may predate the local action, so its post step would fail.
             - name: Install uv
@@ -3190,7 +3190,7 @@ jobs:
               if: steps.detect.outputs.needed == 'true'
               uses: ./.depot/actions/setup-python-cached
               with:
-                  python-version: 3.14.7
+                  python-version: 3.14.10
             - name: Install Rust
               if: steps.detect.outputs.needed == 'true'
               uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9
@@ -3307,7 +3307,7 @@ jobs:
                           segment: "Core",
                           "person-on-events": false,
                           "new-events-schema": false,
-                          "python-version": "3.14.7",
+                          "python-version": "3.14.10",
                           "clickhouse-server-image": $image,
                           concurrency: $n,
                           group: .,
@@ -3320,7 +3320,7 @@ jobs:
                           segment: "Core",
                           "person-on-events": false,
                           "new-events-schema": true,
-                          "python-version": "3.14.7",
+                          "python-version": "3.14.10",
                           "clickhouse-server-image": $image,
                           concurrency: $n,
                           group: .,
@@ -3335,7 +3335,7 @@ jobs:
                           segment: "Core",
                           "person-on-events": true,
                           "new-events-schema": false,
-                          "python-version": "3.14.7",
+                          "python-version": "3.14.10",
                           "clickhouse-server-image": $image,
                           concurrency: $n,
                           group: .,
@@ -3348,7 +3348,7 @@ jobs:
                           segment: "Core",
                           "person-on-events": true,
                           "new-events-schema": true,
-                          "python-version": "3.14.7",
+                          "python-version": "3.14.10",
                           "clickhouse-server-image": $image,
                           concurrency: $n,
                           group: .,
@@ -3363,7 +3363,7 @@ jobs:
                           segment: "Temporal",
                           "person-on-events": false,
                           "new-events-schema": false,
-                          "python-version": "3.14.7",
+                          "python-version": "3.14.10",
                           "clickhouse-server-image": $image,
                           concurrency: $n,
                           group: .,
@@ -3376,7 +3376,7 @@ jobs:
                           segment: "Temporal",
                           "person-on-events": false,
                           "new-events-schema": true,
-                          "python-version": "3.14.7",
+                          "python-version": "3.14.10",
                           "clickhouse-server-image": $image,
                           concurrency: $n,
                           group: .,
@@ -3398,7 +3398,7 @@ jobs:
                                   segment: "Core",
                                   "person-on-events": false,
                                   "new-events-schema": false,
-                                  "python-version": "3.14.7",
+                                  "python-version": "3.14.10",
                                   concurrency: 1,
                                   group: 1,
                                   compat: true,
@@ -3455,7 +3455,7 @@ jobs:
                           segment: "Core",
                           "person-on-events": false,
                           "new-events-schema": false,
-                          "python-version": "3.14.7",
+                          "python-version": "3.14.10",
                           "clickhouse-server-image": $image,
                           concurrency: $shards,
                           group: .,
@@ -3469,7 +3469,7 @@ jobs:
                           segment: "Core",
                           "person-on-events": false,
                           "new-events-schema": true,
-                          "python-version": "3.14.7",
+                          "python-version": "3.14.10",
                           "clickhouse-server-image": $image,
                           concurrency: $shards,
                           group: .,
@@ -3483,7 +3483,7 @@ jobs:
                           segment: "Core",
                           "person-on-events": true,
                           "new-events-schema": false,
-                          "python-version": "3.14.7",
+                          "python-version": "3.14.10",
                           "clickhouse-server-image": $image,
                           concurrency: $shards,
                           group: .,
@@ -3497,7 +3497,7 @@ jobs:
                           segment: "Core",
                           "person-on-events": true,
                           "new-events-schema": true,
-                          "python-version": "3.14.7",
+                          "python-version": "3.14.10",
                           "clickhouse-server-image": $image,
                           concurrency: $shards,
                           group: .,
@@ -3511,7 +3511,7 @@ jobs:
                           segment: "Temporal",
                           "person-on-events": false,
                           "new-events-schema": false,
-                          "python-version": "3.14.7",
+                          "python-version": "3.14.10",
                           "clickhouse-server-image": $image,
                           concurrency: $shards,
                           group: .,
@@ -3525,7 +3525,7 @@ jobs:
                           segment: "Temporal",
                           "person-on-events": false,
                           "new-events-schema": true,
-                          "python-version": "3.14.7",
+                          "python-version": "3.14.10",
                           "clickhouse-server-image": $image,
                           concurrency: $shards,
                           group: .,
@@ -3543,7 +3543,7 @@ jobs:
                               segment: "Core",
                               "person-on-events": false,
                               "new-events-schema": false,
-                              "python-version": "3.14.7",
+                              "python-version": "3.14.10",
                               compat: true,
                               artifact_key: ("compat-" + ((.key + 1)|tostring))
                             }
@@ -3583,7 +3583,7 @@ jobs:
                       "json-targets": true,
                       "person-on-events": false,
                       "new-events-schema": true,
-                      "python-version": "3.14.7",
+                      "python-version": "3.14.10",
                       "clickhouse-server-image": $image,
                       concurrency: $n,
                       group: .,
