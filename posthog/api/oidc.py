@@ -76,17 +76,14 @@ class MultitenantOIDCAuth(OpenIdConnectAuth):
         if isinstance(started_at, int) and time.time() - started_at >= OIDC_AUTHENTICATION_TTL_SECONDS:
             raise AuthFailed(self, "This sign-in took too long. Start it again.")
         self.authentication_started_at = int(time.time())
+        if self.data.get("error") or "denied" in self.data:
+            self.validate_state()
         return super().auth_complete(*args, **kwargs)
 
     def validate_state(self) -> str | None:
         state = super().validate_state()
         self._validate_authorization_response_issuer()
         return state
-
-    def process_error(self, data: dict[str, Any]) -> None:
-        if data is self.data and (data.get("error") or "denied" in data):
-            self.validate_state()
-        super().process_error(data)
 
     def _validate_authorization_response_issuer(self) -> None:
         discovery = self.discovery_document
