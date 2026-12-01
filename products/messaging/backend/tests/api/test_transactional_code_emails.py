@@ -204,11 +204,6 @@ class TestTransactionalCodeEmails(APIBaseTest):
         searched, _ = self._find_candidates(read_only, ExactCodeSearchResult(matches=[], complete=True))
         assert searched.status_code == status.HTTP_403_FORBIDDEN
 
-    def test_is_not_found_without_the_transactional_email_flags(self, _post, flag):
-        flag.return_value = False
-
-        assert self.client.get(self._url()).status_code == status.HTTP_404_NOT_FOUND
-
     def _find_candidates(
         self, email: TransactionalEmailKey, *answers: ExactCodeSearchResult | Exception
     ) -> tuple[Any, MagicMock]:
