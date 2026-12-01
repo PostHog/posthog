@@ -21,6 +21,12 @@ import { ClustersTable } from './ClustersTable'
 import { EvaluationFilterBar } from './EvaluationFilterBar'
 import { getJobIdFromRunId } from './types'
 
+const CLUSTERED_ITEM_LABELS = {
+    trace: 'traces',
+    generation: 'generations',
+    evaluation: 'evaluations',
+}
+
 export function ClustersView(): JSX.Element {
     const {
         clusteringLevel,
@@ -101,14 +107,8 @@ export function ClustersView(): JSX.Element {
             </div>
             {currentRun && (
                 <div className="text-xs text-muted">
-                    {currentRun.totalItemsAnalyzed.toLocaleString()}{' '}
-                    {clusteringLevel === 'trace'
-                        ? 'traces'
-                        : clusteringLevel === 'generation'
-                          ? 'generations'
-                          : 'evaluations'}{' '}
-                    analyzed · {dayjs(currentRun.windowStart).format('MMM D')}–
-                    {dayjs(currentRun.windowEnd).format('MMM D, YYYY')}
+                    {currentRun.totalItemsAnalyzed.toLocaleString()} {CLUSTERED_ITEM_LABELS[clusteringLevel]} analyzed ·{' '}
+                    {dayjs(currentRun.windowStart).format('MMM D')}–{dayjs(currentRun.windowEnd).format('MMM D, YYYY')}
                 </div>
             )}
             {clusteringLevel !== 'evaluation' && (
