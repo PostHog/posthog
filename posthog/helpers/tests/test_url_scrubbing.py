@@ -6,6 +6,7 @@ from urllib.parse import quote, urlsplit
 
 from django.test import SimpleTestCase
 
+import structlog
 from hypothesis import (
     given,
     settings as hypothesis_settings,
@@ -213,13 +214,13 @@ class TestScrubUrlForLogs(SimpleTestCase):
             ),
             (
                 "bearer",
-                "https://example.com/?h=Bearer%20fake.jwt-token",
+                "https://example.com/?h=Bearer%20fake.jwt-token-1",
                 "https://example.com/?h=[REDACTED]",
             ),
-            ("bearer_with_space", "Bearer fake.jwt-token sent", "[REDACTED] sent"),
+            ("bearer_with_space", "Bearer fake.jwt-token-1 sent", "[REDACTED] sent"),
             (
                 "bearer_lowercase",
-                "https://example.com/?h=bearer%20fake.jwt-token",
+                "https://example.com/?h=bearer%20fake.jwt-token-1",
                 "https://example.com/?h=[REDACTED]",
             ),
             (
@@ -232,7 +233,7 @@ class TestScrubUrlForLogs(SimpleTestCase):
                 "https://example.com/?a=phx_fake%31secret&b=1",
                 "https://example.com/?a=[REDACTED]&b=1",
             ),
-            ("bearer_with_slash", "Bearer fake/token+x= sent", "[REDACTED] sent"),
+            ("bearer_with_slash", "Bearer fake/token+x=1 sent", "[REDACTED] sent"),
             ("equals_in_a_safe_value_kept", "https://example.com/?q=code=python", "https://example.com/?q=code=python"),
             (
                 "lone_surrogate_in_encoded_url",
@@ -412,6 +413,11 @@ class TestScrubUrlForLogs(SimpleTestCase):
                 "next https://a.example.com/?next=https%3A%2F%2Fb.example.com%2F%3Fcode%3D[REDACTED],https://c.example.com/about done",
             ),
             (
+                "bearer_word_in_url_kept",
+                "GET https://example.com/search?q=bearer+bond done",
+                "GET https://example.com/search?q=bearer+bond done",
+            ),
+            (
                 "quoted_credential_url_then_fields",
                 "url='https://example.com/?token=fake',status=failed",
                 "url='https://example.com/?token=[REDACTED]',status=failed",
@@ -507,6 +513,7 @@ class TestScrubUrlForLogs(SimpleTestCase):
             "target": urlsplit(url),
             "safe_target": safe_target,
             "client": client,
+            "error": ValueError(f"404 for url: {url}"),
             "count": 3,
         }
 
@@ -516,13 +523,17 @@ class TestScrubUrlForLogs(SimpleTestCase):
             "event": scrubbed,
             "request": {scrubbed: [scrubbed]},
             "payload": {"body": {"filters": {"callback": scrubbed, "page": 2}}},
-            "target": scrubbed,
+            "target": list(urlsplit(scrubbed)),
             "safe_target": list(safe_target),
             "client": f"client for {scrubbed}",
+            "error": f"404 for url: {scrubbed}",
             "count": 3,
         }
+        assert repr(scrubbed_event["error"]) == repr(ValueError(f"404 for url: {scrubbed}"))
+        rendered = json.loads(structlog.processors.JSONRenderer()(None, "info", dict(scrubbed_event)))
+        assert rendered["error"] == repr(ValueError(f"404 for url: {scrubbed}"))
+        assert scrubbed_event["target"] == urlsplit(scrubbed)
         assert not isinstance(scrubbed_event["client"], str)
-        assert not isinstance(scrubbed_event["target"], str)
 
     def test_log_event_keeps_a_nested_value_it_cannot_read(self) -> None:
         unreadable = _UnreadableMapping(url="https://user:pw@example.com/a")
@@ -551,6 +562,18 @@ class TestScrubUrlForLogs(SimpleTestCase):
 
         assert scrubbed.endswith(REDACTED)
         assert "fake" not in scrubbed
+
+    @parameterized.expand([("public", "page=2", False), ("credential", "code=fake", True)])
+    def test_deeply_encoded_url_is_redacted_only_with_a_credential(
+        self, _name: str, query: str, redacted: bool
+    ) -> None:
+        url = f"https://example.com/about?{query}"
+        for _ in range(6):
+            url = f"https://example.com/?next={quote(url, safe='')}"
+
+        scrubbed = scrub_url_for_logs(url)
+
+        assert (scrubbed == url, "fake" in scrubbed, scrubbed.endswith(REDACTED)) == (not redacted, False, redacted)
 
     def test_rendered_log_closes_a_color_on_a_changed_line(self) -> None:
         rendered = "\x1b[1mfirst\nhttps://user:pw@example.com/a\x1b[0m\nlast"

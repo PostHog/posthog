@@ -2,7 +2,7 @@ import re
 from collections.abc import Callable, MutableMapping
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import ParseResult, SplitResult, quote, unquote, unquote_plus
+from urllib.parse import ParseResult, SplitResult, quote, unquote, unquote_plus, urlparse, urlsplit
 
 REDACTED = "[REDACTED]"
 
@@ -80,6 +80,7 @@ _AUTHORITY_ENDED = re.compile(r"[^:]*:[/\\]{2}[^/\\?#]*[/\\?#]")
 _ANSI_RESET = "\x1b[0m"
 _MAX_NESTED_URLS = 4
 _MAX_FIELD_DEPTH = 6
+_MAX_DECODE_PASSES = 32
 _ANSI_ESCAPE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
 _JSON_SCALARS = (bool, int, float, type(None))
 _URL_IN_TEXT = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}[^\s'\"<>`]+")
@@ -88,15 +89,16 @@ _URL_IN_TEXT = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}[^\s'\"<>`]+"
 @dataclass(frozen=True)
 class ScrubbedValue:
     text: str
+    detail: str
 
     def __str__(self) -> str:
         return self.text
 
     def __repr__(self) -> str:
-        return self.text
+        return self.detail
 
     def __structlog__(self) -> str:
-        return self.text
+        return self.detail
 
 
 def scrub_url_for_logs(value: object) -> str:
@@ -158,7 +160,7 @@ def _scrub_readable_value(value: object, depth: int) -> object:
     if isinstance(value, ParseResult | SplitResult):
         url = value.geturl()
         scrubbed_url = scrub_log_text(url)
-        return value if scrubbed_url == url else ScrubbedValue(scrubbed_url)
+        return value if scrubbed_url == url else _parsed_like(value, scrubbed_url)
     if depth > 0 and isinstance(value, dict):
         scrubbed_dict: dict[object, object] = {}
         suffixes: dict[Any, int] = {}
@@ -176,7 +178,15 @@ def _scrub_readable_value(value: object, depth: int) -> object:
     except Exception:
         return value
     scrubbed = scrub_log_text(shown)
-    return value if scrubbed == shown and scrub_log_text(detailed) == detailed else ScrubbedValue(scrubbed)
+    scrubbed_detail = scrub_log_text(detailed)
+    return value if scrubbed == shown and scrubbed_detail == detailed else ScrubbedValue(scrubbed, scrubbed_detail)
+
+
+def _parsed_like(value: ParseResult | SplitResult, url: str) -> object:
+    try:
+        return urlparse(url) if isinstance(value, ParseResult) else urlsplit(url)
+    except ValueError:
+        return ScrubbedValue(url, url)
 
 
 def _unique_key(key: Any, existing: MutableMapping[Any, Any], suffixes: dict[Any, int]) -> Any:
@@ -252,7 +262,7 @@ def _scrub_url(text: str, in_text: bool, nesting: int = 0) -> str:
     scrubbed = _NESTED_USER_INFO.sub(r"\1", head) + separator + _redact_credential_params(query, nesting, in_text)
     if in_text and hash_sign:
         scrubbed += hash_sign + _redact_credential_params(fragment, nesting, in_text)
-    return _redact_secret_shapes(scrubbed, _any_token)
+    return _redact_secret_shapes(scrubbed, _url_token)
 
 
 def _redact_secret_shapes(text: str, is_token: Callable[[str], bool]) -> str:
@@ -261,8 +271,8 @@ def _redact_secret_shapes(text: str, is_token: Callable[[str], bool]) -> str:
     return _SECRET_SHAPES.sub(REDACTED, text)
 
 
-def _any_token(_token: str) -> bool:
-    return True
+def _url_token(token: str) -> bool:
+    return len(token) >= 16 or _DIGIT.search(token) is not None
 
 
 def _looks_like_token(token: str) -> bool:
@@ -382,7 +392,16 @@ def _is_credential_name(name: str) -> bool:
 
 def _scrub_encoded_url(value: str, nesting: int) -> str:
     if nesting >= _MAX_NESTED_URLS:
-        return REDACTED
+        return value if _holds_no_credential(value) else REDACTED
     decoded = unquote(value)
     scrubbed = _scrub_url(decoded, in_text=True, nesting=nesting + 1)
     return value if scrubbed == decoded else quote(scrubbed, safe="[]", errors="surrogatepass")
+
+
+def _holds_no_credential(value: str) -> bool:
+    for _ in range(_MAX_DECODE_PASSES):
+        decoded = unquote(value)
+        if decoded == value:
+            return scrub_log_text(value) == value
+        value = decoded
+    return False
