@@ -544,7 +544,7 @@ class TestAEOPromptAPI(APIBaseTest):
         self._record_check(checked_id, "claude-web-search", minutes_ago=90, check_failed=True)
         self._record_check(checked_id, "claude-web-search", minutes_ago=30, cited=True, position=2)
         self._record_check(
-            checked_id, "claude-no-search", minutes_ago=1, mode="no_search", answer_text="Example, from memory."
+            checked_id, "openai-no-search", minutes_ago=1, mode="no_search", answer_text="Example, from memory."
         )
 
         listed = {row["prompt"]: row for row in self.client.get(self.url).json()["results"]}
@@ -554,7 +554,7 @@ class TestAEOPromptAPI(APIBaseTest):
             latest = {check["engine"]: check for check in row["latest_checks"]}
             assert len(row["latest_checks"]) == 3
             # A no-search engine never cites, so its column reads the mention instead.
-            no_search = latest["claude-no-search"]
+            no_search = latest["openai-no-search"]
             assert (no_search["mode"], no_search["cited"], no_search["mentioned"]) == ("no_search", False, True)
             assert (latest["exa-answer"]["cited"], latest["exa-answer"]["check_failed"]) == (False, False)
             assert (latest["claude-web-search"]["cited"], latest["claude-web-search"]["check_failed"]) == (True, False)
@@ -589,7 +589,7 @@ class TestAEOPromptAPI(APIBaseTest):
         self._record_check(ids["only failed?"], "exa-answer", minutes_ago=10, check_failed=True)
         self._record_check(ids["cited long ago?"], "exa-answer", minutes_ago=60 * 24 * 40, cited=True)
         self._record_check(ids["cited long ago?"], "exa-answer", minutes_ago=10, cited=False)
-        self._record_check(ids["never checked?"], "claude-no-search", minutes_ago=10, mode="no_search")
+        self._record_check(ids["never checked?"], "openai-no-search", minutes_ago=10, mode="no_search")
         # A citation on the old wording must not hide a current wording that no engine cites.
         self.client.post(f"{self.url}bulk_import/", {"prompts": [{"prompt": "edited?"}]}, format="json")
         edited_id = next(row["id"] for row in self.client.get(self.url).json()["results"] if row["prompt"] == "edited?")
@@ -887,7 +887,7 @@ class TestAEOPromptAPI(APIBaseTest):
         self._record_check(prompt_id, "claude-web-search", minutes_ago=2 * day, cited=True, position=3)
         self._record_check(prompt_id, "claude-web-search", minutes_ago=40 * day)
         self._record_check(
-            prompt_id, "claude-no-search", minutes_ago=30, mode="no_search", answer_text="Example is a good pick."
+            prompt_id, "openai-no-search", minutes_ago=30, mode="no_search", answer_text="Example is a good pick."
         )
 
         response = self.client.get(f"{self.url}{prompt_id}/stats/")
@@ -908,7 +908,7 @@ class TestAEOPromptAPI(APIBaseTest):
             for row in stats["engines"]
         }
         assert engines == {
-            "claude-no-search": (1, 0, 1, 0, 0.0, 1.0),
+            "openai-no-search": (1, 0, 1, 0, 0.0, 1.0),
             "claude-web-search": (2, 1, 1, 0, 0.5, 0.5),
             "exa-answer": (3, 1, 2, 1, 0.5, 1.0),
         }
@@ -918,22 +918,22 @@ class TestAEOPromptAPI(APIBaseTest):
         ] == [
             ("2026-10-18", "claude-web-search", 1, 1, 1, 0),
             ("2026-10-19", "exa-answer", 1, 0, 0, 1),
-            ("2026-10-20", "claude-no-search", 1, 0, 1, 0),
             ("2026-10-20", "exa-answer", 2, 1, 2, 0),
+            ("2026-10-20", "openai-no-search", 1, 0, 1, 0),
         ]
         assert {row["engine"]: row["avg_position"] for row in stats["engines"]} == {
-            "claude-no-search": None,
+            "openai-no-search": None,
             "claude-web-search": 3.0,
             "exa-answer": 1.0,
         }
-        assert [row["avg_position"] for row in stats["daily"]] == [3.0, None, None, 1.0]
+        assert [row["avg_position"] for row in stats["daily"]] == [3.0, None, 1.0, None]
         assert stats["brand_names"] == ["example"]
         # Consensus and search words read web-search answers only, so the no-search answer adds nothing.
         assert (stats["consensus"], stats["top_words"]) == ([], [])
         assert [(row["engine"], row["unscored"]) for row in stats["sentiment"]] == [
-            ("claude-no-search", 1),
             ("claude-web-search", 1),
             ("exa-answer", 2),
+            ("openai-no-search", 1),
         ]
 
     @parameterized.expand(
@@ -1058,21 +1058,21 @@ class TestAEOPromptAPI(APIBaseTest):
         ):
             listed = self.client.get(engines_url).json()
             updated = self.client.patch(
-                f"{engines_url}claude-no-search/", {"enabled": True, "frequency": "weekly"}, format="json"
+                f"{engines_url}openai-no-search/", {"enabled": True, "frequency": "weekly"}, format="json"
             )
             unknown = self.client.patch(f"{engines_url}not-an-engine/", {"enabled": True}, format="json")
             schedule = engine_schedule(self.team.id)
 
         defaults = {row["engine"]: (row["mode"], row["enabled"], row["frequency"]) for row in listed}
         assert defaults["claude-web-search"] == ("web_search", True, "daily")
-        assert defaults["claude-no-search"] == ("no_search", False, "daily")
+        assert defaults["openai-no-search"] == ("no_search", False, "daily")
         assert defaults["perplexity-web-search"] == ("web_search", False, "daily")
         assert defaults["exa-answer"] == ("web_search", False, "daily")
         assert updated.status_code == status.HTTP_200_OK, updated.json()
         assert (updated.json()["enabled"], updated.json()["frequency"]) == (True, "weekly")
         assert unknown.status_code == status.HTTP_404_NOT_FOUND
-        assert [engine.name for engine in schedule.weekly] == ["claude-no-search"]
-        assert "claude-no-search" not in [engine.name for engine in schedule.daily]
+        assert [engine.name for engine in schedule.weekly] == ["openai-no-search"]
+        assert "openai-no-search" not in [engine.name for engine in schedule.daily]
 
     @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
     def test_overview_counts_the_set_per_window_engine_and_topic(self) -> None:
@@ -1131,12 +1131,12 @@ class TestAEOPromptAPI(APIBaseTest):
         self._record_check(ids["funnels?"], "claude-web-search", minutes_ago=70 * day, cited=True)
         # No-search answers never count toward the overview: every number below reads web-search checks only.
         no_search: list[tuple[str, str, int, str | None, bool]] = [
-            ("funnels?", "claude-no-search", 20, "Example has funnels.", False),
-            ("retention?", "claude-no-search", day, "Example tracks retention.", False),
-            ("surveys?", "claude-no-search", day, "Try a survey tool.", False),
-            ("surveys?", "claude-no-search", 2 * day, None, True),
+            ("funnels?", "openai-no-search", 20, "Example has funnels.", False),
+            ("retention?", "openai-no-search", day, "Example tracks retention.", False),
+            ("surveys?", "openai-no-search", day, "Try a survey tool.", False),
+            ("surveys?", "openai-no-search", 2 * day, None, True),
             ("funnels?", "openai-no-search", 30, "Example, among others.", False),
-            ("replay?", "claude-no-search", 40 * day, "Example records sessions.", False),
+            ("replay?", "openai-no-search", 40 * day, "Example records sessions.", False),
         ]
         for prompt, engine, minutes_ago, answer_text, failed in no_search:
             self._record_check(
@@ -1999,7 +1999,7 @@ class TestAEOPromptAPI(APIBaseTest):
         )
         self._record_check(
             ids["is example good?"],
-            "claude-no-search",
+            "openai-no-search",
             minutes_ago=5,
             mode="no_search",
             cited_urls=["https://example.com/"],
