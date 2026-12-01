@@ -197,7 +197,7 @@ class MemberOffboardingResourceSerializer(serializers.Serializer):
                 name="include_service_accounts",
                 type=OpenApiTypes.BOOL,
                 default=False,
-                description="Include active service accounts in the member list. Does not enable member detail or write actions for service accounts.",
+                description="Include active service accounts in the member list.",
             ),
             OpenApiParameter(
                 name="order",
