@@ -95,6 +95,17 @@ class _ClientWithUrlInStr:
         return "_ClientWithUrlInStr()"
 
 
+class _RecordWithOwnSerializer:
+    def __init__(self, url: str) -> None:
+        self.url = url
+
+    def __repr__(self) -> str:
+        return f"_RecordWithOwnSerializer(url={self.url!r}, private='hidden')"
+
+    def __structlog__(self) -> dict[str, object]:
+        return {"url": self.url, "page": 2}
+
+
 class _UnreadableMapping(dict):
     def items(self) -> NoReturn:
         raise RuntimeError("unreadable")
@@ -418,6 +429,11 @@ class TestScrubUrlForLogs(SimpleTestCase):
                 "GET https://example.com/search?q=bearer+bond done",
             ),
             (
+                "invalid_port_then_at_in_query_value",
+                "GET https://example.com:bad?token=prefix@secretSuffix failed",
+                "GET https://example.com:bad?token=[REDACTED] failed",
+            ),
+            (
                 "quoted_credential_url_then_fields",
                 "url='https://example.com/?token=fake',status=failed",
                 "url='https://example.com/?token=[REDACTED]',status=failed",
@@ -485,6 +501,7 @@ class TestScrubUrlForLogs(SimpleTestCase):
                 "invalid_port_then_at_in_fragment_kept",
                 "GET https://example.com:bad/manual#contact=alice@example.com failed",
             ),
+            ("quoted_query_then_fields_kept", "url='https://example.com/?event=signup',result=ok&code=200 done"),
             ("quoted_urls_then_email_kept", "'https://a.example.com/x'ws://b.example.com'someone@example.com' done"),
             ("json_url_with_port_then_email", '{"url":"https://example.com:8000","email":"someone@example.com"}'),
             ("json_url_then_email", '{"url":"https://example.com","email":"someone@example.com"}'),
@@ -548,10 +565,21 @@ class TestScrubUrlForLogs(SimpleTestCase):
         third = "https://example.com/a?api_key=three"
         scrubbed = "https://example.com/a?api_key=[REDACTED]"
 
-        assert scrub_log_event(None, "info", {first: 1, "nested": {first: 1, second: 2, third: 3}}) == {
+        assert scrub_log_event(
+            None, "info", {first: 1, "nested": {first: 1, second: 2, f"{scrubbed} (2)": "kept", third: 3}}
+        ) == {
             scrubbed: 1,
-            "nested": {scrubbed: 1, f"{scrubbed} (2)": 2, f"{scrubbed} (3)": 3},
+            "nested": {scrubbed: 1, f"{scrubbed} (3)": 2, f"{scrubbed} (2)": "kept", f"{scrubbed} (4)": 3},
         }
+
+    def test_log_event_renders_an_object_through_its_own_serializer(self) -> None:
+        url = "https://user:pw@example.com/a?api_key=abc"
+        scrubbed = "https://example.com/a?api_key=[REDACTED]"
+
+        scrubbed_event = scrub_log_event(None, "info", {"record": _RecordWithOwnSerializer(url)})
+        rendered = json.loads(structlog.processors.JSONRenderer()(None, "info", dict(scrubbed_event)))
+
+        assert rendered == {"record": {"url": scrubbed, "page": 2}}
 
     def test_never_raises_on_deeply_nested_encoded_urls(self) -> None:
         url = "https://example.com/?code=fake"

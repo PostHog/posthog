@@ -74,7 +74,8 @@ _DIGIT = re.compile(r"[0-9]")
 _NESTED_USER_INFO = re.compile(r"(\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})[^/\\?#&\s']*@")
 _ENCODED_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,31}%3[Aa]%2[Ff]%2[Ff]")
 _WHITESPACE = re.compile(r"\s")
-_CLOSING_QUOTE_FOLLOWER = re.compile(r"[\s,;)\]}>\"]|\Z")
+_CLOSING_QUOTE_FOLLOWER = re.compile(r"[\s,;)\]}\"]|\Z")
+_PARAM_MARK = re.compile(r"[=&]")
 _JOINED_URL = re.compile(r",(?=[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})")
 _AUTHORITY_ENDED = re.compile(r"[^:]*:[/\\]{2}[^/\\?#]*[/\\?#]")
 _ANSI_RESET = "\x1b[0m"
@@ -90,6 +91,7 @@ _URL_IN_TEXT = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}[^\s'\"<>`]+"
 class ScrubbedValue:
     text: str
     detail: str
+    structured: object = None
 
     def __str__(self) -> str:
         return self.text
@@ -97,8 +99,8 @@ class ScrubbedValue:
     def __repr__(self) -> str:
         return self.detail
 
-    def __structlog__(self) -> str:
-        return self.detail
+    def __structlog__(self) -> object:
+        return self.detail if self.structured is None else self.structured
 
 
 def scrub_url_for_logs(value: object) -> str:
@@ -126,7 +128,7 @@ def scrub_log_event(
             event_dict[key] = value
         else:
             del event_dict[key]
-            event_dict[_unique_key(scrubbed_key, event_dict, suffixes)] = value
+            event_dict[_unique_key(scrubbed_key, event_dict.__contains__, suffixes)] = value
     return event_dict
 
 
@@ -162,10 +164,13 @@ def _scrub_readable_value(value: object, depth: int) -> object:
         scrubbed_url = scrub_log_text(url)
         return value if scrubbed_url == url else _parsed_like(value, scrubbed_url)
     if depth > 0 and isinstance(value, dict):
+        keys = [(key, _scrub_log_value(key, 0), item) for key, item in value.items()]
+        kept = {key for key, scrubbed_key, _ in keys if scrubbed_key is key or scrubbed_key == key}
         scrubbed_dict: dict[object, object] = {}
         suffixes: dict[Any, int] = {}
-        for key, item in value.items():
-            scrubbed_key = _unique_key(_scrub_log_value(key, 0), scrubbed_dict, suffixes)
+        for key, scrubbed_key, item in keys:
+            if key not in kept:
+                scrubbed_key = _unique_key(scrubbed_key, lambda name: name in scrubbed_dict or name in kept, suffixes)
             scrubbed_dict[scrubbed_key] = _scrub_log_value(item, depth - 1)
         return scrubbed_dict
     if depth > 0 and isinstance(value, list):
@@ -175,11 +180,15 @@ def _scrub_readable_value(value: object, depth: int) -> object:
     try:
         shown = str(value)
         detailed = repr(value)
+        structured = value.__structlog__() if hasattr(value, "__structlog__") else None
     except Exception:
         return value
     scrubbed = scrub_log_text(shown)
     scrubbed_detail = scrub_log_text(detailed)
-    return value if scrubbed == shown and scrubbed_detail == detailed else ScrubbedValue(scrubbed, scrubbed_detail)
+    scrubbed_structured = None if structured is None else _scrub_log_value(structured, depth)
+    if scrubbed == shown and scrubbed_detail == detailed and scrubbed_structured == structured:
+        return value
+    return ScrubbedValue(scrubbed, scrubbed_detail, scrubbed_structured)
 
 
 def _parsed_like(value: ParseResult | SplitResult, url: str) -> object:
@@ -189,11 +198,11 @@ def _parsed_like(value: ParseResult | SplitResult, url: str) -> object:
         return ScrubbedValue(url, url)
 
 
-def _unique_key(key: Any, existing: MutableMapping[Any, Any], suffixes: dict[Any, int]) -> Any:
-    if key not in existing:
+def _unique_key(key: Any, taken: Callable[[Any], bool], suffixes: dict[Any, int]) -> Any:
+    if not taken(key):
         return key
     suffix = suffixes.get(key, 1)
-    while (candidate := f"{key} ({suffix + 1})") in existing:
+    while taken(candidate := f"{key} ({suffix + 1})"):
         suffix += 1
     suffixes[key] = suffix + 1
     return candidate
@@ -247,13 +256,12 @@ def _authority_cut_short(url: str) -> bool:
 def _runs_past_quote(text: str, url: str, end: int) -> bool:
     if not text.startswith("'", end) or _AUTHORITY_ENDED.match(url) is None:
         return False
-    return _CLOSING_QUOTE_FOLLOWER.match(text, end + 1) is None or not _ends_in_credential(url)
+    return _CLOSING_QUOTE_FOLLOWER.match(text, end + 1) is None or not _in_query_or_fragment(url)
 
 
-def _ends_in_credential(url: str) -> bool:
-    field = url[max(url.rfind("?"), url.rfind("&"), url.rfind("#")) + 1 :]
-    name, equals, _ = field.partition("=")
-    return bool(equals) and _is_credential_name(name)
+def _in_query_or_fragment(url: str) -> bool:
+    authority = _AUTHORITY_ENDED.match(url)
+    return authority is not None and ("?" in url[authority.end() - 1 :] or "#" in url[authority.end() - 1 :])
 
 
 def _scrub_url(text: str, in_text: bool, nesting: int = 0) -> str:
@@ -328,12 +336,21 @@ def _strip_user_info(text: str) -> str:
     if at < 0 and _has_invalid_port(text[start:end]):
         following = text.find("@", end)
         fragment = text.find("#", end + 1)
-        question = text.find("?", end) if text.startswith(("/", "\\"), end) else -1
         joined = following >= 0 and _JOINED_URL.search(text, start, following) is not None
-        crosses_query = 0 <= question < following
-        if following >= 0 and not joined and not crosses_query and (fragment < 0 or following < fragment):
+        if (
+            following >= 0
+            and not joined
+            and not _crosses_params(text, end, following)
+            and (fragment < 0 or following < fragment)
+        ):
             at = text.rfind("@", start, _delimiter_after(text, following, special))
     return text if at < 0 else text[:start] + text[at + 1 :]
+
+
+def _crosses_params(text: str, end: int, following: int) -> bool:
+    if text.startswith(("/", "\\"), end):
+        return 0 <= text.find("?", end, following)
+    return _PARAM_MARK.search(text, end, following) is not None
 
 
 def _redact_credential_params(params: str, nesting: int, in_text: bool) -> str:
