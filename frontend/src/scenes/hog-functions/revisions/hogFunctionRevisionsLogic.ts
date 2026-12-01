@@ -175,7 +175,7 @@ export const hogFunctionRevisionsLogic = kea<hogFunctionRevisionsLogicType>([
                 },
             })
         },
-        confirmRestoreRevision: async ({ version, overwrite }, breakpoint) => {
+        confirmRestoreRevision: async ({ version, overwrite }) => {
             if (values.restoringVersion !== null) {
                 return
             }
@@ -188,7 +188,6 @@ export const hogFunctionRevisionsLogic = kea<hogFunctionRevisionsLogicType>([
                     version,
                     { overwrite }
                 )
-                breakpoint()
                 lemonToast.success(`Version ${version} restored as draft`)
                 // pinned: analytics event name
                 posthog.capture('hog function revision restored', { type: hogFunction.type })
