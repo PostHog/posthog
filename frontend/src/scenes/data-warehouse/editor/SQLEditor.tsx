@@ -43,7 +43,10 @@ import { MaterializationLoading } from 'products/data_warehouse/frontend/shared/
 import { MaterializationRunActions } from 'products/data_warehouse/frontend/shared/components/MaterializationRunActions'
 import { ViewLinkModal } from 'products/data_warehouse/frontend/shared/components/ViewLinkModal'
 import { WarehouseTableAccessControlModal } from 'products/data_warehouse/frontend/shared/components/WarehouseTableAccessControlModal'
-import { connectionSelectorLogic } from 'products/data_warehouse/frontend/shared/logics/connectionSelectorLogic'
+import {
+    type ConnectionSelectorConfig,
+    connectionSelectorLogic,
+} from 'products/data_warehouse/frontend/shared/logics/connectionSelectorLogic'
 import { aiChartRecommendationLogic } from 'products/data_warehouse/frontend/sql_editor/aiChartRecommendationLogic'
 import {
     LemonSaveAsMenuContent,
@@ -123,6 +126,8 @@ interface SQLEditorProps {
     /** Leave out the toolbar's AI buttons. */
     hideAiTools?: boolean
     hideConnectionSelector?: boolean
+    connectionSelectorConfig?: ConnectionSelectorConfig
+    allowRawSql?: boolean
     captureQueryTelemetry?: boolean
     /** Adds an "Open in SQL editor" button to the query toolbar. */
     showOpenInSqlEditor?: boolean
@@ -157,6 +162,8 @@ export function SQLEditor({
     hideFilters,
     hideAiTools,
     hideConnectionSelector,
+    connectionSelectorConfig,
+    allowRawSql,
     captureQueryTelemetry,
     showOpenInSqlEditor,
     hostSync,
@@ -256,6 +263,7 @@ export function SQLEditor({
         singleStatement,
         hideAgentHints,
         captureQueryTelemetry,
+        allowRawSql,
     })
 
     const { sourceQuery, dataLogicKey, activeTab } = useValues(logic)
@@ -338,7 +346,15 @@ export function SQLEditor({
                             <BindLogic logic={outputPaneLogic} props={{ tabId }}>
                                 <BindLogic
                                     logic={sqlEditorLogic}
-                                    props={{ tabId, mode, monaco, editor, singleStatement, hideAgentHints }}
+                                    props={{
+                                        tabId,
+                                        mode,
+                                        monaco,
+                                        editor,
+                                        singleStatement,
+                                        hideAgentHints,
+                                        allowRawSql,
+                                    }}
                                 >
                                     {showQueryPanel ? <VariablesQuerySync /> : null}
                                     {hostSync}
@@ -361,6 +377,8 @@ export function SQLEditor({
                                                             tabId={tabId || ''}
                                                             extraTreeSections={extraTreeSections}
                                                             embedded={isEmbeddedSQLEditorMode(mode)}
+                                                            hideConnectionSelector={hideConnectionSelector}
+                                                            connectionSelectorConfig={connectionSelectorConfig}
                                                         />
                                                     )}
                                                     <div
@@ -394,6 +412,7 @@ export function SQLEditor({
                                                                 hideFilters={hideFilters}
                                                                 hideAiTools={hideAiTools}
                                                                 hideConnectionSelector={hideConnectionSelector}
+                                                                connectionSelectorConfig={connectionSelectorConfig}
                                                                 captureQueryTelemetry={captureQueryTelemetry}
                                                                 showOpenInSqlEditor={showOpenInSqlEditor}
                                                                 canExpandDatabaseTree={showDatabaseTree !== false}
@@ -638,6 +657,7 @@ function SQLEditorSceneTitle(): JSX.Element | null {
     const [pendingSave, setPendingSave] = useState<((candidates?: SaveCandidates) => void) | null>(null)
     const saveConfirmationAnchor = useRef<HTMLSpanElement>(null)
     const saveClickPosition = useRef({ x: 0, y: 0 })
+    const saveTriggerPosition = useRef<{ x: number; y: number } | null>(null)
     const [saveConfirmationPosition, setSaveConfirmationPosition] = useState({ x: 0, y: 0 })
 
     useEffect(() => {
@@ -828,13 +848,30 @@ function SQLEditorSceneTitle(): JSX.Element | null {
 
     return (
         <div
+            onKeyDownCapture={(event) => {
+                // A menu opened from the keyboard fires no click, so record its trigger here as well.
+                const trigger = (event.target as HTMLElement).closest('button')
+                if (trigger && trigger.getAttribute('role') !== 'menuitem') {
+                    const bounds = trigger.getBoundingClientRect()
+                    saveTriggerPosition.current = { x: bounds.right, y: bounds.bottom }
+                }
+            }}
             onClickCapture={(event) => {
                 const target = (event.target as HTMLElement).closest('button, [role="menuitem"]')
                 const bounds = target?.getBoundingClientRect()
+                const isMenuItem = target?.getAttribute('role') === 'menuitem'
+                const targetCorner = bounds ? { x: bounds.right, y: bounds.bottom } : undefined
+                if (target && !isMenuItem && targetCorner) {
+                    // A button click may open a save menu. The menu closes once an item is picked, so the
+                    // confirmation anchors to the button instead of the item that vanished with the menu.
+                    saveTriggerPosition.current = targetCorner
+                }
                 saveClickPosition.current =
-                    event.detail === 0 && bounds
-                        ? { x: bounds.right, y: bounds.bottom }
-                        : { x: event.clientX, y: event.clientY }
+                    isMenuItem && saveTriggerPosition.current
+                        ? saveTriggerPosition.current
+                        : event.detail === 0 && targetCorner
+                          ? targetCorner
+                          : { x: event.clientX, y: event.clientY }
             }}
         >
             <span

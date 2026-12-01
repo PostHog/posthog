@@ -1,6 +1,9 @@
+# Depot mirror of .github/actions/setup-pnpm. Only the Node tool cache restore differs. It sets
+# timeout-minutes, which GitHub Actions rejects in a composite step.
 name: Set up pnpm and Node
 description: |
     Puts pnpm and the `.nvmrc` Node on PATH. Installs nothing.
+    Turns off Turborepo and Next.js telemetry for the rest of the job.
 
     Pre-seeds the Node tool cache (`node-toolcache-<os>-<arch>-<version>`,
     master-gated save) so setup-node makes no GitHub API calls on a hit.
@@ -29,6 +32,15 @@ inputs:
 runs:
     using: composite
     steps:
+        # Turbo and Next.js send telemetry from CI unless these are set, and GITHUB_ENV carries them to every later step.
+        - name: Disable build tool telemetry
+          shell: bash
+          run: |
+              {
+                  echo "TURBO_TELEMETRY_DISABLED=1"
+                  echo "NEXT_TELEMETRY_DISABLED=1"
+              } >> "$GITHUB_ENV"
+
         # The action fetches pnpm from registry.npmjs.org on every job. npm's
         # default fetch-timeout is 5 minutes, so one stalled connection costs
         # longer than several jobs' whole timeout-minutes budget. Cap a single
@@ -49,8 +61,8 @@ runs:
 
         - name: Fix node-gyp permissions
           shell: bash
-          # Depot CI's restored pnpm store can land node-gyp's gyp_main.py without +x.
-          # Locate it across pnpm/action-setup layouts and never fail if it is absent.
+          # A restored pnpm store can hold node-gyp's gyp_main.py without the execute bit. The find
+          # covers every pnpm/action-setup layout and never fails when the file is absent.
           run: find ~/setup-pnpm -name gyp_main.py -path '*/node-gyp/*' -exec chmod +x {} + 2>/dev/null || true
 
         - name: Resolve Node version
@@ -75,7 +87,6 @@ runs:
         - name: Restore Node tool cache
           id: node-toolcache
           if: inputs.cache == 'true' && steps.node-version.outputs.version != ''
-          # GitHub Actions rejects timeout-minutes in a composite step, so only this mirror bounds the restore.
           timeout-minutes: 2
           continue-on-error: true
           uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
@@ -91,6 +102,7 @@ runs:
 
         # Save only on the default branch: caches written on a PR ref are scoped to
         # that ref alone, evict the shared master entry, and help only that one PR.
+        # `depot ci run` (event `api`) runs a local patch on the master ref, so it must not save.
         - name: Save Node tool cache
           if: inputs.cache == 'true' && github.ref == 'refs/heads/master' && github.event_name != 'api' && steps.node-version.outputs.version != '' && steps.node-toolcache.outputs.cache-hit != 'true'
           uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3

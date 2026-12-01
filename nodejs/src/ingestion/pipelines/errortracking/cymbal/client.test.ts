@@ -1,6 +1,6 @@
 import { parseJSON } from '~/common/utils/json-parse'
 
-import { CymbalClient, DnsResolveFunction, FetchFunction } from './client'
+import { CymbalClient, CymbalResult, DnsResolveFunction, FetchFunction } from './client'
 import { CymbalRequest, CymbalResponse } from './types'
 
 // Suppress logger output during tests
@@ -12,6 +12,8 @@ jest.mock('~/common/utils/logger', () => ({
         error: jest.fn(),
     },
 }))
+
+const ITEM_RESULTS_HEADERS = { 'x-posthog-ingestion-response': '1' }
 
 /** Wrap requests into items with a default size estimate (small enough that batches never split). */
 const toItems = (requests: CymbalRequest[], size = 100) => requests.map((request) => ({ request, estimatedSize: size }))
@@ -40,6 +42,11 @@ describe('CymbalClient', () => {
         },
         ...overrides,
     })
+
+    const toOutcomes = (responses: (CymbalResponse | null)[]): CymbalResult[] =>
+        responses.map((response) =>
+            response ? { result: 'ok', value: response } : { result: 'drop', reason: 'suppressed' }
+        )
 
     /** Create a client with a single-IP DNS response (no sticky routing). */
     const createClient = (fetchMock: jest.Mock = mockFetch) => {
@@ -92,121 +99,95 @@ describe('CymbalClient', () => {
 
             mockFetch.mockResolvedValueOnce({
                 status: 200,
-                json: () => Promise.resolve(responses),
+                headers: ITEM_RESULTS_HEADERS,
+                json: () => Promise.resolve({ results: toOutcomes(responses) }),
             })
 
             const results = await client.processExceptions(toItems(requests))
 
-            expect(results).toEqual(responses)
+            expect(results).toEqual(toOutcomes(responses))
             expect(mockFetch).toHaveBeenCalledTimes(1)
             expect(mockFetch).toHaveBeenCalledWith(
                 'http://1.2.3.4:8080/process',
                 expect.objectContaining({
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: { 'Content-Type': 'application/json', 'x-posthog-ingestion-response': '1' },
                     body: JSON.stringify(requests),
                     timeoutMs: 5000,
                 })
             )
         })
 
-        it('handles null responses (suppressed events)', async () => {
+        it('returns drop and fail results without throwing', async () => {
             const client = createClient()
-            const requests = [createRequest()]
-            const responses = [null]
+            const results: CymbalResult[] = [
+                { result: 'drop', reason: 'rate_limited_project' },
+                { result: 'fail', error: { code: 'invalid_input', message: 'boom' } },
+            ]
 
             mockFetch.mockResolvedValueOnce({
                 status: 200,
-                json: () => Promise.resolve(responses),
+                headers: ITEM_RESULTS_HEADERS,
+                json: () => Promise.resolve({ results }),
             })
 
-            const results = await client.processExceptions(toItems(requests))
-
-            expect(results).toEqual([null])
-        })
-
-        it('throws retriable error on 5xx errors', async () => {
-            const client = createClient()
-            mockFetch.mockResolvedValueOnce({
-                status: 500,
-                text: () => Promise.resolve('Internal Server Error'),
-            })
-
-            try {
-                await client.processExceptions(toItems([createRequest()]))
-                fail('Expected error to be thrown')
-            } catch (error: any) {
-                expect(error.message).toContain('Cymbal returned 500')
-                expect(error.isRetriable).toBe(true)
-            }
-        })
-
-        it('throws retriable error on 429 rate limit errors', async () => {
-            const client = createClient()
-            mockFetch.mockResolvedValueOnce({
-                status: 429,
-                text: () => Promise.resolve('Too Many Requests'),
-            })
-
-            try {
-                await client.processExceptions(toItems([createRequest()]))
-                fail('Expected error to be thrown')
-            } catch (error: any) {
-                expect(error.message).toContain('Cymbal returned 429')
-                expect(error.isRetriable).toBe(true)
-            }
-        })
-
-        it('throws non-retriable error on 4xx errors (except 429)', async () => {
-            const client = createClient()
-            mockFetch.mockResolvedValueOnce({
-                status: 400,
-                text: () => Promise.resolve('Bad Request'),
-            })
-
-            try {
-                await client.processExceptions(toItems([createRequest()]))
-                fail('Expected error to be thrown')
-            } catch (error: any) {
-                expect(error.message).toContain('Cymbal returned 400')
-                expect(error.isRetriable).toBe(false)
-            }
-        })
-
-        it('throws on response length mismatch', async () => {
-            const client = createClient()
-            mockFetch.mockResolvedValueOnce({
-                status: 200,
-                json: () => Promise.resolve([createResponse()]),
-            })
-
-            await expect(client.processExceptions(toItems([createRequest(), createRequest()]))).rejects.toThrow(
-                'Cymbal response length mismatch: got 1, expected 2'
+            await expect(client.processExceptions(toItems([createRequest(), createRequest()]))).resolves.toEqual(
+                results
             )
         })
 
-        it('throws when response is not an array', async () => {
+        it.each([
+            [500, 'retry', 'server_error'],
+            [400, 'fail', 'invalid_request'],
+            [413, 'fail', 'invalid_request'],
+        ])('gives each event of a %i response a %s result', async (status, result, code) => {
             const client = createClient()
-            mockFetch.mockResolvedValueOnce({
-                status: 200,
-                json: () => Promise.resolve({ error: 'unexpected error format' }),
-            })
+            mockFetch.mockResolvedValueOnce({ status, text: () => Promise.resolve('error body') })
 
-            await expect(client.processExceptions(toItems([createRequest()]))).rejects.toThrow(
-                'Invalid Cymbal response'
-            )
+            const results = await client.processExceptions(toItems([createRequest(), createRequest()]))
+
+            const expected = { result, error: { code, message: `Cymbal returned ${status}` } }
+            expect(results).toEqual([expected, expected])
         })
 
-        it('throws when response element has invalid structure', async () => {
+        it.each([
+            [
+                'a result count that does not match',
+                () => Promise.resolve({ results: toOutcomes([createResponse()]) }),
+                'Item results length mismatch: got 1, expected 2',
+            ],
+            [
+                'a body without item results',
+                () => Promise.resolve({ error: 'unexpected error format' }),
+                'Invalid item results',
+            ],
+            [
+                'a result with an invalid value',
+                () =>
+                    Promise.resolve({
+                        results: [
+                            { result: 'ok', value: { invalid: 'no uuid field' } },
+                            ...toOutcomes([createResponse()]),
+                        ],
+                    }),
+                'Invalid item results',
+            ],
+            [
+                'a body that is not JSON',
+                () => Promise.reject(new SyntaxError('Unexpected token < in JSON')),
+                'Invalid Cymbal response body',
+            ],
+        ])('fails each event of a response with %s', async (_name, json, message) => {
             const client = createClient()
-            mockFetch.mockResolvedValueOnce({
-                status: 200,
-                json: () => Promise.resolve([{ invalid: 'no uuid field' }]),
-            })
+            mockFetch.mockResolvedValueOnce({ status: 200, headers: ITEM_RESULTS_HEADERS, json })
 
-            await expect(client.processExceptions(toItems([createRequest()]))).rejects.toThrow(
-                'Invalid Cymbal response'
-            )
+            const results = await client.processExceptions(toItems([createRequest(), createRequest()]))
+
+            const expected = {
+                result: 'fail',
+                error: { code: 'invalid_response', message: expect.stringContaining(message) },
+            }
+            expect(results).toEqual([expected, expected])
         })
 
         it('accepts null elements in response array', async () => {
@@ -216,40 +197,79 @@ describe('CymbalClient', () => {
 
             mockFetch.mockResolvedValueOnce({
                 status: 200,
-                json: () => Promise.resolve(responses),
+                headers: ITEM_RESULTS_HEADERS,
+                json: () => Promise.resolve({ results: toOutcomes(responses) }),
             })
 
             const results = await client.processExceptions(toItems(requests))
-            expect(results).toEqual(responses)
-            expect(results[1]).toBeNull()
+            expect(results).toEqual(toOutcomes(responses))
         })
 
-        it('throws retriable error on network errors', async () => {
+        it('reads the array that a pod without item results answers', async () => {
             const client = createClient()
-            mockFetch.mockRejectedValueOnce(new Error('Network error'))
+            const failed = createResponse({ uuid: 'uuid-1', properties: { $cymbal_errors: ['No sourcemap found'] } })
+            const processed = createResponse({ uuid: 'uuid-3' })
 
-            try {
-                await client.processExceptions(toItems([createRequest()]))
-                fail('Expected error to be thrown')
-            } catch (error: any) {
-                expect(error.message).toContain('Network error')
-                expect(error.isRetriable).toBe(true)
-            }
+            mockFetch.mockResolvedValueOnce({
+                status: 200,
+                headers: {},
+                json: () => Promise.resolve([failed, null, processed]),
+            })
+
+            const results = await client.processExceptions(toItems([createRequest(), createRequest(), createRequest()]))
+
+            expect(results).toEqual([
+                {
+                    result: 'ok',
+                    value: failed,
+                    warnings: [
+                        {
+                            type: 'error_tracking_exception_processing_errors',
+                            details: { eventUuid: 'uuid-1', errors: ['No sourcemap found'] },
+                            key: 'uuid-1',
+                        },
+                    ],
+                },
+                { result: 'drop', reason: 'suppressed' },
+                { result: 'ok', value: processed },
+            ])
         })
 
-        it('throws retriable error on timeout', async () => {
+        it('asks to retry an event whose request times out on its own', async () => {
             const client = createClient()
-            const timeoutError = new Error('Timeout')
-            timeoutError.name = 'TimeoutError'
-            mockFetch.mockRejectedValueOnce(timeoutError)
+            const error = new Error('request timed out')
+            error.name = 'TimeoutError'
+            mockFetch.mockRejectedValueOnce(error)
 
-            try {
-                await client.processExceptions(toItems([createRequest()]))
-                fail('Expected error to be thrown')
-            } catch (error: any) {
-                expect(error.message).toContain('Timeout')
-                expect(error.isRetriable).toBe(true)
-            }
+            const results = await client.processExceptions(toItems([createRequest()]))
+
+            expect(results).toEqual([
+                { result: 'retry', error: { code: 'deadline_exceeded', message: 'request timed out' } },
+            ])
+            expect(mockFetch).toHaveBeenCalledTimes(1)
+        })
+
+        it.each([
+            ['a network error', () => Promise.reject(new Error('connect ECONNREFUSED'))],
+            ['a 429', () => Promise.resolve({ status: 429 })],
+            ['a 503', () => Promise.resolve({ status: 503 })],
+            [
+                'a body cut off by the network',
+                () =>
+                    Promise.resolve({
+                        status: 200,
+                        headers: ITEM_RESULTS_HEADERS,
+                        json: () => Promise.reject(new Error('other side closed')),
+                    }),
+            ],
+        ])('throws a retriable error so the whole batch is retried on %s', async (_name, response) => {
+            const client = createClient()
+            mockFetch.mockImplementationOnce(response)
+
+            await expect(client.processExceptions(toItems([createRequest()]))).rejects.toMatchObject({
+                name: 'CymbalError',
+                isRetriable: true,
+            })
         })
 
         it('propagates DNS errors', async () => {
@@ -274,11 +294,12 @@ describe('CymbalClient', () => {
 
             mockFetch.mockResolvedValueOnce({
                 status: 200,
-                json: () => Promise.resolve(responses),
+                headers: ITEM_RESULTS_HEADERS,
+                json: () => Promise.resolve({ results: toOutcomes(responses) }),
             })
 
             const results = await client.processExceptions(toItems(requests))
-            expect(results).toEqual(responses)
+            expect(results).toEqual(toOutcomes(responses))
             expect(mockFetch).toHaveBeenCalledTimes(1)
         })
 
@@ -302,13 +323,18 @@ describe('CymbalClient', () => {
                 const responses = parsed.map((req: CymbalRequest) => createResponse({ uuid: req.uuid }))
                 return Promise.resolve({
                     status: 200,
-                    json: () => Promise.resolve(responses),
+                    headers: ITEM_RESULTS_HEADERS,
+                    json: () => Promise.resolve({ results: toOutcomes(responses) }),
                 })
             })
 
             const results = await smallClient.processExceptions(toItems(requests, 100))
             expect(results).toHaveLength(3)
-            expect(results.map((r) => r!.uuid)).toEqual(['uuid-1', 'uuid-2', 'uuid-3'])
+            expect(results.map((r) => (r.result === 'ok' ? r.value.uuid : undefined))).toEqual([
+                'uuid-1',
+                'uuid-2',
+                'uuid-3',
+            ])
             expect(mockFetch).toHaveBeenCalledTimes(3)
         })
 
@@ -327,12 +353,19 @@ describe('CymbalClient', () => {
                 const responses = parsed.map((req: CymbalRequest) => createResponse({ uuid: req.uuid }))
                 return Promise.resolve({
                     status: 200,
-                    json: () => Promise.resolve(responses),
+                    headers: ITEM_RESULTS_HEADERS,
+                    json: () => Promise.resolve({ results: toOutcomes(responses) }),
                 })
             })
 
             const results = await smallClient.processExceptions(toItems(requests, 200))
-            expect(results.map((r) => r!.uuid)).toEqual(['uuid-0', 'uuid-1', 'uuid-2', 'uuid-3', 'uuid-4'])
+            expect(results.map((r) => (r.result === 'ok' ? r.value.uuid : undefined))).toEqual([
+                'uuid-0',
+                'uuid-1',
+                'uuid-2',
+                'uuid-3',
+                'uuid-4',
+            ])
             expect(mockFetch).toHaveBeenCalledTimes(3)
         })
 
@@ -350,7 +383,8 @@ describe('CymbalClient', () => {
                 const responses = parsed.map((req: CymbalRequest) => createResponse({ uuid: req.uuid }))
                 return Promise.resolve({
                     status: 200,
-                    json: () => Promise.resolve(responses),
+                    headers: ITEM_RESULTS_HEADERS,
+                    json: () => Promise.resolve({ results: toOutcomes(responses) }),
                 })
             })
 
@@ -361,7 +395,7 @@ describe('CymbalClient', () => {
             expect(mockFetch).toHaveBeenCalledTimes(2)
         })
 
-        it('aborts remaining chunks if one fails', async () => {
+        it('keeps the results of the other chunks when one fails', async () => {
             const smallClient = new CymbalClient({
                 baseUrl: 'http://cymbal.example.com:8080',
                 timeoutMs: 5000,
@@ -377,7 +411,11 @@ describe('CymbalClient', () => {
                     const parsed = parseJSON(options.body)
                     return Promise.resolve({
                         status: 200,
-                        json: () => Promise.resolve(parsed.map((r: CymbalRequest) => createResponse({ uuid: r.uuid }))),
+                        headers: ITEM_RESULTS_HEADERS,
+                        json: () =>
+                            Promise.resolve({
+                                results: toOutcomes(parsed.map((r: CymbalRequest) => createResponse({ uuid: r.uuid }))),
+                            }),
                     })
                 }
                 return Promise.resolve({ status: 500, text: () => Promise.resolve('Internal Server Error') })
@@ -388,7 +426,10 @@ describe('CymbalClient', () => {
                 createRequest({ uuid: 'uuid-2' }),
                 createRequest({ uuid: 'uuid-3' }),
             ]
-            await expect(smallClient.processExceptions(toItems(requests, 100))).rejects.toThrow('Cymbal returned 500')
+            const results = await smallClient.processExceptions(toItems(requests, 100))
+
+            const retry = { result: 'retry', error: { code: 'server_error', message: 'Cymbal returned 500' } }
+            expect(results).toEqual([...toOutcomes([createResponse({ uuid: 'uuid-1' })]), retry, retry])
         })
     })
 
@@ -407,7 +448,11 @@ describe('CymbalClient', () => {
                 const responses = parsed.map((req: CymbalRequest) =>
                     createResponse({ uuid: req.uuid, team_id: req.team_id })
                 )
-                return Promise.resolve({ status: 200, json: () => Promise.resolve(responses) })
+                return Promise.resolve({
+                    status: 200,
+                    headers: ITEM_RESULTS_HEADERS,
+                    json: () => Promise.resolve({ results: toOutcomes(responses) }),
+                })
             })
 
             await client.processExceptions(toItems(requests))
@@ -433,7 +478,11 @@ describe('CymbalClient', () => {
                 const responses = parsed.map((req: CymbalRequest) =>
                     createResponse({ uuid: req.uuid, team_id: req.team_id })
                 )
-                return Promise.resolve({ status: 200, json: () => Promise.resolve(responses) })
+                return Promise.resolve({
+                    status: 200,
+                    headers: ITEM_RESULTS_HEADERS,
+                    json: () => Promise.resolve({ results: toOutcomes(responses) }),
+                })
             })
 
             const results = await client.processExceptions(toItems(requests))
@@ -448,7 +497,11 @@ describe('CymbalClient', () => {
             expect(twoEventCall!.map((r: CymbalRequest) => r.team_id)).toEqual([1, 3])
 
             // Results still maintain 1:1 position correspondence
-            expect(results.map((r) => r!.uuid)).toEqual(['uuid-a', 'uuid-b', 'uuid-c'])
+            expect(results.map((r) => (r.result === 'ok' ? r.value.uuid : undefined))).toEqual([
+                'uuid-a',
+                'uuid-b',
+                'uuid-c',
+            ])
         })
 
         it('routes events from different teams to potentially different pods in parallel', async () => {
@@ -465,7 +518,11 @@ describe('CymbalClient', () => {
                 const responses = parsed.map((req: CymbalRequest) =>
                     createResponse({ uuid: req.uuid, team_id: req.team_id })
                 )
-                return Promise.resolve({ status: 200, json: () => Promise.resolve(responses) })
+                return Promise.resolve({
+                    status: 200,
+                    headers: ITEM_RESULTS_HEADERS,
+                    json: () => Promise.resolve({ results: toOutcomes(responses) }),
+                })
             })
 
             await client.processExceptions(toItems(requests))
@@ -491,13 +548,23 @@ describe('CymbalClient', () => {
                 const responses = parsed.map((req: CymbalRequest) =>
                     createResponse({ uuid: req.uuid, team_id: req.team_id })
                 )
-                return Promise.resolve({ status: 200, json: () => Promise.resolve(responses) })
+                return Promise.resolve({
+                    status: 200,
+                    headers: ITEM_RESULTS_HEADERS,
+                    json: () => Promise.resolve({ results: toOutcomes(responses) }),
+                })
             })
 
             const results = await client.processExceptions(toItems(requests))
 
-            expect(results.map((r) => r!.uuid)).toEqual(['uuid-a', 'uuid-b', 'uuid-c', 'uuid-d', 'uuid-e'])
-            expect(results.map((r) => r!.team_id)).toEqual([1, 2, 1, 3, 2])
+            expect(results.map((r) => (r.result === 'ok' ? r.value.uuid : undefined))).toEqual([
+                'uuid-a',
+                'uuid-b',
+                'uuid-c',
+                'uuid-d',
+                'uuid-e',
+            ])
+            expect(results.map((r) => (r.result === 'ok' ? r.value.team_id : undefined))).toEqual([1, 2, 1, 3, 2])
         })
 
         it('routes consistently for the same team_id', async () => {
@@ -507,7 +574,11 @@ describe('CymbalClient', () => {
                 const parsed = parseJSON(options.body)
                 return Promise.resolve({
                     status: 200,
-                    json: () => Promise.resolve(parsed.map((req: CymbalRequest) => createResponse({ uuid: req.uuid }))),
+                    headers: ITEM_RESULTS_HEADERS,
+                    json: () =>
+                        Promise.resolve({
+                            results: toOutcomes(parsed.map((req: CymbalRequest) => createResponse({ uuid: req.uuid }))),
+                        }),
                 })
             })
 
@@ -530,7 +601,11 @@ describe('CymbalClient', () => {
             mockFetch.mockImplementation((_url: string, options: { body: string }) => {
                 const parsed = parseJSON(options.body)
                 const responses = parsed.map((req: CymbalRequest) => createResponse({ uuid: req.uuid }))
-                return Promise.resolve({ status: 200, json: () => Promise.resolve(responses) })
+                return Promise.resolve({
+                    status: 200,
+                    headers: ITEM_RESULTS_HEADERS,
+                    json: () => Promise.resolve({ results: toOutcomes(responses) }),
+                })
             })
 
             await client.processExceptions(toItems(requests))
@@ -538,6 +613,90 @@ describe('CymbalClient', () => {
             // Single endpoint — no grouping, single HTTP call with both events
             expect(mockFetch).toHaveBeenCalledTimes(1)
             expect(mockFetch).toHaveBeenCalledWith('http://10.0.0.1:8080/process', expect.any(Object))
+        })
+    })
+
+    describe('processEachException', () => {
+        const unlimited = { concurrency: 10, startBefore: Number.POSITIVE_INFINITY }
+
+        const answerEachAlone = (statusFor: (uuid: string) => number = () => 200) =>
+            mockFetch.mockImplementation((_url: string, opts: { body: string }) => {
+                const [request] = parseJSON(opts.body) as CymbalRequest[]
+                const status = statusFor(request.uuid)
+                if (status !== 200) {
+                    return Promise.resolve({ status })
+                }
+                return Promise.resolve({
+                    status: 200,
+                    headers: ITEM_RESULTS_HEADERS,
+                    json: () => Promise.resolve({ results: toOutcomes([createResponse({ uuid: request.uuid })]) }),
+                })
+            })
+
+        it('sends each event alone to its team pod and gives a failed one its own result', async () => {
+            // Teams 1 and 3 route to 10.0.0.2 and team 2 routes to 10.0.0.1.
+            const client = createRoutedClient()
+            answerEachAlone((uuid) => ({ a: 200, b: 500, c: 429 })[uuid]!)
+
+            const results = await client.processEachException(
+                toItems([
+                    createRequest({ uuid: 'a', team_id: 1 }),
+                    createRequest({ uuid: 'b', team_id: 2 }),
+                    createRequest({ uuid: 'c', team_id: 3 }),
+                ]),
+                unlimited
+            )
+
+            expect(results).toEqual([
+                ...toOutcomes([createResponse({ uuid: 'a' })]),
+                { result: 'retry', error: { code: 'server_error', message: 'Cymbal returned 500' } },
+                { result: 'retry', error: { code: 'unavailable', message: 'Cymbal returned 429' } },
+            ])
+            const requestsSent = mockFetch.mock.calls.map(([url, opts]) => [
+                url,
+                (parseJSON(opts.body) as CymbalRequest[]).map((request) => request.uuid),
+            ])
+            expect(requestsSent).toEqual([
+                ['http://10.0.0.2:8080/process', ['a']],
+                ['http://10.0.0.1:8080/process', ['b']],
+                ['http://10.0.0.2:8080/process', ['c']],
+            ])
+        })
+
+        it('runs at most `concurrency` requests at once and starts none at or after `startBefore`', async () => {
+            jest.useFakeTimers()
+            try {
+                const client = createClient()
+                mockFetch.mockImplementation(
+                    (_url: string, opts: { body: string }) =>
+                        new Promise((resolve) => {
+                            const [request] = parseJSON(opts.body) as CymbalRequest[]
+                            const response = createResponse({ uuid: request.uuid })
+                            setTimeout(
+                                () =>
+                                    resolve({
+                                        status: 200,
+                                        headers: ITEM_RESULTS_HEADERS,
+                                        json: () => Promise.resolve({ results: toOutcomes([response]) }),
+                                    }),
+                                1_000
+                            )
+                        })
+                )
+
+                const pending = client.processEachException(
+                    toItems(['a', 'b', 'c'].map((uuid) => createRequest({ uuid }))),
+                    { concurrency: 1, startBefore: Date.now() + 1_500 }
+                )
+                await jest.runAllTimersAsync()
+
+                expect(await pending).toEqual([
+                    ...toOutcomes([createResponse({ uuid: 'a' }), createResponse({ uuid: 'b' })]),
+                    undefined,
+                ])
+            } finally {
+                jest.useRealTimers()
+            }
         })
     })
 
@@ -576,7 +735,7 @@ describe('CymbalClient', () => {
             return error
         }
 
-        it('fans out to individual events on timeout and drops the poison pill', async () => {
+        it('fans out to individual events on timeout and fails the poison pill', async () => {
             const client = createClient()
             const requests = [
                 createRequest({ uuid: 'good-1' }),
@@ -593,35 +752,48 @@ describe('CymbalClient', () => {
                 }
                 return Promise.resolve({
                     status: 200,
-                    json: () => Promise.resolve(parsed.map((r: CymbalRequest) => createResponse({ uuid: r.uuid }))),
+                    headers: ITEM_RESULTS_HEADERS,
+                    json: () =>
+                        Promise.resolve({
+                            results: toOutcomes(parsed.map((r: CymbalRequest) => createResponse({ uuid: r.uuid }))),
+                        }),
                 })
             })
 
             const results = await client.processExceptions(toItems(requests))
 
             expect(results).toHaveLength(4)
-            expect(results[0]).toMatchObject({ uuid: 'good-1' })
-            expect(results[1]).toMatchObject({ uuid: 'good-2' })
-            expect(results[2]).toBeNull() // poison pill dropped
-            expect(results[3]).toMatchObject({ uuid: 'good-3' })
+            expect(results[0]).toMatchObject({ value: { uuid: 'good-1' } })
+            expect(results[1]).toMatchObject({ value: { uuid: 'good-2' } })
+            expect(results[2]).toMatchObject({ result: 'retry', error: { code: 'deadline_exceeded' } })
+            expect(results[3]).toMatchObject({ value: { uuid: 'good-3' } })
         })
 
-        it('throws 5xx errors during fan-out to let retry wrapper handle them', async () => {
+        it('gives an event the result of its own request when that request fails during fan-out', async () => {
             const client = createClient()
             const requests = [createRequest({ uuid: 'a' }), createRequest({ uuid: 'b' })]
 
-            let callCount = 0
-            mockFetch.mockImplementation(() => {
-                callCount++
-                if (callCount === 1) {
-                    // First call: batch times out, triggers fan-out
+            mockFetch.mockImplementation((_url: string, opts: { body: string }) => {
+                const parsed = parseJSON(opts.body) as CymbalRequest[]
+                if (parsed.length > 1) {
                     return Promise.reject(createTimeoutError())
                 }
-                // During fan-out: first individual event hits a 5xx
-                return Promise.resolve({ status: 500, json: () => Promise.resolve({}) })
+                if (parsed[0].uuid === 'a') {
+                    return Promise.resolve({ status: 500, json: () => Promise.resolve({}) })
+                }
+                return Promise.resolve({
+                    status: 200,
+                    headers: ITEM_RESULTS_HEADERS,
+                    json: () => Promise.resolve({ results: toOutcomes([createResponse({ uuid: 'b' })]) }),
+                })
             })
 
-            await expect(client.processExceptions(toItems(requests))).rejects.toThrow('Cymbal returned 500')
+            const results = await client.processExceptions(toItems(requests))
+
+            expect(results).toEqual([
+                { result: 'retry', error: { code: 'server_error', message: 'Cymbal returned 500' } },
+                ...toOutcomes([createResponse({ uuid: 'b' })]),
+            ])
         })
 
         it('preserves 1:1 ordering with poison pill at various positions', async () => {
@@ -636,7 +808,11 @@ describe('CymbalClient', () => {
                 }
                 return Promise.resolve({
                     status: 200,
-                    json: () => Promise.resolve(parsed.map((r: CymbalRequest) => createResponse({ uuid: r.uuid }))),
+                    headers: ITEM_RESULTS_HEADERS,
+                    json: () =>
+                        Promise.resolve({
+                            results: toOutcomes(parsed.map((r: CymbalRequest) => createResponse({ uuid: r.uuid }))),
+                        }),
                 })
             })
 
@@ -645,19 +821,11 @@ describe('CymbalClient', () => {
             expect(results).toHaveLength(5)
             for (let i = 0; i < inputs.length; i++) {
                 if (inputs[i] === 'POISON') {
-                    expect(results[i]).toBeNull()
+                    expect(results[i]).toMatchObject({ result: 'retry', error: { code: 'deadline_exceeded' } })
                 } else {
-                    expect(results[i]).toMatchObject({ uuid: inputs[i] })
+                    expect(results[i]).toMatchObject({ value: { uuid: inputs[i] } })
                 }
             }
-        })
-
-        it('does not fan out single-event batches', async () => {
-            const client = createClient()
-            mockFetch.mockRejectedValue(createTimeoutError())
-
-            // Single event timeout throws normally — no fan-out possible
-            await expect(client.processExceptions(toItems([createRequest()]))).rejects.toThrow()
         })
     })
 })

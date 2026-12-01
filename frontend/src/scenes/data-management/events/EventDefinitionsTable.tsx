@@ -15,6 +15,7 @@ import { LemonBanner } from 'lib/lemon-ui/LemonBanner'
 import { LemonMenu } from 'lib/lemon-ui/LemonMenu'
 import { LemonTable, LemonTableColumn, LemonTableColumns } from 'lib/lemon-ui/LemonTable'
 import { cn } from 'lib/utils/css-classes'
+import { DefinitionQueryUsageCell } from 'scenes/data-management/definition/usage/DefinitionQueryUsageCell'
 import { DefinitionsSceneTabs } from 'scenes/data-management/DefinitionsSceneTabs'
 import { DefinitionHeader, getEventDefinitionIcon } from 'scenes/data-management/events/DefinitionHeader'
 import { EventDefinitionModal } from 'scenes/data-management/events/EventDefinitionModal'
@@ -44,9 +45,17 @@ const eventTypeOptions: LemonSelectOptions<EventDefinitionType> = [
 ]
 
 export function EventDefinitionsTable(): JSX.Element {
-    const { eventDefinitions, eventDefinitionsLoading, filters, showVerifiedFilter, bulkVerifiedResultLoading } =
-        useValues(eventDefinitionsTableLogic)
-    const { loadEventDefinitions, setFilters, applyBulkTagUpdates, bulkUpdateVerified } =
+    const {
+        eventDefinitions,
+        eventDefinitionsLoading,
+        filters,
+        showVerifiedFilter,
+        showBulkHide,
+        showQueryUsage,
+        queryUsageRequested,
+        bulkEditLoading,
+    } = useValues(eventDefinitionsTableLogic)
+    const { loadEventDefinitions, setFilters, applyBulkTagUpdates, bulkUpdateVerified, bulkUpdateHidden } =
         useActions(eventDefinitionsTableLogic)
     const [isCreateModalOpen, setIsCreateModalOpen] = useState(false)
     const [isBulkTagsModalOpen, setIsBulkTagsModalOpen] = useState(false)
@@ -82,6 +91,21 @@ export function EventDefinitionsTable(): JSX.Element {
             },
             sorter: true,
         },
+        ...(showQueryUsage
+            ? [
+                  {
+                      title: 'Queries · 30d',
+                      key: 'query_usage',
+                      align: 'right',
+                      tooltip: 'How often queries used this event in the last 30 days, including today.',
+                      render: function Render(_, definition: EventDefinition) {
+                          return (
+                              <DefinitionQueryUsageCell usage={definition.query_usage} loading={!queryUsageRequested} />
+                          )
+                      },
+                  } as LemonTableColumn<EventDefinition, keyof EventDefinition | undefined>,
+              ]
+            : []),
         {
             title: 'Tags',
             key: 'tags',
@@ -133,33 +157,35 @@ export function EventDefinitionsTable(): JSX.Element {
                     forceIcon: <IconApps />,
                 }}
             />
-            <LemonBanner type="info">
-                Looking for{' '}
-                {filters.event_type === 'event_custom'
-                    ? 'custom '
-                    : filters.event_type === 'event_posthog'
-                      ? 'PostHog '
-                      : ''}
-                event usage statistics?{' '}
-                <Link
-                    to={urls.insightNewHogQL({
-                        query:
-                            'SELECT event, count()\n' +
-                            'FROM events\n' +
-                            'WHERE {filters}\n' +
-                            (filters.event_type === 'event_custom'
-                                ? "AND event NOT LIKE '$%'\n"
-                                : filters.event_type === 'event_posthog'
-                                  ? "AND event LIKE '$%'\n"
-                                  : '') +
-                            'GROUP BY event\n' +
-                            'ORDER BY count() DESC',
-                        filters: { dateRange: { date_from: '-24h' } },
-                    })}
-                >
-                    Query with SQL
-                </Link>
-            </LemonBanner>
+            {!showQueryUsage && (
+                <LemonBanner type="info">
+                    Looking for{' '}
+                    {filters.event_type === 'event_custom'
+                        ? 'custom '
+                        : filters.event_type === 'event_posthog'
+                          ? 'PostHog '
+                          : ''}
+                    event usage statistics?{' '}
+                    <Link
+                        to={urls.insightNewHogQL({
+                            query:
+                                'SELECT event, count()\n' +
+                                'FROM events\n' +
+                                'WHERE {filters}\n' +
+                                (filters.event_type === 'event_custom'
+                                    ? "AND event NOT LIKE '$%'\n"
+                                    : filters.event_type === 'event_posthog'
+                                      ? "AND event LIKE '$%'\n"
+                                      : '') +
+                                'GROUP BY event\n' +
+                                'ORDER BY count() DESC',
+                            filters: { dateRange: { date_from: '-24h' } },
+                        })}
+                    >
+                        Query with SQL
+                    </Link>
+                </LemonBanner>
+            )}
 
             <div className={cn('flex flex-wrap justify-between items-center gap-2')}>
                 <LemonInput
@@ -304,13 +330,37 @@ export function EventDefinitionsTable(): JSX.Element {
                                             },
                                         ],
                                     },
+                                    showBulkHide && {
+                                        items: [
+                                            {
+                                                label: 'Hide',
+                                                onClick: () =>
+                                                    bulkUpdateHidden({
+                                                        ids: [...ctx.selectedKeys],
+                                                        hidden: true,
+                                                        onSuccess: ctx.clearSelection,
+                                                    }),
+                                                'data-attr': 'event-definitions-bulk-edit-hide',
+                                            },
+                                            {
+                                                label: 'Unhide',
+                                                onClick: () =>
+                                                    bulkUpdateHidden({
+                                                        ids: [...ctx.selectedKeys],
+                                                        hidden: false,
+                                                        onSuccess: ctx.clearSelection,
+                                                    }),
+                                                'data-attr': 'event-definitions-bulk-edit-unhide',
+                                            },
+                                        ],
+                                    },
                                 ]}
                             >
                                 <LemonButton
                                     type="secondary"
                                     size="small"
                                     sideIcon={<IconChevronDown />}
-                                    disabledReason={bulkVerifiedResultLoading ? 'Updating…' : undefined}
+                                    disabledReason={bulkEditLoading ? 'Updating…' : undefined}
                                     data-attr="event-definitions-bulk-edit"
                                 >
                                     Bulk edit

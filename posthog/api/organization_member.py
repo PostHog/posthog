@@ -34,9 +34,9 @@ from posthog.helpers.trigram_search import (
     drop_similar_when_exact_exists,
     normalize_search_term,
 )
-from posthog.helpers.verified_domain_enforcement import verified_domain_email_q
+from posthog.helpers.verified_domain_enforcement import domain_enforcement_admitted_q
 from posthog.models import OrganizationMembership
-from posthog.models.user import User
+from posthog.models.user import User, UserType
 from posthog.models.webauthn_credential import WebauthnCredential
 from posthog.organization_offboarding import OrganizationOffboarding
 from posthog.permissions import TimeSensitiveActionPermission, extract_organization
@@ -62,7 +62,7 @@ DEFAULT_ORDERING = "-joined_at"
 
 
 def organization_members_base_queryset() -> QuerySet:
-    """Active, non-bot organization memberships with their user prefetched.
+    """Active human organization memberships with their user prefetched.
 
     Shared base for organization-member listings (core admin view and the
     customer-analytics account view) so the exclusion and active-user filter
@@ -70,7 +70,7 @@ def organization_members_base_queryset() -> QuerySet:
     """
     return (
         OrganizationMembership.objects.exclude(user__email__endswith=INTERNAL_BOT_EMAIL_SUFFIX)
-        .filter(user__is_active=True)
+        .filter(user__is_active=True, user__type=UserType.HUMAN)
         .select_related("user")
     )
 
@@ -305,9 +305,7 @@ class OrganizationMemberViewSet(
                 queryset = queryset.filter(user__email__iendswith=f"@{params['email_domain']}")
 
             if params.get("outside_verified_domains") == "true":
-                admitted = verified_domain_email_q(organization)
-                if admitted is not None:
-                    queryset = queryset.exclude(admitted)
+                queryset = queryset.exclude(domain_enforcement_admitted_q(organization))
 
             if "levels" in params:
                 try:
