@@ -12113,10 +12113,10 @@ Diffed against: <https://www.pulumi.com/docs/reference/cloud-rest-api/>
 - [x] `GET /api/orgs/{orgName}/resources/summary` — resources under management, the org's headline usage/billing metric (high)
 - [x] `GET /api/orgs/{orgName}/members` — org membership lookup that resolves the user logins appearing on stack updates and audit logs (high)
 - [x] `GET /api/stacks/{orgName}/{projectName}/{stackName}/tags` — stack tags (environment, owner, cost centre) - the lookup that makes stack and update data groupable (high)
-- [ ] `GET /api/orgs/{orgName}/teams (and /teams/{teamName})` — team lookup for ownership and access reporting on stacks (medium)
-- [ ] `GET /api/orgs/{orgName}/policyresults/policies` — policy definitions lookup that names the policies referenced by violations (medium)
-- [ ] `GET /api/orgs/{orgName}/policyresults/compliance` — aggregated compliance posture over time (medium)
-- [ ] `GET /api/preview/insights/{orgName}/accounts and /accounts/{accountName}/scans` — Pulumi Insights cloud accounts and their scan history, the source of discovered (unmanaged) resources (medium)
+- [x] `GET /api/orgs/{orgName}/teams (and /teams/{teamName})` — team lookup for ownership and access reporting on stacks (medium)
+- [x] `GET /api/orgs/{orgName}/policyresults/policies` — policy definitions lookup that names the policies referenced by violations (medium)
+- [ ] `GET /api/orgs/{orgName}/policyresults/compliance` — aggregated compliance posture over time (medium). Skipped: deprecated, and it returns a current heat map (dynamic columns with score arrays), not a time series.
+- [ ] `GET /api/preview/insights/{orgName}/accounts and /accounts/{accountName}/scans` — Pulumi Insights cloud accounts and their scan history, the source of discovered (unmanaged) resources (medium). Skipped: Preview-visibility routes in the OpenAPI spec, not a stable API.
 - [ ] `GET /api/orgs/{orgName}/discovered-resources/summary` — unmanaged vs managed resource counts, pairs with resources/summary (medium)
 - [ ] `GET /api/esc/environments (and /{orgName}/{projectName}/{envName}/versions)` — ESC environments and their version history, a first-class Pulumi Cloud object entirely unsynced (medium)
 - [ ] `GET /api/orgs/{orgName}/policypacks` — policy pack inventory and versions (low)

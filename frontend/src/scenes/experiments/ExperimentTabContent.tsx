@@ -6,9 +6,9 @@ import type { FeatureFlagType } from '~/types'
 
 import { CreateDraftExperimentCard } from 'products/experiments/frontend/components/ExperimentTabContent/CreateDraftExperimentCard'
 import { RelatedExperimentsTable } from 'products/experiments/frontend/components/ExperimentTabContent/RelatedExperimentsTable'
+import { featureFlagEligibleForExperiment, hasFreeExperimentRule } from 'products/experiments/frontend/utils'
 
 import { experimentTabLogic } from './experimentTabLogic'
-import { featureFlagEligibleForExperiment, hasFreeExperimentRule } from './utils'
 
 type ExperimentTabContentProps = {
     featureFlag: FeatureFlagType

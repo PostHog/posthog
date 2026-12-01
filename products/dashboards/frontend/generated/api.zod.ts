@@ -505,18 +505,22 @@ export const DashboardV2QueryBatchCreateBody = /* @__PURE__ */ zod.object({
                     })
                     .describe('What to run.'),
                 time: zod
-                    .object({
-                        to: zod
-                            .string()
-                            .max(dashboardV2QueryBatchCreateBodyQueriesItemTimeOneToMax)
-                            .describe('End of the range: `now`, `now-1h`, or ISO 8601.'),
-                        from: zod
-                            .string()
-                            .max(dashboardV2QueryBatchCreateBodyQueriesItemTimeOneFromMax)
-                            .describe('Start of the range: `now-7d`, `now-30m`, or ISO 8601.'),
-                    })
+                    .union([
+                        zod.object({
+                            to: zod
+                                .string()
+                                .max(dashboardV2QueryBatchCreateBodyQueriesItemTimeOneToMax)
+                                .describe('End of the range: `now`, `now-1h`, or ISO 8601.'),
+                            from: zod
+                                .string()
+                                .max(dashboardV2QueryBatchCreateBodyQueriesItemTimeOneFromMax)
+                                .describe('Start of the range: `now-7d`, `now-30m`, or ISO 8601.'),
+                        }),
+                        zod.null(),
+                    ])
+                    .optional()
                     .describe(
-                        "The panel's time range. Relative expressions keep the cache key the same across reloads."
+                        "The panel's time range. Relative expressions keep the cache key the same across reloads. Left out, a query node runs over its own saved range, SQL has no date filter, and PromQL or LogQL covers the last hour."
                     ),
                 variables: zod
                     .record(zod.string(), zod.unknown())
