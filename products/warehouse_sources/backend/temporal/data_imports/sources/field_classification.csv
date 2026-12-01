@@ -1093,6 +1093,7 @@ RunPod,api_key,,,,,run-pod
 SAPFieldglass,,,,,,sap-fieldglass
 SFTP,host port user auth_type,,,path file_pattern file_format csv_delimiter combine_files,,sftp
 SQLite,,,,,,sqlite
+SafeBase,api_key,,,,,safe-base
 SafetyCulture,api_token,,,,,safety-culture
 SageHR,subdomain api_key,,,,,sage-hr
 SageIntacct,client_id client_secret username,,,,,sage-intacct
