@@ -91,6 +91,7 @@ export const SOURCE_KINDS: Record<PlatformAlertConfigurationSourceKindEnumApi, S
         label: 'Billing',
         iconType: 'default_icon_type',
         alertUrl: () => urls.organizationBilling(),
+        platformDestinations: true,
     },
 }
 
