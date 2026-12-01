@@ -43,7 +43,6 @@ describe('ABTestHandler', () => {
 
     beforeAll(() => {
         postgres = new PostgresRouter(defaultConfig)
-        handler = new ABTestHandler(new PostgresABTestStore(postgres))
     })
 
     afterAll(async () => {
@@ -51,6 +50,7 @@ describe('ABTestHandler', () => {
     })
 
     beforeEach(async () => {
+        handler = new ABTestHandler(new PostgresABTestStore(postgres))
         const { team } = await createTestTeamFixture(postgres)
         testId = new UUIDT().toString()
         hogFlow = await insertHogFlow(
@@ -133,6 +133,45 @@ describe('ABTestHandler', () => {
         expect([newcomer.next, returning.next]).toEqual(['shorter_path', 'control_path'])
         expect(await assignments()).toEqual([{ person_id: assignee, arm: 'control' }])
         expect(newcomer.events).toEqual([])
+    })
+
+    it('keeps the arm another run of the person claimed when a winner lands between the read and the claim', async () => {
+        const arms = [
+            { key: 'control', weight: 50 },
+            { key: 'shorter', weight: 50 },
+        ]
+        handler = new ABTestHandler({
+            route: jest
+                .fn()
+                .mockResolvedValueOnce({ arms, status: 'running', winner: null, assignedArm: null })
+                .mockResolvedValueOnce({ arms, status: 'concluded', winner: 'shorter', assignedArm: 'control' }),
+            claim: jest.fn().mockResolvedValue(null),
+        })
+
+        expect((await run(new UUIDT().toString())).next).toEqual('control_path')
+    })
+
+    it('retries a failed assignment twice on a backoff, then fails the step', async () => {
+        handler = new ABTestHandler({
+            route: jest.fn().mockRejectedValue(new Error('connection terminated')),
+            claim: jest.fn(),
+        })
+        const invocation = createExampleHogFlowInvocation(
+            hogFlow,
+            { currentAction: { id: 'ab', startedAtTimestamp: Date.now() } },
+            { id: new UUIDT().toString() }
+        )
+        const action = hogFlow.actions.find((a) => a.type === 'ab_test') as Extract<HogFlowAction, { type: 'ab_test' }>
+        const attempt = () =>
+            handler.execute({
+                invocation,
+                action,
+                result: createInvocationResult<CyclotronJobInvocationHogFlow>(invocation),
+            })
+
+        expect((await attempt()).scheduledAt).toBeDefined()
+        expect((await attempt()).scheduledAt).toBeDefined()
+        await expect(attempt()).rejects.toThrow('connection terminated')
     })
 
     it.each([

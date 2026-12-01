@@ -1,3 +1,5 @@
+import { DateTime } from 'luxon'
+
 import { HogFlowAction } from '~/cdp/schema/hogflow'
 import { PostgresRouter, PostgresUse } from '~/common/utils/db/postgres'
 
@@ -6,6 +8,9 @@ import { findNextAction } from '../hogflow-utils'
 import { ActionHandler, ActionHandlerOptions, ActionHandlerResult } from './action.interface'
 
 type Action = Extract<HogFlowAction, { type: 'ab_test' }>
+
+// Seconds to wait before each retry of a failed assignment. The first try runs inline.
+const AB_TEST_RETRY_DELAYS_SECONDS = [10, 60]
 
 export type ABTestArm = { key: string; weight: number }
 
@@ -88,8 +93,39 @@ export class ABTestHandler implements ActionHandler {
         if (!testId || !personId || hogExecutorOptions?.isTest || !this.store) {
             return this.routeTo(invocation, action, 0, 'control')
         }
+        try {
+            const routed = await this.assign(this.store, invocation, action, result, testId, personId)
+            if (invocation.state.currentAction) {
+                delete invocation.state.currentAction.abTestAttempts
+            }
+            return routed
+        } catch (error) {
+            // A database blip shouldn't end the run: retry the step on a short backoff, then fail it.
+            const currentAction = invocation.state.currentAction
+            const attempts = (currentAction?.abTestAttempts ?? 0) + 1
+            const retryDelaySeconds = AB_TEST_RETRY_DELAYS_SECONDS[attempts - 1]
+            if (!currentAction || retryDelaySeconds === undefined) {
+                throw error
+            }
+            currentAction.abTestAttempts = attempts
+            result.logs.push({
+                level: 'warn',
+                timestamp: DateTime.now(),
+                message: `Could not assign an A/B test arm (${String(error)}). Retrying in ${retryDelaySeconds}s`,
+            })
+            return { scheduledAt: DateTime.now().plus({ seconds: retryDelaySeconds }) }
+        }
+    }
 
-        const test = await this.store.route(invocation.teamId, testId, personId)
+    private async assign(
+        store: ABTestStore,
+        invocation: CyclotronJobInvocationHogFlow,
+        action: Action,
+        result: ActionHandlerOptions<Action>['result'],
+        testId: string,
+        personId: string
+    ): Promise<ActionHandlerResult> {
+        const test = await store.route(invocation.teamId, testId, personId)
         if (!test) {
             return this.routeTo(invocation, action, 0, 'control')
         }
@@ -98,11 +134,12 @@ export class ABTestHandler implements ActionHandler {
             return this.routeTo(invocation, action, armIndex(test.arms, fixedArm), fixedArm)
         }
 
-        const claim = await this.store.claim(invocation.teamId, testId, personId, drawArm(test.arms), invocation.id)
+        const claim = await store.claim(invocation.teamId, testId, personId, drawArm(test.arms), invocation.id)
         if (!claim) {
-            // The test concluded or stopped between the read and the claim: read its outcome again.
-            const settled = await this.store.route(invocation.teamId, testId, personId)
-            const arm = settled?.winner ?? 'control'
+            // The test concluded or stopped between the read and the claim, so read it again. A claim another
+            // run of this person committed first still wins over the new winner.
+            const settled = await store.route(invocation.teamId, testId, personId)
+            const arm = settled?.assignedArm ?? settled?.winner ?? 'control'
             return this.routeTo(invocation, action, armIndex(test.arms, arm), arm)
         }
         const distinctId = invocation.state.event?.distinct_id
