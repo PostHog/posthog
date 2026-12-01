@@ -271,7 +271,7 @@ class MetaAdsAdapter(MarketingSourceAdapter[MetaAdsConfig]):
         adsets = adset_table.name
         stats = adset_stats_table.name
         campaign_id = ast.Call(name="toString", args=[ast.Field(chain=[adsets, self._adset_campaign_fk_column])])
-        day = ast.Call(name="toDate", args=[ast.Field(chain=[stats, self._stats_date_column])])
+        day = ast.Call(name="toDate", args=[self._stats_date_field(stats)])
         standard_conversions = self._build_array_sum_for_action_types(
             ast.Call(name="coalesce", args=[ast.Field(chain=[stats, "actions"]), ast.Constant(value="[]")]),
             [*META_OMNI_ACTION_TYPES, *META_FALLBACK_ACTION_TYPES, *META_SPECIFIC_ACTION_TYPES],
@@ -351,9 +351,7 @@ class MetaAdsAdapter(MarketingSourceAdapter[MetaAdsConfig]):
                             right=ast.Field(chain=[META_ADSET_OPTIMIZED_CONVERSIONS_ALIAS, "campaign_id"]),
                         ),
                         ast.CompareOperation(
-                            left=ast.Call(
-                                name="toDate", args=[ast.Field(chain=[stats_table_name, self._stats_date_column])]
-                            ),
+                            left=ast.Call(name="toDate", args=[self._stats_date_field(stats_table_name)]),
                             op=ast.CompareOperationOp.Eq,
                             right=ast.Field(chain=[META_ADSET_OPTIMIZED_CONVERSIONS_ALIAS, "day"]),
                         ),
