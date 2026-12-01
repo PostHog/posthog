@@ -7,6 +7,7 @@ from unittest.mock import create_autospec, patch
 
 from django.test import override_settings
 
+import redis
 import structlog
 from parameterized import parameterized
 from rest_framework import status
@@ -240,6 +241,31 @@ class TestWorkflowSlackTeamMemberMessagesAPI(APIBaseTest):
         self.assertEqual(competing[0].status_code, status.HTTP_200_OK)
         self.assertEqual(first.status_code, status.HTTP_409_CONFLICT)
         self.assertEqual(self._sent_to(), ["U-by-email"])
+
+    def test_a_lost_redis_reply_while_marking_the_send_lets_a_retry_send(self) -> None:
+        original_execute = redis.client.Pipeline.execute
+        reply_lost = False
+
+        def execute(pipe: redis.client.Pipeline, *args: Any, **kwargs: Any) -> Any:
+            nonlocal reply_lost
+            marks_unconfirmed = any(
+                (arg.decode() if isinstance(arg, bytes) else str(arg)).startswith("unconfirmed:")
+                for command_args, _ in pipe.command_stack
+                for arg in command_args
+            )
+            result = original_execute(pipe, *args, **kwargs)
+            if marks_unconfirmed and not reply_lost:
+                reply_lost = True
+                raise redis.WatchError("A ConnectionError occurred while watching one or more keys")
+            return result
+
+        with patch.object(redis.client.Pipeline, "execute", execute):
+            first = self._post()
+            retry = self._post()
+
+        self.assertEqual(first.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(retry.status_code, status.HTTP_200_OK)
+        self.assertEqual(self.slack_client.chat_postMessage.call_count, 1)
 
     def test_a_send_whose_marker_was_lost_while_posting_is_not_sent_again(self) -> None:
         def post_while_marker_is_lost(**kwargs: Any) -> dict:

@@ -91,6 +91,7 @@ def send_team_member_slack_dm(
 
     unconfirmed = f"{_UNCONFIRMED_PREFIX}{attempt}:{slack_user_id}"
     if not _swap(client, key, lease, unconfirmed, ex=_SENT_TTL_SECONDS):
+        _swap(client, key, unconfirmed, None)
         raise TeamMemberSlackDmInFlight()
     try:
         _post(slack, team, slack_user_id, message.text)
