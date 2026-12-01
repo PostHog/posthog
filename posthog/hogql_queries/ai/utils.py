@@ -18,16 +18,9 @@ from posthog.caching.utils import ThresholdMode, is_stale
 from posthog.hogql_queries.ai.ai_property_rewriter import AI_PROPERTY_TO_COLUMN
 from posthog.models.team.team import Team
 
-HEAVY_PROPERTY_NAMES: frozenset[str] = frozenset(
-    {
-        "$ai_input",
-        "$ai_output",
-        "$ai_output_choices",
-        "$ai_input_state",
-        "$ai_output_state",
-        "$ai_tools",
-    }
-)
+from products.ai_observability.backend.facade.limits import get_ai_event_limits
+
+HEAVY_PROPERTY_NAMES: frozenset[str] = frozenset(get_ai_event_limits().heavy_properties)
 HEAVY_COLUMN_TO_PROPERTY: dict[str, str] = {
     column_name: property_name
     for property_name, column_name in AI_PROPERTY_TO_COLUMN.items()
