@@ -1,21 +1,23 @@
 ---
 name: shipping-api-changes-to-sdks
-description: Carries a new or changed field of a PostHog API that the SDKs wrap, such as an option on the email send API, from the backend to merged support in every SDK. It covers the backend PR, the docs, the sdk-specs change, and one PR per SDK, in that order. Use when an API change must reach the SDKs, or when asked to add a field "to the SDKs" or "to sdk-specs".
+description: Takes a finished change to a PostHog API that the SDKs wrap, such as a new option on the email send API, and brings it to the docs, the sdk-specs contract, and a merged PR in every SDK. Use after the backend work is merged, when asked to document a feature and add it "to the SDKs" or "to sdk-specs".
 ---
 
 # Shipping an API change to the SDKs
 
-One API change ends in about a dozen PRs across several repositories. This skill sets their order and the checks that keep a reviewer or an older deploy from finding the gaps late.
+Start here once the backend change is merged. What is left is about a dozen PRs across several repositories: the docs, the spec, and one per SDK. This skill sets their order and the checks that keep a reviewer from finding the gaps late.
 
 Work the steps in order. Start a step only when the one before it is merged or, where a step says so, open as a draft that names it.
 
-## 1. Backend
+## 1. Read what shipped
 
-- Build the field in this repository first. The SDK contract follows the API as shipped, so the API decides the names, limits and errors.
-- When the field crosses a deploy unit, such as Django validating a request that a Node worker sends, keep it off until every reader is deployed. A per-team env allowlist that makes the receiver answer as an older version would (`CDP_EMAIL_CALLER_FIELDS_TEAMS` is an example) lets you merge both halves together and turn the field on after both deploys. Turn it off before any rollback.
-- Refuse a value the provider can't send with a 400 and a stable error code, never a silent drop. An SDK maps that code; it does not repeat the server's rules.
+The SDK contract follows the API as it shipped, so read it from the merged backend PRs and the code, not from memory or the original plan.
 
-Done when the backend PRs are merged, deployed, and the switch is still off.
+- Note each new field's name, shape, limits, and the error code of each refusal. An SDK maps those codes; it does not repeat the server's rules.
+- Note how the field is turned on: for everyone at deploy, behind a feature flag, or behind a per-team switch. An SDK can ship before the switch is on, but its docs and release notes must not promise the field to users who can't use it yet.
+- Check the API's own docs and the generated API reference already describe the field. When they don't, the docs step adds it.
+
+Done when you can list every new field with its shape, limits, errors, and how it is turned on.
 
 ## 2. Docs
 
@@ -54,9 +56,8 @@ Done when every SDK has a draft PR with green tests.
 
 ## 5. Merge and turn on
 
-1. Merge the spec PR once client libraries approve it. Merge a stacked spec PR into its base first, so the stack lands on `main` in one merge.
+1. Merge the docs PR. Merge the spec PR once client libraries approve it. Merge a stacked spec PR into its base first, so the stack lands on `main` in one merge.
 2. Mark each SDK PR ready once the spec is merged, and merge it through that repository's own process.
-3. Turn the backend switch on once every backend reader is deployed. The SDKs can ship before or after this: until the switch is on, a send with the new field gets the backend's refusal.
-4. Check production for the field's effect, such as the new event property, after the switch is on.
+3. When the backend field is behind a switch or flag that is still off, tell the person who owns it that the SDKs are out. Until it is on, a call with the new field gets the backend's refusal.
 
-Done when the spec and every SDK PR are merged, and the switch is on.
+Done when the docs, the spec and every SDK PR are merged.
