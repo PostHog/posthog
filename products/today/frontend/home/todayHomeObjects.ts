@@ -1,6 +1,5 @@
 import { fileSystemBaseType, isAnalyticsType } from 'scenes/analytics/analyticsUtils'
 
-import { iconForType } from '~/layout/panel-layout/ProjectTree/defaultTree'
 import { pinKey } from '~/layout/today/sidebar/sidebarPinsLogic'
 import { StoredAutomateRecent } from '~/layout/today/todayAutomateRecents'
 import { TodayRecordType, todayRecordType } from '~/layout/today/todayRecordTypes'
@@ -37,8 +36,7 @@ export function homeObjectRows(entries: FileSystemEntry[]): HomeObjectRow[] {
                 ref: entry.ref ?? undefined,
                 name: item.name,
                 href: item.href,
-                // The icon a pane gives the type, so a record looks the same in Home as in its pane.
-                icon: typeCopy.iconType ? iconForType(typeCopy.iconType) : item.icon,
+                icon: item.icon,
                 typeCopy,
             })
         }
