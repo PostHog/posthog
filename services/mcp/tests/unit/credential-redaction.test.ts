@@ -571,6 +571,14 @@ describe('credential redaction', () => {
             },
         },
         {
+            tool: 'query-apm-spans',
+            params: {},
+            response: {
+                results: [{ name: `GET /login?sessionid=${OTHER_SECRET}`, attributes: { 'session.id': 's' } }],
+            },
+            expected: { results: [{ name: 'GET /login?sessionid=[REDACTED]', attributes: { 'session.id': 's' } }] },
+        },
+        {
             tool: 'apm-trace-get',
             params: { trace_id: 'abc123' },
             response: {

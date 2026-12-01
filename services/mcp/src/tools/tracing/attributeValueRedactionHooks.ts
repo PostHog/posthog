@@ -1,4 +1,10 @@
-import { isCredentialField, isSpanCredentialName, redactCredentials, REDACTED_VALUE } from '@/lib/credential-redaction'
+import {
+    isCredentialField,
+    isLogCredentialName,
+    isSpanCredentialName,
+    redactCredentials,
+    REDACTED_VALUE,
+} from '@/lib/credential-redaction'
 import { isRecord } from '@/lib/plain-object'
 import type { ToolHooks } from '@/tools/tool-hooks'
 import type { Context } from '@/tools/types'
@@ -41,7 +47,7 @@ function afterResponse(_context: Context, params: unknown, result: unknown): unk
     const { key, query } = params as AttributeParams
     const attributeKey = key ?? query?.breakdownKey
     if (!isRecord(result)) {
-        return redactCredentials(result, isSpanCredentialName)
+        return redactCredentials(result, isLogCredentialName, isSpanCredentialName)
     }
     const masked = { ...result }
     for (const field of ['results', 'compare']) {
@@ -50,7 +56,7 @@ function afterResponse(_context: Context, params: unknown, result: unknown): unk
             masked[field] = rows.map((row) => maskRow(row, attributeKey))
         }
     }
-    return redactCredentials(masked, isSpanCredentialName)
+    return redactCredentials(masked, isLogCredentialName, isSpanCredentialName)
 }
 
 export default { afterResponse } satisfies ToolHooks<unknown>

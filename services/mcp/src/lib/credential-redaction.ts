@@ -27,7 +27,8 @@ export const isLogCredentialName: CredentialNameRule = (name) =>
     CREDENTIAL_NAME_FRAGMENTS.some((part) => name.includes(part)) ||
     CREDENTIAL_NAME_SUFFIXES.some((suffix) => name.endsWith(suffix))
 
-// Span attributes such as `session.id` carry PostHog session IDs, which link traces to replays and are not secret.
+// Span attributes such as `session.id` carry PostHog session IDs, which link traces to replays and are not secret. Apply
+// it to field names only: in text, `sessionid=` is usually a framework session cookie.
 export const isSpanCredentialName: CredentialNameRule = (name) => name !== 'sessionid' && isLogCredentialName(name)
 
 const NAME_PREFIX_PATTERN = /[?&;\s{,("'\\]/
@@ -377,12 +378,17 @@ export function redactCredentialsInText(text: string, rule: CredentialNameRule =
     return result + text.slice(previous)
 }
 
-export function redactCredentials(value: unknown, rule: CredentialNameRule = isLogCredentialName): unknown {
+// `fieldRule` classifies object keys and `rule` scans text.
+export function redactCredentials(
+    value: unknown,
+    rule: CredentialNameRule = isLogCredentialName,
+    fieldRule: CredentialNameRule = rule
+): unknown {
     if (typeof value === 'string') {
         return redactCredentialsInText(value, rule)
     }
     if (Array.isArray(value)) {
-        return value.map((entry) => redactCredentials(entry, rule))
+        return value.map((entry) => redactCredentials(entry, rule, fieldRule))
     }
     if (isRecord(value)) {
         const redacted: Record<string, unknown> = {}
@@ -390,7 +396,7 @@ export function redactCredentials(value: unknown, rule: CredentialNameRule = isL
             assignKey(
                 redacted,
                 redactCredentialsInText(key, rule),
-                isCredentialField(key, entry, rule) ? REDACTED_VALUE : redactCredentials(entry, rule)
+                isCredentialField(key, entry, fieldRule) ? REDACTED_VALUE : redactCredentials(entry, rule, fieldRule)
             )
         }
         return redacted
