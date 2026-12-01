@@ -112,7 +112,6 @@ SIGNUP_BLOCKED_DETAIL = (
 
 DELEGATED_ONBOARDING_NEXT = "/onboarding"
 
-# The confirm-creation page reads this code and offers a new social login instead of a retry
 SOCIAL_SESSION_EXPIRED_CODE = "social_session_expired"
 
 # No max_length on these: they are only compared against known AI sources, so an oversized value
@@ -1034,11 +1033,13 @@ class SocialSignupSerializer(serializers.Serializer):
                 partial.backend in IDP_SSO_BACKENDS
                 and not idp_authentication_is_fresh(partial.data.get("kwargs", {}).get("idp_authenticated_at"))
             )
-            or (partial.backend in IDP_SSO_BACKENDS and not is_email_available(with_absolute_urls=True))
         ):
             raise serializers.ValidationError(
                 "Please log in again to verify your email.", code=SOCIAL_SESSION_EXPIRED_CODE
             )
+        # An instance that cannot send email refuses every attempt, so a new login would not help
+        if partial.backend in IDP_SSO_BACKENDS and not is_email_available(with_absolute_urls=True):
+            raise serializers.ValidationError("Please log in again to verify your email.")
 
         organization_name = validated_data["organization_name"]
         role_at_organization = validated_data["role_at_organization"]

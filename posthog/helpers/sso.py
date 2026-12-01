@@ -2,7 +2,7 @@ import json
 import time
 from hashlib import sha256
 from typing import TYPE_CHECKING
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
 
 from django.http import HttpRequest
 from django.utils.http import url_has_allowed_host_and_scheme
@@ -114,6 +114,17 @@ def _with_error_code(url: str, error_code: str, error_detail: str | None = None,
     return f"{path}{joiner}{urlencode(params)}{fragment_separator}{fragment}"
 
 
+# Only a pending OAuth connection can still finish after another login. Other flows, such as
+# account linking, would read a later visit to their `next` as a success.
+_RESUMABLE_AFTER_FAILED_LOGIN_PATHS = ("/oauth/authorize", "/device")
+
+
+def _resumable_next(next_url: str | None) -> str | None:
+    if next_url and urlparse(next_url).path.rstrip("/") in _RESUMABLE_AFTER_FAILED_LOGIN_PATHS:
+        return next_url
+    return None
+
+
 def sso_failure_redirect_url(
     request: HttpRequest, error_code: str, is_reauth: bool | None = None, *, error_detail: str | None = None
 ) -> str:
@@ -130,4 +141,4 @@ def sso_failure_redirect_url(
     if is_reauth:
         return _with_error_code(next_url or "/", error_code, error_detail)
 
-    return _with_error_code("/login", error_code, error_detail, next_url=next_url)
+    return _with_error_code("/login", error_code, error_detail, next_url=_resumable_next(next_url))

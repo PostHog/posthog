@@ -3157,6 +3157,20 @@ class TestSocialAuthExceptionMiddleware(SimpleTestCase):
                 "/login?error_code=social_login_failure&next=%2Foauth%2Fauthorize%3Fclient_id%3Dx",
             ),
             (
+                "device_flow_next",
+                "/complete/github/",
+                AuthCanceled(_social_auth_backend(), "User cancelled"),
+                "/device?user_code=ABCD-EFGH",
+                "/login?error_code=oauth_cancelled&next=%2Fdevice%3Fuser_code%3DABCD-EFGH",
+            ),
+            (
+                "account_linking_next_is_not_resumed",
+                "/complete/github/",
+                AuthCanceled(_social_auth_backend(), "User cancelled"),
+                "/account-connected/github-login?provider=github&connect_from=posthog_code",
+                "/login?error_code=oauth_cancelled",
+            ),
+            (
                 "next_on_another_host",
                 "/complete/google-oauth2/",
                 AuthCanceled(_social_auth_backend(), "User cancelled"),
