@@ -1,0 +1,99 @@
+{
+    "id": "llms_txt",
+    "tier": "simulated",
+    "description": "Core Markdown Django reads: a legacy edit whose empty selection falls back to full Django; no product is reached.",
+    "source": "Derived by reading turbo-discover.js on origin/master at 57951a028fc1; not recorded from a run.",
+    "units": [
+        "context_layer",
+        "llm_analytics",
+        "posthog_ai",
+        "replay_vision",
+        "review_hog",
+        "signals",
+        "skills",
+        "surveys",
+        "tasks"
+    ],
+    "diff": ["M\tposthog/templates/llms_txt.md"],
+    "facts": {
+        "stage": "ready",
+        "full_pass": false,
+        "skips": {},
+        "stage_source": "pull_request",
+        "recorded": {
+            "event": "pull_request",
+            "draft": false,
+            "labels": [],
+            "kill_switch": false,
+            "history": "no full pass"
+        }
+    },
+    "evidence": {
+        "hoglint-evidence.json": {
+            "format": 1,
+            "complete": true,
+            "covers": ["**/*.py"],
+            "units": {
+                "llm_analytics": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "posthog_ai": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "signals": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "surveys": {
+                    "isolated": true,
+                    "watched": ["products/surveys/backend/facade/api.py"]
+                },
+                "context_layer": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "review_hog": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "replay_vision": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "skills": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "tasks": {
+                    "isolated": true,
+                    "watched": []
+                }
+            },
+            "imports": {
+                "posthog_ai": ["llm_analytics", "surveys"],
+                "signals": ["posthog_ai"]
+            }
+        },
+        "selection.postmono.json": {
+            "format": 1,
+            "status": "not_run",
+            "reason": "no Python file in the diff",
+            "sees_cascades": false
+        }
+    },
+    "old": {
+        "ready": {
+            "units": [],
+            "suites": {
+                "django": {
+                    "core": "full",
+                    "temporal": "full",
+                    "poe": "full",
+                    "compat": "full"
+                }
+            }
+        }
+    }
+}

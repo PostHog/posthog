@@ -1,0 +1,19 @@
+# A standalone uv project, not a member of the root workspace. replay.py runs on the standard library alone.
+[project]
+name = "postmono-replay"
+version = "0.0.0"
+description = "Replays recorded backend CI cases through PostMono and checks it never runs less than turbo-discover.js"
+requires-python = ">=3.13"
+dependencies = []
+
+[dependency-groups]
+test = ["pytest==9.1.1"]
+
+[tool.uv]
+exclude-newer = "7 days"
+package = false
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = "-p no:cacheprovider"

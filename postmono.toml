@@ -1,0 +1,186 @@
+# PostMono's policy for PostHog's backend tests. tools/postmono/README.md documents the format.
+# Nothing reads this file in CI yet: the shadow job that runs `postmono pick` comes in a later commit.
+# Paths come from the `backend` and `legacy` filters in .depot/workflows/ci-backend.yml and the rules in
+# .github/scripts/turbo-discover.js, which keep deciding until PostMono takes over.
+
+[admit]
+# The files the backend test jobs act on. Files that only start other jobs of the workflow (hogli,
+# the Hoglint ledger, the isolation baseline) are left out.
+paths = [
+  "ee/**", "!ee/frontend/**",
+  "common/__init__.py", "common/hogql_parser/**", "common/hogvm/**", "common/ingestion/**",
+  "common/migration_utils/**", "common/plugin_transpiler/**",
+  "rust/hogql/parser/**", "rust/feature-flags/src/properties/property_models.rs",
+  "packages/personhog-proto/**", "packages/owners-yaml/**",
+  "packages/llm-normalizer/src/normalizer/recipe/default_recipes/**",
+  "posthog/**",
+  "products/**/backend/**", "products/**/*.py", "products/*/package.json", "products/*/turbo.json",
+  "products/*/manifest.tsx", "products/*.*", "products/db_routing.yaml",
+  "products/feature_flags/mcp/tools.yaml", "products/tasks/mcp/tools.yaml",
+  "products/ai_observability/shared/**", "products/canvas/packages/canvas_builder/**",
+  "!products/desktop/**", "!products/warehouse_sources/sources/**",
+  "bin/check_uv_python_compatibility.py", "bin/find_python_dependencies.py",
+  "pyproject.toml", "uv.lock", "requirements.txt", "requirements-dev.txt", "mypy.ini", "pytest.ini",
+  "conftest.py", ".test_quarantine.json",
+  "hoglint.toml", "tools/hoglint/**",
+  "frontend/src/queries/schema.json", "frontend/src/products.json", "frontend/public/email/*",
+  ".depot/workflows/ci-backend.yml", ".github/new-events-schema-targets.txt", ".depot/actions/**",
+  ".github/clickhouse-versions.json",
+  "docker-compose.dev.yml", "docker-compose.profiles.yml", "docker-compose.base.yml", "docker/clickhouse/**",
+  "bin/wait-for-docker", "bin/ci-wait-for-docker",
+  "postmono.toml", "tools/postmono/**",
+]
+inert = ["**/*.md", "**/*.mdx", "**/owners.yaml"]
+# Read at runtime: admitted even when `inert` matches.
+runtime = [
+  "products/**/prompts/**/*.md", "!products/*/frontend/**", "!products/desktop/**",
+  "products/*/skills/**",
+  "posthog/templates/llms_txt.md",
+]
+
+[units]
+glob = "products/*"
+# Test modules and snapshots only. backend/test/utils.py is not one: core loads it by name.
+tests = ["**/test_*.py", "**/*_test.py", "**/__snapshots__/*.ambr"]
+models = ["**/models.py", "**/models/**", "**/migrations.py", "**/migrations/**"]
+# Skills data is read by its own product and the [[inputs]] readers below, and core cannot reach it.
+data = ["products/*/skills/**", "!**/*.py"]
+subset_from = "selector"
+
+[suites.django]
+variants = ["core", "temporal", "poe", "compat"]
+subset_from = "selector"
+# Dagster Python: ci-dagster.yml runs its tests, and no module Django loads imports posthog.dags.
+empty_ok = ["posthog/dags/**/*.py"]
+
+[shared]
+paths = [
+  "ee/**", "!ee/frontend/**",
+  "common/__init__.py", "common/hogql_parser/**", "common/hogvm/**", "common/ingestion/**",
+  "common/migration_utils/**", "common/plugin_transpiler/**",
+  "rust/hogql/parser/**", "rust/feature-flags/src/properties/property_models.rs",
+  "packages/personhog-proto/**",
+  "posthog/**", "!posthog/test/repo_invariants/**", "!posthog/temporal/workflow_catalog.json",
+  "!posthog/schema.py", "!posthog/schema_enums.py",
+  "bin/check_uv_python_compatibility.py", "bin/find_python_dependencies.py",
+  "requirements.txt", "requirements-dev.txt", "mypy.ini", "pytest.ini", "conftest.py", ".test_quarantine.json",
+  "frontend/src/products.json", "frontend/public/email/*",
+  ".depot/workflows/ci-backend.yml", ".github/new-events-schema-targets.txt", ".depot/actions/**",
+  ".github/clickhouse-versions.json",
+  "docker-compose.dev.yml", "docker-compose.profiles.yml", "docker-compose.base.yml", "docker/clickhouse/**",
+  "bin/wait-for-docker", "bin/ci-wait-for-docker",
+]
+
+[run_all]
+paths = [
+  "postmono.toml", "tools/postmono/**", "uv.lock", "pyproject.toml",
+  # Hoglint's policy and engine: the graph evidence would judge the change that made it.
+  "hoglint.toml", "tools/hoglint/**",
+  # Loose files under products/ belong to no unit and load for all of them.
+  "products/*.*", "products/db_routing.yaml",
+  # Every producer: a change to one never judges itself.
+  "tools/snob_backend_test_selection_shadow.py", ".github/scripts/schema-impact.js",
+  ".github/scripts/lib-importers.js", ".github/scripts/backend-full-run-state.js",
+  ".github/scripts/hoglint_run.py",
+]
+
+[[inputs]]
+# The message normalizer tests read the frontend's copies of the bundled recipes.
+path = "packages/llm-normalizer/src/normalizer/recipe/default_recipes/**"
+units = ["ai_observability"]
+
+[[inputs]]
+path = "products/feature_flags/mcp/tools.yaml"
+units = ["posthog_ai"]
+
+[[inputs]]
+# tasks hashes every skills tree, and skills reads every skill's name.
+path = "products/*/skills/**"
+units = ["tasks", "skills"]
+
+[[inputs]]
+# signals seeds this skill into each team's scout skills.
+path = "products/replay_vision/skills/exploring-replay-vision-observations/**"
+units = ["signals"]
+
+[evidence]
+graph = { kind = "graph", file = "hoglint-evidence.json" }
+selector = { kind = "selector", file = "selection.postmono.json" }
+schema = { kind = "reach", file = "schema-impact.json", triggers = ["frontend/src/queries/schema.json", "posthog/schema.py", "posthog/schema_enums.py"] }
+libs = { kind = "reach", file = "lib-importers.json", triggers = ["packages/owners-yaml/**"] }
+
+# A row defers kinds for groups ("units" or a suite id) to a named `later` stage. "*" is every kind the
+# stage lists nowhere else for that group. `postmono check` refuses a `later` that defers one of the
+# row's kinds again. Stages have no order; facts.json names the current one.
+
+[[stages]]
+name = "draft"
+
+[[stages.defer]]
+groups = ["units", "django"]
+kinds = ["transitive_dependent", "outside_selector", "test_cascade", "unit_cascade", "model_cascade", "selector_full"]
+later = "queue"
+
+[[stages.defer]]
+groups = ["units"]
+kinds = ["*"]
+later = "ready"
+why = "drafts run no unit jobs"
+
+[[stages.defer]]
+groups = ["django"]
+kinds = ["run_all", "reach", "uncertain"]
+later = "ready"
+why = "drafts run only the Django subset"
+
+[[stages]]
+name = "ready"
+
+[[stages.defer]]
+groups = ["units"]
+kinds = ["transitive_dependent"]
+later = "queue"
+why = "PRs test direct dependents; the queue walks the rest"
+
+[[stages.defer]]
+groups = ["units", "django"]
+kinds = ["outside_selector", "test_cascade"]
+later = "queue"
+why = "the selector's subset runs; the queue runs the rest"
+
+[[stages.after_full_pass]]
+groups = ["units", "django"]
+kinds = ["selector_full", "unit_cascade", "model_cascade"]
+later = "queue"
+why = "a full run already passed on this PR; the queue runs everything again"
+
+[[stages]]
+# A re-armed or unreadable queue kick: ready's rows, no history rows.
+name = "recovery"
+
+[[stages.defer]]
+groups = ["units"]
+kinds = ["transitive_dependent"]
+later = "queue"
+
+[[stages.defer]]
+groups = ["units", "django"]
+kinds = ["outside_selector", "test_cascade"]
+later = "queue"
+
+[[stages]]
+# The DISABLE_BACKEND_TEST_SELECTION kill switch: defers nothing, so the full plan.
+name = "unnarrowed"
+
+[[stages]]
+name = "queue"
+
+[[stages]]
+# Schedule and dispatch runs.
+name = "master"
+everything = true
+
+[[stages]]
+# The run-ci-backend label.
+name = "forced"
+everything = true

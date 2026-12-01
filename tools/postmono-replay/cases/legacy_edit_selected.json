@@ -1,0 +1,101 @@
+{
+    "id": "legacy_edit_selected",
+    "tier": "simulated",
+    "description": "A trusted legacy edit runs the selected Django files and the products the selector reached.",
+    "source": "Derived by reading turbo-discover.js on origin/master at 57951a028fc1; not recorded from a run.",
+    "units": [
+        "context_layer",
+        "llm_analytics",
+        "posthog_ai",
+        "replay_vision",
+        "review_hog",
+        "signals",
+        "skills",
+        "surveys",
+        "tasks"
+    ],
+    "diff": ["M\tposthog/api/insight.py"],
+    "facts": {
+        "stage": "ready",
+        "full_pass": false,
+        "skips": {},
+        "stage_source": "pull_request",
+        "recorded": {
+            "event": "pull_request",
+            "draft": false,
+            "labels": [],
+            "kill_switch": false,
+            "history": "no full pass"
+        }
+    },
+    "evidence": {
+        "hoglint-evidence.json": {
+            "format": 1,
+            "complete": true,
+            "covers": ["**/*.py"],
+            "units": {
+                "llm_analytics": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "posthog_ai": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "signals": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "surveys": {
+                    "isolated": true,
+                    "watched": ["products/surveys/backend/facade/api.py"]
+                },
+                "context_layer": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "review_hog": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "replay_vision": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "skills": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "tasks": {
+                    "isolated": true,
+                    "watched": []
+                }
+            },
+            "imports": {
+                "posthog_ai": ["llm_analytics", "surveys"],
+                "signals": ["posthog_ai"]
+            }
+        },
+        "selection.postmono.json": {
+            "format": 1,
+            "status": "ok",
+            "sees_cascades": true,
+            "units": ["posthog_ai"],
+            "subset": {
+                "core": ["posthog/api/test/test_insight.py"],
+                "temporal": ["posthog/temporal/tests/test_insight_cache.py"]
+            }
+        }
+    },
+    "old": {
+        "ready": {
+            "units": ["posthog_ai"],
+            "suites": {
+                "django": {
+                    "core": ["posthog/api/test/test_insight.py"],
+                    "temporal": ["posthog/temporal/tests/test_insight_cache.py"]
+                }
+            }
+        }
+    }
+}
