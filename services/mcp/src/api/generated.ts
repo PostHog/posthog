@@ -19540,6 +19540,23 @@ export namespace Schemas {
     }
 
     /**
+     * Facts the backend computed from its own rows when the run completed, to check the agent's verdict against.
+     */
+    export interface AutoresearchResearchEvidence {
+      /** Completed research runs since the last run that promoted a model that beat the champion, this run included. A run that only refreshed the champion is not a gain. Rescue runs do not count. */
+      research_runs_since_gain: number;
+      /** Prediction dates with a realized result for the champion after this run. */
+      champion_validated_dates: number;
+      /**
+         * UTC date on which the champion's first prediction date matures and can be checked against real outcomes. Null once the champion has a validated date.
+         * @nullable
+         */
+      first_outcome_due: string | null;
+      /** Failed research runs in a row just before this run. Rescue runs do not count. */
+      consecutive_failed_runs: number;
+    }
+
+    /**
      * Run metrics: score distribution summary, validation AUC, etc. An inference run records 'rows_eligible', the users in the inference population. When it is larger than rows_scored, the run scored a rolling part of the population: users never scored first, then users whose last score was oldest.
      */
     export type AutoresearchRunMetrics = { [key: string]: unknown };
@@ -19939,6 +19956,8 @@ export namespace Schemas {
          * @nullable
          */
       readonly verdict_next_run_in_days: number | null;
+      /** Facts the backend computed about the pipeline's research when this run completed. Null until the run completes, and for runs completed before the evidence existed or whose evidence could not be computed. */
+      readonly research_evidence: AutoresearchResearchEvidence | null;
       /** Per-iteration breakdown — every recipe the agent tried this run, kept or discarded, with its model spec, holdout/train AUC, and one-line rationale. Ordered by iteration_number. */
       readonly iterations: readonly IterationTrail[];
       /** Error message if the run failed. */
