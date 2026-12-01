@@ -17,6 +17,7 @@ from posthog.dataclasses import frozen
 from posthog.temporal.common.utils import close_db_connections
 
 from products.slack_app.backend.facade.api import slack_artifact_delivery_state_updates
+from products.slack_app.backend.logic.missing_scopes_notice import notify_missing_scopes
 from products.slack_app.backend.logic.politeness import POLITE_REQUEST_REACTION, is_polite_request
 from products.slack_app.backend.logic.reply_suggestions import clear_open_suggestions
 from products.slack_app.backend.logic.slack.message_text import slack_message_to_text
@@ -35,6 +36,7 @@ from products.slack_app.backend.services.slack_user_oauth import linked_slack_us
 from products.slack_app.backend.services.workspace_integrations import require_workspace_integration
 from products.slack_app.backend.task_profiles import REPORT_IMPLEMENTATION, SLACK
 from products.slack_app.backend.temporal.attachments import (
+    SLACK_FILE_READ_SCOPE,
     PreparedSlackAttachments,
     SlackAttachmentBudget,
     attachment_display_name,
@@ -285,6 +287,19 @@ def _post_attachment_rejection_notice(
         post_slack_thread_reply(slack.client, channel=channel, thread_ts=thread_ts, text=text)
     except Exception:
         logger.warning("slack_attachment_rejection_notice_failed", channel=channel, thread_ts=thread_ts)
+
+
+def _notify_missing_file_read_scope(slack: Any, event: dict[str, Any], prepared: PreparedSlackAttachments) -> None:
+    """Ask the thread to reconnect Slack when the install can't read the attached files.
+
+    The skip reason also reaches the agent, but the agent often answers without it, so the
+    user would not learn that a reconnect makes attachments work.
+    """
+    if not prepared.missing_file_read_scope:
+        return
+    notify_missing_scopes(
+        slack, event, frozenset({SLACK_FILE_READ_SCOPE}), blocked_action="read the files you attached"
+    )
 
 
 def _slack_followup_message_id(channel: str, message_ts: str | None, thread_ts: str) -> str:
@@ -1098,6 +1113,7 @@ def create_posthog_code_task_for_repo_activity(
                 budget=attachment_budget,
             ),
         )
+        _notify_missing_file_read_scope(slack, event, prepared_attachments)
         uploaded_attachments, attachment_skips = _upload_prepared_slack_attachments(
             tasks_facade,
             task_run_id=task_run.id,
@@ -1527,6 +1543,7 @@ def forward_posthog_code_followup_activity(
             budget=attachment_budget,
         ),
     )
+    _notify_missing_file_read_scope(slack, inputs.event, prepared_attachments)
 
     if user_message_ts:
         safe_react(slack.client, channel, user_message_ts, "eyes")
@@ -2158,6 +2175,7 @@ def _resume_task_with_new_run(
         # new sandbox run just to relay the rejection is wasteful — post it directly.
         _post_attachment_rejection_notice(slack, channel, thread_ts, prepared_attachments.skipped_messages)
         return True
+    _notify_missing_file_read_scope(slack, inputs.event, prepared_attachments)
     user_text = _apply_followup_prefix(user_text, user_text_prefix)
 
     created_by = mapping.task.created_by
