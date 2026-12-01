@@ -47,7 +47,6 @@ jobs:
             idor-rule: ${{ steps.filter.outputs.idor-rule || 'false' }}
             devex-rules: ${{ steps.oversized.outputs.force_all || steps.filter.outputs.devex-rules || 'false' }}
             sdk-pins: ${{ steps.oversized.outputs.force_all || steps.filter.outputs.sdk-pins || 'true' }}
-            ratchet: ${{ steps.oversized.outputs.force_all || steps.filter.outputs.ratchet || 'true' }}
         steps:
             # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
             - uses: actions/checkout@v6.0.2
@@ -182,12 +181,6 @@ jobs:
                         - '**/requirements*.in'
                         - '**/Cargo.toml'
                         - '.semgrep/rules/devex/posthog-sdk-major-pin.yaml'
-                        - '.github/workflows/ci-security.yaml'
-                      ratchet:
-                        - '.semgrep/rules/ratchet/**'
-                        - 'bin/semgrep_ratchet.py'
-                        - '.semgrepignore'
-                        - 'nodejs/src/**'
                         - '.github/workflows/ci-security.yaml'
 
     semgrep-python:
@@ -728,60 +721,6 @@ jobs:
                       --config .semgrep/rules/devex/posthog-sdk-major-pin.yaml
                       --exclude /.semgrep
 
-    semgrep-ratchet:
-        needs: changes
-        if: needs.changes.outputs.ratchet == 'true'
-        runs-on: ubuntu-24.04
-        timeout-minutes: 20
-
-        env:
-            DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USER }}
-            DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
-
-        steps:
-            - name: Log in to Docker Hub
-              continue-on-error: true
-              if: ${{ env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != '' }}
-              # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: docker/login-action@v4.1.0
-              with:
-                  username: ${{ vars.DOCKERHUB_USER }}
-                  password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-            - name: Checkout
-              # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/checkout@v6.0.2
-              with:
-                  persist-credentials: false
-
-            - name: Ratchet rules (blocking)
-              run: |
-                  shopt -s nullglob
-                  status=0
-                  for rule in .semgrep/rules/ratchet/*.yaml; do
-                      name="$(basename "$rule" .yaml)"
-                      echo "::group::$name"
-                      if docker run --rm -v "${{ github.workspace }}:/src" -v "$RUNNER_TEMP:/out" -w /src \
-                        -e SEMGREP_ENABLE_VERSION_CHECK=false \
-                        ${{ env.SEMGREP_IMAGE }} \
-                        semgrep \
-                          --config "$rule" \
-                          --json \
-                          --output "/out/$name.json" \
-                          --metrics=off \
-                          --timeout 300 \
-                          .; then
-                          python3 bin/semgrep_ratchet.py \
-                            --findings "$RUNNER_TEMP/$name.json" \
-                            --baseline ".semgrep/rules/ratchet/baselines/$name.txt" || status=1
-                      else
-                          echo "semgrep failed for $rule"
-                          status=1
-                      fi
-                      echo "::endgroup::"
-                  done
-                  exit "$status"
-
     semgrep-test-rules:
         needs: changes
         if: needs.changes.outputs.test-rules == 'true'
@@ -897,7 +836,6 @@ jobs:
             - semgrep-general
             - semgrep-devex
             - semgrep-sdk-pins
-            - semgrep-ratchet
             - semgrep-test-rules
             - semgrep-desktop
         name: Semgrep Checks Pass
@@ -945,10 +883,6 @@ jobs:
                   fi
                   if [[ "${{ needs.semgrep-sdk-pins.result }}" != "success" && "${{ needs.semgrep-sdk-pins.result }}" != "skipped" ]]; then
                     echo "semgrep-sdk-pins did not complete successfully."
-                    exit 1
-                  fi
-                  if [[ "${{ needs.semgrep-ratchet.result }}" != "success" && "${{ needs.semgrep-ratchet.result }}" != "skipped" ]]; then
-                    echo "semgrep-ratchet did not complete successfully."
                     exit 1
                   fi
                   if [[ "${{ needs.semgrep-test-rules.result }}" != "success" && "${{ needs.semgrep-test-rules.result }}" != "skipped" ]]; then

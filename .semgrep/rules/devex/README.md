@@ -42,15 +42,6 @@ The ratchet fails when a file has more findings than its baseline count, and als
 | ------------------------------- | ------------------------------------------------ |
 | `integration-model-through-sdk` | `posthog/integrations/model_access_baseline.txt` |
 
-A ratchet rule that has to reach `nodejs/` or `rust/`, which the devex passes do not scan, goes in `.semgrep/rules/ratchet/` instead.
-Put the rule at `<rule>.yaml`, its fixture next to it, and its baseline at `baselines/<rule>.txt`.
-The `semgrep-ratchet` job runs every rule in that folder over the whole tree.
-Add the rule's `paths.include` to the `ratchet` paths filter in `ci-security.yaml` in the same PR, or a PR that changes only those files skips the job.
-
-| Rule                      | Guards                                                                                      |
-| ------------------------- | ------------------------------------------------------------------------------------------- |
-| `log-url-not-scrubbed-ts` | A URL logged in `nodejs/src` without `scrubUrlForLogs`, which keeps credentials out of logs |
-
 ## Manifest-wide rules
 
 The devex passes above do not scan `rust/`, `nodejs/`, `cli/`, or the root manifests.

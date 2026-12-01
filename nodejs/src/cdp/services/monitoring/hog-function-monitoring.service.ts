@@ -6,6 +6,7 @@ import { AppMetricsAggregator } from '~/common/services/app-metrics-aggregator'
 import { safeClickhouseString } from '~/common/utils/db/utils'
 import { logger } from '~/common/utils/logger'
 import { captureException } from '~/common/utils/posthog'
+import { scrubLogText } from '~/common/utils/scrub-url-for-logs'
 import type { TeamManager } from '~/common/utils/team-manager'
 import { InternalLogsProducer, InternalLogsProducerConfig } from '~/logs/internal-logs-producer'
 
@@ -207,6 +208,7 @@ export class HogFunctionMonitoringService {
     queueLogs(logEntries: LogEntry[], source: MetricLogSource, { aboutInternalLogs = false } = {}) {
         const sourcedLogEntries = logEntries.map((logEntry) => ({
             ...logEntry,
+            message: scrubLogText(logEntry.message),
             log_source: source,
         }))
         // Sorts its input and moves equal timestamps apart in place, so `sourcedLogEntries` carries the same timestamps as `logs`.

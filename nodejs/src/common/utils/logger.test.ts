@@ -38,6 +38,20 @@ describe('Logger', () => {
         `)
     })
 
+    it('scrubs credentials from urls in the message and the extra values', () => {
+        logger.info('fetch failed for https://user:pw@example.com/a?token=abc', {
+            url: 'https://example.com/b?api_key=abc&page=2',
+            request: { headers: ['Bearer fake.jwt-token'], retries: 2 },
+        })
+        expect(jest.mocked(logger['pino'].info).mock.lastCall).toEqual([
+            {
+                msg: '[TEST] fetch failed for https://example.com/a?token=[REDACTED]',
+                url: 'https://example.com/b?api_key=[REDACTED]&page=2',
+                request: { headers: ['[REDACTED]'], retries: 2 },
+            },
+        ])
+    })
+
     it('should handle error values', () => {
         logger.info(new Error('error'))
         expect(jest.mocked(logger['pino'].info).mock.lastCall).toMatchInlineSnapshot(`

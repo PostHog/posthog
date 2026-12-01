@@ -1,4 +1,4 @@
-import { scrubUrlForLogs } from '~/common/utils/scrub-url-for-logs'
+import { scrubLogText, scrubUrlForLogs } from '~/common/utils/scrub-url-for-logs'
 
 const LONG_UNICODE_URL = `https://example.com/${'日本語-ünïcödé/'.repeat(200)}?q=caf%C3%A9&lang=日本`
 
@@ -147,5 +147,22 @@ describe('scrubUrlForLogs', () => {
             },
         }
         expect(scrubUrlForLogs(unprintable)).toBe('')
+    })
+
+    test.each([
+        [
+            'url_in_sentence',
+            "Fetching 'https://user:pw@example.com/a?api_key=abc&page=2#x' failed",
+            "Fetching 'https://example.com/a?api_key=[REDACTED]&page=2' failed",
+        ],
+        [
+            'two_urls',
+            'from http://example.com/?token=a to wss://u:p@example.com/s',
+            'from http://example.com/?token=[REDACTED] to wss://example.com/s',
+        ],
+        ['secret_shape_outside_url', 'key phx_fakeSecret123 rejected', 'key [REDACTED] rejected'],
+        ['text_without_urls', 'Function completed in 3ms.', 'Function completed in 3ms.'],
+    ])('scrubLogText %s', (_name, text, expected) => {
+        expect(scrubLogText(text)).toBe(expected)
     })
 })

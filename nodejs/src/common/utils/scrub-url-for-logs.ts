@@ -158,3 +158,8 @@ export const scrubUrlForLogs = (value: unknown): string => {
                   .join('&')}`
     return `${head}${query}`.replace(SECRET_SHAPES, REDACTED)
 }
+
+const URL_IN_TEXT = /\b[A-Za-z][A-Za-z0-9+.-]{0,31}:\/\/[^\s'"<>`]+/g
+
+export const scrubLogText = (text: string): string =>
+    text.replace(URL_IN_TEXT, (url) => scrubUrlForLogs(url)).replace(SECRET_SHAPES, REDACTED)

@@ -5,6 +5,7 @@ import type { LogLevel } from '~/types'
 
 import { SENSITIVE_KAFKA_KEYS } from '../kafka/sensitive-keys'
 import { isProdEnv, isTestEnv } from './env-utils'
+import { scrubLogText } from './scrub-url-for-logs'
 
 // Read from env directly instead of defaultConfig: that module throws at import when
 // Postgres env vars are missing, and entrypoints without them (e.g. the recording
@@ -28,6 +29,22 @@ function activeTraceContext(): { trace_id: string; span_id: string } | undefined
     }
     return { trace_id: spanContext.traceId, span_id: spanContext.spanId }
 }
+
+const scrubLogValue = (value: unknown, depth: number): unknown => {
+    if (typeof value === 'string') {
+        return scrubLogText(value)
+    }
+    if (depth > 0 && Array.isArray(value)) {
+        return value.map((item) => scrubLogValue(item, depth - 1))
+    }
+    if (depth > 0 && value !== null && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype) {
+        return scrubLogValues(value as Record<string, unknown>, depth - 1)
+    }
+    return value
+}
+
+const scrubLogValues = (values: Record<string, unknown>, depth = 2): Record<string, unknown> =>
+    Object.fromEntries(Object.entries(values).map(([key, value]) => [key, scrubLogValue(value, depth)]))
 
 export class Logger {
     private pino: ReturnType<typeof pino>
@@ -87,12 +104,12 @@ export class Logger {
             args.pop()
         }
 
-        const msg = `${this.prefix} ${args.join(' ')}`
+        const msg = scrubLogText(`${this.prefix} ${args.join(' ')}`)
 
         try {
             this.pino[level]({
                 ...activeTraceContext(),
-                ...(extra || {}),
+                ...(extra ? scrubLogValues(extra) : {}),
                 msg,
             })
         } catch (error) {
