@@ -519,6 +519,26 @@ func TestServe_processCommands_unknown(t *testing.T) {
 	}
 }
 
+func TestServe_start_spawnsAProcessWaitingOnItsDependencies(t *testing.T) {
+	mgr := process.NewManager(&config.Config{Scrollback: 1000, Procs: map[string]config.ProcConfig{
+		"infra": {Shell: "sleep 30", ReadyPattern: "never-printed"},
+		"app":   {Shell: "sleep 30", DependsOn: []string{"infra"}},
+	}})
+	mgr.SetSend(func(tea.Msg) {})
+	mgr.StartAll()
+	t.Cleanup(mgr.StopAll)
+	path := startServe(t, mgr)
+
+	resp := send(t, path, map[string]any{"cmd": "start", "process": "app"})
+
+	if resp["ok"] != true || resp["already"] == true {
+		t.Fatalf("start of a waiting process: got %v, want a fresh start", resp)
+	}
+	if app, _ := mgr.Get("app"); app.PID() == 0 {
+		t.Fatalf("app did not spawn (status %s)", app.Status())
+	}
+}
+
 func TestServe_restart_runsTheProcess(t *testing.T) {
 	mgr := testManager(t, "web")
 	mgr.SetSend(func(tea.Msg) {})

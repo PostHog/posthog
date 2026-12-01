@@ -28,6 +28,7 @@ import type {
     ExperimentFeatureFlagFiltersApi,
     ExperimentTypeEnumApi,
 } from 'products/experiments/frontend/generated/api.schemas'
+import { experimentScannerBody, flagAggregatesByGroup } from 'products/experiments/frontend/replayVisionScanner'
 import {
     alignMetricsWithExposure,
     getWarehouseNativeExposure,
@@ -39,7 +40,6 @@ import type { ProductCrossSellProperties, ProductIntentProperties } from '../../
 import type { FeatureFlagType } from '../../../types'
 import { FORM_MODES, experimentLogic } from '../experimentLogic'
 import { experimentSceneLogic } from '../experimentSceneLogic'
-import { experimentScannerBody, flagAggregatesByGroup } from '../replayVisionScanner'
 import {
     type ExperimentWritePayload,
     getExperimentVariants,

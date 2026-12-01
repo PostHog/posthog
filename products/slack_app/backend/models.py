@@ -466,7 +466,7 @@ class SlackChannelSettings(UUIDModel):
         blank=True,
         help_text="The repository, as owner/name, that tasks started in this channel use.",
     )
-    # Only ``ask`` or ``never``: a channel makes untagged pickups stricter and never opts a person in.
+    # ``ask`` and ``never`` make each author's mode stricter. ``auto`` applies only to authors who never picked a mode.
     untagged_question_mode = models.CharField(
         max_length=16,
         null=True,

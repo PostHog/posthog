@@ -5,19 +5,28 @@ from typing import Any
 from rest_framework import serializers
 from rest_framework_dataclasses.serializers import DataclassSerializer
 
+from products.highlights.backend.facade.contracts import (
+    HighlightExperimentResult,
+    HighlightMetric,
+    HighlightMover,
+    HighlightValueFormat,
+)
+from products.highlights.backend.facade.enums import (
+    HighlightInterval,
+    HighlightLabel,
+    HighlightMetricReason,
+    HighlightUnit,
+)
+
 from ..facade.contracts import (
     CodeFile,
     FigureMark,
     FigureQuote,
     HiddenPulseNumber,
     HiddenPulseNumbers,
-    HighlightExperimentResult,
     HighlightItem,
-    HighlightMetric,
-    HighlightMover,
     HighlightPin,
     Highlights,
-    HighlightValueFormat,
     ImpactNumber,
     ImpactWorking,
     KeyClause,
@@ -33,6 +42,8 @@ from ..facade.contracts import (
     SeasonalAction,
     SeasonalChecklist,
     SeasonalChecklistItem,
+    SeasonalChoice,
+    SeasonalProgress,
     SignalPreview,
     SignalView,
 )
@@ -40,13 +51,9 @@ from ..facade.enums import (
     CitedSource,
     FigureSourceKind,
     FigureText,
-    HighlightInterval,
-    HighlightLabel,
-    HighlightMetricReason,
     HighlightPinStatus,
     HighlightPriority,
     HighlightsStatus,
-    HighlightUnit,
     HogAccessory,
     ImpactNumberKey,
     KeyClauseRole,
@@ -566,16 +573,43 @@ class HighlightsSerializer(DataclassSerializer):
 class SeasonalActionSerializer(DataclassSerializer):
     kind = serializers.ChoiceField(
         choices=SeasonalActionKind.choices,
-        help_text="What the item's button does. ask_ai starts PostHog AI with the prompt.",
+        help_text="What the item's button does. ask_ai starts PostHog AI with the prompt. open_page opens a page in PostHog. open_url opens a PostHog guide in a new tab.",
     )
     prompt = serializers.CharField(
         allow_null=True,
         required=False,
         help_text="For ask_ai, the prompt PostHog AI starts with. Null for other actions.",
     )
+    path = serializers.CharField(
+        allow_null=True,
+        required=False,
+        help_text="For open_page, the path inside the project to open, such as /error_tracking. Null for other actions.",
+    )
+    button_text = serializers.CharField(
+        allow_null=True,
+        required=False,
+        help_text="For open_page and open_url, the button text. Null for other actions.",
+    )
+    url = serializers.CharField(
+        allow_null=True,
+        required=False,
+        help_text="For open_url, the posthog.com page to open in a new tab. Null for other actions.",
+    )
 
     class Meta:
         dataclass = SeasonalAction
+
+
+class SeasonalChoiceSerializer(DataclassSerializer):
+    key = serializers.CharField(help_text="Stable key of the choice within its item, such as insight:abc123.")
+    title = serializers.CharField(help_text="Name of the thing to act on, such as an insight or a flag.")
+    detail = serializers.CharField(help_text="Short note on why it is listed or its state, such as Pinned.")
+    path = serializers.CharField(help_text="The path inside the project to open for this choice.")
+    button_text = serializers.CharField(help_text="The button text, or the state to show when the choice is done.")
+    done = serializers.BooleanField(help_text="Whether this choice is already done, such as an insight with an alert.")
+
+    class Meta:
+        dataclass = SeasonalChoice
 
 
 class SeasonalChecklistItemSerializer(DataclassSerializer):
@@ -589,6 +623,14 @@ class SeasonalChecklistItemSerializer(DataclassSerializer):
     done = serializers.BooleanField(
         allow_null=True,
         help_text="Whether PostHog can see the item is already done for this person. Null when it cannot tell, so the person ticks it.",
+    )
+    choices = SeasonalChoiceSerializer(
+        many=True,
+        help_text="Up to three specific things the item applies to, such as the person's key insights, each with its own page. Empty when the item has one action.",
+    )
+    choices_title = serializers.CharField(
+        allow_null=True,
+        help_text="Label for the collapsed list of choices, such as Your key insights. Null when the item has no choices.",
     )
 
     class Meta:
@@ -613,6 +655,29 @@ class SeasonalChecklistSerializer(DataclassSerializer):
     items = SeasonalChecklistItemSerializer(
         many=True, help_text="Items in order. Items with a broken action are left out."
     )
+    completed_keys = serializers.ListField(
+        child=serializers.CharField(),
+        help_text="Keys of the items the person ticked in this campaign, saved for them in this project.",
+    )
+    dismissed = serializers.BooleanField(help_text="Whether the person chose not to see this checklist again.")
 
     class Meta:
         dataclass = SeasonalChecklist
+
+
+MAX_SEASONAL_KEYS_IN_REQUEST = 20
+
+
+class SeasonalProgressSerializer(DataclassSerializer):
+    campaign = serializers.CharField(
+        max_length=100, help_text="Key of the active campaign. A request for another campaign returns 404."
+    )
+    completed_keys = serializers.ListField(
+        child=serializers.CharField(max_length=100),
+        max_length=MAX_SEASONAL_KEYS_IN_REQUEST,
+        help_text=f"Keys of every item the person ticked. Replaces the saved ticks; keys of items the campaign does not have are dropped. At most {MAX_SEASONAL_KEYS_IN_REQUEST} keys.",
+    )
+    dismissed = serializers.BooleanField(help_text="Whether the person chose not to see the checklist again.")
+
+    class Meta:
+        dataclass = SeasonalProgress

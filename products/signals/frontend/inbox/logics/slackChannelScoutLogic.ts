@@ -22,6 +22,7 @@ import type {
 } from 'products/signals/frontend/generated/api.schemas'
 
 import { captureSlackChannelScoutCreateFailed, captureSlackChannelScoutFormOpened } from '../inboxAnalytics'
+import { scoutFleetLogic } from './scoutFleetLogic'
 
 /** Mirrors `MAX_SLACK_SCOUT_CHANNELS` in `slack_channel_scouts.py`. */
 export const MAX_SLACK_SCOUT_CHANNELS = 20
@@ -33,8 +34,6 @@ export interface SlackChannelScoutFormValues {
     steer: string
     /** Null runs the scout on the default daily interval. */
     run_cron_schedule: string | null
-    /** False is a dry run: the scout runs and logs, but files nothing in the inbox. */
-    emit: boolean
 }
 
 export const SLACK_SCOUT_SCHEDULE_OPTIONS: { value: string | null; label: string }[] = [
@@ -51,7 +50,6 @@ function formDefaults(sources: SlackScoutChannelSourceApi[] | null): SlackChanne
         channel_ids: [],
         steer: '',
         run_cron_schedule: null,
-        emit: true,
     }
 }
 
@@ -239,7 +237,6 @@ export const slackChannelScoutLogic = kea<slackChannelScoutLogicType>([
                         channel_ids: formValues.channel_ids,
                         steer: formValues.steer.trim(),
                         run_cron_schedule: formValues.run_cron_schedule,
-                        emit: formValues.emit,
                     })
                     skillName = response.skill_name
                 } catch (error) {
@@ -256,6 +253,7 @@ export const slackChannelScoutLogic = kea<slackChannelScoutLogicType>([
                 })
                 actions.closeSlackScoutModal()
                 actions.loadSlackScouts()
+                scoutFleetLogic.findMounted()?.actions.loadScoutConfigs()
             },
         },
     })),
