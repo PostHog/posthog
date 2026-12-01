@@ -62,7 +62,7 @@ from products.conversations.backend.cache import (
     set_cached_session_has_tickets,
     set_cached_tickets,
 )
-from products.conversations.backend.models import SigningSecret, Ticket
+from products.conversations.backend.models import ConversationRestoreToken, SigningSecret, Ticket
 from products.conversations.backend.models.constants import WORKFLOW_AUTHOR_TYPE, Channel, ChannelDetail
 from products.conversations.backend.services.identity import (
     canonicalize_claim_value,
@@ -297,6 +297,13 @@ def _claim_anonymous_session_tickets(team: Team, verified_distinct_id: str, data
     """
     anonymous_session_id = data.get("widget_session_id")
     if not anonymous_session_id:
+        return False
+    # A restore link moves tickets into the redeeming session, and anyone can send one, so that
+    # session no longer proves who opened its tickets. Older SDKs and custom clients do not mark a
+    # restored session, so the server decides.
+    if ConversationRestoreToken.objects.filter(
+        team=team, consumed_by_widget_session_id=str(anonymous_session_id)
+    ).exists():
         return False
     claimed = (
         Ticket.objects.filter(team=team, widget_session_id=str(anonymous_session_id), channel_source=Channel.WIDGET)

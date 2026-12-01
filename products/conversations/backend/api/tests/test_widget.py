@@ -25,7 +25,7 @@ from posthog.test.persons import create_person
 from products.conversations.backend.api.serializers import WidgetMessageSerializer, WidgetTicketsQuerySerializer
 from products.conversations.backend.api.widget import WidgetTicketsTeamThrottle, _identity_tickets_cache_key
 from products.conversations.backend.cache import get_session_has_tickets_cache_key
-from products.conversations.backend.models import SigningSecret, Ticket
+from products.conversations.backend.models import ConversationRestoreToken, SigningSecret, Ticket
 from products.conversations.backend.models.constants import Channel, ChannelDetail, Status
 from products.conversations.backend.services.identity import (
     IDENTITY_CLAIM_MAX_AGE_SECONDS,
@@ -1692,15 +1692,21 @@ class TestWidgetIdentityVerification(BaseTest):
 
     @parameterized.expand(
         [
-            ("anonymous_ticket_is_claimed", "anonymous-browser-id", False, True, True),
-            ("verified_ticket_is_not_claimed", "anonymous-browser-id", True, True, False),
-            ("unverified_ticket_with_viewer_distinct_id_needs_the_session", "user_123", False, False, False),
+            ("anonymous_ticket_is_claimed", "anonymous-browser-id", False, True, False, True),
+            ("verified_ticket_is_not_claimed", "anonymous-browser-id", True, True, False, False),
+            ("unverified_ticket_with_viewer_distinct_id_needs_the_session", "user_123", False, False, False, False),
+            ("session_that_redeemed_a_restore_link_is_not_claimed", "anonymous-browser-id", False, True, True, False),
         ]
     )
     def test_verified_viewer_claims_tickets_from_their_anonymous_session(
-        self, _name, ticket_distinct_id, ticket_identity_verified, send_session, expect_access
+        self, _name, ticket_distinct_id, ticket_identity_verified, send_session, session_restored, expect_access
     ):
         anonymous_session_id = str(uuid.uuid4())
+        if session_restored:
+            token, _raw_token = ConversationRestoreToken.create_token(team=self.team, recipient_email="a@example.com")
+            token.consumed_at = timezone.now()
+            token.consumed_by_widget_session_id = anonymous_session_id
+            token.save()
         ticket = Ticket.objects.create_with_number(
             team=self.team,
             widget_session_id=anonymous_session_id,
