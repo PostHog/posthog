@@ -1258,6 +1258,12 @@ function saveConflictToastId(id: FeatureFlagLogicProps['id'], attempt: number): 
     return `feature-flag-save-conflict-${id}-${attempt}`
 }
 
+function nextSaveConflictToastId(id: FeatureFlagLogicProps['id'], cache: Record<string, any>): string {
+    cache.saveConflictAttempt = (cache.saveConflictAttempt ?? 0) + 1
+    cache.saveConflictToastId = saveConflictToastId(id, cache.saveConflictAttempt)
+    return cache.saveConflictToastId
+}
+
 function dismissSaveConflictNotice(cache: Record<string, any>): void {
     if (cache.saveConflictToastId) {
         lemonToast.dismiss(cache.saveConflictToastId)
@@ -1271,6 +1277,13 @@ function filterParts(...filters: Record<string, unknown>[]): string[][] {
     const together = new Set(FILTER_PARTS_KEPT_TOGETHER.flat())
     const keys = new Set(filters.flatMap((part) => Object.keys(part)))
     return [...FILTER_PARTS_KEPT_TOGETHER, ...[...keys].filter((key) => !together.has(key)).map((key) => [key])]
+}
+
+function overridesMissingVariant(filters: Record<string, unknown>): boolean {
+    const multivariate = filters.multivariate as { variants?: { key: string }[] } | null | undefined
+    const variantKeys = new Set((multivariate?.variants ?? []).map((variant) => variant.key))
+    const groups = (filters.groups ?? []) as { variant?: string | null }[]
+    return groups.some((group) => !!group.variant && !variantKeys.has(group.variant))
 }
 
 function filtersRecord(flag: FeatureFlagType | null): Record<string, unknown> {
@@ -1292,14 +1305,17 @@ function rebaseEditsOntoServerFlag(
     baseline: FeatureFlagType,
     serverFlag: FeatureFlagType
 ): FlagEditsRebase {
+    // `local`, `server` and their filters are in the baseline's shape: payloads keyed by variant key and groups
+    // without `sort_key`. Kept values come from `featureFlag` and `workingFilters`, which key payloads by
+    // variant index, so writing `local[field]` into the form would store variant-keyed payloads.
     const local = toFeatureFlagBaseline(featureFlag)
     const server = toFeatureFlagBaseline(serverFlag)
     const fields = new Set([...Object.keys(local ?? {}), ...Object.keys(baseline)]) as Set<keyof FeatureFlagType>
     fields.delete('version')
     fields.delete('filters')
     const rebased: Record<string, unknown> = { ...serverFlag }
-    const keptParts: string[] = []
-    const replacedParts: string[] = []
+    let keptParts: string[] = []
+    let replacedParts: string[] = []
     for (const field of fields) {
         if (objectsEqual(local?.[field], baseline[field])) {
             continue
@@ -1313,7 +1329,7 @@ function rebaseEditsOntoServerFlag(
     }
     const [localFilters, baselineFilters, serverFilters] = [local, baseline, server].map(filtersRecord)
     const workingFilters = filtersRecord(featureFlag)
-    const rebasedFilters = filtersRecord(serverFlag)
+    let rebasedFilters = filtersRecord(serverFlag)
     for (const keys of filterParts(localFilters, baselineFilters, serverFilters)) {
         const part = `filters.${keys.join('+')}`
         if (keys.every((key) => objectsEqual(localFilters[key], baselineFilters[key]))) {
@@ -1331,6 +1347,13 @@ function rebaseEditsOntoServerFlag(
             }
         }
         keptParts.push(part)
+    }
+    // A kept variant edit and a newer release condition can disagree: the newer condition may override a
+    // variant the edit removed. Neither part is valid alone, so the server's whole `filters` wins.
+    if (keptParts.some((part) => part.startsWith('filters.')) && overridesMissingVariant(rebasedFilters)) {
+        rebasedFilters = filtersRecord(serverFlag)
+        keptParts = keptParts.filter((part) => !part.startsWith('filters.'))
+        replacedParts = [...replacedParts.filter((part) => !part.startsWith('filters.')), 'filters']
     }
     rebased.filters = rebasedFilters
     return { flag: rebased as unknown as FeatureFlagType, keptParts, replacedParts }
@@ -4014,7 +4037,8 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
         featureFlagRefresh: [
             null as FeatureFlagType | null,
             {
-                // `refreshFeatureFlagSuccess` also reads `afterAgentChange` off the payload. The
+                // `refreshFeatureFlagSuccess` also reads `afterAgentChange` and `afterConflict` off the payload,
+                // and `afterConflict` also raises save-conflict notices. The
                 // `= {}` default keeps the generated action's payload optional, so the mount-path
                 // `refreshFeatureFlag()` call still typechecks once kea-typegen regenerates.
                 refreshFeatureFlag: async (
@@ -4033,15 +4057,15 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
                         if (payload.afterConflict) {
                             breakpoint()
                             dismissSaveConflictNotice(cache)
-                            cache.saveConflictAttempt = (cache.saveConflictAttempt ?? 0) + 1
-                            cache.saveConflictToastId = saveConflictToastId(props.id, cache.saveConflictAttempt)
                             lemonToast.error(
                                 "We couldn't load the latest version of this flag. Your edits are still here.",
                                 {
-                                    toastId: cache.saveConflictToastId,
+                                    autoClose: false,
+                                    toastId: nextSaveConflictToastId(props.id, cache),
                                     button: {
                                         label: 'Try again',
                                         action: () => actions.refreshFeatureFlag({ afterConflict: true }),
+                                        dataAttr: 'feature-flag-save-conflict-refresh-failed-reload',
                                     },
                                 }
                             )
@@ -4791,12 +4815,10 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
                     return
                 }
                 dismissSaveConflictNotice(cache)
-                cache.saveConflictAttempt = (cache.saveConflictAttempt ?? 0) + 1
-                cache.saveConflictToastId = saveConflictToastId(props.id, cache.saveConflictAttempt)
                 lemonToast.error(message, {
                     // Every save fails until the page loads the newer version, so the way out has to stay.
                     autoClose: false,
-                    toastId: cache.saveConflictToastId,
+                    toastId: nextSaveConflictToastId(props.id, cache),
                     button: {
                         label: 'Reload and keep my edits',
                         action: () => actions.refreshFeatureFlag({ afterConflict: true }),
@@ -4933,6 +4955,10 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
             }
             reportFlagWithDeletedCohortLoaded(featureFlagRefresh, cache)
             const afterAgentChange = !!payload?.afterAgentChange
+            if (payload?.afterConflict) {
+                // The conflict notice, or the failed-reload notice a retry answers, is stale once the reload lands.
+                dismissSaveConflictNotice(cache)
+            }
             if (afterAgentChange && cache.agentRefreshFailedToastId) {
                 // This response carries what the failed one missed, so its notice is now wrong.
                 lemonToast.dismiss(cache.agentRefreshFailedToastId)
@@ -5003,7 +5029,7 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
             if (rebase?.replacedParts.length) {
                 lemonToast.warning(
                     'Loaded the latest version and kept your other edits. Settings that also changed there now show the newer values, so make those edits again before you save.',
-                    { autoClose: false }
+                    { autoClose: false, toastId: nextSaveConflictToastId(props.id, cache) }
                 )
             } else if (rebase && payload?.afterConflict) {
                 lemonToast.info(

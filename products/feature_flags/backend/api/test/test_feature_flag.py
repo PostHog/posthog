@@ -2100,6 +2100,25 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             self.assertEqual(feature_flag.name, "Another Updated name")
             self.assertEqual(feature_flag.last_modified_by, different_user)
 
+    def test_stale_update_after_own_change_names_the_account_not_its_email(self):
+        flag_id = self.client.post(
+            f"/api/projects/{self.team.id}/feature_flags/",
+            {"name": "original name", "key": "own-change"},
+            format="json",
+        ).json()["id"]
+        url = f"/api/projects/{self.team.id}/feature_flags/{flag_id}"
+        assert self.client.patch(url, {"name": "Updated name", "version": 1}, format="json").status_code == 200
+
+        response = self.client.patch(
+            url,
+            {"name": "Stale name", "version": 1, "original_flag": {"name": "original name", "key": "own-change"}},
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_409_CONFLICT
+        assert response.json()["detail"].startswith("Your account changed this feature flag")
+        assert self.user.email not in response.json()["detail"]
+
     @patch("products.feature_flags.backend.api.feature_flag.report_user_action")
     def test_updating_feature_flag_does_not_fail_concurrency_check_when_changing_different_fields(
         self, mock_report_user_action
@@ -12909,18 +12928,27 @@ class TestFeatureFlagStatusResponseSerializer(SimpleTestCase):
 class TestFlagEditConflictMessage(SimpleTestCase):
     @parameterized.expand(
         [
-            ("another_user", User(pk=2, email="other@example.com"), "other@example.com changed this feature flag"),
-            ("same_account", User(pk=1, email="editor@example.com"), "Your account changed this feature flag"),
-            ("unknown_writer", None, "This feature flag changed"),
+            (
+                "another_user",
+                User(pk=2, email="other@example.com"),
+                "other@example.com changed this feature flag",
+                "editor@example.com",
+            ),
+            (
+                "same_account",
+                User(pk=1, email="editor@example.com"),
+                "Your account changed this feature flag",
+                "editor@example.com",
+            ),
+            ("unknown_writer", None, "This feature flag changed", "editor@example.com"),
         ]
     )
-    def test_names_where_the_newer_change_came_from(self, _name, last_modified_by, expected_start):
+    def test_names_where_the_newer_change_came_from(self, _name, last_modified_by, expected_start, forbidden):
         message = flag_edit_conflict_message(last_modified_by, User(pk=1, email="editor@example.com"))
 
         assert message.startswith(expected_start)
         assert "since you started editing it" in message
-        if last_modified_by is not None and last_modified_by.pk == 1:
-            assert "editor@example.com" not in message
+        assert forbidden not in message
 
 
 class TestFeatureFlagStatus(APIBaseTest, ClickhouseTestMixin):
