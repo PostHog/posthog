@@ -88,6 +88,33 @@ _TERRA = _listed("gpt-5.6-terra", family="gpt-terra", release_date="2026-06-01")
         ),
         pytest.param(
             "posthog_code",
+            (_V2, _V3, _listed("gpt-6.3-sol-law", release_date="2027-02-01")),
+            FamilyModels(admitted=("gpt-6.3-sol", "gpt-6.2-sol"), offered=frozenset({"gpt-6.3-sol", "gpt-6.2-sol"})),
+            id="variant_of_a_listed_version_is_left_out",
+        ),
+        pytest.param(
+            "posthog_code",
+            (
+                _listed("claude-sonnet-5", family="claude-sonnet", release_date="2026-05-01"),
+                _listed("claude-sonnet-5-5", family="claude-sonnet", release_date="2026-09-28"),
+            ),
+            FamilyModels(
+                admitted=("claude-sonnet-5-5", "claude-sonnet-5"),
+                offered=frozenset({"claude-sonnet-5-5", "claude-sonnet-5"}),
+            ),
+            id="later_version_is_not_a_variant",
+        ),
+        pytest.param(
+            "posthog_code",
+            (_DEEPSEEK, _listed("deepseek-ai/deepseek-v4.1-flash-1017-fast", family="")),
+            FamilyModels(
+                admitted=(_DEEPSEEK.id, "deepseek-ai/deepseek-v4.1-flash-1017-fast"),
+                offered=frozenset({_DEEPSEEK.id, "deepseek-ai/deepseek-v4.1-flash-1017-fast"}),
+            ),
+            id="variant_in_a_family_of_its_own_is_kept",
+        ),
+        pytest.param(
+            "posthog_code",
             (_DEEPSEEK,),
             FamilyModels(admitted=(_DEEPSEEK.id,), offered=frozenset({_DEEPSEEK.id})),
             id="model_with_no_family_the_product_names",

@@ -125,6 +125,24 @@ def _newest_first(versions: Iterable[tuple[str, GatewayModel]]) -> list[str]:
     return [model_id for model_id, _ in sorted(versions, key=lambda version: version[1].release_date, reverse=True)]
 
 
+def _is_variant_of(model_id: str, version: str) -> bool:
+    prefix = f"{version}-"
+    # A digit after the dash is a later version (`claude-sonnet-5-5`), a word is a variant (`gpt-6.2-sol-healthcare`).
+    return model_id.startswith(prefix) and model_id[len(prefix) : len(prefix) + 1].isalpha()
+
+
+def _without_variants(listing: Iterable[GatewayModel]) -> tuple[GatewayModel, ...]:
+    rows = tuple(listing)
+    versions: dict[str, set[str]] = {}
+    for listed in rows:
+        versions.setdefault(_family(listed), set()).add(normalize_model_id(listed.id))
+    return tuple(
+        listed
+        for listed in rows
+        if not any(_is_variant_of(normalize_model_id(listed.id), version) for version in versions[_family(listed)])
+    )
+
+
 def family_models(product: str, listing: Iterable[GatewayModel]) -> FamilyModels:
     pin = PRODUCT_ALLOWED_MODELS.get(product)
     if product not in PRODUCT_MODEL_FAMILIES or pin is None:
@@ -132,7 +150,7 @@ def family_models(product: str, listing: Iterable[GatewayModel]) -> FamilyModels
 
     pinned = {normalize_model_id(entry) for entry in pin}
     by_family: dict[str, dict[str, GatewayModel]] = {}
-    for listed in listing:
+    for listed in _without_variants(listing):
         by_family.setdefault(_family(listed), {}).setdefault(normalize_model_id(listed.id), listed)
 
     admitted: dict[str, GatewayModel] = {}
@@ -163,7 +181,11 @@ def access_flag_for_model(model: str) -> str | None:
 
 
 def agent_models(listing: Iterable[GatewayModel]) -> tuple[GatewayModel, ...]:
-    return tuple(listed for listed in listing if any(_admits(product, listed) for product in PRODUCT_MODEL_FAMILIES))
+    return tuple(
+        listed
+        for listed in _without_variants(listing)
+        if any(_admits(product, listed) for product in PRODUCT_MODEL_FAMILIES)
+    )
 
 
 def admitted_family_models(product: str) -> tuple[str, ...]:
