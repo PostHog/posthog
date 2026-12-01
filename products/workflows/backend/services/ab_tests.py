@@ -1,6 +1,6 @@
 import uuid
 from collections import deque
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any, Final, Optional
 
 from rest_framework import serializers
@@ -39,7 +39,12 @@ def ab_test_trigger_has_person(trigger: dict[str, Any]) -> bool:
 
 
 def validate_ab_test_step(
-    data: dict[str, Any], *, team: Optional[Team], hog_flow_id: Optional[str], live_test_id: Optional[str]
+    data: dict[str, Any],
+    *,
+    team: Optional[Team],
+    hog_flow_id: Optional[str],
+    live_test_id: Optional[str],
+    enabled: Callable[[], bool],
 ) -> None:
     """Check an ab_test step and reduce its config to {test_id}, in place."""
     config = data.get("config")
@@ -53,7 +58,7 @@ def validate_ab_test_step(
     # Outside a request (internal re-saves) nothing new is being authored.
     if team is None:
         return
-    if not ab_tests_enabled(team):
+    if not enabled():
         raise serializers.ValidationError({"type": "A/B test steps aren't available for this project."})
     if test_id is None:
         return
@@ -65,6 +70,21 @@ def validate_ab_test_step(
         raise serializers.ValidationError(
             {"config": {"test_id": "No A/B test with this id was created for this step of this workflow."}}
         )
+
+
+def missing_arm_edges(actions: list[dict[str, Any]], edges: list[dict[str, Any]]) -> list[str]:
+    """One message per ab_test step that lacks a branch edge for one of its arms."""
+    wired = {(edge.get("from"), edge.get("index")) for edge in edges if edge.get("type") == "branch"}
+    messages = []
+    for action in actions:
+        if action.get("type") != AB_TEST_ACTION_TYPE:
+            continue
+        missing = [index for index in range(AB_TEST_ARM_COUNT) if (action.get("id"), index) not in wired]
+        if missing:
+            messages.append(
+                f"ab_test '{action.get('id')}' needs one 'branch' edge per arm: add index {', '.join(map(str, missing))}."
+            )
+    return messages
 
 
 def _is_uuid(value: Any) -> bool:

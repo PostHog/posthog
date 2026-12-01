@@ -3,7 +3,7 @@ from typing import Optional
 
 from rest_framework import serializers
 
-from products.workflows.backend.facade.ab_tests import AB_TEST_ACTION_TYPE, AB_TEST_ARM_COUNT
+from products.workflows.backend.facade.ab_tests import AB_TEST_ACTION_TYPE, AB_TEST_ARM_COUNT, missing_arm_edges
 
 # Action types that fan out via `branch` edges, and the config array each branch `index` points into.
 # A branch edge's `index` must fall in [0, branch_count). Types not listed support no branch edges.
@@ -90,13 +90,7 @@ def validate_graph(actions: list[dict], edges: list[dict], abort_action: Optiona
                 f"only ever advances on the max_wait_duration timeout, never on resolution."
             )
 
-    for action in actions:
-        if action.get("type") == AB_TEST_ACTION_TYPE:
-            missing = [index for index in range(AB_TEST_ARM_COUNT) if (action.get("id"), index) not in seen_branch_keys]
-            if missing:
-                errors.append(
-                    f"ab_test '{action.get('id')}' needs one 'branch' edge per arm: add index {', '.join(map(str, missing))}."
-                )
+    errors.extend(missing_arm_edges(actions, edges))
 
     if errors:
         raise serializers.ValidationError({"graph": errors})

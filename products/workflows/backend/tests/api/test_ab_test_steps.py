@@ -123,17 +123,25 @@ class TestABTestSteps(APIBaseTest):
         assert response.status_code == 201, response.json()
         assert HogFlow.objects.get(id=response.json()["id"]).actions[1]["config"] == {"test_id": None}
 
-    def test_a_trigger_that_can_lack_a_person_is_refused(self) -> None:
+    @parameterized.expand(
+        [
+            ("trigger_without_a_person", "schedule", 3, "needs a trigger whose runs always have a person"),
+            ("challenger_edge_missing", "event", 2, "needs one 'branch' edge per arm: add index 1"),
+        ]
+    )
+    def test_an_agent_cannot_save_a_step_that_could_not_split(
+        self, _name: str, trigger_type: str, edge_count: int, message: str
+    ) -> None:
+        graph = _graph(trigger_type=trigger_type)
+        graph["edges"] = graph["edges"][:edge_count]
+
         with _flag(True):
             response = self.client.post(
-                self._url(),
-                {"name": "Schedule", "status": "draft", **_graph(trigger_type="schedule")},
-                format="json",
-                HTTP_X_POSTHOG_CLIENT="mcp",
+                self._url(), {"name": "A/B", "status": "draft", **graph}, format="json", HTTP_X_POSTHOG_CLIENT="mcp"
             )
 
         assert response.status_code == 400, response.json()
-        assert "needs a trigger whose runs always have a person" in str(response.json())
+        assert message in str(response.json())
 
     @parameterized.expand(
         [

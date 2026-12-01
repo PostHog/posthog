@@ -166,6 +166,7 @@ from products.workflows.backend.facade.ab_tests import (
     ab_test_trigger_has_person,
     ab_tests_enabled,
     create_ab_test,
+    missing_arm_edges,
     refuse_ab_test_start,
     validate_ab_test_step,
 )
@@ -2404,11 +2405,16 @@ class HogFlowActionSerializer(serializers.Serializer):
 
         if data.get("type") == AB_TEST_ACTION_TYPE:
             get_team = self.context.get("get_team")
+            team = get_team() if get_team is not None else None
             validate_ab_test_step(
                 data,
-                team=get_team() if get_team is not None else None,
+                team=team,
                 hog_flow_id=self.context.get("ab_test_hog_flow_id"),
                 live_test_id=(self.context.get("live_ab_test_ids") or {}).get(data.get("id")),
+                # One flag check per save, however many A/B steps the workflow holds.
+                enabled=lambda: self.context.setdefault(
+                    "_ab_tests_enabled", team is not None and ab_tests_enabled(team)
+                ),
             )
             return data
 
@@ -4556,6 +4562,10 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
         data["trigger"] = trigger_actions[0]["config"]
 
         if any(action.get("type") == AB_TEST_ACTION_TYPE for action in actions):
+            if _should_validate_strictly(self.context, is_draft) and (
+                arm_errors := missing_arm_edges(actions, data.get("edges", instance.edges if instance else []))
+            ):
+                raise serializers.ValidationError({"edges": arm_errors})
             if _should_validate_strictly(self.context, is_draft) and not ab_test_trigger_has_person(data["trigger"]):
                 raise serializers.ValidationError(
                     {

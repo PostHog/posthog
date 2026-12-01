@@ -5,6 +5,7 @@ from products.workflows.backend.services.ab_tests import (
     ab_test_trigger_has_person,
     ab_tests_enabled,
     create_ab_test,
+    missing_arm_edges,
     refuse_ab_test_start,
     validate_ab_test_step,
 )
@@ -16,6 +17,7 @@ __all__ = [
     "ab_test_trigger_has_person",
     "ab_tests_enabled",
     "create_ab_test",
+    "missing_arm_edges",
     "refuse_ab_test_start",
     "validate_ab_test_step",
 ]
