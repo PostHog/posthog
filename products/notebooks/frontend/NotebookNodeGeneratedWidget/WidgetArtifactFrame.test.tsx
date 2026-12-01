@@ -177,6 +177,7 @@ describe('WidgetArtifactFrame', () => {
 
     it('requires an editor to apply the displayed value and acknowledges only a completed save', async () => {
         let finish!: () => void
+        const stream = jest.fn()
         const save = jest.fn(
             () =>
                 new Promise<void>((resolve) => {
@@ -190,6 +191,7 @@ describe('WidgetArtifactFrame', () => {
                 onReadFrame={jest.fn()}
                 inputs={[{ name: 'weeks', value: 1, type: 'number' }]}
                 onSetInput={save}
+                onStreamingChange={stream}
             />
         )
         const port = new TestMessagePort()
@@ -210,6 +212,14 @@ describe('WidgetArtifactFrame', () => {
             request = propose('first', 2)
         })
         expect(screen.getByText('2')).toBeInTheDocument()
+        expect(stream).not.toHaveBeenCalled()
+        await act(async () => {
+            await propose('another', 5)
+            jest.advanceTimersByTime(180_000)
+        })
+        expect(port.postMessage).toHaveBeenCalledWith(expect.objectContaining({ id: 'another', ok: false }))
+        expect(screen.getByText('2')).toBeInTheDocument()
+        expect(port.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ id: 'first' }))
         fireEvent.click(screen.getByText('Dismiss'))
         await act(async () => {
             await request

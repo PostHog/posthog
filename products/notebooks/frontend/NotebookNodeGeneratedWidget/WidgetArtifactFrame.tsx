@@ -12,6 +12,7 @@ export type WidgetArtifactFrameProps = {
     artifactUrl: string
     title?: string
     inputs?: NotebookVariable[]
+    onConfirmInput?: (name: string, value: unknown, signal: AbortSignal) => Promise<void>
     onSetInput?: (name: string, value: unknown, signal: AbortSignal) => void | Promise<void>
     pendingFrames?: string[]
     frameUpdates?: Record<string, number>
@@ -34,6 +35,7 @@ export function WidgetArtifactFrame({
     title,
     allowedFrames,
     inputs,
+    onConfirmInput,
     onSetInput,
     frameUpdates,
     pendingFrames,
@@ -54,6 +56,7 @@ export function WidgetArtifactFrame({
     const updatePort = useRef<() => void>(() => {})
     const latest = useRef({
         inputs,
+        onConfirmInput,
         onSetInput,
         frameUpdates,
         pendingFrames,
@@ -67,6 +70,7 @@ export function WidgetArtifactFrame({
     })
     latest.current = {
         inputs,
+        onConfirmInput,
         onSetInput,
         frameUpdates,
         pendingFrames,
@@ -107,17 +111,8 @@ export function WidgetArtifactFrame({
         let sentPending = '[]'
         let sentInputs: string | undefined
         let streaming: WidgetArtifactFrameProps['onStreamingChange']
-        const startStreaming = (): void => {
-            if (!streaming && latest.current.onStreamingChange) {
-                streaming = latest.current.onStreamingChange
-                streaming(true)
-            }
-        }
         updatePort.current = () => {
             const { inputs, frameUpdates } = latest.current
-            if (inputs?.length && latest.current.onSetInput) {
-                startStreaming()
-            }
             const frames = latest.current.allowedFrames.filter((name) => frameUpdates?.[name] !== lastUpdates?.[name])
             lastUpdates = frameUpdates
             const serialized = JSON.stringify(inputs ?? [])
@@ -141,10 +136,12 @@ export function WidgetArtifactFrame({
             (message) => port.postMessage(message),
             () => ({
                 live: !!streaming || !!latest.current.inputs?.length,
+                onConfirmInput: latest.current.onConfirmInput,
                 onSetInput: latest.current.onSetInput,
                 onFrameWatch: (name) => {
-                    if (latest.current.allowedFrames.includes(name)) {
-                        startStreaming()
+                    if (!streaming && latest.current.allowedFrames.includes(name) && latest.current.onStreamingChange) {
+                        streaming = latest.current.onStreamingChange
+                        streaming(true)
                     }
                 },
                 onDataRequest: async (_method, payload, signal) =>

@@ -48,6 +48,7 @@ export type WidgetHostCallbacks = {
     onDataRequest: (method: string, payload: unknown, signal: AbortSignal) => Promise<unknown> | unknown
     live?: boolean
     onFrameWatch?: (name: string) => void
+    onConfirmInput?: (key: string, value: unknown, signal: AbortSignal) => Promise<void>
     onSetInput?: (key: string, value: unknown, signal: AbortSignal) => void | Promise<void>
     onError?: (message?: string) => void
     onRendered?: () => void
@@ -200,23 +201,33 @@ export function createWidgetHostMessageRouter(
         })
         activeCancellations.add(cancelRequest)
         let timeoutId: ReturnType<typeof setTimeout> | undefined
-        const request = Promise.resolve().then(async () => {
+        const inputPrefix = '__posthog_notebook_input__:'
+        const name = requestKey.slice(inputPrefix.length)
+        const value = (message.payload as { value?: unknown }).value
+        try {
             if (message.method === 'stateSet') {
-                const prefix = '__posthog_notebook_input__:'
-                const set = callbacks().onSetInput
-                if (!set || !requestKey.startsWith(prefix)) {
+                if (!requestKey.startsWith(inputPrefix)) {
                     throw new Error('This notebook input is unavailable.')
                 }
-                await set(
-                    requestKey.slice(prefix.length),
-                    (message.payload as { value?: unknown }).value,
-                    controller.signal
-                )
-                return null
+                const confirm = callbacks().onConfirmInput
+                if (confirm) {
+                    await Promise.race([confirm(name, value, controller.signal), cancellation])
+                }
             }
-            return callbacks().onDataRequest('stateGet', message.payload, controller.signal)
-        })
-        try {
+            if (disposed || controller.signal.aborted) {
+                return
+            }
+            const request = Promise.resolve().then(async () => {
+                if (message.method === 'stateSet') {
+                    const set = callbacks().onSetInput
+                    if (!set) {
+                        throw new Error('This notebook input is unavailable.')
+                    }
+                    await set(name, value, controller.signal)
+                    return null
+                }
+                return callbacks().onDataRequest('stateGet', message.payload, controller.signal)
+            })
             const result = await Promise.race([
                 request,
                 cancellation,
@@ -265,7 +276,6 @@ export function createWidgetHostMessageRouter(
             activeControllers.delete(controller)
             activeCancellations.delete(cancelRequest)
             activeRequests -= 1
-            void request.catch(() => undefined)
         }
     }
 

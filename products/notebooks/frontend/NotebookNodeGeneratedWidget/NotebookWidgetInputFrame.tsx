@@ -17,23 +17,21 @@ type ProposedInput = {
 export function NotebookWidgetInputFrame(props: WidgetArtifactFrameProps): JSX.Element {
     const [proposal, setProposal] = useState<ProposedInput | null>(null)
     const current = useRef<ProposedInput | null>(null)
-    const saving = useRef(false)
     const [savingName, setSavingName] = useState<string | null>(null)
     const latest = useRef(props)
     latest.current = props
 
-    const propose: NonNullable<WidgetArtifactFrameProps['onSetInput']> = async (name, value, signal) => {
+    const propose: NonNullable<WidgetArtifactFrameProps['onConfirmInput']> = async (name, value, signal) => {
         const input = latest.current.inputs?.find((item) => item.name === name)
         if (!input || !acceptsNotebookInputValue(input.type, value)) {
             throw new Error('This widget cannot change that notebook variable to this value.')
         }
-        if (saving.current) {
-            throw new Error('Wait for the current notebook change to finish.')
+        if (current.current) {
+            throw new Error('Review the pending notebook change first.')
         }
         if (signal.aborted) {
             throw new Error('This notebook change expired.')
         }
-        current.current?.dismiss()
         let pending!: ProposedInput
         const decision = new Promise<void>((resolve, reject) => {
             pending = {
@@ -48,31 +46,40 @@ export function NotebookWidgetInputFrame(props: WidgetArtifactFrameProps): JSX.E
         signal.addEventListener('abort', pending.dismiss, { once: true })
         try {
             await decision
-            if (signal.aborted || current.current !== pending) {
+            if (signal.aborted) {
                 throw new Error('This notebook change expired.')
             }
-            saving.current = true
-            setSavingName(name)
             setProposal(null)
-            const save = latest.current.onSetInput
-            if (!save) {
-                throw new Error('This widget can no longer change notebook variables.')
-            }
-            await save(name, value, signal)
+        } catch (error) {
+            current.current = null
+            setProposal(null)
+            throw error
         } finally {
             signal.removeEventListener('abort', pending.dismiss)
-            if (current.current === pending) {
-                current.current = null
-                saving.current = false
-                setSavingName(null)
-                setProposal(null)
+        }
+    }
+
+    const save: NonNullable<WidgetArtifactFrameProps['onSetInput']> = async (name, value, signal) => {
+        setSavingName(name)
+        try {
+            const setInput = latest.current.onSetInput
+            if (!setInput) {
+                throw new Error('This widget can no longer change notebook variables.')
             }
+            await setInput(name, value, signal)
+        } finally {
+            current.current = null
+            setSavingName(null)
         }
     }
 
     return (
         <>
-            <WidgetArtifactFrame {...props} onSetInput={props.onSetInput ? propose : undefined} />
+            <WidgetArtifactFrame
+                {...props}
+                onConfirmInput={props.onSetInput ? propose : undefined}
+                onSetInput={props.onSetInput ? save : undefined}
+            />
             {savingName && (
                 <div role="status" className="absolute bottom-2 right-2 rounded border bg-primary p-2">
                     Saving {savingName}…
