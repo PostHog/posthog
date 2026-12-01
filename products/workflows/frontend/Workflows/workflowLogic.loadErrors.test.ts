@@ -179,6 +179,61 @@ describe('workflowLogic load errors', () => {
         )
     })
 
+    it('keeps a step loading while its template is on the way after another step template arrived', async () => {
+        let answerSlackDm: () => void = () => {}
+        const slackDmAnswered = new Promise<void>((resolve) => (answerSlackDm = resolve))
+        useMocks({
+            get: {
+                '/api/environments/:team_id/hog_flows/:id/': {
+                    id: 'two-step-workflow',
+                    name: 'Two steps',
+                    actions: [functionStep('first', 'template-slack'), functionStep('second', 'template-slack')],
+                },
+                '/api/projects/:team_id/hog_function_templates/': {
+                    results: [{ id: 'template-slack', name: 'Slack' }],
+                    count: 3,
+                },
+                '/api/projects/:team_id/hog_function_templates/template-native-push/': {
+                    id: 'template-native-push',
+                    name: 'Push notification',
+                },
+                '/api/projects/:team_id/hog_function_templates/template-posthog-slack-dm-team-member/': async () => {
+                    await slackDmAnswered
+                    return [200, { id: 'template-posthog-slack-dm-team-member', name: 'Message team member on Slack' }]
+                },
+            },
+            patch: {
+                '/api/environments/:team_id/hog_flows/:id/': () => new Promise(() => {}),
+            },
+        })
+        initKeaTests()
+        const logic = workflowLogic({ id: 'two-step-workflow' })
+        logic.mount()
+        await waitFor(() => expect(templateIds(logic)).toEqual(['template-slack']))
+        await waitFor(() => expect(logic.values.workflow.actions).toHaveLength(2))
+
+        const [first, second] = logic.values.workflow.actions
+        logic.actions.setWorkflowAction('first', {
+            ...first,
+            config: { template_id: 'template-posthog-slack-dm-team-member', inputs: {} },
+        } as typeof first)
+        logic.actions.setWorkflowAction('second', {
+            ...second,
+            config: { template_id: 'template-native-push', inputs: {} },
+        } as typeof second)
+        await waitFor(() => expect(templateIds(logic)).toEqual(['template-native-push', 'template-slack']))
+
+        expect(logic.values.actionValidationErrorsById.first?.errors?._template_id).toBeUndefined()
+        answerSlackDm()
+        await waitFor(() =>
+            expect(templateIds(logic)).toEqual([
+                'template-native-push',
+                'template-posthog-slack-dm-team-member',
+                'template-slack',
+            ])
+        )
+    })
+
     it('loads the template of a staged draft step when the template list answers first', async () => {
         let answerWorkflow: () => void = () => {}
         const workflowAnswered = new Promise<void>((resolve) => (answerWorkflow = resolve))

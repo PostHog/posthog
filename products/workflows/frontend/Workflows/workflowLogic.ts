@@ -548,9 +548,11 @@ export interface workflowLogicValues {
     externallyEdited: boolean
     hasStagedDraft: boolean
     hasUnsavedChanges: boolean
+    hogFunctionTemplateLoadsInFlight: number
     hogFunctionTemplatesById: Record<string, HogFunctionTemplateType>
     hogFunctionTemplatesByIdLoading: boolean
     hogFunctionTemplatesByIdSource: Record<string, HogFunctionTemplateType>
+    hogFunctionTemplatesLoading: boolean
     isAutoSave: boolean
     isAutoSavePending: boolean
     isRowScopedTrigger: boolean
@@ -3525,6 +3527,7 @@ export interface workflowLogicActions {
 export interface workflowLogicMeta {
     key: string
     __keaTypeGenInternalSelectorTypes: {
+        hogFunctionTemplatesLoading: (hogFunctionTemplateLoadsInFlight: number) => boolean
         aiEmailDraftStatus: (
             aiEmailDraftLoading: boolean,
             aiEmailDraftApplied: boolean,
@@ -3564,7 +3567,7 @@ export interface workflowLogicMeta {
         actionValidationErrorsById: (
             workflow: HogFlow,
             hogFunctionTemplatesById: Record<string, HogFunctionTemplateType>,
-            hogFunctionTemplatesByIdLoading: boolean,
+            hogFunctionTemplatesLoading: boolean,
             scheduleStartsAt: string | null,
             saveAttemptedActionIds: string[] | null,
             integrations: IntegrationType[] | null
@@ -4300,6 +4303,17 @@ export const workflowLogic = kea<workflowLogicType>([
         },
     })),
     reducers({
+        hogFunctionTemplateLoadsInFlight: [
+            0,
+            {
+                loadHogFunctionTemplatesById: (count) => count + 1,
+                loadHogFunctionTemplatesByIdSuccess: (count) => Math.max(0, count - 1),
+                loadHogFunctionTemplatesByIdFailure: (count) => Math.max(0, count - 1),
+                loadMissingHogFunctionTemplates: (count) => count + 1,
+                loadMissingHogFunctionTemplatesSuccess: (count) => Math.max(0, count - 1),
+                loadMissingHogFunctionTemplatesFailure: (count) => Math.max(0, count - 1),
+            },
+        ],
         hogFunctionTemplatesByIdSource: [
             {} as Record<string, HogFunctionTemplateType>,
             {
@@ -4508,6 +4522,7 @@ export const workflowLogic = kea<workflowLogicType>([
         ],
     }),
     selectors({
+        hogFunctionTemplatesLoading: [(s) => [s.hogFunctionTemplateLoadsInFlight], (inFlight: number) => inFlight > 0],
         aiEmailDraftStatus: [
             (s) => [s.aiEmailDraftLoading, s.aiEmailDraftApplied, s.aiEmailDraft],
             (loading: boolean, applied: boolean, result: AiEmailDraftResult | null): AiEmailDraftStatusProps | null => {
@@ -4622,7 +4637,7 @@ export const workflowLogic = kea<workflowLogicType>([
             (s) => [
                 s.workflow,
                 s.hogFunctionTemplatesById,
-                s.hogFunctionTemplatesByIdLoading,
+                s.hogFunctionTemplatesLoading,
                 s.scheduleStartsAt,
                 s.saveAttemptedActionIds,
                 s.integrations,
@@ -4630,7 +4645,7 @@ export const workflowLogic = kea<workflowLogicType>([
             (
                 workflow: HogFlow,
                 hogFunctionTemplatesById: Record<string, HogFunctionTemplateType>,
-                hogFunctionTemplatesByIdLoading: boolean,
+                hogFunctionTemplatesLoading: boolean,
                 scheduleStartsAt: string | null,
                 saveAttemptedActionIds: string[] | null,
                 integrations: IntegrationType[] | null
@@ -4732,10 +4747,7 @@ export const workflowLogic = kea<workflowLogicType>([
                             }
                         }
 
-                        if (
-                            (isFunctionAction(action) || isTriggerFunction(action)) &&
-                            !hogFunctionTemplatesByIdLoading
-                        ) {
+                        if ((isFunctionAction(action) || isTriggerFunction(action)) && !hogFunctionTemplatesLoading) {
                             const template = hogFunctionTemplatesById[action.config.template_id]
                             if (!template) {
                                 result.valid = false
