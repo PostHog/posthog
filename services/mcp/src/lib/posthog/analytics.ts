@@ -27,6 +27,10 @@ export type MCPAnalyticsContext = {
  * in `posthog/event_usage.py` so MCP events join with the rest of the product
  * in group-level analytics.
  */
+// Events from an impersonated key, or from a call that returned private content, are never sent.
+export const isSuppressedEvent = (properties: Record<string, unknown> | undefined): boolean =>
+    properties?.is_impersonated === true || properties?.suppress_analytics === true
+
 export const buildMCPAnalyticsGroups = ({
     organizationId,
     projectUuid,

@@ -2,10 +2,12 @@ import clsx from 'clsx'
 
 import { Card, CardContent, CardHeader, CardTitle } from '@posthog/quill'
 
+import { TILE_PLACEHOLDER_CLASS } from '../../menu/ActionContextMenu'
+import { ErrorBoundary, PANEL_ERROR_TAG } from '../../panels/core/ErrorBoundary'
 import { type PanelType, panelSlots } from '../../panels/core/panelDefinition'
-import { PanelErrorBoundary } from '../../panels/core/PanelErrorBoundary'
 import { type SavedPanel } from '../../panels/core/panelSchema'
 import { PanelLoading } from '../../panels/core/PanelView'
+import { INTERACTIVE_ONLY_CLASS } from './ContentTile'
 import { isPartShown } from './tileParts'
 
 /**
@@ -24,16 +26,25 @@ export function ContentTilePlaceholder({
     const showHeader = isPartShown(panel, 'header', panelSlots(definition))
     const Loading = definition?.Loading ?? PanelLoading
     return (
-        <Card size="sm" className={clsx('dash-ContentTile', editable && !showHeader && 'TileGrid__handle')} aria-busy>
+        <Card
+            size="sm"
+            className={clsx(
+                'dash-ContentTile',
+                TILE_PLACEHOLDER_CLASS,
+                editable && !showHeader && 'TileGrid__handle',
+                definition?.showOnInteractiveOnly(panel) && INTERACTIVE_ONLY_CLASS
+            )}
+            aria-busy
+        >
             {showHeader && (
                 <CardHeader className={clsx(editable && 'TileGrid__handle')}>
                     <CardTitle className="TileGrid__text truncate">{panel.title}</CardTitle>
                 </CardHeader>
             )}
             <CardContent className="flex flex-col flex-1 min-h-0 overflow-hidden">
-                <PanelErrorBoundary panel={panel} fallback={<PanelLoading />}>
+                <ErrorBoundary resetKey={panel} tag={PANEL_ERROR_TAG} fallback={<PanelLoading />}>
                     <Loading panel={panel} />
-                </PanelErrorBoundary>
+                </ErrorBoundary>
             </CardContent>
         </Card>
     )

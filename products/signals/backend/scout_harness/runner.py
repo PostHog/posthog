@@ -70,6 +70,7 @@ from products.signals.backend.scout_harness.limits import (
 from products.signals.backend.scout_harness.message_routes import (
     MessageRoute,
     get_message_routes,
+    resolve_scout_message_cap,
     scout_send_message_enabled,
 )
 from products.signals.backend.scout_harness.model_selection import RUNTIME_ADAPTER_CODEX, resolve_scout_model
@@ -93,6 +94,7 @@ from products.signals.backend.scout_harness.team_limits import (
     BackgroundBackoff,
     github_read_access_for_team,
     resolve_background_backoff,
+    team_config_layers_for_team,
     withheld_skills_for_team,
 )
 from products.signals.backend.scout_harness.tool_catalogue import scout_held_mcp_tools, scout_tool_access_enabled
@@ -997,16 +999,20 @@ def _project_has_governed_metrics(team: Team, user_id: int) -> bool:
 def _memory_upkeep_is_live(team: Team) -> bool:
     """Whether the run's prompt should describe the memory upkeep scout's entries.
 
-    True while that scout is enabled on the project and has a live scratchpad entry there, so an
-    upkeep run that wrote nothing leaves the section off. The enabled check matters because the
-    scout's cursor never expires: without it, every other scout keeps reading learnings that stopped
-    changing when the upkeep scout was switched off. Every scout run reads the team's whole
+    True while that scout is enabled on the project, not withheld from it, and has a live scratchpad
+    entry there, so an upkeep run that wrote nothing leaves the section off. The enabled check matters
+    because the scout's cursor never expires: without it, every other scout keeps reading learnings
+    that stopped changing when the upkeep scout was switched off. The withheld check matters for the
+    same reason: withholding a released scout stops its dispatch but leaves its config enabled, since
+    the operational role keeps it that way. Every scout run reads the team's whole
     scratchpad, so there is no per-user access to check. The runner sets no ambient team scope and
     the scratchpad manager is fail-closed, so the read opens its own scope on the canonical team,
     where scratchpad rows are stored. A failed read is False: the section is optional steering.
     """
     try:
         canonical_team_id = team.parent_team_id or team.id
+        if MEMORY_UPKEEP_SCOUT in withheld_skills_for_team(canonical_team_id):
+            return False
         enabled = (
             SignalScoutConfig.objects.for_team(canonical_team_id, canonical=True)
             .filter(skill_name=MEMORY_UPKEEP_SCOUT, status__in=SignalScoutConfig.RUNNABLE_STATUSES)
@@ -1087,6 +1093,12 @@ def _message_routes_for_run(
     if not routes or not scout_send_message_enabled(team):
         return ()
     return routes
+
+
+def _message_cap_for_run(team: Team, config: SignalScoutConfig) -> int:
+    """The message cap the prompt states, resolved as `send_message_sync` resolves it."""
+    layers = team_config_layers_for_team(team.parent_team_id or team.id)
+    return resolve_scout_message_cap(config.max_messages_per_day, layers).limit
 
 
 def _report_tags_in_use(team: Team, *, report_channel: bool) -> list[str]:
@@ -1359,6 +1371,11 @@ async def _spawn_and_run(
     message_routes = await database_sync_to_async(_message_routes_for_run, thread_sensitive=False)(
         team, config, is_private_trial=trial is not None
     )
+    message_cap = (
+        await database_sync_to_async(_message_cap_for_run, thread_sensitive=False)(team, config)
+        if message_routes
+        else 0
+    )
     prompt = build_run_prompt(
         skill,
         run_id=str(run_id),
@@ -1380,10 +1397,11 @@ async def _spawn_and_run(
         # when the config carries a schema AND emit is on — records land solely as project
         # events, so a dry-run scout must not be steered at a tool that fails closed.
         structured_output_schema=(config.structured_output_schema if config.emit else None),
-        # Renders the messages section (route keys and conditions) only when the scout may send:
-        # the flag is on, the config has routes, and the run is not a private trial.
+        # Renders the messages section (route keys, conditions and the cap) only when the scout may
+        # send: the flag is on, the config has routes, the cap is above 0, and the run is not a private trial.
         message_routes=message_routes,
         messages_dry_run=not config.emit,
+        message_cap=message_cap,
         # Names the objects this scout may change, so it acts on them and reports what it changed.
         # Resolved through the same allowlist the token is, so the prompt can never promise write
         # access the token does not carry.
