@@ -71,6 +71,8 @@ const RUN_KEYLESS_LIFETIME = "interval '8 days'"
 
 const CLAIM_ROUNDS = 2
 
+const settleTries = { shadow: 1, enforce: 2 } satisfies Record<Exclude<DeliveryMode, 'off'>, number>
+
 type Claimable = { kind: 'claimable' }
 
 const CLAIM_SQL = `
@@ -183,7 +185,7 @@ export class MessageDelivery {
         })
         const outcome = await call()
         if (wouldStop.kind === 'not_attempted' && wouldStop.reason === 'claim_failed') {
-            await this.settle(attempt.messageId, token, outcome)
+            await this.settle(attempt.messageId, token, outcome, settleTries.shadow)
         }
         return { kind: 'attempted', outcome }
     }
@@ -198,10 +200,10 @@ export class MessageDelivery {
         try {
             outcome = await call()
         } catch (error) {
-            await this.settle(attempt.messageId, token, { kind: 'unknown', message: String(error) })
+            await this.settle(attempt.messageId, token, { kind: 'unknown', message: String(error) }, settleTries[mode])
             throw error
         }
-        const settled = await this.settle(attempt.messageId, token, outcome)
+        const settled = await this.settle(attempt.messageId, token, outcome, settleTries[mode])
         this.count(mode, settled === 'settled' ? SETTLED_STATE[outcome.kind] : `settle_${settled}`, 'send')
         if (settled === 'failed' && outcome.kind === 'not_sent') {
             return {
@@ -323,7 +325,8 @@ export class MessageDelivery {
     private async settle(
         messageId: string,
         token: string,
-        outcome: SesSendOutcome
+        outcome: SesSendOutcome,
+        tries: number
     ): Promise<'settled' | 'missed' | 'failed'> {
         const values = [
             messageId,
@@ -332,7 +335,7 @@ export class MessageDelivery {
             outcome.kind === 'accepted' ? outcome.messageId : null,
             outcome.kind === 'refused' ? outcome.errorName : null,
         ]
-        for (let tries = 0; tries < 2; tries++) {
+        for (let tried = 0; tried < tries; tried++) {
             try {
                 const result = await this.queryBefore(
                     this.settleSlots,
