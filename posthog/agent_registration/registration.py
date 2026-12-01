@@ -9,6 +9,7 @@ that person, limited to the claimed project.
 
 from dataclasses import field
 from datetime import datetime, timedelta
+from typing import Literal, cast
 
 from django.conf import settings
 from django.db import transaction
@@ -19,14 +20,31 @@ import posthoganalytics
 from oauth2_provider.models import AbstractApplication
 from rest_framework import status
 
+from posthog.hogql import ast
+from posthog.hogql.query import execute_hogql_query
+
 from posthog.agent_registration import tokens
-from posthog.agent_registration.capabilities import POST_CLAIM_SCOPES, PRE_CLAIM_SCOPES, unclaimed_usage
+from posthog.agent_registration.capabilities import (
+    ENABLEMENT_RECIPES,
+    POST_CLAIM_SCOPES,
+    PRE_CLAIM_SCOPES,
+    ProductResult,
+    requires_claim,
+    unclaimed_usage,
+)
+from posthog.api.product_enablement import RECIPES
+from posthog.clickhouse.workload import Workload
 from posthog.dataclasses import frozen
 from posthog.event_usage import report_user_joined_organization
+from posthog.models.activity_logging.activity_log import Detail, dict_changes_between, log_activity
 from posthog.models.agent_registration import AgentRegistration
 from posthog.models.oauth import OAuthAccessToken, OAuthApplication, mint_oauth_access_token
 from posthog.models.organization import Organization, OrganizationMembership
+from posthog.models.product_intent.product_intent import ProductIntent
+from posthog.models.team import Team
 from posthog.models.user import User
+from posthog.schema_enums import ProductKey
+from posthog.synthetic_user import SyntheticUser
 
 logger = structlog.get_logger(__name__)
 
@@ -37,6 +55,10 @@ MAX_CLAIM_POLL_INTERVAL_SECONDS = 60
 # A poll this much earlier than the interval still counts as on time, so network jitter doesn't earn a slow_down.
 POLL_INTERVAL_TOLERANCE = timedelta(seconds=1)
 POST_CLAIM_ACCESS_TOKEN_LIFETIME = timedelta(hours=1)
+TERMS_OF_SERVICE_URL = "https://posthog.com/terms"
+PRIVACY_POLICY_URL = "https://posthog.com/privacy"
+CLOUD_REGION_HOSTS: dict[str, str] = {"us": "https://us.posthog.com", "eu": "https://eu.posthog.com"}
+RECENT_EVENT_NAMES_LIMIT = 20
 
 
 class AgentAuthError(Exception):
@@ -51,10 +73,26 @@ class AgentAuthError(Exception):
 
 
 @frozen
+class ProductOutcome:
+    product: ProductKey
+    status: ProductResult
+
+
+@frozen
 class NewRegistration:
     registration: AgentRegistration
     identity_assertion: tokens.IdentityAssertion
     claim_token: str = field(repr=False)
+    products: list[ProductOutcome]
+
+
+@frozen
+class RegistrationStatus:
+    registration: AgentRegistration
+    claim_state: Literal["none", "pending"]
+    events_since: datetime
+    event_count: int
+    recent_event_names: list[str]
 
 
 @frozen
@@ -90,32 +128,163 @@ def _require_enabled() -> None:
         )
 
 
-def register_anonymous() -> NewRegistration:
+def current_region() -> str | None:
+    region = (settings.CLOUD_DEPLOYMENT or "").lower()
+    return region if region in CLOUD_REGION_HOSTS else None
+
+
+def _check_region(requested_region: str | None) -> None:
+    region = current_region()
+    if requested_region and region and requested_region != region:
+        raise AgentAuthError(
+            "region_mismatch",
+            f"This server creates projects in the {region.upper()} region. Register at "
+            f"{CLOUD_REGION_HOSTS[requested_region]}/oauth/token/ for the {requested_region.upper()} region.",
+        )
+
+
+def _check_unclaimed_cap(ip_hash: str | None) -> None:
+    if ip_hash is None:
+        return
+    live = (
+        AgentRegistration.objects.unscoped()
+        .filter(created_ip_hash=ip_hash, status=AgentRegistration.Status.UNCLAIMED, expires_at__gt=timezone.now())
+        .count()
+    )
+    if live >= settings.AGENT_REGISTRATION_MAX_UNCLAIMED_PER_IP:
+        raise AgentAuthError(
+            "too_many_unclaimed_projects",
+            "This address has the most unclaimed projects allowed. Claim one, or wait until one expires.",
+            status.HTTP_429_TOO_MANY_REQUESTS,
+        )
+
+
+def register_anonymous(
+    *, products: list[ProductKey], operator_accepted_terms: bool, region: str | None, ip_address: str
+) -> NewRegistration:
     _require_enabled()
+    if not operator_accepted_terms:
+        raise AgentAuthError(
+            "terms_not_accepted",
+            f"Send terms_accepted=true to accept PostHog's terms of service ({TERMS_OF_SERVICE_URL}) and privacy "
+            f"policy ({PRIVACY_POLICY_URL}) for the operator of this agent.",
+        )
+    _check_region(region)
+    ip_hash = tokens.ip_address_hash(ip_address)
+    _check_unclaimed_cap(ip_hash)
     now = timezone.now()
     expires_at = now + timedelta(seconds=settings.AGENT_REGISTRATION_TTL_SECONDS)
     claim_token = tokens.new_claim_token()
     with transaction.atomic():
         organization, _, team = Organization.objects.bootstrap(
-            None, name="Agent project", usage=unclaimed_usage(now, expires_at)
+            None, name="Agent project", usage=unclaimed_usage(now, expires_at), default_anonymize_ips=True
         )
         registration = AgentRegistration.objects.for_team(team.id, canonical=True).create(
             team=team,
             organization=organization,
             expires_at=expires_at,
+            created_ip_hash=ip_hash,
+            operator_terms_accepted_at=now,
             claim_token_hash=tokens.hash_secret(claim_token),
         )
+        outcomes = _turn_on_products(team, products)
+    _record_product_intents(
+        registration, [outcome.product for outcome in outcomes if not requires_claim(outcome.product)]
+    )
     logger.info("agent_registration_created", registration_id=registration.registration_id, team_id=team.id)
     posthoganalytics.capture(
         distinct_id=registration.registration_id,
         event="agent registration created",
-        properties={"$process_person_profile": False, "team_id": team.id},
+        properties={
+            "$process_person_profile": False,
+            "team_id": team.id,
+            "products": [outcome.product for outcome in outcomes],
+        },
         groups={"organization": str(organization.id)},
     )
     return NewRegistration(
         registration=registration,
         identity_assertion=tokens.mint_identity_assertion(registration, expires_at),
         claim_token=claim_token,
+        products=outcomes,
+    )
+
+
+def _turn_on_products(team: Team, products: list[ProductKey]) -> list[ProductOutcome]:
+    before = team.__dict__.copy()
+    touched: set[str] = set()
+    outcomes: list[ProductOutcome] = []
+    for product in dict.fromkeys(products):
+        if requires_claim(product):
+            outcome = ProductResult.REQUIRES_CLAIM
+        elif recipe := ENABLEMENT_RECIPES.get(product):
+            outcome = ProductResult(RECIPES[recipe](team, touched))
+        else:
+            outcome = ProductResult.INTENT_RECORDED
+        outcomes.append(ProductOutcome(product=product, status=outcome))
+    if touched:
+        team.save(update_fields=sorted(touched))
+        log_activity(
+            organization_id=team.organization_id,
+            team_id=team.pk,
+            user=None,
+            was_impersonated=False,
+            scope="Team",
+            item_id=team.pk,
+            activity="updated",
+            detail=Detail(
+                name=str(team.name),
+                changes=dict_changes_between("Team", before, team.__dict__, use_field_exclusions=True),
+            ),
+        )
+    return outcomes
+
+
+def _record_product_intents(registration: AgentRegistration, products: list[ProductKey]) -> None:
+    principal = SyntheticUser(registration.team, distinct_id=registration.registration_id)
+    for product in products:
+        # `register` reports the intent only for a real user, so the synthetic principal is never used as one.
+        ProductIntent.register(
+            team=registration.team,
+            product_type=product,
+            context=None,
+            user=cast(User, principal),
+            metadata={"source": "agent registration"},
+        )
+
+
+def registration_status(registration: AgentRegistration) -> RegistrationStatus:
+    since = registration.created_at
+    response = execute_hogql_query(
+        # Counted by when PostHog received each event, because a client clock can run behind. The timestamp
+        # bound only keeps the query on recent partitions.
+        query=(
+            "select count(), groupUniqArray({limit})(event) from events "
+            "where created_at >= {since} and timestamp >= {earliest_timestamp}"
+        ),
+        placeholders={
+            "limit": ast.Constant(value=RECENT_EVENT_NAMES_LIMIT),
+            "since": ast.Constant(value=since),
+            "earliest_timestamp": ast.Constant(value=since - timedelta(days=1)),
+        },
+        team=registration.team,
+        query_type="agent_registration_status",
+        # An agent polls this, like an API key client, so no person waits on the result.
+        workload=Workload.OFFLINE,
+    )
+    count, names = response.results[0] if response.results else (0, [])
+    now = timezone.now()
+    claim_pending = (
+        registration.claim_attempt_expires_at is not None
+        and registration.claim_attempt_expires_at > now
+        and registration.claim_attempt_failures < MAX_USER_CODE_FAILURES
+    )
+    return RegistrationStatus(
+        registration=registration,
+        claim_state="pending" if claim_pending else "none",
+        events_since=since,
+        event_count=int(count),
+        recent_event_names=sorted(names),
     )
 
 
@@ -131,10 +300,11 @@ def _granted_scopes(available: tuple[str, ...], requested_scope: str | None) -> 
 
 
 def _is_claimer_still_member(registration: AgentRegistration) -> bool:
+    # The project's current organization, because the person may have moved the project after the claim.
     return (
         registration.claimed_by_id is not None
         and OrganizationMembership.objects.filter(
-            organization_id=registration.organization_id,
+            organization_id=registration.team.organization_id,
             user_id=registration.claimed_by_id,
             user__is_active=True,
         ).exists()
@@ -186,7 +356,10 @@ def exchange_identity_assertion(assertion: str, requested_scope: str | None) -> 
         raise _invalid_grant(f"The identity assertion is not valid: {e}. Register again.")
 
     registration = (
-        AgentRegistration.objects.unscoped().select_related("claimed_by").filter(id=claims.registration_id).first()
+        AgentRegistration.objects.unscoped()
+        .select_related("claimed_by", "team")
+        .filter(id=claims.registration_id)
+        .first()
     )
     if registration is None or claims.version != registration.assertion_version:
         raise _invalid_grant("The identity assertion was replaced or its project was deleted. Register again.")
@@ -255,7 +428,7 @@ def registration_for_claim_attempt(attempt_token: str) -> AgentRegistration | No
         return None
     return (
         AgentRegistration.objects.unscoped()
-        .select_related("organization", "team")
+        .select_related("team__organization")
         .filter(
             claim_attempt_token_hash=tokens.hash_secret(attempt_token),
             status=AgentRegistration.Status.UNCLAIMED,
@@ -270,8 +443,10 @@ def _invalid_claim_attempt() -> AgentAuthError:
     return AgentAuthError("invalid_claim_attempt", "This claim link is no longer valid. Ask the agent for a new one.")
 
 
-def _claim_refusal(registration: AgentRegistration, user_code: str, user: User) -> AgentAuthError | None:
-    if registration.status != AgentRegistration.Status.UNCLAIMED:
+def _claim_refusal(
+    registration: AgentRegistration, user_code: str, user: User, terms_accepted: bool
+) -> AgentAuthError | None:
+    if registration.status != AgentRegistration.Status.UNCLAIMED or registration.organization_id is None:
         return _invalid_claim_attempt()
     now = timezone.now()
     if registration.expires_at <= now or (registration.claim_attempt_expires_at or now) <= now:
@@ -287,10 +462,12 @@ def _claim_refusal(registration: AgentRegistration, user_code: str, user: User) 
             "email_mismatch",
             f"The agent asked for this project to be claimed by {registration.claim_email}. Log in with that account.",
         )
+    if not terms_accepted:
+        return AgentAuthError("terms_not_accepted", "Accept the terms of service and privacy policy to claim it.")
     return None
 
 
-def approve_claim(attempt_token: str, user_code: str, user: User) -> AgentRegistration:
+def approve_claim(attempt_token: str, user_code: str, user: User, *, terms_accepted: bool) -> AgentRegistration:
     """Make `user` the owner of the registration's organization. Raises AgentAuthError when the claim is refused."""
     _require_enabled()
     with transaction.atomic():
@@ -302,7 +479,7 @@ def approve_claim(attempt_token: str, user_code: str, user: User) -> AgentRegist
         )
         if registration is None:
             raise _invalid_claim_attempt()
-        refusal = _claim_refusal(registration, user_code, user)
+        refusal = _claim_refusal(registration, user_code, user, terms_accepted)
         if refusal is None:
             _transfer_ownership(registration, user)
             transaction.on_commit(lambda: _report_claim(registration, user))
@@ -326,6 +503,7 @@ def _transfer_ownership(registration: AgentRegistration, user: User) -> None:
     registration.status = AgentRegistration.Status.CLAIMED
     registration.claimed_by = user
     registration.claimed_at = timezone.now()
+    registration.claimer_terms_accepted_at = registration.claimed_at
     # Revokes the pre-claim identity assertion. Pre-claim access tokens stop working because the
     # registration is no longer unclaimed.
     registration.assertion_version += 1

@@ -19,12 +19,18 @@ class AgentRegistration(TeamScopedRootMixin, UUIDModel):
         CLAIMED = "claimed"
 
     team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, db_constraint=False, related_name="+")
+    # A person may move the claimed project into another organization and delete the empty one, and the agent
+    # keeps working in the project.
     organization = models.ForeignKey(
-        "posthog.Organization", on_delete=models.CASCADE, db_constraint=False, related_name="+"
+        "posthog.Organization", on_delete=models.SET_NULL, null=True, db_constraint=False, related_name="+"
     )
     status = models.CharField(max_length=16, choices=Status.choices, default=Status.UNCLAIMED)
     created_at = models.DateTimeField(auto_now_add=True)
     expires_at = models.DateTimeField()
+    # A keyed hash, so the cap on live registrations per address works without storing the address.
+    created_ip_hash = models.CharField(max_length=64, null=True, blank=True, db_index=True)
+    operator_terms_accepted_at = models.DateTimeField(null=True, blank=True)
+    claimer_terms_accepted_at = models.DateTimeField(null=True, blank=True)
 
     # Only hashes are stored. The agent gets each secret once, in the response that creates it.
     claim_token_hash = models.CharField(max_length=128, unique=True)

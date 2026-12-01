@@ -1416,7 +1416,7 @@ AGENT_ANONYMOUS_REGISTRATION_ENABLED: bool = get_from_env(
 AGENT_REGISTRATION_SIGNING_KEYS: list[str] = get_list(
     get_from_env("AGENT_REGISTRATION_SIGNING_KEYS", "dev-agent-registration-signing-key" if (TEST or DEBUG) else "")
 )
-AGENT_REGISTRATION_TTL_SECONDS: int = get_from_env("AGENT_REGISTRATION_TTL_SECONDS", 60 * 60 * 72, type_cast=int)
+AGENT_REGISTRATION_TTL_SECONDS: int = get_from_env("AGENT_REGISTRATION_TTL_SECONDS", 60 * 60 * 24 * 7, type_cast=int)
 AGENT_REGISTRATION_ACCESS_TOKEN_TTL_SECONDS: int = get_from_env(
     "AGENT_REGISTRATION_ACCESS_TOKEN_TTL_SECONDS", 60 * 15, type_cast=int
 )
@@ -1428,6 +1428,7 @@ AGENT_REGISTRATION_CLAIMED_ASSERTION_TTL_SECONDS: int = get_from_env(
 )
 # Registrations across every client per hour, on top of the per-IP throttle, so a botnet can't fill the database.
 AGENT_REGISTRATION_GLOBAL_HOURLY_LIMIT: int = get_from_env("AGENT_REGISTRATION_GLOBAL_HOURLY_LIMIT", 500, type_cast=int)
+AGENT_REGISTRATION_MAX_UNCLAIMED_PER_IP: int = get_from_env("AGENT_REGISTRATION_MAX_UNCLAIMED_PER_IP", 3, type_cast=int)
 
 # Callback URLs of services/oauth-proxy. See OAuthApplication.redirect_uri_allowed for the paths under them.
 # Each ends in "/" because a client's own path is the callback followed by "<client_id>/".

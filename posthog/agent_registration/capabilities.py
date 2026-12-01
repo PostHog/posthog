@@ -3,48 +3,25 @@ from datetime import datetime
 from django.db import models
 
 from posthog.schema_enums import ProductKey
+from posthog.scopes.exposure import UNPRIVILEGED_SCOPES
 
-PRE_CLAIM_SCOPES: tuple[str, ...] = ("project:read", "product_enablement:write")
+PRE_CLAIM_SCOPES: tuple[str, ...] = ("project:read",)
 
-# What the agent keeps after a person claims the project. The claim page shows this list before the person approves.
-POST_CLAIM_SCOPES: tuple[str, ...] = (
-    "project:read",
-    "product_enablement:write",
-    "query:read",
-    "event_definition:read",
-    "property_definition:read",
-    "insight:read",
-    "insight:write",
-    "dashboard:read",
-    "dashboard:write",
-    "feature_flag:read",
-    "feature_flag:write",
-    "error_tracking:read",
-    "session_recording:read",
-)
+# The person's account isn't part of the project, so a token that acts as them must not read or change it.
+ACCOUNT_SCOPES: frozenset[str] = frozenset({"user:read", "user:write"})
+# After the claim the agent works in the project with the person's access. The token is scoped to the project,
+# so organization endpoints refuse it.
+POST_CLAIM_SCOPES: tuple[str, ...] = tuple(sorted(UNPRIVILEGED_SCOPES - ACCOUNT_SCOPES))
 
-# Products an unclaimed project may turn on. They only change how this project records the data it receives.
-# Every other product needs a claim, most importantly the ones that send data out of PostHog (destinations,
-# batch exports, workflows), pull data in (the data warehouse) or bill for usage, because those need an
-# accountable owner.
+# Products an unclaimed project may turn on. Every other product needs a claim, because it sends data or messages
+# out of PostHog (destinations, webhooks, workflows, batch exports), records people's screens (session replay), or
+# runs AI features, and each of those needs an accountable owner.
 PRE_CLAIM_PRODUCTS: frozenset[ProductKey] = frozenset(
-    {
-        ProductKey.PRODUCT_ANALYTICS,
-        ProductKey.WEB_ANALYTICS,
-        ProductKey.SESSION_REPLAY,
-        ProductKey.ERROR_TRACKING,
-        ProductKey.FEATURE_FLAGS,
-        ProductKey.EXPERIMENTS,
-        ProductKey.SURVEYS,
-        ProductKey.HEATMAPS,
-    }
+    {ProductKey.PRODUCT_ANALYTICS, ProductKey.WEB_ANALYTICS, ProductKey.ERROR_TRACKING}
 )
 
 # The product enablement recipe that turns each product on. A product without one needs no project setting.
-ENABLEMENT_RECIPES: dict[ProductKey, str] = {
-    ProductKey.SESSION_REPLAY: "session_replay",
-    ProductKey.ERROR_TRACKING: "error_tracking",
-}
+ENABLEMENT_RECIPES: dict[ProductKey, str] = {ProductKey.ERROR_TRACKING: "error_tracking"}
 
 
 def requires_claim(product: ProductKey) -> bool:
@@ -55,13 +32,14 @@ class ProductResult(models.TextChoices):
     ENABLED = "enabled"
     ALREADY_ENABLED = "already_enabled"
     INTENT_RECORDED = "intent_recorded"
+    REQUIRES_CLAIM = "capability_requires_claim"
 
 
 def capability_list() -> list[dict[str, object]]:
     return [
         {"capability": product, "granted": True}
         if product in PRE_CLAIM_PRODUCTS
-        else {"capability": product, "granted": False, "reason": "requires_claim"}
+        else {"capability": product, "granted": False, "reason": ProductResult.REQUIRES_CLAIM}
         for product in ProductKey
     ]
 

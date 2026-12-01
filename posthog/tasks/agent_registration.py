@@ -30,7 +30,11 @@ def delete_expired_agent_registrations() -> None:
         return
     expired_organization_ids = list(
         AgentRegistration.objects.unscoped()
-        .filter(status=AgentRegistration.Status.UNCLAIMED, expires_at__lte=timezone.now())
+        .filter(
+            status=AgentRegistration.Status.UNCLAIMED,
+            expires_at__lte=timezone.now(),
+            organization_id__isnull=False,
+        )
         .order_by("expires_at")
         .values_list("organization_id", flat=True)[:EXPIRY_BATCH_SIZE]
     )

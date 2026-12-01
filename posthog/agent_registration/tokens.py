@@ -5,7 +5,9 @@ endpoint (RFC 7523 JWT bearer grant) for a short-lived access token. Both are HS
 `AGENT_REGISTRATION_SIGNING_KEYS`, because only this deployment mints and reads them.
 """
 
+import hmac
 import uuid
+import hashlib
 import secrets
 from dataclasses import field
 from datetime import UTC, datetime, timedelta
@@ -215,6 +217,13 @@ def new_user_code() -> str:
 
 def hash_secret(value: str) -> str:
     return hash_key_value(value)
+
+
+def ip_address_hash(ip_address: str) -> str | None:
+    """A keyed hash of the registering address. Without the key, nobody can turn the hash back into an address."""
+    if not ip_address:
+        return None
+    return hmac.new(_signing_keys()[0].encode(), ip_address.encode(), hashlib.sha256).hexdigest()
 
 
 def secret_matches(value: str, stored_hash: str | None) -> bool:

@@ -41,16 +41,12 @@
                 <h1>You own this project now</h1>
                 <p>You're the owner of the organization {{ organization_name }}. The agent can keep working in the project.</p>
                 <p><a href="{{ project_url }}">Open the project</a></p>
+                <p>To keep the project in an organization you already belong to, <a href="{{ move_url }}">move the project</a>.</p>
             {% elif registration %}
                 <h1>Claim your project</h1>
                 <p>An agent created the project {{ project_name }} in PostHog. Claim it to keep the project and its data.</p>
                 <p>If nobody claims it, PostHog deletes it on {{ expires_at|date:"N j, Y, P e" }}.</p>
-                <p>When you claim it, you become the owner of the organization {{ organization_name }}. The agent keeps access to this project with these permissions:</p>
-                <ul>
-                    {% for scope in post_claim_scopes %}
-                        <li><code>{{ scope }}</code></li>
-                    {% endfor %}
-                </ul>
+                <p>When you claim it, you become the owner of the organization {{ organization_name }}. The agent keeps full access to this project, but not to your account or your other projects.</p>
                 {% if error %}
                     <p class="error">{{ error }}</p>
                 {% endif %}
@@ -66,6 +62,10 @@
                                inputmode="numeric"
                                autocomplete="one-time-code"
                                required>
+                    </p>
+                    <p>
+                        <input id="terms_accepted" name="terms_accepted" type="checkbox" required>
+                        <label for="terms_accepted">I accept the <a href="{{ terms_of_service_url }}">terms of service</a> and the <a href="{{ privacy_policy_url }}">privacy policy</a>.</label>
                     </p>
                     <button type="submit">Claim project</button>
                 </form>

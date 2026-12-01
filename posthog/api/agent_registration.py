@@ -1,11 +1,9 @@
 """HTTP entrypoints for the auth.md `anonymous` identity type. The logic lives in `posthog.agent_registration`."""
 
-from datetime import datetime, timedelta
 from typing import Any, cast
 
 from django.conf import settings
 from django.contrib.auth.mixins import LoginRequiredMixin
-from django.db import transaction
 from django.http import Http404, HttpRequest, HttpResponse, HttpResponseBase, JsonResponse
 from django.shortcuts import render
 from django.utils import timezone
@@ -21,44 +19,35 @@ from rest_framework.response import Response
 from rest_framework.throttling import SimpleRateThrottle
 from rest_framework.views import APIView
 
-from posthog.hogql import ast
-from posthog.hogql.query import execute_hogql_query
-
 from posthog.agent_registration import tokens
 from posthog.agent_registration.authentication import AgentRegistrationAuthentication, AgentRegistrationPrincipal
-from posthog.agent_registration.capabilities import (
-    ENABLEMENT_RECIPES,
-    POST_CLAIM_SCOPES,
-    PRE_CLAIM_SCOPES,
-    ProductResult,
-    capability_list,
-    requires_claim,
-)
+from posthog.agent_registration.capabilities import POST_CLAIM_SCOPES, PRE_CLAIM_SCOPES, capability_list
 from posthog.agent_registration.registration import (
     CLAIM_POLL_INTERVAL_SECONDS,
+    CLOUD_REGION_HOSTS,
+    PRIVACY_POLICY_URL,
+    TERMS_OF_SERVICE_URL,
     AgentAuthError,
     approve_claim,
     claim_verification_uri,
+    current_region,
     exchange_identity_assertion,
     poll_claim,
     register_anonymous,
     registration_enabled,
     registration_for_claim_attempt,
+    registration_status,
     start_claim,
 )
 from posthog.api.id_jag import JWT_BEARER_GRANT_TYPE
 from posthog.api.mixins import ValidatedRequest, validated_request
-from posthog.api.product_enablement import RECIPES
-from posthog.clickhouse.workload import Workload
 from posthog.cloud_utils import get_api_host
 from posthog.helpers.impersonation import is_impersonated
-from posthog.models.activity_logging.activity_log import Detail, dict_changes_between, log_activity
 from posthog.models.agent_registration import AgentRegistration
-from posthog.models.product_intent.product_intent import ProductIntent
-from posthog.models.team import Team
 from posthog.models.user import User
 from posthog.rate_limit import IPThrottle
 from posthog.schema_enums import ProductKey
+from posthog.utils import get_ip_address
 
 logger = structlog.get_logger(__name__)
 
@@ -72,7 +61,8 @@ class AgentCapabilitySerializer(serializers.Serializer):
     capability = serializers.ChoiceField(choices=list(ProductKey), help_text="The product this capability turns on.")
     granted = serializers.BooleanField(help_text="Whether the agent can turn this product on before the claim.")
     reason = serializers.CharField(
-        required=False, help_text="Why the capability isn't granted. `requires_claim` means a person must claim first."
+        required=False,
+        help_text="Why the capability isn't granted. `capability_requires_claim` means a person must claim first.",
     )
 
 
@@ -83,182 +73,70 @@ class AgentProjectDetailsSerializer(serializers.Serializer):
     api_host = serializers.CharField(help_text="The host SDKs send events to.")
 
 
+class AgentEventsSerializer(serializers.Serializer):
+    since = serializers.DateTimeField(help_text="The count covers events PostHog received after this time.")
+    count = serializers.IntegerField(help_text="The number of events PostHog received.")
+    recent_event_names = serializers.ListField(
+        child=serializers.CharField(),
+        help_text="Up to 20 distinct event names among those events, so the agent can check its custom events.",
+    )
+
+
 class AgentRegistrationStatusSerializer(serializers.Serializer):
     registration_id = serializers.CharField(help_text="The registration ID, `reg_` followed by a UUID.")
     status = serializers.ChoiceField(choices=AgentRegistration.Status.choices, help_text="The registration status.")
+    claim_state = serializers.CharField(help_text="`pending` while a claim link and code are live, `none` otherwise.")
     expires_at = serializers.DateTimeField(help_text="When the project and its data are deleted unless claimed.")
+    region = serializers.CharField(allow_null=True, help_text="The PostHog Cloud region of the project, or null.")
     project = AgentProjectDetailsSerializer(help_text="The project the agent registered.")
-    pre_claim_scopes = serializers.ListField(
-        child=serializers.CharField(), help_text="The scopes the agent holds before a person claims the project."
-    )
-    post_claim_scopes = serializers.ListField(
-        child=serializers.CharField(), help_text="The scopes the agent gets after a person claims the project."
-    )
-    capabilities = AgentCapabilitySerializer(many=True, help_text="The products the agent can turn on now.")
-
-
-class AgentProductsRequestSerializer(serializers.Serializer):
-    products = serializers.ListField(
-        child=serializers.ChoiceField(choices=list(ProductKey)),
-        allow_empty=False,
-        help_text="The products the agent picked. Products that need a claim fail with `capability_requires_claim`.",
-    )
-
-
-class AgentProductResultSerializer(serializers.Serializer):
-    product = serializers.ChoiceField(choices=list(ProductKey), help_text="The product.")
-    status = serializers.ChoiceField(
-        choices=ProductResult.choices,
-        help_text="`enabled` turned on a project setting, `intent_recorded` needed no setting.",
-    )
-
-
-class AgentProductsResponseSerializer(serializers.Serializer):
-    results = AgentProductResultSerializer(many=True, help_text="One result for each requested product.")
-
-
-class AgentEventsResponseSerializer(serializers.Serializer):
-    since = serializers.DateTimeField(help_text="The count covers events PostHog received after this time.")
-    count = serializers.IntegerField(help_text="The number of events PostHog received.")
-
-
-def _scope_error(scope: str) -> Response:
-    return Response(
-        {"error": "insufficient_scope", "error_description": f"The access token doesn't hold `{scope}`."},
-        status=status.HTTP_403_FORBIDDEN,
-    )
+    events = AgentEventsSerializer(help_text="The events PostHog received for the project since registration.")
+    capabilities = AgentCapabilitySerializer(many=True, help_text="Which products need a claim first.")
 
 
 @extend_schema(tags=["agent_registration"], extensions={"x-product": "core", "x-internal": True})
 class AgentRegistrationViewSet(viewsets.ViewSet):
-    """The API an agent can call before a person claims its project. Only a pre-claim access token reaches it."""
+    """The one API call an agent can make before a person claims its project. Only a pre-claim access token
+    reaches it."""
 
     authentication_classes = [AgentRegistrationAuthentication]
     permission_classes = [IsAuthenticated]
 
-    def _principal(self, request: Request) -> AgentRegistrationPrincipal:
-        return cast(AgentRegistrationPrincipal, request.user)
-
     @extend_schema(responses={200: AgentRegistrationStatusSerializer})
     @action(methods=["GET"], detail=False)
-    def project(self, request: Request) -> Response:
-        """The project token, the host to send events to, and what the agent can turn on before the claim."""
-        principal = self._principal(request)
+    def status(self, request: Request) -> Response:
+        """The event count, a sample of event names, the expiry and the claim state of the registered project."""
+        principal = cast(AgentRegistrationPrincipal, request.user)
         if "project:read" not in principal.scopes:
-            return _scope_error("project:read")
-        registration = principal.registration
+            return Response(
+                {"error": "insufficient_scope", "error_description": "The access token doesn't hold `project:read`."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        current = registration_status(principal.registration)
+        registration = current.registration
         team = registration.team
         return Response(
             AgentRegistrationStatusSerializer(
                 {
                     "registration_id": registration.registration_id,
                     "status": registration.status,
+                    "claim_state": current.claim_state,
                     "expires_at": registration.expires_at,
+                    "region": current_region(),
                     "project": {
                         "id": team.id,
                         "name": team.name,
                         "api_token": team.api_token,
                         "api_host": get_api_host(),
                     },
-                    "pre_claim_scopes": list(PRE_CLAIM_SCOPES),
-                    "post_claim_scopes": list(POST_CLAIM_SCOPES),
+                    "events": {
+                        "since": current.events_since,
+                        "count": current.event_count,
+                        "recent_event_names": current.recent_event_names,
+                    },
                     "capabilities": capability_list(),
                 }
             ).data
         )
-
-    @validated_request(
-        AgentProductsRequestSerializer,
-        responses={
-            200: OpenApiResponse(response=AgentProductsResponseSerializer),
-            403: OpenApiResponse(response=AgentAuthErrorSerializer),
-        },
-    )
-    @action(methods=["POST"], detail=False)
-    def products(self, request: ValidatedRequest) -> Response:
-        """Record the products the agent picked and turn on the ones that need a project setting."""
-        principal = self._principal(request)
-        if "product_enablement:write" not in principal.scopes:
-            return _scope_error("product_enablement:write")
-        products = [ProductKey(product) for product in dict.fromkeys(request.validated_data["products"])]
-        blocked = [product for product in products if requires_claim(product)]
-        if blocked:
-            return Response(
-                {
-                    "error": "capability_requires_claim",
-                    "error_description": (
-                        f"A person must claim this project before the agent can turn on {', '.join(blocked)}. "
-                        "Nothing was changed."
-                    ),
-                },
-                status=status.HTTP_403_FORBIDDEN,
-            )
-        results = _turn_on_products(principal, products)
-        return Response(AgentProductsResponseSerializer({"results": results}).data)
-
-    @extend_schema(responses={200: AgentEventsResponseSerializer})
-    @action(methods=["GET"], detail=False)
-    def events(self, request: Request) -> Response:
-        """Count the events PostHog received for the project since the agent registered it."""
-        principal = self._principal(request)
-        if "project:read" not in principal.scopes:
-            return _scope_error("project:read")
-        registration = principal.registration
-        since: datetime = registration.created_at
-        response = execute_hogql_query(
-            # Counted by when PostHog received each event, because a client clock can run behind. The timestamp
-            # bound only keeps the query on recent partitions.
-            query="select count() from events where created_at >= {since} and timestamp >= {earliest_timestamp}",
-            placeholders={
-                "since": ast.Constant(value=since),
-                "earliest_timestamp": ast.Constant(value=since - timedelta(days=1)),
-            },
-            team=registration.team,
-            query_type="agent_registration_event_count",
-            # An agent polls this, like an API key client, so no person waits on the result.
-            workload=Workload.OFFLINE,
-        )
-        count = response.results[0][0] if response.results else 0
-        return Response(AgentEventsResponseSerializer({"since": since, "count": count}).data)
-
-
-def _turn_on_products(principal: AgentRegistrationPrincipal, products: list[ProductKey]) -> list[dict[str, str]]:
-    registration = principal.registration
-    results: list[dict[str, str]] = []
-    with transaction.atomic():
-        # nosemgrep: hot-parent-row-select-for-update -- the recipes write the team row itself
-        team = Team.objects.select_for_update(no_key=True).get(pk=registration.team_id)
-        before = team.__dict__.copy()
-        touched: set[str] = set()
-        for product in products:
-            recipe = ENABLEMENT_RECIPES.get(product)
-            outcome = RECIPES[recipe](team, touched) if recipe else ProductResult.INTENT_RECORDED
-            results.append({"product": product, "status": outcome})
-        if touched:
-            team.save(update_fields=sorted(touched))
-            log_activity(
-                organization_id=team.organization_id,
-                team_id=team.pk,
-                user=None,
-                was_impersonated=False,
-                scope="Team",
-                item_id=team.pk,
-                activity="updated",
-                detail=Detail(
-                    name=str(team.name),
-                    changes=dict_changes_between("Team", before, team.__dict__, use_field_exclusions=True),
-                ),
-            )
-    for product in products:
-        # `register` reports the intent only for a real user, so the principal is never used as one.
-        ProductIntent.register(
-            team=registration.team,
-            product_type=product,
-            context=None,
-            user=cast(User, principal),
-            metadata={"source": "agent registration"},
-        )
-    return results
 
 
 class AgentClaimStartRequestSerializer(serializers.Serializer):
@@ -350,6 +228,29 @@ def _no_store(body: dict[str, Any], http_status: int = status.HTTP_200_OK) -> Js
     return JsonResponse(body, status=http_status, headers={"Cache-Control": "no-store", "Pragma": "no-cache"})
 
 
+class AnonymousRegistrationSerializer(serializers.Serializer):
+    products = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        help_text="Space-separated products to turn on, like the `scope` parameter at this endpoint.",
+    )
+    terms_accepted = serializers.BooleanField(
+        default=False,
+        help_text="Whether the operator of the agent accepts PostHog's terms of service and privacy policy.",
+    )
+    region = serializers.ChoiceField(
+        choices=sorted(CLOUD_REGION_HOSTS), required=False, help_text="The PostHog Cloud region for the project."
+    )
+
+    def validate_products(self, value: str) -> list[ProductKey]:
+        names = value.replace(",", " ").split()
+        known = {product.value for product in ProductKey}
+        unknown = [name for name in names if name not in known]
+        if unknown:
+            raise serializers.ValidationError(f"Unknown products: {', '.join(unknown)}.")
+        return [ProductKey(name) for name in names]
+
+
 def handle_anonymous_registration(request: HttpRequest, view: View) -> JsonResponse:
     """The identity endpoint for `{"type": "anonymous"}`. PostHog advertises its token endpoint as the identity
     endpoint, so the token view hands this request over."""
@@ -364,8 +265,19 @@ def handle_anonymous_registration(request: HttpRequest, view: View) -> JsonRespo
                 status=status.HTTP_429_TOO_MANY_REQUESTS,
                 headers={"Retry-After": str(int(wait or 60))},
             )
+    serializer = AnonymousRegistrationSerializer(data=request.POST)
+    if not serializer.is_valid():
+        first_error = next(iter(serializer.errors.values()))[0]
+        return JsonResponse(
+            {"error": "invalid_request", "error_description": str(first_error)}, status=status.HTTP_400_BAD_REQUEST
+        )
     try:
-        registered = register_anonymous()
+        registered = register_anonymous(
+            products=serializer.validated_data.get("products", []),
+            operator_accepted_terms=serializer.validated_data["terms_accepted"],
+            region=serializer.validated_data.get("region"),
+            ip_address=get_ip_address(request),
+        )
     except AgentAuthError as e:
         return JsonResponse(e.body(), status=e.http_status)
 
@@ -382,13 +294,16 @@ def handle_anonymous_registration(request: HttpRequest, view: View) -> JsonRespo
             "claim_url": f"{settings.SITE_URL.rstrip('/')}/oauth/agent-claim/",
             "claim_token": registered.claim_token,
             "claim_token_expires": registration.expires_at.isoformat(),
+            "region": current_region(),
             "project": {
                 "id": team.id,
                 "api_token": team.api_token,
                 "api_host": get_api_host(),
                 "expires_at": registration.expires_at.isoformat(),
             },
-            "capabilities": capability_list(),
+            "products": [{"product": outcome.product, "status": outcome.status} for outcome in registered.products],
+            "terms_of_service": TERMS_OF_SERVICE_URL,
+            "privacy_policy": PRIVACY_POLICY_URL,
         },
         status.HTTP_201_CREATED,
     )
@@ -466,7 +381,12 @@ class AgentClaimPageView(LoginRequiredMixin, View):
                 request, attempt_token, "You can't claim a project while you impersonate someone.", 403
             )
         try:
-            claimed = approve_claim(attempt_token, request.POST.get("user_code", ""), cast(User, request.user))
+            claimed = approve_claim(
+                attempt_token,
+                request.POST.get("user_code", ""),
+                cast(User, request.user),
+                terms_accepted=request.POST.get("terms_accepted") == "on",
+            )
         except AgentAuthError as e:
             return self._render_claim_form(request, attempt_token, e.description, e.http_status)
         return render(
@@ -474,8 +394,9 @@ class AgentClaimPageView(LoginRequiredMixin, View):
             self.template_name,
             {
                 "claimed": True,
-                "organization_name": claimed.organization.name,
+                "organization_name": claimed.team.organization.name,
                 "project_url": f"/project/{claimed.team_id}",
+                "move_url": f"/project/{claimed.team_id}/settings/project-danger-zone#project-move",
             },
         )
 
@@ -490,9 +411,10 @@ class AgentClaimPageView(LoginRequiredMixin, View):
                     "registration": registration,
                     "claim_attempt_token": attempt_token,
                     "project_name": registration.team.name,
-                    "organization_name": registration.organization.name,
+                    "organization_name": registration.team.organization.name,
                     "expires_at": registration.expires_at,
-                    "post_claim_scopes": POST_CLAIM_SCOPES,
+                    "terms_of_service_url": TERMS_OF_SERVICE_URL,
+                    "privacy_policy_url": PRIVACY_POLICY_URL,
                 }
             )
         return render(request, self.template_name, context, status=http_status)
