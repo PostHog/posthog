@@ -17,6 +17,7 @@ import {
     createAddLogFunction,
     getConfiguredSensitiveValues,
     getSensitiveValues,
+    loggableEventUrl,
     redactSensitiveValues,
     sanitizeLogMessage,
 } from '../utils'
@@ -395,7 +396,7 @@ export class HogExecutorService {
                     messages.push(`Sync: ${formatNumber(execRes.state.syncDuration)}ms.`)
                     messages.push(`Mem: ${formatNumber(execRes.state.maxMemUsed / 1024)}kb.`)
                     messages.push(`Ops: ${execRes.state.ops}.`)
-                    messages.push(`Event: '${globals.event.url}'`)
+                    messages.push(`Event: '${loggableEventUrl(globals.event.url)}'`)
 
                     hogFunctionStateMemory.observe(execRes.state.maxMemUsed / 1024)
 
