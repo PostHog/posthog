@@ -46,7 +46,7 @@ When pruning comments from a file or directory:
 3. **Verify AST equivalence on the final formatted result.**
    - Python: assert `ast.dump(ast.parse(before)) == ast.dump(ast.parse(after))` for every edited file.
    - TypeScript/JS/TSX: re-parse `before` and `after` with `ts.createSourceFile`, assert zero new parse diagnostics, and compare recursive AST node kinds and literal/identifier values while ignoring removed empty `JsxExpression` nodes (`!node.expression`, which only wrap `{/* ... */}` comments) and newline-containing whitespace-only `JsxText` layout trivia. Preserve same-line whitespace `JsxText` nodes that emit visible spaces (for example `<b>One</b> {/* note */}<b>two</b>` must keep its separating space after pruning and formatting).
-   - SCSS: compare non-comment token streams before and after pruning and formatting.
+   - SCSS: compare non-comment token streams before and after pruning to prove comment removal itself is lossless, then run `format:css` (`stylelint --fix`) and inspect any remaining token delta (for example `value-keyword-case: lower` normalizing `BLOCK` to `block`) to confirm only mechanical stylelint autofixes changed.
 
 ## 4. Verify the CI ratchet (when present)
 
