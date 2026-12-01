@@ -1,3 +1,5 @@
+from collections.abc import Callable
+
 from posthog.models import Team, User
 
 from .usage import partial_rollouts
@@ -12,7 +14,7 @@ def partial_rollouts_scheduled(team: Team, user: User) -> bool:
     return rollouts.complete and rollouts.unscheduled == 0
 
 
-SEASONAL_FACTS = {
+SEASONAL_FACTS: dict[str, Callable[[Team, User], bool]] = {
     "feature_flags.has_partial_rollout": has_partial_rollout,
     "feature_flags.partial_rollouts_scheduled": partial_rollouts_scheduled,
 }
