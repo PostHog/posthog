@@ -20,7 +20,7 @@ import { FakeSes, startFakeSes } from '~/cdp/_tests/fake-ses'
 import { insertHogFunctionTemplate, insertIntegration } from '~/cdp/_tests/fixtures'
 import { insertHogFlow } from '~/cdp/_tests/fixtures-hogflows'
 import { HogFlow } from '~/cdp/schema/hogflow'
-import { CyclotronV2Manager } from '~/cdp/services/cyclotron-v2'
+import { CyclotronV2Janitor, CyclotronV2Manager } from '~/cdp/services/cyclotron-v2'
 import { createHogFlowInvocation } from '~/cdp/services/hogflows/hogflow-executor.service'
 import { TRANSACTIONAL_EMAIL_EVENT } from '~/cdp/services/hogflows/hogflow-sensitivity'
 import { CONSUMER_STOP_DEADLINE_MS, CyclotronJobQueuePostgresV2 } from '~/cdp/services/job-queue/job-queue-postgres-v2'
@@ -412,6 +412,42 @@ describe('CdpCyclotronWorkerEmail on Cyclotron Postgres', () => {
             expect(delivered()).toHaveLength(transitionsAtEachSend.length)
         }
     )
+
+    it('a worker that dies sending the second of two emails leaves the first sent once, and the next claim sends only the second', async () => {
+        hogFlow = await insertEmailFlow(undefined, 'function_email')
+        const [id] = await enqueue(workflowRun())
+        let calls = 0
+        let secondSendStarted!: () => void
+        const secondSend = new Promise<void>((resolve) => (secondSendStarted = resolve))
+        let workerDies!: (error: Error) => void
+        const transport = sesTransportFor(ses)
+        const send = transport.send.bind(transport)
+        transport.send = (email) => {
+            calls += 1
+            if (calls !== 2) {
+                return send(email)
+            }
+            secondSendStarted()
+            return new Promise((_resolve, reject) => (workerDies = reject))
+        }
+        await startWorker(null, transport)
+        await secondSend
+
+        const janitor = new CyclotronV2Janitor({
+            pool: { dbUrl: cyclotron.url },
+            cleanupGraceMs: 0,
+            stallTimeoutMs: 0,
+            maxTouchCount: 2,
+            stallBackoffBaseMs: 0,
+        })
+        await janitor.runOnce()
+        await janitor.stop()
+        await startWorker(null)
+
+        expect(await ended(id)).toBe('completed')
+        workerDies(new Error('the worker died mid-send'))
+        expect(delivered()).toHaveLength(2)
+    })
 
     it('counts a deleted sender separately in Prometheus and retains the workflow failure metric', async () => {
         await posthogDb.query('DELETE FROM posthog_integration WHERE id = $1 AND team_id = $2', [
