@@ -359,6 +359,90 @@ describe('measurements', () => {
         ])
     })
 
+    const throttledAt = (seq: number, unitId: string, atMs: number): TruthRecord => ({
+        ...record(seq, unitId, atMs, 429),
+        detail: { errorType: 'TooManyRequestsException' },
+    })
+    const THROTTLE_MEASURES = [
+        { name: 'ses_throttle_reschedules', params: {} },
+        { name: 'ses_throttle_delay_ms', params: {} },
+    ]
+
+    it.each<[string, JournalEntry[], TruthRecord[], Partial<MeasureEvidence>, Omit<Measurement, 'name' | 'unit'>[]]>([
+        [
+            'counts each throttle of an accepted delivery and times it from the first throttle to the accepted send',
+            [
+                offered('run-a-1', 0),
+                offered('run-a-2', 0),
+                offered('run-a-3', 0),
+                { ...offered('run-a-refused', 0), answer: { accepted: false as const, status: 503 } },
+            ],
+            [
+                throttledAt(1, 'run-a-1', 0),
+                throttledAt(2, 'run-a-2', 500),
+                record(3, 'run-a-1', 600, 503),
+                throttledAt(4, 'run-a-1', 1000),
+                record(5, 'run-a-2', 1500),
+                record(6, 'run-a-3', 100),
+                record(7, 'run-a-1', 3000),
+                throttledAt(8, 'run-a-refused', 0),
+            ],
+            {},
+            [
+                { key: 'total', value: 3 },
+                { key: 'deliveries', value: 2 },
+                { key: 'max_per_delivery', value: 2 },
+                { key: 'p50', value: 1000 },
+                { key: 'p95', value: 3000 },
+                { key: 'max', value: 3000 },
+            ],
+        ],
+        [
+            'times a delivery that is never sent up to the horizon and censors the delay',
+            [offered('run-a-1', 0), offered('run-a-2', 0)],
+            [
+                throttledAt(1, 'run-a-1', 0),
+                throttledAt(2, 'run-a-1', 2000),
+                throttledAt(3, 'run-a-2', 1000),
+                record(4, 'run-a-2', 1200),
+            ],
+            { horizonAt: FROM + 5000 },
+            [
+                { key: 'total', value: 3 },
+                { key: 'deliveries', value: 2 },
+                { key: 'max_per_delivery', value: 2 },
+                { key: 'p50', value: 200, censored: true },
+                { key: 'p95', value: 5000, censored: true },
+                { key: 'max', value: 5000, censored: true },
+            ],
+        ],
+        [
+            'reports no reschedules and no delay when SES throttled nothing',
+            [offered('run-a-1', 0)],
+            [record(1, 'run-a-1', 100)],
+            {},
+            [
+                { key: 'total', value: 0 },
+                { key: 'deliveries', value: 0 },
+                { key: 'max_per_delivery', value: 0 },
+            ],
+        ],
+        [
+            'leaves both unmeasured when the truth could not be read',
+            [offered('run-a-1', 0)],
+            [throttledAt(1, 'run-a-1', 0)],
+            { unread: 'the edge did not answer' },
+            [
+                { value: null, censored: true, unmeasured: 'the truth could not be read (the edge did not answer)' },
+                { value: null, censored: true, unmeasured: 'the truth could not be read (the edge did not answer)' },
+            ],
+        ],
+    ])('ses throttle measures: %s', (_, journal, truth, partial, expected) => {
+        expect(
+            measure(THROTTLE_MEASURES, evidence({ journal, truth, ...partial })).map(({ name, unit, ...rest }) => rest)
+        ).toEqual(expected)
+    })
+
     it('samples the process metrics a role serves at start and at stop', async () => {
         const registry = new Registry()
         collectDefaultMetrics({ register: registry })

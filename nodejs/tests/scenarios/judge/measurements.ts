@@ -13,7 +13,7 @@ import type { VacuumRead, VacuumSettingsRead } from '../probe/vacuum-probe'
 import type { WriterSample } from '../probe/writer-probe'
 import type { ValveTimelineEntry } from '../valves/valves'
 import { CounterReading, counterDrift } from './drift'
-import { deliveryKey, unjudgedNoLossOf } from './invariants'
+import { deliveryKey, isAccepted, isThrottled, unjudgedNoLossOf } from './invariants'
 import type { JudgeEvidence } from './invariants'
 import type { IntakeAnswer, JournalEntry } from './judge'
 import { SCRAPE_GAP_MS, WORKER_OF } from './pickups'
@@ -402,6 +402,83 @@ export const sesNotificationsLost: MeasurementDefinition = {
             { key: 'recorded', value: recorded, ...incomplete },
             { key: 'skipped', value: skipped, ...incomplete },
             { key: 'failed', value: failed, ...incomplete },
+        ]
+    },
+}
+
+type ThrottledDelivery = { throttles: number; firstThrottledAt: number; acceptedAt?: number }
+
+function throttledDeliveries({ journal, truth }: MeasureEvidence): ThrottledDelivery[] {
+    const expected = new Set(
+        journal
+            .filter(({ answer }) => answer.accepted)
+            .flatMap(({ unitId, expect }) => expect.deliveries.map((actionId) => deliveryKey(unitId, actionId)))
+    )
+    const byDelivery = new Map<string, ThrottledDelivery>()
+    for (const record of [...truth].sort((a, b) => a.seq - b.seq)) {
+        const { kind, unitId, actionId, status, at } = record
+        const key = unitId !== undefined && actionId !== undefined ? deliveryKey(unitId, actionId) : undefined
+        if (kind !== 'ses.send' || key === undefined || !expected.has(key)) {
+            continue
+        }
+        const delivery = byDelivery.get(key)
+        if (isThrottled(record)) {
+            if (delivery === undefined) {
+                byDelivery.set(key, { throttles: 1, firstThrottledAt: Date.parse(at) })
+            } else {
+                delivery.throttles += 1
+            }
+        } else if (delivery !== undefined && isAccepted(status)) {
+            delivery.acceptedAt ??= Date.parse(at)
+        }
+    }
+    return [...byDelivery.values()]
+}
+
+export const sesThrottleReschedules: MeasurementDefinition = {
+    name: 'ses_throttle_reschedules',
+    params: z.object({}).strict(),
+    unit: 'reschedules',
+    measure: (evidence) => {
+        if (evidence.unread !== undefined) {
+            return truthUnread(evidence, evidence.unread)
+        }
+        const throttled = throttledDeliveries(evidence)
+        return [
+            { key: 'total', value: throttled.reduce((sum, { throttles }) => sum + throttles, 0) },
+            { key: 'deliveries', value: throttled.length },
+            {
+                key: 'max_per_delivery',
+                value: throttled.length === 0 ? 0 : maxOf(throttled.map(({ throttles }) => throttles)),
+            },
+        ]
+    },
+}
+
+export const sesThrottleDelayMs: MeasurementDefinition = {
+    name: 'ses_throttle_delay_ms',
+    params: z.object({}).strict(),
+    unit: 'ms',
+    measure: (evidence) => {
+        if (evidence.unread !== undefined) {
+            return truthUnread(evidence, evidence.unread)
+        }
+        const throttled = throttledDeliveries(evidence)
+        if (throttled.length === 0) {
+            return []
+        }
+        const lastSeenAt = evidence.horizonAt ?? maxOf(evidence.truth.map(({ at }) => Date.parse(at)))
+        const delays = throttled
+            .map(
+                ({ firstThrottledAt, acceptedAt }) =>
+                    (acceptedAt ?? Math.max(lastSeenAt, firstThrottledAt)) - firstThrottledAt
+            )
+            .sort((a, b) => a - b)
+        const censored = throttled.some(({ acceptedAt }) => acceptedAt === undefined) ? { censored: true as const } : {}
+        return [
+            { key: 'p50', value: nearestRank(delays, 0.5), ...censored },
+            { key: 'p95', value: nearestRank(delays, 0.95), ...censored },
+            { key: 'max', value: delays.at(-1)!, ...censored },
         ]
     },
 }
@@ -1351,6 +1428,8 @@ export const MEASUREMENTS: MeasurementDefinition[] = [
     sesFeedbackMs,
     sesFeedbackPosts,
     sesNotificationsLost,
+    sesThrottleReschedules,
+    sesThrottleDelayMs,
     roleExitMs,
     leaseReclaimMs,
     resentInvocations,
