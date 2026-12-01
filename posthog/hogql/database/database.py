@@ -897,6 +897,8 @@ def record_posthog_table_read(table: Table) -> None:
     # A cached result is checked against these on read, because its cache key may not show the table.
     if scope := _access_controlled_posthog_table_types().get(type(table)):
         record_read_scopes([scope])
+    elif isinstance(table, PostgresTable | ScopedLazyTable) and table.access_scope is not None:
+        record_read_scopes([table.access_scope])
 
 
 def record_read_scopes(scopes: Collection[str]) -> None:
@@ -1112,6 +1114,10 @@ def denied_posthog_table_scopes(
     """The resources gating product tables that this principal may not read, decided as create_for decides."""
     # The `posthog.*` tables need no entitlement, so the organization's entitlements are not read.
     warmed, denied = _compute_system_table_access_decision(team, user, user_access_control, unentitled=())
+    return _denied_product_scopes(team, warmed, denied)
+
+
+def _denied_product_scopes(team: Team, warmed: Optional[UserAccessControl], denied: set[str]) -> set[str]:
     scopes: set[str] = {scope for name, scope in access_controlled_posthog_tables().items() if name in denied}
     # The root product tables carry no access scope, so the decision above never names their products.
     # Same rule as _apply_product_table_access: a principal without a UserAccessControl keeps them.
@@ -1120,6 +1126,37 @@ def denied_posthog_table_scopes(
             user_id=getattr(warmed.user, "pk", None), team_id=team.id, user_access_control=warmed
         )
     return scopes
+
+
+def denied_read_scopes(
+    team: Team,
+    user: Optional[User | SyntheticUser | SharedLinkUser],
+    user_access_control: Optional[UserAccessControl] = None,
+) -> set[str]:
+    """`denied_posthog_table_scopes`, plus each scoped `system.*` resource whose tables this principal can query none of.
+
+    For checking a stored result against the resources it was read from. An object grant keeps a scope, as it keeps
+    its table for a live query.
+    """
+    warmed, denied = _compute_system_table_access_decision(team, user, user_access_control, unentitled=())
+    scopes = _denied_product_scopes(team, warmed, denied)
+    scopes |= {scope for scope, names in _scoped_system_table_names_by_scope().items() if names <= denied}
+    return scopes
+
+
+@cache
+def system_table_only_scopes() -> frozenset[str]:
+    """Resources only scoped `system.*` tables carry. A token's scopes do not gate those tables in a live query."""
+    product_scopes = set(access_controlled_posthog_tables().values()) | set(PRODUCT_RESOURCE_TABLES)
+    return frozenset(_scoped_system_table_names_by_scope()) - product_scopes
+
+
+@cache
+def _scoped_system_table_names_by_scope() -> Mapping[str, frozenset[str]]:
+    names_by_scope: dict[str, set[str]] = {}
+    for name, table in _scoped_system_tables().items():
+        names_by_scope.setdefault(cast(str, table.access_scope), set()).add(name)
+    return MappingProxyType({scope: frozenset(names) for scope, names in names_by_scope.items()})
 
 
 def denied_table_name(scopes: Collection[str]) -> str:
@@ -1131,6 +1168,14 @@ def denied_table_name(scopes: Collection[str]) -> str:
     for resource, table_names in sorted(PRODUCT_RESOURCE_TABLES.items()):
         if resource in scopes:
             return table_names[0]
+    system_names = sorted(
+        f"system.{name}"
+        for scope, names in _scoped_system_table_names_by_scope().items()
+        if scope in scopes
+        for name in names
+    )
+    if system_names:
+        return system_names[0]
     return min(scopes)
 
 

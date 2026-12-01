@@ -575,6 +575,45 @@ class TestAssistantQueryExecutor(NonAtomicBaseTest):
 
     @patch("ee.hogai.context.insight.query_executor.process_query_dict")
     @patch("ee.hogai.context.insight.query_executor.get_query_status")
+    async def test_joined_run_that_read_a_denied_system_table_names_it(
+        self, mock_get_query_status: Mock, mock_process_query: Mock
+    ) -> None:
+        from asgiref.sync import sync_to_async
+
+        from posthog.constants import AvailableFeature
+        from posthog.models.organization import OrganizationMembership
+
+        from products.access_control.backend.models.access_control import AccessControl
+
+        def restrict_notebooks() -> None:
+            self.organization.available_product_features = [
+                {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+            ]
+            self.organization.save()
+            OrganizationMembership.objects.filter(user=self.user, organization=self.organization).update(
+                level=OrganizationMembership.Level.MEMBER
+            )
+            AccessControl.objects.create(team=self.team, resource="notebook", access_level="none")
+
+        await sync_to_async(restrict_notebooks)()
+        mock_process_query.return_value = {"query_status": {"id": "test-query-id", "complete": False}}
+        mock_get_query_status.return_value = Mock(
+            model_dump=lambda mode: {
+                "id": "test-query-id",
+                "complete": True,
+                # Only scoped `system.*` tables carry this resource.
+                "labels": ["read-scopes-recorded", "read-scope:notebook"],
+                "results": {"results": [{"data": [1], "label": "test", "days": ["2025-01-01"]}]},
+            }
+        )
+
+        with patch("ee.hogai.context.insight.query_executor.asyncio.sleep"):
+            with self.assertRaises(MaxToolFatalError) as context:
+                await self.query_runner.arun_and_format_query(AssistantTrendsQuery(series=[]))
+        self.assertIn("system.notebooks", str(context.exception))
+
+    @patch("ee.hogai.context.insight.query_executor.process_query_dict")
+    @patch("ee.hogai.context.insight.query_executor.get_query_status")
     async def test_async_query_polling_timeout(self, mock_get_query_status, mock_process_query):
         """Test async query polling timeout"""
         # Initial response with incomplete query

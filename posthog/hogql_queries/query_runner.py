@@ -145,7 +145,7 @@ from posthog.hogql.database.database import (
     Database,
     access_controlled_posthog_tables,
     current_credential_denied_scopes,
-    denied_posthog_table_scopes,
+    denied_read_scopes,
     denied_table_name,
     read_posthog_table_scopes,
     readable_product_resources,
@@ -3851,7 +3851,7 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
     def _denied_cached_read_scopes(self, read_scopes: Collection[str]) -> frozenset[str]:
         # `user` is typed Optional[User] but shared renders and service tokens pass other principals at runtime.
         user = cast("Optional[User | SyntheticUser | SharedLinkUser]", self.user)
-        return frozenset(denied_posthog_table_scopes(self.team, user, self.user_access_control) & set(read_scopes))
+        return frozenset(denied_read_scopes(self.team, user, self.user_access_control) & set(read_scopes))
 
     def _read_cache_entry_freshness(self, record: Any) -> None:
         """Restores the decision that `_cache_entry_with_freshness` stored, before the response is parsed."""

@@ -810,21 +810,57 @@ class TestDeniedTableError(BaseTest):
                 # Caches and async statuses check later readers against this.
                 assert read_scopes == (recorded or set())
 
-    @parameterized.expand([("logs_none", "none", True), ("logs_viewer", "viewer", False)])
-    def test_stored_result_read_from_root_logs_follows_logs_access(
-        self, _name: str, access_level: str, denied: bool
+    @parameterized.expand(
+        [
+            ("logs_none", "logs", "none", True),
+            ("logs_viewer", "logs", "viewer", False),
+            # Only scoped `system.*` tables carry this resource.
+            ("system_notebooks_none", "notebook", "none", True),
+            ("system_notebooks_viewer", "notebook", "viewer", False),
+        ]
+    )
+    def test_stored_result_follows_access_to_what_it_read(
+        self, _name: str, resource: str, access_level: str, denied: bool
     ) -> None:
         from rest_framework.exceptions import PermissionDenied
 
         from posthog.query_status_access import assert_read_scopes_readable
 
-        self._restrict_resource("logs", access_level)
+        self._restrict_resource(resource, access_level)
 
         if denied:
             with self.assertRaises(PermissionDenied):
-                assert_read_scopes_readable({"logs"}, self.team, self.user)
+                assert_read_scopes_readable({resource}, self.team, self.user)
         else:
-            assert_read_scopes_readable({"logs"}, self.team, self.user)
+            assert_read_scopes_readable({resource}, self.team, self.user)
+
+    def test_key_scopes_do_not_gate_a_stored_system_table_read(self) -> None:
+        from types import SimpleNamespace
+
+        from rest_framework.request import Request
+
+        from posthog.auth import PersonalAPIKeyAuthentication
+        from posthog.models.personal_api_key import PersonalAPIKey
+        from posthog.query_status_access import assert_read_scopes_readable
+
+        # A key needs no `notebook:read` to query system.notebooks live, so its stored rows need none either.
+        authenticator = PersonalAPIKeyAuthentication()
+        authenticator.personal_api_key = PersonalAPIKey(user=self.user, scopes=["query:read"])
+        request = cast(Request, SimpleNamespace(successful_authenticator=authenticator))
+
+        assert_read_scopes_readable({"notebook"}, self.team, self.user, request)
+
+    def test_a_system_table_read_records_its_resource(self) -> None:
+        from posthog.hogql.database.database import read_posthog_table_scopes
+        from posthog.hogql.parser import parse_select
+        from posthog.hogql.resolver import resolve_types
+
+        database = Database.create_for(team=self.team, user=self.user)
+        context = HogQLContext(team_id=self.team.pk, database=database, enable_select_queries=True)
+        with read_posthog_table_scopes() as read_scopes:
+            resolve_types(parse_select("SELECT short_id FROM system.notebooks"), context, dialect="clickhouse")
+
+        assert read_scopes == {"notebook"}
 
     def test_one_materialized_views_upstream_edit_does_not_gate_another_view(self) -> None:
         from posthog.hogql.database.database import read_posthog_table_scopes
@@ -914,6 +950,7 @@ class TestDeniedTableName(SimpleTestCase):
             ("scoped_posthog_table", {"tracing"}, "posthog.trace_attributes"),
             ("root_product_table", {"logs"}, "logs"),
             ("product_without_a_root_table", {"metrics"}, "posthog.metrics"),
+            ("system_table_resource", {"notebook"}, "system.notebooks"),
         ]
     )
     def test_names_a_table_for_every_gated_resource(self, _name: str, scopes: set[str], expected: str) -> None:

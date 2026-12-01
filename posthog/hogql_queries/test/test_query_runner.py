@@ -3102,6 +3102,28 @@ class TestQuerySingleFlightRunner(BaseTest):
             ):
                 get_query_runner(query, self.team, user=self.user).run(ExecutionMode.CALCULATE_BLOCKING_ALWAYS)
 
+    def test_follower_denied_a_system_table_the_leader_read_gets_the_access_error(self):
+        query = HogQLQuery(query="select short_id from system.notebooks")
+        with (
+            mock.patch("posthog.hogql.query.sync_execute", return_value=([], [("short_id", "String")])),
+            mock.patch("posthog.hogql_queries.query_runner.queried_access_controlled_resources", return_value=set()),
+        ):
+            get_query_runner(query, self.team, user=self.user).run(ExecutionMode.CALCULATE_BLOCKING_ALWAYS)
+            # The follower is denied a resource only `system.*` tables carry, so the error must still name a table.
+            self.organization.available_product_features = [
+                {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+            ]
+            self.organization.save()
+            self.organization_membership.level = OrganizationMembership.Level.MEMBER
+            self.organization_membership.save()
+            AccessControl.objects.create(team=self.team, resource="notebook", access_level="none")
+            self._become_follower(FlightWait(outcome="done", last_refresh=datetime(2026, 1, 1, tzinfo=UTC)))
+            with (
+                mock.patch("posthoganalytics.feature_enabled", side_effect=_single_flight_flag),
+                self.assertRaisesMessage(TableAccessDeniedError, "system.notebooks"),
+            ):
+                get_query_runner(query, self.team, user=self.user).run(ExecutionMode.CALCULATE_BLOCKING_ALWAYS)
+
     @parameterized.expand(
         [
             ("leader_failed_without_a_shareable_failure", FlightWait(outcome="failed")),

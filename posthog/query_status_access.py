@@ -9,7 +9,8 @@ from posthog.schema import QueryStatus
 from posthog.hogql.database.database import (
     READ_SCOPE_QUERY_STATUS_LABEL_PREFIX,
     access_controlled_posthog_tables,
-    denied_posthog_table_scopes,
+    denied_read_scopes,
+    system_table_only_scopes,
 )
 
 from posthog.exceptions import InsufficientScope
@@ -52,10 +53,11 @@ def assert_read_scopes_readable(
     """
     if not read_scopes:
         return
-    missing = scopes_caller_lacks(request, [f"{scope}:read" for scope in sorted(read_scopes)])
+    token_gated = sorted(set(read_scopes) - system_table_only_scopes())
+    missing = scopes_caller_lacks(request, [f"{scope}:read" for scope in token_gated])
     if missing:
         raise InsufficientScope(missing, detail=f"This result also needs: {', '.join(missing)}.")
-    if principal is None or not denied_posthog_table_scopes(team, principal).isdisjoint(read_scopes):
+    if principal is None or not denied_read_scopes(team, principal).isdisjoint(read_scopes):
         raise PermissionDenied("You don't have access to the data this result was read from.")
 
 
