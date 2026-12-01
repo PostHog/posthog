@@ -3562,7 +3562,9 @@ class CohortViewSet(TeamAndOrgViewSetMixin, ForbidDestroyModel, viewsets.ModelVi
         with transaction.atomic():
             receipt = CohortSelectionSubmission.objects.for_team(self.team_id).select_for_update().get(**lookup)
             if not receipt.completed_at:
-                cohort = Cohort.objects.filter(team_id=self.team_id, id=receipt.cohort_id, deleted=False).first()
+                cohort = Cohort.objects.filter(
+                    team_id=self.team_id, cohortselectionsubmission=receipt, deleted=False
+                ).first()
                 if not cohort:
                     raise Conflict("The cohort created by this submission was deleted.")
                 self.check_object_permissions(request, cohort)
