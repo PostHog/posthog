@@ -59,6 +59,13 @@ import {
     seriesToMetricSource,
     toQuantileSource,
 } from 'products/experiments/frontend/metricQueryUtils'
+import {
+    getAllowedMathTypes,
+    getDefaultExperimentMetric,
+    getEventCountQuery,
+    getExposureConfigDisplayName,
+    getMathAvailability,
+} from 'products/experiments/frontend/utils'
 import { WarehouseNativeMetricFields } from 'products/experiments/frontend/warehouseNative/WarehouseNativeMetricFields'
 import {
     EMPTY_WAREHOUSE_NATIVE_BINDING,
@@ -75,13 +82,6 @@ import {
     ExperimentRatioMetricOutlierHandling,
 } from './ExperimentMetricOutlierHandling'
 import { ExperimentMetricThreshold, isThresholdAvailableForMath } from './ExperimentMetricThreshold'
-import {
-    getAllowedMathTypes,
-    getDefaultExperimentMetric,
-    getEventCountQuery,
-    getExposureConfigDisplayName,
-    getMathAvailability,
-} from './utils'
 
 export function getExposureCriteriaLabel(
     exposureCriteria: ExperimentExposureCriteria | undefined,
