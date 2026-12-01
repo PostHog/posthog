@@ -99,9 +99,7 @@ class TestCheckDefinitions(BaseTest):
                     # A masked secret is a string literal, so the definition still resolves and runs.
                     "masked_secret": "SELECT count() FROM events WHERE properties.api_key = '__masked_secret_1__' "
                     "LIMIT 500",
-                    # A decision call would send rows to a model, so the check does not run it.
                     "decision_call": "SELECT jev(event, 'Is this a purchase?') AS purchase FROM events",
-                    # WITH TIES returns every row tied at the limit, so the check drops it.
                     "ties": "SELECT event FROM events ORDER BY event LIMIT 5 WITH TIES",
                 },
                 heartbeat=lambda: heartbeats.append(None),
