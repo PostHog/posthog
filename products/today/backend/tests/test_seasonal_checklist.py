@@ -1,6 +1,6 @@
 from collections.abc import Mapping
 from contextlib import nullcontext
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -8,7 +8,6 @@ from posthog.test.base import APIBaseTest
 from unittest.mock import PropertyMock, patch
 
 from django.test import SimpleTestCase
-from django.utils import timezone
 
 from parameterized import parameterized
 from rest_framework import status
@@ -18,48 +17,52 @@ from posthog.models.personal_api_key import hash_key_value
 
 from products.access_control.backend.facade.testing import create_access_control
 from products.signals.backend.facade.inbox_status import InboxSetupState
-from products.today.backend.admin import SeasonalCampaignItemForm
-from products.today.backend.logic.seasonal_checklist import InvalidActionSettings, parse_action_settings
+from products.today.backend.facade.contracts import SeasonalAction
+from products.today.backend.facade.enums import HogAccessory, SeasonalActionKind, SeasonalItemIcon, SeasonalItemRule
+from products.today.backend.logic.seasonal_campaigns import CAMPAIGNS, Campaign, CampaignItem, active_campaign
 from products.today.backend.logic.seasonal_rules import Facts, RuleResult, evaluate, select
-from products.today.backend.models import SeasonalCampaign, SeasonalCampaignItem
+
+CHECKLIST_MODULE = "products.today.backend.logic.seasonal_checklist"
 
 BOTH_FLAGS = frozenset({"today-rail-nav", "today-seasonal-checklist"})
+NOW = datetime(2026, 12, 10, tzinfo=UTC)
 
 
-def make_campaign(**overrides: object) -> SeasonalCampaign:
-    fields: dict[str, object] = {
-        "key": "winter-2026",
-        "is_active": True,
-        "title": "Before you log off",
-        "description": "Things to set up before a break.",
-        "bubble": "4 things before you log off",
-        "done_title": "You're all set",
-        "done_description": "Enjoy the break.",
-        "accessories": ["xmas-hat"],
-        **overrides,
-    }
-    return SeasonalCampaign.objects.create(**fields)
-
-
-def add_item(
-    campaign: SeasonalCampaign,
-    key: str,
-    order: int,
-    settings: object,
-    rule: str = "always",
-    action_kind: str = "ask_ai",
-) -> None:
-    SeasonalCampaignItem.objects.create(
-        campaign=campaign,
+def item(
+    key: str, rule: SeasonalItemRule = SeasonalItemRule.ALWAYS, action: SeasonalAction | None = None
+) -> CampaignItem:
+    return CampaignItem(
         key=key,
-        order=order,
-        rule=rule,
         title=f"Item {key}",
         description="Why it matters.",
-        icon="bell",
-        action_kind=action_kind,
-        action_settings=settings,
+        icon=SeasonalItemIcon.BELL,
+        rule=rule,
+        action=action or SeasonalAction(kind=SeasonalActionKind.ASK_AI, prompt=f"Do {key}"),
     )
+
+
+def make_campaign(
+    *items: CampaignItem, starts_at: datetime = NOW - timedelta(days=1), ends_at: datetime = NOW + timedelta(days=1)
+) -> Campaign:
+    return Campaign(
+        key="winter-2026",
+        starts_at=starts_at,
+        ends_at=ends_at,
+        title="Before you log off",
+        description="Things to set up before a break.",
+        bubble="Before you log off",
+        done_title="You're all set",
+        done_description="Enjoy the break.",
+        accessories=(HogAccessory.XMAS_HAT,),
+        items=items,
+    )
+
+
+def serve(*items: CampaignItem):
+    return patch(f"{CHECKLIST_MODULE}.active_campaign", return_value=make_campaign(*items))
+
+
+R = SeasonalItemRule
 
 
 class TestSeasonalChecklistAPI(APIBaseTest):
@@ -70,23 +73,19 @@ class TestSeasonalChecklistAPI(APIBaseTest):
         ):
             return self.client.get(f"/api/projects/{self.team.id}/today/seasonal_checklist/")
 
-    def test_returns_the_active_campaign_with_ordered_items_and_skips_broken_ones(self) -> None:
-        campaign = make_campaign()
-        add_item(campaign, "second", 2, {"prompt": "Set up an alert"})
-        add_item(campaign, "broken", 1, {"prompt": ""})
-        add_item(campaign, "first", 0, {"prompt": "Connect Slack"})
-        add_item(campaign, "errors", 3, {"prompt": "Alert on new errors"}, rule="error_alerts")
-        add_item(campaign, "page", 4, {"path": "/feature_flags", "label": "Review flags"}, action_kind="open_page")
+    def test_returns_the_active_campaign_with_items_in_order(self) -> None:
+        page = SeasonalAction(kind=SeasonalActionKind.OPEN_PAGE, path="/feature_flags", button_text="Review flags")
 
-        response = self._get(BOTH_FLAGS)
+        with serve(item("first"), item("errors", R.ERROR_ALERTS), item("second"), item("page", action=page)):
+            response = self._get(BOTH_FLAGS)
 
         assert response.status_code == status.HTTP_200_OK
         body = response.json()
         assert body["campaign"] == "winter-2026"
         assert body["accessories"] == ["xmas-hat"]
-        assert [(item["key"], item["action"], item["done"]) for item in body["items"]] == [
-            ("first", {"kind": "ask_ai", "prompt": "Connect Slack", "path": None, "button_text": None}, None),
-            ("second", {"kind": "ask_ai", "prompt": "Set up an alert", "path": None, "button_text": None}, None),
+        assert [(entry["key"], entry["action"], entry["done"]) for entry in body["items"]] == [
+            ("first", {"kind": "ask_ai", "prompt": "Do first", "path": None, "button_text": None}, None),
+            ("second", {"kind": "ask_ai", "prompt": "Do second", "path": None, "button_text": None}, None),
             (
                 "page",
                 {"kind": "open_page", "prompt": None, "path": "/feature_flags", "button_text": "Review flags"},
@@ -104,10 +103,6 @@ class TestSeasonalChecklistAPI(APIBaseTest):
     def test_shows_only_items_the_caller_may_read(
         self, _name: str, scopes: list[str] | None, expected: list[str]
     ) -> None:
-        campaign = make_campaign()
-        add_item(campaign, "flags", 0, {"prompt": "Review my flags"}, rule="active_flags")
-        add_item(campaign, "first", 1, {"prompt": "Connect Slack"})
-        add_item(campaign, "second", 2, {"prompt": "Set up an alert"})
         headers: dict[str, Any] = {}
         if scopes is not None:
             raw_key = "today_seasonal_key"
@@ -123,15 +118,18 @@ class TestSeasonalChecklistAPI(APIBaseTest):
                 side_effect=lambda flag, *args, **kwargs: flag in BOTH_FLAGS,
             ),
             patch.object(Facts, "has_active_flags", new_callable=PropertyMock, return_value=True),
+            serve(item("flags", R.ACTIVE_FLAGS), item("first"), item("second")),
         ):
             response = self.client.get(f"/api/projects/{self.team.id}/today/seasonal_checklist/", **headers)
 
-        assert [item["key"] for item in response.json()["items"]] == expected
+        assert [entry["key"] for entry in response.json()["items"]] == expected
 
     def _environment(self) -> Team:
         return Team.objects.create(organization=self.organization, project=self.project, parent_team=self.team)
 
-    def _get_items(self, team: Team, facts: Mapping[str, bool], **headers: Any) -> list[str]:
+    def _get_items(
+        self, team: Team, facts: Mapping[str, bool], items: tuple[CampaignItem, ...], **headers: Any
+    ) -> list[str]:
         with (
             patch(
                 "products.today.backend.feature_flags.feature_enabled_or_false",
@@ -144,16 +142,13 @@ class TestSeasonalChecklistAPI(APIBaseTest):
                 "products.today.backend.logic.seasonal_rules.get_inbox_status",
                 return_value=SimpleNamespace(setup_state=InboxSetupState.NOT_STARTED, can_configure=True),
             ),
+            serve(*items),
         ):
             response = self.client.get(f"/api/projects/{team.id}/today/seasonal_checklist/", **headers)
-        return [item["key"] for item in response.json()["items"]]
+        return [entry["key"] for entry in response.json()["items"]]
 
     @parameterized.expand([("denied on the project", "project"), ("denied on the environment", "environment")])
     def test_a_denial_on_either_team_hides_the_item_in_an_environment(self, _name: str, denied_on: str) -> None:
-        campaign = make_campaign()
-        add_item(campaign, "errors", 0, {"prompt": "Alert on new errors"}, rule="error_alerts")
-        add_item(campaign, "first", 1, {"prompt": "Connect Slack"})
-        add_item(campaign, "second", 2, {"prompt": "Set up an alert"})
         self.organization.available_product_features = [{"key": "access_control", "name": "Access control"}]
         self.organization.save()
         environment = self._environment()
@@ -162,37 +157,36 @@ class TestSeasonalChecklistAPI(APIBaseTest):
         member = User.objects.create_and_join(self.organization, "today-member@example.com", "password")
         self.client.force_login(member)
 
-        items = self._get_items(environment, {"uses_error_tracking": True})
+        items = self._get_items(
+            environment, {"uses_error_tracking": True}, (item("errors", R.ERROR_ALERTS), item("first"), item("second"))
+        )
 
         assert items == ["first", "second"]
 
     def test_the_metric_item_follows_insight_access_on_every_request(self) -> None:
-        campaign = make_campaign()
-        add_item(campaign, "metric", 0, {"prompt": "Do it"}, rule="metric_alert")
-        add_item(campaign, "first", 1, {"prompt": "Connect Slack"})
-        add_item(campaign, "second", 2, {"prompt": "Set up an alert"})
+        campaign_items = (item("metric", R.METRIC_ALERT), item("first"), item("second"))
         visible = [True]
 
         with patch.object(
             Facts, "recent_trends_insight_ids", new_callable=PropertyMock, side_effect=lambda: [1] if visible[0] else []
         ):
-            before = self._get_items(self.team, {})
+            before = self._get_items(self.team, {}, campaign_items)
             visible[0] = False
-            after = self._get_items(self.team, {})
+            after = self._get_items(self.team, {}, campaign_items)
 
         assert (before, after) == (["metric", "first", "second"], ["first", "second"])
 
     @parameterized.expand(
         [
-            ("scout, key scoped to the project", "scout", ["inbox:read"], True, True),
-            ("scout, legacy task scope", "scout", ["task:read"], True, True),
-            ("scout, key scoped only to the environment", "scout", ["inbox:read"], False, False),
-            ("flags, key scoped to the project", "active_flags", ["feature_flag:read"], True, True),
-            ("flags, key scoped only to the environment", "active_flags", ["feature_flag:read"], False, False),
-            ("errors, key scoped only to the environment", "error_alerts", ["error_tracking:read"], False, False),
+            ("scout, key scoped to the project", R.SCOUT, ["inbox:read"], True, True),
+            ("scout, legacy task scope", R.SCOUT, ["task:read"], True, True),
+            ("scout, key scoped only to the environment", R.SCOUT, ["inbox:read"], False, False),
+            ("flags, key scoped to the project", R.ACTIVE_FLAGS, ["feature_flag:read"], True, True),
+            ("flags, key scoped only to the environment", R.ACTIVE_FLAGS, ["feature_flag:read"], False, False),
+            ("errors, key scoped only to the environment", R.ERROR_ALERTS, ["error_tracking:read"], False, False),
             (
                 "experiments, key scoped only to the environment",
-                "running_experiments",
+                R.RUNNING_EXPERIMENTS,
                 ["experiment:read"],
                 False,
                 False,
@@ -200,12 +194,8 @@ class TestSeasonalChecklistAPI(APIBaseTest):
         ]
     )
     def test_a_project_owned_item_needs_access_to_the_owning_project(
-        self, _name: str, rule: str, scopes: list[str], include_project: bool, shown: bool
+        self, _name: str, rule: SeasonalItemRule, scopes: list[str], include_project: bool, shown: bool
     ) -> None:
-        campaign = make_campaign()
-        add_item(campaign, "owned", 0, {"prompt": "Do it"}, rule=rule)
-        add_item(campaign, "first", 1, {"prompt": "Connect Slack"})
-        add_item(campaign, "second", 2, {"prompt": "Set up an alert"})
         environment = self._environment()
         raw_key = "today_owned_key"
         PersonalAPIKey.objects.create(
@@ -218,7 +208,12 @@ class TestSeasonalChecklistAPI(APIBaseTest):
         self.client.logout()
         facts = dict.fromkeys(("has_active_flags", "uses_error_tracking", "has_running_experiment"), True)
 
-        items = self._get_items(environment, facts, HTTP_AUTHORIZATION=f"Bearer {raw_key}")
+        items = self._get_items(
+            environment,
+            facts,
+            (item("owned", rule), item("first"), item("second")),
+            HTTP_AUTHORIZATION=f"Bearer {raw_key}",
+        )
 
         assert items == (["owned", "first", "second"] if shown else ["first", "second"])
 
@@ -229,77 +224,71 @@ class TestSeasonalChecklistAPI(APIBaseTest):
         ]
     )
     def test_the_phone_item_needs_user_read(self, _name: str, scopes: list[str], expected: list[str]) -> None:
-        campaign = make_campaign()
-        add_item(campaign, "first", 0, {"prompt": "Connect Slack"})
-        add_item(campaign, "second", 1, {"prompt": "Set up an alert"})
-        add_item(campaign, "phone", 2, {"prompt": "Connect the Claude app"}, rule="chat_connector")
         raw_key = "today_phone_key"
         PersonalAPIKey.objects.create(
             user=self.user, label="Today", secure_value=hash_key_value(raw_key), scopes=scopes
         )
         self.client.logout()
 
-        assert self._get_items(self.team, {}, HTTP_AUTHORIZATION=f"Bearer {raw_key}") == expected
-
-    @parameterized.expand(
-        [
-            ("no new navigation", frozenset({"today-seasonal-checklist"}), {}),
-            ("no checklist flag", frozenset({"today-rail-nav"}), {}),
-            ("inactive campaign", BOTH_FLAGS, {"is_active": False}),
-            ("campaign not started", BOTH_FLAGS, {"starts_at": timedelta(days=1)}),
-            ("campaign ended", BOTH_FLAGS, {"ends_at": timedelta(days=-1)}),
-            ("one item left after the rules", BOTH_FLAGS, {"second_rule": "error_alerts"}),
-        ]
-    )
-    def test_hides_the_checklist(self, _name: str, flags: frozenset[str], overrides: dict[str, object]) -> None:
-        overrides = dict(overrides)
-        second_rule = str(overrides.pop("second_rule", "always"))
-        dates = {name: timezone.now() + value for name, value in overrides.items() if isinstance(value, timedelta)}
-        campaign = make_campaign(**{**overrides, **dates})
-        add_item(campaign, "first", 0, {"prompt": "Set up an alert"})
-        add_item(campaign, "second", 1, {"prompt": "Alert on new errors"}, rule=second_rule)
-
-        assert self._get(flags).status_code == status.HTTP_404_NOT_FOUND
-
-
-class TestParseActionSettings(SimpleTestCase):
-    @parameterized.expand(
-        [
-            ("unknown action", "send_fax", {"prompt": "x"}),
-            ("empty prompt", "ask_ai", {"prompt": ""}),
-            ("whitespace prompt", "ask_ai", {"prompt": "   "}),
-            ("missing prompt", "ask_ai", {}),
-            ("unknown setting", "ask_ai", {"prompt": "x", "url": "https://example.com"}),
-            ("settings not an object", "ask_ai", ["x"]),
-            ("page on another site", "open_page", {"path": "https://example.com/x", "label": "Open"}),
-            ("protocol-relative page", "open_page", {"path": "//example.com/x", "label": "Open"}),
-            ("page without a label", "open_page", {"path": "/error_tracking"}),
-            ("page path with a backslash", "open_page", {"path": "/\\example.com", "label": "Open"}),
-            ("page path without a leading slash", "open_page", {"path": "error_tracking", "label": "Open"}),
-        ]
-    )
-    def test_rejects(self, _name: str, kind: str, settings: object) -> None:
-        with self.assertRaises(InvalidActionSettings):
-            parse_action_settings(kind, settings)
-
-
-class TestSeasonalCampaignItemForm(SimpleTestCase):
-    def test_admin_refuses_settings_the_handler_cannot_run(self) -> None:
-        form = SeasonalCampaignItemForm(
-            data={
-                "order": 0,
-                "key": "alerts",
-                "title": "Get alerted",
-                "description": "Why it matters.",
-                "icon": "bell",
-                "action_kind": "ask_ai",
-                "action_settings": '{"prompt": ""}',
-            },
-            instance=SeasonalCampaignItem(campaign=SeasonalCampaign(key="winter-2026")),
+        items = self._get_items(
+            self.team,
+            {},
+            (item("first"), item("second"), item("phone", R.CHAT_CONNECTOR)),
+            HTTP_AUTHORIZATION=f"Bearer {raw_key}",
         )
 
-        assert not form.is_valid()
-        assert "action_settings" in form.errors
+        assert items == expected
+
+    @parameterized.expand(
+        [
+            ("no new navigation", frozenset({"today-seasonal-checklist"}), R.ALWAYS),
+            ("no checklist flag", frozenset({"today-rail-nav"}), R.ALWAYS),
+            ("one item left after the rules", BOTH_FLAGS, R.ERROR_ALERTS),
+        ]
+    )
+    def test_hides_the_checklist(self, _name: str, flags: frozenset[str], second_rule: SeasonalItemRule) -> None:
+        with serve(item("first"), item("second", second_rule)):
+            assert self._get(flags).status_code == status.HTTP_404_NOT_FOUND
+
+    def test_hides_the_checklist_when_no_campaign_is_active(self) -> None:
+        with patch(f"{CHECKLIST_MODULE}.active_campaign", return_value=None):
+            assert self._get(BOTH_FLAGS).status_code == status.HTTP_404_NOT_FOUND
+
+
+class TestActiveCampaign(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("before the start", NOW - timedelta(days=2), False),
+            ("at the start", NOW - timedelta(days=1), True),
+            ("during", NOW, True),
+            ("at the end", NOW + timedelta(days=1), False),
+        ]
+    )
+    def test_picks_the_campaign_whose_window_holds_now(self, _name: str, now: datetime, active: bool) -> None:
+        campaign = make_campaign(item("first"))
+        assert active_campaign(now, (campaign,)) == (campaign if active else None)
+
+
+class TestCampaigns(SimpleTestCase):
+    def test_every_campaign_can_be_served(self) -> None:
+        keys = [campaign.key for campaign in CAMPAIGNS]
+        assert len(keys) == len(set(keys))
+        for campaign in CAMPAIGNS:
+            assert campaign.starts_at < campaign.ends_at, campaign.key
+            item_keys = [entry.key for entry in campaign.items]
+            assert len(item_keys) == len(set(item_keys)), campaign.key
+            for entry in campaign.items:
+                action = entry.action
+                if action.kind == SeasonalActionKind.ASK_AI:
+                    assert action.prompt and action.prompt.strip(), entry.key
+                else:
+                    assert action.button_text, entry.key
+                    assert action.path and action.path.startswith("/"), entry.key
+                    assert not action.path.startswith("//") and "\\" not in action.path, entry.key
+
+    def test_campaign_windows_do_not_overlap(self) -> None:
+        ordered = sorted(CAMPAIGNS, key=lambda campaign: campaign.starts_at)
+        assert all(a.ends_at <= b.starts_at for a, b in zip(ordered, ordered[1:]))
 
 
 def facts(**values: object) -> Facts:
@@ -348,10 +337,9 @@ class TestSeasonalRules(SimpleTestCase):
             ("running_experiments", {"has_running_experiment": True}, RuleResult(shown=True)),
             ("chat_connector", {}, RuleResult(shown=True, done=False)),
             ("chat_connector", {"has_chat_connector": True}, RuleResult(shown=True, done=True)),
-            ("a rule the code does not know", {}, RuleResult(shown=False)),
         ]
     )
-    def test_rule(self, rule: str, values: dict[str, object], expected: RuleResult) -> None:
+    def test_rule(self, rule: SeasonalItemRule, values: dict[str, object], expected: RuleResult) -> None:
         assert evaluate(rule, facts(**values)) == expected
 
 

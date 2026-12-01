@@ -1,1 +1,1 @@
-0008_seasonalcampaignitem_rule
+0008_delete_seasonalcampaign

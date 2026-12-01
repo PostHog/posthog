@@ -134,7 +134,7 @@ class TodayViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             404: OpenApiResponse(description="No checklist for this person."),
         },
         summary="Get the seasonal checklist",
-        description="The active seasonal checklist and its items, in order, with whether each item is already done for this person. Staff write the campaign in Django admin. 404 when the person does not have the new navigation or the seasonal checklist flag, or when no campaign is active.",
+        description="The active seasonal checklist and its items, in order, with whether each item is already done for this person. 404 when the person does not have the new navigation or the seasonal checklist flag, or when no campaign is active.",
     )
     @action(detail=False, methods=["get"], url_path="seasonal_checklist")
     def seasonal_checklist(self, request: Request, **kwargs) -> Response:

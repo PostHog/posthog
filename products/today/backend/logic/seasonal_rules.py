@@ -186,10 +186,8 @@ RULES: dict[SeasonalItemRule, Rule] = {
 }
 
 
-def evaluate(rule: str, facts: Facts) -> RuleResult:
-    if rule not in SeasonalItemRule.values:
-        return HIDDEN
-    return RULES[SeasonalItemRule(rule)].evaluate(facts)
+def evaluate(rule: SeasonalItemRule, facts: Facts) -> RuleResult:
+    return RULES[rule].evaluate(facts)
 
 
 T = TypeVar("T")
