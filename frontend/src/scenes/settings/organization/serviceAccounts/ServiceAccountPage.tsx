@@ -13,7 +13,8 @@ import type { ServiceAccountAPIKeyApi } from '~/generated/core/api.schemas'
 import { SceneContent } from '~/layout/scenes/components/SceneContent'
 import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
 
-import { CreateServiceAccountKeyModal } from './CreateServiceAccountKeyModal'
+import { ServiceAccountKeyActions } from './ServiceAccountKeyActions'
+import { ServiceAccountKeyModal } from './ServiceAccountKeyModal'
 import { ServiceAccountLogicProps, serviceAccountLogic } from './serviceAccountLogic'
 
 export function ServiceAccountPage(props: ServiceAccountLogicProps): JSX.Element {
@@ -145,13 +146,18 @@ export function ServiceAccountPage(props: ServiceAccountLogicProps): JSX.Element
                                         render: (_, key) =>
                                             key.last_used_at ? <TZLabel time={key.last_used_at} /> : 'Never',
                                     },
+                                    {
+                                        key: 'actions',
+                                        width: 0,
+                                        render: (_, key) => <ServiceAccountKeyActions {...props} apiKey={key} />,
+                                    },
                                 ]}
                             />
                         )}
                     </>
                 )}
             </div>
-            <CreateServiceAccountKeyModal {...props} />
+            <ServiceAccountKeyModal {...props} />
         </SceneContent>
     )
 }

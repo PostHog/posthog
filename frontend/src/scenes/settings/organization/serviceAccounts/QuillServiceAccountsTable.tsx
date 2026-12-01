@@ -3,7 +3,19 @@ import { useActions, useValues } from 'kea'
 import { useMemo } from 'react'
 
 import { IconEllipsis, IconPlus } from '@posthog/icons'
-import { Badge, Button, DataTable, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, InputGroup, InputGroupInput, Skeleton, Text } from '@posthog/quill'
+import {
+    Badge,
+    Button,
+    DataTable,
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuTrigger,
+    InputGroup,
+    InputGroupInput,
+    Skeleton,
+    Text,
+} from '@posthog/quill'
 
 import { TZLabel } from 'lib/components/TZLabel'
 import { Link, LinkPrimitive } from 'lib/lemon-ui/Link'

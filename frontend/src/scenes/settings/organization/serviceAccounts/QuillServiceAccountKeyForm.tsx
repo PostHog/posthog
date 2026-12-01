@@ -13,6 +13,7 @@ import {
     SelectContent,
     SelectItem,
     Text,
+    Textarea,
 } from '@posthog/quill'
 
 import { ScopeAccessGroup } from 'lib/components/ScopeAccessRow/ScopeAccessGroup'
@@ -27,12 +28,13 @@ import { ServiceAccountLogicProps, serviceAccountLogic } from './serviceAccountL
 
 export function QuillServiceAccountKeyForm(props: ServiceAccountLogicProps): JSX.Element {
     const logic = serviceAccountLogic(props)
-    const { keyForm, isKeyFormSubmitting, keyWriteError, scopeSearch, scopeGroups } = useValues(logic)
+    const { keyForm, isKeyFormSubmitting, keyWriteError, scopeSearch, scopeGroups, selectedKey } = useValues(logic)
     const { setScopeSearch, setScopeAccess, setScopePreset, setKeyFormValue } = useActions(logic)
     const { currentOrganization } = useValues(organizationLogic)
     const { isCloudOrDev } = useValues(preflightLogic)
-    const expirationOptions = keyExpirationOptions(null)
-    const advancedCount = Number(keyForm.expiration !== 'never') + Number(!!keyForm.scoped_teams?.length)
+    const expirationOptions = keyExpirationOptions(selectedKey?.expires_at ?? null)
+    const advancedCount =
+        Number(keyForm.expiration !== 'never') + Number(!!keyForm.scoped_teams?.length) + Number(!!keyForm.description)
 
     return (
         <Form logic={serviceAccountLogic} props={props} formKey="keyForm" enableFormOnSubmit>
@@ -110,6 +112,18 @@ export function QuillServiceAccountKeyForm(props: ServiceAccountLogicProps): JSX
                     <CollapsibleTrigger>{`Advanced options${advancedCount ? ` (${advancedCount} changed)` : ''}`}</CollapsibleTrigger>
                     <CollapsibleContent>
                         <div className="flex flex-col gap-4 pt-2">
+                            <QuillSettingFormField name="description" label="Description (optional)">
+                                {({ id, value, onChange }) => (
+                                    <Textarea
+                                        id={id}
+                                        value={value ?? ''}
+                                        onChange={(e) => onChange(e.target.value)}
+                                        maxLength={1000}
+                                        placeholder="What is this key used for?"
+                                        data-attr="service-account-key-description"
+                                    />
+                                )}
+                            </QuillSettingFormField>
                             <QuillSettingFormField name="expiration" label="Expiration">
                                 {({ id, value, onChange }) => (
                                     <Select value={value} onValueChange={onChange}>

@@ -15,7 +15,8 @@ import type { ServiceAccountAPIKeyApi } from '~/generated/core/api.schemas'
 import { SceneContent } from '~/layout/scenes/components/SceneContent'
 import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
 
-import { CreateServiceAccountKeyModal } from './CreateServiceAccountKeyModal'
+import { QuillServiceAccountKeyActions } from './QuillServiceAccountKeyActions'
+import { ServiceAccountKeyModal } from './ServiceAccountKeyModal'
 import { ServiceAccountLogicProps, serviceAccountLogic } from './serviceAccountLogic'
 
 export function QuillServiceAccountPage(props: ServiceAccountLogicProps): JSX.Element {
@@ -89,8 +90,14 @@ export function QuillServiceAccountPage(props: ServiceAccountLogicProps): JSX.El
                 header: 'Last used',
                 cell: ({ row }) => (row.original.last_used_at ? <TZLabel time={row.original.last_used_at} /> : 'Never'),
             },
+            {
+                id: 'actions',
+                header: '',
+                cell: ({ row }) => <QuillServiceAccountKeyActions {...props} apiKey={row.original} />,
+                size: 48,
+            },
         ],
-        [currentOrganization, props.organizationId]
+        [currentOrganization, props.organizationId, props.accountId]
     )
 
     return (
@@ -160,7 +167,7 @@ export function QuillServiceAccountPage(props: ServiceAccountLogicProps): JSX.El
                     </>
                 )}
             </div>
-            <CreateServiceAccountKeyModal {...props} />
+            <ServiceAccountKeyModal {...props} />
         </SceneContent>
     )
 }

@@ -41,6 +41,8 @@ const meta: Meta<typeof ServiceAccountsTable> = {
                         created_at: '2026-01-02T00:00:00Z',
                         last_used_at: null,
                         expires_at: null,
+                        description: null,
+                        last_rolled_at: null,
                     },
                 ],
             },
@@ -92,3 +94,28 @@ export const QuillCreateKey: Story = {
         await userEvent.click(await within(canvasElement).findByRole('button', { name: 'Create API key…' }))
     },
 }
+
+export const EditKey: Story = {
+    ...Details,
+    play: async ({ canvasElement }) => {
+        await userEvent.click(await within(canvasElement).findByRole('button', { name: 'Actions for Build reports' }))
+        await userEvent.click(await within(document.body).findByText('Edit', { exact: true }))
+    },
+}
+export const RollKey: Story = {
+    ...Details,
+    play: async ({ canvasElement }) => {
+        await userEvent.click(await within(canvasElement).findByRole('button', { name: 'Actions for Build reports' }))
+        await userEvent.click(await within(document.body).findByText(/^Roll(?:…)?$/))
+    },
+}
+export const DeleteKey: Story = {
+    ...Details,
+    play: async ({ canvasElement }) => {
+        await userEvent.click(await within(canvasElement).findByRole('button', { name: 'Actions for Build reports' }))
+        await userEvent.click(await within(document.body).findByText('Delete', { exact: true }))
+    },
+}
+export const QuillEditKey: Story = { ...EditKey, render: QuillDetails.render, parameters: QuillDetails.parameters }
+export const QuillRollKey: Story = { ...RollKey, render: QuillDetails.render, parameters: QuillDetails.parameters }
+export const QuillDeleteKey: Story = { ...DeleteKey, render: QuillDetails.render, parameters: QuillDetails.parameters }

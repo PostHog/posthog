@@ -1,7 +1,7 @@
 import { useActions, useValues } from 'kea'
 import { Form } from 'kea-forms'
 
-import { LemonBanner, LemonCollapse, LemonInput, LemonInputSelect, LemonSelect } from '@posthog/lemon-ui'
+import { LemonBanner, LemonCollapse, LemonInput, LemonInputSelect, LemonSelect, LemonTextArea } from '@posthog/lemon-ui'
 
 import { ScopeAccessGroup } from 'lib/components/ScopeAccessRow/ScopeAccessGroup'
 import { LemonField } from 'lib/lemon-ui/LemonField'
@@ -14,12 +14,14 @@ import { ServiceAccountLogicProps, serviceAccountLogic } from './serviceAccountL
 
 export function ServiceAccountKeyForm(props: ServiceAccountLogicProps): JSX.Element {
     const logic = serviceAccountLogic(props)
-    const { keyForm, keyFormErrors, isKeyFormSubmitting, keyWriteError, scopeSearch, scopeGroups } = useValues(logic)
+    const { keyForm, keyFormErrors, isKeyFormSubmitting, keyWriteError, scopeSearch, scopeGroups, selectedKey } =
+        useValues(logic)
     const { setScopeSearch, setScopeAccess, setScopePreset, setKeyFormValue } = useActions(logic)
     const { currentOrganization } = useValues(organizationLogic)
     const { isCloudOrDev } = useValues(preflightLogic)
-    const expirationOptions = keyExpirationOptions(null)
-    const advancedCount = Number(keyForm.expiration !== 'never') + Number(!!keyForm.scoped_teams?.length)
+    const expirationOptions = keyExpirationOptions(selectedKey?.expires_at ?? null)
+    const advancedCount =
+        Number(keyForm.expiration !== 'never') + Number(!!keyForm.scoped_teams?.length) + Number(!!keyForm.description)
 
     return (
         <Form logic={serviceAccountLogic} props={props} formKey="keyForm" enableFormOnSubmit>
@@ -90,6 +92,13 @@ export function ServiceAccountKeyForm(props: ServiceAccountLogicProps): JSX.Elem
                             header: `Advanced options${advancedCount ? ` (${advancedCount} changed)` : ''}`,
                             content: (
                                 <div className="space-y-4">
+                                    <LemonField name="description" label="Description (optional)">
+                                        <LemonTextArea
+                                            maxLength={1000}
+                                            placeholder="What is this key used for?"
+                                            data-attr="service-account-key-description"
+                                        />
+                                    </LemonField>
                                     <LemonField name="expiration" label="Expiration">
                                         <LemonSelect
                                             options={expirationOptions}
