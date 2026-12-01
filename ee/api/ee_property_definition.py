@@ -7,6 +7,7 @@ from posthog.api.tagged_item import TaggedItemSerializerMixin
 from posthog.helpers.impersonation import is_impersonated
 from posthog.models.activity_logging.activity_log import Detail, dict_changes_between, log_activity
 from posthog.taxonomy.property_definition_api import PropertyDefinitionTypeSerializerMixin
+from posthog.taxonomy.query_usage import QueryUsageFieldMixin
 
 from products.event_definitions.backend.facade.api import update_definition_metadata
 from products.event_definitions.backend.models import PropertyDefinition
@@ -16,7 +17,7 @@ from ee.models.property_definition import EnterprisePropertyDefinition
 
 
 class EnterprisePropertyDefinitionSerializer(
-    PropertyDefinitionTypeSerializerMixin, TaggedItemSerializerMixin, serializers.ModelSerializer
+    PropertyDefinitionTypeSerializerMixin, QueryUsageFieldMixin, TaggedItemSerializerMixin, serializers.ModelSerializer
 ):
     updated_by = UserBasicSerializer(read_only=True)
     verified_by = UserBasicSerializer(read_only=True)
@@ -48,6 +49,7 @@ class EnterprisePropertyDefinitionSerializer(
             "warehouse_origin",
             "type",
             "group_type_index",
+            "query_usage",
         )
         extra_kwargs = {"updated_at": {"allow_null": True}}
         read_only_fields = [

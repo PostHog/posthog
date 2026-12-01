@@ -19,6 +19,8 @@ const checklist: SeasonalChecklistApi = {
     accessories: ['xmas-hat', 'xmas-scarf'],
     snow: false,
     lights: true,
+    completed_keys: [],
+    dismissed: false,
     items: [
         {
             key: 'alerts',
