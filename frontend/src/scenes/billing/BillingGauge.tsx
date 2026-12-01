@@ -103,6 +103,9 @@ export function BillingGauge({ items, product }: BillingGaugeProps): JSX.Element
                     <div
                         className="absolute top-0 left-0 bottom-0 h-2 z-[1]"
                         data-attr="billing-gauge-included-usage"
+                        tabIndex={0}
+                        role="img"
+                        aria-label={includedItem.tooltip}
                         // eslint-disable-next-line react/forbid-dom-props
                         style={{ width: `${(includedSpan / maxValue) * 100}%` }}
                     >
