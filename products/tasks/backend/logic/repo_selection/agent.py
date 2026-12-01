@@ -436,6 +436,7 @@ def filter_repository_candidates_for_sources(
     require_private_destination: bool = False,
     *,
     team_only: bool = False,
+    public_only: bool = False,
 ) -> list[str]:
     github = (
         resolve_team_github_integration(team_id, team_only=True)
@@ -455,7 +456,11 @@ def filter_repository_candidates_for_sources(
         {} if github.repository_cache_is_stale() else _candidate_visibility(github, [*normalized.values(), *sources])
     )
     allowed = _filter_repository_sources(list(normalized.values()), sources, visibility, require_private_destination)
-    return [repository for repository, name in normalized.items() if name in allowed]
+    return [
+        repository
+        for repository, name in normalized.items()
+        if name in allowed and (not public_only or visibility.get(name) is False)
+    ]
 
 
 def _build_repo_selection_prompt(
@@ -871,8 +876,13 @@ async def select_repository(
         figures=figures,
     )
     runtime = _resolve_repo_selection_runtime(model, runtime_adapter, reasoning_effort)
+    readable = candidate_repos
+    if scope_reads_to_candidates and not require_private_destination:
+        readable = await database_sync_to_async(filter_repository_candidates_for_sources, thread_sensitive=False)(
+            team_id, candidate_repos, (), team_only=True, public_only=True
+        )
     read_scope = (
-        tuple(repo for repo in candidate_repos if not is_public_sandbox_repo(repo)) if scope_reads_to_candidates else ()
+        tuple(repo for repo in readable if not is_public_sandbox_repo(repo)) if scope_reads_to_candidates else ()
     )
     sandbox_context = CustomPromptSandboxContext(
         team_id=team_id,
@@ -881,7 +891,7 @@ async def select_repository(
         sandbox_environment_id=sandbox_environment_id,
         # Read-only PostHog scopes so the agent can call `execute-sql` against `system.integration_repository_cache`.
         posthog_mcp_scopes="read_only",
-        github_read_access=bool(read_scope) if scope_reads_to_candidates else True,
+        github_read_access=not scope_reads_to_candidates,
         github_read_repositories=read_scope,
         github_access=(GithubAccess.READ if read_scope else GithubAccess.NONE) if scope_reads_to_candidates else None,
         disable_skills=True,
