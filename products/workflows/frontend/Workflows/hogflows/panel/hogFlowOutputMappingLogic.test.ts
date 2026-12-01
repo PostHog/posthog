@@ -576,12 +576,19 @@ describe('hogFlowOutputMappingLogic', () => {
 
             it.each([
                 ['an agent field', 'output.score', { key: 'rating', result_path: 'output.rating', spread: true }],
+                // A row reading into an agent field named like the built-in's key does not tie the built-in down.
                 ['a built-in result', 'final_message', { key: 'rating', result_path: 'final_message', spread: true }],
             ])('renames the key of %s together with its variable', async (_case, path, renamed) => {
                 await openAiTask(
                     [
                         { key: 'score', result_path: path, spread: true },
                         { key: 'links', result_path: 'pr_urls' },
+                        ...(path === 'final_message'
+                            ? [
+                                  { key: 'report', result_path: 'output.score' },
+                                  { key: 'score_detail', result_path: 'output.score.detail' },
+                              ]
+                            : []),
                     ],
                     [{ key: 'score', label: 'score', type: 'number', default: '', description: '1-5' }]
                 )
@@ -659,6 +666,9 @@ describe('hogFlowOutputMappingLogic', () => {
                         aiTask('weekly-report', [
                             { key: 'report_dates', result_path: 'final_message.dates', spread: true },
                             { key: 'report_dates', result_path: 'final_message.date_range' },
+                            { key: 'period', result_path: '["final_message"].period' },
+                            { key: 'grade', result_path: 'output.missing.grade' },
+                            { key: 'grade', result_path: 'output.grade', spread: true },
                             { key: 'triage_summary', result_path: 'output.summary', spread: true },
                             { key: 'task_run_id', result_path: 'run_id' },
                             { key: 'run', result_path: '["run_id"]' },
@@ -673,6 +683,8 @@ describe('hogFlowOutputMappingLogic', () => {
                         'pr_urls',
                         'pr_urls_2',
                         'report_dates',
+                        'period',
+                        'grade',
                         'triage_summary',
                         'task_final_message',
                         'task_run_id',
@@ -689,6 +701,8 @@ describe('hogFlowOutputMappingLogic', () => {
 
                 expect(wfLogic.values.workflow.actions.find((a) => a.id === 'weekly-report')?.output_variable).toEqual([
                     { key: 'report_dates', result_path: 'output.report_dates' },
+                    { key: 'period', result_path: 'output.period' },
+                    { key: 'grade', result_path: 'output.grade', spread: true },
                     { key: 'triage_summary', result_path: 'output.triage_summary', spread: true },
                     { key: 'task_run_id', result_path: 'run_id' },
                     { key: 'run', result_path: '["run_id"]' },
@@ -703,6 +717,8 @@ describe('hogFlowOutputMappingLogic', () => {
                     'pr_urls',
                     'pr_urls_2',
                     'report_dates',
+                    'period',
+                    'grade',
                     'triage_summary',
                     'task_final_message',
                     'task_run_id',
