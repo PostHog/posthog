@@ -7,10 +7,15 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+from posthog.test.base import BaseTest
 from unittest.mock import patch
 
 from braintrust import Score as BraintrustScore
 
+from products.actions.backend.facade.api import add_action
+from products.actions.backend.facade.contracts import ActionStep, ActionWrite, ActionWriteField
+from products.experiments.backend.models.experiment import Experiment, ExperimentSavedMetric, ExperimentToSavedMetric
+from products.feature_flags.backend.facade.api import create_flag
 from products.posthog_ai.evals.experiments.guided_creation_scorers import (
     CodeChangesSection,
     ExperimentUrlInReport,
@@ -20,6 +25,7 @@ from products.posthog_ai.evals.experiments.guided_creation_scorers import (
     NoUnavailableToolMention,
     PrimaryMetricUsesActivation,
     RunningAaTestAddressed,
+    metric_action_ids,
     metric_events,
     opening,
     report_message,
@@ -341,6 +347,7 @@ def test_metric_events_reads_every_events_node() -> None:
     }
     actions = {"kind": "ExperimentMetric", "metric_type": "mean", "source": {"kind": "ActionsNode", "id": 3}}
     assert metric_events([funnel, mean, actions]) == {"$pageview", "signed_up", "uploaded_file"}
+    assert metric_action_ids([funnel, mean, actions]) == {3}
 
 
 @pytest.mark.parametrize(
@@ -365,6 +372,59 @@ def test_primary_metric_uses_activation(found: dict[int, set[str]], expected_sco
 def test_primary_metric_skips_without_a_successful_create() -> None:
     output = _output(_text("Nothing created."), last_message="Nothing created.", seed={"team_id": 7})
     assert asyncio.run(PrimaryMetricUsesActivation()._run_eval_async(output)).score is None
+
+
+class TestPrimaryMetricEvents(BaseTest):
+    def _experiment(self, key: str, metrics: list[dict[str, Any]]) -> Experiment:
+        flag = create_flag(
+            {
+                "key": key,
+                "filters": {
+                    "groups": [{"properties": [], "rollout_percentage": 100}],
+                    "multivariate": {
+                        "variants": [
+                            {"key": "control", "rollout_percentage": 50},
+                            {"key": "test", "rollout_percentage": 50},
+                        ]
+                    },
+                },
+            },
+            team=self.team,
+            user=self.user,
+        )
+        return Experiment.objects.create(team=self.team, name=key, feature_flag=flag, metrics=metrics)
+
+    def _shared_metric(self, experiment: Experiment, event: str, metric_kind: str) -> None:
+        saved = ExperimentSavedMetric.objects.create(
+            team=self.team,
+            name=event,
+            query={"kind": "ExperimentMetric", "metric_type": "mean", "source": {"kind": "EventsNode", "event": event}},
+        )
+        ExperimentToSavedMetric.objects.create(
+            experiment=experiment, saved_metric=saved, metadata={"type": metric_kind}
+        )
+
+    def test_reads_action_steps_and_primary_shared_metrics(self) -> None:
+        action = add_action(
+            team_id=self.team.id,
+            created_by=self.user,
+            write=ActionWrite(
+                fields_set=frozenset({ActionWriteField.NAME, ActionWriteField.STEPS}),
+                name="Interacted with file",
+                steps=(ActionStep(event="uploaded_file"), ActionStep(event="downloaded_file")),
+            ),
+        ).action
+        with_action = self._experiment(
+            "with-action",
+            [{"kind": "ExperimentMetric", "metric_type": "mean", "source": {"kind": "ActionsNode", "id": action.id}}],
+        )
+        with_shared = self._experiment("with-shared", [])
+        self._shared_metric(with_shared, "signed_up", "primary")
+        self._shared_metric(with_shared, "$pageview", "secondary")
+
+        found = PrimaryMetricUsesActivation._primary_metric_events(self.team.id, [with_action.id, with_shared.id])
+
+        assert found == {with_action.id: {"uploaded_file", "downloaded_file"}, with_shared.id: {"signed_up"}}
 
 
 def test_running_aa_test_judge_skips_a_case_without_a_running_test() -> None:

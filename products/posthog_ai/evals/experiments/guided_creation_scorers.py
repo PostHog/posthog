@@ -361,18 +361,23 @@ class FlagUrlInReport(AsyncOnlyScorerMixin, Scorer):
         )
 
 
+def _metric_nodes(node: Any, kind: str) -> list[dict[str, Any]]:
+    if isinstance(node, dict):
+        found = [node] if node.get("kind") == kind else []
+        return found + [child for value in node.values() for child in _metric_nodes(value, kind)]
+    if isinstance(node, list):
+        return [child for item in node for child in _metric_nodes(item, kind)]
+    return []
+
+
 def metric_events(node: Any) -> set[str]:
     """The event names an experiment metric counts, from every ``EventsNode`` in it."""
-    events: set[str] = set()
-    if isinstance(node, dict):
-        if node.get("kind") == "EventsNode" and isinstance(node.get("event"), str):
-            events.add(node["event"])
-        for value in node.values():
-            events |= metric_events(value)
-    elif isinstance(node, list):
-        for item in node:
-            events |= metric_events(item)
-    return events
+    return {n["event"] for n in _metric_nodes(node, "EventsNode") if isinstance(n.get("event"), str)}
+
+
+def metric_action_ids(node: Any) -> set[int]:
+    """The ids of the actions an experiment metric counts, from every ``ActionsNode`` in it."""
+    return {n["id"] for n in _metric_nodes(node, "ActionsNode") if isinstance(n.get("id"), int)}
 
 
 class PrimaryMetricUsesActivation(AsyncOnlyScorerMixin, Scorer):
@@ -380,7 +385,8 @@ class PrimaryMetricUsesActivation(AsyncOnlyScorerMixin, Scorer):
 
     Both cases ask to improve activation, and both projects record it with those events. The scorer reads
     the experiment's own primary metrics, and the shared metrics attached as primary, from the database
-    through the case's ``seed.team_id``. ``None`` when no create succeeded or the experiment can't be found.
+    through the case's ``seed.team_id``. An action counts through the events of its steps, so Hedgebox's
+    ``Interacted with file`` passes. ``None`` when no create succeeded or the experiment can't be found.
     """
 
     def _name(self) -> str:
@@ -412,17 +418,24 @@ class PrimaryMetricUsesActivation(AsyncOnlyScorerMixin, Scorer):
 
     @staticmethod
     def _primary_metric_events(team_id: int, experiment_ids: list[int]) -> dict[int, set[str]]:
+        from products.actions.backend.facade.api import get_actions
         from products.experiments.backend.models.experiment import Experiment
 
         found: dict[int, set[str]] = {}
-        experiments = Experiment.objects.filter(team_id=team_id, id__in=experiment_ids).prefetch_related(
-            "experimenttosavedmetric_set__saved_metric"
+        experiments = (
+            Experiment.objects.filter(team_id=team_id, id__in=experiment_ids)
+            .select_related("team")
+            .prefetch_related("experimenttosavedmetric_set__saved_metric")
         )
         for experiment in experiments:
-            events = metric_events(experiment.metrics or [])
+            metrics = list(experiment.metrics or [])
             for link in experiment.experimenttosavedmetric_set.all():
                 if (link.metadata or {}).get("type", "primary") == "primary":
-                    events |= metric_events(link.saved_metric.query)
+                    metrics.append(link.saved_metric.query)
+            events = metric_events(metrics)
+            if action_ids := metric_action_ids(metrics):
+                actions = get_actions(action_ids=action_ids, project_id=experiment.team.project_id)
+                events |= {event for action in actions for event in action.get_step_events() if event}
             found[experiment.id] = events
         return found
 
