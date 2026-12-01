@@ -1,3 +1,4 @@
+from datetime import timedelta
 from typing import Any
 from uuid import UUID
 
@@ -5,6 +6,7 @@ from posthog.test.base import APIBaseTest
 from unittest.mock import MagicMock, patch
 
 from django.test import SimpleTestCase
+from django.utils import timezone as django_timezone
 
 from parameterized import parameterized
 from rest_framework import status
@@ -347,6 +349,14 @@ class TestAgentRecordedTraining(TeamScopedTestMixin, APIBaseTest):
         # Backend leaves the two judgment fields empty when the agent does not supply them.
         assert summary["recommended_next"] == ""
         assert summary["distillation"] == ""
+        assert resp.json()["research_evidence"] == {
+            "research_runs_since_gain": 1,
+            "champion_validated_dates": 0,
+            "first_outcome_due": (django_timezone.now() + timedelta(days=self.pipeline.horizon_days))
+            .date()
+            .isoformat(),
+            "consecutive_failed_runs": 0,
+        }
 
     def test_complete_persists_agent_summary_enrichment(self):
         run_id = self._open_run()

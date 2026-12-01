@@ -64,6 +64,23 @@ def _ends_explore(run: ScheduleRun) -> bool:
     return run.status == AutoresearchTrainingRun.Status.COMPLETED and run.champion_promoted is False
 
 
+def trailing_failed_research_runs(runs: Iterable[ScheduleRun]) -> int:
+    """The failed research runs at the end of the run history, with no completed run of any kind after them.
+
+    Rescue runs do not count, as elsewhere in the schedule.
+    """
+    failed = 0
+    for run in sorted(runs, key=lambda run: run.created_at, reverse=True):
+        if run.status == AutoresearchTrainingRun.Status.COMPLETED:
+            break
+        if (
+            run.status == AutoresearchTrainingRun.Status.FAILED
+            and run.kickoff_reason != AutoresearchTrainingRun.KickoffReason.RESCUE
+        ):
+            failed += 1
+    return failed
+
+
 def research_schedule(
     *, research_interval_days: int | None, pipeline_created_at: datetime, runs: Iterable[ScheduleRun]
 ) -> ResearchSchedule:
