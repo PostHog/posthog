@@ -12,6 +12,7 @@ from posthog.models.scoping import with_team_scope
 from posthog.temporal.common.client import async_connect
 
 from products.signals.backend.daily_limit import daily_report_limit_gate
+from products.signals.backend.github_disconnect import clear_disconnect_after_reconnect
 from products.signals.backend.github_optional import ResearchAccessPolicy
 from products.signals.backend.github_readiness import check_report_github_readiness, github_blocked_reports
 from products.signals.backend.models import SignalReport
@@ -50,6 +51,8 @@ async def start_recovered_report(team_id: int, report_id: str) -> None:
 def resume_github_blocked_reports(
     team_id: int, after_report_id: str | None = None, retry_report_ids: list[str] | None = None
 ) -> None:
+    if not clear_disconnect_after_reconnect(team_id):
+        return
     reports = SignalReport.objects.filter(github_blocked_reports(), team_id=team_id)
     if retry_report_ids is not None:
         reports = reports.filter(pk__in=retry_report_ids)
