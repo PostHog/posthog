@@ -96,14 +96,15 @@ class _ClientWithUrlInStr:
 
 
 class _RecordWithOwnSerializer:
-    def __init__(self, url: str) -> None:
+    def __init__(self, url: str, structured: object = ...) -> None:
         self.url = url
+        self.structured = structured
 
     def __repr__(self) -> str:
         return f"_RecordWithOwnSerializer(url={self.url!r}, private='hidden')"
 
-    def __structlog__(self) -> dict[str, object]:
-        return {"url": self.url, "page": 2}
+    def __structlog__(self) -> object:
+        return {"url": self.url, "page": 2} if self.structured is ... else self.structured
 
 
 class _UnreadableMapping(dict):
@@ -434,6 +435,31 @@ class TestScrubUrlForLogs(SimpleTestCase):
                 "GET https://example.com:bad?token=[REDACTED] failed",
             ),
             (
+                "fragment_credential_then_closing_paren",
+                "Redirect (https://example.com/cb#access_token=fake),status=401",
+                "Redirect (https://example.com/cb#access_token=[REDACTED]),status=401",
+            ),
+            (
+                "query_credential_then_closing_paren",
+                "Redirect (https://example.com/cb?token=fake) done",
+                "Redirect (https://example.com/cb?token=[REDACTED]) done",
+            ),
+            (
+                "closing_paren_before_ampersand",
+                "GET https://example.com/?token=a)&b=1 done",
+                "GET https://example.com/?token=[REDACTED]&b=1 done",
+            ),
+            (
+                "closing_paren_inside_password",
+                "GET https://example.com/?password=hunter2)tail done",
+                "GET https://example.com/?password=[REDACTED] done",
+            ),
+            (
+                "bracket_opened_by_the_value",
+                "GET https://example.com/?token=a(b)c), done",
+                "GET https://example.com/?token=[REDACTED] done",
+            ),
+            (
                 "quoted_credential_url_then_fields",
                 "url='https://example.com/?token=fake',status=failed",
                 "url='https://example.com/?token=[REDACTED]',status=failed",
@@ -502,6 +528,15 @@ class TestScrubUrlForLogs(SimpleTestCase):
                 "GET https://example.com:bad/manual#contact=alice@example.com failed",
             ),
             ("quoted_query_then_fields_kept", "url='https://example.com/?event=signup',result=ok&code=200 done"),
+            (
+                "bearer_search_term_with_encoded_spaces_kept",
+                "GET https://example.com/search?q=bearer%20bond%20prices done",
+            ),
+            (
+                "bearer_search_term_with_encoded_spaces_and_year_kept",
+                "GET https://example.com/search?q=bearer%20bond%20prices%20in%202024 done",
+            ),
+            ("bearer_search_term_with_encoded_slash_kept", "GET https://example.com/search?q=bearer+bond%2Fyield done"),
             ("quoted_urls_then_email_kept", "'https://a.example.com/x'ws://b.example.com'someone@example.com' done"),
             ("json_url_with_port_then_email", '{"url":"https://example.com:8000","email":"someone@example.com"}'),
             ("json_url_then_email", '{"url":"https://example.com","email":"someone@example.com"}'),
@@ -571,6 +606,14 @@ class TestScrubUrlForLogs(SimpleTestCase):
             scrubbed: 1,
             "nested": {scrubbed: 1, f"{scrubbed} (3)": 2, f"{scrubbed} (2)": "kept", f"{scrubbed} (4)": 3},
         }
+
+    def test_log_event_keeps_a_null_from_an_objects_own_serializer(self) -> None:
+        scrubbed_event = scrub_log_event(
+            None, "info", {"record": _RecordWithOwnSerializer("https://user:pw@example.com/a", None)}
+        )
+        rendered = json.loads(structlog.processors.JSONRenderer()(None, "info", dict(scrubbed_event)))
+
+        assert rendered == {"record": None}
 
     def test_log_event_renders_an_object_through_its_own_serializer(self) -> None:
         url = "https://user:pw@example.com/a?api_key=abc"

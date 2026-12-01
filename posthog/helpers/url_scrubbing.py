@@ -69,8 +69,15 @@ _SECRET_SHAPES = re.compile(
     rf"|xox[bpa]{_HYPHEN}{_body('A-Za-z0-9-')}+"
     r")"
 )
-_BEARER_TOKEN = re.compile(rf"(?=[Bb]){_START}(?i:bearer)(?:\s+|%20|\+)({_body('A-Za-z0-9._~+/=-')}+)")
+_BEARER_TOKEN = re.compile(
+    rf"(?=[Bb]){_START}(?i:bearer)(?:\s+|%20|\+)((?:[A-Za-z0-9._~+/=-]|%(?!20|09|0[AaDd])[0-9A-Fa-f]{{2}})+)"
+)
 _DIGIT = re.compile(r"[0-9]")
+_PERCENT_ESCAPE = re.compile(r"%[0-9A-Fa-f]{2}")
+_VALUE_IN_TEXT_STOP = re.compile(r"[,()\[\]{}]")
+_AFTER_CLOSER = re.compile(r"[\s,;]")
+_OPENER = {")": "(", "]": "[", "}": "{"}
+_NO_STRUCTURE = object()
 _NESTED_USER_INFO = re.compile(r"(\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})[^/\\?#&\s']*@")
 _ENCODED_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,31}%3[Aa]%2[Ff]%2[Ff]")
 _WHITESPACE = re.compile(r"\s")
@@ -91,7 +98,7 @@ _URL_IN_TEXT = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}[^\s'\"<>`]+"
 class ScrubbedValue:
     text: str
     detail: str
-    structured: object = None
+    structured: object = _NO_STRUCTURE
 
     def __str__(self) -> str:
         return self.text
@@ -100,7 +107,7 @@ class ScrubbedValue:
         return self.detail
 
     def __structlog__(self) -> object:
-        return self.detail if self.structured is None else self.structured
+        return self.detail if self.structured is _NO_STRUCTURE else self.structured
 
 
 def scrub_url_for_logs(value: object) -> str:
@@ -180,12 +187,12 @@ def _scrub_readable_value(value: object, depth: int) -> object:
     try:
         shown = str(value)
         detailed = repr(value)
-        structured = value.__structlog__() if hasattr(value, "__structlog__") else None
+        structured = value.__structlog__() if hasattr(value, "__structlog__") else _NO_STRUCTURE
     except Exception:
         return value
     scrubbed = scrub_log_text(shown)
     scrubbed_detail = scrub_log_text(detailed)
-    scrubbed_structured = None if structured is None else _scrub_log_value(structured, depth)
+    scrubbed_structured = structured if structured is _NO_STRUCTURE else _scrub_log_value(structured, depth)
     if scrubbed == shown and scrubbed_detail == detailed and scrubbed_structured == structured:
         return value
     return ScrubbedValue(scrubbed, scrubbed_detail, scrubbed_structured)
@@ -280,11 +287,15 @@ def _redact_secret_shapes(text: str, is_token: Callable[[str], bool]) -> str:
 
 
 def _url_token(token: str) -> bool:
-    return len(token) >= 16 or _DIGIT.search(token) is not None
+    return len(token) >= 16 or _has_digit(token)
 
 
 def _looks_like_token(token: str) -> bool:
-    return len(token) >= 16 and _DIGIT.search(token) is not None
+    return len(token) >= 16 and _has_digit(token)
+
+
+def _has_digit(token: str) -> bool:
+    return _DIGIT.search(_PERCENT_ESCAPE.sub("", token)) is not None
 
 
 def _as_text(value: object) -> str:
@@ -357,10 +368,13 @@ def _redact_credential_params(params: str, nesting: int, in_text: bool) -> str:
     if not params:
         return params
     params = _NESTED_USER_INFO.sub(r"\1", params)
-    return "&".join(_redact_field(field, nesting, in_text) for field in params.split("&"))
+    fields = params.split("&")
+    return "&".join(
+        _redact_field(field, nesting, in_text, index == len(fields) - 1) for index, field in enumerate(fields)
+    )
 
 
-def _redact_field(field: str, nesting: int, in_text: bool) -> str:
+def _redact_field(field: str, nesting: int, in_text: bool, last: bool) -> str:
     parts = []
     position = 0
     equals = field.find("=")
@@ -380,10 +394,10 @@ def _redact_field(field: str, nesting: int, in_text: bool) -> str:
         name = field[position:equals]
         if _is_credential_name(name):
             parts.append(f"{name}={REDACTED}")
-            joined = _JOINED_URL.search(field, equals + 1) if in_text else None
-            if joined is None:
+            value_end = _credential_value_end(field, equals + 1, last) if in_text else None
+            if value_end is None:
                 break
-            position = joined.start()
+            position = value_end
             continue
         value_start = equals + 1
         if _ENCODED_URL.match(field, value_start):
@@ -400,6 +414,24 @@ def _redact_field(field: str, nesting: int, in_text: bool) -> str:
         parts.append(field[position : question + 1])
         position = question + 1
     return "".join(parts)
+
+
+def _credential_value_end(field: str, start: int, last: bool) -> int | None:
+    opened = set()
+    for stop in _VALUE_IN_TEXT_STOP.finditer(field, start):
+        char, at = stop[0], stop.start()
+        if char == ",":
+            if _JOINED_URL.match(field, at):
+                return at
+            continue
+        if char not in _OPENER:
+            opened.add(char)
+            continue
+        following = field[at + 1 : at + 2]
+        separated = _AFTER_CLOSER.match(following) is not None if following else last
+        if separated and _OPENER[char] not in opened:
+            return at
+    return None
 
 
 def _is_credential_name(name: str) -> bool:
