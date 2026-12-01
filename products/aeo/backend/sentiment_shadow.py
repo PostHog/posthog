@@ -295,7 +295,12 @@ async def _jev_labels(team_id: int, mentions: list[ShadowMention], trace_id: str
         timeout = min(JEV_TIMEOUT_SECONDS, remaining)
         started = time.monotonic()
         try:
-            result = await asyncio.to_thread(ml_inference.decide_when_available, request, timeout_seconds=timeout)
+            # The thread can queue behind other work on the default executor before its HTTP timeout starts,
+            # so the await is bounded by the shadow deadline too.
+            result = await asyncio.wait_for(
+                asyncio.to_thread(ml_inference.decide_when_available, request, timeout_seconds=timeout),
+                timeout=max(0.0, deadline - time.monotonic()),
+            )
         except Exception as error:
             for offset in range(len(chunk)):
                 labels[start + offset] = _Label(

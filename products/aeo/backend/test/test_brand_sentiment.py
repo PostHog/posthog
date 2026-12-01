@@ -1,5 +1,7 @@
+import time
 import uuid
 import datetime as dt
+import threading
 
 import pytest
 from unittest.mock import MagicMock, patch
@@ -23,6 +25,7 @@ from products.aeo.backend.models import AEOBrand, AEOCheckBrand, AEOCitationChec
 from products.aeo.backend.runner import run_citation_checks
 from products.aeo.backend.seeding import PromptCandidate, upsert_prompts
 from products.aeo.backend.sentiment import UNSCORABLE
+from products.aeo.backend.sentiment_shadow import ShadowMention, _jev_labels
 from products.aeo.backend.temporal.brand_sentiment import AEOBrandSentimentInputs, classify_aeo_brand_sentiment
 from products.aeo.backend.test.factories import create_own_brand, store_what_the_runner_stores
 from products.ml_inference.backend.facade.contracts import ChoiceAnswer, DecisionAnswer, DecisionRequest, DecisionResult
@@ -392,6 +395,31 @@ async def test_shadow_labeler_failures_leave_the_live_scores_intact(settings) ->
         return own, rival
 
     assert await sync_to_async(live_labels)() == ("positive", "negative")
+
+
+@pytest.mark.asyncio
+async def test_jev_shadow_returns_at_its_deadline_while_the_request_is_still_running() -> None:
+    released = threading.Event()
+
+    def stuck_decide(request: DecisionRequest, timeout_seconds: float | None = None) -> DecisionResult:
+        released.wait(timeout=5)
+        return _fake_decide(request, timeout_seconds)
+
+    mention = ShadowMention(
+        check_id="check",
+        brand="Rival",
+        kind="competitor",
+        sentences=("Rival is great.",),
+        live_label="positive",
+        live_score=0.9,
+    )
+    try:
+        with patch(f"{_SHADOW}.ml_inference.decide_when_available", side_effect=stuck_decide):
+            labels = await _jev_labels(1, [mention], "trace", deadline=time.monotonic() + 0.05)
+    finally:
+        released.set()
+
+    assert [(label.label, label.error) for label in labels] == [(None, "TimeoutError")]
 
 
 def _seed_an_unscorable_row_before_a_scorable_one(team: Team) -> tuple[AEOCitationCheck, AEOCitationCheck]:
