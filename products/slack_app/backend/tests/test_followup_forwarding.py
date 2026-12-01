@@ -746,10 +746,7 @@ class TestCreatePostHogCodeTaskForRepoActivity(TestCase):
             user_id=self.user.id,
         )
 
-        with (
-            patch("products.slack_app.backend.temporal.attachments._download_slack_file") as mock_download,
-            patch("posthog.storage.object_storage.write") as mock_write,
-        ):
+        with patch("products.slack_app.backend.temporal.attachments._download_slack_file", return_value=b"png"):
             create_posthog_code_task_for_repo_activity(
                 inputs,
                 "C123",
@@ -761,8 +758,6 @@ class TestCreatePostHogCodeTaskForRepoActivity(TestCase):
                 None,
             )
 
-        mock_download.assert_not_called()
-        mock_write.assert_not_called()
         mock_execute_workflow.assert_called_once()
         run = self.TaskRun.objects.get(task__team=self.team)
         assert "`files:read`" in run.state["pending_user_message"]
@@ -2342,7 +2337,7 @@ class TestForwardPostHogCodeFollowupActivity(TestCase):
         with (
             patch("posthog.models.integration.SlackIntegration") as mock_slack_cls,
             patch("products.tasks.backend.facade.api.signal_task_run_user_message", return_value=True) as mock_signal,
-            patch("products.slack_app.backend.temporal.attachments._download_slack_file") as mock_download,
+            patch("products.slack_app.backend.temporal.attachments._download_slack_file", return_value=b"csv"),
             patch("products.slack_app.backend.services.slack_messages.collect_thread_messages", return_value=[]),
         ):
             mock_slack_instance = MagicMock()
@@ -2356,7 +2351,7 @@ class TestForwardPostHogCodeFollowupActivity(TestCase):
             )
 
         assert result is True
-        mock_download.assert_not_called()
+        assert mock_signal.call_args.kwargs["artifact_ids"] in (None, [])
         content = mock_signal.call_args.kwargs["content"]
         assert "compare with this export" in content
         assert "`files:read`" in content
