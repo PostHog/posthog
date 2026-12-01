@@ -965,7 +965,7 @@ describe('EmailSuppressionService', () => {
         it.each(writes)('%s rejects on a failed write only when asked to', async (_name, write) => {
             const svc = new EmailSuppressionService(hub.postgres, {
                 ...emailSuppressionConfigFromEnv(),
-                writeRetry: { retryCount: 3, initialRetryDelayMs: 0 },
+                writeRetry: { budgetMs: 50, initialDelayMs: 0 },
             })
             await hub.postgres.end()
 
@@ -1162,7 +1162,7 @@ describe('EmailSuppressionService', () => {
             return result.rows.length > 0
         }
 
-        const noWaitRetry = { writeRetry: { retryCount: 3, initialRetryDelayMs: 0 } }
+        const noWaitRetry = { writeRetry: { budgetMs: 50, initialDelayMs: 0 } }
 
         it.each(REFUSED_WRITES.slice(0, 4))(
             'retries a %s write through a dropped connection, and the caller that takes the error owns its retry',

@@ -1,7 +1,6 @@
 import { Counter } from 'prom-client'
 
 import { buildIntegerMatcher } from '~/common/config/matchers'
-import { retryOnDependencyUnavailableError } from '~/common/kafka/error-handling'
 import { DependencyUnavailableError } from '~/common/utils/db/error'
 import { PostgresRouter, PostgresUse } from '~/common/utils/db/postgres'
 import { LazyLoader } from '~/common/utils/lazy-loader'
@@ -83,8 +82,7 @@ export type EmailSuppressionConfig = {
     transientBounceThreshold: number
     globalHardBounceEnforce?: boolean
     softBounceEventTimeTeams?: string
-    // Defaults to 5 tries over about 15 seconds.
-    writeRetry?: { retryCount: number; initialRetryDelayMs: number }
+    writeRetry?: { budgetMs: number; initialDelayMs: number }
 }
 
 // Test helper — production paths take config from `CdpConfig`; tests that still mutate process.env
@@ -170,7 +168,7 @@ export class EmailSuppressionService {
     private readonly threshold: number
     private readonly globalHardBounceEnforce: boolean
     private readonly stampsSoftBounceWithEventTime: ValueMatcher<number>
-    private readonly writeRetry: EmailSuppressionConfig['writeRetry']
+    private readonly writeRetry: NonNullable<EmailSuppressionConfig['writeRetry']>
     private writesUnavailable = false
     // A key's active suppression, or false when it has none.
     private readonly lazyLoader: LazyLoader<SuppressionEntry | false>
@@ -182,7 +180,7 @@ export class EmailSuppressionService {
         this.threshold = config.transientBounceThreshold
         this.globalHardBounceEnforce = config.globalHardBounceEnforce ?? false
         this.stampsSoftBounceWithEventTime = buildIntegerMatcher(config.softBounceEventTimeTeams, true)
-        this.writeRetry = config.writeRetry
+        this.writeRetry = config.writeRetry ?? { budgetMs: 15_000, initialDelayMs: 1_000 }
         this.lazyLoader = new LazyLoader<SuppressionEntry | false>({
             name: 'email_suppression',
             loader: async (keys) => await this.loadSuppressed(keys),
@@ -390,21 +388,28 @@ export class EmailSuppressionService {
     }
 
     // A dropped bounce or complaint never comes back, so a brief outage must not drop it. A caller that takes the
-    // error owns the retry. After one write runs out of retries, writes get one try each until one lands, so a long
-    // outage holds the shared SES feedback consumer once instead of once per notification.
+    // error owns the retry. Retries start only inside the time budget, so they add at most that budget and one try. After one write runs out of budget, writes get one try each until one lands, so a long outage holds the
+    // shared SES feedback consumer once instead of once per notification.
     private async retryBeforeDropping<T>(throwOnFailure: boolean, write: () => Promise<T>): Promise<T> {
-        try {
-            const result =
-                throwOnFailure || this.writesUnavailable
-                    ? await write()
-                    : await retryOnDependencyUnavailableError(write, this.writeRetry)
-            this.writesUnavailable = false
-            return result
-        } catch (error) {
-            if (!throwOnFailure && error instanceof DependencyUnavailableError) {
-                this.writesUnavailable = true
+        const retries = !throwOnFailure && !this.writesUnavailable
+        const deadline = Date.now() + this.writeRetry.budgetMs
+        let delayMs = this.writeRetry.initialDelayMs
+        for (;;) {
+            try {
+                const result = await write()
+                this.writesUnavailable = false
+                return result
+            } catch (error) {
+                const transient = error instanceof DependencyUnavailableError
+                const remainingMs = deadline - Date.now()
+                if (!retries || !transient || remainingMs <= 0) {
+                    this.writesUnavailable ||= !throwOnFailure && transient
+                    throw error
+                }
+                logger.warn('[EmailSuppression] Retrying a suppression write after a dropped connection', { delayMs })
+                await new Promise((resolve) => setTimeout(resolve, Math.min(delayMs, remainingMs)))
+                delayMs *= 2
             }
-            throw error
         }
     }
 
