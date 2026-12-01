@@ -5259,6 +5259,8 @@ describe('Cyclotron V2', () => {
                 [id],
             ]
 
+            type Interrupt = 'pg_terminate_backend' | 'pg_cancel_backend'
+
             async function interruptReleaseWrite(
                 release: () => Promise<void>,
                 {
@@ -5268,7 +5270,7 @@ describe('Cyclotron V2', () => {
                     beforeRetry = (holder) => holder.query('ROLLBACK'),
                 }: {
                     lock: [string, unknown[]]
-                    interrupt?: 'pg_terminate_backend' | 'pg_cancel_backend'
+                    interrupt?: Interrupt | Interrupt[]
                     interrupts?: number
                     beforeRetry?: (holder: PoolClient) => Promise<unknown>
                 }
@@ -5291,7 +5293,9 @@ describe('Cyclotron V2', () => {
                     for (let i = 0; i < interrupts; i++) {
                         let pid: number | undefined
                         await waitForExpect(async () => expect((pid = await waitingWrite())).toBeDefined(), 2000, 10)
-                        await assertPool.query(`SELECT ${interrupt}($1)`, [pid])
+                        await assertPool.query(`SELECT ${Array.isArray(interrupt) ? interrupt[i] : interrupt}($1)`, [
+                            pid,
+                        ])
                         await waitForExpect(async () => expect(await waitingWrite()).not.toBe(pid), 2000, 10)
                     }
                     await beforeRetry(holder)
@@ -5530,6 +5534,12 @@ describe('Cyclotron V2', () => {
                     1,
                 ],
                 [
+                    'a retry for a team on the retry-until-limit list has its statement canceled after the write lost its connection',
+                    ['pg_terminate_backend', 'pg_cancel_backend'] as Interrupt[],
+                    { releaseWriteRetry: true, releaseWriteRetryUntilLimitTeams: '1' },
+                    2,
+                ],
+                [
                     'the write outlived the heartbeat limit',
                     'pg_terminate_backend' as const,
                     { releaseWriteRetry: true, releaseWriteHeartbeatLimitMs: -1 },
@@ -5653,17 +5663,18 @@ describe('Cyclotron V2', () => {
                 let pastTheLimitMs = 0
                 const clock = jest.spyOn(Date, 'now').mockImplementation(() => realNow() + pastTheLimitMs)
                 stops.push(() => Promise.resolve(clock.mockRestore()))
+                let jumpPastTheLimit: NodeJS.Timeout | undefined
                 const duringSecondBackoff = setInterval(() => {
                     if (proxy.refusedConnections >= 2) {
                         clearInterval(duringSecondBackoff)
-                        setTimeout(() => {
+                        jumpPastTheLimit = setTimeout(() => {
                             fullBackoff.mockRestore()
                             proxy.recover()
                             pastTheLimitMs = 1_000
                         }, 100)
                     }
                 }, 5)
-                stops.push(() => Promise.resolve(clearInterval(duringSecondBackoff)))
+                stops.push(() => Promise.resolve([clearInterval(duringSecondBackoff), clearTimeout(jumpPastTheLimit)]))
 
                 await expect(job.ack()).rejects.toThrow('reached the heartbeat limit before it started')
                 clock.mockRestore()
