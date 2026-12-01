@@ -3776,6 +3776,8 @@ class TestTaskAPI(BaseTaskAPITest):
         [
             # a live implementation claims the report's one slot, and the message says it is live
             ("created_never_run", [], False, status.HTTP_429_TOO_MANY_REQUESTS, "already in progress"),
+            # a first run that never started stops holding the slot once its grace period ends
+            ("created_never_run_past_grace", [], False, status.HTTP_201_CREATED, None, timedelta(minutes=3)),
             (
                 "run_in_progress",
                 [("in_progress", None)],
@@ -3808,12 +3810,13 @@ class TestTaskAPI(BaseTaskAPITest):
         ]
     )
     def test_second_implementation_task_per_report_gated_on_prior_state(
-        self, _name, run_specs, prior_deleted, expected_status, expected_detail
+        self, _name, run_specs, prior_deleted, expected_status, expected_detail, prior_age=timedelta(0)
     ):
         from products.signals.backend.models import SignalReport
 
         report = SignalReport.objects.create(team=self.team)
-        self._create_implementation_task_with_runs(report, run_specs, deleted=prior_deleted)
+        prior = self._create_implementation_task_with_runs(report, run_specs, deleted=prior_deleted)
+        Task.objects.filter(id=prior.id).update(created_at=django_timezone.now() - prior_age)
 
         response = self._post_signal_report_task(report.id, "implementation")
 
