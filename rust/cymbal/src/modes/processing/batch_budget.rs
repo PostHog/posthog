@@ -5,11 +5,9 @@
 //! counts the events that get an issue after the budget ran out.
 //!
 //! In `shadow` mode the budget only measures, on every batch. In `enforce` mode it applies to
-//! main-lane batches only. At the deadline, every event that has not taken its Linking connection
-//! is given back as `retry` / `deadline_exceeded`, and Node sends it to the overflow lane.
-//! Resolution and Grouping only read or write cache rows, so they are cut part way. An event that
-//! holds its Linking connection runs to the end, because the create path produces to Kafka before
-//! it commits.
+//! main-lane batches only: at the deadline, every event that has not taken its Linking connection
+//! is given back as `retry` / `deadline_exceeded`. An event that holds its connection runs to the
+//! end, because the create path produces to Kafka before it commits.
 
 use std::{
     future::Future,
@@ -97,7 +95,6 @@ impl BatchBudget {
     where
         Fut: Future<Output = Result<Batch<Result<O, EventError>>, UnhandledError>>,
     {
-        // A batch with no live event has nothing to shed, which is every batch of a hot team.
         let shed_deadline = self
             .shed_deadline()
             .filter(|_| batch.inner_ref().iter().any(Result::is_ok));
@@ -233,8 +230,6 @@ mod tests {
         assert!(!budget.ran_out_at(start + BUDGET * 100));
     }
 
-    // Tokio's paused clock moves straight to the next timer, so a stage that never finishes meets
-    // the deadline at once.
     #[tokio::test(start_paused = true)]
     async fn an_enforcing_main_lane_budget_sheds_the_events_a_cut_stage_held() {
         let earlier = EventError::EmptyExceptionList(Uuid::nil());

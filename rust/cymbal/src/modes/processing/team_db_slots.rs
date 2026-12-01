@@ -7,12 +7,11 @@
 //! In `shadow` mode the count is only measured. A team whose count goes over its limit is marked hot
 //! for a short window, and the events that arrive for it in that window are counted.
 //!
-//! In `enforce` mode a team holds at most its limit of slots for requests that name their lane. A
-//! main-lane call over the limit is refused, so Node sends its event to the overflow lane, and a
-//! hot team's main-lane events are given back before any work starts. An overflow-lane call over
-//! the limit waits for a slot, because the overflow lane has nowhere else to send the event. The
-//! wait ends before the consumer's Cymbal timeout, and an event still waiting then is given back
-//! too, so that the request returns before the consumer resends each of its events alone.
+//! In `enforce` mode, for requests that name their lane, a main-lane call over the limit is refused
+//! and a hot team's main-lane events are given back before any work starts. An overflow-lane call
+//! has nowhere else to send its event, so it waits, until `CYMBAL_TEAM_DB_SLOTS_OVERFLOW_WAIT_MS`
+//! after its batch started. Keep that below the consumer's Cymbal timeout, or the consumer resends
+//! each event of a timed-out request alone.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -218,7 +217,6 @@ impl TeamDbSlots {
         }
     }
 
-    /// The slot wait deadline of a batch that starts now.
     pub fn slot_wait_deadline(&self) -> Instant {
         now() + self.overflow_wait
     }
@@ -370,9 +368,8 @@ impl TeamDbSlots {
     fn lock(&self, now: Instant) -> MutexGuard<'_, State> {
         let mut state = self.state.lock().expect("team db slots mutex poisoned");
         if now.saturating_duration_since(state.last_sweep) >= SWEEP_INTERVAL {
-            // Each guard and each waiter holds a clone of its team's slots, so slots with one owner
-            // have nothing in flight. Removing slots that a guard still holds would start a second
-            // count and a second set of permits for the same team.
+            // Each guard and waiter clones its team's slots, so a sole owner means nothing is in
+            // flight. Dropping held slots would start a second count and permit set for the team.
             state.teams.retain(|_, usage| {
                 Arc::strong_count(&usage.slots) > 1
                     || usage.hot_until.is_some_and(|until| until > now)
@@ -511,12 +508,15 @@ mod tests {
         drop(held);
         let held = waiting.await.unwrap();
 
-        let expired = tokio::time::timeout(
-            2 * OVERFLOW_WAIT,
-            slots.acquire(1, overflow, Some(slots.slot_wait_deadline())),
-        )
-        .await
-        .expect("an overflow call waited past its deadline");
+        let mut expiring = Box::pin(slots.acquire(1, overflow, Some(slots.slot_wait_deadline())));
+        tokio::time::advance(OVERFLOW_WAIT - Duration::from_millis(1)).await;
+        assert!(
+            futures::poll!(&mut expiring).is_pending(),
+            "an overflow call was shed before its deadline"
+        );
+        let expired = tokio::time::timeout(OVERFLOW_WAIT, expiring)
+            .await
+            .expect("an overflow call waited past its deadline");
         assert!(
             matches!(
                 expired,

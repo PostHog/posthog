@@ -241,9 +241,8 @@ pub struct ProcessingConfig {
     #[envconfig(from = "CYMBAL_TEAM_HOT_WINDOW_SECS", default = "10")]
     pub team_hot_window_secs: u64,
 
-    // How long after its batch starts an overflow-lane call can wait for a team slot. Keep it
-    // below the consumer's Cymbal timeout: a request that times out there is resent one event at
-    // a time, and each of those can wait again.
+    // How long after its batch starts an overflow-lane call can wait for a team slot. Keep it below
+    // the consumer's Cymbal timeout, or a timed-out request comes back as one request per event.
     #[envconfig(from = "CYMBAL_TEAM_DB_SLOTS_OVERFLOW_WAIT_MS", default = "30000")]
     pub team_db_slots_overflow_wait_ms: u64,
 

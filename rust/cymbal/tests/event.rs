@@ -961,9 +961,8 @@ async fn an_event_holding_its_connection_at_the_deadline_still_links(db: PgPool)
         }
         tokio::task::yield_now().await;
     }
-    // The loop only exits once the insert waits, which is after the budget started, so a full
-    // budget from here is past the deadline. That the deadline passes while the event holds its
-    // connection is the behaviour under test.
+    // The insert waits only after the budget started, so a full budget from here passes the
+    // deadline while the event holds its connection.
     tokio::time::sleep(BUDGET).await;
     locker.commit().await.unwrap();
 

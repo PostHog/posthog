@@ -152,9 +152,8 @@ async fn resolve_via_id_cache(
     let key = (input.team_id(), fingerprint.clone());
 
     let issue_id: Uuid = loop {
-        // `try_get_with` only returns the cached value (`Uuid`), so we stash the freshly
-        // resolved Issue in a slot when we run the loader ourselves. That lets us reuse it
-        // below and skip a redundant `Issue::load` on the cache-miss path.
+        // `try_get_with` returns only the cached `Uuid`, so the loader we run keeps its Issue here
+        // and the cache-miss path skips a second `Issue::load`.
         let own_load = Arc::new(Mutex::new(OwnLoad::NotRun));
         let slot = own_load.clone();
         let app_ctx = ctx.app_context.clone();
@@ -176,12 +175,10 @@ async fn resolve_via_id_cache(
             OwnLoad::NotRun,
         );
         match (loaded, own) {
-            // If we ran the loader, the just-resolved Issue is current — return it directly.
             (Ok(_), OwnLoad::Resolved(issue)) => return Ok(issue),
             (Ok(id), _) => break id,
-            // Another request's loader was shed under that request's limits. A new round elects a
-            // loader again, so an overflow call does not inherit a main-lane shed, which Node
-            // sends to the DLQ. The cache keeps no error, so every round waits on a real load.
+            // Another request's loader was shed under its own limits. Loading again keeps an
+            // overflow call from inheriting a main-lane shed, which Node sends to the DLQ.
             (Err(err), OwnLoad::NotRun) if matches!(*err, UnhandledError::Shed { .. }) => continue,
             (Err(err), _) => return Err(UnhandledError::from_shared(err)),
         }

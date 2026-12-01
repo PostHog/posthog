@@ -395,9 +395,9 @@ async fn run_pipeline(
                 .iter()
                 .filter(|item| matches!(item, ProcessOutcome::Dropped(_)))
                 .count();
-            let failed_event_count = failure.as_ref().map_or(0, |(count, _)| *count);
+            let unprocessed_event_count = failure.as_ref().map_or(0, |(count, _)| *count);
             let output_event_count =
-                batch_event_count.saturating_sub(suppressed_event_count + failed_event_count);
+                batch_event_count.saturating_sub(suppressed_event_count + unprocessed_event_count);
 
             metrics::counter!(
                 PROCESS_REQUESTS_TOTAL,
@@ -409,22 +409,26 @@ async fn run_pipeline(
 
             // A `retry` is handed back to the caller on purpose, such as an event shed in a flood,
             // so only a `fail` is reported as an error.
-            let first_fail = batch.inner_ref().iter().find_map(|outcome| match outcome {
-                ProcessOutcome::Failed { message, .. } => Some(message.clone()),
-                _ => None,
-            });
-            if let Some(first_error) = first_fail {
+            let fails: Vec<&String> = batch
+                .inner_ref()
+                .iter()
+                .filter_map(|outcome| match outcome {
+                    ProcessOutcome::Failed { message, .. } => Some(message),
+                    _ => None,
+                })
+                .collect();
+            if let Some(first_error) = fails.first() {
                 error!(
                     request_id = %request_id,
                     error = %first_error,
                     duration_ms,
                     batch_event_count,
-                    failed_event_count,
+                    failed_event_count = fails.len(),
                     team_count,
                     "Completed /process request with failed events"
                 );
                 common_posthog::capture_exception(
-                    Arc::new(UnhandledError::Other(first_error)),
+                    Arc::new(UnhandledError::Other(first_error.to_string())),
                     capture_context,
                 );
             } else if is_slow {
