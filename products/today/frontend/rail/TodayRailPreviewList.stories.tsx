@@ -18,7 +18,6 @@ const meta: Meta<typeof TodayRailPreviewList> = {
     parameters: { testOptions: { snapshotBrowsers: [] } },
     args: {
         pane: 'analytics',
-        title: 'Analytics',
         pins: [{ name: 'Activation funnel', href: '/insights/activation', icon: <IconGraph /> }],
         recents: [{ name: 'Weekly notes', href: '/notebooks/weekly', icon: <IconNotebook /> }],
         onAction: () => {},
@@ -53,4 +52,4 @@ export const Empty: Story = { args: { pins: [], recents: [] } }
 
 export const Loading: Story = { args: { pins: [], recents: [], loading: true } }
 
-export const Failed: Story = { args: { title: 'Chats', pins: [], recents: [], failed: true } }
+export const Failed: Story = { args: { pane: 'spaces', pins: [], recents: [], failed: true } }
