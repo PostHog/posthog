@@ -76,7 +76,7 @@ def test_replay_passes_a_superset_and_lists_its_extras(tmp_path: Path) -> None:
 
 
 def test_fixture_cases_never_run_less_than_the_old_planner() -> None:
-    cases = [Case(path) for path in sorted(CASES.glob("*.json"))]
+    cases = [Case(path) for path in sorted(CASES.rglob("*.json"))]
     report = Replay(CONFIG, Candidate(DEFAULT_CANDIDATE)).run(cases)
     problems = [
         (case["id"], run["stage"], run["full_pass"], run.get("error") or run.get("missing"))
@@ -85,3 +85,22 @@ def test_fixture_cases_never_run_less_than_the_old_planner() -> None:
         if not run["clean"]
     ]
     assert problems == []
+
+
+@pytest.mark.parametrize(
+    "accepted,clean",
+    [(["llm_analytics:*"], False), (["llm_analytics:*", "django:core:*", "django:temporal:*"], True)],
+    ids=["other-missing-items-still-fail", "every-missing-item-accepted"],
+)
+def test_replay_accepts_only_the_missing_items_a_case_lists(tmp_path: Path, accepted: list[str], clean: bool) -> None:
+    case = json.loads((CASES / "model_file.json").read_text())
+    case["old"]["ready"] = {"units": ["llm_analytics"], "suites": {"django": {"core": "full", "temporal": "full"}}}
+    case["accepted_missing"] = {"ready": dict.fromkeys(accepted, "a deliberate change")}
+    cases = tmp_path / "cases"
+    cases.mkdir()
+    (cases / "model_file.json").write_text(json.dumps(case))
+    report = Replay(CONFIG, stub_candidate(tmp_path, {})).run([Case(cases / "model_file.json")])
+    run = next(run for run in report["cases"][0]["runs"] if run.get("compared"))
+    assert report["clean"] is clean
+    assert set(run["accepted"]) == set(accepted)
+    assert not set(run["missing"]) & set(accepted)

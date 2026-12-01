@@ -8,6 +8,9 @@ Each case holds a diff, the facts of the run, the evidence files, and what the o
 ran per stage. The replay plans the case for every stage and both full-pass values, expands each plan into
 executed (target, variant, file) items, and compares it with the old side where the case records one.
 A missing old item is a divergence. An extra item is listed for a reason, and does not fail the replay.
+A case may accept a missing item as a deliberate change under `accepted_missing`, keyed by stage and item, with
+the reason. The report lists every accepted item with its reason, and an accepted item that the candidate runs
+again is listed as stale.
 
 Tiers: `original` cases come from a run whose old side turbo-discover.js reproduced, `rebuilt` cases from a run
 it did not, and `simulated` cases are written by hand from reading turbo-discover.js. Only `original` cases count
@@ -103,6 +106,7 @@ class Case:
             raise ValueError(f"{path.name}: tier {self.tier!r} is not one of {', '.join(TIERS)}")
         self.facts: dict[str, Any] = self.data["facts"]
         self.old: dict[str, Any] = self.data.get("old", {})
+        self.accepted: dict[str, dict[str, str]] = self.data.get("accepted_missing", {})
 
     def materialize(self, workdir: Path, config_path: Path, unit_glob: str) -> None:
         """Writes the case as a small repo: the config, one directory per unit, the evidence and the diff."""
@@ -169,58 +173,90 @@ class Replay:
         if not recorded:
             return {**run, "clean": True, "compared": False}
         comparison = Comparison.of(ExecutedSet.from_old(case.old[stage]), ExecutedSet.from_plan(plan))
+        accepted = case.accepted.get(stage, {})
+        missing = [item for item in comparison.missing if item not in accepted]
         return {
             **run,
-            "clean": not comparison.missing,
+            "clean": not missing,
             "compared": True,
-            "missing": list(comparison.missing),
+            "missing": missing,
+            "accepted": {item: why for item, why in sorted(accepted.items()) if item in comparison.missing},
+            "stale_accepted": sorted(item for item in accepted if item not in comparison.missing),
             "extras": list(comparison.extras),
         }
 
     def run(self, cases: list[Case]) -> dict[str, Any]:
         results = [self.run_case(case) for case in cases]
-        by_tier = {tier: [result for result in results if result["tier"] == tier] for tier in TIERS}
         return {
             "cases": results,
             "summary": {
-                tier: {"cases": len(found), "clean": sum(result["clean"] for result in found)}
-                for tier, found in by_tier.items()
+                tier: self._summarize([result for result in results if result["tier"] == tier]) for tier in TIERS
             },
             "clean": all(result["clean"] for result in results),
         }
 
+    def _summarize(self, results: list[dict[str, Any]]) -> dict[str, int]:
+        compared = [run for result in results for run in result["runs"] if run.get("compared")]
+        return {
+            "cases": len(results),
+            "clean": sum(result["clean"] for result in results),
+            "compared_runs": len(compared),
+            "missing": sum(len(run["missing"]) for run in compared),
+            "accepted": sum(len(run["accepted"]) for run in compared),
+            "extras": sum(len(run["extras"]) for run in compared),
+        }
+
 
 class ReportPrinter:
+    """Prints one section per tier, so the switch gate's `original` cases never mix with rule coverage."""
+
     def __init__(self, report: dict[str, Any]) -> None:
         self.report = report
 
     def lines(self) -> list[str]:
         lines: list[str] = []
-        for case in self.report["cases"]:
-            for stage in case["unknown_old_stages"]:
-                lines.append(f"{case['id']}: the old side names stage {stage!r}, which the config lacks")
-            for run in case["runs"]:
-                where = f"{case['id']} @ {run['stage']} full_pass={str(run['full_pass']).lower()}"
-                if "error" in run:
-                    lines.append(f"{where}: no plan: {run['error']}")
-                    continue
-                for item in run.get("missing", []):
-                    lines.append(f"{where}: MISSING {item}")
-                if run.get("extras"):
-                    lines.append(f"{where}: {len(run['extras'])} extra items")
-        for tier, counts in self.report["summary"].items():
-            lines.append(f"{tier}: {counts['clean']}/{counts['cases']} cases clean")
+        for tier in TIERS:
+            counts = self.report["summary"][tier]
+            gate = " (switch gate)" if tier == "original" else ""
+            lines.append(
+                f"{tier}{gate}: {counts['clean']}/{counts['cases']} cases clean, {counts['compared_runs']} compared runs, "
+                f"{counts['missing']} missing items, {counts['accepted']} accepted, {counts['extras']} extra items"
+            )
+            for case in self.report["cases"]:
+                if case["tier"] == tier:
+                    lines.extend(f"  {line}" for line in self._case_lines(case))
+        return lines
+
+    def _case_lines(self, case: dict[str, Any]) -> list[str]:
+        lines = [
+            f"{case['id']}: the old side names stage {stage!r}, which the config lacks"
+            for stage in case["unknown_old_stages"]
+        ]
+        for run in case["runs"]:
+            where = f"{case['id']} @ {run['stage']} full_pass={str(run['full_pass']).lower()}"
+            if "error" in run:
+                lines.append(f"{where}: no plan: {run['error']}")
+                continue
+            lines.extend(f"{where}: MISSING {item}" for item in run.get("missing", []))
+            lines.extend(f"{where}: ACCEPTED {item}: {why}" for item, why in run.get("accepted", {}).items())
+            lines.extend(
+                f"{where}: STALE ACCEPTED {item}: the candidate runs it now" for item in run.get("stale_accepted", [])
+            )
+            if run.get("extras"):
+                lines.append(f"{where}: {len(run['extras'])} extra items")
         return lines
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--config", type=Path, required=True, help="the policy file the candidate plans with")
-    parser.add_argument("--cases", type=Path, required=True, help="a directory of case JSON files")
+    parser.add_argument(
+        "--cases", type=Path, required=True, help="a directory of case JSON files, searched recursively"
+    )
     parser.add_argument("--out", type=Path, help="write the full report as JSON")
     parser.add_argument("--candidate", nargs="+", help="the planner command (default: tools/postmono/run.py)")
     args = parser.parse_args()
-    cases = [Case(path) for path in sorted(args.cases.glob("*.json"))]
+    cases = [Case(path) for path in sorted(args.cases.rglob("*.json"))]
     report = Replay(args.config, Candidate(args.candidate or DEFAULT_CANDIDATE)).run(cases)
     if args.out:
         args.out.write_text(json.dumps(report, indent=2) + "\n")
