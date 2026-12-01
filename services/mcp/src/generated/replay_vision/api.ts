@@ -2275,12 +2275,6 @@ export const VisionScannersScoutsCreateBody = () => zod
                     .describe(
                         "Report actions this scout may start per rolling 24 hours, across all its runs. Defaults to 3. Only the person the scout's runs act as can raise it. A project admin can lower it."
                     ),
-                combine_messages: zod
-                    .boolean()
-                    .nullish()
-                    .describe(
-                        "Whether a run's messages to the same Slack channel or member go out as one post, up to five messages a post. Null uses the default, which is on. Each message still counts toward `max_messages_per_day`."
-                    ),
                 lifecycle_locked: zod
                     .boolean()
                     .optional()
