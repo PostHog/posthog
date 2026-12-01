@@ -9617,8 +9617,6 @@ export interface SlackScoutChatApi {
      * @maxLength 200
      */
     display_name?: string
-    /** The form's dry-run choice. False asks the chat to create the scout as a dry run. */
-    emit?: boolean
     /**
      * The schedule picked in the form, as a five-field cron expression. Null for the daily default.
      * @maxLength 100

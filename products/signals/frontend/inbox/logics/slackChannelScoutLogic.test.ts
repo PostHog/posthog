@@ -94,7 +94,6 @@ describe('slackChannelScoutLogic', () => {
         logic.actions.setSlackScoutValues({
             channel_ids: ['C01', 'C02'],
             steer: '  Billing questions  ',
-            emit: false,
             run_cron_schedule: '0 9 * * 1-5',
         })
 
@@ -109,7 +108,6 @@ describe('slackChannelScoutLogic', () => {
                     source_id: 'source-a',
                     channel_ids: ['C01', 'C02'],
                     steer: 'Billing questions',
-                    emit: false,
                     run_cron_schedule: '0 9 * * 1-5',
                 },
             },

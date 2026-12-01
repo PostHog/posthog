@@ -3348,9 +3348,6 @@ const scoutSlackChannelCreate = (): ToolBase<
         if (params.run_cron_schedule !== undefined) {
             body['run_cron_schedule'] = params.run_cron_schedule
         }
-        if (params.emit !== undefined) {
-            body['emit'] = params.emit
-        }
         const result = await context.api.request<Schemas.SlackChannelScoutCreateResponse>({
             method: 'POST',
             path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/slack_channel_scouts/`,

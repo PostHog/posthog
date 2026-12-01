@@ -21,11 +21,6 @@
             "maxLength": 200,
             "type": "string"
         },
-        "emit": {
-            "default": true,
-            "description": "Whether the scout files reports in the inbox. False is a dry run: it runs and logs only.",
-            "type": "boolean"
-        },
         "instructions": {
             "description": "Optional drafted instructions, in markdown, that replace the default 'What to look for' and 'Each run' sections of the scout. Write what to look for in the messages, how to group them, and when to file a report. Do not list the channel tables: the scout text always lists them, and always keeps the rule against copying Slack user ids, names, or emails into a report. Blank uses the default sections.",
             "maxLength": 20000,
