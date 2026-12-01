@@ -29,7 +29,6 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.bigquery.b
     BIGQUERY_NO_CREDENTIALS_ERROR,
     BIGQUERY_ON_DEMAND_RATIO_EXCEEDED_ERROR,
     BIGQUERY_OWNERSHIP_UNVERIFIED_ERROR_PREFIX,
-    BIGQUERY_PROJECT_NOT_FOUND_ERROR,
     BIGQUERY_READ_TIMEOUT_ERROR,
     BIGQUERY_RESOURCES_EXCEEDED_ERROR,
     BIGQUERY_SERVICE_ACCOUNT_NOT_FOUND_ERROR,
@@ -66,6 +65,16 @@ _MISSING_KEY_FILE_ERROR = "Upload a Google Cloud service account JSON key file."
 _INCOMPLETE_KEY_FILE_ERROR = (
     "That file is not a complete Google Cloud service account key. Upload the JSON key file "
     "exactly as you downloaded it, then try again."
+)
+
+# Shared between the "Not found: Project" (query-job path) and "Make sure it references valid GCP
+# project" (direct REST get_table path) keys below, which both name the same condition: the
+# configured GCP project doesn't exist. One constant keeps the two messages changing together.
+_BIGQUERY_PROJECT_NOT_FOUND_ERROR = (
+    "BigQuery couldn't find the Google Cloud project this source references. It may have been "
+    "deleted, or the Project ID in your service account key file (or the configured dataset "
+    "project) may be incorrect. Verify the project exists in Google Cloud and correct the project "
+    "details in your source configuration, then reconnect the source."
 )
 
 
@@ -447,6 +456,15 @@ class BigQuerySource(SQLSource[BigQuerySourceConfig]):
             # carrying this exact wording (so the create/validate path shows it instead of the raw
             # 404). Match it here too so the discovery activity treats it as non-retryable.
             BIGQUERY_DATASET_NOT_FOUND_ERROR: BIGQUERY_DATASET_NOT_FOUND_ERROR,
+            # Raised as a `NotFound` from `_wait_for_job` (`job.result()` in `bigquery.py`) when the
+            # project a query job runs against doesn't exist in BigQuery, e.g. "Not found: Project
+            # <id>; reason: notFound, message: Not found: Project <id>". This is the query-job-path
+            # twin of "Make sure it references valid GCP project" (the direct REST `get_table` 404):
+            # a wrong or deleted project id in the service account key file or the dataset-project
+            # override. This is a deterministic config error, so the same project reference fails
+            # identically on every retry. Matched on the stable "Not found: Project" wording rather
+            # than the volatile project id.
+            "Not found: Project": _BIGQUERY_PROJECT_NOT_FOUND_ERROR,
             # `bq_client.get_table(...)` in `_build_source_response` (see `bigquery.py`) issues a
             # direct REST GET rather than a query job, so a dataset deleted or renamed after schema
             # discovery surfaces as "GET .../tables/<table>?prettyPrint=false: Not found: Dataset
@@ -496,13 +514,8 @@ class BigQuerySource(SQLSource[BigQuerySourceConfig]):
             # project that hasn't been deleted.", which the table/dataset "Not found" keys don't cover, so
             # it slips through and retries forever. Retrying can't conjure a missing project; the user
             # must fix the project reference. Matched on the stable guidance wording rather than the
-            # volatile project id that appears earlier in the message. The connection check's
-            # `list_tables` call raises the same `NotFound`, which `classify_bigquery_validation_error`
-            # maps to the shared `BIGQUERY_PROJECT_NOT_FOUND_ERROR` constant; this sync-path entry
-            # appends a reconnect step, which the validation wizard (no established source yet)
-            # doesn't need.
-            "Make sure it references valid GCP project": BIGQUERY_PROJECT_NOT_FOUND_ERROR
-            + " Then reconnect the source.",
+            # volatile project id that appears earlier in the message.
+            "Make sure it references valid GCP project": _BIGQUERY_PROJECT_NOT_FOUND_ERROR,
             # Raised as a 403 Forbidden by `bq_client.get_table(...)` in `_build_source_response` (and
             # other direct REST calls) when the GCP project the source runs against has been deleted,
             # e.g. "... Project #898288516447 has been deleted.". Unlike the "Make sure it references
