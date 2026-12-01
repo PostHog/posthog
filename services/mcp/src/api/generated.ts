@@ -19326,6 +19326,11 @@ export namespace Schemas {
          */
       readonly next_research_at: string | null;
       /**
+         * How many research runs in a row failed, when they push next_research_at back. From the second failed run, each failure doubles the gap to the next scheduled run, up to 28 days. A completed run ends the backoff. Null when the schedule is not backing off.
+         * @nullable
+         */
+      readonly research_backoff_failed_runs: number | null;
+      /**
          * Why the best model of the newest completed training run did not go live, for example a failed fit or a failed scorability check. Set only while the pipeline is bootstrapping with no champion.
          * @nullable
          */
