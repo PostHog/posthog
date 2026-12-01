@@ -42,6 +42,7 @@ from posthog.models import Team, User
 from posthog.models.activity_logging.activity_log import Detail, log_activity
 from posthog.models.tagged_item_registry import content_type_for
 from posthog.models.utils import UUIDT
+from posthog.permissions import request_subject
 from posthog.settings import EE_AVAILABLE
 from posthog.taxonomy.definition_listing import (
     DEFINITION_LIST_STATEMENT_TIMEOUT_MS,
@@ -79,6 +80,9 @@ from posthog.taxonomy.taxonomy import (
 )
 from posthog.utils import relative_date_parse
 
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.event_definitions.backend.facade.api import get_definition_metadata, lock_definition_for_delete
 from products.event_definitions.backend.models import EventProperty, PropertyDefinition, PropertyDefinitionMetadata
 from products.event_definitions.backend.models.property_definition import effective_project_id_expr
@@ -1128,7 +1132,11 @@ class PropertyDefinitionViewSet(
         # Session users carry no scopes, so the query:read scope in dangerously_get_required_scopes misses them, and
         # AccessControlPermission checks only the property_definition resource. A member denied query access
         # must not read captured values here either. The list still loads, without the examples.
-        if not self.user_access_control.check_access_level_for_resource("query", "viewer"):
+        if not authorization.check(
+            resource=Resource(type=ResourceType.QUERY, project_id=self.team.pk),
+            action=Action.VIEW,
+            subject=request_subject(self.request),
+        ):
             return None
         # Hidden and restricted properties keep their values out of the list.
         restricted = self._get_restricted_property_names("event")
