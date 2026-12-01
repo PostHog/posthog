@@ -18,22 +18,22 @@ class TestAIGatewayConsole(BaseTest):
         self.client.force_login(self.user)
 
     def test_the_team_page_links_to_the_wallet_tool(self) -> None:
-        content = self.client.get(f"/admin/console/teams/{self.team.pk}/").content.decode()
+        content = self.client.get(f"/admin/console/projects/{self.team.pk}/").content.decode()
 
-        assert f"/admin/console/teams/{self.team.pk}/tools/ai-gateway-wallet/" in content
+        assert f"/admin/console/projects/{self.team.pk}/tools/ai-gateway-wallet/" in content
 
     @patch("products.ai_gateway.backend.facade.api.add_team_credit")
     def test_a_double_submitted_credit_form_reuses_its_idempotency_key(self, add_credit: MagicMock) -> None:
         add_credit.return_value = TeamCreditAdded(
             entry_id="entry-1", amount_usd="25", balance_usd="25", duplicate=False
         )
-        form = self.client.get(f"/admin/console/teams/{self.team.pk}/ai-gateway/add-credit/").content.decode()
+        form = self.client.get(f"/admin/console/projects/{self.team.pk}/ai-gateway/add-credit/").content.decode()
         nonce = re.search(r'name="form_nonce" value="([^"]+)"', form)
         assert nonce is not None
 
         for _ in range(2):
             self.client.post(
-                f"/admin/console/teams/{self.team.pk}/ai-gateway/add-credit/",
+                f"/admin/console/projects/{self.team.pk}/ai-gateway/add-credit/",
                 {"amount_usd": "25", "reason": "Outage goodwill", "form_nonce": nonce.group(1)},
             )
 
@@ -72,7 +72,7 @@ class TestAIGatewayConsole(BaseTest):
         ) as get_wallet:
             response = self.client.get(f"/admin/posthog/team/{self.team.pk}/ai-gateway-wallet/", follow=True)
 
-        assert response.redirect_chain == [(f"/admin/console/teams/{self.team.pk}/tools/ai-gateway-wallet/", 302)]
+        assert response.redirect_chain == [(f"/admin/console/projects/{self.team.pk}/tools/ai-gateway-wallet/", 302)]
         get_wallet.assert_called_once_with(self.team.pk)
         content = response.content.decode()
         for text in expected:
@@ -84,7 +84,7 @@ class TestAIGatewayConsole(BaseTest):
     )
     def test_a_failed_operation_shows_the_form_again_with_what_staff_typed(self, _add_credit: MagicMock) -> None:
         response = self.client.post(
-            f"/admin/console/teams/{self.team.pk}/ai-gateway/add-credit/",
+            f"/admin/console/projects/{self.team.pk}/ai-gateway/add-credit/",
             {"amount_usd": "25", "reason": "Outage goodwill"},
         )
 

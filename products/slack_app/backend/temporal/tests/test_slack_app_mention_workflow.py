@@ -93,12 +93,8 @@ class _Recorder:
         self.thread_messages: dict[str, list[SlackThreadMessage]] = {}
         # ts -> cascade mode; missing means "auto" with a fixed repository.
         self.cascade_modes: dict[str, Literal["auto", "no_repo", "agent_needed"]] = {}
-        # ts whose `agent_needed` cascade outcome already judged the ask to need code.
-        self.cascade_classified: set[str] = set()
         # ts per personal-GitHub gate call, in execution order.
         self.github_gate_calls: list[str] = []
-        # event text per needs-repo classifier call, in execution order.
-        self.needs_repo_calls: list[str] = []
         # ts -> gate the create-task fake blocks on, to hold a message mid-processing.
         self.create_gates: dict[str, asyncio.Event] = {}
         self.create_reached: dict[str, asyncio.Event] = {}
@@ -215,17 +211,7 @@ def _fake_activities(rec: _Recorder) -> list:
             mode=mode,
             repository=repository,
             reason="test",
-            needs_repo_classified=inputs.event["ts"] in rec.cascade_classified,
         )
-
-    @activity.defn(name="classify_posthog_code_task_needs_repo_activity")
-    async def needs_repo(
-        event_text: str,
-        thread_messages: list[SlackThreadMessage],
-        inputs: PostHogCodeSlackMentionWorkflowInputs | None = None,
-    ) -> bool:
-        rec.needs_repo_calls.append(event_text)
-        return True
 
     @activity.defn(name="discover_posthog_code_repository_via_agent_activity")
     async def discover(
@@ -353,7 +339,6 @@ def _fake_activities(rec: _Recorder) -> list:
         forward,
         collect,
         cascade,
-        needs_repo,
         discover,
         post_picker,
         block_github,
@@ -619,7 +604,6 @@ async def test_mention_resolving_no_repo_creates_a_task_without_the_github_gate(
 
     assert rec.created == [("1.1", None)]
     assert rec.github_gate_calls == []
-    assert rec.needs_repo_calls == []
 
 
 @pytest.mark.asyncio
@@ -703,12 +687,9 @@ async def test_a_connect_offer_holds_the_task_until_the_tool_is_connected_or_the
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("cascade_classified", [True, False])
-async def test_usage_limited_discovery_ends_without_a_picker_or_a_task(cascade_classified: bool):
+async def test_usage_limited_discovery_ends_without_a_picker_or_a_task():
     rec = _Recorder()
     rec.cascade_modes["1.1"] = "agent_needed"
-    if cascade_classified:
-        rec.cascade_classified.add("1.1")
     rec.discover_usage_limited = True
 
     async with _Harness(rec) as h:
@@ -718,8 +699,6 @@ async def test_usage_limited_discovery_ends_without_a_picker_or_a_task(cascade_c
     assert not rec.picker_posted.is_set()
     assert rec.created == []
     assert rec.internal_errors == []
-    # A cascade that already asked whether the ask needs code is not asked again.
-    assert rec.needs_repo_calls == ([] if cascade_classified else ["fix the bug"])
 
 
 @pytest.mark.asyncio

@@ -9,7 +9,6 @@ import { objectClean } from 'lib/utils/objects'
 import { retryImport } from 'lib/utils/retryImport'
 import { BillingUsageInteractionProps } from 'scenes/billing/types'
 import type { ExperimentWizardStepNavigation } from 'scenes/experiments/ExperimentWizard/experimentWizardLogic'
-import type { ExposureSource } from 'scenes/experiments/exposureContract'
 import { SURVEY_CREATED_SOURCE } from 'scenes/surveys/constants'
 import { userLogic } from 'scenes/userLogic'
 
@@ -66,6 +65,7 @@ import {
 } from '~/types'
 
 import { getExperimentStatus } from 'products/experiments/frontend/experimentStatus'
+import type { ExposureSource } from 'products/experiments/frontend/exposureContract'
 import { SharedMetric } from 'products/experiments/frontend/scenes/sharedMetricLogic'
 
 import type { ExperimentMetricUnion } from '../../queries/schema/schema-general'

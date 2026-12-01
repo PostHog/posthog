@@ -18,6 +18,7 @@ use super::exec::{
     build_record_globals, execute_log_transformation, globals, project_globals, resolve_inputs,
     sanitize_log_message, InputsError, TransformStatus,
 };
+use super::filter::LogFilterResult;
 use super::functions::{HogFunction, HogFunctionSource};
 use super::monitoring::{HogFunctionMonitoring, LogEntry};
 
@@ -90,6 +91,7 @@ pub struct FunctionAggregates {
     pub failed: u64,
     pub dropped: u64,
     pub budget_skipped: u64,
+    pub filtered: u64,
     pub total_duration_ms: f64,
     pub error_logs: Vec<LogEntry>,
 }
@@ -162,6 +164,13 @@ struct RecordContext<'a> {
 }
 
 impl RecordContext<'_> {
+    fn budget_exhausted(&self) -> bool {
+        self.run
+            .batch_budget
+            .is_some_and(|b| b.exhausted(self.run.team_id))
+            || self.result.vm_ms >= self.run.config.message_budget_ms
+    }
+
     fn add_vm_ms(&mut self, ms: f64) {
         self.result.vm_ms += ms;
         if let Some(budget) = self.run.batch_budget {
@@ -252,7 +261,43 @@ impl RecordContext<'_> {
     fn transform_record(&mut self, record: &mut LogRecord) -> bool {
         let mut record_globals = build_record_globals(record);
         for (index, function) in self.run.functions.iter().enumerate() {
-            aggregates_for(&mut self.result.aggregates, &function.id);
+            // One record can run several functions, so the budget is rechecked between them, not only per record.
+            if index > 0 && self.budget_exhausted() {
+                attributes_mut(record).assign(
+                    ATTR_TRANSFORMATIONS_SKIPPED.to_string(),
+                    AvroValue::String(encode_log_attribute_value("budget")),
+                );
+                record_counter("budget_skipped");
+                for skipped in &self.run.functions[index..] {
+                    aggregates_for(&mut self.result.aggregates, &skipped.id).budget_skipped += 1;
+                }
+                break;
+            }
+            // Filters read sender-controlled content, so matching counts toward the budgets like VM time.
+            let started = (self.run.clock)();
+            let filter_result = function.filter.evaluate(record);
+            let filter_ms = ((self.run.clock)() - started).max(0.0);
+            self.add_vm_ms(filter_ms);
+            let agg = aggregates_for(&mut self.result.aggregates, &function.id);
+            agg.total_duration_ms += filter_ms;
+            match filter_result {
+                LogFilterResult::Match => {}
+                LogFilterResult::Skip => {
+                    agg.filtered += 1;
+                    record_counter("filtered");
+                    continue;
+                }
+                LogFilterResult::Invalid => {
+                    // A scrub must not silently stop running, so a broken filter fails like a broken function.
+                    self.fail(record, function);
+                    self.capture_error_logs(
+                        function,
+                        Vec::new(),
+                        "Filters could not be evaluated; the function did not run.",
+                    );
+                    continue;
+                }
+            }
             if index > 0 {
                 record_globals = build_record_globals(record);
             }
@@ -418,6 +463,7 @@ impl LogsTransformerService {
                 (agg.failed, "failure", "failed"),
                 (agg.dropped, "other", "dropped"),
                 (agg.budget_skipped, "other", "budget_skipped"),
+                (agg.filtered, "other", "filtered"),
             ] {
                 if count > 0 {
                     self.monitoring.queue_app_metric(

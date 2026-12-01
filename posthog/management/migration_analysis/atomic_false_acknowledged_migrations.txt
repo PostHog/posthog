@@ -78,3 +78,7 @@ cohorts.0024_backfill_cohort_condition_type
 # failed run resumes safely and re-running changes nothing already repaired.
 conversations.0091_reconcile_signing_secrets
 ai_observability.0089_remove_tagger_state
+# Copies each scanner's sweep columns into its sweep-state row, one batch per transaction so the
+# scanner row locks are held briefly. Each batch is an upsert from the scanner row, which stays the
+# source of truth, so a re-run after a partial failure copies every scanner's current values again.
+replay_vision.0161_backfill_replayscannersweepstate
