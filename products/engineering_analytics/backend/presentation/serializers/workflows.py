@@ -580,8 +580,9 @@ class TimeToGreenBucketSerializer(DataclassSerializer):
             },
             "p50_seconds": {
                 "help_text": "Median wall-clock seconds from a PR push round's first run start until every "
-                "workflow on that head SHA first completed benign, over rounds started in this bucket "
-                "(merge-queue gates and partially-attributed fork rounds excluded). Null when the bucket had "
+                "workflow on that head SHA first completed as success or neutral, over rounds started in this "
+                "bucket (merge-queue gates and partially-attributed fork rounds excluded). A skipped run, or one "
+                "that finishes in seconds without failing, sets neither end. Null when the bucket had "
                 "no fully green round (a gap, not instant CI).",
                 "allow_null": True,
             },
