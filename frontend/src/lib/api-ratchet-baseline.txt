@@ -27,7 +27,6 @@ batchExportRuns projects/{}/batch_exports/{}/runs
 batchExports projects/{}/batch_exports
 cohorts projects/{}/cohorts
 cohortsAddPersonsToStatic projects/{}/cohorts/{}/add_persons_to_static_cohort
-cohortsCalculationHistory projects/{}/cohorts/{}/calculation_history
 cohortsDetail projects/{}/cohorts/{}
 cohortsDetailPersons projects/{}/cohorts/{}/persons
 cohortsRemovePersonFromStatic projects/{}/cohorts/{}/remove_person_from_static_cohort

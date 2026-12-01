@@ -5,6 +5,7 @@ from typing import Any
 from uuid import uuid4
 
 import unittest
+import time_machine
 from posthog.test.base import APIBaseTest
 from unittest.mock import patch
 
@@ -660,6 +661,27 @@ class TestFileSystemViewSetLogging(APIBaseTest):
         assert response.json()["combined_recents"] == []
         assert response.json()["latest_agent_access_at"] is None
         assert FileSystemAgentViewLog.objects.for_team(self.team.id).get(user=self.user).ref == str(flag.id)
+
+    @parameterized.expand([("test",), ("control",), (False,)])
+    def test_agent_frequency_is_gated_and_preview_matches_both_variants(self, variant: str | bool) -> None:
+        flag, detail_url = _create_feature_flag_case(self)
+        moment = now()
+        with patch(
+            "posthog.api.file_system.file_system_logging.posthoganalytics.get_feature_flag",
+            side_effect=lambda key, *args, **kwargs: True if key == AGENT_RECENTS_RECORDING_FLAG else variant,
+        ):
+            for day in (1, 0):
+                with time_machine.travel(moment - timedelta(days=day), tick=False):
+                    assert self.client.get(detail_url, HTTP_X_POSTHOG_CLIENT="mcp").status_code == 200
+            frequent = self.client.get(f"/api/projects/{self.team.id}/file_system/frequent/")
+            preview = self.client.get(f"/api/projects/{self.team.id}/file_system/agent_recents_preview/")
+
+        assert frequent.status_code == preview.status_code == 200
+        data = preview.json()
+        assert data["frequent"] == []
+        assert [row["ref"] for row in data["combined_frequent"]] == [str(flag.id)]
+        assert frequent.json() == (data["combined_frequent"] if variant == "test" else data["frequent"])
+        assert not FileSystemViewLog.objects.filter(team=self.team, user=self.user).exists()
 
 
 class TestFileSystemLogViewEndpoint(APIBaseTest):

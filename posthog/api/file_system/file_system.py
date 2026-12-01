@@ -365,7 +365,8 @@ class UnfiledFilesQuerySerializer(serializers.Serializer):
 class FileSystemAgentRecentsPreviewSerializer(serializers.Serializer):
     browser_recents = FileSystemSerializer(many=True, help_text="Recent items from recorded browser views.")
     combined_recents = FileSystemSerializer(many=True, help_text="Recent items from recorded browser and agent views.")
-    frequent = FileSystemSerializer(many=True, help_text="Frequent browser items used by both variants.")
+    frequent = FileSystemSerializer(many=True, help_text="Frequent browser items for the control variant.")
+    combined_frequent = FileSystemSerializer(many=True, help_text="Frequent items from browser and agent use days.")
     latest_agent_access_at = serializers.DateTimeField(
         allow_null=True, help_text="Latest recorded agent access for the current user and project, if one exists."
     )
@@ -1073,6 +1074,11 @@ class FileSystemViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
     )
     @action(methods=["GET"], detail=False, pagination_class=None)
     def frequent(self, request: Request, **kwargs: object) -> Response:
+        return self._list_frequent(
+            request, include_agent=agent_recents_variant(cast(User, request.user), self.team.id) == "test"
+        )
+
+    def _list_frequent(self, request: Request, *, include_agent: bool) -> Response:
         queryset = FileSystem.objects.filter(surface_q(self.file_system_surface), team_id=self.team.id)
         queryset = self._filter_by_access_control(queryset)
         items = get_recent_file_system_items(
@@ -1083,6 +1089,7 @@ class FileSystemViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             exclude_types=[*RETIRED_FILE_SYSTEM_TYPES, *UNFILED_FILE_SYSTEM_TYPES, "folder", "task"],
             file_system_queryset=queryset,
             frequent_on=timezone.now().astimezone(ZoneInfo(self.team.timezone or "UTC")).date(),
+            include_agent=include_agent,
         )
         return Response(self.get_serializer(items, many=True).data)
 
@@ -1107,7 +1114,8 @@ class FileSystemViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
                 "combined_recents": self._list_recents(
                     request, descending=True, include_agent=True, limit_override=20
                 ).data["results"],
-                "frequent": self.frequent(request).data,
+                "frequent": self._list_frequent(request, include_agent=False).data,
+                "combined_frequent": self._list_frequent(request, include_agent=True).data,
                 "latest_agent_access_at": latest_access,
                 "captured_at": timezone.now(),
             }

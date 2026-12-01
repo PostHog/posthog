@@ -59292,8 +59292,10 @@ export namespace Schemas {
       browser_recents: FileSystem[];
       /** Recent items from recorded browser and agent views. */
       combined_recents: FileSystem[];
-      /** Frequent browser items used by both variants. */
+      /** Frequent browser items for the control variant. */
       frequent: FileSystem[];
+      /** Frequent items from browser and agent use days. */
+      combined_frequent: FileSystem[];
       /**
          * Latest recorded agent access for the current user and project, if one exists.
          * @nullable

@@ -1,14 +1,14 @@
 from __future__ import annotations
 
 import heapq
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Iterable, Iterator, Sequence
 from dataclasses import is_dataclass
 from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Optional, cast
 from zoneinfo import ZoneInfo
 
 from django.contrib.postgres.fields import ArrayField
-from django.db import IntegrityError, models, transaction
+from django.db import IntegrityError, connections, models, router, transaction
 from django.db.models import Exists, OuterRef, Q, QuerySet
 from django.db.models.signals import post_delete
 from django.dispatch import receiver
@@ -20,6 +20,7 @@ from posthog.models.file_system.file_system_representation import FileSystemRepr
 from posthog.models.scoping.root_mixin import TeamScopedRootMixin
 from posthog.models.team import Team
 from posthog.models.utils import UUIDModel
+from posthog.uuidt import uuid7
 
 if TYPE_CHECKING:
     from posthog.models.user import User
@@ -28,7 +29,7 @@ VIEW_DAYS_KEPT = 35
 FRECENCY_HALF_LIFE_DAYS = 14
 
 
-def view_days_score(view_days: Sequence[date], today: date) -> float:
+def view_days_score(view_days: Collection[date], today: date) -> float:
     return sum(
         0.5 ** ((today - day).days / FRECENCY_HALF_LIFE_DAYS)
         for day in set(view_days)
@@ -66,6 +67,7 @@ class FileSystemAgentViewLog(UUIDModel, TeamScopedRootMixin):
     ref = models.CharField(max_length=200)
     viewed_at = models.DateTimeField(default=timezone.now)
     surface = models.CharField(max_length=100, default=DEFAULT_SURFACE)
+    view_days = ArrayField(models.DateField(), null=True, blank=True)
 
     class Meta:
         indexes = [models.Index(fields=["team", "user", "-viewed_at"], name="posthog_fsavl_recent_views")]
@@ -75,7 +77,7 @@ class FileSystemAgentViewLog(UUIDModel, TeamScopedRootMixin):
 
 
 @receiver(post_delete, sender=FileSystem)
-def _drop_view_logs_when_file_deleted(sender, instance: FileSystem, **kwargs) -> None:
+def _drop_view_logs_when_file_deleted(sender: type[FileSystem], instance: FileSystem, **kwargs: object) -> None:
     # When a file (not a folder or shortcut) is removed, drop the matching view logs so
     # the Recents sidebar can't surface a dead reference. Shortcuts share (type, ref) with
     # their canonical file, so we only act when the canonical row is gone.
@@ -94,6 +96,45 @@ def _drop_view_logs_when_file_deleted(sender, instance: FileSystem, **kwargs) ->
     FileSystemAgentViewLog.objects.for_team(instance.team_id).filter(
         surface=surface, team_id=instance.team_id, type=instance.type, ref=instance.ref
     ).delete()
+
+
+def log_agent_file_system_view(
+    *, user_id: int, team_id: int, file_type: str, ref: str, surface: str, viewed_at: datetime | None = None
+) -> None:
+    database = connections[router.db_for_write(FileSystemAgentViewLog)]
+    table = database.ops.quote_name(FileSystemAgentViewLog._meta.db_table)
+    team_table = database.ops.quote_name(Team._meta.db_table)
+    sql = f"""
+        INSERT INTO {table} AS stored (id, team_id, user_id, type, ref, viewed_at, surface, view_days)
+        SELECT %(id)s, team.id, %(user_id)s, %(type)s, %(ref)s, %(viewed_at)s, %(surface)s,
+               ARRAY[(%(viewed_at)s AT TIME ZONE COALESCE(NULLIF(team.timezone, ''), 'UTC'))::date]
+        FROM {team_table} AS requested
+        JOIN {team_table} AS team ON team.id = COALESCE(requested.parent_team_id, requested.id)
+        WHERE requested.id = %(team_id)s
+        ON CONFLICT (team_id, user_id, type, ref) DO UPDATE SET
+            viewed_at = GREATEST(stored.viewed_at, EXCLUDED.viewed_at),
+            surface = CASE WHEN EXCLUDED.viewed_at >= stored.viewed_at THEN EXCLUDED.surface ELSE stored.surface END,
+            view_days = ARRAY(
+                SELECT DISTINCT day
+                FROM unnest(COALESCE(stored.view_days, ARRAY[]::date[]) || EXCLUDED.view_days) AS day
+                WHERE day > GREATEST(EXCLUDED.view_days[1], stored.view_days[cardinality(stored.view_days)]) - %(days_kept)s
+                ORDER BY day
+            )
+    """
+    with database.cursor() as cursor:
+        cursor.execute(
+            sql,
+            {
+                "id": uuid7(),
+                "team_id": team_id,
+                "user_id": user_id,
+                "type": file_type,
+                "ref": ref,
+                "viewed_at": viewed_at or timezone.now(),
+                "surface": surface,
+                "days_kept": VIEW_DAYS_KEPT,
+            },
+        )
 
 
 def log_file_system_view(
@@ -178,6 +219,30 @@ def recent_view_logs(
     return queryset
 
 
+ViewDayRow = tuple[str, str, datetime, list[date] | None]
+
+
+def _merge_view_day_rows(records: Iterable[ViewDayRow]) -> Iterator[ViewDayRow]:
+    merged: dict[tuple[str, str], tuple[datetime, set[date]]] = {}
+    for row_type, ref, viewed_at, days in records:
+        key = (row_type, ref)
+        latest, known_days = merged.get(key, (viewed_at, set()))
+        known_days.update(days or [])
+        merged[key] = (max(latest, viewed_at), known_days)
+    for (row_type, ref), (viewed_at, merged_days) in merged.items():
+        yield row_type, ref, viewed_at, list(merged_days)
+
+
+def _rank_frequent_rows(records: Iterable[ViewDayRow], today: date, limit: int) -> list[tuple[str, str, datetime]]:
+    candidates = (
+        (row_type, ref, viewed_at, view_days_score(days, today))
+        for row_type, ref, viewed_at, known_days in records
+        if len(days := {day for day in known_days or [] if 0 <= (today - day).days < VIEW_DAYS_KEPT}) >= 2
+    )
+    ranked = heapq.nlargest(limit, candidates, key=lambda row: (row[3], row[2], row[0], row[1]))
+    return [(row_type, ref, viewed_at) for row_type, ref, viewed_at, _ in ranked]
+
+
 def get_recent_file_system_items(
     *,
     team_id: int,
@@ -218,17 +283,24 @@ def get_recent_file_system_items(
         descending=descending,
     ).filter(Exists(entries))
     if frequent_on is not None:
-        candidates = (
-            (row_type, row_ref, viewed_at, view_days_score(view_days or [], frequent_on))
-            for row_type, row_ref, viewed_at, view_days in log_queryset.filter(
-                viewed_at__gte=timezone.now() - timedelta(days=VIEW_DAYS_KEPT)
-            )
-            .values_list("type", "ref", "viewed_at", "view_days")
-            .iterator()
-            if len({day for day in view_days or [] if 0 <= (frequent_on - day).days < VIEW_DAYS_KEPT}) >= 2
+        since = timezone.now() - timedelta(days=VIEW_DAYS_KEPT)
+        frequent_logs = (
+            log_queryset.filter(viewed_at__gte=since).order_by().values_list("type", "ref", "viewed_at", "view_days")
         )
-        ranked = heapq.nlargest(limit or 20, candidates, key=lambda row: (row[3], row[2], row[0], row[1]))
-        log_rows = [(row_type, row_ref, viewed_at) for row_type, row_ref, viewed_at, _ in ranked]
+        if include_agent:
+            agent_frequent_logs = (
+                FileSystemAgentViewLog.objects.for_team(team_id)
+                .filter(team_id=team_id, user_id=user_id, surface=surface, viewed_at__gte=since)
+                .filter(Exists(entries))
+                .exclude(type__in=exclude_types or [])
+                .order_by()
+                .values_list("type", "ref", "viewed_at", "view_days")
+            )
+            frequent_logs = frequent_logs.union(agent_frequent_logs, all=True)
+        records = frequent_logs.iterator()
+        log_rows = _rank_frequent_rows(
+            _merge_view_day_rows(records) if include_agent else records, frequent_on, limit or 20
+        )
     else:
         if limit is not None:
             log_queryset = log_queryset[:limit]

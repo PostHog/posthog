@@ -8,7 +8,6 @@ from uuid import UUID
 from django.conf import settings
 from django.db.models import Q
 from django.http import HttpRequest
-from django.utils import timezone
 
 import posthoganalytics
 from rest_framework.request import Request
@@ -18,7 +17,7 @@ from posthog.models.activity_logging.model_activity import is_impersonated_sessi
 from posthog.models.activity_logging.utils import ACTIVITY_LOG_CLIENT_HEADER
 from posthog.models.file_system.file_system import FileSystem
 from posthog.models.file_system.file_system_view_log import (
-    FileSystemAgentViewLog,
+    log_agent_file_system_view,
     log_file_system_view,
     resolve_representation,
 )
@@ -48,18 +47,6 @@ def _agent_recents_flag(user: User, team_id: int, key: str) -> str | bool | None
 
 def agent_recents_variant(user: User, team_id: int) -> str | bool | None:
     return _agent_recents_flag(user, team_id, AGENT_RECENTS_FLAG)
-
-
-def _record_agent_access(
-    user: User, team_id: int, file_type: str, ref: str, surface: str, viewed_at: datetime | None = None
-) -> None:
-    FileSystemAgentViewLog.objects.for_team(team_id).update_or_create(
-        team_id=team_id,
-        user_id=user.id,
-        type=file_type,
-        ref=ref,
-        defaults={"viewed_at": viewed_at or timezone.now(), "surface": surface},
-    )
 
 
 def log_api_agent_file_system_response(
@@ -105,7 +92,9 @@ def log_api_agent_file_system_response(
         .first()
     )
     if entry is not None:
-        _record_agent_access(user, team_id, entry.type, str(entry.ref), entry.surface or "web")
+        log_agent_file_system_view(
+            user_id=user.id, team_id=team_id, file_type=entry.type, ref=str(entry.ref), surface=entry.surface or "web"
+        )
 
 
 def _has_session_cookie(request: RequestLike) -> bool:
@@ -149,8 +138,13 @@ def log_api_file_system_view(
             or _agent_recents_flag(user, resolved_team_id, AGENT_RECENTS_RECORDING_FLAG) is not True
         ):
             return
-        _record_agent_access(
-            user, resolved_team_id, representation.type, str(representation.ref), representation.surface, viewed_at
+        log_agent_file_system_view(
+            user_id=user.id,
+            team_id=resolved_team_id,
+            file_type=representation.type,
+            ref=str(representation.ref),
+            surface=representation.surface,
+            viewed_at=viewed_at,
         )
         return
 

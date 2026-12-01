@@ -5544,8 +5544,10 @@ export interface FileSystemAgentRecentsPreviewApi {
     browser_recents: FileSystemApi[]
     /** Recent items from recorded browser and agent views. */
     combined_recents: FileSystemApi[]
-    /** Frequent browser items used by both variants. */
+    /** Frequent browser items for the control variant. */
     frequent: FileSystemApi[]
+    /** Frequent items from browser and agent use days. */
+    combined_frequent: FileSystemApi[]
     /**
      * Latest recorded agent access for the current user and project, if one exists.
      * @nullable
