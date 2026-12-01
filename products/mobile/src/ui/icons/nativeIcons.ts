@@ -1,6 +1,10 @@
 export const nativeIcons = {
     home: require('./native/home.png'),
     inbox: require('./native/inbox.png'),
+    inboxUnread: {
+        light: require('./native/inbox-unread-light.png'),
+        dark: require('./native/inbox-unread-dark.png'),
+    },
     chats: require('./native/chats.png'),
     views: require('./native/views.png'),
     errors: require('./native/errors.png'),

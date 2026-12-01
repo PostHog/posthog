@@ -35,7 +35,7 @@ from posthog.slack.formatting import escape_slack_mrkdwn
 from posthog.templatetags.posthog_assets import absolute_asset_url
 from posthog.user_permissions import UserPermissions
 
-from products.slack_app.backend.analytics import capture_slack_event
+from products.slack_app.backend.analytics import capture_setting_changed, capture_slack_event
 from products.slack_app.backend.feature_flags import (
     is_slack_app_byos_enabled,
     is_slack_app_link_search_scopes_enabled,
@@ -1843,18 +1843,42 @@ def handle_ai_preferences_block_action(payload: dict, action: dict) -> HttpRespo
         if picked in ThreadJoinMode.values and _resolve_home_user(integration, slack_user_id) is not None:
             set_thread_join_mode(integration.integration_id, slack_user_id, ThreadJoinMode(picked))
             capture_slack_event(integration, "slack app thread join mode set", slack_user_id=slack_user_id, mode=picked)
+            capture_setting_changed(
+                integration,
+                slack_user_id=slack_user_id,
+                scope="personal",
+                setting="thread_join",
+                source="home",
+                value=picked,
+            )
         republish()
         return HttpResponse(status=200)
 
     if action_id == ACTION_SET_UNTAGGED_FOLLOWUP_MODE:
         if (mode := _picked_untagged_mode(action)) is not None:
             set_untagged_followup_mode(integration.integration_id, slack_user_id, mode)
+            capture_setting_changed(
+                integration,
+                slack_user_id=slack_user_id,
+                scope="personal",
+                setting="untagged_replies",
+                source="home",
+                value=mode.value,
+            )
         republish()
         return HttpResponse(status=200)
 
     if action_id == ACTION_SET_UNTAGGED_QUESTION_MODE:
         if (mode := _picked_untagged_mode(action)) is not None:
             set_untagged_question_mode(integration.integration_id, slack_user_id, mode)
+            capture_setting_changed(
+                integration,
+                slack_user_id=slack_user_id,
+                scope="personal",
+                setting="untagged_questions",
+                source="home",
+                value=mode.value,
+            )
         republish()
         return HttpResponse(status=200)
 
@@ -1907,6 +1931,14 @@ def handle_ai_preferences_block_action(payload: dict, action: dict) -> HttpRespo
         picked = (action.get("selected_option") or {}).get("value")
         if picked in ChannelWelcomeMode.values:
             set_channel_welcome_mode(integration.integration_id, ChannelWelcomeMode(picked))
+            capture_setting_changed(
+                integration,
+                slack_user_id=slack_user_id,
+                scope="workspace",
+                setting="channel_welcome",
+                source="home",
+                value=picked,
+            )
         republish()
         return HttpResponse(status=200)
 

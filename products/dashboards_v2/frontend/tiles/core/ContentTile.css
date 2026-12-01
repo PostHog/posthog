@@ -23,15 +23,15 @@
 
     /* Without an outline the tile is hard to find while editing, so it shows one on hover. */
     .TileGrid--editable .TileGrid__tile:hover > &,
-    .TileGrid--editable .TileGrid__tile:hover > .TileContextMenu__trigger > & {
+    .TileGrid--editable .TileGrid__tile:hover > .ActionContextMenu__trigger > & {
         box-shadow: 0 0 0 1px var(--color-border-primary);
     }
 }
 
 .dash-ContentTile__float-toolbar {
     position: absolute;
-    top: 4px;
-    right: 4px;
+    top: 0.75rem;
+    right: 0.75rem;
     z-index: 1;
 }
 

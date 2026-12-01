@@ -479,6 +479,7 @@ class QueryBatchInput:
     cache_only: bool = False
     max_data_points: int | None = None
     tile: str | None = None
+    properties: list[dict[str, Any]] | None = None
 
 
 @frozen

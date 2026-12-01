@@ -146,10 +146,12 @@ export function buildApplyUrlStatePayload({
     }
 }
 
-const SHELL_LIST_PATH = new RegExp(`^(${urls.aiObservabilityTraces()}|${urls.aiObservabilitySessions()}(/[^/]+)?)/?$`)
+const SHELL_LIST_PATH = new RegExp(
+    `^(${urls.aiObservabilityTraces()}|${urls.aiObservabilityUsers()}|${urls.aiObservabilitySessions()}(/[^/]+)?)/?$`
+)
 
-// Under the navigation flag the traces list, the sessions list and the session page keep their own filters, dates and
-// search in the URL, and two writers would fight over them.
+// Under the navigation flag the traces list, the people list, the sessions list and the session page keep their own
+// filters, dates and search in the URL, and two writers would fight over them.
 export function shellListOwnsUrl(featureFlags: FeatureFlagsSet): boolean {
     return (
         !!featureFlags[FEATURE_FLAGS.AI_OBSERVABILITY_NAV_REDESIGN] &&
@@ -157,8 +159,12 @@ export function shellListOwnsUrl(featureFlags: FeatureFlagsSet): boolean {
     )
 }
 
-// Home and the errors list keep their own dates in the URL under the navigation flag too.
-const SHELL_BODY_PATHS: ReadonlySet<string> = new Set([urls.aiObservabilityDashboard(), urls.aiObservabilityErrors()])
+// Home and the diagnostics lists keep their own dates in the URL under the navigation flag too.
+const SHELL_BODY_PATHS: ReadonlySet<string> = new Set([
+    urls.aiObservabilityDashboard(),
+    urls.aiObservabilityErrors(),
+    urls.aiObservabilityTools(),
+])
 
 function shellBodyOwnsUrl(featureFlags: FeatureFlagsSet): boolean {
     return (
@@ -808,9 +814,9 @@ export const aiObservabilitySharedLogic = kea<aiObservabilitySharedLogicType>([
                 }
                 applyNonDashboard(searchParams)
             },
-            [urls.aiObservabilityUsers()]: (_, searchParams) => applyNonDashboard(searchParams),
+            [urls.aiObservabilityUsers()]: (_, searchParams) => applyShellBody(searchParams),
             [urls.aiObservabilityErrors()]: (_, searchParams) => applyShellBody(searchParams),
-            [urls.aiObservabilityTools()]: (_, searchParams) => applyNonDashboard(searchParams),
+            [urls.aiObservabilityTools()]: (_, searchParams) => applyShellBody(searchParams),
             [urls.aiObservabilitySentiment()]: (_, searchParams) => applyNonDashboard(searchParams),
             [urls.aiObservabilitySessions()]: (_, searchParams) => applyShellBody(searchParams),
             '/ai-observability/sessions/:id': (_, searchParams) => applyShellBody(searchParams),
