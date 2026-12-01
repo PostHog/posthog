@@ -183,16 +183,12 @@ describe('scrubUrlForLogs', () => {
             'https://example.com/?a=phs_fake1&b=pha_fake2&c=phr_fake3&d=phh_fake4&e=phe_fake5',
             'https://example.com/?a=[REDACTED]&b=[REDACTED]&c=[REDACTED]&d=[REDACTED]&e=[REDACTED]',
         ],
-        ['bearer', 'https://example.com/?h=Bearer%20fake.jwt-token-0123456789', 'https://example.com/?h=[REDACTED]'],
-        ['bearer_with_space', 'Bearer fake.jwt-token-0123456789 sent', '[REDACTED] sent'],
-        [
-            'bearer_lowercase',
-            'https://example.com/?h=bearer%20fake.jwt-token-0123456789',
-            'https://example.com/?h=[REDACTED]',
-        ],
+        ['bearer', 'https://example.com/?h=Bearer%20fake.jwt-token', 'https://example.com/?h=[REDACTED]'],
+        ['bearer_with_space', 'Bearer fake.jwt-token sent', '[REDACTED] sent'],
+        ['bearer_lowercase', 'https://example.com/?h=bearer%20fake.jwt-token', 'https://example.com/?h=[REDACTED]'],
         [
             'bearer_encoded_token',
-            'https://example.com/?h=Bearer%20fake%2Ejwt%2Dtoken%2D0123&x=1',
+            'https://example.com/?h=Bearer%20fake%2Ejwt%2Dtoken&x=1',
             'https://example.com/?h=[REDACTED]&x=1',
         ],
         [
@@ -206,7 +202,7 @@ describe('scrubUrlForLogs', () => {
             'https://example.com/keys/[REDACTED]/x',
         ],
         ['encoded_token_body', 'https://example.com/?a=phx_fake%31secret&b=1', 'https://example.com/?a=[REDACTED]&b=1'],
-        ['bearer_with_slash', 'Bearer fake/token+0123456789= sent', '[REDACTED] sent'],
+        ['bearer_with_slash', 'Bearer fake/token+x= sent', '[REDACTED] sent'],
         [
             'anthropic_and_openai_keys',
             'https://example.com/?a=sk-ant-fake_key-1&b=sk-fakeFakeFakeFake1234',
@@ -264,6 +260,16 @@ describe('scrubUrlForLogs', () => {
             'redirect to https://example.com/cb#access_token=fake&state=s&next=https://u:pw@example.com/x done',
             'redirect to https://example.com/cb#access_token=[REDACTED]&state=s&next=https://example.com/x done',
         ],
+        [
+            'hash_router_query',
+            'open https://example.com/#/reset?token=fake&step=2 now',
+            'open https://example.com/#/reset?token=[REDACTED]&step=2 now',
+        ],
+        [
+            'bearer_in_url_without_digit',
+            'GET https://example.com/?h=Bearer%20onlyletterstoken done',
+            'GET https://example.com/?h=[REDACTED] done',
+        ],
         ['backslash_user_info', 'GET https:\\\\user:pw@example.com/a failed', 'GET https:\\\\example.com/a failed'],
         ['tab_in_scheme_user_info', 'GET ht\ttps://user:pw@example.com/a failed', 'GET ht\ttps://example.com/a failed'],
     ])('scrubLogText %s', (_name, text, expected) => {
@@ -297,6 +303,7 @@ describe('scrubUrlForLogs', () => {
         ],
         ['url_then_punctuation', 'Read the docs (see https://posthog.com/docs/cdp).'],
         ['fragment_then_fields', 'Read (https://example.com/help#setup),status=failed'],
+        ['file_url_in_fragment', 'See https://example.com/ci#file:///build@cache/report.log for details'],
         ['non_url_schemes', 'mailto:someone@example.com and file:///build@cache/report.log'],
         ['unicode_and_emoji', '🦔 café 日本語 https://example.com/日本?q=café'],
         ['empty', ''],

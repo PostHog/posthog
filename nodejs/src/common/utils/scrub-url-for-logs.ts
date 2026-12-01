@@ -60,12 +60,14 @@ const BEARER_TOKEN = new RegExp(
     'g'
 )
 
-// A token needs a digit and 16 characters, so prose such as "the Bearer header" stays readable.
-// The match takes the whole run of token characters, which keeps the scan linear.
-const redactSecretShapes = (text: string): string =>
+const looksLikeToken = (token: string): boolean => token.length >= 16 && /[0-9]/.test(token)
+
+const redactSecretShapes = (text: string, isToken: (token: string) => boolean): string =>
     text
         .replace(SECRET_SHAPES, REDACTED)
-        .replace(BEARER_TOKEN, (match, token: string) => (token.length >= 16 && /[0-9]/.test(token) ? REDACTED : match))
+        .replace(BEARER_TOKEN, (match, token: string) => (isToken(token) ? REDACTED : match))
+
+const anyToken = (): boolean => true
 
 const asText = (value: unknown): string => {
     if (value === null || value === undefined) {
@@ -156,27 +158,30 @@ const redactParam = (param: string): string => {
 
 const redactParams = (params: string): string => params.split('&').map(redactParam).join('&')
 
-const NESTED_USER_INFO = /([/\\]{2})[^/\\?#@]*@/g
+const NESTED_USER_INFO = /([A-Za-z][A-Za-z0-9+.-]*:[/\\]{2})[^/\\?#@]*@/g
+
+const redactFragment = (fragment: string): string =>
+    fragment.replace(NESTED_USER_INFO, '$1').split('?').map(redactParams).join('?')
 
 const scrubUrl = (value: unknown, keepFragment: boolean): string => {
     const withoutUserInfo = clearParsedUserInfo(stripUserInfo(asText(value)))
     const hash = withoutUserInfo.indexOf('#')
     const beforeFragment = hash < 0 ? withoutUserInfo : withoutUserInfo.slice(0, hash)
-    const fragment =
-        keepFragment && hash >= 0
-            ? `#${redactParams(withoutUserInfo.slice(hash + 1).replace(NESTED_USER_INFO, '$1'))}`
-            : ''
+    const fragment = keepFragment && hash >= 0 ? `#${redactFragment(withoutUserInfo.slice(hash + 1))}` : ''
     const queryStart = beforeFragment.indexOf('?')
     const head = queryStart < 0 ? beforeFragment : beforeFragment.slice(0, queryStart)
     const query = queryStart < 0 ? '' : `?${redactParams(beforeFragment.slice(queryStart + 1))}`
-    return redactSecretShapes(`${head}${query}${fragment}`)
+    return redactSecretShapes(`${head}${query}${fragment}`, anyToken)
 }
 
 export const scrubUrlForLogs = (value: unknown): string => scrubUrl(value, false)
 
 const URL_IN_TEXT = /\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}[^\s'"<>`]+/g
 
-// A URL inside a sentence keeps its fragment, because the match runs to the next space and the
-// fragment can hold the rest of the line. Credential parameters in the fragment are still redacted.
 export const scrubLogText = (text: string): string =>
-    typeof text === 'string' ? redactSecretShapes(text.replace(URL_IN_TEXT, (url) => scrubUrl(url, true))) : text
+    typeof text === 'string'
+        ? redactSecretShapes(
+              text.replace(URL_IN_TEXT, (url) => scrubUrl(url, true)),
+              looksLikeToken
+          )
+        : text

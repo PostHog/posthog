@@ -42,12 +42,14 @@ describe('Logger', () => {
         logger.info('fetch failed for https://user:pw@example.com/a?token=abc', {
             url: 'https://example.com/b?api_key=abc&page=2',
             request: { headers: ['Bearer fake.jwt-token-0123456789'], retries: 2 },
+            target: new URL('https://user:pw@example.com/c?token=abc'),
         })
         expect(jest.mocked(logger['pino'].info).mock.lastCall).toEqual([
             {
                 msg: '[TEST] fetch failed for https://example.com/a?token=[REDACTED]',
                 url: 'https://example.com/b?api_key=[REDACTED]&page=2',
                 request: { headers: ['[REDACTED]'], retries: 2 },
+                target: 'https://example.com/c?token=[REDACTED]',
             },
         ])
     })

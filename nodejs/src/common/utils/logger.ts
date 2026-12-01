@@ -5,7 +5,7 @@ import type { LogLevel } from '~/types'
 
 import { SENSITIVE_KAFKA_KEYS } from '../kafka/sensitive-keys'
 import { isProdEnv, isTestEnv } from './env-utils'
-import { scrubLogText } from './scrub-url-for-logs'
+import { scrubLogText, scrubUrlForLogs } from './scrub-url-for-logs'
 
 // Read from env directly instead of defaultConfig: that module throws at import when
 // Postgres env vars are missing, and entrypoints without them (e.g. the recording
@@ -33,6 +33,9 @@ function activeTraceContext(): { trace_id: string; span_id: string } | undefined
 const scrubLogValue = (value: unknown, depth: number): unknown => {
     if (typeof value === 'string') {
         return scrubLogText(value)
+    }
+    if (value instanceof URL) {
+        return scrubUrlForLogs(value.href)
     }
     if (depth > 0 && Array.isArray(value)) {
         return value.map((item) => scrubLogValue(item, depth - 1))
