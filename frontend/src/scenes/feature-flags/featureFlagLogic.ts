@@ -1264,13 +1264,76 @@ function dismissSaveConflictNotice(cache: Record<string, any>): void {
     }
 }
 
-// The fields of the working copy that differ from the baseline it was loaded with. `version` is
-// never one of them: it belongs to the row the edits are applied to, not to the edits.
-function locallyEditedFields(featureFlag: FeatureFlagType, baseline: FeatureFlagType): (keyof FeatureFlagType)[] {
+// Payloads are keyed by variant index in the working copy, so they only make sense with their own variants.
+const FILTER_PARTS_KEPT_TOGETHER = [['multivariate', 'payloads']]
+
+function filterParts(...filters: Record<string, unknown>[]): string[][] {
+    const together = new Set(FILTER_PARTS_KEPT_TOGETHER.flat())
+    const keys = new Set(filters.flatMap((part) => Object.keys(part)))
+    return [...FILTER_PARTS_KEPT_TOGETHER, ...[...keys].filter((key) => !together.has(key)).map((key) => [key])]
+}
+
+function filtersRecord(flag: FeatureFlagType | null): Record<string, unknown> {
+    return Object.fromEntries(Object.entries(flag?.filters ?? {}))
+}
+
+interface FlagEditsRebase {
+    flag: FeatureFlagType
+    keptParts: string[]
+    replacedParts: string[]
+}
+
+// Puts the reader's unsaved edits onto a newer server flag. A part only the reader changed keeps the
+// edit. A part the server also changed takes the server's value: the next save carries the server's
+// `version`, so the stale-write check can no longer refuse an edit that overwrites that change.
+// `filters` is compared part by part, so an edit to the variants does not take back newer release conditions.
+function rebaseEditsOntoServerFlag(
+    featureFlag: FeatureFlagType,
+    baseline: FeatureFlagType,
+    serverFlag: FeatureFlagType
+): FlagEditsRebase {
     const local = toFeatureFlagBaseline(featureFlag)
+    const server = toFeatureFlagBaseline(serverFlag)
     const fields = new Set([...Object.keys(local ?? {}), ...Object.keys(baseline)]) as Set<keyof FeatureFlagType>
     fields.delete('version')
-    return [...fields].filter((field) => !objectsEqual(local?.[field], baseline[field]))
+    fields.delete('filters')
+    const rebased: Record<string, unknown> = { ...serverFlag }
+    const keptParts: string[] = []
+    const replacedParts: string[] = []
+    for (const field of fields) {
+        if (objectsEqual(local?.[field], baseline[field])) {
+            continue
+        }
+        if (objectsEqual(server?.[field], baseline[field])) {
+            rebased[field] = featureFlag[field]
+            keptParts.push(field)
+        } else {
+            replacedParts.push(field)
+        }
+    }
+    const [localFilters, baselineFilters, serverFilters] = [local, baseline, server].map(filtersRecord)
+    const workingFilters = filtersRecord(featureFlag)
+    const rebasedFilters = filtersRecord(serverFlag)
+    for (const keys of filterParts(localFilters, baselineFilters, serverFilters)) {
+        const part = `filters.${keys.join('+')}`
+        if (keys.every((key) => objectsEqual(localFilters[key], baselineFilters[key]))) {
+            continue
+        }
+        if (keys.some((key) => !objectsEqual(serverFilters[key], baselineFilters[key]))) {
+            replacedParts.push(part)
+            continue
+        }
+        for (const key of keys) {
+            if (key in workingFilters) {
+                rebasedFilters[key] = workingFilters[key]
+            } else {
+                delete rebasedFilters[key]
+            }
+        }
+        keptParts.push(part)
+    }
+    rebased.filters = rebasedFilters
+    return { flag: rebased as unknown as FeatureFlagType, keptParts, replacedParts }
 }
 
 // Shape a freshly-loaded server flag into the `originalFeatureFlag` baseline the dirty check
@@ -3969,9 +4032,13 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
                     } catch (error) {
                         if (payload.afterConflict) {
                             breakpoint()
+                            dismissSaveConflictNotice(cache)
+                            cache.saveConflictAttempt = (cache.saveConflictAttempt ?? 0) + 1
+                            cache.saveConflictToastId = saveConflictToastId(props.id, cache.saveConflictAttempt)
                             lemonToast.error(
                                 "We couldn't load the latest version of this flag. Your edits are still here.",
                                 {
+                                    toastId: cache.saveConflictToastId,
                                     button: {
                                         label: 'Try again',
                                         action: () => actions.refreshFeatureFlag({ afterConflict: true }),
@@ -4871,24 +4938,22 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
                 lemonToast.dismiss(cache.agentRefreshFailedToastId)
             }
             const baseline = values.originalFeatureFlag
-            let keptFields: (keyof FeatureFlagType)[] = []
+            let rebase: FlagEditsRebase | null = null
             // A clean form has no edits to keep, so it takes the whole refresh. Folding only some
             // fields would pair the current `version` with older values for the rest, which a later
             // full save sends back without tripping the server's stale-write check.
             // A row in another config version never has form edits to keep, so it always takes the whole refresh.
-            if (!baseline || !isV1FeatureFlagConfig(values.featureFlag.filters) || !values.isFormDirty) {
+            if (
+                !baseline ||
+                !isV1FeatureFlagConfig(values.featureFlag.filters) ||
+                !isV1FeatureFlagConfig(featureFlagRefresh.filters) ||
+                !values.isFormDirty
+            ) {
                 actions.setFeatureFlag(featureFlagRefresh)
                 actions.setOriginalFeatureFlag(toFeatureFlagBaseline(featureFlagRefresh))
             } else if (!afterAgentChange) {
-                // Keep each field the reader edited and take the server's value for the rest. The
-                // baseline and `version` move to the server's row, so the next save writes these
-                // edits over the newer change instead of failing on it again.
-                keptFields = locallyEditedFields(values.featureFlag, baseline)
-                const rebased = {
-                    ...featureFlagRefresh,
-                    ...Object.fromEntries(keptFields.map((field) => [field, values.featureFlag[field]])),
-                }
-                actions.setFeatureFlag(withCohortAnnotationsFrom(rebased, featureFlagRefresh))
+                rebase = rebaseEditsOntoServerFlag(values.featureFlag, baseline, featureFlagRefresh)
+                actions.setFeatureFlag(withCohortAnnotationsFrom(rebase.flag, featureFlagRefresh))
                 actions.setOriginalFeatureFlag(toFeatureFlagBaseline(featureFlagRefresh))
             } else {
                 // Keep the loaded `version` after an agent change. The server runs its stale-write
@@ -4929,7 +4994,17 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
                 }
             }
             if (payload?.afterConflict) {
-                posthog.capture('feature flag save conflict reloaded', { kept_fields: keptFields })
+                posthog.capture('feature flag save conflict reloaded', {
+                    kept_parts: rebase?.keptParts ?? [],
+                    replaced_parts: rebase?.replacedParts ?? [],
+                })
+            }
+            if (rebase?.replacedParts.length) {
+                lemonToast.warning(
+                    'Loaded the latest version and kept your other edits. Settings that also changed there now show the newer values, so make those edits again before you save.',
+                    { autoClose: false }
+                )
+            } else if (payload?.afterConflict) {
                 lemonToast.info(
                     'Loaded the latest version and kept your edits on top of it. Check the flag, then save again.'
                 )
