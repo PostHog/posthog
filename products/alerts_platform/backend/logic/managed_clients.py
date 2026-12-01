@@ -11,6 +11,7 @@ from typing import Final
 from uuid import UUID
 
 from django.contrib.postgres.fields import ArrayField
+from django.db import transaction
 from django.db.models import DateTimeField, Func, JSONField, Q, TextField, Value
 from django.db.models.fields.json import KeyTextTransform
 from django.db.models.functions import Cast
@@ -32,6 +33,8 @@ def record_managed_access(*, team_id: int, public_id: UUID, client: ManagedClien
 
     A read writes only when the stored time is older than `READ_STAMP_INTERVAL`, so a client that
     reads often costs one write a day. A write always stamps, because the request writes the row.
+    A row another transaction holds, such as a check recording its outcome, is skipped rather than
+    waited for, because the stamp runs before the response goes out. The next read stamps it.
     """
     stamp = at.astimezone(UTC).isoformat()
     configurations = PlatformAlertConfiguration.objects.for_team(team_id).filter(
@@ -42,17 +45,21 @@ def record_managed_access(*, team_id: int, public_id: UUID, client: ManagedClien
         configurations = configurations.filter(
             Q(IsNull(last, True)) | Q(LessThan(last, Value(at - READ_STAMP_INTERVAL)))
         )
-    # A queryset update, so the stamp moves neither `updated_at` nor the activity log: it is not
-    # an edit of the alert.
-    configurations.update(
-        managed_via=Func(
-            "managed_via",
-            Cast(Value([client.value]), ArrayField(TextField())),
-            Cast(Value(json.dumps(stamp)), JSONField()),
-            function="jsonb_set",
-            output_field=JSONField(),
+    with transaction.atomic():
+        free = list(configurations.select_for_update(skip_locked=True).values_list("id", flat=True))
+        if not free:
+            return
+        # A queryset update, so the stamp moves neither `updated_at` nor the activity log: it is not
+        # an edit of the alert.
+        PlatformAlertConfiguration.objects.for_team(team_id).filter(id__in=free).update(
+            managed_via=Func(
+                "managed_via",
+                Cast(Value([client.value]), ArrayField(TextField())),
+                Cast(Value(json.dumps(stamp)), JSONField()),
+                function="jsonb_set",
+                output_field=JSONField(),
+            )
         )
-    )
 
 
 _KNOWN_CLIENTS: Final = frozenset(client.value for client in ManagedClient)

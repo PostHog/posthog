@@ -380,24 +380,24 @@ class TestLogsAlertWithNoLogsRow(APIBaseTest):
         create: str,
     ) -> None:
         url = f"{self.base_url}{getattr(self, create)()}/"
-        terraform = {"HTTP_USER_AGENT": "posthog/terraform-provider; version: 1.0.40"}
+        terraform = {"User-Agent": "posthog/terraform-provider; version: 1.0.40"}
 
         def stamp() -> Any:
             return self.client.get(url).json()["managed_via"]
 
         seen = [stamp()]
-        self.client.get(url, HTTP_X_POSTHOG_MANAGED_READ="skip", **terraform)
+        self.client.get(url, headers={**terraform, "X-PostHog-Managed-Read": "skip"})
         seen.append(stamp())
-        read = self.client.get(url, **terraform)
+        read = self.client.get(url, headers=terraform)
         seen.append(read.json()["managed_via"])
         seen.append(stamp())
         with time_machine.travel(_NOW + timedelta(hours=1), tick=False):
-            self.client.get(url, **terraform)
+            self.client.get(url, headers=terraform)
             seen.append(stamp())
-            self.client.patch(url, {"threshold_count": 20}, format="json", **terraform)
+            self.client.patch(url, {"threshold_count": 20}, format="json", headers=terraform)
             seen.append(stamp())
         with time_machine.travel(_NOW + timedelta(days=1, hours=2), tick=False):
-            self.client.get(url, **terraform)
+            self.client.get(url, headers=terraform)
             seen.append(stamp())
 
         assert seen == [
