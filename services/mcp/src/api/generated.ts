@@ -156397,6 +156397,11 @@ export namespace Schemas {
      */
     search?: string;
     /**
+     * JSON-encoded list of tag names. Keeps properties that carry any of them.
+     * @minLength 1
+     */
+    tags?: string;
+    /**
      * What property definitions to return
      *
      * * `event` - event

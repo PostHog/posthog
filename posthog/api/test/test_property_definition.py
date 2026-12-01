@@ -146,12 +146,28 @@ class TestPropertyDefinitionAPI(APIBaseTest):
         [
             ["malformed excluded_properties", "excluded_properties=abc"],
             ["malformed event_names", "event_names=%27"],
+            ["malformed tags", "tags=abc"],
         ]
     )
     def test_list_property_definitions_rejects_malformed_json_query_params(self, _name: str, query: str) -> None:
         response = self.client.get(f"/api/projects/{self.team.pk}/property_definitions/?{query}")
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST
+
+    def test_list_property_definitions_filtered_by_tag(self):
+        bulk_url = f"/api/projects/{self.team.pk}/property_definitions/bulk_update_tags/"
+        ids = [str(PropertyDefinition.objects.get(team=self.team, name=name).id) for name in ("plan", "purchase")]
+        self.client.post(bulk_url, {"ids": ids, "action": "add", "tags": ["billing"]})
+        self.client.post(bulk_url, {"ids": ids[:1], "action": "add", "tags": ["revenue"]})
+
+        response = self.client.get(
+            f"/api/projects/{self.team.pk}/property_definitions/", {"tags": '["billing", "revenue"]'}
+        )
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        # A property with both tags appears once, and no virtual property carries a tag.
+        assert sorted(row["name"] for row in response.json()["results"]) == ["plan", "purchase"]
+        assert response.json()["count"] == 2
 
     def test_list_property_definitions_with_exclude_restricted(self):
         from posthog.constants import AvailableFeature
