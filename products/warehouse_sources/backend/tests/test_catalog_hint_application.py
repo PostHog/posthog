@@ -75,15 +75,14 @@ class TestApplyHints(BaseTest):
         apply_hints(self.team.pk, schema.id)
 
         annotations = {
-            a.column_name: (a.description_source, a.description, a.code_ref)
+            a.column_name: (a.description_source, a.description)
             for a in WarehouseColumnAnnotation.objects.for_team(self.team.pk).filter(table=table)
         }
-        ref = {"path": "app/models.py", "line": 7, "commit_sha": None}
         assert annotations == {
-            "": (Source.CODE_DERIVED, "From code: table", ref),
-            "status": (Source.CODE_DERIVED, "From code: status", ref),
-            "amount": (Source.CANONICAL, "old", None),
-            "user_id": (Source.CODE_DERIVED, "From code: userId", ref),
+            "": (Source.CODE_DERIVED, "From code: table"),
+            "status": (Source.CODE_DERIVED, "From code: status"),
+            "amount": (Source.CANONICAL, "old"),
+            "user_id": (Source.CODE_DERIVED, "From code: userId"),
         }
         statuses = {
             h.column_name: (h.status, h.drop_reason) for h in WarehouseCatalogHint.objects.for_team(self.team.pk)

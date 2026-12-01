@@ -42,9 +42,4 @@ class Migration(migrations.Migration):
                 max_length=16,
             ),
         ),
-        migrations.AddField(
-            model_name="warehousecolumnannotation",
-            name="code_ref",
-            field=models.JSONField(blank=True, null=True),
-        ),
     ]

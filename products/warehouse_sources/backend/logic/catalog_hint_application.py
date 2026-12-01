@@ -122,9 +122,6 @@ def _write(team_id: int, table: DataWarehouseTable, column_name: str, hint: Ware
         description=hint.description,
         source=_CODE_DERIVED,
         ai_model=None,
-        extra_fields={
-            "code_ref": {"path": hint.code_path, "line": hint.code_line, "commit_sha": hint.commit_sha or None}
-        },
     )
 
 

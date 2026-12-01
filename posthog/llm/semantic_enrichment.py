@@ -14,7 +14,7 @@ takes the annotation model class and its owner fields as arguments so one code p
 
 import re
 import json
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable
 from math import ceil
 from typing import Any
 
@@ -317,7 +317,6 @@ def upsert_column_annotation(
     description: str,
     source: WarehouseColumnAnnotationDescriptionSource,
     ai_model: str | None,
-    extra_fields: Mapping[str, object] | None = None,
 ) -> bool:
     """Persist one annotation for a column the caller's snapshot found unannotated, and say whether it wrote.
 
@@ -326,10 +325,8 @@ def upsert_column_annotation(
     user edit that lands in the race window between the caller's snapshot and this write is never
     clobbered: if a user-edited row now exists for this (owner, column), we leave it untouched, honouring
     the is_user_edited guarantee at write time rather than only at snapshot time. An existing row from a
-    higher-ranked source (see `replaceable_sources`) also stays untouched. `extra_fields` holds
-    model-specific columns to write with the description.
+    higher-ranked source (see `replaceable_sources`) also stays untouched.
     """
-    extra = dict(extra_fields or {})
     annotation, created = model.objects.for_team(team_id).get_or_create(
         **owner,
         column_name=column_name,
@@ -338,7 +335,6 @@ def upsert_column_annotation(
             "description": description,
             "description_source": source,
             "ai_model": ai_model,
-            **extra,
         },
     )
     if created:
@@ -356,7 +352,6 @@ def upsert_column_annotation(
             description_source=source,
             ai_model=ai_model,
             updated_at=timezone.now(),
-            **extra,
         )
     )
     return updated == 1
