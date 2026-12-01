@@ -58,11 +58,10 @@ use personhog_proto::personhog::types::v1::{
     PersonsByDistinctIdsResponse, PersonsResponse, RaisePersonVersionFloorsRequest,
     RaisePersonVersionFloorsResponse, RestorePersonsRequest, RestorePersonsResponse,
     SetPersonDistinctIdVersionFloorRequest, SetPersonDistinctIdVersionFloorResponse,
-    SetPersonVersionFloorRequest, SetPersonVersionFloorResponse, SplitPersonRequest,
-    SplitPersonResponse, UpdateGroupRequest, UpdateGroupResponse, UpdateGroupTypeMappingRequest,
-    UpdateGroupTypeMappingResponse, UpdatePersonPropertiesRequest, UpdatePersonPropertiesResponse,
-    UpsertHashKeyOverridesRequest, UpsertHashKeyOverridesResponse, WriteDistinctIdsRequest,
-    WriteDistinctIdsResponse,
+    SplitPersonRequest, SplitPersonResponse, UpdateGroupRequest, UpdateGroupResponse,
+    UpdateGroupTypeMappingRequest, UpdateGroupTypeMappingResponse, UpdatePersonPropertiesRequest,
+    UpdatePersonPropertiesResponse, UpsertHashKeyOverridesRequest, UpsertHashKeyOverridesResponse,
+    WriteDistinctIdsRequest, WriteDistinctIdsResponse,
 };
 use personhog_router::backend::{
     ChannelBackend, DnsBackendConfig, LeaderBackend, LeaderBackendConfig, StashTable,
@@ -543,15 +542,6 @@ impl PersonHogReplica for TestReplicaService {
     ) -> Result<Response<SetPersonDistinctIdVersionFloorResponse>, Status> {
         Ok(Response::new(SetPersonDistinctIdVersionFloorResponse {
             person: None,
-        }))
-    }
-
-    async fn set_person_version_floor(
-        &self,
-        _request: Request<SetPersonVersionFloorRequest>,
-    ) -> Result<Response<SetPersonVersionFloorResponse>, Status> {
-        Ok(Response::new(SetPersonVersionFloorResponse {
-            updated: false,
         }))
     }
 

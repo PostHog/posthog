@@ -1,3 +1,5 @@
+import os
+import re
 import hashlib
 from datetime import timedelta
 from typing import Any
@@ -9,6 +11,7 @@ from django.test import TestCase, override_settings
 from django.utils import timezone as django_timezone
 
 import requests
+import responses
 from parameterized import parameterized
 
 from posthog.models import Organization, Team
@@ -238,3 +241,42 @@ class TestRunTokenFencing(TestCase):
 
         assert sorted(len(call.kwargs["json"]["token_hashes"]) for call in post.call_args_list) == [20, 100]
         assert rows == [FencedRunTokensRow(profile=USER.key, outcome="revoked", count=120)]
+
+    @parameterized.expand(
+        [
+            (
+                "only_the_django_gateway_url",
+                {"SANDBOX_AI_GATEWAY_URL": "", "AI_GATEWAY_URL": "https://django-gateway.example.com/v1"},
+                [("https://django-gateway.example.com/v1/tokens/revoke", False)],
+            ),
+            (
+                "both_urls",
+                {
+                    "SANDBOX_AI_GATEWAY_URL": "https://sandbox-gateway.example.com",
+                    "AI_GATEWAY_URL": "https://django-gateway.example.com/v1",
+                },
+                [("https://sandbox-gateway.example.com/v1/tokens/revoke", True)],
+            ),
+            (
+                "only_a_plain_http_django_gateway_url",
+                {"SANDBOX_AI_GATEWAY_URL": "", "AI_GATEWAY_URL": "http://django-gateway.example.com/v1"},
+                [],
+            ),
+        ]
+    )
+    def test_fencing_reaches_the_gateway_through_the_address_and_route_the_pod_has(
+        self, _name: str, urls: dict[str, str], sent_through_egress_proxy: list[tuple[str, bool]]
+    ) -> None:
+        self._run()
+
+        with (
+            override_settings(AI_GATEWAY_API_KEY="phs_test_gateway", **urls),
+            patch.dict(os.environ, {"HTTPS_PROXY": "http://egress-proxy.example.com:4750"}),
+            patch(FLAG_PAYLOAD, return_value={USER.key: "enforce"}),
+            responses.RequestsMock(assert_all_requests_are_fired=False) as gateway,
+        ):
+            gateway.post(re.compile(r".*/v1/tokens/revoke"), json={"revoked": True})
+            tasks_facade.fence_ended_task_runs()
+            sent = [(call.request.url, "https" in call.request.req_kwargs["proxies"]) for call in gateway.calls]
+
+        assert sent == sent_through_egress_proxy

@@ -92,6 +92,8 @@ A hash that is not exactly 16 bytes makes its leaf unusable.
 The API serializer sets `cohort_type = 'realtime'` when all of the following hold:
 
 - every leaf compiled to bytecode without an error,
+  and a call to a function outside the Hog standard library counts as an error,
+  because the realtime evaluator would count that call as `false` without raising one,
 - no leaf is `person_metadata`,
 - every cohort reference points to a cohort that is itself realtime at the moment of this save,
 - the cohort does not use `filterTestAccounts`, because the test-account filters are added at query time and the realtime evaluator cannot see them,
@@ -140,6 +142,13 @@ A cohort that is on keeps running when the plan changes or its start date ages p
 Such a save of a realtime cohort is not recompiled either, so the history limit and the size cap that the recompile applies are not checked again.
 Its stamps and its realtime type stay as they were, and the lock on cohorts that active flags use lets it through.
 The refusal is a `400` with code `realtime_limit_reached`, and it is captured as the `cohort realtime limit reached` event.
+
+Before that transaction, and after the check for active workflows, the cohort API refuses an edit that would make a cohort that is on daily, or a criteria edit that keeps it `realtime` with criteria its backfill refuses.
+It refuses only when the request's user sees realtime cohorts.
+The refusal is a `400` with code `realtime_criteria_unsupported`, and it is captured as the `cohort realtime edit blocked` event.
+A cohort that an active workflow relies on gets `cohort_used_by_workflows` instead.
+An edit of a cohort that is deleted or already daily, a delete that keeps the criteria, and a switch to static are not refused, so a restore that changes the criteria can still take a cohort out of realtime.
+A criteria edit that queues a behavioral backfill that can't read the cohort's flag calls gets the same code for every user, before the check for active workflows, and records no event.
 
 Other writers can take `realtime` away after a save.
 The batch recalculation clears it when a cohort's count grows past the size cap, and a resave management command clears it for some nested references.
@@ -370,6 +379,8 @@ Leaves are evaluated with the Rust HogVM, configured the same way in every proce
   Event properties keep both texts, because cloud reads an event property without a `mat_` column through its property group, which keeps them too.
 - A program that fails at runtime, calls an unknown function, or returns a non-boolean counts as `false`.
   Failures are counted by reason.
+  The save path refuses a leaf that calls a function outside the Hog standard library, so an unknown function reaches the evaluator only in bytecode stored before that check.
+  A function name typed in another case, such as `NOT (x)` or `COALESCE(a, b)`, compiles to its lowercase library function when HogQL reads both spellings as the same function.
 - An event with malformed `properties` JSON skips only the behavioral side.
   Malformed `person_properties` skips the whole event when the person side has to evaluate.
   An event with an unparseable timestamp is skipped.

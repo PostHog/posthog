@@ -374,6 +374,16 @@ class DjangoBackend:
                     fields.update(row_fields)
             if changed:
                 _rows().bulk_update(changed, sorted(fields))
+                # Imported here: the mirror imports the model and the task, which import this package again.
+                from posthog.integrations.mirror.schedule import MirrorWrite, schedule_mirror_many  # noqa: PLC0415
+
+                schedule_mirror_many(
+                    [
+                        MirrorWrite(team_id=row.team_id, kind=row.kind, legacy_id=row.id, deleted=False)
+                        for row in changed
+                    ],
+                    update_fields=fields,
+                )
         return len(changed)
 
     def delete_by_external_id(self, scope: RowScope, *, external_id: str) -> int:

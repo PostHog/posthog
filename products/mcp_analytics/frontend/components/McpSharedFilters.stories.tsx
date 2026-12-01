@@ -1,5 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react'
 
+import { FEATURE_FLAGS } from 'lib/constants'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
@@ -27,6 +28,7 @@ const meta: Meta<typeof McpSharedFilters> = {
     parameters: {
         pageUrl: urls.mcpAnalyticsDashboard(),
         mockDate: '2026-09-15T12:00:00Z',
+        featureFlags: [FEATURE_FLAGS.MCP_ANALYTICS_QUICK_FILTERS],
     },
 }
 export default meta

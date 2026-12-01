@@ -323,7 +323,7 @@ Tools mode and `consumer=posthog-code` without the header keep the full descript
 A tool can also give `info` a short description for a long input field through `infoFieldDescriptions`, and `schema <tool> <field>` still returns the full one.
 `info generate-app-url` uses this for its `url` field, so the catalog of app path templates loads only through `schema generate-app-url url`. Tools mode keeps the catalog inline.
 
-Every tool result is bounded before it returns, in both tools mode and `exec`. Codex gets its own 10,000-token limit, counted as 4 UTF-8 bytes per token as Codex counts it. Every other client gets a 100,000-token ceiling, which `truncate: false` lifts. The text and `structuredContent` are bounded separately, and `_meta` is left whole.
+A tool result is bounded before it returns, in both tools mode and `exec`, only for a client with a documented tool result limit. Codex gets its own 10,000-token limit, counted as 4 UTF-8 bytes per token as Codex counts it. Other clients get the whole result and handle size themselves (Claude Code saves a large result to a file). The text and `structuredContent` are bounded separately, and `_meta` is left whole.
 A shortened result stays valid in its format: JSON and TOON are re-serialized with whole array items and the short fields kept, and other text is cut at a line boundary inside any informational tags. It starts with a `[Response shortened …]` notice, stored under `_responseBudget` in JSON, that lists what was cut and how to ask for less. `output_tokens` records the shortened size, and `mcp_tool_responses_shortened_total` counts shortened results by tool.
 
 The skill bundle is shared through Redis: each pod loads it once at startup, parses it into memory, and serves every `learn` command from that parsed catalog.
@@ -336,6 +336,13 @@ Set `POSTHOG_MCP_SKILLS_URL` to use another archive during local development.
 The context-mill omnibus skills are overlaid on that bundle from the shared copy the resource refresh publishes; set `POSTHOG_MCP_OMNIBUS_SKILLS=off` to serve the bundle alone.
 A pinned bundle (`POSTHOG_MCP_SKILLS_SHA256`) serves no overlay, and a product skill keeps its name when an overlay skill collides with it.
 Custom archive URLs use separate Redis cache namespaces so a local bundle cannot read or overwrite the published bundle's cache entry.
+The bundle holds every skill in the release, including the skills written for PostHog's own jobs.
+With the `mcp-served-skills-list` flag on, `learn` serves only the product skills named in `src/generated/served-skills.json` and the context-mill skills whose own header says `metadata.audience: customer`.
+The file is generated from the `metadata.audience` in each product skill's header: run `hogli lint:skills -- --fix` to rewrite it. A context-mill skill sets `audience` in its `config.yaml` in `PostHog/context-mill`, and that build writes it into the header.
+A skill that neither one names does not appear in search and does not load by name.
+The `hog` CLI applies the same rule to both sets, with no flag. It cannot evaluate feature flags, so it does not apply a skill's flag.
+An entry with a `feature_flag` is served only to a caller who has that flag on, the same rule as a tool's `feature_flag`.
+An entry with `consumers` is served only to those PostHog-run agents, matched on the `x-posthog-mcp-consumer` header.
 Project skills are read directly from the request-authenticated project and are not cached by the MCP server.
 Only latest, active, uncategorized skills are exposed through `learn`; category-specific skills such as scouts stay on their own surfaces.
 Project full-text search is bounded to 10 skills, two short snippets per skill, and a five-second database timeout.

@@ -79,7 +79,6 @@ pub const KNOWN_METHODS: &[&str] = &[
     "ReleaseFences",
     "RestorePersons",
     "SetPersonDistinctIdVersionFloor",
-    "SetPersonVersionFloor",
     "SplitPerson",
     "UpdateGroup",
     "UpdateGroupTypeMapping",

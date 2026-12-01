@@ -6,8 +6,7 @@ Two meters, matching the pricing RFC:
   content writes its chunks again, so it counts again. Content a refresh finds unchanged is not
   re-chunked, so it is not counted. Sources PostHog generates by learning from support tickets count
   the same way.
-- `business_knowledge_queries`: every knowledge search made with a `RetrievalTrace`, on any customer
-  surface. PostHog's internal docs-shadow comparison is not metered.
+- `business_knowledge_queries`: every knowledge search made with a `RetrievalTrace`, on any customer surface.
 
 The nightly usage report reads these totals (`usage_by_team`) and sends them to the billing service, which
 does not charge for them until it has Business Knowledge products. No quota is enforced yet, so a metering
@@ -30,9 +29,6 @@ from .facade.contracts import KnowledgeUsageByTeam
 from .models import KnowledgeUsageKey, KnowledgeUsageRecord
 
 logger = structlog.get_logger(__name__)
-
-# PostHog's internal docs-search comparison; the customer never sees its results.
-UNMETERED_SURFACES = frozenset({"docs_shadow"})
 
 
 def record_chunks_ingested(
@@ -71,10 +67,8 @@ def record_query(*, team_id: int, trace_id: str, surface: str) -> None:
     """Record one knowledge search for `team_id`.
 
     The trace id is the idempotency key: a retried Temporal activity that reuses its trace id writes no
-    second row. `team_id` must be the canonical team. Searches from `UNMETERED_SURFACES` write nothing.
+    second row. `team_id` must be the canonical team.
     """
-    if surface in UNMETERED_SURFACES:
-        return
     try:
         with transaction.atomic():
             KnowledgeUsageRecord.objects.unscoped().get_or_create(

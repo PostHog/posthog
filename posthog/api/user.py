@@ -722,8 +722,8 @@ class UserSerializer(serializers.ModelSerializer):
             ):
                 # A member the org no longer admits can't point their session back at it — this
                 # endpoint is on the enforcement whitelist, so it must refuse on its own.
-                if OrganizationDomain.objects.is_email_blocked_by_domain_enforcement(
-                    self.context["request"].user.email, organization
+                if OrganizationDomain.objects.is_user_blocked_by_domain_enforcement(
+                    self.context["request"].user, organization
                 ):
                     raise serializers.ValidationError(VERIFIED_DOMAIN_REQUIRED_ERROR, code="verified_domain_required")
                 return organization
@@ -1014,7 +1014,7 @@ class UserSerializer(serializers.ModelSerializer):
             organization_id = str(team.organization_id)
             if organization_id not in organization_admits:
                 organization_admits[organization_id] = not (
-                    OrganizationDomain.objects.is_email_blocked_by_domain_enforcement(user.email, team.organization)
+                    OrganizationDomain.objects.is_user_blocked_by_domain_enforcement(user, team.organization)
                     or organization_refuses_personal_api_key(request, team.organization)
                 )
             if (
@@ -1287,6 +1287,7 @@ class UserViewSet(
             if changes_email or "password" in data:
                 report_user_identity_change_refused(
                     cast(User, request.user),
+                    request=request,
                     field="email" if changes_email else "password",
                     reason="token_auth",
                 )
@@ -1299,7 +1300,9 @@ class UserViewSet(
         # TimeSensitiveActionPermission is hours wide. The account holder re-authenticates first, which
         # for an account without a password means a passkey or an SSO round trip.
         if changes_email and not reauth_is_fresh(request.session):
-            report_user_identity_change_refused(cast(User, request.user), field="email", reason="stale_reauth")
+            report_user_identity_change_refused(
+                cast(User, request.user), request=request, field="email", reason="stale_reauth"
+            )
             raise exceptions.PermissionDenied(
                 "Confirm it's you before changing your email.",
                 code="sensitive_action_required_reauth",
@@ -1387,7 +1390,7 @@ class UserViewSet(
         user_uuid = body.validated_data["uuid"]
 
         try:
-            user: Optional[User] = User.objects.filter(is_active=True).get(uuid=user_uuid)
+            user: Optional[User] = User.objects.humans().filter(is_active=True).get(uuid=user_uuid)
         except (User.DoesNotExist, ValidationError):
             user = None
 
@@ -1459,7 +1462,7 @@ class UserViewSet(
 
         login(self.request, user, backend="django.contrib.auth.backends.ModelBackend")
         set_two_factor_verified_in_session(self.request)
-        report_user_logged_in(user)
+        report_user_logged_in(user, request=self.request)
         return Response({"success": True})
 
     @action(
@@ -2319,6 +2322,9 @@ def redirect_to_site(request):
 
 @session_auth_required
 def redirect_to_website(request):
+    if is_impersonated(request):
+        return JsonResponse({"detail": "End impersonation before signing in to posthog.com."}, status=403)
+
     team = request.user.team
     app_url = request.GET.get("appUrl") or (team.app_urls and team.app_urls[0])
 
