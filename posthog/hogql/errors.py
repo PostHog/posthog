@@ -71,6 +71,30 @@ class QueryError(ExposedHogQLError):
     code_name = "hogql_query_error"
 
 
+class TransientQueryError(QueryError):
+    pass
+
+
+class ServerConfigurationQueryError(QueryError):
+    pass
+
+
+class AmbiguousFieldError(QueryError):
+    def __init__(self, name: str, sources: list[str], hint: str):
+        super().__init__(f"Ambiguous query. Found multiple sources for field: {name}")
+        self.name = name
+        self.sources = sources
+        self.hint = hint
+
+    def __str__(self) -> str:
+        # The printer catches this error to qualify valid fields. Only format suggestions for a displayed error.
+        from posthog.hogql.resolver_utils import qualified_field_suggestion  # noqa: PLC0415
+
+        choices = ", ".join(qualified_field_suggestion(source, self.name) for source in self.sources)
+        sources = f" ({choices})" if choices else ""
+        return f"{super().__str__()}{sources}. {self.hint}"
+
+
 class BoundedResolverError(QueryError):
     """Base class for saved view resolution failures: cycles, nesting depth and deadlines.
 
@@ -118,6 +142,14 @@ class ResolutionDepthExceededError(BoundedResolverError):
         super().__init__(message, initial_view=initial_view)
         self.depth = depth
         self.max_depth = max_depth
+
+
+class CompilationBudgetExceededError(QueryError):
+    """The query used up its compilation time or saved-view expansion budget."""
+
+
+class CompilationTimeLimitExceededError(CompilationBudgetExceededError, TransientQueryError):
+    """The compilation time budget ran out. Transient, so a retry can succeed."""
 
 
 class TableAccessDeniedError(QueryError):

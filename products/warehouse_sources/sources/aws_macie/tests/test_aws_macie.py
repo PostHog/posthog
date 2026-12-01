@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 
 import requests
 import structlog
+from botocore.credentials import Credentials
 
 from products.warehouse_sources.sources.aws_macie._config import AwsMacieSourceConfig
 from products.warehouse_sources.sources.aws_macie.aws_macie import (
@@ -20,6 +21,8 @@ from products.warehouse_sources.sources.aws_macie.aws_macie import (
 from products.warehouse_sources.sources.aws_macie.source import AwsMacieSource
 from products.warehouse_sources.sources.sdk import ResumableSourceManager, SourceInputs
 from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver, always, scripted_network
+
+CREDENTIALS = Credentials("AKIAEXAMPLE", "example-secret", "example-token")
 
 
 class MemoryResumeManager(ResumableSourceManager[AwsMacieResumeConfig]):
@@ -52,11 +55,13 @@ def response(body: object, status: int = 200, headers: dict[str, str] | None = N
 
 @pytest.fixture
 def config() -> AwsMacieSourceConfig:
-    return AwsMacieSourceConfig(
-        aws_access_key_id="AKIAEXAMPLE",
-        aws_secret_access_key="example-secret",
-        aws_session_token="example-token",
-        region="eu-west-1",
+    return AwsMacieSourceConfig.from_dict(
+        {
+            "aws_access_key_id": "AKIAEXAMPLE",
+            "aws_secret_access_key": "example-secret",
+            "aws_session_token": "example-token",
+            "region": "eu-west-1",
+        }
     )
 
 
@@ -86,7 +91,7 @@ def test_signed_rest_requests(
     config: AwsMacieSourceConfig, operation: str, payload: dict[str, Any], method: str, path: str
 ) -> None:
     with scripted_network([ScriptedResponse(json={})]) as network:
-        client = AwsMacieClient(config)
+        client = AwsMacieClient(config, CREDENTIALS)
         client.request(operation, payload)
         client.close()
     request = network.requests_log[0]
@@ -109,7 +114,7 @@ def test_signed_rest_requests(
 
 def test_signed_rest_requests_do_not_follow_redirects(config: AwsMacieSourceConfig) -> None:
     with scripted_network([ScriptedResponse(status=302, headers={"Location": "/redirect"})]) as network:
-        client = AwsMacieClient(config)
+        client = AwsMacieClient(config, CREDENTIALS)
         with pytest.raises(AwsMacieError, match="HTTP 302"):
             client.request("ListFindings", {"maxResults": 50})
         client.close()
@@ -170,6 +175,8 @@ def test_findings_filter_and_hydration(config: AwsMacieSourceConfig, session: Mo
         ("classification_jobs", "items", {"jobId": "job-1", "createdAt": "2025-01-01T00:00:00Z"}),
         ("members", "members", {"accountId": "111111111111", "updatedAt": "2025-01-01T00:00:00Z"}),
         ("usage_statistics", "records", {"accountId": "111111111111", "freeTrialStartDate": "2025-01-01T00:00:00Z"}),
+        ("managed_data_identifiers", "items", {"id": "CREDIT_CARD_NUMBER", "category": "FINANCIAL_INFORMATION"}),
+        ("automated_discovery_accounts", "items", {"accountId": "111111111111", "status": "ENABLED"}),
     ],
 )
 @pytest.mark.parametrize("terminal_token", [None, ""])
@@ -193,7 +200,11 @@ def test_empty_page_continues_to_terminal_page(
     assert all(result.rows[0][key] for key in result.response.primary_keys or [])
     assert len(result.committed_states) == 2
     assert [state.next_token for state in result.saved_states] == ["page-two", None]
-    if endpoint == "members":
+    if endpoint == "managed_data_identifiers":
+        assert result.requests[1].json() == {"nextToken": "page-two"}
+    elif endpoint == "automated_discovery_accounts":
+        assert result.requests[1].query == {"maxResults": ("25",), "nextToken": ("page-two",)}
+    elif endpoint == "members":
         assert result.requests[1].query == {
             "maxResults": ("25",),
             "nextToken": ("page-two",),
@@ -297,6 +308,88 @@ def test_bucket_fan_out_resumes_from_saved_bucket_page(
     assert result.final_state is not None and result.final_state.completed
 
 
+def test_custom_data_identifiers_fan_out_reads_each_identifier(driver: SourceDriver) -> None:
+    result = driver.run(
+        "custom_data_identifiers",
+        [
+            ScriptedResponse(json={"items": [{"id": "cdi-1"}, {"id": "cdi-2"}], "nextToken": "p2"}),
+            ScriptedResponse(
+                json={
+                    "id": "cdi-1",
+                    "name": "Employee ID",
+                    "regex": "EMP-[0-9]{6}",
+                    "maximumMatchDistance": 50,
+                    "createdAt": "2025-01-01T00:00:00Z",
+                    "deleted": False,
+                }
+            ),
+            NOT_FOUND,
+            ScriptedResponse(json={"items": [{"id": "cdi-3"}]}),
+            ScriptedResponse(json={"id": "cdi-3", "name": "Order ID", "regex": "ORD-[0-9]+"}),
+        ],
+    )
+    assert result.raised is None
+    assert [(row["id"], row["name"], row["regex"]) for row in result.rows] == [
+        ("cdi-1", "Employee ID", "EMP-[0-9]{6}"),
+        ("cdi-3", "Order ID", "ORD-[0-9]+"),
+    ]
+    assert result.rows[0]["created_at"] == dt.datetime(2025, 1, 1, tzinfo=dt.UTC)
+    assert result.rows[0]["maximum_match_distance"] == 50
+    assert "bucket_arn" not in result.rows[0]
+    assert [request.path for request in result.requests] == [
+        "/custom-data-identifiers/list",
+        "/custom-data-identifiers/cdi-1",
+        "/custom-data-identifiers/cdi-2",
+        "/custom-data-identifiers/list",
+        "/custom-data-identifiers/cdi-3",
+    ]
+    assert result.requests[0].json() == {"maxResults": 25}
+    assert result.requests[3].json() == {"maxResults": 25, "nextToken": "p2"}
+    assert result.saved_states[1] == AwsMacieResumeConfig(
+        bucket_arns=("cdi-1", "cdi-2"), bucket_offset=1, bucket_page_token="p2"
+    )
+    assert result.final_state is not None and result.final_state.completed
+
+
+@pytest.mark.parametrize(
+    "scope,expected",
+    [
+        (
+            {
+                "id": "scope1",
+                "name": "automated-sensitive-data-discovery",
+                "s3": {"excludes": {"bucketNames": ["logs"]}},
+            },
+            ["logs"],
+        ),
+        ({"id": "scope1", "name": "automated-sensitive-data-discovery", "s3": {"excludes": {"bucketNames": []}}}, []),
+    ],
+)
+def test_classification_scopes_read_bucket_exclusions(
+    driver: SourceDriver, scope: dict[str, Any], expected: list[str]
+) -> None:
+    result = driver.run(
+        "classification_scopes",
+        [
+            ScriptedResponse(
+                json={"classificationScopes": [{"id": "scope1", "name": "automated-sensitive-data-discovery"}]}
+            ),
+            ScriptedResponse(json=scope),
+        ],
+    )
+    assert result.raised is None
+    assert result.rows == [
+        {
+            "id": "scope1",
+            "name": "automated-sensitive-data-discovery",
+            "excluded_bucket_names": expected,
+            "region": "eu-west-1",
+        }
+    ]
+    assert [request.path for request in result.requests] == ["/classification-scopes", "/classification-scopes/scope1"]
+    assert result.requests[0].query == {}
+
+
 def test_resume_preserves_original_filter(driver: SourceDriver) -> None:
     result = driver.run(
         "findings",
@@ -325,7 +418,7 @@ def test_failed_hydration_does_not_advance_resume_state(config: AwsMacieSourceCo
         response({"message": "Try again."}, 500, {"x-amzn-ErrorType": "InternalServerException"}),
     ]
     with pytest.raises(AwsMacieError, match="InternalServerException"):
-        list(cast(Iterable[Any], aws_macie_source(config, "findings", manager).items()))
+        list(cast(Iterable[Any], aws_macie_source(config, CREDENTIALS, "findings", manager).items()))
     assert manager.saved == []
     session.close.assert_called_once()
 
@@ -368,7 +461,7 @@ def test_access_denied_at_create_and_table_selection(
             )
         ]
     ) as network:
-        valid, message = validate_credentials(config, schema_name)
+        valid, message = validate_credentials(config, CREDENTIALS, schema_name)
     assert valid is expected
     assert message is None if expected else "macie2:ListFindings" in (message or "")
     assert len(network.requests_log) == 1
@@ -378,6 +471,7 @@ def test_access_denied_at_create_and_table_selection(
     "schema_name,child,expected",
     [
         ("resource_profile_artifacts", NOT_FOUND, True),
+        ("custom_data_identifiers", NOT_FOUND, True),
         (
             "resource_profiles",
             ScriptedResponse(
@@ -392,10 +486,25 @@ def test_access_denied_at_create_and_table_selection(
 def test_bucket_profile_permission_probe(
     config: AwsMacieSourceConfig, schema_name: str, child: ScriptedResponse, expected: bool
 ) -> None:
-    with scripted_network([ScriptedResponse(json={"buckets": [{"bucketArn": BUCKET_A}]}), child]) as network:
-        valid, _ = validate_credentials(config, schema_name)
+    parent = (
+        {"items": [{"id": "cdi-1"}]}
+        if schema_name == "custom_data_identifiers"
+        else {"buckets": [{"bucketArn": BUCKET_A}]}
+    )
+    with scripted_network([ScriptedResponse(json=parent), child]) as network:
+        valid, _ = validate_credentials(config, CREDENTIALS, schema_name)
     assert valid is expected
-    assert network.requests_log[1].query == {"resourceArn": (BUCKET_A,)}
+    assert network.requests_log[0].json()["maxResults"] == 1
+    if schema_name == "custom_data_identifiers":
+        assert network.requests_log[1].path == "/custom-data-identifiers/cdi-1"
+    else:
+        assert network.requests_log[1].query == {"resourceArn": (BUCKET_A,)}
+
+
+def test_list_permission_probe_omits_page_size_when_unsupported(config: AwsMacieSourceConfig) -> None:
+    with scripted_network([ScriptedResponse(json={})]) as network:
+        assert validate_credentials(config, CREDENTIALS, "managed_data_identifiers") == (True, None)
+    assert network.requests_log[0].json() == {}
 
 
 def test_findings_permission_probe_reads_details(config: AwsMacieSourceConfig) -> None:
@@ -408,7 +517,7 @@ def test_findings_permission_probe_reads_details(config: AwsMacieSourceConfig) -
             ),
         ]
     ) as network:
-        valid, message = validate_credentials(config, "findings")
+        valid, message = validate_credentials(config, CREDENTIALS, "findings")
     assert not valid and "macie2:GetFindings" in (message or "")
     assert network.requests_log[-1].path == "/findings/describe"
 
@@ -418,7 +527,7 @@ def test_transient_errors_report_an_unreachable_vendor(config: AwsMacieSourceCon
     with scripted_network(
         always(ScriptedResponse(json={"message": "Try again."}, status=status, headers={"x-amzn-ErrorType": code}))
     ) as network:
-        assert validate_credentials(config) == (
+        assert validate_credentials(config, CREDENTIALS) == (
             False,
             "Couldn't reach AWS Macie to check your credentials. Try again in a few minutes.",
         )
@@ -430,24 +539,27 @@ def test_transient_errors_report_an_unreachable_vendor(config: AwsMacieSourceCon
 def test_invalid_region_never_sends_credentials(config: AwsMacieSourceConfig, region: str) -> None:
     config.region = region
     with scripted_network([]) as network:
-        valid, message = validate_credentials(config)
+        valid, message = validate_credentials(config, CREDENTIALS)
     assert not valid and "region" in (message or "")
     assert network.requests_log == []
 
 
 @pytest.mark.parametrize("field", ["aws_access_key_id", "aws_secret_access_key"])
 def test_missing_credentials(config: AwsMacieSourceConfig, field: str) -> None:
-    setattr(config, field, "")
+    setattr(config.aws_auth, field, "")
     with scripted_network([]) as network:
-        assert validate_credentials(config) == (False, "Enter both an AWS access key ID and a secret access key.")
+        assert AwsMacieSource().validate_credentials(config, team_id=1) == (
+            False,
+            "Enter both an AWS access key ID and a secret access key.",
+        )
     assert network.requests_log == []
 
 
 def test_unknown_table_and_version(config: AwsMacieSourceConfig, driver: SourceDriver) -> None:
     with scripted_network([]) as network:
-        assert validate_credentials(config, "unknown")[0] is False
+        assert validate_credentials(config, CREDENTIALS, "unknown")[0] is False
         with pytest.raises(ValueError, match="Unsupported AWS Macie API version"):
-            AwsMacieClient(config, api_version="2017-11-28")
+            AwsMacieClient(config, CREDENTIALS, api_version="2017-11-28")
     result = driver.run("unknown", [])
     assert isinstance(result.raised, ValueError)
     assert "Unknown AWS Macie table" in str(result.raised)
@@ -460,9 +572,8 @@ def test_create_probe_and_permanent_credentials(
     config: AwsMacieSourceConfig, session: Mock, region: str, suffix: str
 ) -> None:
     config.region = region
-    config.aws_session_token = None
     session.request.return_value = response({"findingIds": ["finding-1"]})
-    assert validate_credentials(config) == (True, None)
+    assert validate_credentials(config, Credentials("AKIAEXAMPLE", "example-secret")) == (True, None)
     session.request.assert_called_once()
     args, kwargs = session.request.call_args
     assert args[1] == f"https://macie2.{region}.{suffix}/findings"
@@ -473,7 +584,7 @@ def test_create_probe_and_permanent_credentials(
 
 def test_tracked_transport_retries_reads_and_redacts_credentials(config: AwsMacieSourceConfig) -> None:
     with scripted_network([]) as network:
-        AwsMacieClient(config)
+        AwsMacieClient(config, CREDENTIALS)
     options = network.session_options[0]
     assert set(options["redact_values"]) == {"AKIAEXAMPLE", "example-secret", "example-token"}
     retry = options["retry"]

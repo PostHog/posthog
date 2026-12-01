@@ -24,7 +24,7 @@ from posthog.hogql.parser import parse_select
 from posthog.hogql.printer.utils import prepare_and_print_ast
 from posthog.hogql.timings import HogQLTimings
 
-from products.warehouse_sources.backend.facade.source_management import ClickHouseConnectionError
+from products.warehouse_sources.backend.facade.source_management import ClickHouseConnectionError, SSHTunnelConnectError
 
 
 class TestDirectClickHouseTable(SimpleTestCase):
@@ -63,13 +63,14 @@ class TestDirectClickHouseTable(SimpleTestCase):
 
 
 class TestDirectClickHouseTeamIdGuard(BaseTest):
-    def _print(self, *, is_direct_query: bool) -> str:
+    def _print(self, *, is_direct_query: bool, column_restricted: bool = False, query: str | None = None) -> str:
         table = DirectClickHouseTable(
             name="external_events",
             fields={"col1": StringDatabaseField(name="col1")},
             clickhouse_database="mydb",
             clickhouse_table_name="events",
             external_data_source_id="src",
+            column_restricted=column_restricted,
         )
         database = Database()
         root = TableNode()
@@ -81,12 +82,22 @@ class TestDirectClickHouseTeamIdGuard(BaseTest):
             database=database,
             is_direct_query=is_direct_query,
         )
-        return prepare_and_print_ast(parse_select("SELECT col1 FROM external_events"), context, "clickhouse")[0]
+        return prepare_and_print_ast(parse_select(query or "SELECT col1 FROM external_events"), context, "clickhouse")[
+            0
+        ]
 
     def test_direct_query_prints_external_table_without_team_id(self):
         printed = self._print(is_direct_query=True)
         self.assertIn("mydb.events", printed)
         self.assertNotIn("team_id", printed)
+
+    def test_column_restricted_table_reads_only_its_allowed_columns(self):
+        printed = self._print(
+            is_direct_query=True,
+            column_restricted=True,
+            query="SELECT external_events.col1, e.col1 FROM external_events JOIN external_events AS e ON true",
+        )
+        self.assertIn("(SELECT col1 FROM mydb.events)", printed)
 
     def test_refuses_external_table_outside_a_direct_query(self):
         # Our own cluster would happily resolve `mydb.events` — printing it there must fail, not read it.
@@ -95,13 +106,17 @@ class TestDirectClickHouseTeamIdGuard(BaseTest):
 
 
 class TestClickHouseAdapterExecute(BaseTest):
-    def test_execute_raises_exposed_error_when_ssh_tunnel_fails(self):
+    @parameterized.expand(
+        [
+            ("forwarder_error", BaseSSHTunnelForwarderError("Could not establish session to SSH gateway")),
+            ("handshake_eof", SSHTunnelConnectError("SSH gateway closed the connection during the SSH handshake")),
+        ]
+    )
+    def test_execute_raises_exposed_error_when_ssh_tunnel_fails(self, _name: str, tunnel_error: Exception):
         source = MagicMock()
         source.id = "src"
         clickhouse_source = MagicMock()
-        clickhouse_source.direct_query_client.side_effect = BaseSSHTunnelForwarderError(
-            "Could not establish session to SSH gateway"
-        )
+        clickhouse_source.direct_query_client.side_effect = tunnel_error
 
         adapter = ClickHouseAdapter()
         request = DirectQueryRequest(
@@ -119,7 +134,7 @@ class TestClickHouseAdapterExecute(BaseTest):
             with self.assertRaises(ExposedHogQLError) as error:
                 adapter.execute(request)
 
-        self.assertEqual(str(error.exception), "Could not establish session to SSH gateway")
+        self.assertEqual(str(error.exception), str(tunnel_error))
 
     def test_execute_raises_exposed_error_when_client_connection_fails(self):
         # `_get_client` wraps connect-time failures (e.g. a read timeout waking a cold ClickHouse

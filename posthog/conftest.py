@@ -155,6 +155,7 @@ def reset_clickhouse_tables():
     from posthog.clickhouse.cleanup_snapshots import TRUNCATE_CLEANUP_SNAPSHOT_TABLES_SQL
     from posthog.clickhouse.dead_letter_queue import TRUNCATE_DEAD_LETTER_QUEUE_TABLE_SQL
     from posthog.clickhouse.plugin_log_entries import TRUNCATE_PLUGIN_LOG_ENTRIES_TABLE_SQL
+    from posthog.clickhouse.replay_metadata_purge import TRUNCATE_REPLAY_METADATA_PURGE_WORKLIST_TABLE_SQL
     from posthog.clickhouse.warehouse_object_reads import TRUNCATE_WAREHOUSE_OBJECT_READS_DAILY_TABLES_SQL
     from posthog.heatmaps.sql import TRUNCATE_HEATMAPS_TABLE_SQL
     from posthog.models.ai.pg_embeddings import TRUNCATE_PG_EMBEDDINGS_TABLE_SQL
@@ -162,6 +163,7 @@ def reset_clickhouse_tables():
     from posthog.models.app_metrics.sql import TRUNCATE_APP_METRICS_TABLE_SQL
     from posthog.models.channel_type.sql import TRUNCATE_CHANNEL_DEFINITION_TABLE_SQL
     from posthog.models.event.sql import (
+        TRUNCATE_EVENTS_JSON_RECENT_TABLE_SQL,
         TRUNCATE_EVENTS_JSON_TABLE_SQL,
         TRUNCATE_EVENTS_RECENT_TABLE_SQL,
         TRUNCATE_EVENTS_TABLE_SQL,
@@ -193,6 +195,7 @@ def reset_clickhouse_tables():
         TRUNCATE_EVENTS_TABLE_SQL(),
         TRUNCATE_EVENTS_JSON_TABLE_SQL(),
         TRUNCATE_EVENTS_RECENT_TABLE_SQL(),
+        TRUNCATE_EVENTS_JSON_RECENT_TABLE_SQL(),
         TRUNCATE_PERSON_TABLE_SQL,
         TRUNCATE_PERSON_DISTINCT_ID_TABLE_SQL,
         TRUNCATE_PERSON_DISTINCT_ID2_TABLE_SQL,
@@ -217,6 +220,7 @@ def reset_clickhouse_tables():
         TRUNCATE_PG_EMBEDDINGS_TABLE_SQL(),
         TRUNCATE_AI_EVENTS_TABLE_SQL(),
         *TRUNCATE_CLEANUP_SNAPSHOT_TABLES_SQL(),
+        TRUNCATE_REPLAY_METADATA_PURGE_WORKLIST_TABLE_SQL(),
         *TRUNCATE_WAREHOUSE_OBJECT_READS_DAILY_TABLES_SQL(),
     ]
 
@@ -636,6 +640,7 @@ def mock_code_based_verifier(request, mocker):
         "posthog.helpers.two_factor_session.CodeBasedVerifier.should_send_code_based_verification",
         return_value=False,
     )
+    mocker.patch("posthog.api.authentication.social_require_idp_email_verification", return_value=None)
 
 
 class _JUnitTimingsPlugin:

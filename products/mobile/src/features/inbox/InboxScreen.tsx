@@ -127,6 +127,7 @@ export function InboxScreen(): ReactElement {
         }
     }, [isFilteredEmpty])
     useTabHeader('inbox', {
+        scrollToTop: () => listRef.current?.scrollToOffset({ offset: 0, animated: true }),
         refreshing: query.isRefetching,
         hint: null,
         status: null,
@@ -141,7 +142,7 @@ export function InboxScreen(): ReactElement {
     const renderItem = useCallback(
         ({ item }: { item: InboxItem }) => (
             <InboxRow
-                titleLines={paired ? 3 : 1}
+                paired={paired}
                 item={item}
                 now={now}
                 onOpen={openReport}

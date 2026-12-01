@@ -22,6 +22,7 @@ from products.warehouse_sources.sources.sdk import (
     WebhookCreationResult,
     WebhookDeletionResult,
     WebhookSourceManager,
+    flatten_jsonapi,
     frozen,
     make_tracked_session,
     rest_api_resource,
@@ -33,6 +34,12 @@ if TYPE_CHECKING:
     import pyarrow as pa
 
     from products.warehouse_sources.sources.sdk import HogFunctionTemplateDC
+
+
+PROBE_PARAMS: dict[str, dict[str, int]] = {"single": {}, "ledger": {"per_page": 1}}
+SINGLE_PAGE_LABELS = {"links": "payment links", "customers": "customers"}
+# Diagnostic samples store response bodies, and the scrubber does not detect secrets or customer names here.
+UNSAMPLED_SCHEMAS = frozenset({"webhooks", "customers"})
 
 
 @frozen
@@ -60,8 +67,35 @@ class PaymongoCursorPaginator(JSONResponseCursorPaginator):
             raise ValueError("PayMongo repeated a pagination cursor. The sync cannot continue safely.")
 
 
+class PaymongoLedgerPaginator(JSONResponseCursorPaginator):
+    # Ledger lists return a bare array with no has_more flag, so a short page is the last one.
+    def __init__(self) -> None:
+        super().__init__(cursor_param="after")
+        self._seen_cursors: set[str] = set()
+
+    def set_resume_state(self, state: dict[str, Any]) -> None:
+        super().set_resume_state(state)
+        if self._cursor_value is not None:
+            self._seen_cursors.add(self._cursor_value)
+
+    def update_state(self, response: Response, data: list[Any] | None = None) -> None:
+        rows = data or []
+        if len(rows) < PAGE_SIZE:
+            self._has_next_page = False
+            return
+        last = rows[-1]
+        cursor = last.get("id") if isinstance(last, dict) else None
+        if not isinstance(cursor, str) or not cursor:
+            raise ValueError("PayMongo returned a ledger page whose last row has no id. The sync cannot continue.")
+        if cursor in self._seen_cursors:
+            raise ValueError("PayMongo repeated a pagination cursor. The sync cannot continue safely.")
+        self._seen_cursors.add(cursor)
+        self._cursor_value = cursor
+        self._has_next_page = True
+
+
 def normalize_row(item: dict[str, Any]) -> dict[str, Any]:
-    row = {**item.get("attributes", {}), **{key: value for key, value in item.items() if key != "attributes"}}
+    row = flatten_jsonapi(item, relationships_as_ids=False)
     row.pop("secret_key", None)
     for field in ("created_at", "updated_at"):
         if isinstance(row.get(field), int | float):
@@ -69,11 +103,19 @@ def normalize_row(item: dict[str, Any]) -> dict[str, Any]:
     return row
 
 
+def normalize_plan_row(item: dict[str, Any]) -> dict[str, Any]:
+    # The plan's scheduled/on_demand type clashes with the JSON:API resource type at the row root.
+    attributes = item.get("attributes")
+    row = normalize_row(item)
+    row["plan_type"] = attributes.get("type") if isinstance(attributes, dict) else None
+    return row
+
+
 def get_resource(name: str) -> EndpointResource:
     settings = schema_for_resource(ENDPOINTS, name)
     endpoint: Endpoint = {"path": settings.path, "data_selector": "data", "data_selector_required": True}
     if settings.pagination == "single":
-        # Payment Links documents no cursor; fail instead of silently importing a partial collection.
+        # These lists document no cursor; fail instead of silently importing a partial collection.
         endpoint["paginator"] = "single_page"
         endpoint["response_actions"] = [
             {
@@ -81,7 +123,7 @@ def get_resource(name: str) -> EndpointResource:
                 "json_field": "has_more",
                 "json_values": [True],
                 "action": "raise",
-                "message": "PayMongo returned more payment links than its documented list API can retrieve.",
+                "message": f"PayMongo returned more {SINGLE_PAGE_LABELS.get(name, name)} than its list API can return.",
             }
         ]
     elif settings.pagination == "payout":
@@ -91,13 +133,17 @@ def get_resource(name: str) -> EndpointResource:
             "cursor_path": "pagination.next_cursor",
             "cursor_param": "after",
         }
+    elif settings.pagination == "ledger":
+        endpoint["data_selector"] = None
+        endpoint["params"] = {"per_page": PAGE_SIZE}
+        endpoint["paginator"] = PaymongoLedgerPaginator()
     else:
         endpoint["params"] = {"limit": PAGE_SIZE}
         endpoint["paginator"] = PaymongoCursorPaginator(cursor_param=settings.cursor_param)
     resource: EndpointResource = {
         "name": name,
         "endpoint": endpoint,
-        "data_map": normalize_row,
+        "data_map": normalize_plan_row if name == "subscription_plans" else normalize_row,
         "primary_key": list(settings.primary_keys),
     }
     if name == "refunds":
@@ -127,7 +173,9 @@ def pull_rows(
 
     settings = schema_for_resource(ENDPOINTS, inputs.schema_name)
     auth = PaymongoAuth(username=api_key, password="")
-    with make_tracked_session(redact_values=auth.secret_values(), capture=inputs.schema_name != "webhooks") as session:
+    with make_tracked_session(
+        redact_values=auth.secret_values(), capture=inputs.schema_name not in UNSAMPLED_SCHEMAS
+    ) as session:
         config: RESTAPIConfig = {
             "client": {"base_url": settings.base_url, "auth": auth, "session": session, "request_timeout": 30},
             "resources": [get_resource(inputs.schema_name)],
@@ -244,7 +292,7 @@ class PaymongoClient:
                 "GET",
                 probe.path,
                 base_url=probe.base_url,
-                params={} if probe.pagination == "single" else {"limit": 1},
+                params=PROBE_PARAMS.get(probe.pagination, {"limit": 1}),
             )
             parents = response.json()["data"] if endpoint.parent else []
             if name == "refunds" and parents:

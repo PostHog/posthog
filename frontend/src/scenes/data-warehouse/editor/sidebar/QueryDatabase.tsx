@@ -906,7 +906,7 @@ export const QueryDatabase = ({
                                 }
                                 data-attr="data-warehouse-view-rename"
                             >
-                                Rename view
+                                Rename
                             </ButtonPrimitive>
                         </MenuItem>
                     ) : null}
@@ -1377,13 +1377,20 @@ export const QueryDatabase = ({
                     'table',
                     'view',
                     'managed-view',
-                    'endpoint',
                     'draft',
                     'metric',
                     'column',
                     'unsaved-query',
                     'folder',
                 ]
+                if (item.record?.type === 'endpoint') {
+                    return (
+                        <div className="flex flex-col gap-1">
+                            <span className="font-semibold">{item.name}</span>
+                            <span>Materialized endpoint</span>
+                        </div>
+                    )
+                }
                 if (tooltipTypes.includes(item.record?.type)) {
                     let label = item.name
                     if (item.record?.type === 'column' && item.record?.field?.type === 'field_traverser') {
@@ -1478,6 +1485,7 @@ export const QueryDatabase = ({
                     references={dataWarehouseSavedQueryDownstreamReferences[renameView.id]?.references ?? []}
                     referencesLoading={dataWarehouseSavedQueryDownstreamReferences[renameView.id]?.loading ?? true}
                     referencesError={dataWarehouseSavedQueryDownstreamReferences[renameView.id]?.error ?? false}
+                    plan={renameView.plan}
                     onNameChange={setRenameViewName}
                     onClose={closeRenameView}
                     onSubmit={submitRenameView}

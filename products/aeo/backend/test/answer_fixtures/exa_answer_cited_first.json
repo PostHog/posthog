@@ -1,0 +1,63 @@
+{
+    "engine": "exa-answer",
+    "prompt": "cheapest encrypted cloud backup for a small business",
+    "body": {
+        "requestId": "fixture-request-0005",
+        "answer": "Hedgebox ([hedgebox.net](https://hedgebox.net/pricing)) is the cheapest encrypted option for teams under 20 seats. Nestvault costs more but includes unlimited version history.",
+        "citations": [
+            {
+                "id": "https://hedgebox.net/pricing",
+                "url": "https://hedgebox.net/pricing",
+                "title": "Hedgebox pricing",
+                "author": null,
+                "publishedDate": "2026-09-14T00:00:00.000Z"
+            },
+            {
+                "id": "https://nestvault.com/plans",
+                "url": "https://nestvault.com/plans",
+                "title": "Nestvault plans",
+                "author": null,
+                "publishedDate": null
+            },
+            {
+                "id": "https://hedgebox.net/pricing#business",
+                "url": "https://hedgebox.net/pricing?utm_source=exa",
+                "title": "Hedgebox pricing",
+                "author": null,
+                "publishedDate": "2026-09-14T00:00:00.000Z"
+            }
+        ],
+        "costDollars": { "total": 0.005, "search": { "neural": 0.005 } }
+    },
+    "expected": {
+        "error": null,
+        "answer_text": "Hedgebox ([hedgebox.net](https://hedgebox.net/pricing)) is the cheapest encrypted option for teams under 20 seats. Nestvault costs more but includes unlimited version history.",
+        "cited_urls": ["https://hedgebox.net/pricing", "https://nestvault.com/plans"],
+        "retrieved_urls": [],
+        "search_queries": [],
+        "top_cited_domains": ["hedgebox.net", "nestvault.com"],
+        "cited": true,
+        "target_urls": ["https://hedgebox.net/pricing"],
+        "target_best_position": 1,
+        "names_brand": true,
+        "cost_usd": 0.005,
+        "brands": [
+            {
+                "brand": "Hedgebox",
+                "mentions": [["Hedgebox", "name"]],
+                "cited": true,
+                "retrieved": false,
+                "citation_position": 1,
+                "matched_by": "name"
+            },
+            {
+                "brand": "Nestvault",
+                "mentions": [["Nestvault", "name"]],
+                "cited": true,
+                "retrieved": false,
+                "citation_position": 2,
+                "matched_by": "name"
+            }
+        ]
+    }
+}

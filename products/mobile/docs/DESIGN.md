@@ -131,6 +131,7 @@ The native build supports rotation; iOS builds use Xcode 27.1 for the full Duo d
 - iOS follows the system's vertical-bar signal. When the rail is active, native tabs and stack toolbar buttons occupy it.
   Subscribe to Expo's initial edge event; its synchronous edge getter can deadlock React's event beat during startup.
   They use raster copies of the existing app glyphs, icon-only tab labels, and a distinct Chat action.
+  Tapping the selected tab in the floating bar or custom rail scrolls its list to the top. Switching tabs preserves the list position.
   Without a vertical rail, the native tab bar is hidden and the existing floating pill and Chat button remain.
   Native header options reset when the vertical system rail disappears.
   Navigation pin toasts and Undo live above the native tab host so tab visibility changes preserve them.
@@ -207,6 +208,9 @@ Optional recovery actions sit below the message and wrap on narrow screens.
 | `PostHogLogomark`, `PostHogLogo`      | `ui/icons/PostHogLogomark.tsx`, `ui/icons/PostHogLogo.tsx` | Brand logomark and landscape lockup as SVG, sized by `height`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | Icons                                 | `ui/icons/*.tsx`                                           | One component per glyph, ported from the prototype's SVG paths                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 
+Sheets with multiple pages can pass a `dragResetKey` to `BottomSheet` so it resets its position when the visible page changes.
+In Live filters, dragging down from an editor returns to the filter list with the current draft and the Apply filters button in view.
+
 ## Screens and states
 
 - **Splash**: the centered gradient logomark hops in a ripple, with the head first and the three colored spikes following.
@@ -228,7 +232,10 @@ Optional recovery actions sit below the message and wrap on narrow screens.
   It finishes its current hop when refreshing ends and stays still with reduced motion enabled.
 - **Inbox**: rows (source · `#123` PR tag when the report has a PR, green when open, purple when merged, gray otherwise · time),
   pull to refresh, floating nav pill (Home, Inbox selected, Chats, Views) and the Chat button.
-  The Inbox slot has an 8pt blue dot while the loaded list has an unread report. Chats in the pill opens the Chats
+  The Inbox slot has an 8pt blue dot while the loaded list has an unread report.
+  The native rail uses a light or dark icon image with the same 8pt dot and a clear gap around it.
+  The dot fits inside the 24pt icon, so the system does not set its size as a tab badge.
+  Chats in the pill opens the Chats
   screen; the Chat button opens a new chat sheet. A long press on a row (or the screen
   reader's "Show report actions") opens a menu with Hand off to the saved agent (PostHog,
   Claude Code or Codex), Reassign, Resolve, Dismiss, Chat and Mark as read (for an unread report) or Mark as unread.
@@ -342,6 +349,7 @@ Optional recovery actions sit below the message and wrap on narrow screens.
   10 recordings per page with a Load more footer. Up to 5 optional recommendations load afterward under Worth watching,
   below the recordings; recommendations matching loaded recordings enrich those rows without moving them.
   Pull to refresh reloads the first page and the recommendations.
+  With **Exclude internal users** on, recommendations appear only with recordings that pass the filter.
   Loading (row-shaped blocks), "Couldn't load your sessions" with Try again, "No recordings yet", the sign-in state and
   the demo state are separate screens. More (pushed only) holds Pin to navigation or Unpin from navigation, with the
   Views toast and Undo, and Open on web.

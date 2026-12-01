@@ -33,6 +33,7 @@ from posthog.models.team.team import Team
 from posthog.temporal.common.base import PostHogWorkflow
 from posthog.temporal.common.logger import get_logger
 
+from products.managed_warehouse.backend.facade.access import data_imports_ducklake_copy_enabled
 from products.managed_warehouse.backend.facade.temporal import (
     DataImportsDuckLakeCopyInputs,
     DuckLakeCopyDataImportsWorkflow,
@@ -155,15 +156,26 @@ def _enrichment_gate(gate: PostImportGateContext) -> bool:
     # Same gates create_external_data_job_model_activity applies for V2, but evaluated
     # post-register: columns this sync added are already visible, so enrichment picks
     # them up now instead of on the next sync. Both children re-check and are idempotent.
-    return gate.ai_data_processing_approved and _enrichment_pending(gate.team_id, gate.schema.table, gate.schema)
+    table = gate.schema.table
+    # Post-register, a missing table means this sync wrote nothing, so the child would only skip.
+    if table is None:
+        return False
+    return gate.ai_data_processing_approved and _enrichment_pending(gate.team_id, table, gate.schema)
 
 
 def _statistics_gate(gate: PostImportGateContext) -> bool:
-    return bool(gate.team is not None and _statistics_stale(gate.team_id, gate.schema.table))
+    table = gate.schema.table
+    if gate.team is None or table is None:
+        return False
+    # A `None` row count predates row counting, so it counts as written.
+    return _statistics_stale(gate.team_id, table, wrote_rows=gate.job.rows_synced != 0)
 
 
-def _always(gate: PostImportGateContext) -> bool:
-    return True
+def _ducklake_copy_gate(gate: PostImportGateContext) -> bool:
+    # Checked before the child starts, so a team without the flag pays for no child workflow.
+    return gate.team is not None and data_imports_ducklake_copy_enabled(
+        team_id=gate.team_id, team_uuid=gate.team.uuid, organization_id=gate.team.organization_id
+    )
 
 
 def _table_size_gate(gate: PostImportGateContext) -> bool:
@@ -349,7 +361,7 @@ POST_IMPORT_STEPS: tuple[PostImportStep, ...] = (
     PostImportStep(key=SEMANTIC_ENRICHMENT_STEP, enabled=_enrichment_gate, start=_start_semantic_enrichment),
     PostImportStep(key=TABLE_STATISTICS_STEP, enabled=_statistics_gate, start=_start_table_statistics),
     PostImportStep(key=TABLE_SIZE_STEP, enabled=_table_size_gate, start=_start_table_size),
-    PostImportStep(key=DUCKLAKE_COPY_STEP, enabled=_always, start=_start_ducklake_copy),
+    PostImportStep(key=DUCKLAKE_COPY_STEP, enabled=_ducklake_copy_gate, start=_start_ducklake_copy),
     PostImportStep(key=DATA_QUALITY_CHECKS_STEP, enabled=_data_quality_gate, start=_start_data_quality_checks),
     PostImportStep(key=SOURCE_CLEANUP_STEP, enabled=_source_cleanup_gate, start=_start_source_cleanup),
 )
