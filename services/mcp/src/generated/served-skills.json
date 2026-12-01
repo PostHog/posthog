@@ -143,6 +143,9 @@
             "audience": "customer",
             "feature_flag": "engineering-analytics"
         },
+        "diagnosing-data-pipeline-failures": {
+            "audience": "customer"
+        },
         "diagnosing-endpoint-performance": {
             "audience": "customer"
         },
