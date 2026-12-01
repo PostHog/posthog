@@ -1,5 +1,5 @@
 import { DateTime } from 'luxon'
-import { Pool, PoolClient } from 'pg'
+import { Pool, QueryConfig, QueryResult } from 'pg'
 import { Counter, Gauge } from 'prom-client'
 
 import { logger } from '~/common/utils/logger'
@@ -595,7 +595,7 @@ export class CyclotronV2Janitor {
         try {
             const result =
                 'lockTimeoutMs' in table
-                    ? await this.withLockTimeout(table.lockTimeoutMs, (client) => client.query(sweep))
+                    ? await this.queryWithLockTimeout(table.lockTimeoutMs, sweep)
                     : await this.pool.query(sweep)
             const deleted = result.rowCount ?? 0
             if (deleted > 0) {
@@ -610,12 +610,12 @@ export class CyclotronV2Janitor {
         }
     }
 
-    private async withLockTimeout<T>(lockTimeoutMs: number, run: (client: PoolClient) => Promise<T>): Promise<T> {
+    private async queryWithLockTimeout(lockTimeoutMs: number, query: QueryConfig): Promise<QueryResult> {
         const client = await this.pool.connect()
         let broken: Error | undefined
         try {
             await client.query(`BEGIN; SET LOCAL lock_timeout = ${Math.max(1, Math.floor(lockTimeoutMs))}`)
-            const result = await run(client)
+            const result = await client.query(query)
             await client.query('COMMIT')
             return result
         } catch (err) {
