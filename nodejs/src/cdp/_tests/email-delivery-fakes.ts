@@ -5,7 +5,6 @@ import { AddressInfo, Socket, connect, createServer as createTcpServer } from 'n
 import { FakeSes, FakeSesAttachment } from '~/cdp/_tests/fake-ses'
 import { getDefaultCdpConfig } from '~/cdp/config'
 import { EmailAttachmentMetadata } from '~/cdp/schema/cyclotron'
-import { CyclotronV2Worker, CyclotronV2WorkerConfig } from '~/cdp/services/cyclotron-v2'
 import { CyclotronV2IdempotentClaim } from '~/cdp/services/cyclotron-v2/types'
 import { CyclotronJobQueuePostgresV2 } from '~/cdp/services/job-queue/job-queue-postgres-v2'
 import { IdempotentInvocation } from '~/cdp/services/job-queue/job-queue.interface'
@@ -198,14 +197,9 @@ export const sesTransportFor = (ses: Pick<FakeSes, 'endpoint'>, overrides: SesCl
 export class EmailQueueOfOneTest extends CyclotronJobQueuePostgresV2 {
     constructor(
         private readonly queueName: string,
-        config: ConstructorParameters<typeof CyclotronJobQueuePostgresV2>[1],
-        private readonly workerOverrides: Partial<CyclotronV2WorkerConfig> = {}
+        config: ConstructorParameters<typeof CyclotronJobQueuePostgresV2>[1]
     ) {
         super(10, config)
-    }
-
-    protected override createWorker(workerConfig: CyclotronV2WorkerConfig): CyclotronV2Worker {
-        return super.createWorker({ ...workerConfig, ...this.workerOverrides })
     }
 
     public override startAsConsumer(

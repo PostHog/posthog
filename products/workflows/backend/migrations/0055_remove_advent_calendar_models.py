@@ -3,7 +3,7 @@ from django.db import migrations
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("workflows", "0053_advent_calendar_door_open"),
+        ("workflows", "0054_hogflowbatchjob_hog_flow_cascade"),
     ]
 
     operations = [

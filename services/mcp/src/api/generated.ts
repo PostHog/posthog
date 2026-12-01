@@ -110964,6 +110964,95 @@ export namespace Schemas {
     }
 
     /**
+     * SQL editor variables by id, in the shape a HogQL query takes. They fill the {variables} placeholders.
+     * @nullable
+     */
+    export type QueryEstimateRequestVariables = { [key: string]: unknown } | null;
+
+    /**
+     * HogQL filters, in the shape a HogQL query takes. They fill the {filters} placeholders.
+     * @nullable
+     */
+    export type QueryEstimateRequestFilters = { [key: string]: unknown } | null;
+
+    export interface QueryEstimateRequest {
+      /**
+         * The SQL editor query to estimate, HogQL or raw Trino SQL.
+         * @maxLength 100000
+         */
+      query: string;
+      /** True when the query is raw Trino SQL. False when it is HogQL. */
+      send_raw_query?: boolean;
+      /**
+         * SQL editor variables by id, in the shape a HogQL query takes. They fill the {variables} placeholders.
+         * @nullable
+         */
+      variables?: QueryEstimateRequestVariables;
+      /**
+         * HogQL filters, in the shape a HogQL query takes. They fill the {filters} placeholders.
+         * @nullable
+         */
+      filters?: QueryEstimateRequestFilters;
+    }
+
+    export interface QueryEstimateTable {
+      /** Trino catalog the query reads. */
+      catalog: string;
+      /** Schema the table lives in. */
+      schema: string;
+      /** Table name. */
+      table: string;
+      /**
+         * Bytes of live data files, or null when the table is not in the storage listing.
+         * @nullable
+         */
+      size_bytes: number | null;
+      /** Whether the query limits at least one column of this table. */
+      has_filter: boolean;
+    }
+
+    /**
+     * * `no_filter_on_large_table` - No filter on a large table
+     * * `exceeds_cap` - Exceeds the per-query cap
+     * * `size_unknown` - Size unknown
+     */
+    export type QueryEstimateWarningEnum = typeof QueryEstimateWarningEnum[keyof typeof QueryEstimateWarningEnum];
+
+
+    export const QueryEstimateWarningEnum = {
+      NoFilterOnLargeTable: 'no_filter_on_large_table',
+      ExceedsCap: 'exceeds_cap',
+      SizeUnknown: 'size_unknown',
+    } as const;
+
+    export interface QueryEstimateResponse {
+      /** Tables the query reads. */
+      tables: QueryEstimateTable[];
+      /**
+         * Stored size of the distinct tables the query reads. A query that reads a table more than once can scan more. Null when no table size is known.
+         * @nullable
+         */
+      upper_bound_bytes: number | null;
+      /**
+         * Compute cost of upper_bound_bytes at the marginal rate, before the monthly free tier. Null when unknown.
+         * @nullable
+         * @pattern ^-?\d{0,14}(?:\.\d{0,6})?$
+         */
+      estimated_cost_usd: string | null;
+      /**
+         * The organization's per-query scan cap, or null for no cap.
+         * @nullable
+         */
+      cap_bytes: number | null;
+      /** Whether upper_bound_bytes is above the cap. A query that reads a table more than once can scan more than that figure. */
+      exceeds_cap: boolean;
+      /** False when a table has an unknown size, so upper_bound_bytes may be too low. */
+      complete: boolean;
+      /** Things to check before running the query. */
+      warnings: QueryEstimateWarningEnum[];
+    }
+
+    /**
      * * `FINISHED` - Finished
      * * `FAILED` - Failed
      */
@@ -133959,6 +134048,16 @@ export namespace Schemas {
       sessions: TransactionalEmailActivitySession[];
     }
 
+    export interface TransactionalEmailClick {
+      /** When the recipient clicked. */
+      at: string;
+      /**
+         * The link that was clicked, with no path for an email marked sensitive. Null when no engagement event of the click carries a link: the project or the send turned engagement events off, the send named no distinct ID, or the link could not be read.
+         * @nullable
+         */
+      link_url: string | null;
+    }
+
     export interface TransactionalEmailConversions {
       /** Sends in this group that named a person, newest 10,000 at most. */
       sends: number;
@@ -134166,6 +134265,27 @@ export namespace Schemas {
          * @nullable
          */
       median_hours_to_convert: number | null;
+    }
+
+    export interface TransactionalEmailSendActivity {
+      /** The distinct ID the send named. Empty when it named none, and then there are no events. */
+      distinct_id: string;
+      /** When the email went to the provider, or when it was queued if it was never sent. */
+      sent_at: string;
+      /** The person's events in the week before the send, oldest first. */
+      before: TransactionalEmailActivityEvent[];
+      /** The person's events in the week after the send, oldest first. */
+      after: TransactionalEmailActivityEvent[];
+      /** True when older events in the window were left out. */
+      has_more_before: boolean;
+      /** True when later events in the window were left out. */
+      has_more_after: boolean;
+      /** The sessions the returned events belong to, in the order they first appear. */
+      sessions: TransactionalEmailActivitySession[];
+      /** The newest 200 clicks on the email's links, oldest first. */
+      clicks: TransactionalEmailClick[];
+      /** True when older clicks were left out. */
+      has_more_clicks: boolean;
     }
 
     export interface TransactionalEmailStatsRow {
