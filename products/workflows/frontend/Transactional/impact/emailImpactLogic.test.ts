@@ -434,12 +434,12 @@ describe('emailImpactLogic', () => {
             await jest.advanceTimersByTimeAsync(500)
 
             jest.setSystemTime(new Date('2026-12-02T20:30:00Z'))
-            finish([200, { ...WITHOUT_EVENT, sessions: 3 }])
+            finish([200, { ...WITHOUT_EVENT, sessions: 5 }])
             await jest.advanceTimersByTimeAsync(500)
+            const session = logic.values.steps?.find(({ key }) => key === 'session')
 
-            expect(logic.values.steps?.find(({ key }) => key === 'session')?.noteDetail).toContain(
-                'carry the tag from December 1, 2026'
-            )
+            expect(session?.value).toBe(5)
+            expect(session?.noteDetail).toContain('carry the tag from December 1, 2026')
         } finally {
             jest.useRealTimers()
         }

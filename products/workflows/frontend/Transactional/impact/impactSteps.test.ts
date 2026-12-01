@@ -176,14 +176,14 @@ describe('impactSteps', () => {
             'every-send',
             null,
             "From sends with link tracking on. Links with a query in sensitive sends aren't measured.",
-            /^This email protects sensitive data\. In a sensitive send, PostHog tags only links to your site without a query\./,
+            /^This email protects sensitive data\. In a sensitive send, PostHog tags only links to your sending domain without a query\./,
         ],
         [
             'a code email whose sends are sensitive unless a send says otherwise',
             'by-default',
             null,
             "From sends with link tracking on. Links with a query in sensitive sends aren't measured.",
-            /^Sends of this email are sensitive by default\. In a sensitive send, PostHog tags only links to your site/,
+            /^Sends of this email are sensitive by default\. In a sensitive send, PostHog tags only links to your sending domain/,
         ],
         [
             'a sensitive template over a period that starts before the tag',
@@ -214,7 +214,7 @@ describe('impactSteps', () => {
         [
             'a sensitive template',
             'every-send',
-            " A send counts its clicks when Track link clicks is on in the API tab and the send doesn't turn it off.",
+            ' Track link clicks in the API tab turns clicks on for its sends, and a code send can turn them on with tracking: true.',
         ],
         ['a sensitive code email', 'by-default', ' A send counts its clicks when it passes tracking: true.'],
         ['any other email', 'none', ''],

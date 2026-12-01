@@ -33,13 +33,13 @@ export interface ImpactLift {
 }
 
 const TAGGED_LINKS =
-    "In a sensitive send, PostHog tags only links to your site without a query. A link with a query, such as a reset or sign-in link, gets no tag, so its clicks can't be tied to a session."
+    "In a sensitive send, PostHog tags only links to your sending domain without a query. A link with a query, such as a reset or sign-in link, gets no tag, so its clicks can't be tied to a session."
 
 const SENSITIVE_SESSIONS: Record<Exclude<SensitiveSends, 'none'>, { detail: string; clicksOff: string }> = {
     'every-send': {
         detail: `This email protects sensitive data. ${TAGGED_LINKS}`,
         clicksOff:
-            " A send counts its clicks when Track link clicks is on in the API tab and the send doesn't turn it off.",
+            ' Track link clicks in the API tab turns clicks on for its sends, and a code send can turn them on with tracking: true.',
     },
     'by-default': {
         detail: `Sends of this email are sensitive by default. ${TAGGED_LINKS}`,
