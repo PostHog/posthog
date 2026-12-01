@@ -126,9 +126,8 @@ export class SkillCatalog {
         }
     }
 
-    static fromZip(bytes: Uint8Array, overlayBytes?: Uint8Array): SkillCatalog {
-        const catalog = SkillCatalog.fromFiles(unzipUntrusted(bytes, 'Skill archive'))
-        return overlayBytes ? catalog.withOverlay(SkillCatalog.fromZip(overlayBytes)) : catalog
+    static fromZip(bytes: Uint8Array): SkillCatalog {
+        return SkillCatalog.fromFiles(unzipUntrusted(bytes, 'Skill archive'))
     }
 
     static fromFiles(files: Unzipped): SkillCatalog {

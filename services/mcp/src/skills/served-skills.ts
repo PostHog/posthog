@@ -52,10 +52,6 @@ export function getServedSkillFeatureFlags(served: ServedSkills = PRODUCT_SERVED
     return [...new Set([...served.values()].flatMap(({ feature_flag }) => (feature_flag ? [feature_flag] : [])))]
 }
 
-export function isSkillListed(name: string, served: ServedSkills = PRODUCT_SERVED_SKILLS): boolean {
-    return served.has(name)
-}
-
 // The audiences each archive may serve: context-mill skills to customers only, product skills also to scouts.
 export const CONTEXT_MILL_AUDIENCES: readonly string[] = ['customer']
 export const PRODUCT_AUDIENCES: readonly string[] = ['customer', 'scout']
