@@ -17,6 +17,7 @@ from posthog.temporal.common.scoped import scoped_temporal
 from posthog.temporal.common.utils import close_db_connections
 
 from products.replay_vision.backend.facade.api import signal_emitting_scanner_ids
+from products.signals.backend.github_disconnect import pending_github_disconnect
 from products.signals.backend.github_optional import ResearchAccessPolicy
 from products.signals.backend.github_recovery import GITHUB_RECOVERY_WINDOW
 from products.signals.backend.models import SignalReport, SignalScoutConfig, SignalSourceConfig
@@ -125,6 +126,8 @@ def check_report_github_readiness(
         and report.research_blocked_at <= timezone.now() - GITHUB_RECOVERY_WINDOW
     ):
         return False
+    if pending_github_disconnect(team_id):
+        return _suspend_research(team_id, report_id, GitHubReadinessStatus.NOT_CONNECTED, recovery=recovery)
     if ResearchAccessPolicy.enabled(team_id):
         return True
     readiness = (
