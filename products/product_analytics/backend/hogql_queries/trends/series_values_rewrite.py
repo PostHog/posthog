@@ -546,13 +546,13 @@ def rewriting_series_values(
     request = SeriesValuesRewrite(
         mode=mode, deadline=deadline, build_on_miss=build_on_miss, served_features=served_features
     )
-    variant = series_values_cache_variant.set(f":series_values_{mode}:{','.join(sorted(served_features))}")
+    variant_token = series_values_cache_variant.set(f":series_values_{mode}:{','.join(sorted(served_features))}")
     token = hogql_select_rewrite.set(request.rewrite)
     try:
         yield request
     finally:
         hogql_select_rewrite.reset(token)
-        series_values_cache_variant.reset(variant)
+        series_values_cache_variant.reset(variant_token)
 
 
 @contextmanager
