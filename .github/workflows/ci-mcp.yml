@@ -903,7 +903,7 @@ jobs:
               continue-on-error: true
               run: python .github/scripts/clickhouse_schema_cache.py --database default snapshot --out .ci-clickhouse-schema/before.tsv
 
-            # Three independent setups run together: the Rust build only produces the binary
+            # The Rust build and the migrations run together: the build only produces the binary
             # that "Start Rust flags service" execs further down, and the migrations only need
             # the Docker services started above them.
             # Every entry is a `run:` step, which a `parallel:` block handles safely. Nothing
@@ -921,19 +921,18 @@ jobs:
                             cargo build -p feature-flags
                         fi
 
-                  # Postgres and ClickHouse are separate stores and `migrate_clickhouse`
-                  # never reads Postgres (see the note in ci-clickhouse-multinode-migrations.yml),
-                  # so neither migration depends on the other.
+                  # ClickHouse migrations run after Django's: 0026 reads `posthog_instancesetting`
+                  # through `get_materialized_column_for_property`. With a restored Postgres schema dump the
+                  # table already exists, but on a cache miss Django creates it from scratch, and a
+                  # concurrent `migrate_clickhouse` fails on the missing relation.
                   # --skip-checks: Django system checks are not needed to apply migrations;
                   # ci-backend runs them in its dedicated jobs.
-                  - name: Run Django migrations
-                    run: python manage.py migrate --noinput --skip-checks
-
-                  # After a snapshot restore this applies only the migrations the snapshot lacks.
-                  - name: Run ClickHouse migrations
+                  # After a snapshot restore `migrate_clickhouse` applies only the migrations the snapshot lacks.
+                  - name: Run Django and ClickHouse migrations
                     env:
                         RESTORED: ${{ steps.ch-load.outputs.restored }}
                     run: |
+                        python manage.py migrate --noinput --skip-checks
                         if python manage.py migrate_clickhouse --skip-checks; then
                             exit 0
                         fi
