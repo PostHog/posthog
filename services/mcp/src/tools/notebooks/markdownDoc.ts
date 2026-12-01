@@ -5,6 +5,7 @@ import type { Context } from '@/tools/types'
 
 const MARKDOWN_NOTEBOOK_NODE_TYPE = 'ph-markdown-notebook'
 const MARKDOWN_NOTEBOOK_NODE_ID = 'markdown-notebook-v2'
+const NOTEBOOK_TITLE_MAX_LENGTH = 256
 
 export interface MarkdownNotebookState {
     notebookPath: string
@@ -64,6 +65,18 @@ export async function fetchMarkdownNotebook(context: Context, shortId: string): 
     return { notebookPath, notebook, version: notebook.version, markdown: attrs.markdown as string }
 }
 
+// Only the first block is read, because a later `# ` line can sit inside a code fence.
+export function leadingHeadingTitle(markdown: string): string | null {
+    for (const line of markdown.split(/\r\n|\r|\n/)) {
+        if (!line.trim() || /^<!--ph:[^>]*-->$/.test(line.trim())) {
+            continue
+        }
+        const title = /^ {0,3}#[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/.exec(line)?.[1]?.trim()
+        return title && title.length <= NOTEBOOK_TITLE_MAX_LENGTH ? title : null
+    }
+    return null
+}
+
 export async function saveMarkdown(
     context: Context,
     state: MarkdownNotebookState,
@@ -75,6 +88,7 @@ export async function saveMarkdown(
         throw new Error('Notebook content is no longer a markdown notebook document.')
     }
     node.attrs = { ...(node.attrs as Record<string, unknown>), markdown: nextMarkdown }
+    const title = leadingHeadingTitle(nextMarkdown)
     return await context.api.request<Schemas.Notebook>({
         method: 'POST',
         path: `${state.notebookPath}collab/markdown_save/`,
@@ -83,6 +97,7 @@ export async function saveMarkdown(
             version: state.version,
             content,
             text_content: nextMarkdown,
+            ...(title !== null && title !== state.notebook.title ? { title } : {}),
         },
     })
 }

@@ -23,6 +23,7 @@ type AddCellParams = Parameters<typeof addCellHandler>[1]
 interface MockState {
     markdown: string
     version: number
+    title?: string
     variables: any[]
     // Another client's variable edit, applied when the next save commits.
     variablesOnSave?: any[]
@@ -79,6 +80,7 @@ function createMockContext(state: MockState): Context {
             return {
                 short_id: 'aBcD1234',
                 content: markdownContent(state.markdown),
+                title: state.title,
                 version: state.version,
                 variables: state.variables,
             }
@@ -1211,6 +1213,42 @@ describe('notebook cell tools', () => {
     })
 
     describe('markdown cells', () => {
+        it.each([
+            {
+                name: 'sends the new title when the leading heading changes',
+                markdown: '# Old title\n\nBody.',
+                code: '# Old title',
+                replacement: '# New title',
+                title: 'New title',
+            },
+            {
+                name: 'sends no title when the leading heading matches the stored one',
+                markdown: '# Title\n\nBody.',
+                code: 'Body.',
+                replacement: 'New body.',
+                title: undefined,
+            },
+            {
+                name: 'sends no title when the notebook has no leading heading',
+                markdown: 'Intro.\n\n```python\n# not a title\n```',
+                code: 'Intro.',
+                replacement: 'New intro.',
+                title: undefined,
+            },
+        ])('$name', async ({ markdown, code, replacement, title }) => {
+            const state = makeState(markdown)
+            state.title = 'Title'
+            const start = markdown.indexOf(code)
+            state.stateCells = [{ node_id: 'mdp-cell-0', cell_type: 'markdown', code, start, end: start + code.length }]
+            await updateCellHandler(createMockContext(state), {
+                notebook_id: 'aBcD1234',
+                node_id: 'mdp-cell-0',
+                markdown: replacement,
+            })
+            expect(state.saveBodies).toHaveLength(1)
+            expect(state.saveBodies[0].title).toBe(title)
+        })
+
         it.each(['update', 'delete'] as const)(
             '%s preserves neighboring cells and operates on the full markdown span',
             async (operation) => {
