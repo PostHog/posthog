@@ -216,8 +216,6 @@ def count_cohorts_referencing_actions(*, project_id: int, action_ids: Sequence[i
         return dict(cursor.fetchall())
 
 
-# A behavioral condition names the event in `key`, a sequence condition in `seq_event`. Either can name an action
-# instead, by id, as a number or a string.
 _EVENT_CONDITION_JSONPATH = (
     '$.** ? ((@.event_type == "events" && @.key == $event)'
     ' || (@.event_type == "actions" && (@.key == $action_ids[*] || @.key == $action_id_strs[*]))'

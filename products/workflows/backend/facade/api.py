@@ -287,7 +287,6 @@ def get_workflow_names(*, team_id: int, workflow_ids: Iterable[str]) -> dict[str
     }
 
 
-# An event trigger names events in `filters.events[].id` and actions in `filters.actions[].id`.
 _TRIGGER_FILTERS_EVENT_JSONPATH = (
     "exists(@.filters.events[*] ? (@.id == $event))"
     " || exists(@.filters.actions[*] ? (@.id == $action_ids[*] || @.id == $action_id_strs[*]))"

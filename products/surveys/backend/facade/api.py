@@ -76,8 +76,7 @@ def survey_summaries(
     return [SurveySummary(**row) for row in rows]
 
 
-# A survey shows on its trigger events, `events.values[].name`, and a pending survey stops on its cancel events,
-# `cancelEvents.values[].name`. It can also show on its trigger actions, `actions.values[].id`.
+# Cancel events count too: they stop a survey that is waiting to show.
 _CONDITIONS_EVENT_JSONPATH = (
     "$ ? (exists(@.events.values[*] ? (@.name == $event))"
     " || exists(@.cancelEvents.values[*] ? (@.name == $event))"
