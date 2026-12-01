@@ -5,6 +5,7 @@ import {
     IconArrowUpRight,
     IconChevronDown,
     IconChevronRight,
+    IconExternal,
     IconFilter,
     IconGear,
     IconPlus,
@@ -25,7 +26,6 @@ import { FlaggedFeature } from 'lib/components/FlaggedFeature'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { LemonRadio } from 'lib/lemon-ui/LemonRadio'
 import { LemonTagType } from 'lib/lemon-ui/LemonTag/LemonTag'
-import { LinkPrimitive } from 'lib/lemon-ui/Link'
 import { urls } from 'scenes/urls'
 
 import type { CISignalsSyncStatusEnumApi } from 'products/engineering_analytics/frontend/generated/api.schemas'
@@ -155,7 +155,7 @@ interface RosterEntity {
     detail?: string
     kind?: string
     enabled: boolean
-    /** The entity's own page, which the name links to in a new tab. */
+    /** The entity's own page, which a button next to the name opens in a new tab. */
     url?: string
 }
 
@@ -281,27 +281,35 @@ function EntityRow({
     onToggle: () => void
     disabledReason?: string
 }): JSX.Element {
-    const nameClassName = `truncate text-[13px] font-medium leading-[18px] ${entity.enabled ? 'text-default' : 'text-muted'}`
     return (
         <div className="flex h-10 items-center gap-2 border-t border-primary bg-surface-secondary pl-8 pr-2">
             <div className="flex min-w-0 flex-1 flex-col">
                 <div className="flex items-center gap-1.5">
-                    {entity.url ? (
-                        <LinkPrimitive
-                            to={entity.url}
-                            target="_blank"
-                            className={`${nameClassName} hover:underline`}
-                            data-attr="signal-source-entity-link"
-                        >
-                            {entity.name}
-                        </LinkPrimitive>
-                    ) : (
-                        <span className={nameClassName}>{entity.name}</span>
-                    )}
+                    <span
+                        className={`truncate text-[13px] font-medium leading-[18px] ${
+                            entity.enabled ? 'text-default' : 'text-muted'
+                        }`}
+                    >
+                        {entity.name}
+                    </span>
                     {entity.kind && (
                         <LemonTag className="shrink-0" size="small" type="muted">
                             {entityKindLabel(entity.kind)}
                         </LemonTag>
+                    )}
+                    {entity.url && (
+                        <LemonButton
+                            to={entity.url}
+                            targetBlank
+                            hideExternalLinkIcon
+                            icon={<IconExternal />}
+                            size="xsmall"
+                            type="tertiary"
+                            className="-my-[3px]"
+                            tooltip="Open in new tab"
+                            aria-label={`Open ${entity.name} in a new tab`}
+                            data-attr="signal-source-entity-link"
+                        />
                     )}
                 </div>
                 {entity.detail && <span className="truncate text-xs leading-4 text-muted">{entity.detail}</span>}

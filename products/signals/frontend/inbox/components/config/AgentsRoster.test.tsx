@@ -305,7 +305,7 @@ describe('AgentsRoster', () => {
 
         expect(await screen.findByText('Scanner 7')).toBeInTheDocument()
         expect(screen.queryByText('Scanner 8')).not.toBeInTheDocument()
-        const scannerLink = screen.getByText('Scanner 7').closest('a')
+        const scannerLink = screen.getByLabelText('Open Scanner 7 in a new tab')
         expect(scannerLink).toHaveAttribute('href', expect.stringMatching(/\/replay-vision\/scanner-7$/))
         expect(scannerLink).toHaveAttribute('target', '_blank')
         expect(screen.getByText('New scanner').closest('a')).toHaveAttribute(
