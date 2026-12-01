@@ -1,5 +1,7 @@
+import json
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager, nullcontext
+from dataclasses import asdict
 from datetime import datetime
 from typing import Any
 from uuid import uuid4
@@ -13,6 +15,7 @@ from django.test import SimpleTestCase, override_settings
 from clickhouse_driver.errors import ServerException
 from parameterized import parameterized
 from posthoganalytics.types import FeatureFlagResult
+from temporalio.converter import value_to_type
 from temporalio.exceptions import CancelledError
 
 from posthog.schema import TrendsQuery
@@ -29,31 +32,42 @@ from products.alerts.backend.evaluation.query_slot import QuerySlotFull
 from products.alerts.backend.evaluation.series_values_shadow import (
     SERIES_VALUES_PRECOMPUTE_FLAG,
     SERIES_VALUES_SERVE_FLAG,
-    SHADOW_BUILD_BUDGET_SECONDS,
     SHADOW_COMPARISON_EVENT,
-    SHADOW_READ_MAX_SECONDS,
     _served_features,
     collecting_shadow_comparisons,
+    compare_after_check,
     compare_precomputed_values,
     compare_series_values_shadow,
-    effective_trends_runner,
 )
 from products.alerts.backend.models.alert import AlertConfiguration, Threshold
+from products.alerts.backend.platform_series_values_shadow_detail import (
+    SHADOW_BUILD_BUDGET_SECONDS,
+    SHADOW_READ_MAX_SECONDS,
+    SeriesValuesShadowRequest,
+)
 from products.alerts.backend.platform_source_cycle import QUERY_ID_PREFIX
 from products.analytics_platform.backend.models.preaggregation_job import PreaggregationJob
 from products.product_analytics.backend.facade.contracts import (
     PrecomputedSeriesValues,
+    SeriesValuesBlocker,
     SeriesValuesBuildError,
     SeriesValuesFeature,
+    SeriesValuesUnavailable,
 )
 from products.product_analytics.backend.facade.models import Insight
 
 _NOW = "2024-01-15T12:00:00Z"
 _SHADOW = "products.alerts.backend.evaluation.series_values_shadow"
+_EXECUTOR_SYNC_EXECUTE = "products.analytics_platform.backend.lazy_computation.lazy_computation_executor.sync_execute"
+_LIVE_DURATION_MS = 25
 
 _THRESHOLD_DETECTOR = {"type": "threshold", "upper_bound": 100.0}
 _ZSCORE_DETECTOR = {"type": "zscore", "window": 24}
 _ALL_KINDS = tuple(kind.value for kind in SeriesValuesFeature)
+_DAILY_SQL = {
+    "kind": "HogQLQuery",
+    "query": "SELECT toStartOfDay(timestamp) AS day, count() AS value FROM events GROUP BY day ORDER BY day",
+}
 
 
 def _shadow_events(capture: MagicMock) -> list[dict[str, Any]]:
@@ -64,24 +78,16 @@ def _shadow_events(capture: MagicMock) -> list[dict[str, Any]]:
     ]
 
 
-_DAILY_SQL = {
-    "kind": "HogQLQuery",
-    "query": "SELECT toStartOfDay(timestamp) AS day, count() AS value FROM events GROUP BY day ORDER BY day",
-}
-
-
-@contextmanager
-def _query_slot() -> Iterator[None]:
-    yield
-
-
 def _platform_check(
-    alert: AlertConfiguration, query_slot: Callable[[], AbstractContextManager[object]] = _query_slot
+    alert: AlertConfiguration, query_slot: Callable[[], AbstractContextManager[object]] = nullcontext
 ) -> Any:
     with collecting_shadow_comparisons() as comparisons:
         result = check_alert_for_insight(alert)
     for comparison in comparisons:
-        comparison.run(query_slot)
+        request = comparison.deferred(live_duration_ms=_LIVE_DURATION_MS)
+        if request is not None:
+            carried = value_to_type(SeriesValuesShadowRequest, json.loads(json.dumps(asdict(request))))
+            compare_after_check(alert.team, carried, query_slot)
     return result
 
 
@@ -240,6 +246,7 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
         assert (cold_properties["outcome"], cold_properties["freshly_built"]) == ("match", True)
         assert (warm_properties["outcome"], warm_properties["freshly_built"]) == ("match", False)
         assert cold_properties["buckets_compared"] > 0
+        assert cold_properties["live_duration_ms"] == warm_properties["live_duration_ms"] == _LIVE_DURATION_MS
         assert cold_properties["alert_kind"] == ("detector" if detector else "threshold")
         assert cold_properties["insight_kind"] == "trends"
         limits = self._insert_execution_limits()
@@ -325,11 +332,14 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
         assert raw.value == 3
         assert comparison["outcome"] == "mismatch"
 
-    def test_a_failing_shadow_step_records_an_error_and_never_changes_the_check(self) -> None:
+    @parameterized.expand(
+        [("preparing_the_request", "payload_bytes"), ("reading_stored_values", "precomputed_series_values")]
+    )
+    def test_a_failing_shadow_step_records_an_error_and_never_changes_the_check(self, _name: str, step: str) -> None:
         alert = self._alert(detector=_THRESHOLD_DETECTOR)
         live = check_alert_for_insight(alert)
 
-        with patch(f"{_SHADOW}.precomputed_series_values", side_effect=RuntimeError("boom")):
+        with patch(f"{_SHADOW}.{step}", side_effect=RuntimeError("boom")):
             shadowed, properties = self._shadowed_check(alert)
 
         assert shadowed == live
@@ -339,10 +349,7 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
         alert = self._alert(detector=None)
         live = check_alert_for_insight(alert)
         with (
-            patch(
-                "products.analytics_platform.backend.lazy_computation.lazy_computation_executor.sync_execute",
-                side_effect=ServerException("INSERT grant missing", code=497),
-            ),
+            patch(_EXECUTOR_SYNC_EXECUTE, side_effect=ServerException("INSERT grant missing", code=497)),
             patch(f"{_SHADOW}.capture_exception") as capture,
         ):
             shadowed, properties = self._shadowed_check(alert)
@@ -355,15 +362,45 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
         assert "INSERT grant missing" in str(error)
         assert context["alert_id"] == str(alert.pk)
 
-    def test_a_check_without_time_for_the_build_skips_it(self) -> None:
+    @parameterized.expand(
+        [
+            ("insert_out_of_time", _EXECUTOR_SYNC_EXECUTE, 159, "not_ready"),
+            ("insert_refused_for_load", _EXECUTOR_SYNC_EXECUTE, 202, "capacity"),
+            ("read_refused_for_load", f"{_SHADOW}.precomputed_series_values", 202, "capacity"),
+        ]
+    )
+    def test_a_shadow_query_out_of_time_or_refused_for_load_is_unavailable_and_not_captured(
+        self, _name: str, failing: str, code: int, reason: str
+    ) -> None:
         alert = self._alert(detector=None)
         live = check_alert_for_insight(alert)
-
-        with patch(f"{_SHADOW}.attempt_outlasts", return_value=False):
+        with (
+            patch(failing, side_effect=ServerException("query did not run", code=code)),
+            patch(f"{_SHADOW}.capture_exception") as capture,
+        ):
             shadowed, properties = self._shadowed_check(alert)
 
         assert shadowed == live
-        assert (properties["outcome"], properties["reason"]) == ("unavailable", "attempt_out_of_time")
+        assert (properties["outcome"], properties["reason"]) == ("unavailable", reason)
+        capture.assert_not_called()
+
+    @parameterized.expand(
+        [
+            ("attempt_out_of_time", "attempt_outlasts", {"return_value": False}),
+            ("request_too_large", "SHADOW_REQUEST_MAX_BYTES", {"new": 1}),
+        ]
+    )
+    def test_a_comparison_skipped_before_the_build_never_changes_the_check(
+        self, reason: str, patched: str, patch_kwargs: dict[str, Any]
+    ) -> None:
+        alert = self._alert(detector=None)
+        live = check_alert_for_insight(alert)
+
+        with patch(f"{_SHADOW}.{patched}", **patch_kwargs):
+            shadowed, properties = self._shadowed_check(alert)
+
+        assert shadowed == live
+        assert (properties["outcome"], properties["reason"]) == ("unavailable", reason)
         assert self._jobs() == 0
 
     def test_a_compared_check_records_the_features_its_query_used(self) -> None:
@@ -379,8 +416,9 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
 
         assert properties["features"] == ["event_name", "event_property_filters"]
 
-    def test_a_check_that_nobody_collects_for_is_not_shadowed(self) -> None:
-        alert = self._alert(detector=None)
+    @parameterized.expand([("trends", False), ("sql", True)])
+    def test_a_check_that_nobody_collects_for_is_not_shadowed(self, _name: str, sql: bool) -> None:
+        alert = self._sql_alert(detector=None) if sql else self._alert(detector=None)
 
         with self._enrolled(), patch(f"{_SHADOW}.posthoganalytics.capture") as capture:
             check_alert_for_insight(alert)
@@ -390,26 +428,20 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
 
     def test_the_build_and_the_read_run_inside_the_slot_the_comparison_is_given(self) -> None:
         alert = self._alert(detector=None)
-        slots_held: list[bool] = []
-        held_when_the_shadow_query_starts: list[bool] = []
+        jobs_while_held: list[tuple[int, int]] = []
 
         @contextmanager
         def query_slot() -> Iterator[None]:
-            slots_held.append(True)
-            try:
-                yield
-            finally:
-                slots_held.pop()
+            taken_with = self._jobs()
+            yield
+            jobs_while_held.append((taken_with, self._jobs()))
 
-        def runner(*args: Any, **kwargs: Any) -> Any:
-            held_when_the_shadow_query_starts.append(bool(slots_held))
-            return effective_trends_runner(*args, **kwargs)
-
-        with self._enrolled(), patch(f"{_SHADOW}.effective_trends_runner", side_effect=runner):
+        with self._enrolled():
             _platform_check(alert, query_slot)
 
-        assert held_when_the_shadow_query_starts == [True]
-        assert slots_held == []
+        [(taken_with, released_with)] = jobs_while_held
+        assert taken_with == 0
+        assert released_with > 0
 
     def test_a_full_query_pool_skips_the_comparison(self) -> None:
         alert = self._alert(detector=None)
@@ -450,7 +482,7 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
             ),
         ]
     )
-    def test_a_cancelled_shadow_query_stops_the_check_only_when_its_attempt_stops(
+    def test_a_cancelled_shadow_query_stops_the_comparison_only_when_its_attempt_stops(
         self, _name: str, cancellation: Exception, attempt_stops: bool, recorded: list[tuple[str, str]]
     ) -> None:
         alert = self._alert(detector=_THRESHOLD_DETECTOR)
@@ -485,9 +517,9 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
                     InsightResult(result=live, last_refresh=None, cache_key=None, is_cached=is_cached, timezone=None),
                     alert_kind="threshold",
                 )
-            for comparison in requested:
-                comparison.run(_query_slot)
+            deferred = [comparison.deferred(live_duration_ms=_LIVE_DURATION_MS) for comparison in requested]
 
+        assert deferred == [None]
         [properties] = _shadow_events(capture)
         assert (properties["outcome"], properties["reason"]) == ("unavailable", "no_live_result")
         assert properties["live_cached"] is is_cached
@@ -552,7 +584,8 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
         )
         assert self._jobs() == 0
 
-    def test_a_cancelled_sql_alert_check_stops_while_recording(self) -> None:
+    @parameterized.expand([("while_checking_enrollment", "feature_enabled"), ("while_recording", "capture")])
+    def test_a_cancelled_sql_alert_check_stops(self, _name: str, cancelled_in: str) -> None:
         alert = self._sql_alert(detector=None)
 
         def cancel_on_shadow_event(**kwargs: Any) -> None:
@@ -560,7 +593,11 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
                 raise CancelledError()
 
         with (
-            self._enrolled(),
+            patch(
+                f"{_SHADOW}.posthoganalytics.feature_enabled",
+                side_effect=CancelledError() if cancelled_in == "feature_enabled" else None,
+                return_value=True,
+            ),
             patch(f"{_SHADOW}.posthoganalytics.capture", side_effect=cancel_on_shadow_event),
             self.assertRaises(CancelledError),
         ):
@@ -586,7 +623,7 @@ class TestServedFeatures(SimpleTestCase):
             assert _served_features(team) == served
 
 
-class TestCompareClosedValues(SimpleTestCase):
+class TestComparePrecomputedValues(SimpleTestCase):
     @parameterized.expand(
         [
             ("stored_values_agree", 2, "partial", 0.0),
@@ -607,3 +644,32 @@ class TestCompareClosedValues(SimpleTestCase):
             comparison.buckets_missing,
             comparison.max_abs_difference,
         ) == (outcome, 1, 1, max_abs_difference)
+
+    @parameterized.expand(
+        [
+            ("query_not_served", SeriesValuesUnavailable(reason=SeriesValuesBlocker.BREAKDOWN), "breakdown", 0),
+            (
+                "no_shared_day",
+                PrecomputedSeriesValues(values={datetime(2024, 1, 10): 5, datetime(2024, 1, 11): 5}),
+                "no_overlapping_buckets",
+                2,
+            ),
+        ]
+    )
+    def test_a_comparison_of_no_bucket_is_unavailable_not_a_match(
+        self,
+        _name: str,
+        precomputed: PrecomputedSeriesValues | SeriesValuesUnavailable,
+        reason: str,
+        buckets_missing: int,
+    ) -> None:
+        live = [{"days": ["2024-01-14", "2024-01-15"], "data": [2, 3]}]
+
+        comparison = compare_precomputed_values(precomputed, live)
+
+        assert (comparison.outcome, comparison.reason, comparison.buckets_compared, comparison.buckets_missing) == (
+            "unavailable",
+            reason,
+            0,
+            buckets_missing,
+        )

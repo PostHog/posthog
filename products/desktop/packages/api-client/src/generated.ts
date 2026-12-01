@@ -3707,6 +3707,7 @@ export namespace Schemas {
     }>;
     export type WebAnalyticsQueryModifiers = Partial<{
         useDimensionalTables: boolean | null;
+        useDimensionalTopKPaths: boolean | null;
     }>;
     export type WebStatsTableQuery = {
         aggregation_group_type_index?: (number | null) | undefined;
@@ -7324,6 +7325,7 @@ export namespace Schemas {
             | undefined;
     };
     export type WebVitalsPathBreakdownResultItem = {
+        count?: (number | null) | undefined;
         path: string;
         value: number;
     };
@@ -7555,6 +7557,7 @@ export namespace Schemas {
         | "apple-ads"
         | "postgresql"
         | "aws-s3"
+        | "aws-warehouse-sources"
         | "aws-redshift"
         | "s3-compatible"
         | "snowflake"
@@ -8543,6 +8546,7 @@ export namespace Schemas {
         interval?: (IntervalType | null) | undefined;
         kind?: string | undefined;
         metric: WebVitalsMetric;
+        minSamples?: (number | null) | undefined;
         modifiers?: (HogQLQueryModifiers | null) | undefined;
         orderBy?:
             | (Array<
@@ -11218,6 +11222,10 @@ export namespace Schemas {
                 | null
             >
         >;
+        /**
+         * The end of the data that the check read, in UTC. For a check on the stored metric results, the end of the data of the latest calculation or of the current result. For a check on the feature flag's calls, the time of the scan, which is cached for up to a day. The time of the check for a check that reads only settings. A check that reads several of these gives the earliest.
+         */
+        as_of: string;
     };
     export type ExperimentHealthReleaseCondition = {
         /**
@@ -11392,6 +11400,7 @@ export namespace Schemas {
          */
         checks: Array<ExperimentHealthCheckResult>;
         setup?: (ExperimentHealthSetup | null) | undefined;
+        stale_before?: (string | null) | undefined;
     };
     /**
      * Full experiment representation for the detail, create, and update endpoints.
@@ -11533,7 +11542,7 @@ export namespace Schemas {
          * fields, and refreshes stale action names while serializing. The list endpoint uses the
          * leaner ``ExperimentBasicSerializer`` instead.
          */
-        deleted?: (boolean | null) | undefined;
+        deleted?: boolean | undefined;
         created_by: UserBasic & unknown;
         created_at: string;
         updated_at: string;
@@ -11792,6 +11801,7 @@ export namespace Schemas {
         | "not_applicable"
         | "not_checked";
     export type ExperimentExposureHealthCheck = {
+        as_of?: (string | null) | undefined;
         description?: (string | null) | undefined;
         /**
          * Stable identifier of the check.
@@ -12030,7 +12040,7 @@ export namespace Schemas {
         /**
          * Experiment write payload. Identical to Experiment, plus the writable `feature_flag` config input.
          */
-        deleted?: (boolean | null) | undefined;
+        deleted?: boolean | undefined;
         created_by: UserBasic & unknown;
         created_at: string;
         updated_at: string;
@@ -12686,6 +12696,10 @@ export namespace Schemas {
          * Whether the experiment is currently running (started and not yet stopped). A running experiment blocks deletion of the linked flag.
          */
         is_running: boolean;
+        /**
+         * The experiment rule of the flag that this experiment runs on, for a flag with rules. A rule runs one experiment.
+         */
+        feature_flag_rule_id: string | null;
     };
     /**
      * * `feature_flags` - feature_flags
@@ -12812,7 +12826,7 @@ export namespace Schemas {
          */
         is_used_in_replay_settings: boolean;
         /**
-         * Whether this flag can back an experiment: multivariate with 2 to 20 variants.
+         * Whether this flag can back an experiment: multivariate with 2 to 20 variants, or, for a flag with rules, an experiment rule with 2 to 20 variants.
          */
         is_eligible_for_experiment: boolean;
     };
@@ -16929,7 +16943,7 @@ export namespace Schemas {
         saved_metrics_ids: Array<unknown> | null;
         filters: unknown;
         archived: boolean;
-        deleted: boolean | null;
+        deleted: boolean;
         created_by: UserBasic & unknown;
         created_at: string;
         updated_at: string;

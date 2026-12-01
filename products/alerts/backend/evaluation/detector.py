@@ -81,10 +81,10 @@ def detector_filters_override(
         return None
     interval_value = query.interval.value if query.interval else None
     min_samples = _compute_min_samples_for_detector(detector_config, interval_value) + 1 + evaluation_delay_intervals
-    if not date_from:
-        return _date_range_override_for_detector(query, min_samples)
-    # Use whichever goes further back: the caller's range or the detector minimum.
     min_date_from = _date_range_override_for_detector(query, min_samples)
+    if not date_from:
+        return min_date_from
+    # Use whichever goes further back: the caller's range or the detector minimum.
     utc = ZoneInfo("UTC")
     user_dt = relative_date_parse(date_from, utc)
     min_dt = relative_date_parse(min_date_from["date_from"], utc) if min_date_from else None
@@ -296,9 +296,9 @@ def _saved_alert_flags(team: Team, alert_id: Any) -> tuple[EarlierFlag, ...]:
     alert = AlertConfiguration.objects.filter(team_id=team.id, id=alert_id).first()
     if alert is None:
         # Imported here for the same reason as `_platform_fired_checks`'s import.
-        from products.alerts.backend.platform_insight_alert import native_insight_alert_view  # noqa: PLC0415
+        from products.alerts.backend.platform_insight_alert import rowless_insight_alert_view  # noqa: PLC0415
 
-        view = native_insight_alert_view(team.id, alert_id)
+        view = rowless_insight_alert_view(team.id, alert_id)
         alert = AlertConfiguration.from_platform_view(view, team_id=team.id) if view is not None else None
     return _earlier_flags(alert) if alert is not None else ()
 

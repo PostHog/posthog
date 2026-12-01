@@ -1008,7 +1008,7 @@ With `atomic=False`, each operation in the migration runs in its own transaction
 - If a migration fails midway, earlier operations have already committed and won't roll back
 - Always verify schema consistency after failed runs
 
-**For large data backfills:** If you genuinely need `atomic=False` for long-running operations (not just CONCURRENTLY), ensure idempotency with `IF NOT EXISTS`, `WHERE NOT EXISTS`, or consider using async migrations instead.
+**For large data backfills:** If you genuinely need `atomic=False` for long-running operations (not just CONCURRENTLY), ensure idempotency with `IF NOT EXISTS`, `WHERE NOT EXISTS`, or run the backfill as a management command after deploy instead.
 
 ### 3. Use IF EXISTS / IF NOT EXISTS for Idempotency
 

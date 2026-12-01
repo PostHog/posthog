@@ -94,12 +94,14 @@ def _record_alert_matches(
     model_output: dict[str, Any],
 ) -> int:
     alerts = list(
-        VisionAlertConfiguration.all_teams.filter(
-            team_id=team_id,
+        # Alert rows save under the project's main environment, while `team_id` is the scanner's own.
+        VisionAlertConfiguration.objects.for_team(team_id)
+        .filter(
             scanner_id=scanner_id,
             kind=VisionAlertKind.MATCH,
             enabled=True,
-        ).only("id", "selection")
+        )
+        .only("id", "team_id", "selection")
     )
     if not alerts:
         return 0
@@ -113,7 +115,7 @@ def _record_alert_matches(
             VisionAlertMatch(
                 alert_id=alert.id,
                 observation_id=observation_id,
-                team_id=team_id,
+                team_id=alert.team_id,
             )
         )
 

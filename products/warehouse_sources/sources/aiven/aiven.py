@@ -251,6 +251,11 @@ def _two_level_resource(
                     },
                     "data_selector": config.data_key,
                     "paginator": _SINGLE_PAGE(),
+                    **(
+                        {"response_actions": [{"status_code": 404, "action": "ignore"}]}
+                        if config.skip_missing_parent
+                        else {}
+                    ),
                 },
                 "include_from_parent": child_fields,
                 "data_map": _compose(*stamps),

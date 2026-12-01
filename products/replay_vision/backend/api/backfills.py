@@ -14,18 +14,20 @@ from asgiref.sync import async_to_sync
 from drf_spectacular.utils import extend_schema
 from rest_framework import mixins, serializers, status, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import APIException, NotFound, PermissionDenied, ValidationError
+from rest_framework.exceptions import APIException, NotFound, ValidationError
 from rest_framework.request import Request
 from rest_framework.response import Response
 
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.shared import UserBasicSerializer
+from posthog.models.scoping.manager import resolve_effective_team_id
 from posthog.permissions import is_scout_sandbox_request
 from posthog.rate_limit import PersonalApiKeyOrUserRateThrottle
 
+from products.replay_vision.backend.api.access import require_recording_access
 from products.replay_vision.backend.api.cloud_only import ReplayVisionCloudOnly
 from products.replay_vision.backend.billing import observation_credits_for_model
-from products.replay_vision.backend.consent import AI_CONSENT_REQUIRED_CODE, is_ai_data_processing_approved
+from products.replay_vision.backend.consent import require_ai_consent
 from products.replay_vision.backend.models.replay_observation import IN_FLIGHT_STATUSES, ObservationStatus
 from products.replay_vision.backend.models.replay_scanner import SETTLE_INTERVAL, ReplayScanner
 from products.replay_vision.backend.models.replay_scanner_backfill import (
@@ -185,6 +187,8 @@ class ReplayScannerBackfillViewSet(
     serializer_class = ReplayScannerBackfillSerializer
     # `objects` is fail-closed; `safely_get_queryset` re-scopes to the request team and scanner.
     queryset = ReplayScannerBackfill.objects.unscoped()
+    # Rows save under the project's main environment, so the URL environment is matched against the scanner's team.
+    filter_rewrite_rules = {"team_id": "scanner__team_id"}
 
     def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
         super().initial(request, *args, **kwargs)
@@ -219,10 +223,9 @@ class ReplayScannerBackfillViewSet(
         if scanner is None:
             raise NotFound()
         # Backfills expose and dispatch recording-derived scans, so they inherit the scanner's RBAC
-        # and also require session_recording read (mirrors ReplayObservationViewSet._scanner_for_url).
+        # and also require session_recording read (mirrors scanner_for_recording_derived_read).
         self.check_object_permissions(self.request, scanner)
-        if not self.user_access_control.check_access_level_for_resource("session_recording", required_level="viewer"):
-            raise PermissionDenied("Replay Vision backfills require session_recording read access.")
+        require_recording_access(self, "Running a Replay Vision backfill")
         # Before any window handling: the window clamp reads the experiment's end date, so a denied
         # caller who reached it could binary-search that date from which error comes back.
         # Not-found, not 403, matching the observations endpoint.
@@ -233,7 +236,7 @@ class ReplayScannerBackfillViewSet(
 
     def safely_get_queryset(self, queryset: QuerySet[ReplayScannerBackfill]) -> QuerySet[ReplayScannerBackfill]:
         return (
-            queryset.filter(team_id=self.team_id, scanner=self._scanner_for_url())
+            queryset.filter(team_id=resolve_effective_team_id(self.team_id), scanner=self._scanner_for_url())
             .select_related("created_by")
             .annotate(
                 succeeded_count=Count("observations", filter=Q(observations__status=ObservationStatus.SUCCEEDED)),
@@ -345,14 +348,6 @@ class ReplayScannerBackfillViewSet(
         )
         return Response(response.data)
 
-    def _require_ai_consent(self) -> None:
-        # Each tick skips dispatch without consent, so a backfill accepted here would sit running and scan nothing.
-        if not is_ai_data_processing_approved(self.team.id):
-            raise ValidationError(
-                "Your organization needs to allow AI analysis before you run a Replay Vision backfill.",
-                code=AI_CONSENT_REQUIRED_CODE,
-            )
-
     @extend_schema(request=BackfillCreateSerializer, responses={201: ReplayScannerBackfillSerializer})
     def create(self, request: Request, **kwargs: Any) -> Response:
         """Create a backfill: freeze the scanner config, enumerate the exact candidate set, start the tick schedule.
@@ -362,7 +357,8 @@ class ReplayScannerBackfillViewSet(
         settled sessions between estimate and confirm can nudge total_count slightly.
         """
         scanner = self._scanner_for_url()
-        self._require_ai_consent()
+        # Each tick skips dispatch without consent, so a backfill accepted here would sit running and scan nothing.
+        require_ai_consent(self.team.id, "run a Replay Vision backfill")
         window = BackfillCreateSerializer(data=request.data)
         window.is_valid(raise_exception=True)
         window_start, window_end = self._clamped_window(window.validated_data)
@@ -435,7 +431,7 @@ class ReplayScannerBackfillViewSet(
     def resume(self, request: Request, **kwargs: Any) -> Response:
         """Restart a backfill that paused when the monthly quota ran out."""
         backfill = self.get_object()
-        self._require_ai_consent()
+        require_ai_consent(self.team.id, "run a Replay Vision backfill")
         updated = ReplayScannerBackfill.objects.filter(pk=backfill.pk, status=BackfillStatus.PAUSED_QUOTA).update(
             status=BackfillStatus.RUNNING
         )
@@ -444,7 +440,7 @@ class ReplayScannerBackfillViewSet(
         from products.replay_vision.backend.temporal.schedule import a_resume_backfill_schedule  # noqa: PLC0415
 
         try:
-            async_to_sync(a_resume_backfill_schedule)(backfill.pk, backfill.team_id, backfill.scanner_id)
+            async_to_sync(a_resume_backfill_schedule)(backfill.pk, self._scanner_for_url().team_id, backfill.scanner_id)
         except Exception:
             # A RUNNING row with a paused schedule would never tick again and nothing repairs it,
             # so roll the status back and surface the failure for a retry.

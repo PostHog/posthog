@@ -97,6 +97,7 @@ class SeriesValuesBlocker(StrEnum):
     PARTIAL_HOUR = "partial_hour"
     DATE_RANGE_TOO_LONG = "date_range_too_long"
     NOT_READY = "not_ready"
+    CAPACITY = "capacity"
 
 
 @dataclass(frozen=True)

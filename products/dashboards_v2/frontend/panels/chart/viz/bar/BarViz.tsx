@@ -1,35 +1,23 @@
-import { useMemo, useRef } from 'react'
+import { useMemo } from 'react'
 
 import { TimeSeriesBarChart, type TimeSeriesBarChartConfig } from '@posthog/quill-charts'
 
-import { useChartConfig } from 'lib/charts/hooks'
-
 import type { DataFrame } from '../../../../query/queryTypes'
-import { timeSeriesFromFrames, yAxisFor } from '../../data/timeSeriesFrames'
-import { useSharedChartTheme } from '../../useSharedChartTheme'
+import { useTimeSeriesChart, useZoomToTimeRange } from '../../data/useTimeSeriesChart'
 import type { BarOptions } from './barSpec'
 
 export function BarViz({ frames, options }: { frames: DataFrame[]; options: BarOptions }): JSX.Element {
-    const theme = useSharedChartTheme()
-    const assignedColors = useRef(new Map<string, string>())
-    const { labels, series, axes } = useMemo(
-        () => timeSeriesFromFrames(frames, theme.colors, assignedColors.current),
-        [frames, theme.colors]
-    )
+    const { labels, series, baseConfig } = useTimeSeriesChart(frames)
     const stacked = !!options.stack
-    const config = useChartConfig<TimeSeriesBarChartConfig>(
-        () => ({
-            barLayout: stacked ? 'stacked' : 'grouped',
-            xAxis: { allDays: labels },
-            yAxis: yAxisFor(axes),
-            legend: { show: series.length > 1, position: 'top' },
-            tooltip: { placement: 'cursor', sortedByValue: true },
-        }),
-        [labels, series.length, stacked, axes]
+    const config = useMemo(
+        (): TimeSeriesBarChartConfig => ({ ...baseConfig, barLayout: stacked ? 'stacked' : 'grouped' }),
+        [baseConfig, stacked]
     )
+    const onDateRangeZoom = useZoomToTimeRange(labels, frames[0]?.meta?.interval)
+    // A drag on the plot zooms, so it must not also move a headerless tile.
     return (
-        <div className="relative flex min-h-0 w-full flex-1 flex-col">
-            <TimeSeriesBarChart series={series} labels={labels} theme={theme} config={config} />
+        <div className={onDateRangeZoom ? 'TileGrid__zoomable contents' : 'contents'}>
+            <TimeSeriesBarChart series={series} labels={labels} config={config} onDateRangeZoom={onDateRangeZoom} />
         </div>
     )
 }

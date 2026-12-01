@@ -101,8 +101,9 @@ export const SURVEY_SDK_REQUIREMENTS: SurveyFeatureRequirement[] = [
             'posthog-ios': '4.0.6',
             'posthog-android': '4.0.3', // via posthog-android-surveys-compose UI module 1.1.0
             posthog_flutter: '5.56.0',
+            'posthog-react-native': '4.88.0',
         },
-        unsupportedSdks: [{ sdk: 'posthog-react-native', issue: 'https://github.com/PostHog/posthog-js/issues/2959' }],
+        unsupportedSdks: [],
         docsNotes: [
             'Android applies the survey font from `posthog-android-surveys-compose` 1.1.0. Earlier versions of the module ignore it, including those that run with `posthog-android` 4.0.3.',
         ],

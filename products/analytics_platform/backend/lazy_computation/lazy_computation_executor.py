@@ -367,6 +367,16 @@ class TtlSchedule:
     frozen, immutable data: jitter keeps data longer, which is safe only when the data cannot
     change. `None` disables it.
 
+    `source_changed_at` is when the data a job reads last changed, for a caller that knows it (a
+    warehouse table knows when its last sync finished). A job built before that moment did not see
+    the change, so it stops being fresh then, whatever its band TTL says. The clock is only a proxy
+    for this: a short TTL rebuilds windows whose source did not change, and a long one keeps a window
+    whose source did. Stale grace still applies, so a reader keeps its rows until a refresher rebuilds.
+
+    `source_change_max_age_seconds` bounds *which* windows a source change reaches, measured from
+    `time_range_end` to `source_changed_at`. A sync re-reads many more days than it changes, so
+    without the bound each sync would rebuild the whole history. `None` reaches every window.
+
     Use parse_ttl_schedule() to create from user-facing dict format.
     """
 
@@ -378,6 +388,8 @@ class TtlSchedule:
     empty_result_max_age_seconds: int | None = None
     default_ttl_jitter_seconds: int | None = None
     invalidate_at_window_start: bool = False
+    source_changed_at: datetime | None = None
+    source_change_max_age_seconds: int | None = None
 
     def get_ttl(self, window_start: datetime, *, jittered: bool = False) -> int:
         """TTL for a window. `jittered=True` adds the default-band jitter offset.
@@ -409,6 +421,17 @@ class TtlSchedule:
             return None
         return computed_at + timedelta(seconds=self.empty_result_ttl_seconds)
 
+    def source_change_expires_at(self, created_at: datetime, window_end: datetime) -> datetime | None:
+        """When a job built at `created_at` stops being fresh because its source changed, or None."""
+        if self.source_changed_at is None or created_at >= self.source_changed_at:
+            return None
+        if (
+            self.source_change_max_age_seconds is not None
+            and (self.source_changed_at - window_end).total_seconds() > self.source_change_max_age_seconds
+        ):
+            return None
+        return self.source_changed_at
+
     @classmethod
     def from_seconds(
         cls,
@@ -436,6 +459,8 @@ def parse_ttl_schedule(
     empty_result_max_age_seconds: int | None = None,
     default_ttl_jitter_seconds: int | None = None,
     invalidate_at_window_start: bool = False,
+    source_changed_at: datetime | None = None,
+    source_change_max_age_seconds: int | None = None,
 ) -> TtlSchedule:
     """Parse a TTL specification into a TtlSchedule.
 
@@ -455,12 +480,14 @@ def parse_ttl_schedule(
     """
     # Validated like every other TTL on the schedule: 0 would expire a job the instant it is
     # created, leaving the executor to lean on its own no-infinite-loop guard instead.
-    if empty_result_ttl_seconds is not None and empty_result_ttl_seconds <= 0:
-        raise ValueError(f"empty_result_ttl_seconds must be positive, got {empty_result_ttl_seconds}")
-    if empty_result_max_age_seconds is not None and empty_result_max_age_seconds <= 0:
-        raise ValueError(f"empty_result_max_age_seconds must be positive, got {empty_result_max_age_seconds}")
-    if default_ttl_jitter_seconds is not None and default_ttl_jitter_seconds <= 0:
-        raise ValueError(f"default_ttl_jitter_seconds must be positive, got {default_ttl_jitter_seconds}")
+    for name, seconds in (
+        ("empty_result_ttl_seconds", empty_result_ttl_seconds),
+        ("empty_result_max_age_seconds", empty_result_max_age_seconds),
+        ("default_ttl_jitter_seconds", default_ttl_jitter_seconds),
+        ("source_change_max_age_seconds", source_change_max_age_seconds),
+    ):
+        if seconds is not None and seconds <= 0:
+            raise ValueError(f"{name} must be positive, got {seconds}")
 
     if isinstance(ttl, int):
         if ttl <= 0:
@@ -474,6 +501,8 @@ def parse_ttl_schedule(
             empty_result_max_age_seconds=empty_result_max_age_seconds,
             default_ttl_jitter_seconds=default_ttl_jitter_seconds,
             invalidate_at_window_start=invalidate_at_window_start,
+            source_changed_at=source_changed_at,
+            source_change_max_age_seconds=source_change_max_age_seconds,
         )
 
     tz = ZoneInfo(team_timezone)
@@ -506,6 +535,8 @@ def parse_ttl_schedule(
         empty_result_max_age_seconds=empty_result_max_age_seconds,
         default_ttl_jitter_seconds=default_ttl_jitter_seconds,
         invalidate_at_window_start=invalidate_at_window_start,
+        source_changed_at=source_changed_at,
+        source_change_max_age_seconds=source_change_max_age_seconds,
     )
 
 
@@ -554,6 +585,10 @@ def split_ranges_by_ttl(
 # nothing was written and a later attempt can pick the build up where it left off.
 TOO_MANY_SIMULTANEOUS_QUERIES_CODE = 202
 
+# ClickHouse TIMEOUT_EXCEEDED. Under an `insert_deadline` it means the caller's time ran out, not that the
+# build is broken.
+TIMEOUT_EXCEEDED_CODE = 159
+
 # ClickHouse error codes that should NOT be retried.
 # These are errors where retrying will never help - the query itself is broken,
 # or the user needs to change something about their request.
@@ -567,7 +602,7 @@ NON_RETRYABLE_CLICKHOUSE_ERROR_CODES = {
     16,  # NO_SUCH_COLUMN_IN_TABLE
     # Timeout means the query is too expensive - retrying won't help,
     # and we want to surface this to the user so they can adjust their query.
-    159,  # TIMEOUT_EXCEEDED
+    TIMEOUT_EXCEEDED_CODE,
     # Too many simultaneous queries means the cluster is overloaded.
     # Rather than adding to the load with retries, surface the error.
     TOO_MANY_SIMULTANEOUS_QUERIES_CODE,
@@ -615,6 +650,15 @@ def is_non_retryable_error(error: Exception) -> bool:
     return False
 
 
+def _has_clickhouse_error_code(error: BaseException, code: int) -> bool:
+    current: BaseException | None = error
+    while current is not None:
+        if isinstance(current, ServerException) and current.code == code:
+            return True
+        current = current.__cause__
+    return False
+
+
 # ClickHouse MEMORY_LIMIT_EXCEEDED. Surfaced on the result so callers can react to an OOM
 # (e.g. cap a high-cardinality team's future inserts) instead of parsing error text.
 MEMORY_LIMIT_EXCEEDED_CODE = 241
@@ -622,22 +666,17 @@ MEMORY_LIMIT_EXCEEDED_CODE = 241
 
 def is_memory_limit_error(error: Exception) -> bool:
     """True if the error (or any wrapped cause) is a ClickHouse MEMORY_LIMIT_EXCEEDED."""
-    current: BaseException | None = error
-    while current is not None:
-        if isinstance(current, ServerException) and current.code == MEMORY_LIMIT_EXCEEDED_CODE:
-            return True
-        current = current.__cause__
-    return False
+    return _has_clickhouse_error_code(error, MEMORY_LIMIT_EXCEEDED_CODE)
 
 
 def is_capacity_rejected_error(error: Exception) -> bool:
     """True if the error (or any wrapped cause) is a ClickHouse TOO_MANY_SIMULTANEOUS_QUERIES."""
-    current: BaseException | None = error
-    while current is not None:
-        if isinstance(current, ServerException) and current.code == TOO_MANY_SIMULTANEOUS_QUERIES_CODE:
-            return True
-        current = current.__cause__
-    return False
+    return _has_clickhouse_error_code(error, TOO_MANY_SIMULTANEOUS_QUERIES_CODE)
+
+
+def is_timeout_error(error: Exception) -> bool:
+    """True if the error (or any wrapped cause) is a ClickHouse TIMEOUT_EXCEEDED."""
+    return _has_clickhouse_error_code(error, TIMEOUT_EXCEEDED_CODE)
 
 
 class LazyComputationTable(StrEnum):
@@ -770,6 +809,9 @@ class LazyComputationResult:
     # range is (for example the latest day) instead of only the oldest stamp.
     served_windows: tuple[ServedWindow, ...] = ()
     wait_timed_out: bool = False
+    # True if an INSERT failed with ClickHouse TIMEOUT_EXCEEDED. With an `insert_deadline` that is the caller's
+    # time running out, so a caller can tell it apart from a build that failed.
+    insert_timed_out: bool = False
 
 
 def _served_windows(jobs: list[PreaggregationJob]) -> tuple[ServedWindow, ...]:
@@ -1624,6 +1666,7 @@ class LazyComputationExecutor:
                                     errors=errors,
                                     memory_exceeded=memory_exceeded,
                                     capacity_rejected=capacity_rejected,
+                                    insert_timed_out=is_timeout_error(e),
                                 )
                                 _log_execution("non_retryable_error", result)
                                 return result
@@ -1821,8 +1864,9 @@ class LazyComputationExecutor:
         window settled (`created_at < time_range_end + settling_period`) captured
         in-motion data and is only fresh until the settling moment (plus grace): it
         recomputes once the data can no longer change instead of sitting on a long band
-        TTL. `grace_seconds` is only non-zero for the serve-stale path and relaxes both
-        caps uniformly.
+        TTL. When the schedule carries a `source_changed_at`, a recent job built before that
+        moment is only fresh until then (plus grace). `grace_seconds` is only non-zero for the
+        serve-stale path and relaxes every cap uniformly.
 
         `invalidate_at_window_start` is a hard boundary: stale grace cannot make a
         snapshot taken before the window began cover data arriving after it began.
@@ -1845,6 +1889,9 @@ class LazyComputationExecutor:
                 settled_at = job.time_range_end + timedelta(seconds=settling_period)
                 if job.created_at < settled_at:
                     fresh_until = min(fresh_until, settled_at + timedelta(seconds=grace_seconds))
+            source_changed_at = self.ttl_schedule.source_change_expires_at(job.created_at, job.time_range_end)
+            if source_changed_at is not None:
+                fresh_until = min(fresh_until, source_changed_at + timedelta(seconds=grace_seconds))
             if fresh_until >= now:
                 result.append(job)
         return result
