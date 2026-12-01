@@ -67,6 +67,7 @@ async def test_autostart_preserves_repository_retry_delay(retry_after: int | Non
             maybe_autostart_implementation_activity,
             MaybeAutostartImplementationInput(team_id=1, report_id="report", can_run_repository_selector=True),
         )
+    assert autostart.await_args is not None
     assert autostart.await_args.kwargs["can_run_repository_selector"]
     assert raised.value.next_retry_delay == (timedelta(seconds=retry_after) if retry_after else None)
 
