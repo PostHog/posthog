@@ -143,6 +143,10 @@ def _no_sink_runs() -> Iterator[None]:
             "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor.saved_post_load_result",
             return_value=None,
         ),
+        patch(
+            "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor.has_several_sinks",
+            return_value=False,
+        ),
     ):
         yield
 
