@@ -5,6 +5,11 @@
             "description": "Only return members whose email address is on this domain (case-insensitive).",
             "type": "string"
         },
+        "include_service_accounts": {
+            "default": false,
+            "description": "Include active service accounts in the member list. Does not enable member detail or write actions for service accounts.",
+            "type": "boolean"
+        },
         "levels": {
             "description": "Comma-separated membership levels to return, e.g. `1,8`. Levels are 1 member, 8 admin, 15 owner.",
             "type": "string"
