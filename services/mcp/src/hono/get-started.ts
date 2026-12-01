@@ -23,8 +23,8 @@ export const GET_STARTED_TOOL_DESCRIPTION = TOOL_DESCRIPTION.trim()
 const WIZARD_INSTALL_START_TOOL = 'wizard-install-start'
 
 const CLOUD_HOSTS = [
-    { region: 'us', app: POSTHOG_US_BASE_URL, api: 'https://us.i.posthog.com' },
-    { region: 'eu', app: POSTHOG_EU_BASE_URL, api: 'https://eu.i.posthog.com' },
+    { region: 'us', label: 'US Cloud', app: POSTHOG_US_BASE_URL, api: 'https://us.i.posthog.com' },
+    { region: 'eu', label: 'EU Cloud', app: POSTHOG_EU_BASE_URL, api: 'https://eu.i.posthog.com' },
 ] as const
 
 type CloudHost = (typeof CLOUD_HOSTS)[number]
@@ -128,7 +128,9 @@ async function getStartedText(context: Context, state: ResolvedState): Promise<s
 
 function codingAgentSteps(project: CachedProject, host: CloudHost | undefined): string {
     return formatPrompt(CODING_AGENT_STEPS, {
-        setup_command: host ? `hog setup --region ${host.region}` : 'hog setup',
+        region_note: host
+            ? `The project is on ${host.label}. When \`hog setup\` asks for \`--reason\` and \`--products\`, also pass \`--region ${host.region}\`. `
+            : '',
         project_id: String(project.id),
     })
 }

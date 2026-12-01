@@ -1084,14 +1084,19 @@ describe('ToolExecutor', () => {
             {
                 caller: 'Claude Code',
                 vendorClient: 'ClaudeCode',
-                includes: ['has no events yet', '`hog setup --region us`', 'selects project 7'],
+                includes: [
+                    'has no events yet',
+                    'Run `hog setup` in the folder',
+                    'also pass `--region us`',
+                    'selects project 7',
+                ],
                 excludes: [githubConnectUrl],
             },
             {
                 caller: 'Cowork on a session that Claude web opened',
                 vendorClient: 'Cowork',
                 sessionVendorClient: 'ClaudeAI',
-                includes: ['`hog setup --region us`'],
+                includes: ['Run `hog setup` in the folder'],
                 excludes: [githubConnectUrl],
             },
             {
