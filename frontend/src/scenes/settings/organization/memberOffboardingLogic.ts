@@ -214,7 +214,7 @@ export interface memberOffboardingLogicMeta {
             mcpConnections: MemberOffboardingResourceApi[],
             loadError: string | null,
             resourcesLoading: boolean,
-            scopedApiKeys: any,
+            scopedApiKeys: MemberScopedApiKeysApi | null,
             scopedApiKeysLoading: boolean
         ) => string | null
         removeDisabledReason: (
