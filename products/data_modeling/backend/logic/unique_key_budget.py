@@ -10,6 +10,7 @@ from posthog.errors import ClickHouseQueryTimeOut
 from posthog.exceptions_capture import capture_exception
 from posthog.models.team import Team
 
+from products.data_modeling.backend.facade.contracts import RowCountOutcome
 from products.data_modeling.backend.logic.incremental_filter import parse_model_query
 
 if TYPE_CHECKING:
@@ -20,10 +21,10 @@ FAIL_ON_OVERFLOW = "throw"
 ROW_COUNT_QUERY_NAME = "data_modeling_row_level_incremental_row_count"
 
 
-def row_count_fits_the_unique_key_budget(
+def check_row_count_against_the_unique_key_budget(
     team_id: int, query: str, *, max_seconds: int, workload: Workload, user: Optional["User"] = None
-) -> bool:
-    """False when the query returns more rows than one incremental run can check, or the count does not finish."""
+) -> RowCountOutcome:
+    """Whether the query returns no more rows than one incremental run can check, or that the count did not finish."""
     tag_queries(product=Product.DATA_MODELING, team_id=team_id, name=ROW_COUNT_QUERY_NAME)
     try:
         response = execute_hogql_query(
@@ -39,11 +40,13 @@ def row_count_fits_the_unique_key_budget(
             bypass_warehouse_access_control=user is None,
         )
     except ClickHouseQueryTimeOut:
-        return False
+        return RowCountOutcome.NOT_FINISHED
     except Exception as error:
         capture_exception(error)
-        return False
-    return response.results[0][0] <= MAX_ROW_LEVEL_INCREMENTAL_ROWS
+        return RowCountOutcome.NOT_FINISHED
+    if response.results[0][0] > MAX_ROW_LEVEL_INCREMENTAL_ROWS:
+        return RowCountOutcome.TOO_MANY_ROWS
+    return RowCountOutcome.FITS
 
 
 def _bounded_row_count(query: str) -> ast.SelectQuery:

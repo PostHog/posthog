@@ -106,6 +106,7 @@ class MaterializeRules:
     incremental_row_counts_per_team: int
     incremental_row_count_seconds: int
     incremental_row_count_remember_days: int
+    incremental_row_count_retry_after_minutes: int
 
 
 @frozen
@@ -231,6 +232,7 @@ RULES = Rules(
         incremental_row_counts_per_team=1,
         incremental_row_count_seconds=15,
         incremental_row_count_remember_days=7,
+        incremental_row_count_retry_after_minutes=60,
     ),
     measurement=MeasurementRules(max_per_team=3, max_per_run=50, max_seconds=180, retry_after_days=7),
     unmaterialize=UnmaterializeRules(

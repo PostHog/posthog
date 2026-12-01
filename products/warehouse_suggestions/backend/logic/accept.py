@@ -18,6 +18,7 @@ from products.data_modeling.backend.facade.api import (
     MaterializationFailedError,
     MaterializationForbiddenError,
     MaterializationRefusedError,
+    RowCountOutcome,
     SavedQueryNotFoundError,
     definition_database,
     delete_saved_query_by_id,
@@ -69,7 +70,7 @@ from .analytics import SuggestionOutcome, report_outcomes
 from .candidates.base import inlining_could_deny_a_reader, reads_direct_source
 from .candidates.unmaterialize import effective_definition
 from .payloads import payload_from_json
-from .row_counts import count_and_remember_row_count_fit, remembered_row_count_fit
+from .row_counts import count_and_remember_row_count, remembered_row_count
 from .rules import RULES
 from .suggestions import HUMAN_TRANSITIONS, DeprecateChoice, Transitions, deprecate_choice, transition_to
 
@@ -335,6 +336,9 @@ VIEW_CHANGED_SINCE_SUGGESTED = (
 TOO_MANY_ROWS_FOR_INCREMENTAL = (
     "This view now returns too many rows to refresh incrementally. Accept the suggestion with a full refresh instead."
 )
+ROW_COUNT_NOT_FINISHED = (
+    "Couldn't check how many rows this view returns. Try again later, or accept the suggestion with a full refresh."
+)
 OPTION_NOT_APPLICABLE = "This option does not apply to a {kind} suggestion."
 KEYS_NEED_INCREMENTAL = (
     "incremental_key, unique_key and lookback_seconds only apply to an incremental refresh. "
@@ -421,14 +425,20 @@ def _check_the_suggested_keys(suggestion: WarehouseSuggestion, config: Increment
     sql = get_saved_query_sql(suggestion.team_id, suggestion.subject_id) or ""
     if not _still_proposed(suggestion, sql, config, user):
         raise SuggestionOutdatedError(VIEW_CHANGED_SINCE_SUGGESTED)
-    if repeated_keys_are_event_duplicates(sql, config.unique_key) and not _row_count_still_fits(suggestion, sql, user):
+    if not repeated_keys_are_event_duplicates(sql, config.unique_key):
+        return
+    outcome = _current_row_count(suggestion, sql, user)
+    if outcome == RowCountOutcome.TOO_MANY_ROWS:
         raise SuggestionOutdatedError(TOO_MANY_ROWS_FOR_INCREMENTAL)
+    if outcome == RowCountOutcome.NOT_FINISHED:
+        raise AcceptFailedError(ROW_COUNT_NOT_FINISHED)
 
 
-def _row_count_still_fits(suggestion: WarehouseSuggestion, sql: str, user: "User") -> bool:
-    if remembered_row_count_fit(suggestion.team_id, suggestion.subject_id, sql) is False:
-        return False
-    return count_and_remember_row_count_fit(
+def _current_row_count(suggestion: WarehouseSuggestion, sql: str, user: "User") -> RowCountOutcome:
+    remembered = remembered_row_count(suggestion.team_id, suggestion.subject_id, sql)
+    if remembered is not None and remembered != RowCountOutcome.FITS:
+        return remembered
+    return count_and_remember_row_count(
         suggestion.team_id, suggestion.subject_id, sql, RULES.materialize, workload=Workload.ONLINE, user=user
     )
 

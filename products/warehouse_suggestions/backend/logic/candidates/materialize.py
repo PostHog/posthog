@@ -13,6 +13,7 @@ from posthog.exceptions_capture import capture_exception
 from products.data_modeling.backend.facade.api import (
     IncrementalConfig,
     MissingDagNodeError,
+    RowCountOutcome,
     SavedQueryFrequencyBounds,
     definition_database,
     dependent_saved_query_ids,
@@ -35,7 +36,7 @@ from ...facade.enums import (
 )
 from ..lineage import recomputing_consumers
 from ..reads import Subject, SubjectReads
-from ..row_counts import count_and_remember_row_count_fit, remembered_row_count_fit
+from ..row_counts import count_and_remember_row_count, remembered_row_count
 from ..rules import MaterializeRules
 from ..view_costs import unfinished_measurement
 from .base import (
@@ -163,15 +164,16 @@ class _IncrementalProposer:
         return config if self._fits_the_unique_key_budget(saved_query) else None
 
     def _fits_the_unique_key_budget(self, saved_query: SavedQueryDefinition) -> bool:
-        remembered = remembered_row_count_fit(self._team_id, saved_query.id, saved_query.hogql)
+        remembered = remembered_row_count(self._team_id, saved_query.id, saved_query.hogql)
         if remembered is not None:
-            return remembered
+            return remembered == RowCountOutcome.FITS
         if self._row_counts_left <= 0:
             return False
         self._row_counts_left -= 1
-        return count_and_remember_row_count_fit(
+        outcome = count_and_remember_row_count(
             self._team_id, saved_query.id, saved_query.hogql, self._rules, workload=Workload.OFFLINE
         )
+        return outcome == RowCountOutcome.FITS
 
 
 class MaterializeCandidate(Candidate):

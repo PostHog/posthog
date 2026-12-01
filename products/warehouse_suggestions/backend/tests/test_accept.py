@@ -16,6 +16,7 @@ from parameterized import parameterized
 from rest_framework import status
 
 from posthog.constants import AvailableFeature
+from posthog.errors import ClickHouseQueryTimeOut
 from posthog.models import Team, User
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.personal_api_key import PersonalAPIKey
@@ -47,7 +48,7 @@ from products.warehouse_suggestions.backend.facade.enums import (
     WarehouseSuggestionRefreshMode,
     WarehouseSuggestionStatus,
 )
-from products.warehouse_suggestions.backend.logic.accept import CertificationAcceptor
+from products.warehouse_suggestions.backend.logic.accept import ROW_COUNT_NOT_FINISHED, CertificationAcceptor
 from products.warehouse_suggestions.backend.logic.candidates.unmaterialize import definition_fingerprint
 from products.warehouse_suggestions.backend.logic.rules import RULES
 from products.warehouse_suggestions.backend.logic.suggestions import HUMAN_TRANSITIONS, transition_to
@@ -98,6 +99,8 @@ EVENT_ROW_PAYLOAD = replace(
     unique_key=("uuid",),
 )
 ROW_BUDGET = "products.data_modeling.backend.logic.unique_key_budget.MAX_ROW_LEVEL_INCREMENTAL_ROWS"
+COUNT_QUERY = "products.data_modeling.backend.logic.unique_key_budget.execute_hogql_query"
+ACCEPT_RULES = "products.warehouse_suggestions.backend.logic.accept.RULES"
 UNMATERIALIZE_PAYLOAD = UnmaterializePayload(
     subject_name="orders",
     refresh_seconds_per_month=3600,
@@ -1049,6 +1052,22 @@ class TestAcceptRowLevelIncremental(ClickhouseTestMixin, APIBaseTest):
             accepted = self._accept(suggestion.id)
 
         assert accepted["http_status"] == expected_status, accepted
+
+    def test_a_count_that_did_not_finish_blocks_accepts_only_for_the_retry_window(self) -> None:
+        suggestion = self._suggest_event_rows()
+        no_retry_window = replace(
+            RULES, materialize=replace(RULES.materialize, incremental_row_count_retry_after_minutes=0)
+        )
+        with patch(ACCEPT_RULES, no_retry_window), patch(COUNT_QUERY, side_effect=ClickHouseQueryTimeOut()):
+            first = self._accept(suggestion.id)
+
+        second = self._accept(suggestion.id)
+
+        assert (first["http_status"], first.get("detail"), second["http_status"]) == (
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            ROW_COUNT_NOT_FINISHED,
+            status.HTTP_200_OK,
+        ), (first, second)
 
     def _suggest_event_rows(self) -> WarehouseSuggestion:
         draft = make_draft(fingerprint="materialize:orders", subject_id=self.view.id)
