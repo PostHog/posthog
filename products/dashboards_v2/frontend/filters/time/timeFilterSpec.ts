@@ -64,19 +64,19 @@ export function pickableTimeFilterId(
     return timeFilter && filters?.kinds.some((kind) => kind.type === TIME_FILTER_TYPE) ? timeFilter.id : undefined
 }
 
-/** The viewer's picked time range and a way to change it, for a panel that drives the range. Undefined without a picker. */
+/** The viewer's picked time range and a way to change it, for a panel that drives the range. Undefined without a picker, or when the range is locked for this viewer. */
 export function useTimeFilter():
     | { value: TimeRange | undefined; onChange: (time: TimeRange | undefined) => void }
     | undefined {
-    const { filters, saved } = useContext(FilterControlsContext)
+    const { filters, saved, canChangeLocked } = useContext(FilterControlsContext)
     return useMemo(() => {
         const id = pickableTimeFilterId(filters, saved)
-        if (!filters || !id) {
+        if (!filters || !id || (savedTimeFilter(saved)?.locked && !canChangeLocked)) {
             return undefined
         }
         return {
             value: parseTimeRange(filterValue(filters.values, id)),
             onChange: (range: TimeRange | undefined) => filters.onValueChange(id, range),
         }
-    }, [filters, saved])
+    }, [filters, saved, canChangeLocked])
 }

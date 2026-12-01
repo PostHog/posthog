@@ -34,6 +34,8 @@ export type FilterControls = {
     filters?: FiltersController
     /** The filters the dashboard has, so a panel can set the value of one it didn't render, such as from a chart click. */
     saved?: SavedFilter[]
+    /** Whether the viewer can change a locked filter. A viewer can't, so a control that would change one stays off. */
+    canChangeLocked?: boolean
 }
 
 /** A filter's value, read as an own property, so an id such as `constructor` never picks up an inherited one. */
