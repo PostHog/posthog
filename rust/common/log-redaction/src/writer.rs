@@ -52,7 +52,6 @@ impl<W: io::Write> io::Write for ScrubbingWriter<W> {
     }
 }
 
-// A line with an invalid byte keeps that byte, and the valid text around it is still scrubbed.
 fn scrub_lossy(buf: &[u8]) -> Vec<u8> {
     let mut scrubbed = Vec::with_capacity(buf.len());
     for chunk in buf.utf8_chunks() {

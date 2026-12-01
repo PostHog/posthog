@@ -47,6 +47,9 @@ const SPECIAL_SCHEMES: &[&str] = &["http", "https", "ws", "wss", "ftp"];
 
 const UNDERSCORE: &str = "(?:_|%5[Ff])";
 const HYPHEN: &str = "(?:-|%2[Dd])";
+// A percent-encoded byte or a JSON escape such as `\n` hides the word boundary before a key, so
+// the match may start after one and keeps it.
+const ESCAPE: &str = r"%[0-9A-Fa-f]{2}|\\[nrt]";
 
 static CREDENTIAL_NAME_SUFFIX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"[_.-](?:secret|token|password|passwd|signature|credential|api[_-]?key)$")
@@ -78,7 +81,7 @@ static SECRET_SHAPE: LazyLock<Regex> = LazyLock::new(|| {
         format!("xapp{HYPHEN}{}+", body("A-Za-z0-9-")),
     ];
     Regex::new(&format!(
-        r"(?:\b|(?P<encoded>%[0-9A-Fa-f]{{2}}))(?:{})",
+        r"(?:\b|(?P<encoded>{ESCAPE}))(?:{})",
         shapes.join("|")
     ))
     .expect("the secret shape patterns are valid")
@@ -86,7 +89,7 @@ static SECRET_SHAPE: LazyLock<Regex> = LazyLock::new(|| {
 
 static BEARER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r"(?:\b|(?P<encoded>%[0-9A-Fa-f]{{2}}))(?i:bearer)(?:\s|%20|\+)+(?P<token>{}+)",
+        r"(?:\b|(?P<encoded>{ESCAPE}))(?i:bearer)(?:\s|%20|\+)+(?P<token>{}+)",
         body("A-Za-z0-9._~+/=-")
     ))
     .expect("the bearer pattern is valid")
@@ -105,7 +108,7 @@ static URL_IN_TEXT: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static NESTED_USER_INFO: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"((?-u:\b)[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})[^/\\?#@]*@")
+    Regex::new(r"((?-u:\b)[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})(?:[^/\\?#@]*@)+")
         .expect("the nested user info pattern is valid")
 });
 
@@ -419,6 +422,7 @@ mod tests {
             ("rust_extra_nested_url_in_path", "https://proxy.example.com/https://u:pw@example.org/a".into(), "https://proxy.example.com/https://example.org/a".into()),
             ("rust_extra_equals_in_redirect_path", "https://example.com/cb?next=https://example.org/a=b?token=fake&page=2".into(), "https://example.com/cb?next=https://example.org/a=b?token=[REDACTED]&page=2".into()),
             ("rust_extra_credential_word_in_plain_value_kept", "https://example.com/?q=token=abc".into(), "https://example.com/?q=token=abc".into()),
+            ("rust_extra_nested_user_info_with_two_at_signs", "https://example.com/cb?next=https://alice@mail:dummy@example.org/cb".into(), "https://example.com/cb?next=https://example.org/cb".into()),
             ("rust_extra_empty", "".into(), "".into()),
             (
                 "rust_extra_fallback_at_in_credential_query_value",
@@ -470,6 +474,8 @@ mod tests {
             ("quoted_url_then_user_info", "see 'https://example.com'user:pw@example.org", "see 'https://example.com'user:pw@example.org"),
             ("apostrophes_in_host", "see https://host'by'someone@example.com", "see https://host'by'someone@example.com"),
             ("comma_separated_urls", "urls=https://example.com/a,https://u:pw@example.org/b done", "urls=https://example.com/a,https://example.org/b done"),
+            ("json_escape_before_key", r#"{"message":"line one\nphx_fakeSecret123"}"#, r#"{"message":"line one\n[REDACTED]"}"#),
+            ("json_escape_before_bearer", r#"{"message":"auth\tBearer fake0token0value0x"}"#, r#"{"message":"auth\t[REDACTED]"}"#),
             ("text_without_urls", "Function completed in 3ms.", "Function completed in 3ms."),
             ("completion_line", "Function completed in 12ms. Event: 'https://us.posthog.com/project/1/events/0190a1b2-c3d4/2026-12-01T12:00:00.000Z'", "Function completed in 12ms. Event: 'https://us.posthog.com/project/1/events/0190a1b2-c3d4/2026-12-01T12:00:00.000Z'"),
             ("flag_call_link", "Event: 'https://us.posthog.com/project/1/events/0190a1b2/2026-12-01T12:00:00Z?event=%24feature_flag_called'", "Event: 'https://us.posthog.com/project/1/events/0190a1b2/2026-12-01T12:00:00Z?event=%24feature_flag_called'"),
