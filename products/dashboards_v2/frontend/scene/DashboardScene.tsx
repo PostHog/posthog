@@ -1,8 +1,8 @@
 import { BindLogic, useActions, useValues } from 'kea'
 import { router } from 'kea-router'
-import { useMemo, useRef } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 
-import { Spinner } from '@posthog/quill'
+import { Button, Spinner } from '@posthog/quill'
 import { ChartThemeProvider } from '@posthog/quill-charts'
 
 import { useChartTheme } from 'lib/charts/hooks'
@@ -14,19 +14,23 @@ import { sampleDataStateLogic } from 'scenes/insights/EmptyStates/sampleDataStat
 import { organizationLogic } from 'scenes/organizationLogic'
 import { SceneExport } from 'scenes/sceneTypes'
 import { teamLogic } from 'scenes/teamLogic'
+import { urls } from 'scenes/urls'
 
 import { DashboardActions } from '../dashboard/actions/DashboardActions'
 import { DashboardUnavailable } from '../dashboard/core/DashboardUnavailable'
 import { DashboardView } from '../dashboard/core/DashboardView'
+import type { Dashboard } from '../dashboard/document/dashboardTypes'
 import { SaveConflictDialog } from '../dashboard/saved/SaveConflictDialog'
 import { savedDashboardLogic } from '../dashboard/saved/savedDashboardLogic'
 import { SaveStatus } from '../dashboard/saved/SaveStatus'
 import { ANALYTICS_FILTER_TYPES } from '../filters/analytics/analyticsFilterTypes'
 import { useDashboardFilters } from '../filters/useDashboardFilters'
 import { runSampleQuery } from '../fixtures/runSampleQuery'
+import { ImportDashboardDialog } from '../import/ImportDashboardDialog'
+import type { MenuAction } from '../menu/menuAction'
 import type { ChartBackgroundColor } from '../panels/chart/ChartPanel'
 import { createChartPanel } from '../panels/chart/createChartPanel'
-import { TILE_BACKGROUND_COLORS } from '../panels/core/tileBackground'
+import { ACCENT_COLORS } from '../panels/core/accentColors'
 import { markdownPanel } from '../panels/markdown/markdownSpec'
 import { createQueryBatchRunner } from '../query/queryBatchRunner'
 import {
@@ -42,7 +46,7 @@ const kitchenSinkBackgroundColor: ChartBackgroundColor = ({ panel, frames }) => 
         return null
     }
     const latest = frames[0]?.fields.find((field) => field.type === 'number')?.values.at(-1)
-    return typeof latest === 'number' && latest > 0.5 ? TILE_BACKGROUND_COLORS.red : TILE_BACKGROUND_COLORS.green
+    return typeof latest === 'number' && latest > 0.5 ? ACCENT_COLORS.red.css : ACCENT_COLORS.green.css
 }
 
 export const scene: SceneExport = {
@@ -53,25 +57,32 @@ export const scene: SceneExport = {
 
 export function DashboardScene({ uid }: DashboardSceneLogicProps): JSX.Element {
     return (
-        <FlaggedFeature flag={FEATURE_FLAGS.DASHBOARDS_V2} fallback={<NotFound object="page" />}>
-            <BindLogic logic={savedDashboardLogic} props={savedDashboardLogicProps({ uid })}>
-                <DashboardV2 />
-            </BindLogic>
+        // The boards API needs both flags, so the scene does too.
+        <FlaggedFeature flag={FEATURE_FLAGS.DASHBOARD_V2} fallback={<NotFound object="page" />}>
+            <FlaggedFeature flag={FEATURE_FLAGS.DASHBOARD_V2_USERS} fallback={<NotFound object="page" />}>
+                <BindLogic logic={savedDashboardLogic} props={savedDashboardLogicProps({ uid })}>
+                    {/* Keyed, so one board's closed sections and open slideshow do not carry over to the next. */}
+                    <DashboardV2 key={uid} />
+                </BindLogic>
+            </FlaggedFeature>
         </FlaggedFeature>
     )
 }
 
 function DashboardV2(): JSX.Element {
-    const { dashboard, disabledReasonFor, canUndo, canRedo, unavailable } = useValues(savedDashboardLogic)
-    const { undo, redo } = useActions(savedDashboardLogic)
-    const { activeTabId } = useValues(dashboardSceneLogic)
-    const { applyDashboardEdit, setActiveTab } = useActions(dashboardSceneLogic)
+    const { dashboard, canUndo, canRedo, unavailable } = useValues(savedDashboardLogic)
+    const { loadBoard } = useActions(savedDashboardLogic)
+    const { activeTabId, activeTab, disabledReasonFor } = useValues(dashboardSceneLogic)
+    const { applyDashboardEdit, setActiveTab, undo, redo, openDashboard } = useActions(dashboardSceneLogic)
+    const [importing, setImporting] = useState(false)
     const { featureFlags } = useValues(featureFlagLogic)
     // The app theme adds the tooltip z-index above app overlays and the Storybook snapshot switch.
     const chartTheme = useChartTheme()
     const { currentTeamId, timezone } = useValues(teamLogic)
-    const tabRef = useRef(activeTabId)
-    tabRef.current = activeTabId
+    // With no tab in the URL the first tab shows, so queries are tagged with the tab on screen.
+    const shownTabId = activeTab?.id ?? activeTabId
+    const tabRef = useRef(shownTabId)
+    tabRef.current = shownTabId
     const { currentOrganization } = useValues(organizationLogic)
     const organizationRef = useRef(currentOrganization)
     organizationRef.current = currentOrganization
@@ -112,9 +123,43 @@ function DashboardV2(): JSX.Element {
         types: runsRealQueries ? undefined : ANALYTICS_FILTER_TYPES,
         time: { timezone },
     })
+    const dashboardActions = useCallback(
+        (actions: MenuAction[]): MenuAction[] => [
+            {
+                key: 'import',
+                label: 'Import from Grafana or New Relic',
+                dataAttr: 'dashboard-v2-import-open-dialog',
+                // Without real queries, charts show sample numbers, which would pass as the imported board's own.
+                disabledReason: runsRealQueries
+                    ? disabledReasonFor('addTab')
+                    : 'Importing needs live queries, which are not on for you yet',
+                onSelect: () => setImporting(true),
+                group: 'dashboard',
+            },
+            ...actions,
+        ],
+        [disabledReasonFor, runsRealQueries]
+    )
     if (!dashboard) {
         return unavailable ? (
-            <DashboardUnavailable problem={unavailable} />
+            <DashboardUnavailable
+                problem={unavailable}
+                actions={
+                    unavailable === 'error' ? (
+                        <Button variant="outline" onClick={() => loadBoard()} data-attr="dashboard-v2-load-retry">
+                            Try again
+                        </Button>
+                    ) : (
+                        <Button
+                            variant="outline"
+                            onClick={() => router.actions.push(urls.dashboards())}
+                            data-attr="dashboard-v2-unavailable-dashboards-link"
+                        >
+                            Go to dashboards
+                        </Button>
+                    )
+                }
+            />
         ) : (
             <div className="flex justify-center p-8">
                 <Spinner />
@@ -132,25 +177,61 @@ function DashboardV2(): JSX.Element {
                 onEdit={applyDashboardEdit}
                 onActiveTabChange={setActiveTab}
                 history={{ canUndo, canRedo, onUndo: undo, onRedo: redo }}
+                dashboardActions={dashboardActions}
                 refresh={{}}
                 filters={filters}
                 timeRange={timeRange}
-                header={
-                    <header className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex flex-col gap-1 min-w-0">
-                            <h1 className="text-lg font-semibold m-0">{dashboard.title}</h1>
-                            {dashboard.description && (
-                                <p className="text-sm text-muted-foreground m-0">{dashboard.description}</p>
-                            )}
-                        </div>
-                        <div className="flex items-center gap-2">
-                            <SaveStatus />
-                            <DashboardActions />
-                        </div>
-                    </header>
-                }
+                header={<DashboardHeader dashboard={dashboard} />}
             />
             <SaveConflictDialog />
+            <ImportDashboardDialog
+                open={importing}
+                onClose={() => setImporting(false)}
+                onOpenBoard={(imported) => {
+                    openDashboard(imported)
+                    // A time range picked on the last board would hide the one the import saved.
+                    timeRange?.onChange(undefined)
+                }}
+            />
         </ChartThemeProvider>
+    )
+}
+
+function DashboardHeader({ dashboard }: { dashboard: Dashboard }): JSX.Element {
+    const { isUnsavedBoard, isCreatingBoard, boardCreationStatus, saveAsBoardDisabledReason } =
+        useValues(dashboardSceneLogic)
+    const { saveAsBoard } = useActions(dashboardSceneLogic)
+    return (
+        <header className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-col gap-1 min-w-0">
+                <h1 className="text-lg font-semibold m-0">{dashboard.title}</h1>
+                {dashboard.description && <p className="text-sm text-muted-foreground m-0">{dashboard.description}</p>}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+                {isUnsavedBoard && (
+                    <Button
+                        variant="primary"
+                        size="sm"
+                        data-attr="dashboard-v2-save-as-board"
+                        loading={isCreatingBoard}
+                        disabledReason={saveAsBoardDisabledReason}
+                        onClick={saveAsBoard}
+                    >
+                        Save as board
+                    </Button>
+                )}
+                <SaveStatus />
+                <DashboardActions />
+            </div>
+            {boardCreationStatus === 'failed' && (
+                <p
+                    role="alert"
+                    data-attr="dashboard-v2-save-as-board-error"
+                    className="w-full text-sm text-destructive-foreground m-0"
+                >
+                    Could not save this board. Your edits are still here. Try saving again.
+                </p>
+            )}
+        </header>
     )
 }
