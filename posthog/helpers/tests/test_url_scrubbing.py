@@ -451,6 +451,10 @@ class TestScrubUrlForLogs(SimpleTestCase):
             ("port_then_apostrophe_and_email", "https://host.example.com:8080'someone@example.com"),
             ("quoted_url_ending_in_a_safe_param", "Fetching 'https://example.com/?page=2' failed"),
             ("quoted_host_then_email", "https://host.example.com'by'someone@example.com"),
+            (
+                "invalid_port_before_a_comma_joined_url_kept",
+                "hosts https://cdn.example.com:8443,https://assets.example.com/notice/@me done",
+            ),
             ("quoted_urls_then_email_kept", "'https://a.example.com/x'ws://b.example.com'someone@example.com' done"),
             ("json_url_with_port_then_email", '{"url":"https://example.com:8000","email":"someone@example.com"}'),
             ("json_url_then_email", '{"url":"https://example.com","email":"someone@example.com"}'),

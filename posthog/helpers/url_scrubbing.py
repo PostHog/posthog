@@ -308,7 +308,8 @@ def _strip_user_info(text: str) -> str:
     if at < 0 and _has_invalid_port(text[start:end]):
         following = text.find("@", end)
         fragment = text.find("#", end + 1)
-        if following >= 0 and (fragment < 0 or following < fragment):
+        joined = following >= 0 and _JOINED_URL.search(text, start, following) is not None
+        if following >= 0 and not joined and (fragment < 0 or following < fragment):
             at = text.rfind("@", start, _delimiter_after(text, following, special))
     return text if at < 0 else text[:start] + text[at + 1 :]
 
