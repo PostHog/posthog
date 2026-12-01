@@ -263,7 +263,7 @@ export const ContentAutopilotPromptDetail = (): JSX.Element | null => {
                                     data-attr="content-autopilot-prompt-kpi-cited"
                                 />
                                 <ContentAutopilotKpiStat
-                                    label="Average position"
+                                    label="Citation position"
                                     description={POSITION_DESCRIPTION}
                                     {...positionKpiCard(reportKpis.position)}
                                     data-attr="content-autopilot-prompt-kpi-position"
