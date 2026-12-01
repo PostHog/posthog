@@ -130,7 +130,7 @@ print(result.id)`,
                     address is used.
                 </li>
                 <li>
-                    The idempotency key makes a retry safe. A send with the same key within 24 hours returns the first
+                    The idempotency key makes a retry safe. A send with the same key within 7 days returns the first
                     send's message ID instead of sending the email again.
                 </li>
             </ul>

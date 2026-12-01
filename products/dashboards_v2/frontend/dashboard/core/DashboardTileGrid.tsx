@@ -29,7 +29,7 @@ type WindowedContentTileProps = DashboardContentTileProps & { panels: PanelType[
 function DashboardContentTile({ id, panel, editable }: DashboardContentTileProps): JSX.Element {
     const { panels, disabledReasonFor, onEdit, tileRefreshes } = useDashboard()
     const host = useContext(PanelHostContext)
-    const tileRefresh = tileRefreshes[id] ?? 0
+    const tileRefresh = Object.hasOwn(tileRefreshes, id) ? tileRefreshes[id] : 0
     const tileHost = useMemo(() => ({ ...host, refresh: Math.max(host.refresh, tileRefresh) }), [host, tileRefresh])
     const actions = useContentTileActions(id, panel)
     const placementActions = useContentTilePlacementActions(id, panel)

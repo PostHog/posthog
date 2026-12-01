@@ -94,7 +94,6 @@ from products.messaging.backend.facade.templates import (
 from products.messaging.backend.facade.transactional_email import (
     SENDER_ADDRESS_MAX_LENGTH,
     SENDER_ADDRESS_PATTERN,
-    TRANSACTIONAL_EMAIL_API_FLAG,
     AttachmentNotUploaded,
     AttachmentsRefused,
     CodeEmail,
@@ -153,7 +152,6 @@ from products.workflows.backend.facade.api import (
     get_enforced_email_sending_daily_cap,
     max_email_sending_tier,
 )
-from products.workflows.backend.facade.transactional_emails import EMAIL_FROM_CODE_FLAG
 from products.workflows.backend.facade.workflows import get_workflow_ref
 
 if TYPE_CHECKING:
@@ -620,7 +618,7 @@ IDEMPOTENCY_KEY_PARAMETER = OpenApiParameter(
     location=OpenApiParameter.HEADER,
     required=False,
     description="A unique key for this email, 1 to 255 visible ASCII characters. Retrying with the same key and "
-    "the same request within 24 hours sends nothing new and returns the first send's `message_id`. Reusing a key "
+    "the same request within 7 days sends nothing new and returns the first send's `message_id`. Reusing a key "
     "for a different request returns a 422.",
 )
 
@@ -674,11 +672,7 @@ class SendTransactionalEmailSerializer(TransactionalEmailMessageSerializer):
             )
         if isinstance(data, Mapping) and data.get("scheduled_at") is not None:
             team = self.context.get("team")
-            if (
-                team is not None
-                and _flag_enabled(team, EMAIL_SCHEDULED_SENDS_FLAG)
-                and _flag_enabled(team, TRANSACTIONAL_EMAIL_API_FLAG)
-            ):
+            if team is not None and _flag_enabled(team, EMAIL_SCHEDULED_SENDS_FLAG):
                 route = f"/api/projects/{team.id}/messaging/send/email/"
                 fix = f"To schedule it, send it with `template_id` on `{route}`, or leave out"
             else:
@@ -1127,12 +1121,12 @@ class TransactionalEmailUnavailable(exceptions.APIException):
 def unconfirmed_email_send() -> ExplainedRefusal:
     return ExplainedRefusal(
         "The email pipeline did not confirm the send, so the email may still go out. To retry, send it again "
-        "within 24 hours with the same Idempotency-Key, so it goes out once. A retry without that key, or after "
+        "within 7 days with the same Idempotency-Key, so it goes out once. A retry without that key, or after "
         "that time, may send it twice.",
         code="delivery_unavailable",
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         why="PostHog's email pipeline or its file storage didn't confirm that the email was queued.",
-        fix="Send it again within 24 hours with the same `Idempotency-Key`, so it goes out once.",
+        fix="Send it again within 7 days with the same `Idempotency-Key`, so it goes out once.",
     )
 
 
@@ -1215,10 +1209,6 @@ def transactional_email_authorized_by(request: Any, required_scope: str) -> str:
     return legacy_scope_object_used(request, required_scope) or "transactional_email"
 
 
-def require_transactional_email_api(team: Any) -> None:
-    _require_flag(team, TRANSACTIONAL_EMAIL_API_FLAG)
-
-
 def require_email_batch_sends(team: Any) -> None:
     _require_flag(team, EMAIL_BATCH_FLAG)
 
@@ -1229,15 +1219,6 @@ def require_transactional_push_api(team: Any) -> None:
 
 def require_email_impact(team: Any) -> None:
     _require_flag(team, EMAIL_IMPACT_FLAG)
-
-
-def require_email_from_code(team: Any) -> None:
-    _require_flag(team, EMAIL_FROM_CODE_FLAG)
-
-
-def require_email_status_read(team: Any) -> None:
-    if not (_flag_enabled(team, TRANSACTIONAL_EMAIL_API_FLAG) or _flag_enabled(team, EMAIL_FROM_CODE_FLAG)):
-        raise NotFound()
 
 
 def _require_flag(team: Any, flag: str) -> None:
@@ -1421,9 +1402,6 @@ class TransactionalEmailSendMixin(RequestBodyCapMixin):
             observe_transactional_email_stage("validation", time.monotonic() - self._validation_started_at)
         self._validation_started_at = None
 
-    def _require_transactional_email_flag(self) -> None:
-        require_transactional_email_api(self.team)
-
     def _queue_transactional_email(self, request: Any, template: MessageTemplateRow) -> Response:
         with transactional_email_stage("workflow_access"):
             if template.transactional_hog_flow_id:
@@ -1517,9 +1495,6 @@ class TransactionalEmailSendMixin(RequestBodyCapMixin):
             return
         key = request.user.project_secret_api_key
         if key.created_by_id is None:
-            return
-        # A code send passed this flag before it went out, so only a send by template id checks it here.
-        if addressed_by != "template_key" and not _flag_enabled(self.team, EMAIL_FROM_CODE_FLAG):
             return
         transaction.on_commit(lambda: self._report_first_code_send(key, addressed_by))
 
@@ -1834,8 +1809,6 @@ class MessageTemplatesViewSet(
     @action(detail=True, methods=["POST"], pagination_class=None, required_scopes=[TRANSACTIONAL_EMAIL_SEND_SCOPE])
     def send(self, request: Any, *args: Any, **kwargs: Any) -> Response:
         self._end_request_validation()
-        with transactional_email_stage("feature_flag"):
-            self._require_transactional_email_flag()
         with transactional_email_stage("template_lookup"):
             template = self.get_object()
         return self._queue_transactional_email(request, template)
@@ -1875,8 +1848,6 @@ class MessageTemplatesViewSet(
             )
         if template.type == "push":
             require_transactional_push_api(self.team)
-        else:
-            self._require_transactional_email_flag()
         was_transactional = template.transactional_hog_flow_id is not None
         # Access to one workflow lets a member through the viewset's checks, but this can create a new one, also
         # when the linked workflow was deleted.
@@ -1962,7 +1933,6 @@ class MessagingSendViewSet(TransactionalEmailSendMixin, TeamAndOrgViewSetMixin, 
         if "template_key" in request.validated_data:
             return self._send_code_email(request)
         with transactional_email_stage("feature_flag"):
-            self._require_transactional_email_flag()
             self._check_scheduled_at(request.validated_data.get("scheduled_at"))
         with transactional_email_stage("template_lookup"):
             template = self.get_object()
@@ -1970,7 +1940,6 @@ class MessagingSendViewSet(TransactionalEmailSendMixin, TeamAndOrgViewSetMixin, 
 
     def _send_code_email(self, request: Any) -> Response:
         with transactional_email_stage("feature_flag"):
-            require_email_from_code(self.team)
             self._check_scheduled_at(request.validated_data.get("scheduled_at"))
             self._require_categories_flag(request.validated_data)
         data = request.validated_data

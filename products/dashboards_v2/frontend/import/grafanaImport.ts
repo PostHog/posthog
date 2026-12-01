@@ -1,4 +1,5 @@
 import { type Dashboard, GRID, type GridTab, type Tile } from '../dashboard/document/dashboardTypes'
+import { timeFilter } from '../filters/time/timeFilterSpec'
 import type { ChartConfig } from '../panels/chart/chartSpec'
 import type { MetricOptions } from '../panels/chart/viz/metric/metricSpec'
 import { MAX_QUERY_TEXT, type PanelQuery, panelQuerySchema } from '../query/querySchema'
@@ -569,7 +570,8 @@ export function importGrafana(input: unknown): ImportResult {
         version: 2,
         title,
         ...(root.description ? { description: String(root.description) } : {}),
-        ...(time ? { time } : {}),
+        showFilterBar: true,
+        filters: [timeFilter(time)],
         tabs,
     }
     return { dashboard, report: report.finish() }
