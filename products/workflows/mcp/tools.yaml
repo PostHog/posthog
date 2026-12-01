@@ -650,7 +650,6 @@ tools:
             complaint rates of all email that every project in this PostHog region sent, so the user can tell a
             shared-infrastructure problem from their own; its complaint rate divides by deliveries to mailbox providers
             that report complaints, not by all sends. It is null while unavailable for the project.
-        feature_flag: workflows-sending-tier-requests
         response:
             include:
                 - sending_allowance
