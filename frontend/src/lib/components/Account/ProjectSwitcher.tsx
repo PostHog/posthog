@@ -8,7 +8,6 @@ import { upgradeModalLogic } from 'lib/components/UpgradeModal/upgradeModalLogic
 import { IconBlank } from 'lib/lemon-ui/icons'
 import { KeyboardShortcut } from 'lib/lemon-ui/KeyboardShortcut/KeyboardShortcut'
 import { ScrollableShadows } from 'lib/lemon-ui/ScrollableShadows/ScrollableShadows'
-import { preflightLogic } from 'lib/logic/preflightLogic'
 import { ButtonPrimitive } from 'lib/ui/Button/ButtonPrimitives'
 import { MenuSeparator } from 'lib/ui/Menus/Menus'
 import { cn } from 'lib/utils/css-classes'
@@ -33,7 +32,6 @@ import { ProjectFreshnessIndicator } from './ProjectFreshnessIndicator'
 import { ProjectName } from './ProjectMenu'
 
 export function ProjectSwitcher({ dialog = true }: { dialog?: boolean }): JSX.Element | null {
-    const { preflight } = useValues(preflightLogic)
     const { guardAvailableFeature } = useValues(upgradeModalLogic)
     const { showCreateProjectModal } = useActions(globalModalsLogic)
     const { currentTeam } = useValues(teamLogic)
@@ -49,7 +47,7 @@ export function ProjectSwitcher({ dialog = true }: { dialog?: boolean }): JSX.El
     const inputRef = useRef<HTMLInputElement>(null!)
     const createItem = filteredItems.find((p): p is CreateProjectItem => p.type === 'create')
 
-    const canCreateProject = preflight?.can_create_org !== false && !projectCreationForbiddenReason
+    const canCreateProject = !projectCreationForbiddenReason
 
     const handleItemClick = useCallback(
         (item: ListItem) => {
@@ -261,12 +259,7 @@ export function ProjectSwitcher({ dialog = true }: { dialog?: boolean }): JSX.El
                                                     menuItem
                                                     fullWidth
                                                     disabled={!canCreateProject}
-                                                    tooltip={
-                                                        !canCreateProject
-                                                            ? projectCreationForbiddenReason ||
-                                                              'You do not have permission to create a project'
-                                                            : undefined
-                                                    }
+                                                    tooltip={projectCreationForbiddenReason ?? undefined}
                                                     tooltipPlacement="right"
                                                 >
                                                     <IconPlusSmall className="text-tertiary" />

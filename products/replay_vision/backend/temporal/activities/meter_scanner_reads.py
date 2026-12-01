@@ -86,7 +86,10 @@ def meter_scanner_read_bytes_activity() -> MeterScannerReadsResult:
     deep_prune_cutoff = now - dt.timedelta(days=DEEP_SPEND_WINDOW_DAYS)
     # Throttled scanners that read nothing lately are included too, so their stored factor decays.
     scanners = list(
-        ReplayScanner.objects.filter(Q(pk__in=by_scanner.keys()) | Q(sweep_throttle_factor__gt=1)).only(
+        ReplayScanner.objects.filter(Q(pk__in=by_scanner.keys()) | Q(sweep_throttle_factor__gt=1))
+        # In primary-key order, so the batches below lock scanners in the order every other writer does.
+        .order_by("pk")
+        .only(
             "id",
             "sweep_read_bytes_by_hour",
             "deep_read_bytes_by_hour",

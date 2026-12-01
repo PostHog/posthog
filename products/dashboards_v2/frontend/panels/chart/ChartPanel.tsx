@@ -8,7 +8,14 @@ import { ErrorBoundary, PANEL_ERROR_TAG } from '../core/ErrorBoundary'
 import { type ContentPanel } from '../core/panelSchema'
 import { HoldsLoad, PanelCrashed, PanelLoading, PanelMessage } from '../core/PanelView'
 import { useTileBackground } from '../core/tileBackground'
-import { type ChartConfig, chartTargets, hasNoOwnRange } from './chartSpec'
+import {
+    type ChartConfig,
+    chartFilters,
+    chartTargets,
+    chartTimeOverride,
+    hasNoOwnRange,
+    rejectedOverrideCount,
+} from './chartSpec'
 import { type TargetFailure, combineTargetResults } from './data/targetResults'
 import type { ChartStates, VizDefinition } from './vizTypes'
 
@@ -38,6 +45,22 @@ function TargetFailures({ failures }: { failures: TargetFailure[] }): JSX.Elemen
                 </li>
             ))}
         </ul>
+    )
+}
+
+function IgnoredOverrides({ count }: { count: number }): JSX.Element | null {
+    if (count === 0) {
+        return null
+    }
+    return (
+        <p
+            className="m-0 truncate text-xs text-muted-foreground"
+            title="This dashboard has no filter of that kind, or the saved value doesn't fit it."
+        >
+            {count === 1
+                ? "1 of this chart's filters isn't applied"
+                : `${count} of this chart's filters aren't applied`}
+        </p>
     )
 }
 
@@ -77,13 +100,28 @@ function ChartData({
     backgroundColor?: ChartBackgroundColor
 }): JSX.Element {
     const { time: surroundingTime, filters: surroundingFilters } = useContext(FiltersContext)
-    const filters = useMemo(() => {
-        const ignored = [...(panel.config.ignoredFilterTypes ?? []), ...(viz.ignoredFilterTypes ?? [])]
-        return ignored.length > 0
-            ? surroundingFilters.filter((filter) => !ignored.includes(filter.type))
-            : surroundingFilters
-    }, [surroundingFilters, panel.config.ignoredFilterTypes, viz.ignoredFilterTypes])
-    const time = panel.config.time ?? surroundingTime
+    const filterKinds = useContext(FilterControlsContext).filters?.types
+    const filters = useMemo(
+        () =>
+            chartFilters(
+                surroundingFilters,
+                panel.config.filterOverrides,
+                [...(panel.config.ignoredFilterTypes ?? []), ...(viz.ignoredFilterTypes ?? [])],
+                filterKinds
+            ),
+        [
+            surroundingFilters,
+            panel.config.filterOverrides,
+            panel.config.ignoredFilterTypes,
+            viz.ignoredFilterTypes,
+            filterKinds,
+        ]
+    )
+    const ignoredOverrides = useMemo(
+        () => rejectedOverrideCount(panel.config.filterOverrides, filterKinds),
+        [panel.config.filterOverrides, filterKinds]
+    )
+    const time = chartTimeOverride(panel.config) ?? surroundingTime
     const targets = chartTargets(panel.config)
     // Filters are left out when empty, so a chart's cached result from before any filter existed still matches.
     const results = useQueryFrames(
@@ -125,8 +163,8 @@ function ChartData({
     const controls = useContext(FilterControlsContext)
     // A chart with its own range ignores the surrounding one, so a drag across it must not change that range.
     const vizControls = useMemo(
-        () => (panel.config.time ? { ...controls, timeRange: undefined } : controls),
-        [controls, panel.config.time]
+        () => (chartTimeOverride(panel.config) ? { ...controls, timeRange: undefined } : controls),
+        [controls, panel.config]
     )
 
     // The panel's config check already parsed them, and a transforming schema must not run twice.
@@ -147,6 +185,7 @@ function ChartData({
             aria-busy={result.refreshing || undefined}
         >
             <TargetFailures failures={result.failures} />
+            <IgnoredOverrides count={ignoredOverrides} />
             {isEmpty(result.frames) ? (
                 <Empty options={options} />
             ) : (
@@ -197,7 +236,7 @@ export function ChartPanel({
     if (!runQuery) {
         return <PanelMessage title={viz.label} />
     }
-    if (!(panel.config.time ?? surroundingTime) && chartTargets(panel.config).some(hasNoOwnRange)) {
+    if (!(chartTimeOverride(panel.config) ?? surroundingTime) && chartTargets(panel.config).some(hasNoOwnRange)) {
         return (
             <PanelMessage
                 problem="invalidSettings"
