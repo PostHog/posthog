@@ -36,6 +36,7 @@ from rest_framework.response import Response
 from rest_framework.serializers import BaseSerializer
 from rest_framework.throttling import UserRateThrottle
 
+from posthog.api.cdp_permissions import CDPPropertyAccessPermission
 from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.pagination import FacadeLimitOffsetPagination, facade_page_response
 from posthog.api.routing import PathParameter, TeamAndOrgViewSetMixin
@@ -410,6 +411,20 @@ class AccountTrackRuleViewSet(
         )
 
 
+# A scout reads content people write, so its grant is held to additions a person can review and undo.
+SCOUT_FEATURE_REQUEST_ACTIONS = frozenset({"create", "add_account", "add_evidence"})
+
+
+def refuse_scout_feature_request_write(request: Request, action: str | None) -> None:
+    if request.method in SAFE_METHODS or action in SCOUT_FEATURE_REQUEST_ACTIONS:
+        return
+    if is_scout_sandbox_request(request):
+        raise PermissionDenied(
+            "Scouts can only create feature requests, link accounts, and add evidence. "
+            "Say in your report what a person should change."
+        )
+
+
 class FeatureRequestProductAreaViewSet(
     TeamAndOrgViewSetMixin,
     AccessControlViewSetMixin,
@@ -418,12 +433,16 @@ class FeatureRequestProductAreaViewSet(
     mixins.UpdateModelMixin,
     viewsets.GenericViewSet,
 ):
-    scope_object = "customer_analytics"
+    scope_object = "feature_request"
     serializer_class = FeatureRequestProductAreaSerializer
     queryset = None
     permission_classes = [PostHogFeatureFlagPermission]
     posthog_feature_flag = CUSTOMER_ANALYTICS_FEATURE_REQUESTS_FLAG
     pagination_class = None
+
+    def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
+        super().initial(request, *args, **kwargs)
+        refuse_scout_feature_request_write(request, None)
 
     def _require_manager(self) -> None:
         if not self.user_access_control.check_access_level_for_resource("customer_analytics", "manager"):
@@ -509,12 +528,16 @@ class FeatureRequestViewSet(
     mixins.UpdateModelMixin,
     viewsets.GenericViewSet,
 ):
-    scope_object = "customer_analytics"
+    scope_object = "feature_request"
     serializer_class = FeatureRequestSerializer
     queryset = None
     permission_classes = [PostHogFeatureFlagPermission]
     posthog_feature_flag = CUSTOMER_ANALYTICS_FEATURE_REQUESTS_FLAG
     pagination_class = FacadeLimitOffsetPagination
+
+    def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
+        super().initial(request, *args, **kwargs)
+        refuse_scout_feature_request_write(request, self.action)
 
     @validated_request(
         query_serializer=FeatureRequestListQuerySerializer,
@@ -618,7 +641,7 @@ class FeatureRequestViewSet(
         return self.update(request, *args, **kwargs)
 
     @extend_schema(request=FeatureRequestGitHubLinkSerializerInput, responses={200: FeatureRequestSerializer})
-    @action(methods=["POST"], detail=True, required_scopes=["customer_analytics:write"])
+    @action(methods=["POST"], detail=True, required_scopes=["feature_request:write"])
     def link_github(self, request: Request, *args, **kwargs) -> Response:
         serializer = FeatureRequestGitHubLinkSerializerInput(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -663,17 +686,17 @@ class FeatureRequestViewSet(
         return Response(FeatureRequestSerializer(instance=feature_request).data)
 
     @extend_schema(request=FeatureRequestVersionSerializer, responses={200: FeatureRequestSerializer})
-    @action(methods=["POST"], detail=True, required_scopes=["customer_analytics:write"])
+    @action(methods=["POST"], detail=True, required_scopes=["feature_request:write"])
     def pause_github(self, request: Request, *args, **kwargs) -> Response:
         return self._set_github_sync(request, enabled=False)
 
     @extend_schema(request=FeatureRequestVersionSerializer, responses={200: FeatureRequestSerializer})
-    @action(methods=["POST"], detail=True, required_scopes=["customer_analytics:write"])
+    @action(methods=["POST"], detail=True, required_scopes=["feature_request:write"])
     def resume_github(self, request: Request, *args, **kwargs) -> Response:
         return self._set_github_sync(request, enabled=True)
 
     @extend_schema(request=FeatureRequestVersionSerializer, responses={200: FeatureRequestSerializer})
-    @action(methods=["POST"], detail=True, required_scopes=["customer_analytics:write"])
+    @action(methods=["POST"], detail=True, required_scopes=["feature_request:write"])
     def unlink_github(self, request: Request, *args, **kwargs) -> Response:
         serializer = FeatureRequestVersionSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -694,7 +717,7 @@ class FeatureRequestViewSet(
         return Response(FeatureRequestSerializer(instance=feature_request).data)
 
     @extend_schema(request=FeatureRequestAddAccountSerializer, responses={200: FeatureRequestSerializer})
-    @action(methods=["POST"], detail=True, required_scopes=["customer_analytics:write"])
+    @action(methods=["POST"], detail=True, required_scopes=["feature_request:write"])
     def add_account(self, request: Request, *args, **kwargs) -> Response:
         serializer = FeatureRequestAddAccountSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -721,7 +744,7 @@ class FeatureRequestViewSet(
         return Response(FeatureRequestSerializer(instance=feature_request).data)
 
     @extend_schema(request=FeatureRequestEvidenceCreateSerializer, responses={200: FeatureRequestSerializer})
-    @action(methods=["POST"], detail=True, required_scopes=["customer_analytics:write"])
+    @action(methods=["POST"], detail=True, required_scopes=["feature_request:write"])
     def add_evidence(self, request: Request, *args, **kwargs) -> Response:
         serializer = FeatureRequestEvidenceCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -752,7 +775,7 @@ class FeatureRequestViewSet(
         return Response(FeatureRequestSerializer(instance=feature_request).data)
 
     @extend_schema(request=FeatureRequestEvidenceUpdateSerializer, responses={200: FeatureRequestSerializer})
-    @action(methods=["POST"], detail=True, required_scopes=["customer_analytics:write"])
+    @action(methods=["POST"], detail=True, required_scopes=["feature_request:write"])
     def update_evidence(self, request: Request, *args, **kwargs) -> Response:
         serializer = FeatureRequestEvidenceUpdateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -783,7 +806,7 @@ class FeatureRequestViewSet(
         return Response(FeatureRequestSerializer(instance=feature_request).data)
 
     @extend_schema(request=FeatureRequestEvidenceDeleteSerializer, responses={200: FeatureRequestSerializer})
-    @action(methods=["POST"], detail=True, required_scopes=["customer_analytics:write"])
+    @action(methods=["POST"], detail=True, required_scopes=["feature_request:write"])
     def remove_evidence(self, request: Request, *args, **kwargs) -> Response:
         serializer = FeatureRequestEvidenceDeleteSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -826,17 +849,17 @@ class FeatureRequestViewSet(
         return Response(FeatureRequestSerializer(instance=feature_request).data)
 
     @extend_schema(request=FeatureRequestVersionSerializer, responses={200: FeatureRequestSerializer})
-    @action(methods=["POST"], detail=True, required_scopes=["customer_analytics:write"])
+    @action(methods=["POST"], detail=True, required_scopes=["feature_request:write"])
     def archive(self, request: Request, *args, **kwargs) -> Response:
         return self._set_archived(request, archived=True)
 
     @extend_schema(request=FeatureRequestVersionSerializer, responses={200: FeatureRequestSerializer})
-    @action(methods=["POST"], detail=True, required_scopes=["customer_analytics:write"])
+    @action(methods=["POST"], detail=True, required_scopes=["feature_request:write"])
     def restore(self, request: Request, *args, **kwargs) -> Response:
         return self._set_archived(request, archived=False)
 
     @extend_schema(responses={200: FeatureRequestHistorySerializer(many=True)})
-    @action(methods=["GET"], detail=True, pagination_class=None, required_scopes=["customer_analytics:read"])
+    @action(methods=["GET"], detail=True, pagination_class=None, required_scopes=["feature_request:read"])
     def history(self, request: Request, *args, **kwargs) -> Response:
         history = api.list_feature_request_history(
             team_id=self.team_id,
@@ -848,7 +871,7 @@ class FeatureRequestViewSet(
         return Response(FeatureRequestHistorySerializer(instance=history, many=True).data)
 
     @extend_schema(responses={200: FeatureRequestStatusHistorySerializer(many=True)})
-    @action(methods=["GET"], detail=True, pagination_class=None, required_scopes=["customer_analytics:read"])
+    @action(methods=["GET"], detail=True, pagination_class=None, required_scopes=["feature_request:read"])
     def status_history(self, request: Request, *args, **kwargs) -> Response:
         history = api.list_feature_request_status_history(
             team_id=self.team_id,
@@ -1120,6 +1143,7 @@ class UserCustomerAnalyticsConfigViewSet(TeamAndOrgViewSetMixin, viewsets.Generi
         summary="Update account sidebar configuration",
         description=(
             "Replace the requesting user's ordered account sidebar properties when pinned_properties is provided, "
+            "or follow a project or role default when followed_default is provided, "
             "and change the task digest email preferences when task_digest is provided. "
             "Anything omitted keeps its current value. "
             "At most 50 account custom properties, relationships, and account fields can be pinned."
@@ -1143,6 +1167,18 @@ class UserCustomerAnalyticsConfigViewSet(TeamAndOrgViewSetMixin, viewsets.Generi
                     )
                 except api.InvalidPinnedAccountProperties as error:
                     raise ValidationError({"pinned_properties": error.errors})
+
+            if "followed_default" in request.validated_data:
+                followed_default = request.validated_data["followed_default"]
+                try:
+                    config = api.follow_user_default_pinned_properties(
+                        team_id=self.team_id,
+                        user_id=user_id,
+                        kind=followed_default["kind"],
+                        role_id=followed_default.get("role_id"),
+                    )
+                except api.InvalidPinnedAccountProperties as error:
+                    raise ValidationError({"followed_default": error.errors})
 
             if "task_digest" in request.validated_data:
                 task_digest = request.validated_data["task_digest"]
@@ -1666,6 +1702,7 @@ class CustomPropertySourceViewSet(
                 external_data_schema_id=data.external_data_schema,
                 column_property_map=data.column_property_map,
                 column_descriptions=data.column_descriptions,
+                missing_row_behavior=data.missing_row_behavior,
                 key_column=data.key_column,
                 is_enabled=data.is_enabled,
                 user=cast(User, request.user),
@@ -1682,6 +1719,7 @@ class CustomPropertySourceViewSet(
             mapped_column_count=len(data.column_property_map or {}),
             reads_warehouse_table=data.external_data_schema is not None,
             is_enabled=data.is_enabled,
+            missing_row_behavior=data.missing_row_behavior,
         )
         return Response(CustomPropertySourceSerializer(instance=source).data, status=status.HTTP_201_CREATED)
 
@@ -2995,6 +3033,8 @@ class EventStreamViewSet(
     every endpoint is scoped to the caller's own. Delivery runs through a managed CDP
     destination that is re-provisioned inside the same transaction as every write, so
     config and delivery can't drift apart."""
+
+    permission_classes = [CDPPropertyAccessPermission]
 
     scope_object = "account"
     serializer_class = EventStreamSerializer

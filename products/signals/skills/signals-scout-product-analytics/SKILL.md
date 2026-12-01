@@ -1,5 +1,6 @@
 ---
 name: signals-scout-product-analytics
+disable-model-invocation: true
 scout-display-name: Product analytics
 description: >
   Signals scout for core product-analytics flows — funnels, retention, lifecycle, stickiness,
@@ -16,6 +17,7 @@ allowed_tools:
   - emit_report
   - edit_report
 metadata:
+  audience: scout
   owner_team: signals
   scope: product_analytics
 ---

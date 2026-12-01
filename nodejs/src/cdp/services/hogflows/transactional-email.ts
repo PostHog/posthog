@@ -22,6 +22,11 @@ const CopyRecipientsSchema = z
     .readonly()
     .optional()
 
+const MessageIdSchema = z
+    .string()
+    .max(255)
+    .regex(/^<[!-;=?A-~]+@[!-;=?-~]+>$/)
+
 export const SES_UNSUPPORTED_ATTACHMENT_EXTENSIONS: ReadonlySet<string> = new Set([
     '.ade',
     '.adp',
@@ -137,6 +142,31 @@ const attachmentHeaderValue = (field: string, maxLength: number) => {
         .optional()
 }
 
+// SES sends at most 15 headers, and PostHog adds up to 7 of its own.
+const MAX_CUSTOM_HEADERS = 8
+const LIST_HEADERS: ReadonlySet<string> = new Set([
+    'in-reply-to',
+    'references',
+    'list-unsubscribe',
+    'list-unsubscribe-post',
+    'list-id',
+])
+// PostHog reads X-PostHog- and X-SES- headers to attribute delivery, so a caller can't set them. Django
+// checks these rules, and refuses a name sent twice, in products/messaging/backend/presentation/views/code_send_fields.py.
+// SES takes at most 870 characters per header value, and a non-ASCII value goes out RFC 2047 encoded at about
+// three times its UTF-8 size.
+const fitsAnSesHeader = (value: string): boolean =>
+    /^[\x00-\x7f]*$/.test(value) ? value.length <= 870 : Buffer.byteLength(value) <= 200
+
+const isCustomHeaderAllowed = (name: string): boolean => {
+    const lowered = name.toLowerCase()
+    return (
+        /^[A-Za-z0-9][A-Za-z0-9-]{0,76}$/.test(name) &&
+        !/^x-(posthog|ses)-/.test(lowered) &&
+        (LIST_HEADERS.has(lowered) || lowered.startsWith('x-'))
+    )
+}
+
 export const AcceptedSendSchema = z
     .object({
         content: z
@@ -200,7 +230,51 @@ export const AcceptedSendSchema = z
             .max(MAX_EMAIL_ATTACHMENTS)
             .readonly()
             .optional(),
+        thread: z
+            .object({ inReplyTo: MessageIdSchema, references: z.array(MessageIdSchema).max(100).readonly() })
+            .strict()
+            .readonly()
+            .optional(),
+        headers: z
+            .record(
+                z.string().refine(isCustomHeaderAllowed, { message: 'PostHog does not send this header' }),
+                z
+                    .string()
+                    .min(1)
+                    .refine(fitsAnSesHeader, { message: 'a header value is too long for SES once encoded' })
+                    .refine(...withoutControlCharacters('a header value'))
+            )
+            .refine((headers) => Object.keys(headers).length <= MAX_CUSTOM_HEADERS, {
+                message: `at most ${MAX_CUSTOM_HEADERS} headers`,
+            })
+            .refine(
+                (headers) =>
+                    Object.entries(headers).every(
+                        ([name, value]) => /^[\x00-\x7f]*$/.test(value) || name.toLowerCase().startsWith('x-')
+                    ),
+                { message: 'only an X- header takes non-ASCII text' }
+            )
+            .readonly()
+            .optional(),
+        category: z
+            .object({
+                id: z.string().min(1),
+                type: z.enum(['marketing', 'transactional']),
+                archived: z.literal(true).optional(),
+            })
+            .strict()
+            .readonly()
+            .optional(),
     })
+    .strict()
+    .readonly()
+    .refine((send) => send.category?.type !== 'marketing' || !(send.cc?.length || send.bcc?.length), {
+        message: 'a marketing send cannot copy recipients with cc or bcc',
+        path: ['category'],
+    })
+
+export const BatchSendSchema = AcceptedSendSchema.unwrap()
+    .omit({ cc: true, bcc: true, attachments: true, thread: true })
     .strict()
     .readonly()
 
@@ -222,7 +296,23 @@ export const acceptedSendEmailFields = (
     ...(send?.cc && { cc: send.cc.join(', ') }),
     ...(send?.bcc && { bcc: send.bcc.join(', ') }),
     ...(send?.attachments && { attachments: send.attachments.map((file) => ({ ...file })) }),
+    ...(send?.thread && { thread: { inReplyTo: send.thread.inReplyTo, references: [...send.thread.references] } }),
+    ...(send?.headers && { headers: { ...send.headers } }),
 })
+
+export const withSendCategory = <Step extends { type: string; config: object }>(
+    step: Step,
+    send: Pick<AcceptedSend, 'category'> | undefined
+): Step => {
+    if (!send?.category || step.type !== 'function_email') {
+        return step
+    }
+    const { id, type } = send.category
+    return {
+        ...step,
+        config: { ...step.config, message_category_id: id, message_category_type: type, skip_frequency_cap: true },
+    }
+}
 
 const ScheduledAtSchema = z.string().datetime({ offset: true })
 
@@ -260,7 +350,6 @@ export const isRecipientFormatIssue = (issue: z.core.$ZodIssue): boolean =>
 
 export type TransactionalSendRefusal =
     | 'idempotency_key_reused'
-    | 'idempotency_unavailable'
     | 'intake_unavailable'
     | 'invalid_request'
     | 'not_sendable'
@@ -287,6 +376,7 @@ export type TransactionalEmailOutcome =
     | 'workflow_shape_not_supported'
     | 'attachment_not_uploaded'
     | 'message_too_large'
+    | 'category_not_found'
     | 'email_render_limit_exceeded'
     | 'utm_value_too_long'
     | 'email_body_too_many_tags'

@@ -23,6 +23,7 @@ from products.replay_vision.backend.models.replay_scanner import (
     SweepPauseReason,
     initial_watermark,
 )
+from products.replay_vision.backend.models.replay_scanner_sweep_state import ReplayScannerSweepState
 from products.replay_vision.backend.queries import excluded_sessions
 from products.replay_vision.backend.queries.filter_errors import (
     FILTER_ERROR_RECHECK,
@@ -141,8 +142,9 @@ def stop_variant_analysis(scanner: ReplayScanner) -> bool:
 
 def _swept_past(scanner: ReplayScanner, end: dt.datetime) -> bool:
     """Whether both passes have covered everything up to `end`."""
-    deep_done = scanner.deep_swept_through is None or scanner.deep_swept_through >= end
-    return scanner.last_swept_at >= end and deep_done
+    state = scanner.sweep_state
+    deep_done = state.deep_swept_through is None or state.deep_swept_through >= end
+    return state.last_swept_at >= end and deep_done
 
 
 def _seconds_left(started_at: float) -> float:
@@ -182,7 +184,7 @@ def find_scanner_candidates(inputs: FindScannerCandidatesInputs) -> FindScannerC
     # `enabled=True` short-circuits sweeps the instant a scanner is disabled.
     scanner = (
         ReplayScanner.objects.filter(pk=inputs.scanner_id, team_id=inputs.team_id, enabled=True)
-        .select_related("team__organization", "created_by")
+        .select_related("team__organization", "created_by", "sweep_state")
         .first()
     )
     if scanner is None:
@@ -237,8 +239,8 @@ def find_scanner_candidates(inputs: FindScannerCandidatesInputs) -> FindScannerC
         # The filter failed recently and fails the same way until someone edits it, so skip the
         # query. The watermark holds, like any other skipped tick.
         record_sweep_outcome("filter_error")
-        assert scanner.filter_error_at is not None
-        pause_sweep(scanner, SweepPauseReason.FILTER_ERROR, scanner.filter_error_at + FILTER_ERROR_RECHECK)
+        assert scanner.sweep_state.filter_error_at is not None
+        pause_sweep(scanner, SweepPauseReason.FILTER_ERROR, scanner.sweep_state.filter_error_at + FILTER_ERROR_RECHECK)
         return FindScannerCandidatesOutput(candidates=[], saturated=False)
 
     try:
@@ -265,10 +267,10 @@ def find_scanner_candidates(inputs: FindScannerCandidatesInputs) -> FindScannerC
         query=query,
         # The exposure filter's access check runs as the creator, matching the defence-in-depth check above.
         user=scanner.created_by,
-        last_swept_at=scanner.last_swept_at,
+        last_swept_at=scanner.sweep_state.last_swept_at,
         sampling_rate=scanner.sampling_rate,
         sampling_salt=str(scanner.id),
-        last_seen_session_id=scanner.last_seen_session_id or None,
+        last_seen_session_id=scanner.sweep_state.last_seen_session_id or None,
         candidate_limit=limit,
         events_lookback=SWEEP_EVENTS_LOOKBACK,
         # Exclusion is applied below against the fetched batch instead.
@@ -278,7 +280,7 @@ def find_scanner_candidates(inputs: FindScannerCandidatesInputs) -> FindScannerC
         variant_sampling_rates=variant_rates,
     )
     # The fast walk has reached the end; only the deep pass is still behind it.
-    fast_done = sweep_until is not None and scanner.last_swept_at >= sweep_until
+    fast_done = sweep_until is not None and scanner.sweep_state.last_swept_at >= sweep_until
     try:
         batch = build_candidate_batch([], [], limit, limit) if fast_done else candidate_query.run_batch(limit)
     except (DRFValidationError, PermissionDenied):
@@ -320,11 +322,11 @@ def find_scanner_candidates(inputs: FindScannerCandidatesInputs) -> FindScannerC
     deep_candidates: list[CandidateSession] = []
     deep_progress: _DeepProgress | None = None
     deep_limit = limit - len(candidates)
-    if scanner.deep_swept_through is None:
+    if scanner.sweep_state.deep_swept_through is None:
         # Seed the deep clock at the fast watermark; everything before this deploy was swept
         # full-width. This happens whatever the headroom, because the fast watermark advances on every
         # tick: seeding only once headroom frees up would leave the range in between with no deep pass.
-        deep_progress = _DeepProgress(swept_through=scanner.last_swept_at)
+        deep_progress = _DeepProgress(swept_through=scanner.sweep_state.last_swept_at)
     elif deep_limit > 0:
         try:
             deep_candidates, deep_progress = _deep_sweep(
@@ -346,12 +348,14 @@ def find_scanner_candidates(inputs: FindScannerCandidatesInputs) -> FindScannerC
     # the fast walk's range (bounded by the pre-advance watermark), so the two can't overlap.
     priming_candidates: list[CandidateSession] = []
     priming_limit = min(PRIMING_SCAN_SESSIONS, limit - len(candidates) - len(deep_candidates))
-    if scanner.primed_at is None and priming_limit > 0:
+    if scanner.sweep_state.primed_at is None and priming_limit > 0:
         priming_candidates = _priming_pass(scanner, query, priming_limit)
         # Marked on the first tick that had headroom to try, whatever the outcome: priming is
         # one-shot, and an empty or failed pass just means the regular sweep takes it from here.
         # A tick whose batches spent the whole in-flight budget defers priming to a later tick.
-        ReplayScanner.objects.filter(pk=scanner.pk, primed_at__isnull=True).update(primed_at=timezone.now())
+        ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk, primed_at__isnull=True).update(
+            primed_at=timezone.now()
+        )
 
     # Sessions that repeatedly exhausted the rasterizer's whole retry envelope (the Class B
     # compositor wedge) get quarantined for the counter's TTL window; each dispatch would otherwise
@@ -372,7 +376,7 @@ def find_scanner_candidates(inputs: FindScannerCandidatesInputs) -> FindScannerC
     # A full page counts even when every row was filtered out, because more matching recordings are waiting.
     found = bool(candidates or deep_candidates or priming_candidates or batch.saturated)
     if found:
-        ReplayScanner.objects.filter(pk=scanner.pk).update(last_found_candidates_at=timezone.now())
+        ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(last_found_candidates_at=timezone.now())
     record_sweep_outcome(
         "candidates_found" if found else "no_candidates",
         candidates=len(candidates) + len(deep_candidates) + len(priming_candidates),
@@ -381,7 +385,7 @@ def find_scanner_candidates(inputs: FindScannerCandidatesInputs) -> FindScannerC
         candidates=[CandidateSessionPayload(session_id=c.session_id, session_end=c.session_end) for c in candidates],
         saturated=batch.saturated,
         # Held at the fast watermark once the walk reached the end, so the advance never moves it back.
-        swept_through=scanner.last_swept_at if fast_done else candidate_query.settle_cutoff,
+        swept_through=scanner.sweep_state.last_swept_at if fast_done else candidate_query.settle_cutoff,
         keyset_end=batch.keyset_end,
         keyset_session_id=batch.keyset_session_id,
         deep_candidates=[
@@ -393,6 +397,8 @@ def find_scanner_candidates(inputs: FindScannerCandidatesInputs) -> FindScannerC
             CandidateSessionPayload(session_id=c.session_id, session_end=c.session_end) for c in priming_candidates
         ],
         variant_sampling_rates=variant_rates,
+        started_from_last_swept_at=scanner.sweep_state.last_swept_at,
+        started_from_last_seen_session_id=scanner.sweep_state.last_seen_session_id,
     )
 
 
@@ -408,7 +414,7 @@ def _priming_pass(scanner: ReplayScanner, query: RecordingsQuery, limit: int) ->
     Never raises: priming is advisory and must not fail the tick that carries the real sweep.
     """
     window_start = timezone.now() - PRIMING_LOOKBACK
-    if window_start >= scanner.last_swept_at:
+    if window_start >= scanner.sweep_state.last_swept_at:
         # The watermark already covers the whole priming window (a scanner that sat throttled or
         # unswept for over a day); there is nothing behind the fast walk to prime from.
         return []
@@ -417,7 +423,7 @@ def _priming_pass(scanner: ReplayScanner, query: RecordingsQuery, limit: int) ->
             team=scanner.team,
             query=query,
             window_start=window_start,
-            window_end=scanner.last_swept_at,
+            window_end=scanner.sweep_state.last_swept_at,
             query_type="ReplayVisionPrimingCandidateQuery",
             sampling_rate=1.0,
             sampling_salt=str(scanner.id),
@@ -464,21 +470,23 @@ def _deep_sweep(
     `DEEP_SWEEP_INTERVAL`, excluding sessions the scanner already observed. Bounded above by
     `last_swept_at` so it never overlaps the fast keyset's territory.
     """
-    assert scanner.deep_swept_through is not None  # seeded by the caller before the first pass runs
-    swept_through = scanner.deep_swept_through
+    state = scanner.sweep_state
+    assert state.deep_swept_through is not None  # seeded by the caller before the first pass runs
+    swept_through = state.deep_swept_through
     now = timezone.now()
-    if swept_through >= scanner.last_swept_at:
+    if swept_through >= state.last_swept_at:
         return [], None
     # Cadence runs off the last attempt, not the progress watermark: the watermark deliberately stays
     # put when a pass is cut short, and gating on it would let every such pass re-run on the next tick.
-    last_attempt = scanner.deep_attempted_at or swept_through
+    last_attempt = state.deep_attempted_at or swept_through
     # The factor is >= 1, so the unstretched interval is a sound pre-filter that skips pricing the
     # spend buckets on the ~143 of 144 ticks where the pass is not remotely due.
     if now - last_attempt < DEEP_SWEEP_INTERVAL:
         return [], None
     factor = deep_sweep_throttle_factor(
         deep_spend_bytes_per_day(
-            buckets_or_pre_split(scanner.deep_read_bytes_by_hour, scanner.sweep_read_bytes_by_hour), now
+            buckets_or_pre_split(state.deep_read_bytes_by_hour, state.sweep_read_bytes_by_hour),
+            now,
         )
     )
     if now - last_attempt < DEEP_SWEEP_INTERVAL * factor:
@@ -488,13 +496,13 @@ def _deep_sweep(
     # this pass would only re-find what the fast pass already dispatched — advance and skip the query.
     # `updated_at` is compared against the attempt stamp (both wall-clock) and is safe to read as
     # "query may have changed" because watermarks advance through queryset updates, which skip it.
-    settled_since_last_edit = scanner.deep_attempted_at is not None and scanner.updated_at <= scanner.deep_attempted_at
+    settled_since_last_edit = state.deep_attempted_at is not None and scanner.updated_at <= state.deep_attempted_at
     if settled_since_last_edit and not fast_query.matches_on_events():
-        return [], _DeepProgress(swept_through=scanner.last_swept_at)
+        return [], _DeepProgress(swept_through=state.last_swept_at)
     # An edit invalidates the cursor: it points partway into a window the new filters have never walked.
-    cursor_session_id = (scanner.deep_seen_session_id if settled_since_last_edit else None) or None
+    cursor_session_id = (state.deep_seen_session_id if settled_since_last_edit else None) or None
 
-    window_end = min(scanner.last_swept_at, swept_through + DEEP_SWEEP_MAX_WINDOW)
+    window_end = min(state.last_swept_at, swept_through + DEEP_SWEEP_MAX_WINDOW)
 
     budget = _deep_execution_budget(seconds_remaining)
     if budget == 0:
@@ -531,7 +539,7 @@ def _deep_sweep(
     )
     # Stamped before the query, so a pass that times out still counts against the cadence. Queryset
     # update rather than save(): `updated_at` means "the scanner was edited", which the skip above reads.
-    ReplayScanner.objects.filter(pk=scanner.id).update(deep_attempted_at=now)
+    ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.id).update(deep_attempted_at=now)
     deep_candidates = deep_query.run()
 
     if len(deep_candidates) == limit:

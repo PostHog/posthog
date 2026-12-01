@@ -207,6 +207,8 @@ class InstanceCheckState:
     snooze_until: datetime | None = None
     firing_started_at: datetime | None = None
     last_seen_at: datetime | None = None
+    # A failing check status replaces the state, so this keeps whether the row still holds a firing.
+    failed_while_firing: bool = False
 
     def at_rest(self, now: datetime) -> bool:
         """Holds a slot and nothing else: not firing, failing or muted."""
@@ -242,6 +244,8 @@ class InstanceCheckState:
             snooze_until=max(snoozes, default=None),
             firing_started_at=firing_started_at,
             last_seen_at=last_seen_at,
+            failed_while_firing=check_status != PlatformAlertCheckStatus.OK
+            and state == PlatformAlertState.FIRING.value,
         )
 
 
@@ -403,31 +407,6 @@ class PlatformOwnershipHandover:
     # The platform checks no earlier than a minute after the handover, whatever this says.
     next_check_at: datetime
     at: datetime
-
-
-class HandbackRefusal(StrEnum):
-    """Why the platform keeps an alert its source asked for back."""
-
-    # The platform keys its incidents by episode, which the source's own stack cannot address, so a
-    # firing alert stays until it resolves.
-    FIRING = "firing"
-    # A platform check may be running and could record or notify after the handback.
-    CHECK_DUE = "check_due"
-    # A handback carries one alert. Grouped alerts stay, and so does a calendar schedule its source
-    # does not run.
-    NOT_PORTABLE = "not_portable"
-
-
-@frozen
-class PlatformHandback:
-    """The runtime state the source carries on from when the platform hands an alert back."""
-
-    state: PlatformAlertState
-    last_notified_at: datetime | None
-    consecutive_failures: int
-    next_check_at: datetime | None
-    # False when the platform switched the copy off, such as for a configuration it cannot run.
-    enabled: bool = True
 
 
 @frozen
@@ -670,6 +649,35 @@ class LegacyHistoryCopyRun:
         )
         alerts = self.unfinished if unfinished_only else self.alerts
         return (*(alert.summary for alert in alerts), totals)
+
+
+@frozen
+class LegacyRowSwitchOff:
+    """One team's run: how many alerts the platform owns, and how many of their source rows were on."""
+
+    team_id: int
+    owned_alerts: int
+    switched_off: int
+
+
+@frozen
+class LegacyRowSwitchOffRun:
+    teams: tuple[LegacyRowSwitchOff, ...]
+    failed_team_ids: tuple[int, ...]
+
+    def report(self, source: SourceKind, *, applied: bool) -> tuple[str, ...]:
+        verb = "switched off" if applied else "to switch off"
+        lines = tuple(
+            f"Team {team.team_id}: {team.owned_alerts} platform-owned alerts, {team.switched_off} rows {verb}"
+            for team in self.teams
+            if team.switched_off
+        )
+        totals = (
+            f"{source.value}: {len(self.teams)} teams, {sum(team.owned_alerts for team in self.teams)} "
+            f"platform-owned alerts, {sum(team.switched_off for team in self.teams)} rows {verb}"
+            + ("" if applied else " (dry run)")
+        )
+        return (*lines, totals)
 
 
 @frozen
@@ -1461,6 +1469,37 @@ class NativeAlertRemoveDestinations(Protocol):
 
 
 @frozen
+class PlatformAlertReader:
+    """A person, or a person's API key, that reads alerts through the platform API."""
+
+    user_id: int
+    # The API key's scopes, or None for a session, which carries no scopes.
+    key_scopes: frozenset[str] | None
+
+
+class ViewableSourceObjects(Protocol):
+    """Which of `object_ids` the reader may view. The ids are the values alerts of the kind store under
+    the `source_config` key that names what they watch. Ids the reader may not view are left out."""
+
+    def __call__(
+        self, *, team_id: int, object_ids: Collection[int | str], reader: PlatformAlertReader
+    ) -> Collection[int | str]: ...
+
+
+@frozen
+class SourceObjectAccess:
+    """For a kind whose alerts each show one object of the source product: access to the kind does not
+    give access to every object, so a read checks the object of each alert.
+
+    The hook replaces the kind's read gate. A read skips the resource access check and the
+    `<resource>:read` token scope, so `viewable` must apply the object's access level and any token
+    scope itself, as `viewable_alert_insights` does."""
+
+    source_config_key: str
+    viewable: ViewableSourceObjects
+
+
+@frozen
 class NativeAlertLifecycle:
     """How the platform creates and deletes alerts of a kind whose source keeps no row for them.
 
@@ -1550,6 +1589,13 @@ class SourceConfigSpec:
     kept_source_config_keys: frozenset[str] = frozenset()
     # What an alert watches, by team and `source_config`, for its activity log entries.
     activity_source: ActivitySourceLookup | None = None
+    # Decides alone which alerts a read through the platform API returns: the kind's read gate does not
+    # run, so the hook must check object access and token scopes itself. None when the kind's read gate
+    # is enough.
+    object_access: SourceObjectAccess | None = None
+    # The platform API only reads the kind: it refuses creates (400) and every write (409), and a read
+    # shows only the alerts the platform holds (a copy its source owns is a shadow).
+    read_only: bool = False
 
     @property
     def creatable(self) -> bool:
