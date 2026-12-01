@@ -30,6 +30,7 @@ import {
     listSelectionParams,
 } from '../lists/offsetListPage'
 import { pageParams } from '../lists/offsetPaging'
+import { CLOSED_TRACE_DRAWER } from '../shared/drawerReads'
 import { shellScopeLogic } from '../shell/shellScopeLogic'
 import { currentUrlWith, rawSearchParam } from '../trace/rawSearchParam'
 import { peopleTracking } from './peopleTracking'
@@ -344,17 +345,30 @@ export const peopleListLogic = kea<peopleListLogicType>([
                     lemonToast.error("Couldn't load people. Try again.")
                 }
             },
-            // Pushed, so Back closes the person opened last.
+            // Pushed, so Back closes the person opened last. A trace opened from the drawer belongs to the previous person,
+            // so opening another person closes it.
             openPerson: ({ personId }) => {
                 if (isPeoplePath(router.values.location.pathname)) {
-                    router.actions.push(...currentUrlWith(router.values, { [PERSON_PARAM]: personId ?? undefined }))
+                    cache.rowOpenedPersonId = personId
+                    router.actions.push(
+                        ...currentUrlWith(router.values, {
+                            ...CLOSED_TRACE_DRAWER,
+                            [PERSON_PARAM]: personId ?? undefined,
+                        })
+                    )
                 }
             },
         }
     }),
     // Before the subscription, so the order and the anonymous switch in the URL are set when the list first reads.
-    urlToAction(({ actions, values }) => ({
+    urlToAction(({ actions, values, cache }) => ({
         [PEOPLE_LIST_FILTERS.path]: (_, __, ___, { search }) => {
+            const personId = rawSearchParam(search, PERSON_PARAM)
+            if (personId !== null && personId !== cache.openedPersonId) {
+                peopleTracking.personOpened({ trigger: personId === cache.rowOpenedPersonId ? 'row' : 'url' })
+            }
+            cache.openedPersonId = personId
+            cache.rowOpenedPersonId = null
             const order = urlOrder(search)
             if (order !== values.order) {
                 actions.setOrder(order)

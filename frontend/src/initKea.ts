@@ -183,6 +183,9 @@ const ERROR_FILTER_ALLOW_LIST_BY_LOGIC_PATH: Record<string, string> = {
     loadToolRecentCalls: 'products.ai_observability.frontend.redesign.tools.toolDrawerLogic', // The tool drawer shows the failure with a retry
     loadPeoplePage: 'products.ai_observability.frontend.redesign.people.peopleListLogic', // The people list shows the error, or toasts its own when rows stay on screen
     loadPeopleNewCount: 'products.ai_observability.frontend.redesign.people.peopleNewCountLogic', // The New chip shows a failure mark
+    loadPersonDetail: 'products.ai_observability.frontend.redesign.people.personDrawerLogic', // The person drawer shows the failure with a retry
+    loadPersonRecentTraces: 'products.ai_observability.frontend.redesign.people.personDrawerLogic', // The person drawer shows the failure with a retry
+    loadPersonRecentSessions: 'products.ai_observability.frontend.redesign.people.personDrawerLogic', // The person drawer shows the failure with a retry
     loadConversationPage: 'products.ai_observability.frontend.redesign.sessions.sessionConversationLogic', // The conversation shows the error in place, with a retry
     loadTraceStepItem: 'scenes.ai-observability.saveToDatasetButtonLogic', // The add to dataset dropdown shows the error with a retry
     // Setup mode polls these every few seconds and shows its own retry text, so a toast per poll would stack up

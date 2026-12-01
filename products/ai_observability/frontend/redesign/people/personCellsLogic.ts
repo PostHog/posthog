@@ -59,11 +59,14 @@ export interface personCellsLogicActions {
     firstSeenRequested: (keys: string[]) => {
         keys: string[]
     }
+    firstSeenWanted: (keys: string[]) => {
+        keys: string[]
+    }
 }
 
 export type personCellsLogicType = MakeLogicType<personCellsLogicValues, personCellsLogicActions>
 
-/** When each person on the people list was first seen, keyed by person id. */
+/** When each person on the people list, or opened from it, was first seen, keyed by person id. */
 export const personCellsLogic = kea<personCellsLogicType>([
     path(['products', 'ai_observability', 'frontend', 'redesign', 'people', 'personCellsLogic']),
     connect(() => ({
@@ -72,6 +75,7 @@ export const personCellsLogic = kea<personCellsLogicType>([
     })),
     actions({
         firstSeenParamsChanged: true,
+        firstSeenWanted: (keys: string[]) => ({ keys }),
         firstSeenRequested: (keys: string[]) => ({ keys }),
         firstSeenFailed: (keys: string[]) => ({ keys }),
         firstSeenLoaded: (entries: CellEntry<FirstSeen>[]) => ({ entries }),
@@ -120,6 +124,8 @@ export const personCellsLogic = kea<personCellsLogicType>([
             // A reload shows the page again once it lands, and its first seen is read again with it.
             reload: reader.pageReloading,
             loadPeoplePageFailure: reader.pageFailed,
+            // A person off the page, such as one a direct link opens in the drawer, is read with the selection on screen.
+            firstSeenWanted: ({ keys }) => reader.read(keys, firstSeenRange(values.selectionParams)),
             loadPeoplePageSuccess: async ({ page, payload }) => {
                 if (payload) {
                     await reader.pageLoaded(
