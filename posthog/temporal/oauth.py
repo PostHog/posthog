@@ -7,8 +7,9 @@ from django.conf import settings
 
 import structlog
 
+from posthog.data_access_policy import METADATA_ONLY_SCOPE, team_requires_metadata_only
 from posthog.llm.wizard_blocklist import WIZARD_BLOCKED_DETAIL
-from posthog.models import OAuthApplication
+from posthog.models import OAuthApplication, User
 from posthog.models.oauth import mint_oauth_access_token
 from posthog.models.team.team import Team
 from posthog.scopes.catalog import MCP_BUILT_IN_AGENT_SCOPE, SCOUT_MONITORING_RESULT_SCOPE, SLACK_RUN_SCOPE
@@ -100,6 +101,7 @@ McpScopePreset = Literal[
     "signals_research",
     "signals_assessment",
     "signals_implementation",
+    "metadata_only",
 ]
 SandboxOAuthApplication = Literal["array", "posthog_ai", "signals"]
 
@@ -366,6 +368,7 @@ MCP_SCOPE_PRESETS = (
     "signals_scout_experiment",
     "signals_research",
     "signals_implementation",
+    "metadata_only",
 )
 
 # Withheld from `signals_research`, which is otherwise the `read_only` resolution.
@@ -458,6 +461,8 @@ def resolve_scopes(
     if isinstance(scopes, str):
         if scopes == "full":
             resolved = [*MCP_READ_SCOPES, *MCP_WRITE_SCOPES, *internal]
+        elif scopes == "metadata_only":
+            resolved = [*MCP_READ_SCOPES, *MCP_WRITE_SCOPES, *internal, METADATA_ONLY_SCOPE]
         elif scopes == "signals_implementation":
             # The self-driving implementation run: `full`, plus durable memory. It already
             # writes code and logs its work on the report, so the scratchpad adds reach into
@@ -528,6 +533,7 @@ def has_write_scopes(scopes: PosthogMcpScopes) -> bool:
         # (see `RESEARCH_WITHHELD_SCOPES`), so turning read-only mode off widens nothing else.
         return scopes in (
             "full",
+            "metadata_only",
             "signals_scout",
             "signals_scout_reports",
             "signals_scout_experiment",
@@ -638,7 +644,7 @@ def _mint_run_access_token(
 
 
 def create_oauth_access_token_for_user(
-    user,
+    user: User,
     team_id: int,
     *,
     scopes: PosthogMcpScopes = "read_only",
@@ -669,6 +675,8 @@ def create_oauth_access_token_for_user(
         resolved.append(SLACK_RUN_SCOPE)
     if include_monitoring_result_scope:
         resolved.append(SCOUT_MONITORING_RESULT_SCOPE)
+    if team_requires_metadata_only(team_id):
+        resolved.append(METADATA_ONLY_SCOPE)
     app = get_sandbox_oauth_app(application)
     return _mint_run_access_token(user, team_id, app=app, scopes=list(resolved), sandbox_task_id=sandbox_task_id)
 
@@ -692,7 +700,7 @@ class WizardIdentityBlockedError(Exception):
     a transient token failure must not retry this one."""
 
 
-def create_wizard_oauth_access_token_for_user(user, team_id: int) -> str:
+def create_wizard_oauth_access_token_for_user(user: User, team_id: int) -> str:
     """Mint an OAuth access token under the wizard's own app for a cloud wizard run.
 
     Deliberately separate from the sandbox/agent token (`create_oauth_access_token_for_user`) so the
@@ -724,4 +732,7 @@ def create_wizard_oauth_access_token_for_user(user, team_id: int) -> str:
     if ceiling is None or len(ceiling) == 0:
         raise RuntimeError("Wizard app has no scope ceiling. Must be configured in the database.")
 
-    return _mint_run_access_token(user, team_id, app=app, scopes=sorted(ceiling))
+    scopes = sorted(ceiling)
+    if team_requires_metadata_only(team_id):
+        scopes.append(METADATA_ONLY_SCOPE)
+    return _mint_run_access_token(user, team_id, app=app, scopes=scopes)

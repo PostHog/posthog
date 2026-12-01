@@ -11,6 +11,7 @@ from structlog.contextvars import bind_contextvars
 from temporalio.common import RetryPolicy
 from temporalio.exceptions import ApplicationError
 
+from posthog.data_access_policy import team_requires_metadata_only
 from posthog.exceptions_capture import capture_exception
 from posthog.llm.system_one import (
     MAX_SCORE_LEVELS,
@@ -508,6 +509,11 @@ def call_llm_judge(
     user prompt is assembled differs.
     """
     team_id = evaluation["team_id"]
+    if team_requires_metadata_only(team_id):
+        raise ApplicationError(
+            "No data access is on for this organization, so traces are not sent to an LLM judge.",
+            non_retryable=True,
+        )
     output_type = evaluation.get("output_type", "boolean")
     output_config = evaluation.get("output_config") or {}
     try:

@@ -7,6 +7,7 @@ from rest_framework.permissions import IsAuthenticated
 from posthog.api.csp import CSP_REPORT_TYPES_MAPPING_TABLE
 from posthog.api.documentation import _FallbackSerializer
 from posthog.api.routing import TeamAndOrgViewSetMixin
+from posthog.data_access_policy import ProjectDataAccessDenied, team_requires_metadata_only
 from posthog.llm.gateway_client import GatewayNotConfiguredError, build_openai_client
 from posthog.models import User
 
@@ -50,6 +51,8 @@ class CSPReportingViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         properties = request.data.get("properties")
         if not properties:
             return response.Response({"error": "properties is required"}, status=400)
+        if team_requires_metadata_only(self.team_id):
+            raise ProjectDataAccessDenied("No data access is on for this organization, so AI explanations are off.")
 
         user = cast(User, request.user)
         try:

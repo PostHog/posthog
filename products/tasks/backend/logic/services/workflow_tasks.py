@@ -16,6 +16,7 @@ from django.utils import timezone as django_timezone
 
 import structlog
 
+from posthog.data_access_policy import team_requires_metadata_only
 from posthog.dataclasses import frozen
 from posthog.integrations import IntegrationManager, IntegrationRecord
 from posthog.models import User
@@ -361,7 +362,7 @@ def create_workflow_task(
             # prompt twice. The override is only read by the boot path, so it delivers once.
             extra_run_state["initial_prompt_override"] = _render_run_message(
                 prompt,
-                event,
+                None if team_requires_metadata_only(team.id) else event,
                 skills,
                 slack_reply_context=slack_binding is not None,
                 output_schema=output_schema,

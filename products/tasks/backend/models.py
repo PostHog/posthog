@@ -29,6 +29,7 @@ from django.utils import timezone as django_timezone
 import structlog
 import posthoganalytics
 
+from posthog.data_access_policy import team_requires_metadata_only
 from posthog.event_usage import groups
 from posthog.helpers.encrypted_fields import EncryptedJSONStringField
 from posthog.integrations import IntegrationManager
@@ -268,6 +269,10 @@ def _followup_matches_prompt(content: str, prompt_text: str) -> bool:
     if content == prompt_text:
         return True
     return len(content) >= MAX_PENDING_FOLLOWUP_CONTENT_CHARS and prompt_text.startswith(content)
+
+
+NO_DATA_ACCESS_STATE_KEY = "data_access"
+NO_DATA_ACCESS_STATE_VALUE = "metadata_only"
 
 
 class TaskOwnershipChangedError(RuntimeError):
@@ -1219,7 +1224,7 @@ class Task(Taggable, DeletedMetaFields, models.Model):
         dedicated_stream = (extra_state or {}).get("use_dedicated_stream")
         if dedicated_stream is None:
             dedicated_stream = dedicated_stream_configured()
-        from products.tasks.backend.task_done import check_wake, warm_done_mode
+        from products.tasks.backend.task_done import TaskPredatesNoDataAccessError, check_wake, warm_done_mode
 
         warm_done_mode(self)
         with transaction.atomic():
@@ -1248,6 +1253,17 @@ class Task(Taggable, DeletedMetaFields, models.Model):
             if extra_state:
                 state.update({k: v for k, v in extra_state.items() if k != "mode"})
             state["startup_requested_at"] = startup_requested_at.isoformat()
+            state.pop(NO_DATA_ACCESS_STATE_KEY, None)
+            if team_requires_metadata_only(task.team_id):
+                # A run's history travels with the task, so a task with any run from before the switch
+                # can carry project data into the next prompt.
+                if (
+                    TaskRun.objects.filter(task_id=task.id, team_id=task.team_id)
+                    .exclude(state__contains={NO_DATA_ACCESS_STATE_KEY: NO_DATA_ACCESS_STATE_VALUE})
+                    .exists()
+                ):
+                    raise TaskPredatesNoDataAccessError()
+                state[NO_DATA_ACCESS_STATE_KEY] = NO_DATA_ACCESS_STATE_VALUE
             state.setdefault("repositories", task.repositories or ([task.repository] if task.repository else []))
             carry_config_snapshot = (
                 task.origin_product in (Task.OriginProduct.WORKFLOW, Task.OriginProduct.KNOWLEDGE_WRITER)

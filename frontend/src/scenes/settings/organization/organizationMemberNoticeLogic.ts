@@ -68,6 +68,7 @@ export interface organizationMemberNoticeLogicActions {
             | Partial<
                   Pick<
                       OrganizationType,
+                      | 'ai_data_access'
                       | 'allow_publicly_shared_resources'
                       | 'default_anonymize_ips'
                       | 'default_role_id'

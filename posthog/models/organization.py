@@ -282,6 +282,18 @@ class Organization(ModelActivityMixin, UUIDTModel):
         blank=True,
         help_text="When True, AI data processing cannot be turned on through the UI or API, and members cannot ask admins to turn it on. Set at the organization's request.",
     )
+
+    class AIDataAccess(models.TextChoices):
+        FULL = "full", "Full access"
+        METADATA_ONLY = "metadata_only", "No data access"
+
+    ai_data_access = models.CharField(
+        max_length=20,
+        choices=AIDataAccess.choices,
+        default=AIDataAccess.FULL,
+        db_default=AIDataAccess.FULL,
+        help_text="What PostHog AI can read. With metadata_only, PostHog AI can manage the project but no project data reaches the LLM.",
+    )
     is_ai_training_opted_in = models.BooleanField(
         default=True,
         null=True,
@@ -427,6 +439,19 @@ class Organization(ModelActivityMixin, UUIDTModel):
 
     def save(self, *args: Any, **kwargs: Any) -> None:
         update_fields = kwargs.get("update_fields")
+        ai_fields_written = update_fields is None or bool(
+            {"ai_data_access", "is_ai_data_processing_approved"} & set(update_fields)
+        )
+        # No data access means no feature may send project data to an AI service, so it holds AI data
+        # processing off. The ~150 features that check that consent then stop with it.
+        if (
+            ai_fields_written
+            and self.ai_data_access == self.AIDataAccess.METADATA_ONLY
+            and self.is_ai_data_processing_approved is not False
+        ):
+            self.is_ai_data_processing_approved = False
+            if update_fields is not None:
+                kwargs["update_fields"] = update_fields = {*update_fields, "is_ai_data_processing_approved"}
         name_is_written = update_fields is None or "name" in update_fields
         renamed = (
             not self._state.adding

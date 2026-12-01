@@ -14,6 +14,7 @@ import posthoganalytics
 from pydantic import BaseModel, ValidationError
 from temporalio.exceptions import ApplicationError
 
+from posthog.data_access_policy import team_requires_metadata_only
 from posthog.dataclasses import frozen
 from posthog.event_usage import groups
 from posthog.models.team.team import Team
@@ -1640,6 +1641,10 @@ async def _run_agentic_report(input: RunAgenticReportInput) -> RunAgenticReportO
 @close_db_connections
 @trial_report_activity
 async def run_agentic_report_activity(input: RunAgenticReportInput) -> RunAgenticReportOutput:
+    if await database_sync_to_async(team_requires_metadata_only, thread_sensitive=False)(input.team_id):
+        raise ApplicationError(
+            "No data access is on for this organization, so reports are not researched.", non_retryable=True
+        )
     try:
         return await _run_agentic_report(input)
     except RepositoryContextUnavailable:

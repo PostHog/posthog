@@ -603,7 +603,7 @@ export const taskTrackerSceneLogic = kea<taskTrackerSceneLogicType>([
             attachedContextLogic,
             ['dismissedKeys', 'dismissedGroups'],
             aiConsentLogic,
-            ['dataProcessingAccepted'],
+            ['posthogAiRunsAccepted as dataProcessingAccepted'],
             projectLogic,
             ['currentProjectId'],
             composerSeedLogic(props),

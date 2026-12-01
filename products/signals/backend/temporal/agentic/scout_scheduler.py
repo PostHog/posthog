@@ -19,6 +19,7 @@ from temporalio.common import RetryPolicy, WorkflowIDConflictPolicy, WorkflowIDR
 from temporalio.exceptions import ActivityError, ApplicationError, WorkflowAlreadyStartedError, is_cancelled_exception
 
 from posthog.clickhouse.query_tagging import private_capture_context
+from posthog.data_access_policy import team_requires_metadata_only
 from posthog.dataclasses import frozen
 from posthog.models import Team
 from posthog.models.scoping.manager import TeamScopeError
@@ -173,6 +174,8 @@ class EvaluateScoutPrecheckOutput:
 @close_db_connections
 async def evaluate_signals_scout_precheck_activity(input: RunSignalsScoutInput) -> EvaluateScoutPrecheckOutput:
     """Evaluate the scout's effective pre-check query. A scout without one always runs."""
+    if await database_sync_to_async(team_requires_metadata_only, thread_sensitive=False)(input.team_id):
+        return EvaluateScoutPrecheckOutput(should_run=False)
     try:
         result = await database_sync_to_async(evaluate_scout_precheck, thread_sensitive=False)(
             input.team_id, input.skill_name
@@ -297,6 +300,18 @@ async def _run_signals_scout(input: RunSignalsScoutInput) -> RunSignalsScoutOutp
     which run outside the run-row try/except — so a transient drop is reported as a failed
     run rather than escaping the activity and breaching the "never raises" contract.
     """
+    if await database_sync_to_async(team_requires_metadata_only, thread_sensitive=False)(input.team_id):
+        metrics.increment_scout_run("no_data_access")
+        return RunSignalsScoutOutput(
+            run_id=None,
+            task_run_id=None,
+            status=None,
+            runtime_s=0.0,
+            skill_name=input.skill_name,
+            skill_version=input.skill_version or 0,
+            skip_reason="no_data_access",
+        )
+
     # A queued workflow must still own a live check before starting paid scout work.
     if (input.check_id is not None or input.triggered_by == TRIGGERED_BY_CHECK) and not await database_sync_to_async(
         legacy_check_dispatch_ready, thread_sensitive=False

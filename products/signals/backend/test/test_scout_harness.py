@@ -4628,6 +4628,28 @@ async def test_activity_only_starts_legacy_report_checks_with_monitoring_off(
 
 @pytest.mark.asyncio
 @pytest.mark.django_db
+@pytest.mark.parametrize("triggered_by", [TRIGGERED_BY_SCHEDULE, "manual"])
+async def test_no_data_access_stops_every_scout_run_before_the_agent_starts(ateam, triggered_by: str) -> None:
+    await Organization.objects.filter(id=ateam.organization_id).aupdate(ai_data_access="metadata_only")
+    fake_arun = AsyncMock()
+
+    with patch("products.signals.backend.scout_harness.runner.arun_signals_scout", fake_arun):
+        precheck = await ActivityEnvironment().run(
+            evaluate_signals_scout_precheck_activity,
+            RunSignalsScoutInput(team_id=ateam.id, skill_name="signals-scout-errors", triggered_by=triggered_by),
+        )
+        output = await ActivityEnvironment().run(
+            run_signals_scout_activity,
+            RunSignalsScoutInput(team_id=ateam.id, skill_name="signals-scout-errors", triggered_by=triggered_by),
+        )
+
+    fake_arun.assert_not_called()
+    assert precheck.should_run is False
+    assert output.skip_reason == "no_data_access"
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db
 @pytest.mark.parametrize(
     ("quota_gate", "daily_limited", "expected_skip_reason"),
     [

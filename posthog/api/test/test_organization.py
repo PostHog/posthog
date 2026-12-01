@@ -406,6 +406,43 @@ class TestOrganizationAPI(APIBaseTest):
         self.organization.refresh_from_db()
         self.assertEqual(self.organization.is_ai_data_processing_approved, expected_approved)
 
+    def test_turning_on_no_data_access_stops_runs_from_before_the_switch(self):
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
+
+        with (
+            patch("products.tasks.backend.facade.access.get_cached_posthog_ai_access_decision") as access,
+            patch("products.tasks.backend.facade.cancellation.request_stop_runs_from_before_no_data_access") as stop,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            access.return_value.allowed = True
+            response = self.client.patch(
+                f"/api/organizations/{self.organization.id}/", {"ai_data_access": "metadata_only"}
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+        stop.assert_called_once_with(str(self.organization.id))
+
+    def test_no_data_access_turns_ai_data_processing_off_and_keeps_it_off(self):
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
+        self.organization.is_ai_data_processing_approved = True
+        self.organization.save()
+
+        self.organization.ai_data_access = Organization.AIDataAccess.METADATA_ONLY
+        self.organization.save(update_fields=["ai_data_access"])
+        self.organization.refresh_from_db()
+        self.assertFalse(self.organization.is_ai_data_processing_approved)
+
+        response = self.client.patch(
+            f"/api/organizations/{self.organization.id}/", {"is_ai_data_processing_approved": True}
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.content)
+        self.assertEqual(response.json()["code"], "no_data_access")
+        self.organization.refresh_from_db()
+        self.assertFalse(self.organization.is_ai_data_processing_approved)
+
     def test_update_from_a_stale_instance_keeps_a_new_ai_data_processing_lock(self):
         self.organization_membership.level = OrganizationMembership.Level.ADMIN
         self.organization_membership.save()

@@ -753,7 +753,7 @@ export const runInteractionLogic = kea<runInteractionLogicType>([
             chatContextLogic({ taskId: props.taskId }),
             ['pageItems', 'picks'],
             aiConsentLogic,
-            ['dataProcessingAccepted'],
+            ['posthogAiRunsAccepted as dataProcessingAccepted'],
             modelCatalogueLogic,
             ['catalogue'],
             taskRunDefaultsLogic,

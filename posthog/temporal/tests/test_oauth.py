@@ -11,6 +11,7 @@ from django.test import SimpleTestCase, TestCase, override_settings
 from parameterized import parameterized
 from temporalio.converter import JSONPlainPayloadConverter
 
+from posthog.data_access_policy import METADATA_ONLY_SCOPE
 from posthog.models import OAuthAccessToken, OAuthApplication, Organization, Team, User
 from posthog.scopes.catalog import MCP_BUILT_IN_AGENT_SCOPE, SLACK_RUN_SCOPE
 from posthog.temporal.oauth import (
@@ -461,6 +462,28 @@ class TestCreateOAuthAccessTokenForUser(TestCase):
         assert SLACK_RUN_SCOPE in scopes
         assert "task:read" in scopes
 
+    @parameterized.expand(
+        [
+            ("read_only", "metadata_only", True),
+            ("full", "metadata_only", True),
+            ("signals_scout", "metadata_only", True),
+            ("full", "full", False),
+        ]
+    )
+    @override_settings(CLOUD_DEPLOYMENT="DEV")
+    def test_no_data_access_marks_every_agent_token_without_widening_it(
+        self, preset: McpScopePreset, data_access: str, marked: bool
+    ) -> None:
+        self._create_oauth_app(ARRAY_APP_CLIENT_ID_DEV, "Array Dev App")
+        user, team = self._create_user_and_team()
+        Organization.objects.filter(id=team.organization_id).update(ai_data_access=data_access)
+
+        token = create_oauth_access_token_for_user(user, team.id, scopes=preset)
+
+        scopes = set(OAuthAccessToken.objects.get(token=token).scope.split())
+        assert (METADATA_ONLY_SCOPE in scopes) is marked
+        assert scopes - {METADATA_ONLY_SCOPE} == set(resolve_scopes(preset))
+
 
 class TestCreateWizardOAuthAccessTokenForUser(TestCase):
     def _create_wizard_app(self, scopes: list[str]) -> OAuthApplication:
@@ -497,6 +520,20 @@ class TestCreateWizardOAuthAccessTokenForUser(TestCase):
         assert access_token.application_id == app.id
         assert access_token.scoped_teams == [team.id]
         assert set(access_token.scope.split()) == set(scopes)
+
+    @override_settings(WIZARD_CLOUD_RUN_OAUTH_CLIENT_ID=_WIZARD_CLIENT_ID)
+    def test_no_data_access_marks_the_wizard_token(self) -> None:
+        self._create_wizard_app(scopes=["project:read", "insight:write"])
+        user, team = self._create_user_and_team()
+        Organization.objects.filter(id=team.organization_id).update(ai_data_access="metadata_only")
+
+        token = create_wizard_oauth_access_token_for_user(user, team.id)
+
+        assert set(OAuthAccessToken.objects.get(token=token).scope.split()) == {
+            "project:read",
+            "insight:write",
+            METADATA_ONLY_SCOPE,
+        }
 
     @parameterized.expand([("allowed", False), ("refused", True)])
     @override_settings(WIZARD_CLOUD_RUN_OAUTH_CLIENT_ID=_WIZARD_CLIENT_ID)
