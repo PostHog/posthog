@@ -762,12 +762,8 @@ def _priority_adjusted_since(team_id: int, report_id: str, priority_judgment_id:
 def _decision_held_by_person(team_id: int, report_id: str, content: BaseModel) -> bool:
     """Whether a person holds the decision `content` would replace, so the run must not append it.
 
-    A person's actionability stands until a person changes it, whatever the run concludes. A
-    person's repository is the one the selection step reuses, so a run that reused it unchanged
-    writes no copy: the copy would carry the run's attribution and hide who chose the repository.
-    A selection that differs is written as before. That covers a run that could not reuse the
-    person's repository (the installation no longer reaches it, or source privacy refuses it) and
-    a reuse that recorded a new research context.
+    A run must preserve a person's chosen target and its attribution, including when a later
+    access check prevents using it. A cleared selection can be replaced on a fresh research pass.
     """
     if isinstance(content, ActionabilityAssessment):
         return (
@@ -780,7 +776,7 @@ def _decision_held_by_person(team_id: int, report_id: str, content: BaseModel) -
         selection = SignalReportArtefact.latest_person_content(
             team_id=team_id, report_id=report_id, model=RepoSelectionResult
         )
-        return selection == content
+        return selection is not None and (selection.repository is not None or selection == content)
     return False
 
 
@@ -1360,7 +1356,7 @@ def _discovered_selection(
         discovery_scope=scope,
         task_id=result.research_task_id,
         research_context=ReportResearchContext(mode="code", repository_status="available"),
-        autostart_eligible=True,
+        autostart_eligible=input.repo_selection.autostart_eligible,
     )
 
 
@@ -1373,14 +1369,24 @@ async def _run_agentic_report(input: RunAgenticReportInput) -> RunAgenticReportO
         repository = input.repo_selection.repository
         discovery_scope = None
         candidates: list[str] = []
-        if input.discover_repository and repository is None:
+        if input.discover_repository and not await database_sync_to_async(
+            repo_selection_set_by_person, thread_sensitive=False
+        )(input.team_id, input.report_id):
             discovery_scope = await database_sync_to_async(repository_discovery_scope, thread_sensitive=False)(
-                input.team_id, input.report_id, input.signals
+                input.team_id, input.report_id, input.signals, repository
             )
             candidates = await database_sync_to_async(discovery_candidates, thread_sensitive=False)(
                 input.team_id, discovery_scope
             )
-        if input.discover_repository and not candidates and not input.github_optional:
+        if repository and discovery_scope is not None and repository.lower() not in candidates:
+            repository = None
+            input = replace(
+                input,
+                repo_selection=input.repo_selection.model_copy(
+                    update={"repository": None, "discovery_scope": discovery_scope}
+                ),
+            )
+        if input.discover_repository and not repository and not candidates and not input.github_optional:
             if not await database_sync_to_async(check_report_github_readiness, thread_sensitive=False)(
                 input.team_id, input.report_id
             ):
@@ -1436,13 +1442,14 @@ async def _run_agentic_report(input: RunAgenticReportInput) -> RunAgenticReportO
             )
             read_candidates = tuple(repo for repo in candidates if not tasks_facade.is_public_sandbox_repo(repo))
             github_access = None
-            if repository is None:
+            if repository is None or candidates:
                 github_access = GithubAccess.READ if read_candidates else GithubAccess.NONE
             context = CustomPromptSandboxContext(
                 team_id=input.team_id,
                 user_id=user_id,
                 repository=repository,
-                github_read_access=bool(read_candidates) or (input.github_optional and repository is not None),
+                github_read_access=bool(read_candidates)
+                or (not candidates and input.github_optional and repository is not None),
                 github_read_repositories=read_candidates,
                 github_access=github_access,
                 sandbox_environment_id=sandbox_env_id,
@@ -1649,6 +1656,11 @@ async def _run_agentic_report(input: RunAgenticReportInput) -> RunAgenticReportO
                 summary=result.summary,
                 checks_summary=result.checks_summary,
             )
+        if discovery_scope is not None:
+            saved_selection = await database_sync_to_async(persisted_repo_selection, thread_sensitive=False)(
+                input.report_id
+            )
+            repository = saved_selection.repository if saved_selection is not None else None
         logger.info(
             "signals agentic report completed",
             report_id=input.report_id,

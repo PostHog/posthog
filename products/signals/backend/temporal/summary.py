@@ -722,6 +722,8 @@ class SignalReportSummaryWorkflow:
                 )
                 and workflow.patched("signals-research-led-repository-selection")
             )
+            if repo_result.repository and workflow.patched("signals-provisional-research-repository"):
+                discover_repository = True
             if repo_result.repository is None and not github_optional and not discover_repository:
                 log.warning(
                     "Report has no repository selected",

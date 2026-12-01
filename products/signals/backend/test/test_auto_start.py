@@ -105,9 +105,11 @@ def reachable_implementation_repository():
 
 
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize(
+    "enabled,initial", [(False, None), (True, None), (False, "example/old"), (True, "example/old")]
+)
 def test_settled_report_can_choose_an_implementation_target(
-    team, organization, enabled, reachable_implementation_repository
+    team, organization, enabled, initial, reachable_implementation_repository
 ):
     enabler = _create_org_member_with_github("enabler@example.com", organization, "example-enabler")
     SignalSourceConfig.objects.create(
@@ -119,7 +121,7 @@ def test_settled_report_can_choose_an_implementation_target(
     )
     scope = RepositoryDiscoveryScope(source_repositories=[], require_private_destination=False)
     for kind, content in (
-        ("repo_selection", RepoSelectionResult(repository=None, reason="No initial match", discovery_scope=scope)),
+        ("repo_selection", RepoSelectionResult(repository=initial, reason="First lookup", discovery_scope=scope)),
         ("priority_judgment", PriorityAssessment(priority=Priority.P2, explanation="Affects sessions")),
         (
             "actionability_judgment",

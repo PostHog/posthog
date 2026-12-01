@@ -6036,6 +6036,7 @@ class TestSignalReportContentUpdateAPI(APIBaseTest):
     @parameterized.expand(
         [
             ("agent_named_a_repository", "acme/website", True),
+            ("person_confirmed_the_agent_target", "acme/checkout", True),
             ("agent_found_no_repository", None, False),
         ]
     )
@@ -6074,6 +6075,8 @@ class TestSignalReportContentUpdateAPI(APIBaseTest):
         assert first.id == previous.id
         assert correction.created_by_id == self.user.id
         assert RepoSelectionResult.model_validate_json(correction.content).model_dump(exclude={"reason"}) == {
+            "blocked_reason": None,
+            "discovery_scope": None,
             "repository": "acme/checkout",
             "blocked_reason": None,
             "research_context": {"mode": "code", "repository_status": "available"},

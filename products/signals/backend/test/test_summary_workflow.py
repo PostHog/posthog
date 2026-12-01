@@ -583,10 +583,12 @@ async def test_metric_payload_reaches_the_report_transition(choice, target, chec
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("github_optional", [False, True])
-async def test_unresolved_repository_continues_to_research(github_optional):
+@pytest.mark.parametrize(
+    "github_optional, initial", [(False, None), (True, None), (False, "example/web"), (True, "example/web")]
+)
+async def test_research_can_discover_a_repository_after_initial_lookup(github_optional, initial):
     recorder = _Recorder(
-        selected_repository=None,
+        selected_repository=initial,
         github_optional=github_optional,
         research_choice=ActionabilityChoice.IMMEDIATELY_ACTIONABLE,
     )

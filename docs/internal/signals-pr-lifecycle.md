@@ -317,7 +317,7 @@ The repository must be one the project's own GitHub installation reaches and tha
 The change appends an attributed `repo_selection` artefact, so the work log keeps the earlier selection.
 The new row keeps the earlier row's `research_context`.
 It keeps the earlier `autostart_eligible` only when that row named a repository, and is otherwise not autostart eligible, so it changes where work goes without granting or withdrawing an automatic pull request.
-Selecting the current repository adds no row.
+Explicitly selecting the agent's current repository pins it to the person. Repeating the same human choice adds no row.
 
 A person can change the report's actionability, its already-addressed value, or both with `PUT /api/projects/:id/signals/reports/:report_id/actionability/`.
 The change appends an attributed `actionability_judgment` artefact that keeps the value the request omits, and later research runs keep it.
@@ -333,7 +333,7 @@ For information from a private repository or another explicitly private source, 
 Each candidate carries a private, public, or unknown label from the cached GitHub repository list, so the agent does not query GitHub for visibility.
 These broader context checks remain prompt guidance; the source-repository restriction does not validate selections made outside the shared selector.
 
-When initial selection is inconclusive, research can identify a target from the report evidence and the project’s connected repositories. Discovery starts without a checkout. It can read candidate repositories and records a selection when the evidence identifies one. The server checks project access, source visibility and prior repository corrections before accepting it. An eligible implementation can start on that target through the usual autonomy and budget checks. If research leaves the target open, an eligible implementation uses the finished report to select within the same source constraints. It starts only if the selected repository is still accessible and the report still qualifies.
+An agent-selected repository is provisional. Research can keep it or identify a better target from the report evidence and the project’s connected repositories. An unresolved selection starts discovery without a checkout. It can read candidate repositories and records a selection when the evidence identifies one. The server checks project access, source visibility and prior repository corrections before accepting it. An eligible implementation can start on that target through the usual autonomy and budget checks. Before an eligible automatic implementation launches, it can correct a provisional target using the finished report and the same source constraints. An explicit human selection takes precedence. It starts only if the selected repository is still accessible and the report still qualifies.
 
 ### GitHub-optional research access
 
