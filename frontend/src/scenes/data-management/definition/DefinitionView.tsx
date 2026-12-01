@@ -1,5 +1,6 @@
 import { useActions, useValues } from 'kea'
 import { router } from 'kea-router'
+import posthog from 'posthog-js'
 import { useMemo } from 'react'
 
 import { IconBadge, IconEye, IconHide, IconInfo } from '@posthog/icons'
@@ -138,6 +139,11 @@ function PrimaryPropertyDetail({ definition }: { definition: EventDefinition }):
             </p>
         </div>
     )
+}
+
+// pinned: analytics event name, renaming it breaks the usage dashboards
+function reportUsageInsightOpened(): void {
+    posthog.capture('definition usage insight opened', { definition_type: 'event' })
 }
 
 export function DefinitionView(rawProps: DefinitionLogicProps): JSX.Element {
@@ -531,7 +537,10 @@ export function DefinitionView(rawProps: DefinitionLogicProps): JSX.Element {
                             <SceneDivider />
                         </>
                     )}
-                    <EventDefinitionInsights definition={definition} />
+                    <EventDefinitionInsights
+                        definition={definition}
+                        onInsightOpened={showUsageSection ? reportUsageInsightOpened : undefined}
+                    />
                     <SceneDivider />
                     <EventDefinitionExperiments definition={definition} />
                     <SceneDivider />
