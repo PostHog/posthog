@@ -41,6 +41,7 @@ from ..facade.enums import PROPOSED_METRICS_UI_FLAG_KEY
 from ..models import MetricSuggestion
 from .agent_query_log import fetch_agent_runs, scout_client_names
 from .credential_redaction import holds_credential, redact_credentials
+from .definition_check import CheckOutcome, DefinitionCheck, check_definitions
 from .metric_fingerprint import CatalogIndex
 from .proposed_metrics_gate import project_is_eligible, team_consents, team_may_compute
 from .query_format import readable_sql
@@ -144,10 +145,11 @@ class StoredSample:
 
 
 class DraftsUnavailable(Exception):
-    """Every draft call of the run failed, and no candidate measure has a stored draft.
+    """No draft call of the run gave a usable result, and no candidate measure has a stored draft.
 
-    The run stops before it writes, so the team keeps its stored list. A write would replace that list with an
-    empty one, which reads the same as a team with nothing to propose.
+    A draft call that failed and a definition check that was inconclusive give no result. The run stops before it
+    writes, so the team keeps its stored list. A write would replace that list with an empty one, which reads the
+    same as a team with nothing to propose.
     """
 
 
@@ -159,6 +161,8 @@ class SuggestionRun:
     drafted: int = 0
     proposals: int = 0
     draft_failures: int = 0
+    definition_failures: int = 0
+    definitions_unchecked: int = 0
 
 
 def stored_drafts(team_id: int, digests: Iterable[str]) -> dict[str, ProposalDraft | None]:
@@ -464,6 +468,35 @@ def _without_credentials(drafts: Mapping[str, ProposalDraft | None]) -> dict[str
     }
 
 
+def checked_drafts(
+    drafts: Mapping[str, ProposalDraft | None], checks: Mapping[str, DefinitionCheck]
+) -> dict[str, ProposalDraft | None]:
+    """The new drafts to store after their definition checks.
+
+    A draft whose definition failed is stored as noise. A later run then reuses that verdict and spends no model call
+    on the measure until the draft model changes. A draft whose check was inconclusive is left out, so a later run
+    drafts its measure again. A draft with no check, such as a noise verdict, stays as it is.
+    """
+    kept: dict[str, ProposalDraft | None] = {}
+    for digest, draft in drafts.items():
+        check = checks.get(digest)
+        if check is None or check.outcome == CheckOutcome.PASSED:
+            kept[digest] = draft
+        elif check.outcome == CheckOutcome.FAILED:
+            kept[digest] = None
+    return kept
+
+
+def _log_checks(team_id: int, checks: Iterable[DefinitionCheck]) -> None:
+    for check in checks:
+        if check.outcome == CheckOutcome.FAILED:
+            logger.info("data_catalog_proposed_metrics_definition_failed", team_id=team_id, error_type=check.error_type)
+        elif check.outcome == CheckOutcome.INCONCLUSIVE:
+            logger.warning(
+                "data_catalog_proposed_metrics_definition_unchecked", team_id=team_id, error_type=check.error_type
+            )
+
+
 def _readable(drafts: Mapping[str, ProposalDraft | None]) -> dict[str, ProposalDraft | None]:
     """The new metric form shows the definition, so a draft is stored with one clause per line."""
     return {
@@ -527,9 +560,6 @@ async def _suggest_metrics_for_team(
     if drafted.stopped:
         logger.info("data_catalog_proposed_metrics_team_skipped_during_drafts", team_id=team_id)
         return SuggestionRun(skipped=True)
-    # A noise verdict is a draft result too, so only a run with no result at all keeps the stored list.
-    if drafted.failed and not drafted.drafts:
-        raise DraftsUnavailable(f"All {drafted.failed} draft calls failed, and no measure has a stored draft.")
 
     # The stored drafts pass the check too, so a format added after a row was drafted applies to that row.
     checked = _without_credentials(drafted.drafts)
@@ -537,7 +567,22 @@ async def _suggest_metrics_for_team(
         _readable, {digest: draft for digest, draft in checked.items() if digest not in stored}
     )
     heartbeat()
-    drafts = {**checked, **new_drafts}
+    # The check runs on the stored text. A stored draft passed its check when a run stored it.
+    checks = await check_definitions(
+        team=team,
+        definitions={digest: draft.definition for digest, draft in new_drafts.items() if draft and draft.definition},
+        heartbeat=heartbeat,
+    )
+    _log_checks(team_id, checks.values())
+    kept = checked_drafts(new_drafts, checks)
+    unchecked = len(new_drafts) - len(kept)
+    drafts = {**{digest: draft for digest, draft in checked.items() if digest in stored}, **kept}
+    # A noise verdict is a draft result too, so only a run with no result at all keeps the stored list.
+    if (drafted.failed or unchecked) and not drafts:
+        raise DraftsUnavailable(
+            f"{drafted.failed} draft calls failed and {unchecked} definition checks were inconclusive, "
+            "and no measure has a stored draft."
+        )
     proposals = await database_sync_to_async(proposed_metrics_for, thread_sensitive=False)(
         team=team,
         window=window,
@@ -570,7 +615,12 @@ async def _suggest_metrics_for_team(
         reused=stored.keys(),
     )
     return SuggestionRun(
-        skipped=False, drafted=len(new_drafts), proposals=len(proposals), draft_failures=drafted.failed
+        skipped=False,
+        drafted=len(new_drafts),
+        proposals=len(proposals),
+        draft_failures=drafted.failed,
+        definition_failures=sum(check.outcome == CheckOutcome.FAILED for check in checks.values()),
+        definitions_unchecked=unchecked,
     )
 
 

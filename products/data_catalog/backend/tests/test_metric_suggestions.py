@@ -17,7 +17,10 @@ from parameterized import parameterized
 from rest_framework import status
 from temporalio.exceptions import WorkflowAlreadyStartedError
 
+from posthog.schema import HogQLQueryResponse
+
 from posthog.constants import AvailableFeature
+from posthog.exceptions import ClickHouseAtCapacity, ClickHouseQueryTimeOut
 from posthog.models import Organization, Team, User
 from posthog.models.oauth import OAuthApplication
 from posthog.models.organization import OrganizationMembership
@@ -28,7 +31,7 @@ from posthog.temporal.oauth import SIGNALS_APP_CLIENT_ID_DEV
 from products.access_control.backend.facade.testing import create_access_control
 from products.dashboards.backend.models.dashboard import Dashboard
 from products.data_catalog.backend.facade.contracts import AgentSource, ChartSource, ProposedMetric
-from products.data_catalog.backend.logic import metric_suggestions, usage_uncovered
+from products.data_catalog.backend.logic import definition_check, metric_suggestions, usage_uncovered
 from products.data_catalog.backend.logic.agent_query_log import AgentRun
 from products.data_catalog.backend.logic.measure_fingerprint import extract_measures
 from products.data_catalog.backend.logic.metric_suggestions import (
@@ -55,6 +58,7 @@ DURATION = "SELECT avg(properties.duration) FROM events WHERE event = 'session_e
 # Not a real key. The personal API key prefix and enough letters and digits make the format.
 API_KEY = "phx_FakeKeyForTests0123456789"
 WEBHOOK = f"SELECT count() FROM events WHERE event = 'webhook_sent' AND properties.header = '{API_KEY}'"
+EXPORTS = "SELECT count() FROM events WHERE event = 'export' AND properties.format = 'csv'"
 END = datetime(2026, 10, 20, tzinfo=UTC)
 WINDOW = UsageWindow(start=END - timedelta(days=28), end=END)
 
@@ -68,6 +72,7 @@ _DRAFTS: dict[str, dict[str, Any]] = {
         "definition": "SELECT count() FROM events WHERE event = 'webhook_sent'",
         "merge_key": "webhooks",
     },
+    "export": {"keep": True, "name": "csvExports", "definition": EXPORTS, "merge_key": "csv exports"},
 }
 
 
@@ -105,6 +110,19 @@ def _on_test_thread(function: Any, thread_sensitive: bool = False) -> Any:
 _REMOTE_CONFIG = "products.data_catalog.backend.logic.proposed_metrics_gate.posthoganalytics.get_remote_config_payload"
 
 
+def _clickhouse(failures: Mapping[str, Exception] | None = None) -> Callable[..., HogQLQueryResponse]:
+    """The ClickHouse run of a definition check. A definition that holds a key of ``failures`` raises its error."""
+
+    def run(**kwargs: Any) -> HogQLQueryResponse:
+        hogql = kwargs["query"].to_hogql()
+        for marker, error in (failures or {}).items():
+            if marker in hogql:
+                raise error
+        return HogQLQueryResponse(results=[])
+
+    return run
+
+
 class TestSuggestMetricsForTeam(BaseTest):
     def setUp(self) -> None:
         super().setUp()
@@ -124,6 +142,7 @@ class TestSuggestMetricsForTeam(BaseTest):
         shapes: list[HumanShape],
         agent_runs: list[AgentRun],
         during: Mapping[str, Callable[[], None]] | None = None,
+        clickhouse: Callable[..., HogQLQueryResponse] | None = None,
     ) -> Iterator[None]:
         @asynccontextmanager
         async def opened(**_: Any) -> AsyncIterator[_Drafter]:
@@ -149,6 +168,8 @@ class TestSuggestMetricsForTeam(BaseTest):
             patch.object(metric_suggestions, "build_async_anthropic_client", opened),
             override_settings(CLOUD_DEPLOYMENT="US"),
             patch(_REMOTE_CONFIG, side_effect=lambda _key: {"organization_ids": list(self.listed)}),
+            patch.object(definition_check, "database_sync_to_async", _on_test_thread),
+            patch.object(definition_check, "execute_hogql_query", clickhouse or _clickhouse()),
         ):
             yield
 
@@ -159,8 +180,9 @@ class TestSuggestMetricsForTeam(BaseTest):
         agent_runs: list[AgentRun] | None = None,
         during: Mapping[str, Callable[[], None]] | None = None,
         holder: RunHolder = _WEEKLY_RUN,
+        clickhouse: Callable[..., HogQLQueryResponse] | None = None,
     ) -> SuggestionRun:
-        with self._week(drafter, shapes, agent_runs or [], during):
+        with self._week(drafter, shapes, agent_runs or [], during, clickhouse):
             return async_to_sync(suggest_metrics_for_team)(
                 team_id=self.team.id, window=WINDOW, heartbeat=lambda: None, holder=holder, manual=False
             )
@@ -251,6 +273,8 @@ class TestSuggestMetricsForTeam(BaseTest):
         with patch.object(metric_suggestions, "DRAFT_MODEL", "an-invented-newer-model"):
             with self.assertRaises(DraftsUnavailable):
                 self._run(_Drafter(failing=frozenset({"purchase", "$exception"})), shapes)
+            with self.assertRaises(DraftsUnavailable):
+                self._run(_Drafter(), shapes[:1], clickhouse=_clickhouse({"purchase": ClickHouseAtCapacity()}))
             kept = suggested_metrics(self.team.id)
             partial = self._run(_Drafter(failing=frozenset({"$exception"})), [*shapes, self._shape(3, DURATION)])
 
@@ -458,6 +482,33 @@ class TestSuggestMetricsForTeam(BaseTest):
             1,
             ["proSessionLength"],
         )
+
+    def test_a_failed_definition_is_stored_as_noise_and_an_unchecked_one_is_drafted_again(self) -> None:
+        shapes = [self._shape(1, REVENUE), self._shape(3, DURATION), self._shape(4, EXPORTS)]
+        later = _Drafter()
+
+        first = self._run(
+            _Drafter(),
+            shapes,
+            clickhouse=_clickhouse({"session_ended": ClickHouseQueryTimeOut(), "export": ClickHouseAtCapacity()}),
+        )
+        rows = sorted(
+            MetricSuggestion.objects.for_team(self.team.id).values_list("fingerprint_digest", "name", "noise")
+        )
+        listed = [item.proposal.name for item in suggested_metrics(self.team.id)]
+        second = self._run(later, shapes, clickhouse=_clickhouse({"session_ended": ClickHouseQueryTimeOut()}))
+
+        assert (first.definition_failures, first.definitions_unchecked, first.proposals) == (1, 1, 1)
+        assert rows == sorted(
+            [
+                (extract_measures(REVENUE)[0].digest, "paidRevenue", False),
+                (extract_measures(DURATION)[0].digest, "", True),
+            ]
+        )
+        assert listed == ["paidRevenue"]
+        assert [prompt for prompt in later.prompts if "export" not in prompt] == []
+        assert (second.definition_failures, second.definitions_unchecked, len(later.prompts)) == (0, 0, 1)
+        assert sorted(item.proposal.name for item in suggested_metrics(self.team.id)) == ["csvExports", "paidRevenue"]
 
     def test_the_cleanup_deletes_each_row_no_run_renewed_also_for_a_team_without_runs(self) -> None:
         self._run(_Drafter(), [self._shape(1, REVENUE), self._shape(2, ERRORS), self._shape(3, DURATION)])
