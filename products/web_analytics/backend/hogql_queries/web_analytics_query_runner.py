@@ -42,7 +42,6 @@ from posthog.hogql.database.schema.util.where_clause_extractor import (
     flatten_ors,
 )
 from posthog.hogql.errors import QueryError
-from posthog.hogql.functions.cohort import inline_cohorts_may_read_flag_call_union
 from posthog.hogql.parser import parse_expr, parse_select
 from posthog.hogql.property import (
     action_to_expr,
@@ -1046,14 +1045,7 @@ SELECT
         ):
             return False
         # The built-in-only database carries no per-user access control.
-        if team_has_property_access_rules(team_id=self.team.pk):
-            return False
-        # An inline cohort reads flag calls through the flag-call union. The built-in-only database turns the union
-        # off, and the cohort then counts only the flag calls that `events` holds.
-        return not (
-            any(get_property_type(prop) == "cohort" for prop in filters)
-            and inline_cohorts_may_read_flag_call_union(self.team, self.modifiers)
-        )
+        return not team_has_property_access_rules(team_id=self.team.pk)
 
     @cached_property
     def _posthog_tables_database(self) -> Database:
