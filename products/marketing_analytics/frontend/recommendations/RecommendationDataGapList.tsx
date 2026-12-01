@@ -1,25 +1,18 @@
-import { useActions } from 'kea'
+import { useActions, useValues } from 'kea'
 
 import { LemonButton } from '@posthog/lemon-ui'
 
 import { urls } from 'scenes/urls'
 import { RecommendationsActionLocation } from 'scenes/web-analytics/tabs/marketing-analytics/frontend/logic/marketingAnalyticsLogic'
 
+import { RecommendationConnectSearchConsole } from './RecommendationConnectSearchConsole'
 import { RecommendationDataGapDescription } from './RecommendationDataGapDescription'
-import { RecommendationDataGap, ServerDataGap } from './recommendations'
 import { RecommendationServerDataGap } from './RecommendationServerDataGap'
 import { recommendationsLogic } from './recommendationsLogic'
 
-export function RecommendationDataGapList({
-    gaps,
-    serverGaps,
-    location,
-}: {
-    gaps: RecommendationDataGap[]
-    serverGaps: ServerDataGap[]
-    location: RecommendationsActionLocation
-}): JSX.Element {
+export function RecommendationDataGapList({ location }: { location: RecommendationsActionLocation }): JSX.Element {
     const { reportRecommendationsActionClicked } = useActions(recommendationsLogic)
+    const { dataGaps: gaps, serverDataGaps: serverGaps, searchConsoleMissing } = useValues(recommendationsLogic)
     const sourceIds = [...new Set(gaps.map((gap) => gap.sourceId))]
     return (
         <div className="flex w-[28rem] max-w-[90vw] flex-col gap-2 p-1">
@@ -27,6 +20,7 @@ export function RecommendationDataGapList({
             {serverGaps.map((gap) => (
                 <RecommendationServerDataGap key={`${gap.kind}-${gap.sourceName}`} gap={gap} location={location} />
             ))}
+            {searchConsoleMissing && <RecommendationConnectSearchConsole location={location} />}
             {gaps.length > 0 && (
                 <p className="mb-0 px-2 text-secondary">Some rules need tables that these sources do not sync yet.</p>
             )}
