@@ -973,6 +973,17 @@ class TestMprocsGeneratorRegression:
         assert expected_gated <= gated
         assert {name for name, proc in procs.items() if proc.get("depends_on") == ["docker-compose"]} == gated
 
+    def test_docker_gate_keeps_a_declared_dependency(self) -> None:
+        registry = create_test_registry()
+        registry._processes["capture"].update(
+            shell="bin/wait-for-docker && ./bin/start-capture", depends_on=["migrate-postgres"]
+        )
+        resolved = IntentResolver(create_test_intent_map(), registry).resolve(["error_tracking"])
+
+        procs = MprocsGenerator(registry).generate(resolved).procs
+
+        assert procs["capture"]["depends_on"] == ["migrate-postgres", "docker-compose"]
+
 
 class TestMprocsGeneratorPreservesCapability:
     """Generated procs retain `capability:` so phrocs can group by capability.
