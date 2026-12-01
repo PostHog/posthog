@@ -34,20 +34,16 @@ const scrubLogValue = (value: unknown, depth: number): unknown => {
     if (typeof value === 'string') {
         return scrubLogText(value)
     }
-    if (value instanceof URL) {
-        try {
-            return value.toJSON === URL.prototype.toJSON ? scrubLogText(value.href) : value
-        } catch {
-            return value
-        }
-    }
-    if (depth <= 0 || value === null || typeof value !== 'object') {
+    if (value === null || typeof value !== 'object') {
         return value
     }
     // A nested getter that throws is left to Pino, which catches serializer errors and logs a placeholder.
     try {
+        if (value instanceof URL) {
+            return value.toJSON === URL.prototype.toJSON ? scrubLogText(value.href) : value
+        }
         // Pino serializes a value through its own toJSON, which can leave out fields, so a copy would expose them.
-        if (typeof (value as { toJSON?: unknown }).toJSON === 'function') {
+        if (depth <= 0 || typeof (value as { toJSON?: unknown }).toJSON === 'function') {
             return value
         }
         if (Array.isArray(value)) {

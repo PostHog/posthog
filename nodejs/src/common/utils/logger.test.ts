@@ -95,16 +95,25 @@ describe('Logger', () => {
             },
         })
 
+    const throwingProxy = new Proxy(() => undefined, {
+        getPrototypeOf(): object {
+            throw new Error('trap failed')
+        },
+    })
+
     it.each([
-        ['a disabled level', (logger: Logger) => logger.debug('lookup failed', withThrowingGetter({}))],
+        ['a disabled level', 0, (logger: Logger) => logger.debug('lookup failed', withThrowingGetter({}))],
         [
             'a nested object',
+            1,
             (logger: Logger) => logger.error('lookup failed', { detail: { payload: withThrowingGetter({}) } }),
         ],
-    ])('does not read throwing getters for %s', (_name, log) => {
-        const { logger } = captureLogger()
+        ['a proxied function', 1, (logger: Logger) => logger.error('lookup failed', { handler: throwingProxy })],
+    ])('does not read throwing getters for %s', (_name, emitted, log) => {
+        const { logger, records } = captureLogger()
         logger['pino'].level = 'info'
         expect(() => log(logger)).not.toThrow()
+        expect(records()).toHaveLength(emitted)
     })
 
     it('should handle error values', () => {

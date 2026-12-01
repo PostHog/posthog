@@ -336,6 +336,16 @@ describe('scrubUrlForLogs', () => {
             '{"url":"https://example.com/?token=[REDACTED]","status":500}',
         ],
         [
+            'invalid_port_then_at_in_a_query_value',
+            'GET https://example.com:bad?token=prefix@secretSuffix failed',
+            'GET https://example.com:bad?token=[REDACTED] failed',
+        ],
+        [
+            'quoted_safe_query_then_fields_kept',
+            "url='https://example.com/?event=signup',result=ok&code=200 done",
+            "url='https://example.com/?event=signup',result=ok&code=200 done",
+        ],
+        [
             'comma_inside_a_credential_kept_redacted',
             'GET https://example.com/?token=fake,part&page=2 failed',
             'GET https://example.com/?token=[REDACTED]&page=2 failed',

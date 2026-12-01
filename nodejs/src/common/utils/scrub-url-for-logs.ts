@@ -112,6 +112,7 @@ const nextMatch = (pattern: RegExp, text: string, from: number): number => {
 
 const JOINED_URL = /,[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}/g
 const QUERY_OR_FRAGMENT = /[?#]/g
+const PARAMETER_MARK = /[=&]/g
 
 const stripUserInfo = (text: string): string => {
     const authority = authorityStart(text)
@@ -122,11 +123,12 @@ const stripUserInfo = (text: string): string => {
     const end = delimiterAfter(text, start, special)
     let at = text.lastIndexOf('@', end - 1)
     // A password that holds a delimiter ends the authority scan early, which reads the password as an invalid
-    // port. The user info then runs to a later `@`, but never into a joined URL, and never from a path into
-    // its query or fragment.
+    // port. The user info then runs to a later `@`, but never into a joined URL, never from a path into its
+    // query or fragment, and never across a query parameter, whose value the parameter scan redacts.
     if (at < start && hasInvalidPort(text.slice(start, end))) {
         const next = text.indexOf('@', end)
-        const query = text[end] === '/' || text[end] === '\\' ? nextMatch(QUERY_OR_FRAGMENT, text, end) : -1
+        const fromPath = text[end] === '/' || text[end] === '\\'
+        const query = nextMatch(fromPath ? QUERY_OR_FRAGMENT : PARAMETER_MARK, text, end)
         const joined = nextMatch(JOINED_URL, text, start)
         const beyond = (limit: number): boolean => limit >= 0 && limit < next
         at =
@@ -236,13 +238,14 @@ const startsUrl = (text: string, at: number): boolean => {
 }
 
 // Once the authority has ended, a quoted URL runs on to the next whitespace, double quote, angle bracket or
-// backtick. A credential value has no end marker, so a quote that closes the URL and the fields after it
-// would be redacted with it. A quote inside a credential value that is followed by a field separator, a
-// closing bracket or the end of the text ends the URL there instead.
+// backtick, because a path can hold a quote. In the query or the fragment, a quote that is followed by a
+// field separator, a closing bracket or the end of the text ends the URL instead, so the fields after it
+// are not read as parameters, and a credential value, which has no end marker, does not take them.
 const endOfQuotedUrl = (text: string, start: number): number => {
     let nameStart = start
     let sawEquals = false
     let inCredential = false
+    let inQuery = false
     for (let i = start; i < text.length; i++) {
         const char = text[i]
         if (QUOTED_URL_END.test(char)) {
@@ -257,10 +260,15 @@ const endOfQuotedUrl = (text: string, start: number): number => {
             nameStart = i + 1
             sawEquals = false
             inCredential = false
+            inQuery ||= char === '?' || char === '#'
         } else if (char === '=' && !sawEquals) {
             sawEquals = true
             inCredential = isCredentialName(text.slice(nameStart, i))
-        } else if (char === "'" && inCredential && (i + 1 === text.length || CLOSES_QUOTE.test(text[i + 1]))) {
+        } else if (
+            char === "'" &&
+            (inCredential || inQuery) &&
+            (i + 1 === text.length || CLOSES_QUOTE.test(text[i + 1]))
+        ) {
             return i
         }
     }
