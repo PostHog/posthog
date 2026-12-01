@@ -40,9 +40,10 @@ from products.replay_vision.backend.queries.scanner_candidate_query import (
     BACKFILL_COUNT_QUERY_TYPE,
     WindowedCandidateQuery,
 )
+from products.replay_vision.backend.queries.variant_sampling import variant_sampling_plan_for_scope
 from products.replay_vision.backend.quota import quota_state
 from products.replay_vision.backend.scanner_access import can_read_targeted_experiment
-from products.replay_vision.backend.scope.load import experiment_id_of
+from products.replay_vision.backend.scope.load import experiment_id_of, scope_for
 from products.replay_vision.backend.scout_writes import refuse_scout_scanner_scan
 from products.replay_vision.backend.temporal.snapshots import BackfillScannerSnapshot
 
@@ -281,9 +282,11 @@ class ReplayScannerBackfillViewSet(
         scanner: ReplayScanner,
         window_start: datetime,
         window_end: datetime,
+        *,
+        snapshot: BackfillScannerSnapshot,
+        variant_sampling_rates: dict[str, float] | None,
         exclude_observed: bool = False,
     ) -> int:
-        snapshot = BackfillScannerSnapshot.from_scanner(scanner)
         return WindowedCandidateQuery(
             team=self.team,
             query=scanner.targeted_recordings_query(),
@@ -298,6 +301,7 @@ class ReplayScannerBackfillViewSet(
             scanner_id=str(scanner.id),
             exclude_observed_by_scanner=str(scanner.id) if exclude_observed else None,
             max_execution_time_seconds=ENUMERATION_MAX_EXECUTION_SECONDS,
+            variant_sampling_rates=variant_sampling_rates,
         ).count(query_type=BACKFILL_COUNT_QUERY_TYPE)
 
     def _unobserved_count(self, scanner: ReplayScanner, window_start: datetime, window_end: datetime) -> int:
@@ -311,10 +315,24 @@ class ReplayScannerBackfillViewSet(
         Distinguishes "nothing here matches the scanner" from "everything here is already done"; the
         second count only runs on the rejection path, so the happy path stays at one ClickHouse query.
         """
-        unobserved = self._enumerate(scanner, window_start, window_end, exclude_observed=True)
+        snapshot = BackfillScannerSnapshot.from_scanner(scanner)
+        # The same per-variant rates the tick samples with, or the quote counts a different set of sessions.
+        variant_plan = variant_sampling_plan_for_scope(
+            self.team,
+            scope=scope_for(snapshot),
+            scanner_config=snapshot.scanner_config,
+            sampling_rate=snapshot.sampling_rate,
+            user=cast(Any, self.request.user),
+            scanner_id=str(scanner.id),
+            max_execution_time_seconds=ENUMERATION_MAX_EXECUTION_SECONDS,
+        )
+        rates = variant_plan.rates if variant_plan is not None else None
+        unobserved = self._enumerate(
+            scanner, window_start, window_end, snapshot=snapshot, variant_sampling_rates=rates, exclude_observed=True
+        )
         if unobserved > 0:
             return unobserved
-        if self._enumerate(scanner, window_start, window_end) > 0:
+        if self._enumerate(scanner, window_start, window_end, snapshot=snapshot, variant_sampling_rates=rates) > 0:
             raise ValidationError("All recordings in this range have already been scanned. Pick a different range.")
         # Naming sampling matters: a heavily sampled scanner finds nothing in a short range even
         # though its filters match plenty, and "filters" alone sends people to edit the wrong setting.
