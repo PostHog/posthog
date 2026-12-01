@@ -264,6 +264,8 @@ The Depot source lands `depot_job_attempts`, one row per Depot CI job attempt.
 - Depot CI is its own engine, so its runs never reach the GitHub tables.
 - `logic/views/depot_ci.py` reshapes the attempts into runs and jobs rows and unions them onto the GitHub tables.
 - Each row carries `ci_engine` (`github_actions` or `depot_ci`) and the source's native ids. A join on an integer run id or job id must also match `ci_engine`.
+- Depot reports no branch. A push run takes the branch of its ref, and a pull request run takes its PR's head branch.
+  - A scheduled run takes the default branch that the newest same-repository PR reports. Without such a PR, its branch stays NULL.
 - Depot numbers attempts per job, so the jobs builder flags the re-listed rows as `is_rerun_copy`.
 - A run with no executed job attempt has no row, so the table cannot prove that the run list is complete.
 - Depot's API reports no runner size, so every attempt is costed as the default `depot-ubuntu-24.04` sandbox.

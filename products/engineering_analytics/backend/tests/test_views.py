@@ -335,7 +335,13 @@ class TestEngineeringAnalyticsViews(ClickhouseTestMixin, BaseTest):
             [
                 _pr_row(101991, "octocat", "open", 0, "2026-09-24T14:00:00Z", head_ref="feature/depot"),
                 _pr_row(
-                    101993, "trunk-io[bot]", "open", 1, "2026-09-24T14:30:00Z", head_ref="trunk-merge/pr-101991/aaaa"
+                    101993,
+                    "trunk-io[bot]",
+                    "open",
+                    1,
+                    "2026-09-24T14:30:00Z",
+                    head_ref="trunk-merge/pr-101991/aaaa",
+                    default_branch="trunk",
                 ),
             ],
         )
@@ -353,18 +359,20 @@ class TestEngineeringAnalyticsViews(ClickhouseTestMixin, BaseTest):
             workflow_id: str = "6n4tghls33",
             workflow_name: str = "Backend CI on Depot",
             workflow_status: str = "finished",
-            ref: str = "refs/pull/101991/merge",
+            ref: str | None = "refs/pull/101991/merge",
+            trigger: str = "pull_request",
             display_name: str = "Product tests (experiments)",
             repo: str = "PostHog/posthog",
             job_key: str = "ci-backend.yml:turbo-tests:matrix-38",
             head_sha: str = "abc123",
             sha: str = "",
-        ) -> dict[str, str | int]:
+        ) -> dict[str, str | int | None]:
             return {
                 "run_id": run_id,
                 "run_workflow_count": run_workflow_count,
                 "repo": repo,
                 "ref": ref,
+                "trigger": trigger,
                 "head_sha": head_sha,
                 "sha": sha,
                 "workflow_id": workflow_id,
@@ -499,6 +507,20 @@ class TestEngineeringAnalyticsViews(ClickhouseTestMixin, BaseTest):
                     ref="refs/heads/master",
                     head_sha="psh123",
                 ),
+                attempt(
+                    "s2c4v6x8z0",
+                    1,
+                    "failed",
+                    "2026-09-24T14:52:00.000Z",
+                    "2026-09-24T14:53:00.000Z",
+                    job_id="s9c8v7x6z5",
+                    run_id="t7rx3m9qd1",
+                    workflow_id="w3n5q7s9v2",
+                    workflow_status="failed",
+                    ref=None,
+                    trigger="schedule",
+                    head_sha="sch123",
+                ),
                 # This attempt belongs to another repository, so no read of PostHog/posthog keeps it.
                 attempt(
                     "k3w9v2rq8b",
@@ -543,6 +565,7 @@ class TestEngineeringAnalyticsViews(ClickhouseTestMixin, BaseTest):
             (183255517241379, "Backend CI on Depot", "success", 0, "master", 600, "PostHog", 1),
             (223978965517241, "Monitor", "success", 0, "master", 600, "PostHog", 1),
             (244340689655172, "Timing", "failure", 0, "master", 600, "PostHog", 1),
+            (497191210553161, "Backend CI on Depot", "failure", 0, "trunk", 600, "PostHog", 1),
         ]
         assert self._select(
             f"SELECT DISTINCT run_id FROM ({workflow_jobs.build_query(jobs)}) AS j ORDER BY run_id"
@@ -560,6 +583,7 @@ class TestEngineeringAnalyticsViews(ClickhouseTestMixin, BaseTest):
             (183255517241379,),
             (223978965517241,),
             (244340689655172,),
+            (497191210553161,),
         ]
         job_rows = "SELECT ci_engine, id, run_id, run_attempt, is_rerun_copy FROM ({}) AS j ORDER BY ci_engine, id, run_attempt"
         assert self._select(job_rows.format(workflow_jobs.build_query(jobs))) == self._select(

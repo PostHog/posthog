@@ -98,8 +98,8 @@ def _conclusion(status: str) -> str:
     return f"multiIf({status} = 'finished', 'success', {status} = 'failed', 'failure', {status})"
 
 
-def _of_repository(depot: DepotJobAttempts) -> str:
-    return f"lower(ifNull(a.repo, '')) = '{depot.repository.lower()}'"
+def _of_repository(depot: DepotJobAttempts, column: str = "a.repo") -> str:
+    return f"lower(ifNull({column}, '')) = '{depot.repository.lower()}'"
 
 
 def build_billed_seconds_query(depot: DepotJobAttempts) -> str:
@@ -141,6 +141,8 @@ def head_sha_expr(alias: str = "") -> str:
 
 def _attempts(depot: DepotJobAttempts, pull_requests_table: str | None, where: str = "1") -> str:
     # Depot reports no branch, so a PR run takes its head branch from the PR snapshot.
+    # GitHub runs a scheduled run on the default branch, so it joins key 0, the default branch that the
+    # newest same-repository PR's head repository reports. Reading it from head, not base, adds no column.
     pr_number = ref_pr_number_expr("a.ref")
     if pull_requests_table:
         head_branch = "nullIf(pr.head_branch, '')"
@@ -148,12 +150,24 @@ def _attempts(depot: DepotJobAttempts, pull_requests_table: str | None, where: s
         branch_join = f"""
             LEFT JOIN (
                 SELECT
-                    number,
-                    any(JSONExtractString(ifNull(head, '{{}}'), 'ref')) AS head_branch,
-                    any(user) AS author
-                FROM {pull_requests_table}
-                GROUP BY number
-            ) AS pr ON {pr_number} = pr.number"""
+                    arrayJoin([number, 0]) AS pr_key,
+                    if(pr_key = 0, argMaxIf(repo_default_branch, number, is_own_repo), any(branch)) AS head_branch,
+                    if(pr_key = 0, NULL, any(user)) AS author
+                FROM (
+                    SELECT
+                        number,
+                        user,
+                        JSONExtract(
+                            ifNull(head, '{{}}'), 'Tuple(ref String, repo Tuple(full_name String, default_branch String))'
+                        ) AS head_fields,
+                        tupleElement(head_fields, 'ref') AS branch,
+                        tupleElement(head_fields, 'repo') AS head_repo,
+                        tupleElement(head_repo, 'default_branch') AS repo_default_branch,
+                        {_of_repository(depot, "tupleElement(head_repo, 'full_name')")} AS is_own_repo
+                    FROM {pull_requests_table}
+                )
+                GROUP BY pr_key
+            ) AS pr ON multiIf({pr_number} > 0, {pr_number}, a.trigger = 'schedule', 0, -1) = pr.pr_key"""
     else:
         head_branch = "NULL"
         actor = "NULL"
@@ -190,6 +204,11 @@ def _attempts(depot: DepotJobAttempts, pull_requests_table: str | None, where: s
             AND {_is_id("a.workflow_id")} AND {_is_id("a.attempt_id")}
             AND ({where})
     )"""
+
+
+def attempt_branches_query(depot: DepotJobAttempts, pull_requests_table: str | None) -> str:
+    """The branch of each raw attempt whose id is in ``{attempt_ids}``, as its runs row carries it."""
+    return f"SELECT native_attempt_id, head_branch FROM {_attempts(depot, pull_requests_table, 'a.attempt_id IN {attempt_ids}')}"
 
 
 def _runs(attempts: str, extra_columns: str = "") -> str:
