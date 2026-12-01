@@ -278,7 +278,14 @@ fn strip_user_info(text: &str) -> Cow<'_, str> {
     let mut at = text[start..end].rfind('@').map(|offset| start + offset);
     let host_start = at.map_or(start, |at| at + 1);
     if has_invalid_port(&text[host_start..end]) {
-        if let Some(following) = text[end..].find('@').map(|offset| end + offset) {
+        let joined = COMMA_BEFORE_URL
+            .find_at(text, start)
+            .map(|joined| joined.start());
+        if let Some(following) = text[end..]
+            .find('@')
+            .map(|offset| end + offset)
+            .filter(|&following| joined.is_none_or(|joined| following < joined))
+        {
             let limit = delimiter_after(text, following, special);
             at = text[start..limit].rfind('@').map(|offset| start + offset);
         }
@@ -589,6 +596,7 @@ mod tests {
             ("quoted_credential_urls_joined_by_comma", "'https://a.example.com/?token=fake','https://b.example.com/?password=fake' failed", "'https://a.example.com/?token=[REDACTED]','https://b.example.com/?password=[REDACTED]' failed"),
             ("apostrophe_and_comma_in_path", "GET https://example.com/a',b?token=fake failed", "GET https://example.com/a',b?token=[REDACTED] failed"),
             ("quoted_url_with_safe_last_param", "Event: 'https://example.com/p?token=fake&event=signup' done", "Event: 'https://example.com/p?token=[REDACTED]&event=signup' done"),
+            ("invalid_port_before_a_comma_joined_url_kept", "hosts https://cdn.example.com:8443,https://assets.example.com/notice/@me done", "hosts https://cdn.example.com:8443,https://assets.example.com/notice/@me done"),
             ("credential_before_a_comma_joined_url", "hosts https://a.example.com/?token=fake,https://u:pw@b.example.com/?event=signup done", "hosts https://a.example.com/?token=[REDACTED],https://b.example.com/?event=signup done"),
             ("comma_inside_a_credential_kept_redacted", "GET https://example.com/?token=fake,part&page=2 failed", "GET https://example.com/?token=[REDACTED]&page=2 failed"),
             ("non_ascii_letter_before_key", "認証phx_fakeSecret123 done", "認証[REDACTED] done"),
