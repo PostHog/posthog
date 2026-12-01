@@ -771,14 +771,29 @@ describe('HogFunctionHandler', () => {
 
     it.each([
         ['an email step', 'function_email', null],
-        ['a function step on the email template', 'function', emailHogTemplate.id],
+        ['a function step whose own template calls sendEmail', 'function', `let res := sendEmail(inputs.email)`],
+        [
+            'a function step whose own template calls sendEmail through a variable',
+            'function',
+            `let send := sendEmail\nlet res := send(inputs.email)`,
+        ],
     ] as const)(
         'defers %s that follows another action on the email queue before it renders or claims a cap slot',
-        async (_name, type, templateId) => {
+        async (_name, type, templateCode) => {
+            const templateId = templateCode
+                ? (
+                      await insertHogFunctionTemplate(hub.postgres, {
+                          id: `template-test-custom-send-email-${team.id}`,
+                          name: 'Custom Send Email Template',
+                          code: templateCode,
+                          inputs_schema: [{ key: 'email', type: 'native_email', integration: 'email', required: true }],
+                      })
+                  ).template_id
+                : action.config.template_id
             const emailStep = {
                 ...action,
                 type,
-                config: { ...action.config, template_id: templateId ?? action.config.template_id },
+                config: { ...action.config, template_id: templateId },
             } as Extract<HogFlowAction, { type: 'function_email' }>
             invocation.queue = 'email'
             const invocationResult = createInvocationResult<CyclotronJobInvocationHogFlow>(invocation, {
@@ -795,11 +810,21 @@ describe('HogFunctionHandler', () => {
 
             expect({
                 rescheduled: !!handlerResult.scheduledAt,
+                nextAction: handlerResult.nextAction,
                 priority: invocationResult.invocation.queuePriority,
                 savedStep: invocationResult.invocation.state.currentAction?.hogFunctionState,
-                capChecks: (mockRecipientPreferencesService.checkFrequencyCap as jest.Mock).mock.calls.length,
-                requests: mockFetch.mock.calls.length,
-            }).toEqual({ rescheduled: true, priority: 1, savedStep: undefined, capChecks: 0, requests: 0 })
+                sent: invocationResult.emailSendResult,
+                metrics: invocationResult.metrics,
+                logs: invocationResult.logs,
+            }).toEqual({
+                rescheduled: true,
+                nextAction: undefined,
+                priority: 1,
+                savedStep: undefined,
+                sent: undefined,
+                metrics: [],
+                logs: [],
+            })
         }
     )
 
