@@ -30,8 +30,9 @@ export const getManualSteps = (ctx: OnboardingComponentsContext): StepDefinition
                     <Markdown>
                         {dedent`
                             If you use a different server-side SDK or a mobile SDK, or prefer to use the API, capture the
-                            data manually. Call the \`capture\` method (\`captureAi\` on Android, iOS, and Flutter), or use
-                            the [capture API](https://posthog.com/docs/api/capture).
+                            data manually. Call your SDK's AI capture method: \`captureAi\` in Node.js, Android, iOS, and
+                            Flutter, \`capture_ai\` in Python, or \`EnqueueAI\` in Go. Ruby and PHP use \`capture\`. You
+                            can also use the [capture API](https://posthog.com/docs/api/capture).
 
                             \`$ai_trace_id\` groups the events of one LLM interaction into a trace.
                             \`$ai_session_id\` is optional and groups related traces into a session, which is what the
@@ -74,7 +75,7 @@ export const getManualSteps = (ctx: OnboardingComponentsContext): StepDefinition
                                                     language="javascript"
                                                     code={dedent`
                                                         // After your LLM call
-                                                        client.capture({
+                                                        client.captureAi({
                                                             distinctId: 'user_123',
                                                             event: '$ai_generation',
                                                             properties: {
@@ -119,7 +120,7 @@ export const getManualSteps = (ctx: OnboardingComponentsContext): StepDefinition
                                                     language="python"
                                                     code={dedent`
                                                         # After your LLM call
-                                                        posthog.capture(
+                                                        posthog.capture_ai(
                                                             distinct_id='user_123',
                                                             event='$ai_generation',
                                                             properties={
@@ -168,7 +169,7 @@ export const getManualSteps = (ctx: OnboardingComponentsContext): StepDefinition
                                                     language="go"
                                                     code={dedent`
                                                         // After your LLM call
-                                                        client.Enqueue(posthog.Capture{
+                                                        client.EnqueueAI(posthog.Capture{
                                                             DistinctId: "user_123",
                                                             Event:      "$ai_generation",
                                                             Properties: map[string]interface{}{

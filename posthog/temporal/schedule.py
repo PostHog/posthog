@@ -74,7 +74,6 @@ from posthog.temporal.weekly_digest.types import WeeklyDigestInput
 from products.ai_observability.backend.facade.temporal import EVAL_SUGGESTIONS_SCHEDULE_ID
 from products.error_tracking.backend.facade.temporal import RecommendationsRefreshInputs
 from products.managed_warehouse.backend.facade.temporal import DucklakeCompactionInput
-from products.product_analytics.backend.facade.temporal import UpgradeQueriesWorkflowInputs
 from products.web_analytics.backend.temporal.digest_notification.types import WADigestNotificationInput
 from products.web_analytics.backend.temporal.weekly_digest.types import WAWeeklyDigestInput
 
@@ -143,30 +142,6 @@ async def create_run_quota_limiting_schedule(client: Client):
         await a_create_schedule(
             client, "run-quota-limiting-schedule", run_quota_limiting_schedule, trigger_immediately=False
         )
-
-
-async def create_upgrade_queries_schedule(client: Client):
-    """Create or update the schedule for the UpgradeQueriesWorkflow.
-
-    This schedule runs every 6 hours.
-    """
-    upgrade_queries_schedule = Schedule(
-        action=ScheduleActionStartWorkflow(
-            "upgrade-queries",
-            asdict(UpgradeQueriesWorkflowInputs()),
-            id="upgrade-queries-schedule",
-            task_queue=settings.GENERAL_PURPOSE_TASK_QUEUE,
-        ),
-        spec=ScheduleSpec(
-            intervals=[ScheduleIntervalSpec(every=timedelta(hours=6), offset=timedelta(minutes=2))],
-            jitter=timedelta(minutes=30),
-        ),
-    )
-
-    if await a_schedule_exists(client, "upgrade-queries-schedule"):
-        await a_update_schedule(client, "upgrade-queries-schedule", upgrade_queries_schedule)
-    else:
-        await a_create_schedule(client, "upgrade-queries-schedule", upgrade_queries_schedule, trigger_immediately=False)
 
 
 async def create_salesforce_enrichment_schedule(client: Client):
@@ -841,7 +816,6 @@ async def create_error_tracking_recommendations_refresh_schedule(client: Client)
 schedules = [
     cleanup_sync_vectors_schedule,
     create_run_quota_limiting_schedule,
-    create_upgrade_queries_schedule,
     create_count_all_playlists_schedule,
     create_error_tracking_recommendations_refresh_schedule,
     create_enforce_max_replay_retention_schedule,
