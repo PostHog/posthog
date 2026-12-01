@@ -524,7 +524,10 @@ describe('inbox hooks', () => {
             await waitFor(() => expect(result.current.data).toHaveLength(INBOX_PAGE_SIZE))
             expect(result.current.hasMore).toBe(true)
             await waitFor(() => expect(queryClient.getQueryData<SavedInbox>(inboxCacheKey(scopeOf()))).toBeDefined())
-            const firstCapture = queryClient.getQueryData<SavedInbox>(inboxCacheKey(scopeOf()))?.sourceUpdatedAt
+            const snapshot = queryClient.getQueryData<SavedInbox>(inboxCacheKey(scopeOf()))
+            expect(result.current.data?.[0]?.description).toBe(firstPage[0]?.summary_lead)
+            expect(snapshot?.items[0]).not.toHaveProperty('description')
+            const firstCapture = snapshot?.sourceUpdatedAt
             now += 60_000
             act(() => result.current.loadMore())
             await waitFor(() => expect(result.current.loadMoreFailed).toBe(true))
