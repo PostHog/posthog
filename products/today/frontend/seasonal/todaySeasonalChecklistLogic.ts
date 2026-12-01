@@ -18,6 +18,7 @@ import { toast } from '@posthog/quill'
 
 import { FEATURE_FLAGS } from 'lib/constants'
 import { FeatureFlagsSet, featureFlagLogic, peekFeatureFlag } from 'lib/logic/featureFlagLogic'
+import { getCurrentTeamIdOrNone } from 'lib/utils/getAppContext'
 import { openAiPrompt } from 'lib/utils/openAiPrompt'
 import { teamLogic } from 'scenes/teamLogic'
 
@@ -34,6 +35,27 @@ export type SeasonalItemSource = 'checkbox'
 interface SeasonalProgress {
     completedKeys: string[]
     dismissed: boolean
+}
+
+interface ProgressQueue {
+    saved: SeasonalProgress
+    latest: SeasonalProgress
+    saving: Promise<boolean>
+    pending: number
+}
+
+const progressQueues = new Map<string, ProgressQueue>()
+
+function progressQueueKey(campaign: string): string {
+    return `${getCurrentTeamIdOrNone()}:${campaign}`
+}
+
+function startingProgress(checklist: SeasonalChecklistApi): SeasonalProgress {
+    const queue = progressQueues.get(progressQueueKey(checklist.campaign))
+    if (queue && queue.pending > 0) {
+        return queue.latest
+    }
+    return { completedKeys: checklist.completed_keys, dismissed: checklist.dismissed }
 }
 
 const EVENTS = {
@@ -184,7 +206,7 @@ export const todaySeasonalChecklistLogic: LogicWrapper<todaySeasonalChecklistLog
                     },
                 ],
                 completedKeys: [
-                    props.checklist.completed_keys,
+                    startingProgress(props.checklist).completedKeys,
                     {
                         setItemDone: (state, { key, done }) =>
                             done ? (state.includes(key) ? state : [...state, key]) : state.filter((k) => k !== key),
@@ -192,7 +214,7 @@ export const todaySeasonalChecklistLogic: LogicWrapper<todaySeasonalChecklistLog
                     },
                 ],
                 dismissed: [
-                    props.checklist.dismissed,
+                    startingProgress(props.checklist).dismissed,
                     {
                         dismissChecklist: () => true,
                         restoreChecklist: () => false,
@@ -226,31 +248,42 @@ export const todaySeasonalChecklistLogic: LogicWrapper<todaySeasonalChecklistLog
                     peekFeatureFlag(featureFlags, FEATURE_FLAGS.TODAY_SEASONAL_CHECKLIST) ?? null,
             ],
         }),
-        listeners(({ values, props, cache }) => {
+        listeners(({ values, props }) => {
             const capture = (event: string, properties?: Record<string, unknown>): void =>
                 captureChecklistEvent(event, props, values, properties)
             const send = (teamId: string, progress: SeasonalProgress): Promise<boolean> => {
-                cache.latest = progress
-                cache.saving = (cache.saving ?? Promise.resolve()).then(async () => {
-                    const latest: SeasonalProgress = cache.latest
+                const key = progressQueueKey(props.checklist.campaign)
+                const queue = progressQueues.get(key) ?? {
+                    saved: { completedKeys: props.checklist.completed_keys, dismissed: props.checklist.dismissed },
+                    latest: progress,
+                    saving: Promise.resolve(true),
+                    pending: 0,
+                }
+                progressQueues.set(key, queue)
+                queue.latest = progress
+                queue.pending += 1
+                queue.saving = queue.saving.then(async () => {
+                    const latest = queue.latest
                     try {
                         await todaySeasonalChecklistProgressUpdate(teamId, {
                             campaign: props.checklist.campaign,
                             completed_keys: latest.completedKeys,
                             dismissed: latest.dismissed,
                         })
-                        cache.saved = latest
+                        queue.saved = latest
                         return true
                     } catch {
-                        cache.latest = cache.saved
+                        queue.latest = queue.saved
                         todaySeasonalChecklistLogic
                             .findMounted(props)
-                            ?.actions.progressSynced(cache.saved.completedKeys, cache.saved.dismissed)
+                            ?.actions.progressSynced(queue.saved.completedKeys, queue.saved.dismissed)
                         toast.error({ title: "Couldn't save your checklist. Try again." })
                         return false
+                    } finally {
+                        queue.pending -= 1
                     }
                 })
-                return cache.saving
+                return queue.saving
             }
             const saveProgress = (): Promise<boolean> =>
                 send(String(values.currentTeamId), { completedKeys: values.completedKeys, dismissed: values.dismissed })
@@ -321,15 +354,14 @@ export const todaySeasonalChecklistLogic: LogicWrapper<todaySeasonalChecklistLog
                     void saveProgress()
                     capture(EVENTS.restored)
                 },
-                progressSynced: ({ completedKeys, dismissed }) => {
-                    cache.saved = { completedKeys, dismissed }
-                    cache.latest = cache.saved
-                },
             }
         }),
-        afterMount(({ values, props, cache }) => {
-            cache.saved = { completedKeys: props.checklist.completed_keys, dismissed: props.checklist.dismissed }
-            cache.latest = cache.saved
+        afterMount(({ values, props }) => {
+            const key = progressQueueKey(props.checklist.campaign)
+            if (!progressQueues.get(key)?.pending) {
+                const saved = { completedKeys: props.checklist.completed_keys, dismissed: props.checklist.dismissed }
+                progressQueues.set(key, { saved, latest: saved, saving: Promise.resolve(true), pending: 0 })
+            }
             if (!values.dismissed) {
                 captureChecklistEvent(EVENTS.shown, props, values)
             }

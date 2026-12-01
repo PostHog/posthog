@@ -196,14 +196,56 @@ describe('todaySeasonalChecklistLogic', () => {
         undo()
         const again = todaySeasonalChecklistLogic({ checklist: { ...checklist, dismissed: true } })
         again.mount()
-        const hiddenWhileSaving = again.values.dismissed
+        const shownWhileSaving = !again.values.dismissed
         releaseSaves()
 
         if (hidden) {
             await waitFor(() => expect(toast.error).toHaveBeenCalled())
         }
         await waitFor(() => expect(again.values.dismissed).toBe(hidden))
-        expect(hiddenWhileSaving).toBe(true)
+        expect(shownWhileSaving).toBe(true)
+        again.unmount()
+    })
+
+    it('keeps a pending tick when the checklist mounts again before the save finishes', async () => {
+        const saved: unknown[] = []
+        let releaseSaves: () => void = () => {}
+        const savesReleased = new Promise<void>((resolve) => {
+            releaseSaves = resolve
+        })
+        useMocks({
+            put: {
+                '/api/projects/:team_id/today/seasonal_checklist/progress/': async ({ request }) => {
+                    const body = await request.json()
+                    await savesReleased
+                    saved.push(body)
+                    return [200, body]
+                },
+            },
+        })
+        const twoItems = {
+            ...checklist,
+            items: [...checklist.items, { ...checklist.items[0], key: 'errors', title: 'Hear about errors' }],
+        }
+        const first = todaySeasonalChecklistLogic({ checklist: twoItems })
+        first.mount()
+        first.actions.setItemDone('alerts', true, 'checkbox')
+        first.unmount()
+
+        const again = todaySeasonalChecklistLogic({ checklist: twoItems })
+        again.mount()
+        const keptTick = again.values.completedKeys
+        releaseSaves()
+        again.actions.setItemDone('errors', true, 'checkbox')
+
+        await waitFor(() =>
+            expect(saved.at(-1)).toEqual({
+                campaign: 'test-campaign',
+                completed_keys: ['alerts', 'errors'],
+                dismissed: false,
+            })
+        )
+        expect(keptTick).toEqual(['alerts'])
         again.unmount()
     })
 })
