@@ -2,6 +2,7 @@ import { MakeLogicType, actions, connect, kea, key, listeners, path, props, redu
 import { loaders } from 'kea-loaders'
 
 import api from 'lib/api'
+import { escapeRegex } from 'lib/utils/actions'
 import { objectsEqual } from 'lib/utils/objects'
 
 import type { CyclotronJobInvocationGlobals, HogFunctionTemplateType } from '../../../../../../frontend/src/types'
@@ -140,7 +141,7 @@ function keysOtherStepsRead(workflow: HogFlow, actionId: string | undefined, key
         return new Set()
     }
     const others = JSON.stringify(workflow.actions.filter((action) => action.id !== actionId))
-    return new RegExp(`variables\\.${key}(?![A-Za-z0-9_])`).test(others) ? new Set([key]) : new Set()
+    return new RegExp(`variables\\.${escapeRegex(key)}(?![A-Za-z0-9_])`).test(others) ? new Set([key]) : new Set()
 }
 
 function renameVariable(variables: NonNullable<HogFlow['variables']>, from: string, to: string): HogFlow['variables'] {

@@ -610,6 +610,20 @@ describe('hogFlowOutputMappingLogic', () => {
                 expect(wfLogic.values.workflow.variables?.some((v) => v.key === 'score')).toBe(false)
             })
 
+            it('renames a saved key that holds regex characters', async () => {
+                await openAiTask(
+                    [{ key: 'odd(key', result_path: 'output.odd' }],
+                    [{ key: 'odd(key', label: 'odd(key', type: 'string', default: '' }]
+                )
+
+                logic.actions.setAgentField(0, 'fine')
+
+                expect(savedRows().find((row: any) => row.key === 'fine')).toEqual({
+                    key: 'fine',
+                    result_path: 'output.fine',
+                })
+            })
+
             it.each([
                 ['a new key another row already uses', 12, 'summary'],
                 ['a new key named after a variable another step writes', 12, 'owner'],
