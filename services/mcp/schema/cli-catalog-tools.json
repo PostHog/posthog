@@ -19663,7 +19663,7 @@
             "list": true,
             "filter": {
                 "kind": "pick",
-                "fields": ["id", "ref", "created_at", "last_used", "failure_reason", "has_uploaded_file", "release"],
+                "fields": ["id", "ref", "created_at", "last_used", "failure_reason", "has_uploaded_file", "release.id"],
                 "selectable": false
             },
             "stripNulls": false,
@@ -19702,7 +19702,7 @@
             "list": false,
             "filter": {
                 "kind": "pick",
-                "fields": ["id", "ref", "created_at", "last_used", "failure_reason", "has_uploaded_file", "release"],
+                "fields": ["id", "ref", "created_at", "last_used", "failure_reason", "has_uploaded_file", "release.id"],
                 "selectable": false
             },
             "stripNulls": false,

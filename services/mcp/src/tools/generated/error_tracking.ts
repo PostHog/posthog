@@ -868,7 +868,7 @@ const errorTrackingSymbolSetsList = (): ToolBase<
                     'last_used',
                     'failure_reason',
                     'has_uploaded_file',
-                    'release',
+                    'release.id',
                 ])
             ),
         } as typeof result
@@ -900,7 +900,7 @@ const errorTrackingSymbolSetsRetrieve = (): ToolBase<
             'last_used',
             'failure_reason',
             'has_uploaded_file',
-            'release',
+            'release.id',
         ]) as typeof result
         return filtered
     },

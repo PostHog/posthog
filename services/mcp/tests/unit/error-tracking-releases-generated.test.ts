@@ -13,7 +13,17 @@ const metadata = {
     build: { number: 42 },
 }
 
-describe('Generated error tracking release tools', () => {
+function createContext(response: unknown): Context {
+    return {
+        api: {
+            request: vi.fn().mockResolvedValue(structuredClone(response)),
+            getProjectBaseUrl: (projectId: string) => `https://us.posthog.com/project/${projectId}`,
+        },
+        stateManager: { getProjectId: async () => '42' },
+    } as unknown as Context
+}
+
+describe('Release responses from generated error tracking tools', () => {
     it.each([
         ['error-tracking-releases-list', true],
         ['error-tracking-releases-retrieve', false],
@@ -27,13 +37,7 @@ describe('Generated error tracking release tools', () => {
             },
         }
         const response = isList ? { count: 1, next: null, previous: null, results: [release] } : release
-        const context = {
-            api: {
-                request: vi.fn().mockResolvedValue(structuredClone(response)),
-                getProjectBaseUrl: (projectId: string) => `https://us.posthog.com/project/${projectId}`,
-            },
-            stateManager: { getProjectId: async () => '42' },
-        } as unknown as Context
+        const context = createContext(response)
         const tool = GENERATED_TOOLS[name]!()
         const result = await tool.handler(context, tool.schema.parse(isList ? {} : { id: releaseId }))
         const expectedRelease = { id: releaseId, metadata }
@@ -42,6 +46,25 @@ describe('Generated error tracking release tools', () => {
             expect((result as { results: unknown[] }).results).toEqual([expectedRelease])
         } else {
             expect(result).toEqual(expectedRelease)
+        }
+    })
+
+    it.each([
+        ['error-tracking-symbol-sets-list', true],
+        ['error-tracking-symbol-sets-retrieve', false],
+    ] as const)('%s returns only the ID of the linked release', async (name, isList) => {
+        const id = '00000000-0000-4000-8000-000000000002'
+        const ref = 'example-symbol-set'
+        const symbolSet = { id, ref, release: { id: releaseId, version: '1.2.3', team_id: 42, metadata } }
+        const response = isList ? { count: 1, next: null, previous: null, results: [symbolSet] } : symbolSet
+        const tool = GENERATED_TOOLS[name]!()
+        const result = await tool.handler(createContext(response), tool.schema.parse(isList ? {} : { id }))
+        const expected = { id, ref, release: { id: releaseId } }
+
+        if (isList) {
+            expect((result as { results: unknown[] }).results).toEqual([expected])
+        } else {
+            expect(result).toEqual(expected)
         }
     })
 })
