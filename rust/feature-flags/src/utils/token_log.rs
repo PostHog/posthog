@@ -20,16 +20,21 @@ pub fn loggable_token(token: &str) -> Cow<'_, str> {
     }
 }
 
-/// Some clients send a PostHog secret key as the distinct ID. Logs keep only the key prefix,
-/// which shows the kind of key the client sent, and drop the secret part.
+/// Keeps the prefix and last 4 characters of a secret key sent as an ID, so the leaked key can be found and revoked.
 pub fn loggable_distinct_id(distinct_id: &str) -> Cow<'_, str> {
-    match SECRET_KEY_PREFIXES
+    let key = distinct_id.trim_matches(|c: char| c.is_whitespace() || c == '"');
+    let Some(prefix) = SECRET_KEY_PREFIXES
         .iter()
-        .find(|prefix| distinct_id.starts_with(*prefix))
-    {
-        Some(prefix) => Cow::Owned(format!("{prefix}<redacted>")),
-        None => Cow::Borrowed(distinct_id),
-    }
+        .find(|prefix| key.starts_with(*prefix))
+    else {
+        return Cow::Borrowed(distinct_id);
+    };
+    let rest = &key[prefix.len()..];
+    let suffix = match rest.get(rest.len().saturating_sub(4)..) {
+        Some(suffix) if rest.len() > 8 => suffix,
+        _ => "",
+    };
+    Cow::Owned(format!("{prefix}…{suffix}"))
 }
 
 pub fn loggable_distinct_ids(distinct_ids: &[String]) -> Vec<Cow<'_, str>> {
@@ -64,9 +69,11 @@ mod tests {
     }
 
     #[rstest]
-    #[case("phx_abcdefghijklmnop", "phx_<redacted>")]
-    #[case("phs_abcdefghijklmnop", "phs_<redacted>")]
-    #[case("phvt_abcdefghijklmnop", "phvt_<redacted>")]
+    #[case("phx_abcdefghijklmnop", "phx_…mnop")]
+    #[case("phs_abcdefghijklmnop", "phs_…mnop")]
+    #[case("phvt_abcdefghijklmnop", "phvt_…mnop")]
+    #[case(" \"phx_abcdefghijklmnop\"", "phx_…mnop")]
+    #[case("phx_abc", "phx_…")]
     #[case("phc_abcdefghijklmnop", "phc_abcdefghijklmnop")]
     #[case("user_phx_123", "user_phx_123")]
     fn test_loggable_distinct_id(#[case] distinct_id: &str, #[case] logged: &str) {
