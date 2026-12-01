@@ -438,12 +438,11 @@ def _build_ticket(
         (requester.get("email") or f"zendesk-user-{zendesk_ticket.get('requester_id')}").strip()
     )
     requester_name = strip_nul((requester.get("name") or "").strip())
-    # Access identity: use the Zendesk requester email verbatim. This gates verified-widget ticket
-    # history (widget.py checks ticket.distinct_id ∈ the caller's person distinct_ids), and person
-    # distinct_ids are set only by the app's own identify()/alias() calls. We must NOT resolve this
-    # via a person lookup on `properties.email`: that field is attacker-settable analytics data, so
-    # seeding a profile with a victim's email would rebind the victim's imported tickets to the
-    # attacker's distinct_id (identity poisoning).
+    # Access identity: use the Zendesk requester email verbatim. The widget grants this ticket to a
+    # viewer whose HMAC-verified distinct_id equals it, or whose signed email claim matches it. We
+    # must NOT resolve this via a person lookup on `properties.email`: that field is
+    # attacker-settable analytics data, so seeding a profile with a victim's email would rebind the
+    # victim's imported tickets to the attacker's distinct_id (identity poisoning).
     distinct_id = requester_email
 
     # Populate anonymous_traits so the customer renders as their name/email instead of "Anonymous

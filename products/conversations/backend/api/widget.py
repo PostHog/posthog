@@ -53,7 +53,6 @@ from products.conversations.backend.cache import (
     get_cached_session_has_tickets,
     get_cached_tickets,
     get_identity_tickets_cache_namespace,
-    get_person_distinct_ids,
     invalidate_identity_tickets_cache,
     invalidate_tickets_cache,
     invalidate_unread_count_cache,
@@ -73,7 +72,7 @@ from products.conversations.backend.services.identity import (
 logger = logging.getLogger(__name__)
 
 IdentityClaimField = Literal["email"]
-TicketOwnershipMatch = Literal["distinct_id", "email"]
+TicketOwnershipMatch = Literal["distinct_id", "email", "session"]
 
 
 @frozen
@@ -226,28 +225,50 @@ _EMAIL_BRIDGE_TRUSTED = Q(identity_verified=True) | (
 )
 
 
-def _identity_ticket_filter(team: Team, verified_distinct_id: str, verified_email: str | None) -> Q:
+# A verified ticket already belongs to an attested identity, so holding its session id must not move it.
+_SESSION_CLAIMABLE = Q(channel_source=Channel.WIDGET) & (Q(identity_verified=False) | Q(identity_verified__isnull=True))
+
+
+def _identity_ticket_filter(
+    team: Team, verified_distinct_id: str, verified_email: str | None, anonymous_session_id: str | None
+) -> Q:
     """Q matching every ticket the verified viewer owns, across channels.
 
-    The viewer's own person distinct_ids cover widget tickets. Other channels key the
-    requester by email in distinct_id (Slack, email, Zendesk), so also match the viewer's
-    attested email against server-attested tickets only. The email is a signed claim verified
-    upstream, never a mutable analytics property.
+    Widget tickets match on the HMAC-verified distinct ID only. Person distinct IDs are not
+    used: anyone with the public project token can link a distinct ID to their own person
+    through `$identify`, `$create_alias`, or `$merge_dangerously`, so they prove nothing about
+    ownership. Other channels key the requester by email in distinct_id (Slack, email,
+    Zendesk), so also match the viewer's attested email against server-attested tickets only.
+    The email is a signed claim verified upstream, never a mutable analytics property.
+    Widget tickets opened before the viewer logged in carry the browser's random
+    widget_session_id, which only that browser holds, so the viewer may claim the
+    unverified ones from that session.
     """
-    all_ids = get_person_distinct_ids(team.id, verified_distinct_id)
-    match = Q(distinct_id__in=all_ids)
+    match = Q(distinct_id=verified_distinct_id)
     if verified_email:
         match |= _EMAIL_BRIDGE_TRUSTED & Q(distinct_id__iexact=verified_email)
+    if anonymous_session_id:
+        match |= _SESSION_CLAIMABLE & Q(widget_session_id=anonymous_session_id)
     return match
 
 
 def _viewer_ticket_match(
-    team: Team, verified_distinct_id: str, ticket: Ticket, verified_email: str | None
+    team: Team,
+    verified_distinct_id: str,
+    ticket: Ticket,
+    verified_email: str | None,
+    anonymous_session_id: str | None,
 ) -> TicketOwnershipMatch | None:
     """Return how the verified viewer owns this ticket, mirroring _identity_ticket_filter."""
-    allowed_ids = get_person_distinct_ids(team.id, verified_distinct_id)
-    if ticket.distinct_id in allowed_ids:
+    if ticket.distinct_id == verified_distinct_id:
         return "distinct_id"
+    if (
+        anonymous_session_id
+        and ticket.widget_session_id == anonymous_session_id
+        and ticket.channel_source == Channel.WIDGET
+        and ticket.identity_verified is not True
+    ):
+        return "session"
     if not verified_email or not ticket.distinct_id:
         return None
     is_trusted_email = ticket.identity_verified is True or (
@@ -261,12 +282,21 @@ def _viewer_ticket_match(
     return None
 
 
-def _identity_tickets_cache_key(cache_namespace: str, verified_distinct_id: str, verified_email: str | None) -> str:
-    base_key = f"iv:{cache_namespace}:{verified_distinct_id}"
-    if not verified_email:
-        return base_key
-    email_digest = hashlib.sha256(verified_email.encode()).hexdigest()
-    return f"{base_key}:email:{email_digest}"
+def _identity_tickets_cache_key(
+    cache_namespace: str, verified_distinct_id: str, verified_email: str | None, anonymous_session_id: str | None
+) -> str:
+    key = f"iv:{cache_namespace}:{verified_distinct_id}"
+    if verified_email:
+        email_digest = hashlib.sha256(verified_email.encode()).hexdigest()
+        key = f"{key}:email:{email_digest}"
+    if anonymous_session_id:
+        key = f"{key}:session:{anonymous_session_id}"
+    return key
+
+
+def _anonymous_session_id_of_verified_request(data: dict) -> str | None:
+    session_id = data.get("widget_session_id")
+    return str(session_id) if session_id else None
 
 
 def _anonymous_widget_session_id(request: Request) -> str | None:
@@ -482,7 +512,13 @@ class WidgetMessageView(APIView):
                     verified_email = _verify_identity_claim(
                         serializer.validated_data, team, verified_distinct_id, secrets=identity_secrets
                     )
-                    ownership_match = _viewer_ticket_match(team, verified_distinct_id, ticket, verified_email)
+                    ownership_match = _viewer_ticket_match(
+                        team,
+                        verified_distinct_id,
+                        ticket,
+                        verified_email,
+                        _anonymous_session_id_of_verified_request(serializer.validated_data),
+                    )
                     if ownership_match is None:
                         return Response({"error": "Forbidden"}, status=status.HTTP_403_FORBIDDEN)
                 else:
@@ -490,9 +526,8 @@ class WidgetMessageView(APIView):
                     if ticket.widget_session_id != widget_session_id:
                         return Response({"error": "Forbidden"}, status=status.HTTP_403_FORBIDDEN)
 
-                # Only HMAC-verified requests may (re)bind a ticket's distinct_id.
-                # Anonymous → identified continuity is still handled by person merging.
-                if ownership_match == "distinct_id" and ticket.distinct_id != distinct_id:
+                # Rebinding makes the claim permanent, so later requests match on the distinct ID alone.
+                if ownership_match == "session":
                     ticket.distinct_id = distinct_id
 
                 # Other channels set traits from the attested sender, and the email bridge lets a
@@ -508,7 +543,7 @@ class WidgetMessageView(APIView):
 
                 # The HMAC attests only the distinct ID. On other channels identity_verified attests the
                 # sender's address or platform account, and this request proves neither.
-                if ownership_match == "distinct_id" and ticket.channel_source == Channel.WIDGET:
+                if ownership_match in ("distinct_id", "session") and ticket.channel_source == Channel.WIDGET:
                     ticket.identity_verified = True
 
                 # Increment unread count for team (customer sent a message)
@@ -648,7 +683,8 @@ class WidgetMessagesView(APIView):
             verified_email = _verify_identity_claim(
                 query_serializer.validated_data, team, verified_distinct_id, secrets=identity_secrets
             )
-            if _viewer_ticket_match(team, verified_distinct_id, ticket, verified_email) is None:
+            anonymous_session_id = _anonymous_session_id_of_verified_request(query_serializer.validated_data)
+            if _viewer_ticket_match(team, verified_distinct_id, ticket, verified_email, anonymous_session_id) is None:
                 return Response({"error": "Forbidden"}, status=status.HTTP_403_FORBIDDEN)
         elif "widget_session_id" in query_serializer.validated_data:
             widget_session_id = str(query_serializer.validated_data["widget_session_id"])
@@ -771,13 +807,15 @@ class WidgetTicketsView(APIView):
             return Response({"error": e.public_error}, status=status.HTTP_403_FORBIDDEN)
 
         verified_email: str | None = None
+        anonymous_session_id: str | None = None
         if verified_distinct_id is not None:
             verified_email = _verify_identity_claim(
                 query_serializer.validated_data, team, verified_distinct_id, secrets=identity_secrets
             )
+            anonymous_session_id = _anonymous_session_id_of_verified_request(query_serializer.validated_data)
             cache_namespace = get_identity_tickets_cache_namespace(team.id)
             cache_key_id = (
-                _identity_tickets_cache_key(cache_namespace, verified_distinct_id, verified_email)
+                _identity_tickets_cache_key(cache_namespace, verified_distinct_id, verified_email, anonymous_session_id)
                 if cache_namespace
                 else None
             )
@@ -803,7 +841,7 @@ class WidgetTicketsView(APIView):
         # Build query
         if verified_distinct_id is not None:
             tickets_query = Ticket.objects.filter(team=team).filter(
-                _identity_ticket_filter(team, verified_distinct_id, verified_email)
+                _identity_ticket_filter(team, verified_distinct_id, verified_email, anonymous_session_id)
             )
         else:
             tickets_query = Ticket.objects.filter(team=team, widget_session_id=cache_key_id)
@@ -894,17 +932,16 @@ class WidgetMarkReadView(APIView):
             verified_email = _verify_identity_claim(
                 body_serializer.validated_data, team, verified_distinct_id, secrets=identity_secrets
             )
-            if _viewer_ticket_match(team, verified_distinct_id, ticket, verified_email) is None:
+            anonymous_session_id = _anonymous_session_id_of_verified_request(body_serializer.validated_data)
+            if _viewer_ticket_match(team, verified_distinct_id, ticket, verified_email, anonymous_session_id) is None:
                 return Response({"error": "Forbidden"}, status=status.HTTP_403_FORBIDDEN)
             cache_namespace = get_identity_tickets_cache_namespace(team.id)
             if cache_namespace:
                 cache_invalidation_keys = [
-                    _identity_tickets_cache_key(cache_namespace, verified_distinct_id, verified_email)
+                    _identity_tickets_cache_key(cache_namespace, verified_distinct_id, email, session)
+                    for email in dict.fromkeys([verified_email, None])
+                    for session in dict.fromkeys([anonymous_session_id, None])
                 ]
-                if verified_email:
-                    cache_invalidation_keys.append(
-                        _identity_tickets_cache_key(cache_namespace, verified_distinct_id, None)
-                    )
                 rotate_identity_cache = False
             else:
                 cache_invalidation_keys = []

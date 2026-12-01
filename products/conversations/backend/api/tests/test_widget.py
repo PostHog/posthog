@@ -19,6 +19,7 @@ from posthog.models.comment import Comment
 from posthog.models.organization_ip_restrictions import OrganizationIPRestrictions
 from posthog.rate_limit import WidgetTeamPollThrottle
 from posthog.test.authentication_checks import covers_authentication
+from posthog.test.persons import create_person
 
 from products.conversations.backend.api.serializers import WidgetMessageSerializer, WidgetTicketsQuerySerializer
 from products.conversations.backend.api.widget import WidgetTicketsTeamThrottle
@@ -1635,6 +1636,92 @@ class TestWidgetIdentityVerification(BaseTest):
             **self._get_headers(),
         )
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    @parameterized.expand(
+        [
+            ("email_ticket", "person@example.com", Channel.EMAIL, True),
+            ("other_users_widget_ticket", "user_456", Channel.WIDGET, False),
+        ]
+    )
+    def test_person_linked_distinct_id_grants_no_ticket_access(
+        self, _name, ticket_distinct_id, channel_source, identity_verified
+    ):
+        create_person(team=self.team, distinct_ids=[self.distinct_id, ticket_distinct_id])
+        ticket = Ticket.objects.create_with_number(
+            team=self.team,
+            widget_session_id=str(uuid.uuid4()),
+            distinct_id=ticket_distinct_id,
+            channel_source=channel_source,
+            identity_verified=identity_verified,
+        )
+        identity = {"identity_distinct_id": self.distinct_id, "identity_hash": self.identity_hash}
+
+        list_response = self.client.get("/api/conversations/v1/widget/tickets", identity, **self._get_headers())
+        messages_response = self.client.get(
+            f"/api/conversations/v1/widget/messages/{ticket.id}", identity, **self._get_headers()
+        )
+        read_response = self.client.post(
+            f"/api/conversations/v1/widget/messages/{ticket.id}/read", identity, **self._get_headers()
+        )
+        reply_response = self.client.post(
+            "/api/conversations/v1/widget/message",
+            {**identity, "message": "Hello", "ticket_id": str(ticket.id)},
+            **self._get_headers(),
+        )
+
+        self.assertEqual(list_response.status_code, status.HTTP_200_OK)
+        self.assertEqual(list_response.json()["count"], 0)
+        self.assertEqual(messages_response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(read_response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(reply_response.status_code, status.HTTP_403_FORBIDDEN)
+        ticket.refresh_from_db()
+        self.assertEqual(ticket.distinct_id, ticket_distinct_id)
+
+    @parameterized.expand(
+        [
+            ("anonymous_ticket_is_claimed", False, True),
+            ("verified_ticket_is_not_claimed", True, False),
+        ]
+    )
+    def test_verified_viewer_claims_tickets_from_their_anonymous_session(
+        self, _name, ticket_identity_verified, expect_access
+    ):
+        anonymous_session_id = str(uuid.uuid4())
+        ticket = Ticket.objects.create_with_number(
+            team=self.team,
+            widget_session_id=anonymous_session_id,
+            distinct_id="anonymous-browser-id",
+            channel_source=Channel.WIDGET,
+            identity_verified=ticket_identity_verified,
+        )
+        identity = {
+            "identity_distinct_id": self.distinct_id,
+            "identity_hash": self.identity_hash,
+            "widget_session_id": anonymous_session_id,
+        }
+
+        list_response = self.client.get("/api/conversations/v1/widget/tickets", identity, **self._get_headers())
+        messages_response = self.client.get(
+            f"/api/conversations/v1/widget/messages/{ticket.id}", identity, **self._get_headers()
+        )
+        reply_response = self.client.post(
+            "/api/conversations/v1/widget/message",
+            {**identity, "message": "Hello", "ticket_id": str(ticket.id)},
+            **self._get_headers(),
+        )
+
+        ticket.refresh_from_db()
+        if expect_access:
+            self.assertEqual(list_response.json()["count"], 1)
+            self.assertEqual(messages_response.status_code, status.HTTP_200_OK)
+            self.assertEqual(reply_response.status_code, status.HTTP_200_OK)
+            self.assertEqual(ticket.distinct_id, self.distinct_id)
+            self.assertTrue(ticket.identity_verified)
+        else:
+            self.assertEqual(list_response.json()["count"], 0)
+            self.assertEqual(messages_response.status_code, status.HTTP_403_FORBIDDEN)
+            self.assertEqual(reply_response.status_code, status.HTTP_403_FORBIDDEN)
+            self.assertEqual(ticket.distinct_id, "anonymous-browser-id")
 
 
 class TestWidgetAuthSerializer(SimpleTestCase):

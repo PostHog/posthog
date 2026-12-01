@@ -469,7 +469,7 @@ def _build_ticket(
     requester = participants.requester
     requester_email = requester.email if "@" in requester.email else ""
     # Intercom leads type their own email unverified, so the email must never become the widget
-    # access identity: the widget grants a ticket to any viewer whose distinct_ids contain the
+    # access identity: the widget grants a ticket to a viewer whose verified distinct_id equals the
     # ticket's distinct_id, and many apps identify users by email. A namespaced id can't match a
     # real distinct_id. The email still drives display and replies, and restore-by-email proves
     # inbox ownership before granting access.
