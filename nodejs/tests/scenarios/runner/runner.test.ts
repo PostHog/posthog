@@ -1359,12 +1359,12 @@ describe('runner through seed, drive and judge', () => {
     afterEach(async () => {
         jest.restoreAllMocks()
         jest.useRealTimers()
+        const stopping = roles
+        roles = undefined
         try {
-            await cleanUp()
-        } finally {
-            const stopping = roles
-            roles = undefined
             await stopping?.stop()
+        } finally {
+            await cleanUp()
         }
     })
 
