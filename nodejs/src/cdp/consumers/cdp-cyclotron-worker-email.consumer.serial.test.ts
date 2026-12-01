@@ -406,19 +406,20 @@ describe('CdpCyclotronWorkerEmail on Cyclotron Postgres', () => {
         async (_name, stepAfterEmail, subjects) => {
             hogFlow = await insertEmailFlow(undefined, stepAfterEmail)
             const [id] = await enqueue(workflowRun())
-            const claimsAtEachSend: string[] = []
+            const sends: { subject: string | undefined; claim: string }[] = []
             const transport = sesTransportFor(ses)
             const send = transport.send.bind(transport)
-            transport.send = async (email) => {
+            transport.send = async (request) => {
                 const { rows } = await db.query('SELECT lock_id FROM cyclotron_jobs WHERE id = $1', [id])
-                claimsAtEachSend.push(rows[0].lock_id)
-                return send(email)
+                sends.push({ subject: request.email.Content?.Simple?.Subject?.Data, claim: rows[0].lock_id })
+                return send(request)
             }
             await startWorker(null, transport)
 
             expect(await ended(id)).toBe('completed')
+            expect(sends.map(({ subject }) => subject)).toEqual(subjects)
+            expect(new Set(sends.map(({ claim }) => claim)).size).toBe(subjects.length)
             expect(ses.sent.map((email) => email.subject)).toEqual(subjects)
-            expect(new Set(claimsAtEachSend).size).toBe(subjects.length)
             const { rows } = await db.query('SELECT transition_count FROM cyclotron_jobs WHERE id = $1', [id])
             expect(rows[0].transition_count).toBe(subjects.length * 2)
         }
@@ -451,16 +452,19 @@ describe('CdpCyclotronWorkerEmail on Cyclotron Postgres', () => {
             maxTouchCount: 2,
             stallBackoffBaseMs: 0,
         })
-        await waitForExpect(async () => {
-            await janitor.runOnce()
-            const { rows } = await db.query('SELECT status FROM cyclotron_jobs WHERE id = $1', [id])
-            expect(rows[0].status).toBe('available')
-        })
-        await janitor.stop()
-        await startWorker(null)
+        try {
+            await waitForExpect(async () => {
+                await janitor.runOnce()
+                const { rows } = await db.query('SELECT status FROM cyclotron_jobs WHERE id = $1', [id])
+                expect(rows[0].status).toBe('available')
+            })
+            await startWorker(null)
 
-        expect(await ended(id)).toBe('completed')
-        workerDies(new Error('the worker died mid-send'))
+            expect(await ended(id)).toBe('completed')
+        } finally {
+            workerDies(new Error('the worker died mid-send'))
+            await janitor.stop()
+        }
         expect(ses.sent.map((email) => email.subject)).toEqual(['Your invoice', 'Your receipt'])
     })
 
