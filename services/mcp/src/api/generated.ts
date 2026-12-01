@@ -111363,7 +111363,7 @@ export namespace Schemas {
     }
 
     /**
-     * SQL variable values by variable ID, as `/query` takes in `variables_override`.
+     * Dashboard variables by name, as `{name: {values: [...], all?: true}}`. PromQL fills in `$name`, SQL reads `{variables.name}` as a value, and a query node sets each SQL variable it declares with that `code_name`. Entries keyed by SQL variable ID, as `/query` takes in `variables_override`, pass through as they are.
      * @nullable
      */
     export type QueryBatchQueryVariables = { [key: string]: unknown } | null;
@@ -111435,7 +111435,7 @@ export namespace Schemas {
       /** The panel's time range. Relative expressions keep the cache key the same across reloads. Left out, a query node runs over its own saved range, SQL has no date filter, and PromQL or LogQL covers the last hour. */
       time?: QueryBatchTime | null;
       /**
-         * SQL variable values by variable ID, as `/query` takes in `variables_override`.
+         * Dashboard variables by name, as `{name: {values: [...], all?: true}}`. PromQL fills in `$name`, SQL reads `{variables.name}` as a value, and a query node sets each SQL variable it declares with that `code_name`. Entries keyed by SQL variable ID, as `/query` takes in `variables_override`, pass through as they are.
          * @nullable
          */
       variables?: QueryBatchQueryVariables;
