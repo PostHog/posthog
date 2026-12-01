@@ -45,31 +45,6 @@ def state_before_migration(migration: Any) -> Optional[ProjectState]:
         return None
 
 
-class VolatileFunctionDetector:
-    """Detects volatile functions in field defaults that cause table rewrites."""
-
-    VOLATILE_PATTERNS = [
-        "uuid",
-        "random",
-        "now",  # datetime.now() is volatile (different from SQL NOW())
-        "today",
-        "time",
-    ]
-
-    @classmethod
-    def is_volatile(cls, name: str) -> bool:
-        """Check if a function name indicates a volatile function."""
-        name_lower = name.lower()
-        return any(pattern in name_lower for pattern in cls.VOLATILE_PATTERNS)
-
-    @classmethod
-    def is_stable(cls, name: str) -> bool:
-        """Check if a function name indicates a stable function (SQL stable functions)."""
-        # These are PostgreSQL stable functions that don't cause rewrites
-        stable_functions = ["current_timestamp", "current_date", "current_time"]
-        return name.lower() in stable_functions
-
-
 # The dollar quote must follow AS in the same statement, so a single-quoted body cannot match through to a later $$ block.
 _FUNCTION_BODY = re.compile(
     r"\bCREATE\s+(?:OR\s+REPLACE\s+)?(?:FUNCTION|PROCEDURE)\b[^;]*?\bAS\s+(\$\w*\$).*?\1",

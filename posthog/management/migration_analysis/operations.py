@@ -10,7 +10,6 @@ from posthog.management.migration_analysis.alter_field_sql import AlterFieldSql
 from posthog.management.migration_analysis.live_catalog import LiveColumnDependents
 from posthog.management.migration_analysis.models import OperationRisk
 from posthog.management.migration_analysis.utils import (
-    VolatileFunctionDetector,
     check_drop_properly_staged,
     sql_run_at_migration_time,
     state_before_migration,
@@ -20,9 +19,6 @@ from posthog.management.migration_analysis.utils import (
 SAFE_MIGRATIONS_DOCS_URL = (
     "https://github.com/PostHog/posthog/blob/master/docs/published/handbook/engineering/safe-django-migrations.md"
 )
-
-# Callables that return an empty or zero value, so one call stands for every row.
-_CONSTANT_CALLABLE_DEFAULTS = (list, dict, set, tuple, frozenset, str, int, float, bool)
 
 
 def is_unmanaged_model(op, migration, unapplied_migrations=None) -> bool:
@@ -136,9 +132,9 @@ class AddFieldAnalyzer(OperationAnalyzer):
             return self._risk_indexed_with_default(op)
 
         if field.has_db_default():
-            return self._risk_constant_default(op)
+            return self._risk_constant_db_default(op)
 
-        return self._analyze_not_null_with_default(op, field)
+        return self._risk_python_only_default(op, field)
 
     def _analyze_nullable_field(self, op) -> OperationRisk:
         """Nullable fields require brief lock but no table rewrite."""
@@ -208,53 +204,28 @@ While the lock request waits behind running queries, every new query on the tabl
 [See the migration safety guide]({SAFE_MIGRATIONS_DOCS_URL}#adding-not-null-columns)""",
         )
 
-    def _analyze_not_null_with_default(self, op, field) -> OperationRisk:
-        """Analyze NOT NULL field with default value."""
-        if not callable(field.default):
-            return self._risk_constant_default(op)
-
-        return self._analyze_callable_default(op, field)
-
-    def _risk_constant_default(self, op) -> OperationRisk:
-        """Constant defaults are safe in PostgreSQL 11+."""
+    def _risk_constant_db_default(self, op) -> OperationRisk:
+        """A constant db_default stays on the column, and Postgres 11+ stores it without a rewrite."""
         return OperationRisk(
             type=self.operation_type,
             score=1,
-            reason="Adding NOT NULL field with constant default (safe in PG11+)",
+            reason="Adding NOT NULL field with constant db_default (safe in PG11+)",
             details={"model": op.model_name, "field": op.name},
         )
 
-    def _analyze_callable_default(self, op, field) -> OperationRisk:
-        """Analyze callable defaults (functions).
-
-        Django calls the function once (effective_default), adds the column with that value as a
-        constant DEFAULT, and then drops the default. Postgres 11+ stores the constant without a
-        rewrite, so the risk is not the lock: it is that every existing row gets the same value.
-        """
-        default_name = getattr(field.default, "__name__", str(field.default))
-        details = {"model": op.model_name, "field": op.name, "default": default_name}
-
-        if field.default in _CONSTANT_CALLABLE_DEFAULTS:
-            return self._risk_constant_default(op)
-
-        if VolatileFunctionDetector.is_volatile(default_name):
-            return OperationRisk(
-                type=self.operation_type,
-                score=2,
-                reason=f"Adding NOT NULL field with volatile default ({default_name}): every existing row gets the same value",
-                details=details,
-                guidance=f"""Django calls `{default_name}()` once, so every existing row gets the same value (one uuid, or the time the migration ran). New rows get their own value. The table is not rewritten.
-
-If existing rows need their own values, add the column as nullable, backfill it, then add NOT NULL.
-
-[See the migration safety guide]({SAFE_MIGRATIONS_DOCS_URL}#adding-not-null-columns)""",
-            )
-
+    def _risk_python_only_default(self, op, field) -> OperationRisk:
+        """Django adds the column with the Python default as its DEFAULT, then drops that DEFAULT."""
+        default_name = getattr(field.default, "__name__", repr(field.default))
         return OperationRisk(
             type=self.operation_type,
-            score=2,
-            reason=f"Adding NOT NULL field with callable default ({default_name}): every existing row gets the value of one call",
-            details=details,
+            score=3,
+            reason="Adding NOT NULL field with a Python-only default: inserts from pods on the old release fail",
+            details={"model": op.model_name, "field": op.name, "default": default_name},
+            guidance=f"""Django sets `default=` only for the ADD COLUMN, then drops the column default. Pods still on the old release leave the new column out of their INSERTs, Postgres fills it with NULL, and the NOT NULL constraint rejects the row until the deploy finishes.
+
+Add a constant `db_default=` beside `default=`, so the column keeps its default. A callable such as `uuid4` or `timezone.now` has no constant form: add the column as nullable, backfill it, then add NOT NULL.
+
+[See the migration safety guide]({SAFE_MIGRATIONS_DOCS_URL}#adding-not-null-columns)""",
         )
 
 

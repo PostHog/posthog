@@ -132,9 +132,9 @@ class TestAddFieldOperations:
 
         risk = self.analyzer.analyze_operation(op)
 
-        # blank=True is just form validation, so this needs a default to be safe
-        assert risk.score == 1
-        assert risk.level == RiskLevel.SAFE
+        # blank=True is just form validation, so the column is still NOT NULL with a Python-only default
+        assert risk.score == 3
+        assert risk.level == RiskLevel.NEEDS_REVIEW
 
     def test_add_not_null_with_default(self):
         field: models.Field = models.CharField(max_length=100, default="test", null=False, blank=False)
@@ -147,9 +147,9 @@ class TestAddFieldOperations:
 
         risk = self.analyzer.analyze_operation(op)
 
-        assert risk.score == 1
-        assert "constant" in risk.reason.lower()
-        assert risk.level == RiskLevel.SAFE
+        assert risk.score == 3
+        assert "old release" in risk.reason
+        assert risk.level == RiskLevel.NEEDS_REVIEW
 
     def test_add_not_null_without_default(self):
         """Test NOT NULL field without default - Django doesn't set default, it's NOT_PROVIDED by default."""
@@ -173,11 +173,13 @@ class TestAddFieldOperations:
 
     @parameterized.expand(
         [
-            ("list_default", models.JSONField(default=list), 1),
-            ("dict_default", models.JSONField(default=dict), 1),
-            ("custom_callable_default", models.JSONField(default=_custom_default), 2),
-            ("volatile_uuid_default", models.UUIDField(default=uuid.uuid4), 2),
-            ("volatile_now_default", models.DateTimeField(default=timezone.now), 2),
+            ("list_default", models.JSONField(default=list), 3),
+            ("dict_default", models.JSONField(default=dict), 3),
+            ("custom_callable_default", models.JSONField(default=_custom_default), 3),
+            ("volatile_uuid_default", models.UUIDField(default=uuid.uuid4), 3),
+            ("volatile_now_default", models.DateTimeField(default=timezone.now), 3),
+            ("constant_default", models.BooleanField(default=False), 3),
+            ("constant_db_default_beside_python_default", models.BooleanField(default=False, db_default=False), 1),
             ("unique_volatile_default", models.UUIDField(default=uuid.uuid4, unique=True), 5),
             ("unique_dict_default", models.JSONField(default=dict, unique=True), 5),
             ("unique_constant_default", models.CharField(max_length=10, default="x", unique=True), 5),
