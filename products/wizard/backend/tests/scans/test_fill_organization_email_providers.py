@@ -75,7 +75,7 @@ def test_sends_the_stored_email_providers_of_each_organization(
         patch.object(posthoganalytics, "disabled", False),
         patch.object(FakeClient, "sent", {}),
         patch.object(FakeClient, "failing_from", failing_from),
-        patch(f"products.wizard.backend.management.commands.{COMMAND}.BATCH_SIZE", 1),
+        patch("products.wizard.backend.logic.scans.ORGANIZATION_ID_BATCH_SIZE", 1),
     ):
         if error:
             with pytest.raises(CommandError, match=error):

@@ -8,12 +8,13 @@ dataclasses. Never return ORM instances or import DRF.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Collection
+from collections.abc import AsyncIterator, Collection, Iterator
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any
 from uuid import UUID
 
+import posthoganalytics
 from redis.asyncio.client import PubSub
 
 from posthog.paging import Page, PageRequest
@@ -74,6 +75,24 @@ def list_detected_warehouse_sources(
 ) -> tuple[WizardDetectedWarehouseSource, ...]:
     """Warehouse sources the latest wizard scans of the team's workspaces still find, most recently seen first."""
     return scans.list_detected_warehouse_sources(team_id, seen_since=seen_since)
+
+
+def organization_ids_with_email_providers(
+    *, limit: int | None = None, organization_id: UUID | None = None
+) -> Iterator[list[str]]:
+    """Batches of organization ids, in id order, whose scans found an email provider. Read from the replica."""
+    return scans.organization_ids_with_email_providers(limit=limit, organization_id=organization_id)
+
+
+def organization_email_providers(organization_id: str) -> list[str]:
+    return scans.organization_email_providers(organization_id)
+
+
+def send_organization_email_providers(
+    organization_id: str, providers: list[str], *, client: posthoganalytics.Client | None = None
+) -> str | None:
+    """Sets the `email_providers` organization property, as a scan does. Returns None when the event was not queued."""
+    return scans.send_organization_email_providers(organization_id, providers, client=client)
 
 
 TOOL_CATALOG_DESTINATION_CHOICES: list[tuple[str, str]] = CATALOG_DESTINATION_CHOICES

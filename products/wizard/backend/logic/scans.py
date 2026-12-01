@@ -1,6 +1,8 @@
-from collections.abc import Collection
+from collections.abc import Collection, Iterator
 from datetime import datetime
+from uuid import UUID
 
+from django.conf import settings
 from django.db import connection, transaction
 
 import posthoganalytics
@@ -258,6 +260,35 @@ def send_organization_email_providers(
     return (client or posthoganalytics).group_identify(
         "organization", organization_id, properties={"email_providers": providers}
     )
+
+
+ORGANIZATION_ID_BATCH_SIZE = 100
+
+
+def organization_ids_with_email_providers(
+    *, limit: int | None = None, organization_id: UUID | None = None
+) -> Iterator[list[str]]:
+    rows = (
+        WizardDetectedTool.objects.unscoped()
+        .using("replica" if "replica" in settings.DATABASES else "default")
+        .filter(kind__in=kinds_alternative_to(ProductKey.WORKFLOWS))
+    )
+    if organization_id:
+        rows = rows.filter(team__organization_id=organization_id)
+    remaining = limit
+    last: UUID | None = None
+    while remaining is None or remaining > 0:
+        page = rows.filter(team__organization_id__gt=last) if last else rows
+        size = ORGANIZATION_ID_BATCH_SIZE if remaining is None else min(ORGANIZATION_ID_BATCH_SIZE, remaining)
+        ids = list(
+            page.order_by("team__organization_id").values_list("team__organization_id", flat=True).distinct()[:size]
+        )
+        if not ids:
+            return
+        yield [str(row_id) for row_id in ids]
+        last = ids[-1]
+        if remaining is not None:
+            remaining -= len(ids)
 
 
 def organization_has_detected_tool(*, organization_id: str, kinds: Collection[str]) -> bool:

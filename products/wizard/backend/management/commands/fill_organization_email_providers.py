@@ -10,23 +10,20 @@ Usage:
 
 from argparse import ArgumentParser
 from collections import Counter
-from collections.abc import Iterator
 from typing import Any
 from uuid import UUID
 
-from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 
 import posthoganalytics
 
 from posthog.ph_client import self_hosted_capture_reaches_posthog
-from posthog.schema_enums import ProductKey
 
-from products.wizard.backend.logic.scans import organization_email_providers, send_organization_email_providers
-from products.wizard.backend.models import WizardDetectedTool
-from products.wizard.backend.tool_catalog.catalog import kinds_alternative_to
-
-BATCH_SIZE = 100
+from products.wizard.backend.facade.api import (
+    organization_email_providers,
+    organization_ids_with_email_providers,
+    send_organization_email_providers,
+)
 
 
 class Command(BaseCommand):
@@ -47,7 +44,7 @@ class Command(BaseCommand):
         organizations = 0
         organizations_per_provider: Counter[str] = Counter()
         try:
-            for batch in self._batches(limit, options["organization_id"]):
+            for batch in organization_ids_with_email_providers(limit=limit, organization_id=options["organization_id"]):
                 for organization_id in batch:
                     providers = organization_email_providers(organization_id)
                     if not providers:
@@ -89,27 +86,3 @@ class Command(BaseCommand):
             super_properties=posthoganalytics.super_properties,
             on_error=lambda error, _batch: errors.append(error),
         )
-
-    @staticmethod
-    def _batches(limit: int | None, only_organization_id: UUID | None) -> Iterator[list[str]]:
-        rows = (
-            WizardDetectedTool.objects.unscoped()
-            .using("replica" if "replica" in settings.DATABASES else "default")
-            .filter(kind__in=kinds_alternative_to(ProductKey.WORKFLOWS))
-        )
-        if only_organization_id:
-            rows = rows.filter(team__organization_id=only_organization_id)
-        remaining = limit
-        last: UUID | None = None
-        while remaining is None or remaining > 0:
-            page = rows.filter(team__organization_id__gt=last) if last else rows
-            size = BATCH_SIZE if remaining is None else min(BATCH_SIZE, remaining)
-            ids = list(
-                page.order_by("team__organization_id").values_list("team__organization_id", flat=True).distinct()[:size]
-            )
-            if not ids:
-                return
-            yield [str(organization_id) for organization_id in ids]
-            last = ids[-1]
-            if remaining is not None:
-                remaining -= len(ids)
