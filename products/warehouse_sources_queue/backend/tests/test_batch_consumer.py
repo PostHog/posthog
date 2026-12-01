@@ -38,19 +38,19 @@ def test_transient_queue_db_error_includes_connection_refused() -> None:
 
 
 def test_is_read_only_transaction_error_matches_only_that_sqlstate() -> None:
-    # ReadOnlySqlTransaction (SQLSTATE 25006) is a DatabaseError, not an OperationalError --
-    # a lookalike OperationalError (e.g. a real connection failure) must not be misclassified.
-    assert _is_read_only_transaction_error(psycopg.errors.ReadOnlySqlTransaction("cannot execute SELECT")) is True
-    assert _is_read_only_transaction_error(psycopg.OperationalError("cannot execute SELECT")) is False
+    # SQLSTATE 25006: a managed-Postgres failover demotes the old primary to read-only
+    # before the pooler cuts clients over, so a write arrives on a live, otherwise-healthy
+    # connection and is rejected rather than dropped.
+    assert _is_read_only_transaction_error(psycopg.errors.ReadOnlySqlTransaction("cannot execute DELETE")) is True
+    # A connection-level failure must not be misclassified as the failover shape.
+    assert _is_read_only_transaction_error(psycopg.OperationalError("connection reset by peer")) is False
 
 
 def test_transient_queue_db_error_includes_read_only_transaction() -> None:
-    # Reproduces the reported issue: a managed-Postgres failover promotes the new primary
-    # before it fully exits recovery, so the claim query's locking SELECT is refused with
-    # ReadOnlySqlTransaction even though the connection itself succeeded. _with_queue_conn
-    # gates its retry on this function, and _report_queue_failure gates whether the error
-    # reaches error tracking on it -- unclassified, this error skips the retry and (before
-    # the run() loop also learned to catch non-OperationalError queue errors) crashed the
-    # whole consumer instead of redialing onto the now-writable primary.
-    error = psycopg.errors.ReadOnlySqlTransaction("cannot execute SELECT in a read-only transaction")
+    # Reproduces the reported issue: a queue-DB failover leaves the socket open but
+    # read-only for a brief window, and both the claim upsert in get_unprocessed_and_lock
+    # and the lease DELETE in release_all_owned hit it. Neither is an OperationalError, so
+    # without this the error isn't retried and the consumer crashes instead of redialing
+    # once the failover resolves.
+    error = psycopg.errors.ReadOnlySqlTransaction("cannot execute DELETE in a read-only transaction")
     assert _is_transient_queue_db_error(error) is True
