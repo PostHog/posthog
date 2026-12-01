@@ -120,20 +120,26 @@ def repository_discovery_scope(
     monitoring = monitoring_repository_sources(team_id, signals)
     if monitoring:
         sources.update(monitoring.repositories)
+    research_sources = sorted(sources) or list_team_connected_repositories(team_id)
+    public = filter_repository_candidates_for_sources(team_id, research_sources, (), team_only=True, public_only=True)
     return RepositoryDiscoveryScope(
         source_repositories=sorted(sources),
-        require_private_destination=bool(monitoring and monitoring.require_private_destination),
+        require_private_destination=bool(monitoring and monitoring.require_private_destination)
+        or bool(set(research_sources) - set(public)),
     )
 
 
 def discovery_candidates(team_id: int, scope: RepositoryDiscoveryScope) -> list[str]:
-    return filter_repository_candidates_for_sources(
+    eligible = filter_repository_candidates_for_sources(
         team_id,
         list_team_connected_repositories(team_id),
         scope.source_repositories,
         scope.require_private_destination,
         team_only=True,
     )
+    # GitHub caps a scoped installation token at 500 names. Keep the report's own sources in the grant first.
+    sources = set(scope.source_repositories)
+    return sorted(eligible, key=lambda repo: repo not in sources)[:500]
 
 
 async def select_repository_for_team(
@@ -222,7 +228,9 @@ async def select_repository_for_team(
         # No picker fallback — collapse operational failure into a null result.
         logger.warning("repo selection unavailable: %s", exc.reason)
         return RepoSelectionResult(repository=None, reason=exc.reason)
-    except (ValueError, SandboxRunFailed):
+    except (ValueError, SandboxRunFailed) as exc:
+        if candidates is not None and isinstance(exc, SandboxRunFailed) and exc.transient:
+            raise
         logger.exception("repo selection agent failed", extra={"team_id": team_id, "report_id": signal_report_id})
         return RepoSelectionResult(
             repository=None,
