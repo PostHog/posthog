@@ -224,8 +224,13 @@ func (s Status) IsStandby() bool {
 	return s == StatusStandby
 }
 
+// IsRunning reports whether the process has a child that is starting or running.
+// A process that waits on its dependencies shows as pending but has no child, so
+// a manual start can still reach it.
 func (p *Process) IsRunning() bool {
-	return p.Status().IsRunning()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.status.IsRunning() && !p.awaitingDeps
 }
 
 func (p *Process) SetMetricsEnabled(on bool) {
