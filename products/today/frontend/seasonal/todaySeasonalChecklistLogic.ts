@@ -12,6 +12,7 @@ import {
     reducers,
     selectors,
 } from 'kea'
+import { router } from 'kea-router'
 import posthog from 'posthog-js'
 
 import { toast } from '@posthog/quill'
