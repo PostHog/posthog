@@ -18,6 +18,7 @@ on:
         paths:
             - 'products/desktop/**'
             - 'packages/agent/**'
+            - 'products/canvas/packages/canvas_builder/**'
             - '.github/workflows/desktop-typecheck.yml'
 
 concurrency:

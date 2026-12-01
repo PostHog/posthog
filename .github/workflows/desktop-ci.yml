@@ -100,7 +100,7 @@ jobs:
                         - "!products/desktop/.env.example"
                       agent:
                         - "packages/agent/**"
-                      # Desktop canvas tests import the artifact runtime and read the SDK from here.
+                      # Desktop typecheck and canvas tests import the artifact runtime and read the SDK from here.
                       canvas_builder:
                         - "products/canvas/packages/canvas_builder/**"
                       packages:
