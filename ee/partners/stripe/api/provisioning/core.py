@@ -293,8 +293,10 @@ def handle_existing_user(
 
     The refusals run before team resolution because resolving a team can create a project.
     """
-    if kyc_email_verified is False:
-        capture_provisioning_event("account_request", "email_not_verified", region=region, kyc_email_verified=False)
+    if kyc_email_verified is not True:
+        capture_provisioning_event(
+            "account_request", "email_not_verified", region=region, kyc_email_verified=kyc_email_verified
+        )
         raise SpecError("requires_kyc", EMAIL_NOT_VERIFIED_MESSAGE, request_id=request_id, status=403)
     if not user.is_active:
         capture_provisioning_event(

@@ -78,7 +78,7 @@ class TestAccountRequests(StripeProvisioningTestBase):
         assert welcome.delay.call_args[0][2] == "Stripe"
 
     def test_only_the_organization_created_for_a_new_user_is_recorded_as_stripe_created(self):
-        self._post_signed(URL, data=_account_request(self.user.email))
+        self._post_signed(URL, data=_account_request(self.user.email, kyc={"verified_fields": ["email"]}))
         self._post_signed(URL, data=_account_request("brand-new@example.com"))
 
         new_organization = User.objects.get(email="brand-new@example.com").organization
@@ -113,20 +113,14 @@ class TestAccountRequests(StripeProvisioningTestBase):
         assert not User.objects.filter(email="brand-new@example.com").exists()
         assert Organization.objects.count() == organization_count
 
-    @parameterized.expand(
-        [
-            ("without_kyc", {}, None),
-            ("with_verified_email", {"kyc": {"verified_fields": ["name", "email"]}}, True),
-        ]
-    )
-    def test_existing_user_gets_silent_code_for_requested_team(
-        self, _name: str, kyc_fields: dict[str, Any], kyc_email_verified: bool | None
-    ) -> None:
+    def test_existing_user_gets_silent_code_for_requested_team(self) -> None:
         with patch(CAPTURE) as capture:
             res = self._post_signed(
                 URL,
                 data=_account_request(
-                    self.user.email, configuration={"region": "US", "team_id": self.team.id}, **kyc_fields
+                    self.user.email,
+                    configuration={"region": "US", "team_id": self.team.id},
+                    kyc={"verified_fields": ["name", "email"]},
                 ),
             )
         assert res.status_code == 200
@@ -136,11 +130,20 @@ class TestAccountRequests(StripeProvisioningTestBase):
         assert code_data["user_id"] == self.user.id
         assert code_data["team_id"] == self.team.id
         assert [(event["outcome"], event["kyc_email_verified"]) for event in _account_request_events(capture)] == [
-            ("existing_user", kyc_email_verified)
+            ("existing_user", True)
         ]
 
     @parameterized.expand(
         [
+            (
+                "without_kyc",
+                None,
+                True,
+                False,
+                "requires_kyc",
+                EMAIL_NOT_VERIFIED_MESSAGE,
+                ["email_not_verified"],
+            ),
             (
                 "kyc_without_email",
                 {"verified_fields": ["name", "phone"]},
@@ -300,7 +303,7 @@ class TestAccountRequests(StripeProvisioningTestBase):
         res = self._post_signed(
             URL,
             data=_account_request(
-                self.user.email,
+                "brand-new@example.com",
                 id=None,
                 scopes=None,
                 confirmation_secret=None,
