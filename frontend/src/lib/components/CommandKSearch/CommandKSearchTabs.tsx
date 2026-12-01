@@ -46,7 +46,10 @@ export function CommandKSearchTabs(): JSX.Element | null {
             className="min-w-0"
             data-attr="command-k-tabs"
         >
-            <div ref={listRef} className="overflow-x-auto px-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            <div
+                ref={listRef}
+                className="overflow-x-auto ps-0.5 pe-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            >
                 <TabsList variant="line" aria-label="Search in">
                     {tabs.map((tab) => {
                         const count = tabItemCounts?.[tab]
