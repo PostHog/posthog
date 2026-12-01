@@ -2115,6 +2115,8 @@ class LinkedExperiment:
     id: int
     name: str
     is_running: bool
+    # The rule this experiment runs on, when its flag has rules
+    feature_flag_rule_id: str | None = None
 
 
 @frozen
