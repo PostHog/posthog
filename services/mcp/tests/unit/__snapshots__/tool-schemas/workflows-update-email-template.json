@@ -219,7 +219,7 @@
             "type": "string"
         },
         "sensitive": {
-            "description": "For emails that carry login codes, reset links or other secrets. PostHog keeps no copy of each sent email's body or filled-in subject, turns click tracking off by default, and records only the site address when click tracking is on. Can change at any time.",
+            "description": "For emails that carry login codes, reset links or other secrets. PostHog keeps no copy of each sent email's body or filled-in subject, turns click tracking off by default, and records only the site address when click tracking is on. With click tracking on, a link without a query also gets the workflow run tag, so its clicks can count as sessions. A link with a query keeps its address as written. Can change at any time.",
             "type": "boolean"
         },
         "tags": {
