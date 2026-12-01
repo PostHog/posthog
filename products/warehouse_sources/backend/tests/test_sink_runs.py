@@ -25,6 +25,7 @@ from products.warehouse_sources.backend.sink_runs import (
     complete_sink_run,
     create_sink_runs,
     fail_sink_run,
+    reopen_sink_runs,
     run_sinks_for_job,
     save_post_load_result,
     saved_post_load_result,
@@ -243,6 +244,25 @@ class TestSinkRuns(BaseTest):
         assert self._statuses()["postgres"][0] == Status.CANCELLED
 
         assert self._complete(sinks["postgres"].sink_id) == "all_done"
+
+    def test_a_fresh_attempt_does_not_count_an_earlier_attempts_completed_sink(self) -> None:
+        self._create()
+        sinks = self._sinks()
+        self._complete(sinks["warehouse"].sink_id)
+
+        reopen_sink_runs(job_id=str(self.job.id), team_id=self.team.pk)
+
+        assert self._complete(sinks["postgres"].sink_id) == "waiting"
+        assert self._complete(sinks["warehouse"].sink_id) == "all_done"
+
+    def test_reopen_leaves_the_sinks_of_a_closed_job_alone(self) -> None:
+        self._create()
+        self._complete(None)
+        self._set_job(status=ExternalDataJob.Status.COMPLETED)
+
+        reopen_sink_runs(job_id=str(self.job.id), team_id=self.team.pk)
+
+        assert {status for status, _ in self._statuses().values()} == {Status.COMPLETED}
 
     def test_close_completed_job_writes_rows_once(self) -> None:
         self._create()

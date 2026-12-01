@@ -176,6 +176,23 @@ def complete_sink_run(*, job_id: str, team_id: int, sink_id: str | None) -> Sink
     return "all_done"
 
 
+def reopen_sink_runs(*, job_id: str, team_id: int) -> None:
+    """Set the completed sink runs of a running job back to running.
+
+    For an attempt that extracts from the start: it sends every sink a new last batch, so a sink
+    an earlier attempt completed must not count as done for this one.
+    """
+    ExternalDataSinkRun.objects.for_team(team_id, canonical=True).filter(
+        job_id=job_id, job__status=ExternalDataJob.Status.RUNNING, status=ExternalDataSinkRun.Status.COMPLETED
+    ).update(
+        status=ExternalDataSinkRun.Status.RUNNING,
+        finished_at=None,
+        queryable_folder=None,
+        table_size_written=None,
+        updated_at=timezone.now(),
+    )
+
+
 def close_sink_runs(*, job_id: str, team_id: int, job_status: str, rows_synced: int) -> None:
     """Close the sink runs of a job that reached a final status.
 

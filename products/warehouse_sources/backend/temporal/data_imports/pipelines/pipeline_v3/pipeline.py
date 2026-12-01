@@ -30,7 +30,7 @@ from products.warehouse_sources.backend.models.external_data_schema import (
     update_sync_type_config_keys,
 )
 from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
-from products.warehouse_sources.backend.sink_runs import RunSink
+from products.warehouse_sources.backend.sink_runs import RunSink, reopen_sink_runs
 from products.warehouse_sources.backend.temporal.data_imports.cdc.load_resolution import SCD2_APPEND_MODE
 from products.warehouse_sources.backend.temporal.data_imports.import_attempt import (
     current_import_attempt,
@@ -904,6 +904,8 @@ class PipelineV3(Generic[ResumableData]):
             # rows below a watermark that a loaded prefix of this job moved stay counted.
             await reset_rows_synced_if_needed(self._job, should_resume, kept_rows_synced=self._kept_rows_synced)
             self._job_rows_synced_through_batch = self._job.rows_synced or 0
+            if self._run_sinks and not should_resume:
+                await database_sync_to_async_pool(reopen_sink_runs)(job_id=str(self._job.id), team_id=self._job.team_id)
 
             validate_incremental_sync(
                 self._is_incremental,
