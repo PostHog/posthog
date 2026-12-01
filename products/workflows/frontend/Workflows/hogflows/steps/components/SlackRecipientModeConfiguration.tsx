@@ -17,7 +17,6 @@ export function SlackRecipientModeConfiguration({
 }): JSX.Element | null {
     const { featureFlags } = useValues(featureFlagLogic)
 
-    // A step that already messages a team member keeps the switch, so it can go back to a channel with the flag off.
     if (!featureFlags[FEATURE_FLAGS.WORKFLOW_SLACK_DM_TEAM_MEMBER_ACTION] && mode !== 'team_member') {
         return null
     }

@@ -12,7 +12,6 @@ const TEMPLATE_ID_BY_MODE: Record<SlackRecipientMode, string> = {
     team_member: SLACK_TEAM_MEMBER_TEMPLATE_ID,
 }
 
-/** Which recipient a Slack step sends to, or null when the step is not a Slack step. */
 export function slackRecipientMode(templateId: string | undefined): SlackRecipientMode | null {
     if (templateId === SLACK_CHANNEL_TEMPLATE_ID) {
         return 'channel'

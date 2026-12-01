@@ -25,8 +25,6 @@ export function StepFunctionConfiguration({ node }: { node: StepFunctionNode }):
 
     const functionConfiguration = (
         <HogFlowFunctionConfiguration
-            // Remount per node and template: the input renderer snapshots its values on mount, so
-            // switching to another step, or a Slack step to another recipient mode, must remount it.
             key={`${node.id}:${templateId}`}
             templateId={templateId}
             inputs={inputs}
