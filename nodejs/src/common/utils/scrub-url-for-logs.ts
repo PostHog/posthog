@@ -56,7 +56,7 @@ const SECRET_SHAPES = new RegExp(
 )
 
 const BEARER_TOKEN = new RegExp(
-    String.raw`${START}[Bb][Ee][Aa][Rr][Ee][Rr](?:\s+|%20|\+)(${body('A-Za-z0-9._~+/=-')}+)`,
+    String.raw`${START}[Bb][Ee][Aa][Rr][Ee][Rr](?:\s+|%20|\+)(${body('A-Za-z0-9._~+/=_-')}+)`,
     'g'
 )
 
@@ -64,8 +64,8 @@ const looksLikeToken = (token: string): boolean => token.length >= 16 && /[0-9]/
 
 const redactSecretShapes = (text: string, isToken: (token: string) => boolean): string =>
     text
-        .replace(SECRET_SHAPES, REDACTED)
         .replace(BEARER_TOKEN, (match, token: string) => (isToken(token) ? REDACTED : match))
+        .replace(SECRET_SHAPES, REDACTED)
 
 const anyToken = (): boolean => true
 

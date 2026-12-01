@@ -49,6 +49,14 @@ const scrubLogValue = (value: unknown, depth: number): unknown => {
 const scrubLogValues = (values: Record<string, unknown>, depth = 2): Record<string, unknown> =>
     Object.fromEntries(Object.entries(values).map(([key, value]) => [key, scrubLogValue(value, depth)]))
 
+const scrubExtra = (extra: Record<string, unknown>): Record<string, unknown> => {
+    try {
+        return scrubLogValues(extra)
+    } catch {
+        return extra
+    }
+}
+
 export class Logger {
     private pino: ReturnType<typeof pino>
     private prefix: string
@@ -112,7 +120,7 @@ export class Logger {
         try {
             this.pino[level]({
                 ...activeTraceContext(),
-                ...(extra ? scrubLogValues(extra) : {}),
+                ...(extra ? scrubExtra(extra) : {}),
                 msg,
             })
         } catch (error) {

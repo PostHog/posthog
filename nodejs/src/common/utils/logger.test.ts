@@ -54,6 +54,15 @@ describe('Logger', () => {
         ])
     })
 
+    it('logs nested extra values that throw when read', () => {
+        const request = {
+            get broken(): string {
+                throw new Error('getter failed')
+            },
+        }
+        expect(() => logger.info('lookup failed', { request })).not.toThrow()
+    })
+
     it('should handle error values', () => {
         logger.info(new Error('error'))
         expect(jest.mocked(logger['pino'].info).mock.lastCall).toMatchInlineSnapshot(`
