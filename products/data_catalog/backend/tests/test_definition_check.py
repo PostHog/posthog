@@ -11,11 +11,13 @@ from parameterized import parameterized
 
 from posthog.schema import HogQLQueryResponse
 
+from posthog.hogql.constants import HogQLGlobalSettings
 from posthog.hogql.errors import QueryError, ResolutionError, TransientQueryError
 
 from posthog.clickhouse.client.limit import ConcurrencyLimitExceeded
 from posthog.clickhouse.workload import Workload
 from posthog.errors import wrap_clickhouse_query_error
+from posthog.exceptions import ClickHouseQueryMemoryLimitExceeded
 
 from products.data_catalog.backend.logic import definition_check
 from products.data_catalog.backend.logic.definition_check import (
@@ -40,8 +42,9 @@ class TestCheckOutcome(SimpleTestCase):
             (
                 "clickhouse_timeout",
                 wrap_clickhouse_query_error(ServerException("DB::Exception: invented", code=159)),
-                CheckOutcome.FAILED,
+                CheckOutcome.SLOW,
             ),
+            ("query_memory_limit", ClickHouseQueryMemoryLimitExceeded(), CheckOutcome.SLOW),
             (
                 "clickhouse_at_capacity",
                 wrap_clickhouse_query_error(ServerException("DB::Exception: invented", code=202)),
@@ -100,5 +103,9 @@ class TestCheckDefinitions(BaseTest):
         [sent] = runs
         assert "__masked_secret_1__" in sent["query"].to_hogql()
         assert (sent["query"].limit.value, sent["workload"], sent["team"]) == (10, Workload.OFFLINE, self.team)
-        assert (sent["settings"].max_execution_time, sent["settings"].timeout_overflow_mode) == (20, "throw")
+        # The check runs with the time limit of a person's metric run, not a shorter one of its own.
+        assert (sent["settings"].max_execution_time, sent["settings"].timeout_overflow_mode) == (
+            HogQLGlobalSettings().max_execution_time,
+            "throw",
+        )
         assert len(heartbeats) == 4
