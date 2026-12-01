@@ -3,10 +3,11 @@ import { type ReactNode, useMemo, useState } from 'react'
 import { type ChartTheme, type TimeInterval, type TooltipContext } from '@posthog/quill-charts'
 import { Button, ToggleGroup, ToggleGroupItem } from '@posthog/quill-primitives'
 
+import { type AiLab } from 'lib/components/BrandMark/aiLabShades'
 import { cn } from 'lib/utils/css-classes'
 import { formatPercentage, sum } from 'lib/utils/numbers'
 
-import { shadeColor } from '../colors'
+import { labShades, shadeColor } from '../colors'
 import { Card, CardState } from '../dashboard/Card'
 import { ChartSkeleton } from '../dashboard/ChartSkeleton'
 import { ChartTooltip } from '../dashboard/ChartTooltip'
@@ -62,6 +63,8 @@ export function ShareWidget({
     iconOf,
     brandColorOf,
     groupOf,
+    labOf,
+    overTimeSeriesOf,
     onSelect,
     onSelectOther,
     onSelectUnknown,
@@ -86,6 +89,10 @@ export function ShareWidget({
     brandColorOf?: (label: string) => string | undefined
     /** Groups named rows that share a color family, such as an AI lab, so they stack next to each other over time. */
     groupOf?: (label: string) => string | undefined
+    /** Builds the over-time series itself, such as folding each lab's tail into one series. They keep their order, and `brandColorOf` colors them. */
+    /** Spreads the shown rows of each AI lab over that lab's shades, darkest first, ahead of `brandColorOf`. */
+    labOf?: (label: string) => AiLab | undefined
+    overTimeSeriesOf?: (rows: BucketedFacetRow[], bucketKeys: string[]) => ShareSeries[]
     /** Makes each named row clickable. Receives the clicked label and every named label, in order. */
     onSelect?: (label: string, labels: string[]) => void
     /** Makes the server's own "Other" row clickable, such as for unrecognized harnesses. */
@@ -111,16 +118,6 @@ export function ShareWidget({
         }
     }, [rows, bucketKeys])
 
-    // Palette by rank; Unknown a lighter gray than Other so they differ when stacked.
-    const colorOf = useMemo(() => {
-        const byLabel = new Map(
-            named.map((s, index) => [s.label, brandColorOf?.(s.label) ?? theme.colors[index % theme.colors.length]])
-        )
-        const unknownColor = shadeColor(theme.axisColor, 40)
-        return (label: string): string | undefined =>
-            byLabel.get(label) ?? (label === UNKNOWN ? unknownColor : theme.axisColor)
-    }, [named, theme, brandColorOf])
-
     // Folding a single value into "Other" would only hide its name, so a list one past the cut shows whole.
     const topRows = named.length === TOP_ROWS + 1 ? named.length : TOP_ROWS
     const folded = useMemo<ShareSeries[]>(
@@ -130,6 +127,25 @@ export function ShareWidget({
         ],
         [rows, bucketKeys, topRows, unknown]
     )
+
+    // Palette by rank; Unknown a lighter gray than Other so they differ when stacked.
+    const colorOf = useMemo(() => {
+        const spread = labOf
+            ? labShades(
+                  folded.map((s) => s.label),
+                  labOf
+              )
+            : new Map<string, string>()
+        const byLabel = new Map(
+            named.map((s, index) => [
+                s.label,
+                spread.get(s.label) ?? brandColorOf?.(s.label) ?? theme.colors[index % theme.colors.length],
+            ])
+        )
+        const unknownColor = shadeColor(theme.axisColor, 40)
+        return (label: string): string | undefined =>
+            byLabel.get(label) ?? (label === UNKNOWN ? unknownColor : theme.axisColor)
+    }, [named, folded, theme, brandColorOf, labOf])
 
     // A long tail's "Other" bar can dwarf the top rows, so it stays out. Shares still count every call.
     const barSeries = expanded
@@ -165,15 +181,22 @@ export function ShareWidget({
     )
     const overTimeSeries = useMemo<ShareOverTimeSeries[]>(
         () =>
-            groupShareSeries(folded, (label) =>
-                label === OTHER || label === UNKNOWN ? undefined : groupOf?.(label)
-            ).map((s) => ({
-                key: s.label,
-                label: s.label === UNKNOWN ? unknownLabel : s.label === OTHER ? s.label : labelOf(s.label),
-                color: colorOf(s.label),
-                data: s.data,
-            })),
-        [folded, groupOf, colorOf, labelOf, unknownLabel]
+            overTimeSeriesOf
+                ? overTimeSeriesOf(rows, bucketKeys).map((s) => ({
+                      key: s.label,
+                      label: s.label,
+                      color: brandColorOf?.(s.label) ?? theme.axisColor,
+                      data: s.data,
+                  }))
+                : groupShareSeries(folded, (label) =>
+                      label === OTHER || label === UNKNOWN ? undefined : groupOf?.(label)
+                  ).map((s) => ({
+                      key: s.label,
+                      label: s.label === UNKNOWN ? unknownLabel : s.label === OTHER ? s.label : labelOf(s.label),
+                      color: colorOf(s.label),
+                      data: s.data,
+                  })),
+        [folded, groupOf, colorOf, labelOf, unknownLabel, overTimeSeriesOf, rows, bucketKeys, brandColorOf, theme]
     )
 
     return (
