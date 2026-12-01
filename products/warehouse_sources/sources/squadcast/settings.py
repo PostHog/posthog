@@ -153,22 +153,23 @@ SQUADCAST_ENDPOINTS: dict[str, SquadcastEndpointConfig] = {
         incremental_fields=_TIMESTAMP_INCREMENTAL,
     ),
     # The incident child tables are off by default: each sync reads one child list per exported
-    # incident. Notes and responders are added while an incident is open, after its creation.
+    # incident. Notes and responders are added while an incident is open, after its creation, so an
+    # incremental run reads again the incidents of a lookback before its stored source cursor
+    # (INCIDENT_CHILD_LOOKBACK_DAYS), and merge dedupes them. A child added to an older incident
+    # appears after a full refresh.
     "incident_notes": SquadcastEndpointConfig(
-        # Full refresh: the export's `notes=present` filter keeps the fan-out to incidents with notes.
+        # The export's `notes=present` filter keeps the fan-out to incidents with notes.
         path="/v3/incidents/{incident_id}/warroom",
         pagination="incident_children",
         team_param="owner_id",
         export_filters=(("notes", "present"),),
         primary_keys=("incident_id", "id"),
         partition_key="created_at",
+        incremental_fields=_INCIDENT_CREATED_AT_INCREMENTAL,
         sync_by_default=False,
     ),
     "incident_additional_responders": SquadcastEndpointConfig(
-        # No export filter selects incidents with responders, so an incremental run re-reads only
-        # the incidents of a trailing window (INCIDENT_CHILD_LOOKBACK_DAYS), and merge dedupes them.
-        # A responder added to an older incident appears after a full refresh. A responder id is a
-        # user or squad id, so it repeats across incidents.
+        # A responder id is a user or squad id, so it repeats across incidents.
         path="/v3/incidents/{incident_id}/additional-responders",
         pagination="incident_children",
         team_param="owner_id",

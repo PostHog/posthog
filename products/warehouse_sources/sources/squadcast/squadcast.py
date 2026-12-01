@@ -2,7 +2,7 @@ import time
 import dataclasses
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
-from typing import Any, Optional
+from typing import Any, ClassVar, Literal, Optional
 from urllib.parse import urlencode
 
 import requests
@@ -11,8 +11,10 @@ from tenacity import retry_if_exception_type, stop_after_attempt, wait_exponenti
 
 from products.warehouse_sources.sources.sdk import (
     ResumableSourceManager,
+    SourceCursorManager,
     SourceResponse,
     format_datetime,
+    frozen,
     make_tracked_session,
     retry_with_deadline,
 )
@@ -52,9 +54,9 @@ OVERRIDE_LOOKAHEAD_DAYS = 365
 # Bounds the override pages read for one schedule (PAGE_SIZE overrides each).
 MAX_OVERRIDE_PAGES_PER_SCHEDULE = 100
 
-# Incremental runs of the incident child fan-outs re-read the incidents created in this trailing
-# window, because children are added while an incident is open. It also covers a monthly sync.
-INCIDENT_CHILD_LOOKBACK_DAYS = 60
+# Incremental runs of the incident child fan-outs read again the incidents created this long before
+# the stored cursor, because notes and responders are added while an incident is open.
+INCIDENT_CHILD_LOOKBACK_DAYS = 30
 
 _EARLIEST = datetime.min.replace(tzinfo=UTC)
 
@@ -67,6 +69,18 @@ REQUEST_TIMEOUT_SECONDS = 60
 
 # Re-exchange the refresh token this many seconds before the access token's `expires_at`.
 TOKEN_REFRESH_LEEWAY_SECONDS = 120
+
+
+@frozen
+class SquadcastIncidentChildrenCursor:
+    """The end of the incident creation range that the last incremental run of an incident child table read.
+
+    Incidents with no notes or responders yield no rows, so the row watermark cannot record that
+    they were read. Without this cursor a quiet table would read all history on every sync.
+    """
+
+    cursor_kind: ClassVar[str] = "squadcast_incident_children"
+    read_until: str
 
 
 class SquadcastRetryableError(Exception):
@@ -344,19 +358,14 @@ def _iter_incident_children(
     resume: SquadcastResumeConfig | None,
     logger: FilteringBoundLogger,
     resumable_source_manager: ResumableSourceManager[SquadcastResumeConfig],
-    db_incremental_field_last_value: Any,
+    read_from: datetime,
 ) -> Iterator[list[dict[str, Any]]]:
-    if resume is not None and resume.cursor:
-        window_start = _parse_datetime(resume.cursor)
-    elif db_incremental_field_last_value is not None:
-        # The watermark only marks that an earlier run read the history.
-        window_start = datetime.now(UTC) - timedelta(days=INCIDENT_CHILD_LOOKBACK_DAYS)
-    else:
-        window_start = FULL_REFRESH_START
+    window_start = _parse_datetime(resume.cursor) if resume is not None and resume.cursor else read_from
     resume_key: tuple[datetime, str] | None = None
     if resume is not None and resume.incident_created_at and resume.incident_id is not None:
         resume_key = (_parse_datetime(resume.incident_created_at), resume.incident_id)
 
+    read_any = False
     now = datetime.now(UTC)
     while window_start < now:
         window_end = min(window_start + timedelta(days=INCIDENT_EXPORT_WINDOW_DAYS), now)
@@ -381,8 +390,14 @@ def _iter_incident_children(
 
             try:
                 rows = _extract_rows(client.get(config.path.format(incident_id=incident_id)), config.envelope)
+                read_any = True
             except requests.HTTPError as exc:
-                # 404: the incident was deleted after the export. 403: the role can't read it.
+                status = exc.response.status_code if exc.response is not None else None
+                # A 403 before any child read of the team succeeds means the role can't read this
+                # data for the team, so the caller skips the team instead of one request per incident.
+                if status == 403 and not read_any:
+                    raise
+                # 404: the incident was deleted after the export. 403: the role can't read this incident.
                 if exc.response is not None and exc.response.status_code in (403, 404):
                     logger.warning(
                         f"Squadcast: cannot read '{config.path}' of incident {incident_id} for team {team_id} "
@@ -681,6 +696,7 @@ def _iter_team_rows(
     logger: FilteringBoundLogger,
     resumable_source_manager: ResumableSourceManager[SquadcastResumeConfig],
     db_incremental_field_last_value: Any,
+    incident_children_read_from: datetime = FULL_REFRESH_START,
 ) -> Iterator[list[dict[str, Any]]]:
     if config.pagination == "offset":
         yield from _iter_offset_pages(client, config, team_id, start_cursor, resumable_source_manager)
@@ -696,7 +712,7 @@ def _iter_team_rows(
         yield from _iter_schedule_children(client, config, team_id, resume, logger, resumable_source_manager)
     elif config.pagination == "incident_children":
         yield from _iter_incident_children(
-            client, config, team_id, resume, logger, resumable_source_manager, db_incremental_field_last_value
+            client, config, team_id, resume, logger, resumable_source_manager, incident_children_read_from
         )
     else:
         assert config.team_param is not None
@@ -726,10 +742,22 @@ def get_rows(
     resumable_source_manager: ResumableSourceManager[SquadcastResumeConfig],
     should_use_incremental_field: bool = False,
     db_incremental_field_last_value: Any = None,
+    cursor_manager: SourceCursorManager[SquadcastIncidentChildrenCursor] | None = None,
 ) -> Iterator[list[dict[str, Any]]]:
     config = SQUADCAST_ENDPOINTS[endpoint]
     client = SquadcastClient(refresh_token, region, logger)
     last_value = db_incremental_field_last_value if should_use_incremental_field else None
+
+    incident_children_read_from = FULL_REFRESH_START
+    if cursor_manager is not None:
+        stored = cursor_manager.load()
+        if stored is not None:
+            incident_children_read_from = max(
+                _parse_datetime(stored.read_until) - timedelta(days=INCIDENT_CHILD_LOOKBACK_DAYS), FULL_REFRESH_START
+            )
+        # The pipeline stores a staged cursor only after the run's rows are written, so staging it
+        # before the read is safe.
+        cursor_manager.stage(SquadcastIncidentChildrenCursor(read_until=datetime.now(UTC).isoformat()))
 
     if config.pagination == "audit_logs":
         yield from _iter_audit_log_windows(client, config, logger, resumable_source_manager, last_value)
@@ -763,7 +791,15 @@ def get_rows(
 
         try:
             yield from _iter_team_rows(
-                client, config, team_id, start_cursor, start_state, logger, resumable_source_manager, last_value
+                client,
+                config,
+                team_id,
+                start_cursor,
+                start_state,
+                logger,
+                resumable_source_manager,
+                last_value,
+                incident_children_read_from,
             )
         except requests.HTTPError as exc:
             # The connecting user's role may not grant access to every team. Skip teams we
@@ -789,8 +825,13 @@ def squadcast_source(
     resumable_source_manager: ResumableSourceManager[SquadcastResumeConfig],
     should_use_incremental_field: bool = False,
     db_incremental_field_last_value: Optional[Any] = None,
+    cursor_manager: SourceCursorManager[SquadcastIncidentChildrenCursor] | None = None,
 ) -> SourceResponse:
     config = SQUADCAST_ENDPOINTS[endpoint]
+    sort_mode: Literal["asc", "desc"] | None = "desc" if config.incremental_fields else "asc"
+    if config.pagination == "incident_children":
+        # Rows follow each team's incidents in creation order, not one ordered series.
+        sort_mode = None
 
     return SourceResponse(
         name=endpoint,
@@ -802,12 +843,13 @@ def squadcast_source(
             resumable_source_manager=resumable_source_manager,
             should_use_incremental_field=should_use_incremental_field,
             db_incremental_field_last_value=db_incremental_field_last_value,
+            cursor_manager=cursor_manager,
         ),
         primary_keys=list(config.primary_keys),
         # Incremental endpoints fan out over teams, so rows are not globally ordered by the
         # incremental field; "desc" makes the pipeline persist the watermark only after the
         # whole job completes instead of checkpointing a possibly-unsafe per-batch maximum.
-        sort_mode="desc" if config.incremental_fields else "asc",
+        sort_mode=sort_mode,
         partition_count=1,
         partition_size=1,
         partition_mode="datetime" if config.partition_key else None,

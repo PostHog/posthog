@@ -23,6 +23,7 @@ class TestSquadcastSource:
             "incidents": "created_at",
             "postmortems": "created_at",
             "audit_logs": "timestamp",
+            "incident_notes": "incident_created_at",
             "incident_additional_responders": "incident_created_at",
         }
 
