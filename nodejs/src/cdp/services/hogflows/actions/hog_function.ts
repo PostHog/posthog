@@ -534,13 +534,6 @@ export class HogFunctionHandler implements ActionHandler {
         return { scheduledAt: deadline }
     }
 
-    private async releaseFrequencyCapHold(invocation: CyclotronJobInvocationHogFlow): Promise<void> {
-        const line = invocation.state.currentAction?.frequencyCapHoldLine
-        if (line) {
-            await this.recipientPreferencesService.releaseFrequencyCapHold(invocation.teamId, line)
-        }
-    }
-
     // These checks skip the send before the email service runs, so the email's status is recorded here.
     private recordSkippedEmail(
         invocation: CyclotronJobInvocationHogFunction,
@@ -589,7 +582,6 @@ export class HogFunctionHandler implements ActionHandler {
                 )
         )
         if (skipReason) {
-            await this.releaseFrequencyCapHold(invocation)
             // Suppression and opt-out both short-circuit the send, but a customer reading the run
             // log needs to know which one — the operator response is different (fix the recipient
             // list vs. respect the unsubscribe). `email_suppressed` mirrors the metric name the
@@ -637,7 +629,6 @@ export class HogFunctionHandler implements ActionHandler {
             () => this.emailValidationService.getSkipReason(hogFunctionInvocation, action)
         )
         if (emailSkipReason) {
-            await this.releaseFrequencyCapHold(invocation)
             this.recordSkippedEmail(hogFunctionInvocation, action, 'recipient_unreachable', hogExecutorOptions)
             return {
                 finished: true,
@@ -674,12 +665,8 @@ export class HogFunctionHandler implements ActionHandler {
                       canHold: !invocation.state.currentAction?.hogFunctionState,
                       deadlineAt: invocation.state.currentAction?.frequencyCapHoldDeadlineAt,
                   })
-        const hold = frequencyCap.capped ? frequencyCapHold(invocation, frequencyCap) : null
-        if (!hold) {
-            // A send that bypasses the cap, such as a paused email, never runs the script that removes it from the line.
-            await this.releaseFrequencyCapHold(invocation)
-        }
         if (holdExpired || frequencyCap.capped) {
+            const hold = frequencyCap.capped ? frequencyCapHold(invocation, frequencyCap) : null
             if (hold) {
                 return {
                     finished: false,

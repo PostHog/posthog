@@ -14,6 +14,7 @@ import { createTeam, createTestTeamFixture, getTeam } from '~/tests/helpers/sql'
 import { Hub, InternalPerson, Team } from '../../types'
 import { FixtureHogFlowBuilder } from '../_tests/builders/hogflow.builder'
 import { createHogFlowInvocationContext, hideHogFlowsFromReplica, insertHogFlow } from '../_tests/fixtures-hogflows'
+import { createFrequencyCapValkeyPool } from '../services/messaging/frequency-cap-valkey-pool'
 import {
     CyclotronJobInvocation,
     CyclotronJobInvocationHogFlow,
@@ -732,6 +733,25 @@ describe('CdpCyclotronWorkerHogFlow', () => {
             expect(results[0].finished).toBe(true)
             expect(results[0].canceled).toBe(true)
             expect((results[0].invocation as CyclotronJobInvocationHogFlow).hogFlow?.id).toBe(hogFlow.id)
+        })
+
+        it('releases the place in the frequency cap line of a held send whose run is canceled', async () => {
+            const valkey = createFrequencyCapValkeyPool(hub)!
+            const line = { key: `@posthog/workflows-frequency-cap/test/${new UUIDT()}/held`, member: 'held-send' }
+            await valkey.useClient({ name: 'test' }, (client) =>
+                client.zadd(line.key, Date.now() + 60_000, line.member)
+            )
+            const invocation = createSerializedHogFlowInvocation(hogFlows[0], {
+                event: { distinct_id: 'distinct_A_1', properties: {} } as any,
+                currentAction: { id: 'email', startedAtTimestamp: Date.now(), frequencyCapHoldLine: line },
+            })
+            invocation.cancelRequestedAt = DateTime.now()
+
+            await processor.processInvocations([invocation])
+
+            expect(
+                await valkey.useClient({ name: 'test' }, (client) => client.zscore(line.key, line.member))
+            ).toBeNull()
         })
 
         it('terminates cancel-requested invocations without loading the flow, so cancel works for deleted flows', async () => {

@@ -21,20 +21,12 @@ type MessageAction = Extract<HogFlowAction, { type: MessageFunctionActionType }>
 // reason instead of collapsing suppression and opt-out into a single "opted out" message.
 export type RecipientSkipReason = 'suppressed' | 'opted_out'
 
-// One Lua script, so two concurrent sends to one person cannot both pass with one slot left. KEYS[1] holds
-// one entry per sent message, keyed on the step visit and scored by send time. The email queue and send
-// retries run the same step visit again, so a visit that already holds a slot passes. That run also moves
-// the slot score to now, because the email queue can delay the actual send by hours and the window must
-// start when the email goes out.
-//
-// KEYS[2] is the line of held sends, scored by hold deadline, which is first-capped order while the
-// team's hold length stays the same. A send gets a free slot only when every send ahead of it in line
-// already has one, so a new send cannot take a slot that a held send is waiting for. Each held send
-// leaves the line when it sends, when its deadline passes, or when it is released.
-//
-// A capped call returns the time in ms when this send's slot frees up, and an allowed call returns 0.
-// The time assumes that each held send ahead takes the next slot that frees. A capped call with a hold
-// deadline (ARGV[5], 0 for none) joins the line when that time is before the deadline and leaves it otherwise.
+// One Lua script, so two concurrent sends to one person cannot both pass with one slot left.
+// KEYS[1] holds one entry per sent message, keyed on the step visit and scored by send time. A rerun of a visit
+// that holds a slot passes and moves its score to now, because the email queue can delay the send by hours.
+// KEYS[2] is the line of held sends, scored by hold deadline, so a new send cannot take a slot a held send waits for.
+// A capped call returns when this send's slot frees, in ms, and joins the line when that is before its deadline
+// (ARGV[5], 0 for none). An allowed call returns 0.
 const FREQUENCY_CAP_SCRIPT = `
 local now, window, max, member, deadline =
     tonumber(ARGV[1]), tonumber(ARGV[2]), tonumber(ARGV[3]), ARGV[4], tonumber(ARGV[5])
@@ -50,10 +42,10 @@ if redis.call('ZSCORE', KEYS[1], member) then
     return take_slot()
 end
 local ahead = redis.call('ZRANK', KEYS[2], member) or redis.call('ZCARD', KEYS[2])
-local sent = redis.call('ZRANGE', KEYS[1], 0, -1, 'WITHSCORES')
-if #sent / 2 + ahead < max then
+if redis.call('ZCARD', KEYS[1]) + ahead < max then
     return take_slot()
 end
+local sent = redis.call('ZRANGE', KEYS[1], -max, -1, 'WITHSCORES')
 local times = {}
 for i = 2, #sent, 2 do
     times[#times + 1] = tonumber(sent[i])
@@ -76,21 +68,17 @@ end
 return slot
 `
 
-// A release that cannot reach Valkey must not stall the worker batch; the entry leaves at its deadline anyway.
 const RELEASE_HOLD_DEADLINE_MS = 2_000
 
 export type FrequencyCapLine = { key: string; member: string }
 
 export type FrequencyCapCheck =
     | { capped: false }
-    // nextSlotAt is when this send can go out, in ms. hold is set when the send is in the line of held
-    // sends and must wait until nextSlotAt, but not past deadlineAt. It is null when the send must skip.
+    // hold is null when the send must skip instead of waiting in line until nextSlotAt, in ms.
     | { capped: true; nextSlotAt: number; hold: { deadlineAt: number; line: FrequencyCapLine } | null }
 
 export type FrequencyCapHoldOptions = {
-    // False for a send that cannot wait, which then skips when capped and leaves the line.
     canHold: boolean
-    // The deadline of a send that is already held, in ISO format.
     deadlineAt?: string
 }
 
@@ -169,8 +157,7 @@ export class RecipientPreferencesService {
                     : 0
             const capKey = `@posthog/workflows-frequency-cap/${teamId}/${personId}`
             const line: FrequencyCapLine = {
-                // The braces make Valkey cluster hash this key on capKey, so both keys of the script share
-                // a slot. The capKey prefix keeps the key with the other keys of the team and person.
+                // The hash tag puts both keys of the script in one Valkey cluster slot.
                 key: `${capKey}/held{${capKey}}`,
                 member: dispatchKey,
             }

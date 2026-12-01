@@ -11,11 +11,29 @@ import { logger } from '~/common/utils/logger'
 import { PluginsServerConfig } from '~/types'
 
 import { JobQueue } from '../services/job-queue/job-queue.interface'
-import { CyclotronJobInvocation, CyclotronJobInvocationHogFlow, CyclotronJobInvocationResult } from '../types'
+import { FrequencyCapLine } from '../services/messaging/recipient-preferences.service'
+import {
+    CyclotronJobInvocation,
+    CyclotronJobInvocationHogFlow,
+    CyclotronJobInvocationResult,
+    HogFlowInvocationContext,
+} from '../types'
 import { convertToHogFunctionFilterGlobal } from '../utils/hog-function-filtering'
 import { createCanceledInvocationResult, createInvocationResult } from '../utils/invocation-utils'
 import { CdpConsumerBaseDeps } from './cdp-base.consumer'
 import { CdpCyclotronWorker } from './cdp-cyclotron-worker.consumer'
+
+// Read before the run executes, which replaces the current action state in place.
+function frequencyCapHoldLines(invocations: CyclotronJobInvocation[]): Map<string, FrequencyCapLine> {
+    const lines = new Map<string, FrequencyCapLine>()
+    for (const item of invocations) {
+        const line = (item.state as HogFlowInvocationContext | undefined)?.currentAction?.frequencyCapHoldLine
+        if (line) {
+            lines.set(item.id, line)
+        }
+    }
+    return lines
+}
 
 type LoadHogFlowsResult = {
     loadedInvocations: CyclotronJobInvocationHogFlow[]
@@ -33,11 +51,30 @@ export class CdpCyclotronWorkerHogFlow extends CdpCyclotronWorker {
     public override async processInvocations(
         invocations: CyclotronJobInvocation[]
     ): Promise<CyclotronJobInvocationResult[]> {
+        const heldLines = frequencyCapHoldLines(invocations)
         const { loadedInvocations, canceledResults } = await this.loadHogFlows(invocations)
         const executed = await Promise.all(loadedInvocations.map((item) => this.hogFlowExecutor.execute(item)))
         const results = [...canceledResults, ...executed]
+        await this.releaseLeftFrequencyCapHolds(heldLines, results)
         results.forEach(countPendingTrigger)
         return results
+    }
+
+    // One place for every way a held send leaves its step: sent, skipped, filtered, canceled, or exited.
+    private async releaseLeftFrequencyCapHolds(
+        heldLines: Map<string, FrequencyCapLine>,
+        results: CyclotronJobInvocationResult[]
+    ): Promise<void> {
+        await Promise.all(
+            results.map(async (result) => {
+                const line = heldLines.get(result.invocation.id)
+                const lineNow = (result.invocation.state as HogFlowInvocationContext | undefined)?.currentAction
+                    ?.frequencyCapHoldLine
+                if (line && (result.finished || lineNow?.member !== line.member)) {
+                    await this.recipientPreferencesService.releaseFrequencyCapHold(result.invocation.teamId, line)
+                }
+            })
+        )
     }
 
     protected async hogFlowsFor(invocations: CyclotronJobInvocation[]): Promise<Record<HogFlow['id'], HogFlow | null>> {

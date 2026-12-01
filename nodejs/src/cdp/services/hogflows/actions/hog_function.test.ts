@@ -145,7 +145,6 @@ describe('HogFunctionHandler', () => {
         mockRecipientPreferencesService = {
             shouldSkipAction: jest.fn().mockResolvedValue(null),
             checkFrequencyCap: jest.fn().mockResolvedValue({ capped: false }),
-            releaseFrequencyCapHold: jest.fn().mockResolvedValue(undefined),
         } as any
         mockEmailValidationService = {
             getSkipReason: jest.fn().mockResolvedValue(null),
@@ -759,33 +758,6 @@ describe('HogFunctionHandler', () => {
             action,
             expect.objectContaining({ canHold: false })
         )
-    })
-
-    it.each([
-        [
-            'an opt-out',
-            () => (mockRecipientPreferencesService.shouldSkipAction as jest.Mock).mockResolvedValueOnce('opted_out'),
-        ],
-        [
-            'a predicted bounce',
-            () =>
-                (mockEmailValidationService.getSkipReason as jest.Mock).mockResolvedValueOnce(
-                    'Skipping send: the domain has no reachable mail servers.'
-                ),
-        ],
-        ['a cap bypass', () => undefined],
-    ])('should give up the place in line of a held send that leaves for %s', async (_label, skip) => {
-        skip()
-        invocation.state.currentAction!.frequencyCapHoldDeadlineAt = DateTime.now().plus({ hours: 1 }).toISO()!
-        invocation.state.currentAction!.frequencyCapHoldLine = heldLine
-        const invocationResult = createInvocationResult<CyclotronJobInvocationHogFlow>(invocation, {
-            queue: 'hog',
-            queuePriority: 0,
-        })
-
-        await hogFunctionHandler.execute({ invocation, action, result: invocationResult })
-
-        expect(mockRecipientPreferencesService.releaseFrequencyCapHold).toHaveBeenCalledWith(team.id, heldLine)
     })
 
     it.each([

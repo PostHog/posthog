@@ -673,8 +673,7 @@ export type HogFlowInvocationContext = {
         sandboxEmail?: SandboxEmailOutcome
         sandboxEmailRetries?: number
         sandboxEmailUncertainSends?: number
-        // The place of the held send in the person's line of held sends. A held send that leaves the run
-        // before it sends gives up its place, so the sends behind it do not wait for it.
+        // Released by the worker when the send leaves its step, so the sends behind it do not wait for it.
         frequencyCapHoldLine?: { key: string; member: string }
     }
     // Set by the subscription matcher consumer when an incoming event matched the
