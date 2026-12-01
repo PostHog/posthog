@@ -33,7 +33,11 @@ export function SlackRecipientModeConfiguration({
                 onChange={onChange}
                 options={[
                     { value: 'channel', label: 'Channel' },
-                    { value: 'team_member', label: 'Team member' },
+                    {
+                        value: 'team_member',
+                        label: 'Team member',
+                        'data-attr': 'workflow-slack-recipient-mode-team-member',
+                    },
                 ]}
                 data-attr="workflow-slack-recipient-mode"
             />
