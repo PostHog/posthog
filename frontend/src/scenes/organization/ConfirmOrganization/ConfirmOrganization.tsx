@@ -69,7 +69,7 @@ export function ConfirmOrganization(): JSX.Element {
                     </LemonField>
 
                     <LemonField name="first_name" label="Your name">
-                        <LemonInput className="ph-ignore-input" placeholder="Jane Doe" fullWidth />
+                        <LemonInput className="ph-ignore-input" fullWidth />
                     </LemonField>
 
                     <LemonField
@@ -77,7 +77,7 @@ export function ConfirmOrganization(): JSX.Element {
                         label="Organization name"
                         help="You can always rename your organization later"
                     >
-                        <LemonInput className="ph-ignore-input" placeholder="Hogflix Movies" fullWidth />
+                        <LemonInput className="ph-ignore-input" fullWidth />
                     </LemonField>
 
                     <SignupRoleSelect />
