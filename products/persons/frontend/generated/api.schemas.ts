@@ -3838,6 +3838,8 @@ export interface WebAnalyticsSamplingApi {
 export interface WebAnalyticsQueryModifiersApi {
     /** Serve web overview and stats table queries from the dimensional precompute tables when they hold ready data for the whole date range. Falls back to the normal path otherwise. */
     useDimensionalTables?: boolean | null
+    /** Read the day-partitioned copy of the dimensional tables instead of the current one, to compare the two layouts. Applies only to queries that read the dimensional tables. */
+    useDimensionalTablesByDay?: boolean | null
     /** Serve the Page, Entry page and Exit page breakdowns from the dimensional tables by first picking the paths with the most views, then computing the metrics for those paths only. Unset, a per-project flag decides. */
     useDimensionalTopKPaths?: boolean | null
 }
