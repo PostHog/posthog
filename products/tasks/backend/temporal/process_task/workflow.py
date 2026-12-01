@@ -3160,6 +3160,7 @@ class ProcessTaskWorkflow(PostHogWorkflow):
             "snapshot_external_id": snapshot.external_id,
             "snapshot_kind": RESUME_SNAPSHOT_KIND,
             "snapshot_mount_path": snapshot.snapshot_mount_path,
+            "snapshot_expires_at": snapshot.expires_at,
             "same_run_resume": True,
             "same_run_resume_idle": True,
         }
@@ -3633,6 +3634,7 @@ class ProcessTaskWorkflow(PostHogWorkflow):
                     run_id=self.context.run_id,
                     reason=reason,
                     allow_pruning=allow_pruning,
+                    ttl_days=self.context.resume_snapshot_ttl_days,
                 ),
                 start_to_close_timeout=timedelta(minutes=5),
                 retry_policy=RetryPolicy(maximum_attempts=3),
