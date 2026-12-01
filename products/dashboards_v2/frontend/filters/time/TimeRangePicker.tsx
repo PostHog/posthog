@@ -17,6 +17,8 @@ export type TimeRangePickerProps = {
     /** Left out, the picker shows that no range overrides the panels' own. */
     value?: TimeRange
     onChange: (time: TimeRange) => void
+    /** Drops the picked range, so the saved one applies again. Left out, the picker offers no reset. */
+    onClear?: () => void
     ranges?: QuickRange[]
     /** The project's timezone, which a saved time without an offset is in. Left out, it is the browser's. */
     timezone?: string
@@ -25,6 +27,7 @@ export type TimeRangePickerProps = {
 export function TimeRangePicker({
     value,
     onChange,
+    onClear,
     ranges = DEFAULT_QUICK_RANGES,
     timezone,
 }: TimeRangePickerProps): JSX.Element {
@@ -45,6 +48,20 @@ export function TimeRangePicker({
                     }}
                     onCancel={() => setOpen(false)}
                 />
+                {onClear && (
+                    <div className="border-t p-2">
+                        <Button
+                            size="sm"
+                            onClick={() => {
+                                onClear()
+                                setOpen(false)
+                            }}
+                            data-attr="dashboard-v2-time-range-reset"
+                        >
+                            Reset to saved range
+                        </Button>
+                    </div>
+                )}
             </PopoverContent>
         </Popover>
     )

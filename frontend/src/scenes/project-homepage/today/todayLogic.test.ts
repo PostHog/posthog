@@ -643,8 +643,6 @@ describe('todayLogic', () => {
                           broadcast: 'beta',
                           title: 'Beta',
                           text: 'Try it.',
-                          emoji: '🧪',
-                          emojiLabel: 'test tube',
                       },
                   } as any)
                 : undefined
