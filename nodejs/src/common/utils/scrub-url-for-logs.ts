@@ -161,15 +161,15 @@ const redactParams = (params: string): string => params.split('&').map(redactPar
 const NESTED_USER_INFO = /(\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})[^/\\?#@]*@/g
 
 const redactFragment = (fragment: string): string => {
-    const text = fragment.replace(NESTED_USER_INFO, '$1')
-    const query = text.indexOf('?')
-    return query >= 0 && !text.slice(0, query).includes('=')
-        ? `${text.slice(0, query + 1)}${redactParams(text.slice(query + 1))}`
-        : redactParams(text)
+    const query = fragment.indexOf('?')
+    return query >= 0 && !fragment.slice(0, query).includes('=')
+        ? `${fragment.slice(0, query + 1)}${redactParams(fragment.slice(query + 1))}`
+        : redactParams(fragment)
 }
 
 const scrubUrl = (value: unknown, inText: boolean): string => {
-    const withoutUserInfo = clearParsedUserInfo(stripUserInfo(asText(value)))
+    const outerScrubbed = clearParsedUserInfo(stripUserInfo(asText(value)))
+    const withoutUserInfo = inText ? outerScrubbed.replace(NESTED_USER_INFO, '$1') : outerScrubbed
     const hash = withoutUserInfo.indexOf('#')
     const beforeFragment = hash < 0 ? withoutUserInfo : withoutUserInfo.slice(0, hash)
     const fragment = inText && hash >= 0 ? `#${redactFragment(withoutUserInfo.slice(hash + 1))}` : ''

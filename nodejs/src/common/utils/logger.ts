@@ -41,6 +41,16 @@ const scrubLogValue = (value: unknown, depth: number): unknown => {
         return value.map((item) => scrubLogValue(item, depth - 1))
     }
     if (depth > 0 && value !== null && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype) {
+        // JSON output takes toJSON() in place of the own fields, which may be getters that throw when read.
+        // When toJSON() throws, keep the value so that Pino fails on it the same way it does without the scrub.
+        const toJSON = (value as { toJSON?: unknown }).toJSON
+        if (typeof toJSON === 'function') {
+            try {
+                return scrubLogValue(toJSON.call(value), depth - 1)
+            } catch {
+                return value
+            }
+        }
         return scrubLogValues(value as Record<string, unknown>, depth - 1)
     }
     return value
@@ -55,9 +65,11 @@ export class Logger {
     private transport?: ReturnType<typeof pino.transport>
     private isShutdown: boolean = false
 
-    constructor(name: string) {
+    constructor(name: string, destination?: pino.DestinationStream) {
         this.prefix = `[${name.toUpperCase()}]`
-        if (isProdEnv()) {
+        if (destination) {
+            this.pino = pino({ level: logLevel, redact: KAFKA_LOG_REDACTION }, destination)
+        } else if (isProdEnv()) {
             this.pino = pino({
                 // By default pino will log the level number. So we can easily unify
                 // the log structure with other parts of the app e.g. the web

@@ -2,6 +2,7 @@ import { TraceFlags, trace } from '@opentelemetry/api'
 import pino from 'pino'
 import { Writable } from 'stream'
 
+import { parseJSON } from './json-parse'
 import { KAFKA_LOG_REDACTION, Logger } from './logger'
 
 describe('Logger', () => {
@@ -39,30 +40,60 @@ describe('Logger', () => {
         `)
     })
 
+    const captureLogger = (): { logger: Logger; records: () => Record<string, unknown>[] } => {
+        let output = ''
+        const destination = new Writable({
+            write(chunk, _encoding, callback) {
+                output += chunk.toString()
+                callback()
+            },
+        })
+        return {
+            logger: new Logger('test', destination),
+            records: () =>
+                output
+                    .split('\n')
+                    .filter(Boolean)
+                    .map((line) => parseJSON(line)),
+        }
+    }
+
     it('scrubs credentials from urls in the message and the extra values', () => {
-        logger.info('fetch failed for https://user:pw@example.com/a?token=abc', {
+        const { logger, records } = captureLogger()
+        logger.error('fetch failed for https://user:pw@example.com/a?token=abc', {
             url: 'https://example.com/b?api_key=abc&page=2',
             request: { headers: ['Bearer fake.jwt-token-0123456789'], retries: 2 },
             target: new URL('https://user:pw@example.com/c?token=abc#setup'),
+            response: { toJSON: () => ({ location: 'https://example.com/d?access_token=abc' }) },
         })
-        expect(jest.mocked(logger['pino'].info).mock.lastCall).toEqual([
-            {
+        expect(records()).toEqual([
+            expect.objectContaining({
                 msg: '[TEST] fetch failed for https://example.com/a?token=[REDACTED]',
                 url: 'https://example.com/b?api_key=[REDACTED]&page=2',
                 request: { headers: ['[REDACTED]'], retries: 2 },
                 target: 'https://example.com/c?token=[REDACTED]#setup',
-            },
+                response: { location: 'https://example.com/d?access_token=[REDACTED]' },
+            }),
         ])
     })
 
-    it('skips a disabled level without reading its extra values', () => {
-        logger['pino'].level = 'warn'
-        const request = {
-            get broken(): string {
+    const withThrowingGetter = <T extends object>(value: T): T =>
+        Object.defineProperty(value, 'broken', {
+            enumerable: true,
+            get(): string {
                 throw new Error('getter failed')
             },
-        }
-        expect(() => logger.debug('lookup failed', { request })).not.toThrow()
+        })
+
+    it.each([
+        ['a disabled level', (logger: Logger) => logger.debug('lookup failed', withThrowingGetter({}))],
+        [
+            'an object whose toJSON hides its getters',
+            (logger: Logger) =>
+                logger.error('lookup failed', { response: withThrowingGetter({ toJSON: () => ({ status: 500 }) }) }),
+        ],
+    ])('does not read throwing getters for %s', (_name, log) => {
+        expect(() => log(captureLogger().logger)).not.toThrow()
     })
 
     it('should handle error values', () => {

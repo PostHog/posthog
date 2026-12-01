@@ -284,6 +284,16 @@ describe('scrubUrlForLogs', () => {
         ],
         ['backslash_user_info', 'GET https:\\\\user:pw@example.com/a failed', 'GET https:\\\\example.com/a failed'],
         ['tab_in_scheme_user_info', 'GET ht\ttps://user:pw@example.com/a failed', 'GET ht\ttps://example.com/a failed'],
+        [
+            'urls_joined_by_comma',
+            'hosts https://a.example.com/x,https://u:pw@b.example.com/y',
+            'hosts https://a.example.com/x,https://b.example.com/y',
+        ],
+        [
+            'user_info_in_query_value',
+            'GET https://example.com/cb?next=https://u:pw@example.org/x&page=2 failed',
+            'GET https://example.com/cb?next=https://example.org/x&page=2 failed',
+        ],
     ])('scrubLogText %s', (_name, text, expected) => {
         expect(scrubLogText(text)).toBe(expected)
     })
