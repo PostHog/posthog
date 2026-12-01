@@ -512,6 +512,13 @@ def test_allowlists_name_only_extracting_sources(allowlist: dict[str, Any]) -> N
             "Persona",
             "Persona API not enabled for this account: Workflows API is not enabled, url=https://api.withpersona.com/api/v1/workflow-runs",
         ),
+        # A Stripe account on a custom plan without billing credit grants in live mode, matched on
+        # the stable phrase, ignoring the request id prefix.
+        (
+            "Stripe",
+            "Request req_abc123: Your custom plan does not include billing credit grants in livemode. "
+            "Contact the sales team at https://stripe.com/contact/sales to upgrade your plan.",
+        ),
     ],
 )
 def test_narrowed_keys_still_match_permanent_errors(name: str, message: str) -> None:
