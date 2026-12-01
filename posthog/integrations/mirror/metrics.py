@@ -25,3 +25,8 @@ MIRROR_LAG = Histogram(
     "Time from the commit of a Django integration write to the mirror answer for it.",
     buckets=(0.1, 0.5, 1, 2.5, 5, 10, 30, 60, 300, 900, 3600),
 )
+MIRROR_ENQUEUE_FAILURES = Counter(
+    "integrations_mirror_enqueue_failures_total",
+    "Number of committed integration writes whose mirror task could not be enqueued, by kind.",
+    labelnames=["kind"],
+)
