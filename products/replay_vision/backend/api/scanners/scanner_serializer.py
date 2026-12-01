@@ -1333,10 +1333,10 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
             data["scope"] = None
             if data.get("filter_error"):
                 data["filter_error"] = REDACTED_FILTER_ERROR
-        # These reasons would tell a denied caller that the experiment is paused, ended, archived or deleted.
-        if experiment_hidden and data.get("status_reason") in (
-            ScannerStatusReason.EXPERIMENT_NOT_RUNNING,
-            ScannerStatusReason.EXPERIMENT_DELETED,
+        # Every pause reason is hidden, because hiding only the experiment's would leave a null reason that names it.
+        if experiment_hidden and (
+            data.get("status") == ScannerStatus.PAUSED
+            or data.get("status_reason") == ScannerStatusReason.EXPERIMENT_DELETED
         ):
             data["status_reason"] = None
         if experiment_hidden and data.get("disabled_reason") == ScannerDisabledReason.EXPERIMENT_DELETED:

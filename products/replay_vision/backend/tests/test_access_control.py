@@ -304,6 +304,7 @@ class TestReplayScannerAccessControl(_AccessControlTestCase):
     @parameterized.expand(
         [
             ("paused", {"enabled": True}, SweepPauseReason.EXPERIMENT_NOT_RUNNING),
+            ("paused", {"enabled": True}, SweepPauseReason.CREDIT_LIMIT),
             ("off", {"enabled": False, "disabled_reason": ScannerDisabledReason.EXPERIMENT_DELETED}, ""),
             ("running", {"enabled": True}, ""),
         ]
