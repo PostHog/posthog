@@ -16,7 +16,7 @@ from temporalio.exceptions import ApplicationError, WorkflowAlreadyStartedError
 from posthog.hogql.errors import QueryError, TableAccessDeniedError
 
 from posthog.errors import wrap_clickhouse_query_error
-from posthog.models import Organization, Team, User
+from posthog.models import Organization, User
 from posthog.redis import get_client
 from posthog.temporal.session_replay.rasterize_recording.activities.stuck_counter import (
     STUCK_SESSION_THRESHOLD,
@@ -92,6 +92,7 @@ from products.replay_vision.backend.temporal.sweep_types import (
 from products.replay_vision.backend.temporal.sweep_workflow import SweepScannerWorkflow
 from products.replay_vision.backend.tests.helpers import (
     create_experiment,
+    make_scanner,
     seed_scanner_spend,
     snapshot_for,
     unsynced_allowance,
@@ -139,19 +140,8 @@ _WITHIN_DEEP_INTERVAL = DEEP_SWEEP_INTERVAL - dt.timedelta(hours=1)
 
 
 def _make_scanner(**overrides) -> ReplayScanner:
-    org = Organization.objects.create(name="vision-sweep-test-org")
-    team = Team.objects.create(organization=org, name="vision-sweep-test-team")
-    defaults: dict[str, Any] = {
-        "team": team,
-        "name": "sweep-scanner",
-        "scanner_type": ScannerType.MONITOR,
-        "scanner_config": {"prompt": "p"},
-        "model": ScannerModel.GEMINI_3_8_FLASH,
-        # Primed by default so only the priming-specific tests exercise the one-off pass.
-        "primed_at": timezone.now(),
-    }
-    defaults.update(overrides)
-    return ReplayScanner.objects.create(**defaults)
+    # Primed by default so only the priming-specific tests exercise the one-off pass.
+    return make_scanner(**{"name": "sweep-scanner", "primed_at": timezone.now(), **overrides})
 
 
 def _settle_edit_clock(scanner: ReplayScanner) -> None:
