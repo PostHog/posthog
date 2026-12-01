@@ -50,6 +50,7 @@ if TYPE_CHECKING:
 
 UNSUBSCRIBE_TOKEN_EXP_DAYS = 30
 SCHEDULE_PROJECT_TIMEZONE_FLAG = "subscription-schedule-project-timezone"
+ANCHORABLE_PERIOD_DAYS: dict[str, int] = {"daily": 1, "weekly": 7}
 
 # Carries request-derived analytics props (source, referer, ...) into the post_save signal,
 # which has no request context. Set by the API layer around request-originated saves so the
@@ -377,10 +378,14 @@ class Subscription(ModelActivityMixin, models.Model):
         stored = self.next_delivery_date
         if stored is None:
             return None
-        schedule = self._schedule_rrule(timezone_info=schedule_timezone(self.team), **self._rrule_field_values())
+        timezone_info = schedule_timezone(self.team)
+        window_start = stored - timedelta(days=2)
+        rrule_fields = self._rrule_field_values()
+        rrule_fields["start_date"] = _start_near(rrule_fields, window_start, timezone_info)
+        schedule = self._schedule_rrule(timezone_info=timezone_info, **rrule_fields)
         if schedule is None:
             return None
-        nearby = schedule.between(stored - timedelta(days=2), stored + timedelta(days=2), inc=True)
+        nearby = schedule.between(window_start, stored + timedelta(days=2), inc=True)
         if not nearby:
             return None
         return min(nearby, key=lambda occurrence: abs(occurrence - stored)).astimezone(UTC)
@@ -708,6 +713,16 @@ def schedule_timezone(team: "Team") -> tzinfo:
     ):
         return team.timezone_info
     return UTC
+
+
+def _start_near(rrule_fields: dict[str, Any], window_start: datetime, timezone_info: tzinfo) -> datetime:
+    start = rrule_fields["start_date"].astimezone(timezone_info)
+    period_days = ANCHORABLE_PERIOD_DAYS.get(rrule_fields["frequency"])
+    if period_days is None or rrule_fields.get("count") or start >= window_start:
+        return start
+    period = timedelta(days=period_days * (rrule_fields.get("interval") or 1))
+    whole_periods = (window_start - start) // period - 1
+    return start + max(whole_periods, 0) * period
 
 
 def to_rrule_weekdays(weekday: Subscription.SubscriptionByWeekDay) -> set[rrule_weekday]:

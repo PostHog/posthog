@@ -121,6 +121,14 @@ class TestSubscriptionScheduling:
                 datetime(2024, 1, 14, 23, 30, tzinfo=ZoneInfo("UTC")),
             ),
             (
+                "decades_old_start_date",
+                "Europe/Berlin",
+                datetime(1990, 1, 1, 0, 30, tzinfo=ZoneInfo("Europe/Berlin")),
+                None,
+                datetime(2024, 1, 15, 23, 30, tzinfo=ZoneInfo("UTC")),
+                datetime(2024, 1, 14, 23, 30, tzinfo=ZoneInfo("UTC")),
+            ),
+            (
                 "aligned_date_is_its_own_nearest",
                 "America/Chicago",
                 datetime(2024, 1, 5, 18, 0, tzinfo=ZoneInfo("America/Chicago")),
@@ -135,7 +143,7 @@ class TestSubscriptionScheduling:
         _name: str,
         project_timezone: str,
         start_date: datetime,
-        byweekday: list[str],
+        byweekday: list[str] | None,
         stored: datetime,
         expected: datetime,
     ) -> None:

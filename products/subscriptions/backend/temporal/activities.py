@@ -240,7 +240,9 @@ async def fetch_due_subscriptions_activity(inputs: FetchDueSubscriptionsActivity
                 capture_exception(error, {"subscription_id": sub.pk})
                 nearest = None
             if nearest is not None and nearest > now_with_buffer:
-                Subscription.objects.filter(pk=sub.pk).update(next_delivery_date=nearest)
+                Subscription.objects.filter(pk=sub.pk, next_delivery_date=sub.next_delivery_date).update(
+                    next_delivery_date=nearest
+                )
                 deferred.append(sub.pk)
                 continue
             due.append(
