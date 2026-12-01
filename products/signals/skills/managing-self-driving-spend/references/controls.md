@@ -87,6 +87,7 @@ When the tool is not available, or the list is empty, this project cannot use so
 
 1. Read the current filter: `config.hogql_filter` from `posthog:inbox-source-configs-retrieve`. It reads back as an object with the `expression` and the `catalog_version` it is pinned to.
 2. Write an expression with the fields from the catalog, and run `posthog:inbox-source-filter-preview` on it.
+   Saving replaces the whole filter, and the preview ignores the saved one. So write the full expression, including any saved conditions you keep.
    The preview reads recent records and returns how many pass and how many it excludes, with the newest of each. Excluded records list the conditions they fail. It saves nothing, so you can run it before you ask the user.
    When the catalog entry has `preview_supported` false, the preview cannot read that source. Say so, and ask the user to check the expression against records they know.
 3. Show the user the excluded count and some excluded records, so they can see what they would lose.
