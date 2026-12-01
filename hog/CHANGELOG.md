@@ -4,7 +4,7 @@
 
 ### Major changes
 
-- [84b15f51775](https://github.com/PostHog/posthog/commit/84b15f51775cd8f249f450f9e1e251ed45d1f8d7) hog is now 1.0.0, the stable PostHog command line and the successor to posthog-cli. From here on, breaking changes only ship in a new major version, so `hog@^1` is safe to depend on. Moving from posthog-cli? Follow the [migration guide](https://github.com/PostHog/posthog/blob/master/hog/MIGRATING.md). — Thanks @rafaeelaudibert!
+- [84b15f51775](https://github.com/PostHog/posthog/commit/84b15f51775cd8f249f450f9e1e251ed45d1f8d7) hog is now 1.0.0, the stable PostHog command line and the successor to posthog-cli. From here on, breaking changes only ship in a new major version, so `hog@^1` is safe to depend on. Moving from posthog-cli? Follow the [migration guide](https://posthog.com/docs/cli/migrating). — Thanks @rafaeelaudibert!
 
 ### Minor changes
 
