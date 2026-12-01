@@ -48,11 +48,19 @@ source ──> extractor ──> S3 stage (parquet) ──> queue row ──> lo
 
 The loader writes the batches it gets.
 It does not care which source or which schema made them.
-It reads only the write instructions in the `ExportSignalMessage`: sync type, primary keys, partition settings, replace scope, write mode and destinations.
+Its instructions are the `ExportSignalMessage`: sync type, primary keys, partition settings, replace scope, write mode and destinations.
+It also reads run markers in the schema's `sync_type_config`, which `pipelines/README.md` describes.
+The extractor records `table_rebuild_run_uuid` and the loader reads it, so a change to that marker changes both sides.
+The loader records and reads `append_run_in_progress` and `replace_scope_run_uuid` itself.
 
 - **A new load behavior is a generic write instruction that the extractor sets.** The loader never branches on a source type, a vendor or a schema name. `replace_scope` is the model: the extractor decides which rows a run replaces, and the loader only deletes and appends.
 - **Source concerns stay in the extractor, CDC included.** The order of changes, delete handling and position tracking are source concerns.
-- **Existing exceptions are debt.** `load/processor.py` imports from `cdc/` for delete enrichment, position resolution, SCD2 history and CDC metrics. It also deletes consumed webhook files. Do not add to these. When you change one, move the source part to the extractor, or turn it into a generic write instruction.
+- **Existing exceptions are debt.** In `load/processor.py`:
+  - It imports from `cdc/` for delete enrichment, position resolution, SCD2 history and CDC metrics, and it reads the schema's `keeps_history` and `cdc_table_mode`.
+  - It deletes consumed webhook files.
+  - `_promote_staged_cursor` looks up the source class (`SourceRegistry`) to merge cursors with `merge_cursor_payloads`.
+
+  Do not add to these. When you change one, move the source part to the extractor, or turn it into a generic write instruction.
 
 ### Complex sources read from an S3 stage
 
@@ -68,27 +76,17 @@ So the extractor stays the only producer of load batches, and the loader sees th
 
 The queue is a Postgres queue in its own database, owned by the `warehouse_sources_queue` product.
 It is the only path between the extractor and the loader.
-Read [its README](../warehouse_sources_queue/backend/README.md) before you change a queue query, a table or a sweep.
+Its rules for SQL and query speed are in [`warehouse_sources_queue/AGENTS.md`](../warehouse_sources_queue/AGENTS.md), and its design and numbers are in [its README](../warehouse_sources_queue/backend/README.md).
 
 What it gives the pipeline:
 
-- **One row for each staged batch.** `sourcebatch` holds the batches. `sourcebatchstatus` is an append-only status log. Each status write also copies the latest state onto the batch row, in the same statement.
-- **One batch at a time for each schema.** A lease on `(team_id, schema_id)` (300 s TTL) lets one loader own a schema. The batches of a run load in order, and a run with a failed batch stops.
+- **One row for each staged batch,** with an append-only status log beside it.
+- **One batch at a time for each schema.** A lease on `(team_id, schema_id)` lets one loader own a schema. The batches of a run load in order, and a run with a failed batch stops.
 - **Fairness across teams.** A claim reads a bounded window of teams in round-robin order, so one team's backlog does not block the others.
-- **Retries and recovery.** A batch retries up to its maximum attempts. A shutdown for a deploy does not use an attempt. Sweeps take back batches from dead loaders, fail the jobs of failed runs, and fail runs that stalled or aged out.
-- **Fixed retention.** Daily partitions are kept for 7 days. A batch is claimable for 6.5 days, and S3 expires the staged files after 8 days. A loader that falls behind longer than that must extract the data again.
+- **Retries and recovery.** A batch retries up to its maximum attempts, and a shutdown for a deploy does not use an attempt. Sweeps take back batches from dead loaders, fail the jobs of failed runs, and fail runs that stalled or aged out.
+- **Fixed retention.** Partitions, claimable batches and the staged S3 files all expire after a fixed number of days. A loader that falls behind longer than that must extract the data again.
 - **Generic jobs for later work.** `queuejob` adds job kinds, lanes, follow-up jobs, deduplication and an overlap policy. The shadow scheduler uses it. No load runs on it yet.
-
-How it stays fast:
-
-- **Every query on the queue tables scales with the size of its answer, never with retained history.** `[review]` Failure history is largest when the fleet is least healthy. Earlier stalls came from queries that sorted or probed the whole backlog.
-- **Hot paths read the copied state on the batch row through partial indexes.** `[review]` The claim and the sweeps do not scan the status log.
-- **Each query bounds `created_at`, so Postgres prunes dropped partitions.** `[review]`
-- **Retention drops whole partitions.** `[review]` Do not delete rows from the batch tables.
-- **A new `sourcebatch` index is built per partition.** `[review]` Create the parent index `ON ONLY`, build each partition index `CONCURRENTLY`, then attach it. Migration `0008_sourcebatch_superseded` is the reference.
-- **Plan-shape tests pin the hot queries.** `[review]` A change to the claim or a sweep updates `test_jobs_db.py` with the new plan shape.
-- **All queue SQL lives in `warehouse_sources_queue/backend/core/jobs_db.py`.** `[review]` New SQL against the queue tables goes there, not in this product. Prefer the queue's `sdk/` to its `core/` modules.
-- **The health signal is `warehouse_pg_queue_oldest_unclaimed_batch_seconds`.** It rises when loading stalls, for any reason.
+- **One health signal for the loader:** `warehouse_pg_queue_oldest_unclaimed_batch_seconds` rises when loading stalls, for any reason.
 
 ## Where logic goes
 
@@ -141,7 +139,7 @@ How it stays fast:
 ### Temporal
 
 - **A change to the commands that a workflow body emits is gated with `workflow.patched(...)`.** `[review]` `external_data_job.py` and `post_import_job.py` have long-running executions. Read `.claude/rules/temporal-workflow-versioning.md` first.
-- **A workflow never gates its commands on a flag, a database read or the wall clock that it reads in the workflow body.** `[review]` An activity decides and returns the value. The workflow carries it as recorded history. `create_job_model.py` and `destinations/enablement.py` show the pattern. Static config, such as a task queue name from `settings`, and `workflow.now()` are safe.
+- **A workflow never gates its commands on a flag, a setting, a database read or the wall clock that it reads in the workflow body.** `[review]` An activity decides and returns the value. The workflow carries it as recorded history. `create_job_model.py` and `destinations/enablement.py` show the pattern. Passing a setting as an argument, such as a task queue name, is not a gate. `workflow.now()` is deterministic.
 - **A new post-import step is a `POST_IMPORT_STEPS` entry, not new code in the workflow body.** `[review]` The gate runs on the activity side, so the command sequence stays a loop over recorded step keys.
 - **Code on the `django.setup()` path never imports temporalio, deltalake or pyarrow.** `[review]` This covers models, `AppConfig.ready()` and the facade modules that they load. Put a value that a model needs in a leaf module, as `retry_limits.py` does. Import `facade/temporal.py` only from the worker bootstrap and activity modules. Setup-time code uses `facade/hooks.py`.
 
