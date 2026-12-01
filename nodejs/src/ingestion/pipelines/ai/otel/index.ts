@@ -7,9 +7,10 @@ import { pydanticAi } from './middleware/pydantic-ai'
 import { traceloop } from './middleware/traceloop'
 import { OtelLibraryMiddleware } from './middleware/types'
 import { vercelAi } from './middleware/vercel-ai'
+import { vercelAiGateway } from './middleware/vercel-ai-gateway'
 
 // Middleware registry — checked in order, first match wins.
-const MIDDLEWARES: OtelLibraryMiddleware[] = [pydanticAi, traceloop, vercelAi, anthropic]
+const MIDDLEWARES: OtelLibraryMiddleware[] = [pydanticAi, traceloop, vercelAi, vercelAiGateway, anthropic]
 
 // Runs after the middlewares, because each of them can resolve a session id the producer set on
 // purpose. The conversation id stays on the event: where a producer has a wider session grouping,
