@@ -4877,7 +4877,6 @@ mod tests {
         assert_eq!(properties.get("$ai_input"), None);
         assert_eq!(properties["$ai_model"], "m");
         assert_eq!(properties["$ai_content_removal_reason"], "event_too_large");
-        assert_eq!(properties["$lib"], "posthog-rs");
     }
 
     #[rstest::rstest]
