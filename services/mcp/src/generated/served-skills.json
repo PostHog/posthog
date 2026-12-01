@@ -315,6 +315,9 @@
         "measuring-email-performance": {
             "audience": "customer"
         },
+        "measuring-support-inbox-health": {
+            "audience": "customer"
+        },
         "migrating-from-customer-io": {
             "audience": "customer"
         },
