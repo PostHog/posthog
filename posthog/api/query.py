@@ -45,8 +45,10 @@ from posthog.hogql.database.database import (
     NO_PRODUCT_ACCESS_LABEL_VALUE,
     PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX,
     PRODUCT_RESOURCE_TABLES,
+    RESTRICTED_PROPERTIES_RECORDED_QUERY_STATUS_LABEL,
     SHARED_LINK_QUERY_STATUS_LABEL_PREFIX,
     readable_product_resources,
+    restricted_property_query_status_label,
 )
 from posthog.hogql.errors import ExposedHogQLError, ResolutionError
 from posthog.hogql.metadata import enrich_hogql_validation_error
@@ -107,6 +109,7 @@ from posthog.rate_limit import (
 from posthog.schema_migrations.upgrade import upgrade
 from posthog.scopes.catalog import APIScopeObject
 
+from products.access_control.backend.facade.api import get_restricted_properties_with_group_type_index_for_team
 from products.access_control.backend.facade.user_access_control import UserAccessControlError
 from products.customer_analytics.backend.facade.api import (
     get_activity_query_status_scopes,
@@ -710,6 +713,13 @@ class QueryViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet)
         )
         if denied:
             raise PermissionDenied(f"You do not have access to {', '.join(denied)}.")
+        # The result shows every property its submitter could see, so a reader can't have one hidden that they saw.
+        restricted = get_restricted_properties_with_group_type_index_for_team(user=user, team=self.team)
+        if restricted:
+            if RESTRICTED_PROPERTIES_RECORDED_QUERY_STATUS_LABEL not in labels:
+                raise PermissionDenied("This query result can't be read back. Run the query again.")
+            if any(restricted_property_query_status_label(r) not in labels for r in restricted):
+                raise PermissionDenied("This query result includes properties you do not have access to.")
 
     def _enforce_tracing_access(self, request: Request, labels: list[str]) -> None:
         if TRACING_QUERY_STATUS_LABEL not in labels:

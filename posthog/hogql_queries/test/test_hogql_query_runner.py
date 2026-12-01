@@ -33,7 +33,10 @@ from posthog.schema import (
 
 from posthog.hogql import ast
 from posthog.hogql.constants import LimitContext
-from posthog.hogql.database.database import PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX
+from posthog.hogql.database.database import (
+    PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX,
+    RESTRICTED_PROPERTIES_RECORDED_QUERY_STATUS_LABEL,
+)
 from posthog.hogql.errors import ExposedHogQLError, QueryError
 from posthog.hogql.query import execute_hogql_query
 from posthog.hogql.user_query_validator import HOGQL_PERSONAL_API_KEY_OFFSET_ALLOWED_FLAG, OFFSET_NOT_ALLOWED_MESSAGE
@@ -450,6 +453,7 @@ class TestHogQLQueryRunner(ClickhouseTestMixin, APIBaseTest):
                 label
                 for label in enqueue_process_query_task.call_args.kwargs["labels"]
                 if not label.startswith(PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX)
+                and label != RESTRICTED_PROPERTIES_RECORDED_QUERY_STATUS_LABEL
             ],
             expected_query_status_labels,
         )

@@ -42,8 +42,11 @@ from posthog.hogql.constants import LimitContext
 from posthog.hogql.database.database import (
     NO_PRODUCT_ACCESS_LABEL_VALUE,
     PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX,
+    RESTRICTED_PROPERTIES_RECORDED_QUERY_STATUS_LABEL,
     SHARED_LINK_QUERY_STATUS_LABEL_PREFIX,
+    restricted_property_query_status_label,
 )
+from posthog.hogql.property_access_types import RestrictedProperty
 
 from posthog.api.query import (
     CONCURRENCY_LIMIT_RETRY_AFTER_SECONDS,
@@ -69,6 +72,7 @@ from posthog.query_scan.flag import QueryScanFlag, QueryScanMode
 from posthog.query_scan.test.slots import stored_slot
 
 from products.access_control.backend.models.access_control import AccessControl
+from products.access_control.backend.models.property_access_control import PropertyAccessControl
 from products.dashboards.backend.models.dashboard import Dashboard
 from products.dashboards.backend.models.dashboard_tile import DashboardTile
 from products.event_definitions.backend.models.property_definition import PropertyDefinition, PropertyType
@@ -1232,8 +1236,11 @@ class TestQuery(ClickhouseTestMixin, APIBaseTest):
                         "dashboard_id": mock.ANY,
                         "query_progress": None,
                         "labels": [
-                            f"{PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX}{resource}"
-                            for resource in ("logs", "metrics", "tracing")
+                            *(
+                                f"{PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX}{resource}"
+                                for resource in ("logs", "metrics", "tracing")
+                            ),
+                            RESTRICTED_PROPERTIES_RECORDED_QUERY_STATUS_LABEL,
                         ],
                         "cache_key": None,
                         "query_scan": None,
@@ -2275,6 +2282,45 @@ class TestTracingQueryStatusRetrieval(APIBaseTest):
     def test_a_result_without_product_labels_needs_every_product(self, access_level: str, expected: int):
         AccessControl.objects.create(resource="logs", team=self.team, access_level=access_level)
         assert self._retrieve(labels=[]).status_code == expected
+
+    @parameterized.expand(
+        [
+            ("restricted_reader_of_an_unrestricted_run", True, False, True, 403),
+            ("restricted_reader_of_a_run_without_recorded_restrictions", True, True, False, 403),
+            ("reader_with_the_same_restriction", True, True, True, 200),
+            ("unrestricted_reader", False, False, True, 200),
+        ]
+    )
+    def test_a_result_is_readable_only_by_members_without_extra_hidden_properties(
+        self, _name: str, reader_restricted: bool, submitter_restricted: bool, recorded: bool, expected: int
+    ):
+        self.organization.available_product_features = [
+            *self.organization.available_product_features,
+            {"key": AvailableFeature.PROPERTY_ACCESS_CONTROL, "name": AvailableFeature.PROPERTY_ACCESS_CONTROL},
+        ]
+        self.organization.save()
+        secret = PropertyDefinition.objects.create(
+            team=self.team, name="secret_prop", property_type="String", type=PropertyDefinition.Type.EVENT
+        )
+        if reader_restricted:
+            PropertyAccessControl.objects.create(
+                team=self.team,
+                property_definition=secret,
+                organization_member=self.organization_membership,
+                access_level="none",
+            )
+        labels = [
+            f"{PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX}{resource}" for resource in ("logs", "metrics", "tracing")
+        ]
+        if submitter_restricted:
+            labels.append(
+                restricted_property_query_status_label(
+                    RestrictedProperty(name="secret_prop", property_type=PropertyDefinition.Type.EVENT.value)
+                )
+            )
+        if recorded:
+            labels.append(RESTRICTED_PROPERTIES_RECORDED_QUERY_STATUS_LABEL)
+        assert self._retrieve(labels=labels).status_code == expected
 
     @parameterized.expand([(["query:read"], 403), (["query:read", "tracing:read"], 200)])
     def test_a_span_result_needs_the_tracing_scope(self, scopes: list[str], expected: int):

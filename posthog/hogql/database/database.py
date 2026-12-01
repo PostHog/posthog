@@ -170,6 +170,7 @@ from posthog.hogql.editor_assist_metrics import HOGQL_DATABASE_BUILD_DURATION_SE
 from posthog.hogql.errors import QueryError, ResolutionError, TableAccessDeniedError
 from posthog.hogql.modifiers import create_default_modifiers_for_team
 from posthog.hogql.parser import parse_expr
+from posthog.hogql.property_access_types import RestrictedProperty
 from posthog.hogql.timings import HogQLTimings
 
 from posthog.dataclasses import frozen
@@ -815,6 +816,16 @@ PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX = "product-access:"
 NO_PRODUCT_ACCESS_LABEL_VALUE = "none"
 # A result a shared link computed names that share, so only the same share can read it back.
 SHARED_LINK_QUERY_STATUS_LABEL_PREFIX = "shared-link:"
+# A stored async result names each property hidden from its submitter, because it can show every other one.
+# A reader with a hidden property the submitter could see can't read it back.
+RESTRICTED_PROPERTY_QUERY_STATUS_LABEL_PREFIX = "restricted-property:"
+# Set once the submitter's hidden properties are recorded, so a result with none differs from an unlabelled one.
+RESTRICTED_PROPERTIES_RECORDED_QUERY_STATUS_LABEL = "restricted-properties-recorded"
+
+
+def restricted_property_query_status_label(restriction: RestrictedProperty) -> str:
+    group_type_index = "" if restriction.group_type_index is None else restriction.group_type_index
+    return f"{RESTRICTED_PROPERTY_QUERY_STATUS_LABEL_PREFIX}{restriction.property_type}:{group_type_index}:{restriction.name}"
 
 
 def readable_product_resources(
