@@ -44,9 +44,19 @@ describe('switchSlackStep', () => {
             id: 'slack_1',
             config: {
                 template_id: 'template-slack',
-                inputs: { slack_workspace: { value: 7 }, text: { value: 'Edited' } },
+                inputs: { slack_workspace: { value: 7 }, text: { value: 'Edited' }, blocks: { value: [] } },
             },
             output_variable: null,
+        })
+    })
+
+    it('a plain-text channel step switched to a team member and back still sends its message as plain text', () => {
+        const roundTrip = switchSlackStep(switchSlackStep(channelStep, 'team_member'), 'channel')
+
+        expect(roundTrip.config.inputs).toEqual({
+            slack_workspace: { value: 7 },
+            text: { value: 'Ticket needs you' },
+            blocks: { value: [] },
         })
     })
 })
