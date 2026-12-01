@@ -54,11 +54,11 @@ describe('onboardingWelcomeLogic', () => {
         expect(logic.values.installVariant).toBe(expectedVariant)
     })
 
-    it.each<[Region, string | null]>([
-        [Region.US, 'US Cloud'],
-        [Region.EU, 'EU Cloud'],
-        [Region.DEV, null],
-    ])('tells the agent which cloud the %s account is on, so hog logs in there', async (region, expectedCloud) => {
+    it.each<[string, Region, string | null]>([
+        ['US Cloud', Region.US, 'US Cloud'],
+        ['EU Cloud', Region.EU, 'EU Cloud'],
+        ['no cloud for a dev instance', Region.DEV, null],
+    ])('the prompt names %s, so hog logs in where the account is', async (_, region, expectedCloud) => {
         await mountWith('test', { cloud: true, region })
 
         const accountLines = logic.values.hogSetupPrompt.match(/My PostHog account is on [^.]+\./g)

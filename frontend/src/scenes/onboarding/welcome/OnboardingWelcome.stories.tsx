@@ -64,7 +64,6 @@ function welcomeStory(productKey: ProductKey | undefined, waitForSelector: strin
 
 export const Default: Story = welcomeStory(undefined, '[data-attr="onboarding-welcome-ai-prompt"]')
 
-/** The `welcome-hog-setup` test arm offers hog setup and a prompt for a coding agent in place of the Wizard. */
 export const HogSetupVariant: Story = {
     ...welcomeStory(undefined, '[data-attr="onboarding-welcome-hog-setup"]'),
     parameters: {

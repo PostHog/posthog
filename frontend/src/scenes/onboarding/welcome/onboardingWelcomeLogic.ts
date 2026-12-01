@@ -25,10 +25,8 @@ export interface WelcomeProduct {
 
 export type WelcomeSelection = 'ai' | ProductKey
 
-/** The `welcome-hog-setup` experiment arms. */
 export type WelcomeInstallVariant = 'control' | 'test'
 
-/** How the page offers to install PostHog. */
 export type WelcomeInstallOption = 'wizard' | 'hog-setup'
 
 export type WelcomeInstallCopyTarget = 'command' | 'prompt'
