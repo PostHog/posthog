@@ -1026,8 +1026,8 @@ class TestPlatformOwnedInsightAlertWrites(APIBaseTest):
         assert copied(self.alert.id) == {self.alert.id: (self.user.id,)}
         assert copied(handed_over.id) == {}
         assert copied(native.id) == {native.id: (self.user.id,)}
-        # A cleanup that runs after the user joined again, such as a retry, follows the subscriptions
-        # where the alert has them, and leaves an alert with no insight row alone.
+        # A cleanup that runs after the user joined again, such as a retry, leaves an alert the platform
+        # owns alone, with an insight row or without one.
         with team_scope(self.team.id):
             for public_id in (self.alert.id, native.id):
                 set_subscriber_destinations(
@@ -1042,12 +1042,18 @@ class TestPlatformOwnedInsightAlertWrites(APIBaseTest):
         remove_departed_subscriber(
             organization_id=str(self.organization.id), user_id=other.id, alert_ids=[str(self.alert.id)]
         )
-        assert copied(self.alert.id) == {self.alert.id: (self.user.id,)}
+        assert copied(self.alert.id) == {self.alert.id: tuple(sorted([self.user.id, other.id]))}
         assert copied(native.id) == {native.id: tuple(sorted([self.user.id, other.id]))}
 
+        # A subscription left on the row from before the move, which no read or write follows.
+        AlertSubscription.objects.create(alert_configuration=self.alert, user=self.user)
         cleared = self.client.patch(f"{self.url}/{self.alert.id}/", {"subscribed_users": []}, format="json")
         assert cleared.status_code == status.HTTP_200_OK, cleared.json()
+        assert cleared.json()["subscribed_users"] == []
         assert copied(self.alert.id) == {}
+        assert first_subscriber_id(team_id=self.team.id, alert_id=self.alert.id) is None
+        tested = self.client.post(f"{self.url}/{self.alert.id}/test-delivery/")
+        assert tested.status_code == status.HTTP_409_CONFLICT, tested.json()
 
     def test_an_insight_edit_starts_from_the_copy_and_leaves_the_row_as_it_was(self) -> None:
         copy = self._copy()
@@ -1704,6 +1710,11 @@ class TestPlatformOwnedInsightAlertWrites(APIBaseTest):
         assert not AlertConfiguration.objects.filter(
             due_insight_alerts_q(timezone.now() + timedelta(days=1)), id=created.id
         ).exists()
+        assert [user["id"] for user in response.json()["subscribed_users"]] == [self.user.id]
+        with team_scope(self.team.id):
+            assert subscriber_user_ids_by_public_id(team_id=self.team.id, public_ids=[created.id]) == {
+                created.id: (self.user.id,)
+            }
 
     @parameterized.expand(
         [
@@ -1899,10 +1910,16 @@ class TestPlatformOwnedInsightAlertWrites(APIBaseTest):
         with team_scope(self.team.id):
             platform_testing.set_created_by(self.copy_id, former_owner.id)
 
+        subscribed = self.client.patch(
+            f"{self.url}/{self.alert.id}/", {"subscribed_users": [former_owner.id]}, format="json"
+        )
+        assert subscribed.status_code == status.HTTP_200_OK, subscribed.json()
+
         response = self.client.post(f"{self.url}/{self.alert.id}/take_ownership/")
 
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert self._copy().created_by_id == self.user.id
+        assert [user["id"] for user in response.json()["subscribed_users"]] == [former_owner.id]
 
     def _forget_the_insight_row(self) -> None:
         with team_scope(self.team.id):
@@ -2020,8 +2037,15 @@ class TestPlatformOwnedInsightAlertWrites(APIBaseTest):
     @parameterized.expand([("copy_on", True), ("copy_off", False)])
     def test_a_subscriber_watches_a_moved_alert_behind_newer_alerts(self, _name: str, copy_on: bool) -> None:
         subscriber = User.objects.create_and_join(self.organization, "subscriber@example.com", None)
-        AlertSubscription.objects.create(alert_configuration=self.alert, user=subscriber, created_by=self.user)
         with team_scope(self.team.id):
+            set_subscriber_destinations(
+                team_id=self.team.id,
+                public_id=self.alert.id,
+                user_ids=[subscriber.id],
+                event_kinds=SUBSCRIBER_EVENT_KINDS,
+                in_app_resource_type="insight",
+                in_app_resource_id=self.alert.insight.short_id,
+            )
             platform_testing.set_enabled(self.copy_id, copy_on)
             for _ in range(WATCHED_ROWS_PER_INSIGHT):
                 newer = Insight.objects.create(team=self.team, query=self.alert.insight.query)
