@@ -507,19 +507,20 @@ class TestServiceAccountAPI(APIBaseTest):
         )
         assert response.status_code == expected, response.content
 
-    def test_key_edits_keep_a_passed_expiry(self) -> None:
+    def test_key_edits_keep_a_passed_expiry_and_drop_retired_scopes(self) -> None:
         expired = timezone.now() - timedelta(days=1)
         key = PersonalAPIKey.objects.create(
-            user=self.account, label="Original", scopes=["insight:read"], expires_at=expired
+            user=self.account, label="Original", scopes=["insight:read", "invented:write"], expires_at=expired
         )
         response = self.client.patch(
             f"{self.url}{self.account.uuid}/api_keys/{key.id}/",
-            {"label": "Renamed", "expires_at": expired.isoformat()},
+            {"label": "Renamed", "scopes": key.scopes, "expires_at": expired.isoformat()},
             format="json",
         )
         assert response.status_code == 200, response.content
         key.refresh_from_db()
         assert key.label == "Renamed"
+        assert key.scopes == ["insight:read"]
         assert key.expires_at == expired
 
     @parameterized.expand(

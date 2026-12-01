@@ -18,9 +18,9 @@ from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.personal_api_key import (
     PersonalAPIKeyRollSerializer,
     PersonalAPIKeySerializer,
+    normalize_personal_api_key_scopes,
     validate_expiry_change,
     validate_future_expiry,
-    validate_personal_api_key_scopes,
 )
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.shared import UserBasicSerializer
@@ -231,7 +231,7 @@ class ServiceAccountViewSet(
         data = request.validated_data
         organization_ids = [str(self.organization.id)]
         team_ids = data.get("scoped_teams", [])
-        validate_personal_api_key_scopes(data["scopes"], owner)
+        scopes = normalize_personal_api_key_scopes(data["scopes"], owner)
         enforce_credential_ip_restrictions(request, organization_ids, team_ids)
         enforce_credential_two_factor(request, organization_ids, team_ids)
         if Team.objects.filter(organization=self.organization, pk__in=team_ids).count() != len(set(team_ids)):
@@ -241,7 +241,7 @@ class ServiceAccountViewSet(
             minted = mint_personal_api_key(
                 owner,
                 label=data["label"],
-                scopes=data["scopes"],
+                scopes=scopes,
                 teams=teams,
                 organization_ids=organization_ids,
                 expires_at=data.get("expires_at"),
@@ -267,7 +267,9 @@ class ServiceAccountViewSet(
         key = self.get_key_for_write(request, membership)
         data = request.validated_data
         if "scopes" in data:
-            validate_personal_api_key_scopes(data["scopes"], membership.user, existing_scopes=key.scopes)
+            data["scopes"] = normalize_personal_api_key_scopes(
+                data["scopes"], membership.user, existing_scopes=key.scopes or []
+            )
         if "expires_at" in data:
             try:
                 validate_expiry_change(data["expires_at"], key)
