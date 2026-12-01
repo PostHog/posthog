@@ -303,6 +303,16 @@ def finish_first_build(saved_query: "DataWarehouseSavedQuery") -> None:
     _mutate_state(saved_query, unmark)
 
 
+def forget_progress_by(saved_query: "DataWarehouseSavedQuery", job_id: str) -> None:
+    """Stop crediting ``job_id`` with moving the build forward, if it is still the job credited."""
+
+    def forget(state: dict[str, Any]) -> None:
+        if state.get("progress_job_id") == job_id:
+            state.pop("progress_job_id")
+
+    _mutate_state(saved_query, forget)
+
+
 def _mutate_state(saved_query: "DataWarehouseSavedQuery", mutate: Callable[[dict[str, Any]], None]) -> None:
     model = type(saved_query)
     with transaction.atomic():

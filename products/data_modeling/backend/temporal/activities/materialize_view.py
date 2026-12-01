@@ -87,7 +87,7 @@ from products.data_modeling.backend.facade.contracts import IncrementalConfig, I
 from products.data_modeling.backend.facade.modeling import bounded_resolver_factory_for_view
 from products.data_modeling.backend.facade.models import DataModelingJob, DataWarehouseSavedQuery, Node, NodeType
 from products.data_modeling.backend.facade.system_tables import DATA_MODELING_ALLOWED_SYSTEM_TABLES
-from products.data_modeling.backend.logic.incremental import finish_first_build, start_first_build
+from products.data_modeling.backend.logic.incremental import finish_first_build, forget_progress_by, start_first_build
 from products.data_modeling.backend.logic.incremental_eligibility import key_filter_reaches_source
 from products.data_modeling.backend.logic.incremental_filter import ungrouped_key_rows
 from products.data_modeling.backend.logic.incremental_windows import (
@@ -1808,6 +1808,13 @@ async def _write_window(
             tracker.close()
 
 
+def _no_retry_fixes(error: Exception) -> bool:
+    # Imported here because the workflow module imports this one.
+    from products.data_modeling.backend.temporal.workflows.materialize_view import NON_RETRYABLE_ERRORS
+
+    return type(error).__name__ in NON_RETRYABLE_ERRORS
+
+
 def _keys_repeat_only_within_a_window(config: IncrementalConfig) -> bool:
     """True when the unique key holds the incremental key.
 
@@ -2160,16 +2167,25 @@ async def materialize_view_activity(inputs: MaterializeViewInputs) -> Materializ
                         objects.job.full_refresh_reason = FIRST_BUILD_RESUMED_REASON
                         await database_sync_to_async_pool(objects.job.save)()
                     if windows is not None:
-                        row_count, files = await _materialize_in_windows(
-                            objects,
-                            plan,
-                            windows,
-                            hogql_query,
-                            table_uri,
-                            storage_options,
-                            logger,
-                            progress=progress,
-                        )
+                        try:
+                            row_count, files = await _materialize_in_windows(
+                                objects,
+                                plan,
+                                windows,
+                                hogql_query,
+                                table_uri,
+                                storage_options,
+                                logger,
+                                progress=progress,
+                            )
+                        except Exception as error:
+                            if _no_retry_fixes(error):
+                                # The next run stops at the same error, so the windows this job wrote
+                                # do not make it partly done, and its failure counts toward suspension.
+                                await database_sync_to_async_pool(forget_progress_by)(
+                                    objects.saved_query, str(objects.job.id)
+                                )
+                            raise
                     elif plan.incremental:
                         row_count, files = await _materialize_incrementally(
                             objects,

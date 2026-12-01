@@ -29,8 +29,11 @@ from posthog.sync import database_sync_to_async
 from posthog.temporal.common.clickhouse import ClickHouseQueryTimeoutError
 
 from products.data_modeling.backend.facade.api import get_incremental_state, set_incremental_state
+from products.data_modeling.backend.facade.models import DataModelingJobEngine
 from products.data_modeling.backend.temporal.activities import (
+    FailMaterializationInputs,
     MaterializeViewInputs,
+    fail_materialization_activity,
     incremental_write,
     materialize_view as materialize_view_module,
     materialize_view_activity,
@@ -50,7 +53,7 @@ from products.data_modeling.backend.temporal.activities.materialize_view import 
     _build_model_table_uri,
     get_aws_storage_options,
 )
-from products.data_modeling.backend.temporal.activities.utils import is_externally_aborted
+from products.data_modeling.backend.temporal.activities.utils import count_leading_failures, is_externally_aborted
 from products.data_modeling.backend.temporal.workflows.materialize_view import NON_RETRYABLE_ERRORS
 from products.data_warehouse.backend.facade.api import get_s3_client
 from products.warehouse_sources.backend.facade.models import DataWarehouseTable
@@ -1220,6 +1223,45 @@ class TestWindowedMaterialization:
                 )
 
         assert interrupted.watermark == 20, "the repeated key must be below the resume start"
+
+    async def test_a_duplicate_after_clean_windows_fails_as_a_strike_without_saved_progress_text(
+        self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag
+    ):
+        await _configure(asaved_query, {**CONFIG, "unique_key": ["c"]})
+        # Integer keys keep the window bounds independent of the clock, so 0 and 20 are written in
+        # clean windows before the window holding 40 repeats the key of 0.
+        source = _WindowedSource([(0, 1), (20, 2), (40, 1)], windows=[], integer_keys=True)
+
+        with _settings(bucket_name):
+            with pytest.raises(DuplicateUniqueKeyError) as raised:
+                await _run_windowed(activity_environment, ateam, anode, ajob, adag, source, (0, 63))
+            interrupted = await _state(asaved_query)
+            with (
+                unittest.mock.patch(
+                    "products.data_modeling.backend.temporal.activities.notify_materialization_failure.create_notification"
+                ),
+                unittest.mock.patch(
+                    "products.data_modeling.backend.temporal.activities.notify_materialization_failure.send_matview_failure_immediate_email"
+                ),
+            ):
+                await activity_environment.run(
+                    fail_materialization_activity,
+                    FailMaterializationInputs(
+                        team_id=ateam.pk,
+                        node_id=str(anode.id),
+                        dag_id=str(adag.id),
+                        job_id=str(ajob.id),
+                        error=str(raised.value),
+                    ),
+                )
+
+        assert interrupted.watermark == 20, "the build must have saved progress before the repeat"
+        await database_sync_to_async(ajob.refresh_from_db)()
+        assert ajob.error == str(raised.value)
+        failures = await database_sync_to_async(count_leading_failures)(
+            asaved_query.id, DataModelingJobEngine.CLICKHOUSE
+        )
+        assert failures == 1
 
     async def test_a_first_build_over_the_unique_key_disk_budget_fails_without_halving(
         self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag
