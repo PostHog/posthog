@@ -3189,7 +3189,12 @@ class TestSavedQuery(APIBaseTest):
     def test_a_rename_is_reported_when_the_referer_header_cannot_be_parsed(self) -> None:
         renamed, _ = self._model_with_a_dependent()
 
-        with patch("posthoganalytics.capture") as capture:
+        with (
+            patch("posthoganalytics.capture") as capture,
+            patch(
+                "products.data_warehouse.backend.presentation.views.saved_query.viewset.capture_exception"
+            ) as tracked,
+        ):
             response = self.client.post(
                 f"/api/environments/{self.team.id}/warehouse_saved_queries/{renamed.id}/rename_plan/",
                 {"name": "staging.signups"},
@@ -3197,8 +3202,27 @@ class TestSavedQuery(APIBaseTest):
             )
 
         assert response.status_code == 200, response.content
+        # The header comes from the caller, so a bad one is not an error to track.
+        tracked.assert_not_called()
         sent = [call.kwargs for call in capture.call_args_list if call.kwargs.get("event") == "view rename requested"]
         assert [(event["properties"]["stage"], event["properties"]["outcome"]) for event in sent] == [("plan", "ok")]
+
+    def test_a_rename_succeeds_when_reporting_it_fails(self) -> None:
+        renamed, _ = self._model_with_a_dependent()
+        url = f"/api/environments/{self.team.id}/warehouse_saved_queries/{renamed.id}"
+        token = self.client.post(f"{url}/rename_plan/", {"name": "staging.signups"}).json()["plan_token"]
+        report_rename = self._patch_rename_reporting()
+        report_rename.side_effect = Exception("analytics is down")
+        tracked = self.enterContext(
+            patch("products.data_warehouse.backend.presentation.views.saved_query.viewset.capture_exception")
+        )
+
+        response = self.client.post(f"{url}/rename/", {"name": "staging.signups", "plan_token": token})
+
+        assert response.status_code == 200, response.content
+        assert DataWarehouseSavedQuery.objects.get(id=renamed.id).name == "staging.signups"
+        assert tracked.call_count == 1
+        assert report_rename.call_count == 2
 
     @patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True)
     def test_rename_plan_and_rename_share_one_rate_limit_for_a_session(self, _enabled) -> None:

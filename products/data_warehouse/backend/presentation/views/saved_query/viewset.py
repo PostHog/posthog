@@ -863,17 +863,21 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
         properties = report.properties(error)
         if properties is None:
             return
-        # A malformed optional header, such as a Referer that does not parse, makes the properties taken from
-        # the request raise. The second try sends the event without them, so a caller cannot hide a rename.
-        for analytics_request in (self.request, None):
-            try:
-                report_user_action(
-                    self.request.user, RENAME_EVENT, properties, team=self.team, request=analytics_request
-                )
-                return
-            except Exception as reporting_error:
-                capture_exception(reporting_error)
-                logger.exception("Failed to report rename", analytics_event=RENAME_EVENT)
+        try:
+            report_user_action(self.request.user, RENAME_EVENT, properties, team=self.team, request=self.request)
+            return
+        except Exception:
+            # A malformed optional header, such as a Referer that does not parse, makes the properties taken from
+            # the request raise. A caller controls that header, so this failure is logged but not sent to error
+            # tracking. The retry below sends the event without those properties.
+            logger.warning(
+                "Failed to report rename with request properties", analytics_event=RENAME_EVENT, exc_info=True
+            )
+        try:
+            report_user_action(self.request.user, RENAME_EVENT, properties, team=self.team)
+        except Exception as reporting_error:
+            capture_exception(reporting_error)
+            logger.exception("Failed to report rename", analytics_event=RENAME_EVENT)
 
     @extend_schema(
         request=SavedQueryRenamePlanRequestSerializer,

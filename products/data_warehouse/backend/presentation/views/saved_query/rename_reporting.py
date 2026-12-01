@@ -1,12 +1,13 @@
 """What a rename request reports to product analytics: the outcome of each request, and its properties."""
 
 import uuid
-from dataclasses import dataclass
 from typing import Any, Literal
 
 from django.http import Http404
 
 from rest_framework import exceptions
+
+from posthog.dataclasses import frozen
 
 from products.data_modeling.backend.facade.api import (
     ModelRenameBlockedError,
@@ -68,7 +69,7 @@ def rename_outcome(error: Exception | None, plan: ModelRenamePlan | None) -> Ren
     return None
 
 
-@dataclass
+@frozen(frozen=False)
 class RenameReport:
     """What one rename request knows about itself while it runs. The viewset fills it in."""
 
