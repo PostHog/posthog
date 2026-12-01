@@ -869,13 +869,17 @@ describe('RecipientPreferencesService', () => {
             })
 
             it('skips a send instead of holding it once the line is full', async () => {
-                frequencyCap = { max_messages: 1, window_days: 1, hold_hours: 24 * 365 }
-                expect(await sendAt(emailAction(), start)).toBe(false)
+                frequencyCap = { max_messages: 20, window_days: 1, hold_hours: 168 }
+                for (let i = 0; i < 20; i++) {
+                    expect(await sendAt(emailAction(), start + i)).toBe(false)
+                }
+                const held = []
                 for (let i = 0; i < 100; i++) {
-                    await checkHeld(createFunctionStepInvocation(action), start + 1 + i)
+                    held.push(await checkHeld(createFunctionStepInvocation(action), start + 100 + i))
                 }
 
-                expect(await checkHeld(createFunctionStepInvocation(action), start + 200)).toMatchObject({
+                expect(held.every((check) => check.capped && check.hold)).toBe(true)
+                expect(await checkHeld(createFunctionStepInvocation(action), start + 300)).toMatchObject({
                     capped: true,
                     hold: null,
                 })
