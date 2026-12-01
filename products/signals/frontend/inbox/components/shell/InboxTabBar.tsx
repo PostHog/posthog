@@ -17,7 +17,6 @@ export function InboxTabBar(): JSX.Element {
     const { activeTab } = useValues(inboxSceneLogic)
 
     const monitoringEnabled = useFeatureFlag('SIGNALS_REPORT_MONITORING')
-    // Settings opens from the header's Settings button, so it keeps its page but takes no tab.
     const tabs = INBOX_TAB_KEYS.filter((key) => key !== 'settings' && (key !== 'monitoring' || monitoringEnabled)).map(
         (key) => ({
             key,

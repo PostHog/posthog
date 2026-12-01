@@ -9,7 +9,7 @@ import { urls } from 'scenes/urls'
 // pinned: autocapture selector for clicks on the inbox Settings button.
 const SETTINGS_DATA_ATTR = 'inbox-settings-button'
 
-/** Opens the inbox settings from the scene header, as settings has no inbox tab. Narrow widths show only the gear. */
+/** Opens the inbox settings from the scene header, because settings has no inbox tab. */
 export function InboxSettingsButton(): JSX.Element {
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
     const label = <span className="hidden @2xl/inbox:inline">Settings</span>
