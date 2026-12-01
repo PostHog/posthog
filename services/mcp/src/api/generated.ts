@@ -150104,7 +150104,7 @@ export namespace Schemas {
      */
     offset?: number;
     /**
-     * Sort keys, prefixed with `-` for descending. Default `-last_seen_at::date` then `name`. Projects with more than 100000 event definitions default to `name`, unless the request sets `search`, `exclude_stale`, `verified`, `names`, `tags`, `with_property` or `event_type=event_posthog`.
+     * Sort keys, prefixed with `-` for descending. Default `-last_seen_at::date` then `name`. Projects with more than 100000 event definitions default to `name`, unless the request sets `search`, `exclude_stale`, `verified`, `names`, `tags` or `event_type=event_posthog`.
      */
     ordering?: string[];
     /**
@@ -150119,10 +150119,6 @@ export namespace Schemas {
      * When true, keep only verified events and core PostHog events. When false, keep the rest (Enterprise only).
      */
     verified?: boolean;
-    /**
-     * Keep only events that have been sent with this event property, matched by its exact name.
-     */
-    with_property?: string;
     };
 
     export type EventDefinitionsListEventType = typeof EventDefinitionsListEventType[keyof typeof EventDefinitionsListEventType];

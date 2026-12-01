@@ -51,18 +51,14 @@ import {
     EventDefinition,
     FilterLogicalOperator,
     PropertyDefinition,
-    PropertyDefinitionType,
     PropertyDefinitionVerificationStatus,
 } from '~/types'
 
 import { getEventDefinitionIcon, getPropertyDefinitionIcon } from '../events/DefinitionHeader'
-import { PropertyDefinitionTopEvents } from './PropertyDefinitionTopEvents'
 import { DefinitionUsageSection } from './usage/DefinitionUsageSection'
 import { PropertyDefinitionUsage } from './usage/PropertyDefinitionUsage'
 import { propertyUsageEntry } from './usage/propertyUsageEntry'
 
-// pinned: mirrors SKIP_EVENT_PROPERTY_PREFIXES in rust/property-defs-rs/src/types.rs
-const EVENT_PROPERTY_UNTRACKED_PREFIXES = ['$feature/', '$feature_enrollment/']
 const DEFINITIONS_DOCS_URL = 'https://posthog.com/docs/data/events#managing-event-definitions'
 
 export const scene: SceneExport<DefinitionLogicProps> = {
@@ -515,19 +511,6 @@ export function DefinitionView(rawProps: DefinitionLogicProps): JSX.Element {
             <SceneDivider />
 
             {usageEntry && <PropertyDefinitionUsage entry={usageEntry} />}
-
-            {isProperty &&
-                showUsageSection &&
-                !isVirtual &&
-                definition.id !== 'new' &&
-                (definition as PropertyDefinition).type === PropertyDefinitionType.Event &&
-                // Ingestion doesn't record which events carry these properties, so the list would always be empty.
-                !EVENT_PROPERTY_UNTRACKED_PREFIXES.some((prefix) => definition.name.startsWith(prefix)) && (
-                    <>
-                        <PropertyDefinitionTopEvents propertyName={definition.name} />
-                        <SceneDivider />
-                    </>
-                )}
 
             {isEvent && definition.id !== 'new' && (
                 <>

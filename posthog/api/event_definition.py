@@ -587,7 +587,6 @@ class EventDefinitionViewSet(
             if name
         ]
         tags_list = self._tags_filter_from_request()
-        with_property = _without_nul(self.request.GET.get("with_property") or "") or None
 
         # A filter that matches few rows makes `ORDER BY name LIMIT` walk most of the project in name order,
         # probing each row, before it fills a page or reaches the count cap. The recency sort and the exact
@@ -599,7 +598,6 @@ class EventDefinitionViewSet(
             or verified_param is not None
             or bool(names)
             or bool(tags_list)
-            or with_property is not None
             or event_type == EventDefinitionType.EVENT_POSTHOG
         )
         # The project's size picks the search index and the bounded path, so a request that neither searches
@@ -672,16 +670,6 @@ class EventDefinitionViewSet(
             )
             params["tags"] = tags_list
             params["tagged_content_type_id"] = content_type_for(EventDefinition).id
-
-        if with_property is not None:
-            # The full key matches the unique index on (project, event, property), so each definition costs one probe.
-            filter_query += (
-                " AND EXISTS (SELECT 1 FROM posthog_eventproperty"
-                + " WHERE coalesce(posthog_eventproperty.project_id, posthog_eventproperty.team_id) = %(project_id)s"
-                + " AND posthog_eventproperty.event = posthog_eventdefinition.name"
-                + " AND posthog_eventproperty.property = %(with_property)s)"
-            )
-            params["with_property"] = with_property
 
         bounded = large_project and not sparse_filter
 
@@ -826,7 +814,7 @@ class EventDefinitionViewSet(
             "List the event definitions of a project. On projects with more than "
             f"{PROJECT_SCAN_MAX_DEFINITIONS} event definitions, `count` stops at {LARGE_PROJECT_COUNT_CAP} and "
             "`count_is_capped` is true, unless the request sets `search`, `exclude_stale`, `verified`, `names`, "
-            f"`tags`, `with_property` or `event_type=event_posthog`. Projects with more than {NAME_ORDER_MIN_DEFINITIONS} event "
+            f"`tags` or `event_type=event_posthog`. Projects with more than {NAME_ORDER_MIN_DEFINITIONS} event "
             "definitions also default to ordering by name under the same condition."
         ),
         parameters=[
@@ -866,8 +854,8 @@ class EventDefinitionViewSet(
                 description=(
                     "Sort keys, prefixed with `-` for descending. Default `-last_seen_at::date` then `name`. "
                     f"Projects with more than {NAME_ORDER_MIN_DEFINITIONS} event definitions default to `name`, "
-                    "unless the request sets `search`, `exclude_stale`, `verified`, `names`, `tags`, "
-                    "`with_property` or `event_type=event_posthog`."
+                    "unless the request sets `search`, `exclude_stale`, `verified`, `names`, `tags` or "
+                    "`event_type=event_posthog`."
                 ),
             ),
             OpenApiParameter(
@@ -913,13 +901,6 @@ class EventDefinitionViewSet(
                 required=False,
                 many=True,
                 description="Return exact matches for these event names. Pass names as repeated or comma-separated values.",
-            ),
-            OpenApiParameter(
-                "with_property",
-                OpenApiTypes.STR,
-                location=OpenApiParameter.QUERY,
-                required=False,
-                description="Keep only events that have been sent with this event property, matched by its exact name.",
             ),
             OpenApiParameter(
                 "excluded_properties",

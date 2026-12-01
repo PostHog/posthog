@@ -27,7 +27,7 @@ from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.taxonomy import definition_search
 
 from products.actions.backend.facade.testing import create_action
-from products.event_definitions.backend.models import EventDefinition, EventProperty
+from products.event_definitions.backend.models import EventDefinition
 
 
 @time_machine.travel("2020-01-02", tick=False)
@@ -390,7 +390,6 @@ class TestEventDefinitionAPI(APIBaseTest):
             ("verified", {"verified": "true"}, 1, False),
             ("names", {"names": "installed_app,purchase"}, 2, False),
             ("tags", {"tags": '["billing"]'}, 2, False),
-            ("with_property", {"with_property": "plan"}, 2, False),
             ("posthog_events", {"event_type": "event_posthog"}, 1, False),
         ]
     )
@@ -402,10 +401,6 @@ class TestEventDefinitionAPI(APIBaseTest):
             f"/api/projects/{self.demo_team.pk}/event_definitions/bulk_update_tags/",
             {"ids": ids, "action": "add", "tags": ["billing"]},
         )
-        for event, prop in [("installed_app", "plan"), ("purchase", "plan"), ("purchase", "amount")]:
-            EventProperty.objects.create(
-                team=self.demo_team, project_id=self.demo_team.project_id, event=event, property=prop
-            )
         cache.clear()
         with (
             patch.object(definition_search, "PROJECT_SCAN_MAX_DEFINITIONS", 2),
@@ -452,16 +447,12 @@ class TestEventDefinitionAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("with_property", {"with_property": "pl\x00an"}, ["purchase"]),
             ("names", {"names": "purch\x00ase"}, ["purchase"]),
             ("tags", {"tags": '["pre\\u0000mium"]'}, ["purchase"]),
         ]
     )
     def test_filters_ignore_nul_bytes(self, _name: str, params: dict[str, str], expected: list[str]) -> None:
         purchase = EventDefinition.objects.get(team=self.demo_team, name="purchase")
-        EventProperty.objects.create(
-            team=self.demo_team, project_id=self.demo_team.project_id, event="purchase", property="plan"
-        )
         self.client.post(
             "/api/projects/@current/event_definitions/bulk_update_tags/",
             {"ids": [str(purchase.id)], "action": "add", "tags": ["premium"]},
