@@ -17,7 +17,7 @@ import { ROUTING_MODE_LABELS } from './routingModeLabels'
 // GitHub event caused it, or the reader cannot tell why reviews stopped.
 const WEBHOOK_REASON: Record<string, string> = {
     removed: 'after GitHub removed it from the installation',
-    deleted: 'after the GitHub app was uninstalled',
+    deleted: 'after the Stamphog GitHub app was uninstalled',
 }
 
 // Sentences leave out the repository name: it is appended once, after the whole list.

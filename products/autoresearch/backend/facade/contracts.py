@@ -211,6 +211,7 @@ class Pipeline:
     effective_agent_reasoning_effort: str | None
     training_phase: str
     next_research_at: datetime | None
+    research_backoff_failed_runs: int | None
     not_promoted_reason: str | None
     success_auc: float | None
     plateau_iterations: int
