@@ -18,15 +18,15 @@ import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
 import { ProductKey } from '~/queries/schema/schema-general'
 
 import { LabeledRow } from '../components/LabeledRow'
-import { readResult } from '../components/ObservationCard'
 import { ObservationProgressBar } from '../components/ObservationProgressBar'
 import { ObservationPrompt } from '../components/ObservationPrompt'
 import { ReplayVisionFeedbackButton } from '../components/ReplayVisionFeedbackButton'
 import { configFromSnapshot } from '../replay_scanners/types'
-import { scannerLabel } from '../utils/observation'
+import { readModelOutput, scannerLabel } from '../utils/observation'
 import { recordingTimeline } from '../utils/recordingTimeline'
 import { parseNumericParam } from '../utils/urlParams'
 import { ConfidenceBadge } from './ConfidenceBadge'
+import { ObservationAgentPromptButton } from './ObservationAgentPromptButton'
 import { ObservationDetails } from './ObservationDetails'
 import { ObservationFacts } from './ObservationFacts'
 import { ObservationHeadline } from './ObservationHeadline'
@@ -139,8 +139,8 @@ export function ReplayObservationSceneComponent(): JSX.Element {
 
     const playerKey = `vision-observation-${observation.id}`
     const snapshot = observation.scanner_snapshot
-    const result = readResult(observation)
-    const reasoning = result && typeof result.reasoning === 'string' ? result.reasoning : null
+    const result = readModelOutput(observation)
+    const reasoning = result?.reasoning ?? null
     const reasoningSegments = result?.reasoning_segments
     const scannerType = snapshot?.scanner_type
     const scannerName = scannerLabel(observation)
@@ -165,8 +165,7 @@ export function ReplayObservationSceneComponent(): JSX.Element {
                             nextUrl={nextObservationId ? observationUrl(nextObservationId) : undefined}
                             neighborsPending={neighborsPending}
                             neighborsFiltered={neighborsFiltered}
-                            observationId={observation.id}
-                            sessionRecordingId={observation.session_id}
+                            observation={observation}
                             playerKey={playerKey}
                         />
                     ) : (
@@ -227,7 +226,8 @@ export function ReplayObservationSceneComponent(): JSX.Element {
                                 sessionRecordingId={observation.session_id}
                                 playerKey={playerKey}
                             />
-                            <ReplayVisionFeedbackButton />
+                            <ObservationAgentPromptButton observation={observation} appearance="lemon" />
+                            <ReplayVisionFeedbackButton type="secondary" />
                         </>
                     )
                 }

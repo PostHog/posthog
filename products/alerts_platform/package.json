@@ -1,8 +1,7 @@
 {
     "name": "@posthog/products-alerts-platform",
     "scripts": {
-        "backend:test": "pytest -c ../../pytest.ini --rootdir ../.. backend/tests -v --tb=short",
-        "backend:contract-check": "echo 'Contract files unchanged'"
+        "backend:test": "pytest -c ../../pytest.ini --rootdir ../.. backend/tests -v --tb=short"
     },
     "dependencies": {
         "@posthog/quill": "workspace:*",
@@ -14,6 +13,7 @@
     },
     "devDependencies": {
         "@storybook/react": "catalog:",
+        "@testing-library/react": "^16.3.3",
         "kea-test-utils": "catalog:"
     },
     "peerDependencies": {
@@ -21,6 +21,8 @@
         "@posthog/lemon-ui": "*",
         "@testing-library/dom": "*",
         "@types/react": "*",
-        "react": "*"
+        "@types/react-dom": "*",
+        "react": "*",
+        "react-dom": "*"
     }
 }

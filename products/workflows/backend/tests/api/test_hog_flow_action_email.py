@@ -155,9 +155,15 @@ class TestHogFlowActionEmailAPI(APIBaseTest):
         assert contents[0]["type"] == "html"
         assert contents[0]["values"]["html"] == "<p>Hello</p>"
 
+    @parameterized.expand([("old_editor_design", False), ("saved_by_new_editor", True)])
     @patch(RENDER_PATH, return_value=RENDERED_HTML)
-    def test_design_op_updates_block_and_rerenders_html(self, mock_render):
+    def test_design_op_updates_block_and_rerenders_html(self, _name, saved_by_new_editor, mock_render):
         flow_id = self._create_flow()
+        if saved_by_new_editor:
+            flow = HogFlow.objects.get(pk=flow_id)
+            value = _stored_email_value(flow)
+            value["design"]["emailDocument"] = {"version": 2, "doc": {"type": "doc"}, "html": value["html"]}
+            flow.save()
         response = self._patch_email(
             flow_id,
             {
@@ -173,6 +179,7 @@ class TestHogFlowActionEmailAPI(APIBaseTest):
         assert contents[0]["values"]["text"] == "<p>New copy</p>"
         # html is re-rendered from the patched design so the sent email can't go stale.
         assert email["html"] == RENDERED_HTML
+        assert "emailDocument" not in email["design"]
         assert email["subject"] == "Old subject"
         mock_render.assert_called_once()
 
@@ -332,11 +339,16 @@ class TestHogFlowActionEmailAPI(APIBaseTest):
         assert draft_action["name"] == "Renamed step"
         assert draft_action["config"]["inputs"]["email"]["value"]["subject"] == "Draft subject"
 
+    @parameterized.expand([("active", False), ("disabled", True)])
     @patch(RENDER_PATH, return_value=RENDERED_HTML)
-    def test_design_ops_compose_on_a_drafted_design(self, _mock_render):
+    def test_design_ops_compose_on_a_drafted_design(self, _name, disabled, _mock_render):
         # Two consecutive draft design edits: the second must render against the draft's design,
         # not the live one, or the apply reads it as a concurrent edit and conflicts.
         flow_id = self._create_flow(status="active")
+        if disabled:
+            response = self.client.patch(f"/api/projects/{self.team.id}/hog_flows/{flow_id}", {"status": "draft"})
+            assert response.status_code == 200, response.json()
+
         ops = [{"op": "update_content", "id": "text_1", "patch": {"values": {"text": "<p>First</p>"}}}]
         first = self._patch_email(flow_id, {"operations": ops})
         assert first.status_code == 200, first.json()

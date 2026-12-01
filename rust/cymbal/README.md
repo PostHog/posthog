@@ -12,6 +12,125 @@ Temporal lifecycle workflow for every issue-created, issue-reopened, or
 issue-spiking notification. Issue-created is capped per team per hour (see
 [Issue-created rate limit](#issue-created-rate-limit-notifications-mode)).
 
+## Shared exception counters (processing mode)
+
+`modes/processing/ledger.rs` counts a team's batch of exceptions per issue in one script call and returns the recent counts.
+Rules that limit or alert on exceptions decide from that result, so they do not need Redis keys of their own.
+The adaptive ingestion stage is its first caller.
+
+The caller chooses the windows.
+A window is a number of fixed buckets of one width, for example 12 buckets of 5 minutes or 24 buckets of one hour.
+Buckets follow the processing clock, not the event timestamp.
+
+| Key | Type | Fields | Expiry |
+| --- | --- | --- | --- |
+| `et:c1:{team_id}:b:<width>:<bucket>` | hash | `_n`: the team's exceptions in the bucket; one field per issue ID: that issue's exceptions in the bucket | `buckets + 2` widths after the first exception in the bucket |
+
+`<width>` is the bucket width in seconds, and `<bucket>` is the Unix time divided by the width.
+The `{team_id}` hash tag keeps all the keys of a team in one slot.
+The number of fields minus one is the number of issues with an exception in the bucket.
+A window can also keep the team total only, in which case its buckets hold the `_n` field alone.
+
+A rolling count is the sum of the buckets inside the window, plus the bucket before them weighted by the share of it that the window still covers.
+For that reason the ledger stores one bucket more than the window holds.
+The estimate assumes that the events of that oldest bucket were spread evenly.
+
+## Adaptive ingestion (processing mode)
+
+Adaptive ingestion marks the exceptions of a spike. It runs in shadow mode only: it never drops or samples an exception.
+It is off by default.
+A project is included when `ADAPTIVE_INGESTION_MODE=shadow` and its `adaptive_ingestion_enabled` setting is true.
+`ADAPTIVE_INGESTION_SHADOW_TEAM_PERCENT` also includes the projects whose ID modulo 100 is below it, whatever their setting.
+A query selects the same projects with `team_id % 100`, so their exceptions can be compared with the others.
+
+The stage runs after the manual rate limits and counts the exceptions they admit, through the shared counters above.
+It compares rolling counts with the project's typical day: the median of the days that had exceptions among the previous 29 UTC days.
+A project has no typical day, and so no lines, until 7 of those days had exceptions.
+A median over fewer days follows a new project's first days too closely.
+A typical day is never taken below 1,000 exceptions a month.
+
+| Line | An exception is over it when |
+| --- | --- |
+| Issue | its issue's rolling hour is above 12 typical hours and holds 20 exceptions or more, or its issue's rolling 24 hours is above 2 typical days |
+| Project | the project's rolling 24 hours is above 3 typical days |
+
+Within a batch, only the exceptions that arrive after a line is crossed are over it.
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `ADAPTIVE_INGESTION_MODE` | `off` | Set to `shadow` to record what the lines say. |
+| `ADAPTIVE_INGESTION_ISSUE_HOUR_MULTIPLE` | `12` | Issue line, in typical hours per rolling hour. |
+| `ADAPTIVE_INGESTION_ISSUE_DAY_MULTIPLE` | `2` | Issue line, in typical days per rolling 24 hours. |
+| `ADAPTIVE_INGESTION_PROJECT_DAY_MULTIPLE` | `3` | Project line, in typical days per rolling 24 hours. |
+| `ADAPTIVE_INGESTION_SHADOW_TEAM_PERCENT` | `0` | Share of projects that are included without the setting, from 0 to 100. |
+| `ADAPTIVE_INGESTION_MIN_HISTORY_DAYS` | `7` | Days with exceptions a project needs before it has a typical day, from 1 to 29. |
+
+Each exception of an included project that has a typical day gets these properties.
+The lines are not stored on the exception: a query applies any threshold to the ratios.
+Cymbal removes incoming properties with the `$adaptive_ingestion_` prefix, so only processing sets them.
+
+| Property | Value |
+| --- | --- |
+| `$adaptive_ingestion_typical_day` | the typical day |
+| `$adaptive_ingestion_issue_hour_ratio` | the issue's rolling hour divided by the typical hour |
+| `$adaptive_ingestion_issue_day_ratio` | the issue's rolling 24 hours divided by the typical day |
+| `$adaptive_ingestion_project_day_ratio` | the project's rolling 24 hours divided by the typical day |
+| `$adaptive_ingestion_history_days` | the days with exceptions behind the typical day |
+
+When the counters fail, the exception is kept and gets no property.
+`cymbal_adaptive_ingestion_events_total` counts exceptions by outcome: `seen`, `over_issue_line`, `over_project_line`, `no_baseline`, and `error`.
+
+## Team database slots (processing mode)
+
+Team database slots measure how many Postgres connections one team holds on a pod. It runs in shadow mode only: it never delays or drops an exception.
+It is off by default.
+
+A slot is the connection that Linking holds to find or create an issue when the issue cache does not know the fingerprint.
+Linking takes it once for each distinct fingerprint in a batch, so a team's slot count follows its new fingerprints, not its exception volume.
+The slot is taken before the wait for a pool connection, so a call that waits for the pool also counts.
+The error tracking consumer sends each team to one Cymbal pod, so a pod's count is the team's count across the fleet.
+
+When a team goes over its limit, it is hot for a window.
+The exceptions that arrive for a hot team in that window are counted.
+A warning log names the team, at most once a minute for each team.
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `CYMBAL_TEAM_DB_SLOTS_MODE` | `off` | Set to `shadow` to record slot use. Any other value stops startup. |
+| `CYMBAL_TEAM_DB_SLOTS` | `8` | The limit for each team on each pod. It must be at least 1. |
+| `CYMBAL_TEAM_DB_SLOTS_OVERRIDES` | empty | Comma-separated `team_id:limit` pairs that replace the limit for those teams. A malformed or duplicate entry stops startup. |
+| `CYMBAL_TEAM_HOT_WINDOW_SECS` | `10` | How long a team stays hot after it goes over its limit. |
+
+| Metric | Records |
+| --- | --- |
+| `cymbal_team_db_slots_calls_total` | slot calls, by `outcome`: `within` or `over_limit` |
+| `cymbal_team_db_slots_in_flight` | the team's count when a call takes a slot |
+| `cymbal_team_db_slots_hot_events_total` | exceptions that arrive for a hot team, by `team_id`. Only hot teams get a series, up to 50 teams per pod. Later hot teams share `team_id="other"`. |
+| `cymbal_team_db_slots_teams` | the teams that the pod tracks |
+
+## Batch time budget (processing mode)
+
+The batch time budget measures how often a `/process` batch takes longer than its budget, and where. It runs in shadow mode only: it never cuts a batch short.
+It is off by default.
+
+The budget starts when the batch enters the exception pipeline.
+Each stage runs over the whole batch before the next one starts, so a check after each stage finds the stage that was running when the budget ran out.
+Linking counts the events that get an issue after the budget ran out.
+A budget that cuts would return the ones among them that had not yet taken their database connection to Node for a retry.
+
+The budget applies to every `/process` call, because Cymbal does not yet know which lane sent a batch.
+During a flood, slow batches from the overflow lane count too.
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `CYMBAL_MAIN_LANE_BUDGET_MODE` | `off` | Set to `shadow` to record the budget. Any other value stops startup. |
+| `CYMBAL_MAIN_LANE_BUDGET_MS` | `5000` | The budget for each batch, in milliseconds. It must be at least 1. |
+
+| Metric | Records |
+| --- | --- |
+| `cymbal_main_lane_budget_exceeded_total` | batches over the budget, by the `stage` that was running when it ran out |
+| `cymbal_main_lane_budget_unfinished_events_total` | events that get an issue after the budget ran out |
+
 ## Issue-created rate limit (notifications mode)
 
 Notifications mode caps issue-created workflow starts per team. One Redis token
@@ -128,7 +247,10 @@ rules, change `src/core/code_variables.rs` to match.
 
 The public HTTP contract stays `POST /process`: callers send an array of
 events and receive an equally sized array in the same order, with `null` in a
-slot only when the normal cymbal pipeline suppresses that event. The
+slot only when the normal cymbal pipeline suppresses that event.
+A caller that sends `X-PostHog-Ingestion-Response: 1` gets one result per event,
+so an event whose own data cannot be processed does not fail the request. See
+[`docs/compatibility.md`](docs/compatibility.md) for both shapes. The
 Node.js error-tracking consumer can keep using its existing DNS routing
 and HTTP body-size chunking because remote symbol resolution happens behind
 the same cymbal HTTP boundary.

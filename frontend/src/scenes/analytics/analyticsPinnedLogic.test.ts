@@ -1,6 +1,7 @@
 import { expectLogic } from 'kea-test-utils'
 
 import { projectTreeDataLogic } from '~/layout/panel-layout/ProjectTree/projectTreeDataLogic'
+import { sidebarPinsLogic } from '~/layout/today/sidebar/sidebarPinsLogic'
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 
@@ -13,6 +14,14 @@ describe('analyticsPinnedLogic', () => {
         requests = []
         useMocks({
             get: {
+                '/api/projects/:team_id/file_system/': ({ request }) => {
+                    const params = new URL(request.url).searchParams
+                    const type = params.get('type') ?? params.get('type__startswith')
+                    if (type) {
+                        requests.push(`list ${type}`)
+                    }
+                    return { results: [], count: 0, next: null }
+                },
                 '/api/projects/:team_id/file_system_shortcut/': {
                     results: [
                         { id: 'sc-product', type: 'session_replay', path: 'Session replay', href: '/replay' },
@@ -21,6 +30,18 @@ describe('analyticsPinnedLogic', () => {
                         { id: 'sc-insight', type: 'insight/trends', path: 'Signups', ref: 'abc123' },
                         { id: 'sc-dashboard', type: 'dashboard', path: 'KPIs', ref: '7', href: '/dashboard/7' },
                     ],
+                },
+            },
+            post: {
+                '/api/projects/:team_id/file_system_shortcut/': async ({ request }) => {
+                    const body = (await request.json()) as { type: string; ref: string; path: string }
+                    requests.push(`create ${body.type}:${body.ref}`)
+                    return [201, { id: 'sc-new', ...body }]
+                },
+                '/api/projects/:team_id/file_system_shortcut/reorder/': async ({ request }) => {
+                    const { ordered_ids } = (await request.json()) as { ordered_ids: string[] }
+                    requests.push(`reorder ${ordered_ids.join(',')}`)
+                    return [200, []]
                 },
             },
             delete: {
@@ -45,9 +66,48 @@ describe('analyticsPinnedLogic', () => {
         ])
 
         await expectLogic(logic, () =>
-            logic.actions.togglePinned({ type: 'insight', ref: 'abc123', name: 'Signups' })
+            sidebarPinsLogic.actions.togglePinned({ type: 'insight', ref: 'abc123', name: 'Signups' })
         ).toDispatchActions(projectTreeDataLogic, ['deleteShortcutSuccess'])
         expect(requests).toEqual(['delete sc-insight'])
         expect(logic.values.pinnedAnalytics.map((pinned) => pinned.key)).toEqual(['folder:Growth', 'dashboard:7'])
+        expect(sidebarPinsLogic.values.recentlyPinnedKey).toBeNull()
+    })
+
+    it('marks a new pin for the sidebar to slide in, under the key its sidebar row carries', async () => {
+        const logic = analyticsPinnedLogic()
+        logic.mount()
+        await expectLogic(projectTreeDataLogic).toDispatchActions(['loadShortcutsSuccess'])
+
+        await expectLogic(logic, () =>
+            sidebarPinsLogic.actions.togglePinned({
+                type: 'notebook',
+                ref: 'nb1',
+                name: 'Launch notes',
+                href: '/notebooks/nb1',
+            })
+        ).toDispatchActions(projectTreeDataLogic, ['addShortcutItemSuccess'])
+        expect(requests).toEqual(['create notebook:nb1'])
+        const added = logic.values.pinnedAnalytics.at(-1)
+        expect(added?.key).toBe('notebook:nb1')
+        expect(sidebarPinsLogic.values.recentlyPinnedKey).toBe(added?.key)
+
+        sidebarPinsLogic.actions.clearRecentlyPinned()
+        expect(sidebarPinsLogic.values.recentlyPinnedKey).toBeNull()
+    })
+
+    it('moves a pin among the other pins and leaves the shortcuts that are not analytics in place', async () => {
+        const logic = analyticsPinnedLogic()
+        logic.mount()
+        await expectLogic(projectTreeDataLogic).toDispatchActions(['loadShortcutsSuccess'])
+
+        await expectLogic(logic, () =>
+            sidebarPinsLogic.actions.movePinned('sc-dashboard', 'sc-growth')
+        ).toDispatchActions(projectTreeDataLogic, ['reorderShortcutsSuccess'])
+        expect(requests).toEqual(['reorder sc-product,sc-home,sc-dashboard,sc-growth,sc-insight'])
+        expect(logic.values.pinnedAnalytics.map((pinned) => pinned.key)).toEqual([
+            'dashboard:7',
+            'folder:Growth',
+            'insight:abc123',
+        ])
     })
 })

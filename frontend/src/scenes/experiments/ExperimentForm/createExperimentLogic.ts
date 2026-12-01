@@ -36,7 +36,6 @@ import { visionScannersCreate } from 'products/replay_vision/frontend/generated/
 import { experimentScannerParams } from 'products/replay_vision/frontend/replay_scanners/experimentTargeting'
 
 import type { ProductCrossSellProperties, ProductIntentProperties } from '../../../lib/utils/product-intents'
-import type { ExperimentMetricUnion } from '../../../queries/schema/schema-general'
 import type { FeatureFlagType } from '../../../types'
 import { FORM_MODES, experimentLogic } from '../experimentLogic'
 import { experimentSceneLogic } from '../experimentSceneLogic'
@@ -138,20 +137,22 @@ export interface createExperimentLogicActions {
     setFeatureFlagConfig: (config: {
         ensure_experience_continuity?: boolean
         feature_flag_key?: string
+        feature_flag_rule_id?: string | null
         rollout_percentage?: number
         variants?: MultivariateFlagVariant[]
     }) => {
         config: {
-            ensure_experience_continuity?: boolean | undefined
-            feature_flag_key?: string | undefined
-            rollout_percentage?: number | undefined
-            variants?: MultivariateFlagVariant[] | undefined
+            ensure_experience_continuity?: boolean
+            feature_flag_key?: string
+            feature_flag_rule_id?: string | null
+            rollout_percentage?: number
+            variants?: MultivariateFlagVariant[]
         }
     }
     setSharedMetrics: (sharedMetrics: { primary: ExperimentMetric[]; secondary: ExperimentMetric[] }) => {
         sharedMetrics: {
-            primary: ExperimentMetricUnion[]
-            secondary: ExperimentMetricUnion[]
+            primary: ExperimentMetric[]
+            secondary: ExperimentMetric[]
         }
     }
     validateField: (field: 'name') => {
@@ -215,6 +216,8 @@ export const createExperimentLogic = kea<createExperimentLogicType>([
         setCreateReplayVisionScanner: (enabled: boolean) => ({ enabled }),
         setFeatureFlagConfig: (config: {
             feature_flag_key?: string
+            // Null leaves the field out of the create request, as for every flag without rules
+            feature_flag_rule_id?: string | null
             variants?: MultivariateFlagVariant[]
             rollout_percentage?: number
             ensure_experience_continuity?: boolean
@@ -265,6 +268,9 @@ export const createExperimentLogic = kea<createExperimentLogicType>([
                         ...state,
                         ...(config.feature_flag_key !== undefined && {
                             feature_flag_key: config.feature_flag_key,
+                        }),
+                        ...(config.feature_flag_rule_id !== undefined && {
+                            feature_flag_rule_id: config.feature_flag_rule_id ?? undefined,
                         }),
                         feature_flag_config: {
                             ...currentConfig,

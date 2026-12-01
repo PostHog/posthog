@@ -25,6 +25,8 @@ import { freeCreditsCoverage } from '../../utils/quotaProjection'
 import { scannerExperimentScope, scopeVariantsLabel } from '../experimentTargeting'
 import { replayScannerLogic } from '../replayScannerLogic'
 import { ScannerEditorStep, scannerEditorSceneLogic, scannerStepUrlWithParams } from '../scannerEditorSceneLogic'
+import { scannerEstimateLogic } from '../scannerEstimateLogic'
+import { scannerWizardLogic } from '../scannerWizardLogic'
 import {
     OBSERVATION_CREDITS_BY_MODEL,
     SCANNER_TYPE_TAG_TYPE,
@@ -32,6 +34,7 @@ import {
     type ReplayScanner,
     scannerTypeLabel,
 } from '../types'
+import { useModelNaming } from '../useModelNaming'
 
 /** Why the draft chose this model, doubling as the guidance on when each tier fits. Keyed by the
  * concrete model id so a retired model just falls through to the generic line. */
@@ -46,18 +49,6 @@ function modelRoleLabel(model: string, configureStepLabel: string): string {
         return 'Balanced tier. A good default for everyday scanners.'
     }
     return `Change the model on the ${configureStepLabel} step to trade cost for capability.`
-}
-
-/** The activity-filter badge label for each quality mode: how much of the eligible pool it keeps by
- * how eventful each recording is. */
-function activityFilterLabel(mode: string): string {
-    if (mode === 'balanced') {
-        return 'Skip least active'
-    }
-    if (mode === 'focused') {
-        return 'Only most active'
-    }
-    return 'All recordings'
 }
 
 const HedgehogResearch = pngHoggie(researchPng)
@@ -319,22 +310,17 @@ export function eligibleFilterGroups(
  * with each section deep-linking into the wizard step that edits it. */
 export function ScannerGoalOverview({ scannerId }: { scannerId: string }): JSX.Element {
     const logic = replayScannerLogic({ id: scannerId })
-    const {
-        scanner,
-        goalDraft,
-        goalDraftLoading,
-        goalBudgetInput,
-        scannerEstimate,
-        scannerEstimateLoading,
-        isScannerSubmitting,
-        experimentContext,
-    } = useValues(logic)
+    const { scanner, isScannerSubmitting, experimentContext } = useValues(logic)
+    const { goalDraft, goalDraftLoading, goalBudgetInput } = useValues(scannerWizardLogic({ id: scannerId }))
+    const { scannerEstimate, scannerEstimateLoading } = useValues(scannerEstimateLogic({ id: scannerId }))
     const { freeCreditsAllowance } = useValues(visionQuotaLogic)
     const { recordingsFirst, stepLabels } = useValues(scannerEditorSceneLogic)
+    const { fieldLabel, naming } = useModelNaming()
     const sectionLabels = goalOverviewSectionTitles(recordingsFirst)
     // Names the drafted cohort, which the query carries only by id.
     const { cohortsById } = useValues(cohortsModel)
-    const { submitScanner, loadScannerEstimate } = useActions(logic)
+    const { submitScanner } = useActions(logic)
+    const { loadScannerEstimate } = useActions(scannerEstimateLogic({ id: scannerId }))
 
     useEffect(() => {
         // On a reload the in-memory draft is gone but the form was restored, so count what it holds.
@@ -400,9 +386,9 @@ export function ScannerGoalOverview({ scannerId }: { scannerId: string }): JSX.E
                 </LemonTag>
                 <div className="text-sm whitespace-pre-wrap">{scanner.scanner_config.prompt}</div>
                 <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-1 text-sm border-t pt-3">
-                    <StatRow label="Model">
+                    <StatRow label={fieldLabel}>
                         <span className="inline-flex items-center gap-2">
-                            <LemonTag type="muted">{modelName(scanner.model)}</LemonTag>
+                            <LemonTag type="muted">{modelName(scanner.model, naming)}</LemonTag>
                             {creditsPerObservation != null ? (
                                 <span className="text-muted">
                                     {formatCreditCount(creditsPerObservation)} / observation
@@ -510,9 +496,6 @@ export function ScannerGoalOverview({ scannerId }: { scannerId: string }): JSX.E
                         {/* Two decimals, because a high-traffic project on a small budget lands near the 0.0001 floor. */}
                         <LemonTag type="muted">{percentage(scanner.sampling_rate, 2)}</LemonTag>
                     </StatRow>
-                    <StatRow label="Activity filter">
-                        <LemonTag type="muted">{activityFilterLabel(scanner.sampling_mode)}</LemonTag>
-                    </StatRow>
                     <StatRow label={freeCreditsOnly ? 'Free credits' : 'Cost estimate'}>
                         {monthlyCredits != null ? (
                             freeCreditsOnly ? (
@@ -553,7 +536,7 @@ export function ScannerGoalOverview({ scannerId }: { scannerId: string }): JSX.E
                 {overBudget && freeCreditsOnly ? (
                     <LemonBanner type="info">
                         Your free credits cover about <span>{freeCreditsCoverage(budgetCredits, monthlyCredits)}</span>{' '}
-                        of the month. After that it pauses until they reset.
+                        of the month, then it stops.
                     </LemonBanner>
                 ) : overBudget ? (
                     <LemonBanner type="warning">

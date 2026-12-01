@@ -4,7 +4,7 @@ import json
 import asyncio
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from django.conf import settings
@@ -43,7 +43,6 @@ from products.signals.backend.auto_start import (
     maybe_autostart_from_report_artefacts,
     start_requested_implementation,
 )
-from products.signals.backend.daily_limit import capture_signal_report_daily_limit_paused, daily_report_limit_gate
 from products.signals.backend.github_optional import RepositoryAccessTemporarilyUnavailable
 from products.signals.backend.issue_dependencies import reports_waiting_on_issues_of
 from products.signals.backend.models import (
@@ -52,11 +51,6 @@ from products.signals.backend.models import (
     SignalReportArtefact,
     SignalSpend,
     SignalTeamConfig,
-)
-from products.signals.backend.quota import (
-    capture_signal_report_quota_paused,
-    record_quota_check_failed_open,
-    self_driving_quota_gate,
 )
 from products.signals.backend.report_generation.research import ActionabilityChoice, ReportLayer
 from products.signals.backend.report_generation.select_repo import RepoSelectionResult
@@ -243,11 +237,8 @@ class ReportDecision:
     # The chart rollout state the research run saw (see `RunAgenticReportOutput.charts_enabled`).
     # `None` for the no-repo branch, which does no research and so never asks.
     charts_enabled: bool | None = None
-    # Suggested prompts to store with the title/summary. `[]` when the decision carries a freshly
-    # written title and summary, because the pipeline does not author prompts yet: whatever a scout
-    # suggested was written against the prose this decision replaces, so leaving it would put
-    # prompts about the old report under the new one. `None` for the no-repo branch, which keeps
-    # the prose and so keeps the prompts too.
+    # Suggested prompts to store with the title/summary (see `RunAgenticReportOutput.suggested_prompts`).
+    # `None` for the no-repo branch, which keeps the prose and so keeps the prompts too.
     suggested_prompts: list[str] | None = field(default_factory=list)
     # The report's whole tag set to store with the title/summary, or `None` to keep the stored set.
     # `None` for the no-repo branch, which does no research.
@@ -295,6 +286,19 @@ async def check_report_task_settlement_activity(input: SignalReportSummaryWorkfl
 
 RESEARCH_SANDBOX_RETRY_DELAYS = (timedelta(minutes=10), timedelta(minutes=20), timedelta(minutes=40))
 RESEARCH_SANDBOX_RETRY_BUDGET = sum(RESEARCH_SANDBOX_RETRY_DELAYS, timedelta())
+
+
+def summary_execution_timeout(debounce_seconds: int = 0) -> timedelta:
+    """The `execution_timeout` of a summary workflow that waits `debounce_seconds` before it researches.
+
+    The hour covers the research work. The other terms cover the workflow's own sleeps, which the hour
+    was never sized for: the research debounce at entry, the implementation buffer at settle, and the
+    waits between sandbox retries. A run that loops through several buffers can still outlive this.
+    It is a backstop, and the report stays READY and re-promotes.
+    """
+    return (
+        timedelta(hours=1, seconds=debounce_seconds + IMPLEMENTATION_DEBOUNCE_SECONDS) + RESEARCH_SANDBOX_RETRY_BUDGET
+    )
 
 
 def _is_research_sandbox_unavailable(error: BaseException) -> bool:
@@ -527,14 +531,11 @@ class SignalReportSummaryWorkflow:
 
     async def _run_once(self, inputs: SignalReportSummaryWorkflowInputs, log: FilteringBoundLogger) -> bool:
         """Run a single report generation cycle. Returns True if new signals arrived and another cycle is needed."""
-        # 0. Quota gate: a team whose org is over its self-driving credits quota gets no new research or PRs. The
-        # report stays candidate and re-promotes on the first matching signal after the quota
-        # lifts. patched(): executions recorded before the gate existed replay the old command
-        # sequence (see also the two mid-run gates below, same patch id).
+        # Keep the recorded gate command; report-pass admission owns the limits.
         if workflow.patched("self-driving-quota-gates") and await self._quota_gate_pauses(
             inputs, stage="summary_entry"
         ):
-            log.info("Report run paused: org over self-driving credits quota", stage="summary_entry")
+            log.info("Report run paused: daily report limit reached", stage="summary_entry")
             return False
         # Pending signals and the implementation buffer may cause more research passes in
         # this same pipeline. Admission covers all of them through the final implementation.
@@ -642,7 +643,7 @@ class SignalReportSummaryWorkflow:
             if workflow.patched("self-driving-quota-gates") and await self._quota_gate_pauses(
                 inputs, stage="pre_repo_selection"
             ):
-                log.info("Report run paused: org over self-driving credits quota", stage="pre_repo_selection")
+                log.info("Report run paused: daily report limit reached", stage="pre_repo_selection")
                 await self._revert_report_to_candidate(inputs)
                 return False
             # 4. Select repository for the agentic research
@@ -694,7 +695,7 @@ class SignalReportSummaryWorkflow:
                 if workflow.patched("self-driving-quota-gates") and await self._quota_gate_pauses(
                     inputs, stage="pre_research"
                 ):
-                    log.info("Report run paused: org over self-driving credits quota", stage="pre_research")
+                    log.info("Report run paused: daily report limit reached", stage="pre_research")
                     await self._revert_report_to_candidate(inputs)
                     return False
                 # 5. Run the agentic report research flow with the selected repository to use code/MCP data to assess signals
@@ -711,6 +712,30 @@ class SignalReportSummaryWorkflow:
                     ),
                 )
                 await self._wait_for_task_settlement(inputs)
+                # The pre-research judge saw only the input signals, so research-written text that
+                # fails its own judge must not surface or feed autostart.
+                if (
+                    workflow.patched("signals-research-prose-safety")
+                    and agentic_result.unsafe_prose_explanation is not None
+                ):
+                    log.warning(
+                        "Report research output failed safety review",
+                        explanation=agentic_result.unsafe_prose_explanation,
+                    )
+                    await workflow.execute_activity(
+                        mark_report_failed_activity,
+                        MarkReportFailedInput(
+                            team_id=inputs.team_id,
+                            report_id=inputs.report_id,
+                            error=f"Research output failed safety review: {agentic_result.unsafe_prose_explanation}",
+                            failure_reason="research_safety_judge_rejected",
+                            signal_count=signal_count,
+                            source_products=source_products,
+                        ),
+                        start_to_close_timeout=timedelta(minutes=1),
+                        retry_policy=RetryPolicy(maximum_attempts=3),
+                    )
+                    return False
                 decision = ReportDecision(
                     title=agentic_result.title,
                     summary=agentic_result.summary,
@@ -728,6 +753,7 @@ class SignalReportSummaryWorkflow:
                     research_task_id=agentic_result.research_task_id,
                     charts_enabled=agentic_result.charts_enabled,
                     tags=agentic_result.tags,
+                    suggested_prompts=agentic_result.suggested_prompts,
                     pending_reason="agent_requested",
                 )
             if decision.choice == ActionabilityChoice.NOT_ACTIONABLE:
@@ -971,42 +997,8 @@ class CheckReportQuotaGateInput:
 @scoped_temporal()
 @close_db_connections
 async def check_report_quota_gate_activity(input: CheckReportQuotaGateInput) -> bool:
-    """Check limits before accepting a report pipeline, never between its stages."""
-    # Existing histories still schedule these activities. Returning False preserves replay
-    # compatibility while letting the admitted pass finish repository selection and research.
-    if input.operator_rerun or input.admitted or input.stage in {"pre_repo_selection", "pre_research"}:
-        return False
-    try:
-        if await (
-            SignalReport.objects.filter(team_id=input.team_id, id=input.report_id)
-            .exclude(billing_exempt_reason__isnull=True)
-            .exclude(billing_exempt_reason="")
-            .aexists()
-        ):
-            return False
-        team = await Team.objects.select_related("organization").aget(pk=input.team_id)
-        gate = await database_sync_to_async(self_driving_quota_gate, thread_sensitive=False)(
-            team, signal_id=input.signal_id
-        )
-        if gate.limited:
-            capture_signal_report_quota_paused(
-                team, report_id=input.report_id, stage=input.stage, enforced=gate.enforced
-            )
-        daily_gate = await database_sync_to_async(daily_report_limit_gate, thread_sensitive=False)(team)
-        if daily_gate.limited:
-            capture_signal_report_daily_limit_paused(
-                team, report_id=input.report_id, stage=input.stage, gate=daily_gate
-            )
-        return gate.enforced or daily_gate.limited
-    except Exception:
-        record_quota_check_failed_open()
-        logger.exception(
-            "Self-driving quota gate check failed open",
-            report_id=input.report_id,
-            team_id=input.team_id,
-            stage=input.stage,
-        )
-        return False
+    """Recorded histories still call this activity; report-pass admission owns the limits."""
+    return False
 
 
 @frozen
@@ -1026,6 +1018,22 @@ async def report_has_assigned_signals_activity(input: ReportHasAssignedSignalsIn
     return await SignalReport.objects.filter(id=input.report_id, team_id=input.team_id, signal_count__gt=0).aexists()
 
 
+def revert_report_to_candidate(team_id: int, report_id: str, *, started_before: datetime | None = None) -> bool:
+    """Move an IN_PROGRESS report back to CANDIDATE under a row lock. Returns whether the report moved.
+
+    With `started_before`, the report moves only if its current run started before that time. A caller
+    that decided from an earlier read therefore leaves alone a run that started after that read.
+    """
+    with transaction.atomic():
+        report = SignalReport.objects.select_for_update().get(id=report_id, team_id=team_id)
+        if report.status != SignalReport.Status.IN_PROGRESS:
+            return False
+        if started_before is not None and (report.last_run_at is None or report.last_run_at >= started_before):
+            return False
+        report.save(update_fields=report.transition_to(SignalReport.Status.CANDIDATE))
+    return True
+
+
 @dataclass
 class RevertReportToCandidateInput:
     team_id: int
@@ -1039,16 +1047,7 @@ async def revert_report_to_candidate_activity(input: RevertReportToCandidateInpu
     """Return a report paused mid-run by the quota gate from in_progress to candidate, so the next
     matching signal re-promotes it (no promotion rule ever picks up an in_progress report).
     """
-
-    @transaction.atomic
-    def do_update() -> None:
-        report = SignalReport.objects.select_for_update().get(id=input.report_id, team_id=input.team_id)
-        if report.status != SignalReport.Status.IN_PROGRESS:
-            return
-        updated_fields = report.transition_to(SignalReport.Status.CANDIDATE)
-        report.save(update_fields=updated_fields)
-
-    await database_sync_to_async(do_update, thread_sensitive=False)()
+    await database_sync_to_async(revert_report_to_candidate, thread_sensitive=False)(input.team_id, input.report_id)
     logger.info(
         "Reverted quota-paused report to candidate",
         report_id=input.report_id,
@@ -1223,8 +1222,7 @@ class MarkReportReadyInput:
     # workflow history replays as.
     layers: list[dict[str, Any]] | None = None
     # Suggested prompts to write alongside title/summary, same three states and same replay-safe
-    # default. The research pipeline passes `[]`: it doesn't author prompts yet, and the ones a
-    # scout wrote were written against the summary this transition is replacing.
+    # default. The research pipeline passes a judged list, which may be `[]`.
     suggested_prompts: list[str] | None = None
     # The chart rollout state the research run saw, for the completion event. Not persisted.
     charts_enabled: bool | None = None

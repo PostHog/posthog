@@ -9,8 +9,10 @@ import type { MockResolverInfo } from '~/mocks/utils'
 import type { DataModelingJobApi } from 'products/data_warehouse/frontend/generated/api.schemas'
 
 import type { ModelStatusModelApi, ModelUsageApi, ModelUsageRowApi, ModelUsageTotalsApi } from './generated/api.schemas'
+import { ModelsUsageDateFilter } from './ModelsUsageDateFilter'
 import { modelsUsageLogic } from './modelsUsageLogic'
 import { ModelsUsageTab } from './ModelsUsageTab'
+import { QuillModelsUsageDateFilter } from './QuillModelsUsageDateFilter'
 
 const totals: ModelUsageTotalsApi = {
     runs: 320,
@@ -214,6 +216,7 @@ const jobTemplates: DataModelingJobApi[] = [
         engine: 'clickhouse',
         run_mode: 'incremental',
         full_refresh_reason: null,
+        trigger: 'scheduled',
         rows_materialized: 1_250_000,
         error: null,
         created_at: '2026-10-15T22:00:00Z',
@@ -237,6 +240,7 @@ const jobTemplates: DataModelingJobApi[] = [
         engine: 'managed_warehouse',
         run_mode: 'full_refresh',
         full_refresh_reason: 'definition_changed',
+        trigger: 'manual',
         rows_materialized: 840_000,
         error: null,
         created_at: '2026-10-15T21:30:00Z',
@@ -260,6 +264,7 @@ const jobTemplates: DataModelingJobApi[] = [
         engine: 'clickhouse',
         run_mode: null,
         full_refresh_reason: null,
+        trigger: 'scheduled',
         rows_materialized: 0,
         error: 'Example materialization failure',
         created_at: '2026-10-15T20:00:00Z',
@@ -293,7 +298,7 @@ const inMainContent =
 const meta: Meta<typeof ModelsUsageTab> = {
     title: 'Products/Data modeling/Models usage',
     component: ModelsUsageTab,
-    args: { savedQueryIdToNodeId },
+    args: { savedQueryIdToNodeId, dateFilter: <ModelsUsageDateFilter /> },
     decorators: [mswDecorator({})],
     parameters: {
         featureFlags: [FEATURE_FLAGS.DATA_MODELING_USAGE, FEATURE_FLAGS.MANAGED_TRINO_QUERY],
@@ -372,6 +377,19 @@ export const LoadingNarrow: Story = {
 }
 export const Narrow: Story = {
     decorators: [inMainContent('w-128')],
+}
+export const CatalogDateFilter: Story = {
+    args: { dateFilter: <QuillModelsUsageDateFilter /> },
+    decorators: [inMainContent('w-256')],
+    parameters: {
+        featureFlags: [
+            FEATURE_FLAGS.DATA_MODELING_USAGE,
+            FEATURE_FLAGS.MANAGED_TRINO_QUERY,
+            FEATURE_FLAGS.TODAY_RAIL_NAV,
+            FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE,
+        ],
+        testOptions: { snapshotBrowsers: [] },
+    },
 }
 export const Unmeasured: Story = {
     decorators: [inMainContent('w-256')],

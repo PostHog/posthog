@@ -213,6 +213,66 @@ export const ManagedViewsetsUpdateBody = /* @__PURE__ */ zod.object({
 })
 
 /**
+ * Create the project's Trino login for the mode, or give an existing one a new password. The password is in this response only.
+ * @summary Create or rotate a managed warehouse project login
+ */
+
+export const ManagedWarehouseConsoleLoginsCreateBody = /* @__PURE__ */ zod.object({
+    team_id: zod.number().min(1).describe('Project the login is limited to.'),
+    mode: zod
+        .enum(['reader', 'user'])
+        .describe('\* `reader` - Read only\n\* `user` - Read and write')
+        .describe(
+            "reader can only read the project's data. user can also write to it.\n\n\* `reader` - Read only\n\* `user` - Read and write"
+        ),
+})
+
+/**
+ * Disable a login so it can no longer connect, or enable it again.
+ * @summary Switch a managed warehouse login on or off
+ */
+export const ManagedWarehouseConsoleLoginsPartialUpdateBody = /* @__PURE__ */ zod.object({
+    disabled: zod.boolean().optional().describe('True switches the login off. False switches it back on.'),
+})
+
+/**
+ * Ask Trino to cancel a running query. Organization admins may cancel any query. Other members may cancel queries of their own SQL editor principal.
+ * @summary Cancel a managed warehouse query
+ */
+export const ManagedWarehouseConsoleQueriesCancelCreateBody = /* @__PURE__ */ zod.object({
+    principal: zod
+        .string()
+        .optional()
+        .describe(
+            'The principal the caller saw on the query. Members who are not organization admins may only cancel queries of their own SQL editor principal.'
+        ),
+})
+
+/**
+ * Change the per-query scan cap or monthly budget. Fields left out stay as they are.
+ * @summary Update managed warehouse spend settings
+ */
+export const managedWarehouseConsoleSettingsPartialUpdateBodyMaxScanBytesPerQueryMin = 1073741824
+export const managedWarehouseConsoleSettingsPartialUpdateBodyMaxScanBytesPerQueryMax = 2147483647
+
+export const managedWarehouseConsoleSettingsPartialUpdateBodyMonthlyBudgetUsdRegExp = new RegExp(
+    '^-?\\d{0,10}(?:\\.\\d{0,2})?$'
+)
+
+export const ManagedWarehouseConsoleSettingsPartialUpdateBody = /* @__PURE__ */ zod.object({
+    max_scan_bytes_per_query: zod
+        .number()
+        .min(managedWarehouseConsoleSettingsPartialUpdateBodyMaxScanBytesPerQueryMin)
+        .max(managedWarehouseConsoleSettingsPartialUpdateBodyMaxScanBytesPerQueryMax)
+        .nullish()
+        .describe('Largest number of bytes a single SQL editor query may scan, at least 1 GiB. Null removes the cap.'),
+    monthly_budget_usd: zod
+        .stringFormat('decimal', managedWarehouseConsoleSettingsPartialUpdateBodyMonthlyBudgetUsdRegExp)
+        .nullish()
+        .describe('Monthly budget in USD, more than 0. Null removes the budget.'),
+})
+
+/**
  * Create, Read, Update and Delete Query Tab State.
  */
 export const QueryTabStateCreateBody = /* @__PURE__ */ zod.object({
@@ -522,6 +582,8 @@ export const warehouseSavedQueriesCreateBodyIncrementalOneLookbackSecondsDefault
 export const warehouseSavedQueriesCreateBodyIncrementalOneLookbackSecondsMin = 0
 export const warehouseSavedQueriesCreateBodyIncrementalOneLookbackSecondsMax = 2592000
 
+export const warehouseSavedQueriesCreateBodyAcknowledgeBreakingChangesDefault = false
+
 export const WarehouseSavedQueriesCreateBody = /* @__PURE__ */ zod
     .object({
         name: zod
@@ -607,6 +669,12 @@ export const WarehouseSavedQueriesCreateBody = /* @__PURE__ */ zod
             .describe(
                 'If true, skip column inference and external table discovery. On update, also skip the query revision conflict check. Query validation and revision updates still run.'
             ),
+        acknowledge_breaking_changes: zod
+            .boolean()
+            .default(warehouseSavedQueriesCreateBodyAcknowledgeBreakingChangesDefault)
+            .describe(
+                "Confirm an update that removes columns used by downstream views. The first request is refused with code 'breaking_column_change' and names the affected views that the caller can access."
+            ),
         is_test: zod.boolean().optional().describe('Whether this view is for testing only and will auto-expire.'),
     })
     .describe(
@@ -623,6 +691,8 @@ export const warehouseSavedQueriesUpdateBodyIncrementalOneEnabledDefault = false
 export const warehouseSavedQueriesUpdateBodyIncrementalOneLookbackSecondsDefault = 0
 export const warehouseSavedQueriesUpdateBodyIncrementalOneLookbackSecondsMin = 0
 export const warehouseSavedQueriesUpdateBodyIncrementalOneLookbackSecondsMax = 2592000
+
+export const warehouseSavedQueriesUpdateBodyAcknowledgeBreakingChangesDefault = false
 
 export const WarehouseSavedQueriesUpdateBody = /* @__PURE__ */ zod
     .object({
@@ -709,6 +779,12 @@ export const WarehouseSavedQueriesUpdateBody = /* @__PURE__ */ zod
             .describe(
                 'If true, skip column inference and external table discovery. On update, also skip the query revision conflict check. Query validation and revision updates still run.'
             ),
+        acknowledge_breaking_changes: zod
+            .boolean()
+            .default(warehouseSavedQueriesUpdateBodyAcknowledgeBreakingChangesDefault)
+            .describe(
+                "Confirm an update that removes columns used by downstream views. The first request is refused with code 'breaking_column_change' and names the affected views that the caller can access."
+            ),
         is_test: zod.boolean().optional().describe('Whether this view is for testing only and will auto-expire.'),
     })
     .describe(
@@ -725,6 +801,8 @@ export const warehouseSavedQueriesPartialUpdateBodyIncrementalOneEnabledDefault 
 export const warehouseSavedQueriesPartialUpdateBodyIncrementalOneLookbackSecondsDefault = 0
 export const warehouseSavedQueriesPartialUpdateBodyIncrementalOneLookbackSecondsMin = 0
 export const warehouseSavedQueriesPartialUpdateBodyIncrementalOneLookbackSecondsMax = 2592000
+
+export const warehouseSavedQueriesPartialUpdateBodyAcknowledgeBreakingChangesDefault = false
 
 export const WarehouseSavedQueriesPartialUpdateBody = /* @__PURE__ */ zod
     .object({
@@ -813,6 +891,12 @@ export const WarehouseSavedQueriesPartialUpdateBody = /* @__PURE__ */ zod
             .describe(
                 'If true, skip column inference and external table discovery. On update, also skip the query revision conflict check. Query validation and revision updates still run.'
             ),
+        acknowledge_breaking_changes: zod
+            .boolean()
+            .default(warehouseSavedQueriesPartialUpdateBodyAcknowledgeBreakingChangesDefault)
+            .describe(
+                "Confirm an update that removes columns used by downstream views. The first request is refused with code 'breaking_column_change' and names the affected views that the caller can access."
+            ),
         is_test: zod.boolean().optional().describe('Whether this view is for testing only and will auto-expire.'),
     })
     .describe(
@@ -846,6 +930,8 @@ export const warehouseSavedQueriesCancelCreateBodyIncrementalOneEnabledDefault =
 export const warehouseSavedQueriesCancelCreateBodyIncrementalOneLookbackSecondsDefault = 0
 export const warehouseSavedQueriesCancelCreateBodyIncrementalOneLookbackSecondsMin = 0
 export const warehouseSavedQueriesCancelCreateBodyIncrementalOneLookbackSecondsMax = 2592000
+
+export const warehouseSavedQueriesCancelCreateBodyAcknowledgeBreakingChangesDefault = false
 
 export const WarehouseSavedQueriesCancelCreateBody = /* @__PURE__ */ zod
     .object({
@@ -932,6 +1018,12 @@ export const WarehouseSavedQueriesCancelCreateBody = /* @__PURE__ */ zod
             .describe(
                 'If true, skip column inference and external table discovery. On update, also skip the query revision conflict check. Query validation and revision updates still run.'
             ),
+        acknowledge_breaking_changes: zod
+            .boolean()
+            .default(warehouseSavedQueriesCancelCreateBodyAcknowledgeBreakingChangesDefault)
+            .describe(
+                "Confirm an update that removes columns used by downstream views. The first request is refused with code 'breaking_column_change' and names the affected views that the caller can access."
+            ),
         is_test: zod.boolean().optional().describe('Whether this view is for testing only and will auto-expire.'),
     })
     .describe(
@@ -975,6 +1067,35 @@ export const WarehouseSavedQueriesMaterializeCreateBody = /* @__PURE__ */ zod
     .describe('Body of the `materialize` action: which cadence to enable materialization at.')
 
 /**
+ * Rename this model and update the models that read it and the joins that name it, in one change.
+ *
+ * Every reference to the old name becomes the new name, and keeps its `models.` prefix if it had one.
+ * The update does not change what those models compute, so none of them is rebuilt. Nothing is renamed
+ * when any of them is blocked.
+ */
+export const WarehouseSavedQueriesRenameCreateBody = /* @__PURE__ */ zod
+    .object({
+        name: zod.string().describe("The model's new name."),
+        plan_token: zod
+            .string()
+            .describe(
+                'The plan_token of the rename plan you reviewed for this name. The rename is refused with a 409 when the models that read this model changed after that plan was made.'
+            ),
+    })
+    .describe('Body of the `rename` action.')
+
+/**
+ * Show what renaming this model changes in the models that read it and the joins that name it.
+ *
+ * Changes nothing.
+ */
+export const WarehouseSavedQueriesRenamePlanCreateBody = /* @__PURE__ */ zod
+    .object({
+        name: zod.string().describe("The model's new name."),
+    })
+    .describe('Body of the `rename_plan` action.')
+
+/**
  * Resume materialization suspended after repeated failures.
  *
  * Scheduled runs skip a suspended model and everything downstream of it, so it cannot succeed
@@ -1003,6 +1124,8 @@ export const warehouseSavedQueriesRevertMaterializationCreateBodyIncrementalOneE
 export const warehouseSavedQueriesRevertMaterializationCreateBodyIncrementalOneLookbackSecondsDefault = 0
 export const warehouseSavedQueriesRevertMaterializationCreateBodyIncrementalOneLookbackSecondsMin = 0
 export const warehouseSavedQueriesRevertMaterializationCreateBodyIncrementalOneLookbackSecondsMax = 2592000
+
+export const warehouseSavedQueriesRevertMaterializationCreateBodyAcknowledgeBreakingChangesDefault = false
 
 export const WarehouseSavedQueriesRevertMaterializationCreateBody = /* @__PURE__ */ zod
     .object({
@@ -1092,6 +1215,12 @@ export const WarehouseSavedQueriesRevertMaterializationCreateBody = /* @__PURE__
             .nullish()
             .describe(
                 'If true, skip column inference and external table discovery. On update, also skip the query revision conflict check. Query validation and revision updates still run.'
+            ),
+        acknowledge_breaking_changes: zod
+            .boolean()
+            .default(warehouseSavedQueriesRevertMaterializationCreateBodyAcknowledgeBreakingChangesDefault)
+            .describe(
+                "Confirm an update that removes columns used by downstream views. The first request is refused with code 'breaking_column_change' and names the affected views that the caller can access."
             ),
         is_test: zod.boolean().optional().describe('Whether this view is for testing only and will auto-expire.'),
     })
@@ -1548,15 +1677,50 @@ export const WarehouseTablesPartialUpdateBody = /* @__PURE__ */ zod
  * Point a table made from an uploaded file at a new upload, then import it with one full refresh. Upload the new file with upload_file first. The table keeps its id and its name, and its rows are replaced when the sync finishes. The old file is deleted only after that sync succeeds. The sync bills its rows like any other import.
  * @summary Replace the file of a table made from an uploaded file
  */
+export const warehouseTablesReplaceFileCreateBodyNotebookCellRegExp = new RegExp(
+    '^[A-Za-z0-9_-]{1,12}\/[^\\u0000-\\u001f\\u007f]{1,128}$'
+)
+
 export const WarehouseTablesReplaceFileCreateBody = /* @__PURE__ */ zod.object({
-    upload_id: zod.uuid().describe('Id returned by upload_file for the stored file.'),
-    filename: zod.string().describe('Sanitized filename returned by upload_file.'),
+    notebook_cell: zod
+        .string()
+        .regex(warehouseTablesReplaceFileCreateBodyNotebookCellRegExp)
+        .optional()
+        .describe(
+            'Notebook short ID and cell ID separated by a slash. On create, associates the new table with that cell. On replace, requires the table to have been created for that cell.'
+        ),
     file_format: zod
         .enum(['csv', 'json', 'parquet'])
         .describe('\* `csv` - csv\n\* `json` - json\n\* `parquet` - parquet')
         .describe(
             "How the uploaded file is read: 'csv', 'json', or 'parquet'.\n\n\* `csv` - csv\n\* `json` - json\n\* `parquet` - parquet"
         ),
+    upload_id: zod.uuid().describe('Id returned by upload_file for the stored file.'),
+    filename: zod.string().describe('Sanitized filename returned by upload_file.'),
+})
+
+/**
+ * Replace the rows of a file-upload table with the file in this request.
+ */
+export const warehouseTablesReplaceWithFileCreateBodyNotebookCellRegExp = new RegExp(
+    '^[A-Za-z0-9_-]{1,12}\/[^\\u0000-\\u001f\\u007f]{1,128}$'
+)
+
+export const WarehouseTablesReplaceWithFileCreateBody = /* @__PURE__ */ zod.object({
+    notebook_cell: zod
+        .string()
+        .regex(warehouseTablesReplaceWithFileCreateBodyNotebookCellRegExp)
+        .optional()
+        .describe(
+            'Notebook short ID and cell ID separated by a slash. On create, associates the new table with that cell. On replace, requires the table to have been created for that cell.'
+        ),
+    file_format: zod
+        .enum(['csv', 'json', 'parquet'])
+        .describe('\* `csv` - csv\n\* `json` - json\n\* `parquet` - parquet')
+        .describe(
+            "How the uploaded file is read: 'csv', 'json', or 'parquet'.\n\n\* `csv` - csv\n\* `json` - json\n\* `parquet` - parquet"
+        ),
+    file: zod.instanceof(File),
 })
 
 /**
@@ -1665,6 +1829,31 @@ export const WarehouseTablesUpdateSchemaCreateBody = /* @__PURE__ */ zod
     .describe('Mixin for serializers to add user access control fields')
 
 /**
+ * Create a warehouse table from the file in this request.
+ */
+export const warehouseTablesCreateFromFileCreateBodyNotebookCellRegExp = new RegExp(
+    '^[A-Za-z0-9_-]{1,12}\/[^\\u0000-\\u001f\\u007f]{1,128}$'
+)
+
+export const WarehouseTablesCreateFromFileCreateBody = /* @__PURE__ */ zod.object({
+    notebook_cell: zod
+        .string()
+        .regex(warehouseTablesCreateFromFileCreateBodyNotebookCellRegExp)
+        .optional()
+        .describe(
+            'Notebook short ID and cell ID separated by a slash. On create, associates the new table with that cell. On replace, requires the table to have been created for that cell.'
+        ),
+    file_format: zod
+        .enum(['csv', 'json', 'parquet'])
+        .describe('\* `csv` - csv\n\* `json` - json\n\* `parquet` - parquet')
+        .describe(
+            "How the uploaded file is read: 'csv', 'json', or 'parquet'.\n\n\* `csv` - csv\n\* `json` - json\n\* `parquet` - parquet"
+        ),
+    file: zod.instanceof(File),
+    table_name: zod.string().describe('Name the resulting table is queried by in HogQL.'),
+})
+
+/**
  * Turn a previously uploaded file into a warehouse table with a FileUpload source.
  *
  * The file already sits in PostHog's own bucket (see `upload_file`), so the table points straight
@@ -1677,15 +1866,26 @@ export const WarehouseTablesUpdateSchemaCreateBody = /* @__PURE__ */ zod
  * sync imports the file and turns the same table row into a managed table.
  * @summary Create a warehouse table and FileUpload source from an uploaded file
  */
+export const warehouseTablesCreateFromUploadCreateBodyNotebookCellRegExp = new RegExp(
+    '^[A-Za-z0-9_-]{1,12}\/[^\\u0000-\\u001f\\u007f]{1,128}$'
+)
+
 export const WarehouseTablesCreateFromUploadCreateBody = /* @__PURE__ */ zod.object({
-    upload_id: zod.uuid().describe('Id returned by upload_file for the stored file.'),
-    filename: zod.string().describe('Sanitized filename returned by upload_file.'),
+    notebook_cell: zod
+        .string()
+        .regex(warehouseTablesCreateFromUploadCreateBodyNotebookCellRegExp)
+        .optional()
+        .describe(
+            'Notebook short ID and cell ID separated by a slash. On create, associates the new table with that cell. On replace, requires the table to have been created for that cell.'
+        ),
     file_format: zod
         .enum(['csv', 'json', 'parquet'])
         .describe('\* `csv` - csv\n\* `json` - json\n\* `parquet` - parquet')
         .describe(
             "How the uploaded file is read: 'csv', 'json', or 'parquet'.\n\n\* `csv` - csv\n\* `json` - json\n\* `parquet` - parquet"
         ),
+    upload_id: zod.uuid().describe('Id returned by upload_file for the stored file.'),
+    filename: zod.string().describe('Sanitized filename returned by upload_file.'),
     table_name: zod.string().describe('Name the resulting table is queried by in HogQL.'),
 })
 
@@ -1794,9 +1994,7 @@ export const WarehouseTablesFileCreateBody = /* @__PURE__ */ zod
 /**
  * Store an uploaded file for a new warehouse table and FileUpload source.
  *
- * Uploading is a separate first step from `create_from_upload` so the create call stays JSON-only:
- * this returns an `upload_id` the caller passes back to build the table. The file is written under
- * a team-scoped prefix, so a table can only ever read back its own team's uploads.
+ * Returns an upload ID for a subsequent create or replacement.
  * @summary Upload a file for a new warehouse table and FileUpload source
  */
 export const WarehouseTablesUploadFileCreateBody = /* @__PURE__ */ zod.object({

@@ -43,6 +43,7 @@ from posthog.models.workload_trust_policy import (
     workload_trust_policy_version,
 )
 from posthog.rate_limit import IPThrottle
+from posthog.scopes.catalog import translate_renamed_scopes
 from posthog.token_bucket import BucketDecision, BucketUnavailable, Budget, consume
 from posthog.utils import get_trusted_client_ip
 from posthog.workload_identity.providers import (
@@ -68,7 +69,7 @@ WORKLOAD_ACCESS_TOKEN_MAX_LIFETIME_SECONDS = 600
 WORKLOAD_TOKEN_CLOCK_SKEW_SECONDS = 30
 # The registry pins every JWKS URL, so a provider's key set may be larger than one a client registers.
 REGISTRY_JWKS_MAX_KEYS = 32
-WORKLOAD_IDENTITY_DOCS_URL = "https://posthog.com/docs/api/workload-identity"
+WORKLOAD_IDENTITY_DOCS_URL = "https://posthog.com/docs/api/oidc"
 
 _RESOURCE_PATH = re.compile(r"^/api/projects/(\d+)/?$")
 
@@ -470,7 +471,7 @@ def exchange_workload_token(*, subject_token: str, subject_token_type: str, reso
 
     # Checked again at mint time so a scope that became ungrantable after the policy was saved is never issued.
     grantable = workload_trust_policy_grantable_scopes()
-    scopes = sorted(scope for scope in policy.scopes if scope in grantable)
+    scopes = sorted(scope for scope in translate_renamed_scopes(policy.scopes) if scope in grantable)
     if not scopes:
         raise WorkloadExchangeError(
             WorkloadExchangeErrorCode.NO_USABLE_SCOPES,

@@ -324,6 +324,10 @@ class TestReportImplementationCompletion(SimpleTestCase):
 class TestReplySuggestionPlacement(SimpleTestCase):
     def setUp(self) -> None:
         cache.clear()
+        # No database here for the shared-channel check, which only matters in a Slack Connect channel.
+        stub = patch.object(SlackThreadHandler, "_shared_channel_turned_off", return_value=False)
+        stub.start()
+        self.addCleanup(stub.stop)
 
     @patch("ee.hogai.utils.feature_flags.is_privacy_mode_enabled", return_value=False)
     @patch("products.slack_app.backend.slack_thread.capture_slack_event")
@@ -339,7 +343,7 @@ class TestReplySuggestionPlacement(SimpleTestCase):
         mock_get_client.return_value = mock_client
         mock_get_integration.return_value = Integration(id=7, config={}, integration_id="T1", team=Team(id=1))
         handler = SlackThreadHandler(
-            SlackThreadContext(integration_id=7, channel="C001", thread_ts="1.0"),
+            SlackThreadContext(team_id=1, integration_id=7, channel="C001", thread_ts="1.0"),
             RunFooter(model="claude-opus-5"),
             turn_person_message="why does the retry never stop?",
         )

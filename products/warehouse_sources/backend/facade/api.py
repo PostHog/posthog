@@ -24,6 +24,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 from uuid import UUID
 
+from django.db import transaction
 from django.db.models import OuterRef, Prefetch, Q, QuerySet, Subquery
 from django.utils import timezone
 
@@ -75,9 +76,15 @@ from products.warehouse_sources.backend.models.util import (
     validate_warehouse_table_url_pattern,
 )
 from products.warehouse_sources.backend.source_status import effective_source_status
+from products.warehouse_sources.backend.temporal.data_imports.query_folder_state import query_folder_staged_at
 from products.warehouse_sources.backend.types import ExternalDataSourceType, WarehouseColumnAnnotationDescriptionSource
 from products.warehouse_sources.backend.view_consumers import saved_queries_feeding_consumers
-from products.warehouse_sources.backend.webhook_registration import schema_needs_webhook, sources_missing_webhook
+from products.warehouse_sources.backend.webhook_registration import (
+    route_table_on_enabled_webhook,
+    schema_needs_webhook,
+    sources_missing_webhook,
+    webhook_issues,
+)
 
 from . import contracts
 
@@ -98,10 +105,12 @@ __all__ = [
     "source_locations_for_tables",
     "get_table",
     "get_queryable_table",
+    "earliest_import_table_named",
     "resolve_object_by_name",
     "direct_access_table_ids",
     "team_has_had_direct_query_source",
     "discard_backing_table",
+    "publish_backing_table",
     "record_table_row_count",
     "allowed_table_ids",
     "live_table_exists",
@@ -123,6 +132,8 @@ __all__ = [
     "saved_queries_feeding_consumers",
     "schema_needs_webhook",
     "sources_missing_webhook",
+    "webhook_issues",
+    "route_table_on_enabled_webhook",
     # framework-free helper transforms
     "effective_source_status",
     "clickhouse_columns_to_dwh_columns",
@@ -302,6 +313,9 @@ def list_sources(
     return [_to_source(s) for s in qs]
 
 
+UNMASKABLE_SOURCE_ERROR = "Sync failed. The error is hidden because the source's credentials could not be read."
+
+
 def list_source_health(team_id: int) -> list[contracts.ExternalDataSourceHealth]:
     """Live sources with their effective status, newest completed run and newest schema error.
 
@@ -310,6 +324,11 @@ def list_source_health(team_id: int) -> list[contracts.ExternalDataSourceHealth]
     One correlated probe per source for each of the two lookups, so the cost tracks the number
     of sources rather than the length of the team's job history.
     """
+    from products.warehouse_sources.backend.logic.source_secrets import (  # noqa: PLC0415
+        redact_error_message,
+        source_secret_values_by_source,
+    )
+
     # Newest schema-level error across the source's non-deleted schemas. Ordered by most
     # recently updated so a consumer sees the freshest failure.
     latest_error = Subquery(
@@ -333,6 +352,11 @@ def list_source_health(team_id: int) -> list[contracts.ExternalDataSourceHealth]
         .only("source_id", "status", "should_sync")
     ):
         active_schemas_by_source[schema.source_id].append(schema)
+    source_rows = list(rows)
+    failing_source_ids = {row["id"] for row in source_rows if row["latest_error"]}
+    secrets = source_secret_values_by_source(
+        _ExternalDataSource.objects.filter(team_id=team_id, id__in=failing_source_ids)
+    )
     return [
         contracts.ExternalDataSourceHealth(
             source_type=row["source_type"],
@@ -340,9 +364,13 @@ def list_source_health(team_id: int) -> list[contracts.ExternalDataSourceHealth]
             prefix=row["prefix"],
             created_at=row["created_at"],
             last_run_at=row["last_run_at"],
-            latest_error=row["latest_error"],
+            latest_error=(
+                redact_error_message(row["latest_error"], secrets[row["id"]])
+                if row["id"] in secrets
+                else row["latest_error"] and UNMASKABLE_SOURCE_ERROR
+            ),
         )
-        for row in rows
+        for row in source_rows
     ]
 
 
@@ -467,6 +495,18 @@ def source_locations_for_tables(team_id: int, table_ids: Collection[UUID]) -> di
 
 def get_table(table_id: UUID, team_id: int) -> contracts.DataWarehouseTable:
     return _to_table(_DataWarehouseTable.objects.get(id=table_id, team_id=team_id))
+
+
+def earliest_import_table_named(team_id: int, name: str) -> UUID | None:
+    """The id of the team's earliest created live import table whose name matches `name` case-insensitively."""
+    return (
+        _DataWarehouseTable.objects.filter(team_id=team_id, name__iexact=name, external_data_source__isnull=False)
+        .exclude(deleted=True)
+        .exclude(external_data_source__deleted=True)
+        .order_by("created_at", "id")
+        .values_list("id", flat=True)
+        .first()
+    )
 
 
 def get_queryable_table(table_id: UUID, team_id: int) -> contracts.DataWarehouseTable | None:
@@ -890,6 +930,54 @@ def record_table_row_count(team_id: int, table_id: UUID, row_count: int) -> None
     """Set a table's row count, unless the table was deleted in the meantime."""
     _DataWarehouseTable.objects.filter(team_id=team_id, id=table_id).exclude(deleted=True).update(
         row_count=row_count, updated_at=timezone.now()
+    )
+
+
+_PUBLISHED_BACKING_TABLE_FIELDS = [
+    "format",
+    "url_pattern",
+    "queryable_folder",
+    "created_via",
+    "columns",
+    "column_order",
+    "row_count",
+    "size_in_s3_mib",
+    "updated_at",
+]
+
+
+def _a_later_folder_is_published(published_folder: str | None, staged_folder: str) -> bool:
+    published_at = query_folder_staged_at(published_folder)
+    staged_at = query_folder_staged_at(staged_folder)
+    return published_at is not None and staged_at is not None and published_at > staged_at
+
+
+def publish_backing_table(
+    team_id: int, table_id: UUID, snapshot: contracts.BackingTableSnapshot
+) -> contracts.BackingTablePublish | None:
+    """Write a materialization's snapshot to its backing table, unless a later-staged folder is already there."""
+    with transaction.atomic():
+        table = _DataWarehouseTable.raw_objects.select_for_update().get(team_id=team_id, id=table_id)
+        if _a_later_folder_is_published(table.queryable_folder, snapshot.queryable_folder):
+            return None
+
+        replaced_size_in_s3_mib = table.size_in_s3_mib
+        replaced_columns = (table.columns, table.column_order)
+        table.format = snapshot.format
+        table.url_pattern = snapshot.url_pattern
+        table.queryable_folder = snapshot.queryable_folder
+        # Backing tables created before created_via existed have no value. Without the marker, the
+        # save below rejects a backing table for a model in the models namespace.
+        if table.created_via is None:
+            table.created_via = _DataWarehouseTable.CreatedVia.MATERIALIZED_VIEW
+        table.set_columns(snapshot.columns)
+        table.row_count = snapshot.row_count
+        table.size_in_s3_mib = snapshot.size_in_s3_mib
+        table.save(update_fields=_PUBLISHED_BACKING_TABLE_FIELDS, internally_computed_url_pattern=True)
+
+    return contracts.BackingTablePublish(
+        replaced_size_in_s3_mib=replaced_size_in_s3_mib,
+        columns_changed=(table.columns, table.column_order) != replaced_columns,
     )
 
 

@@ -99,6 +99,9 @@ export interface HighlightValueFormatApi {
  * * `popular` - Opened often in this project
  * * `watched` - You get updates on this
  * * `built` - You created or edited this
+ * * `experiment` - An experiment you run
+ * * `agent` - Your agents query this
+ * * `evaluation` - An evaluation you created
  */
 export type HighlightMetricReasonEnumApi =
     (typeof HighlightMetricReasonEnumApi)[keyof typeof HighlightMetricReasonEnumApi]
@@ -110,6 +113,9 @@ export const HighlightMetricReasonEnumApi = {
     Popular: 'popular',
     Watched: 'watched',
     Built: 'built',
+    Experiment: 'experiment',
+    Agent: 'agent',
+    Evaluation: 'evaluation',
 } as const
 
 export interface HighlightMoverApi {
@@ -124,8 +130,25 @@ export interface HighlightMoverApi {
     change_pct: number | null
 }
 
+export interface HighlightExperimentResultApi {
+    /** Name of the primary metric of the experiment. */
+    metric_name: string
+    /** Key of the variant the number compares with the control. */
+    variant: string
+    /** Key of the control variant. */
+    control: string
+    /** How many variants the experiment tests against the control. */
+    variants: number
+    /** Whether the difference of `variant` is significant. */
+    significant: boolean
+    /** Whether `variant` moves the metric toward its goal: up, or down for a metric that should decrease. */
+    favorable: boolean
+    /** How many people the result counts across every variant, or groups for an experiment on groups. */
+    exposures: number
+}
+
 export interface HighlightMetricApi {
-    /** Stable key of the metric: a key metric setting such as signup_event, or insight:<short_id>. */
+    /** Stable key of the metric: a key metric setting such as signup_event, insight:<short_id>, or experiment:<id>. */
     key: string
     /** Name of the key metric or of the insight, for example Sign-ups. */
     name: string
@@ -159,14 +182,17 @@ export interface HighlightMetricApi {
     value_format: HighlightValueFormatApi | null
     /** The first day of the period each value in `series` covers, in the project's timezone. Same length and order as `series`. */
     period_starts: string[]
-    /** Why the pulse suggests the metric: `routine` for an insight the person opens often, `dashboard` for a tile of a dashboard they open often, `key_metric` for a key metric of the project, `popular` for an insight that many people in the project open, `watched` for an insight the person gets an alert or a subscription for, `built` for an insight the person created or edited recently. Null for metrics computed before this field existed.
+    /** Why the pulse suggests the metric: `routine` for an insight the person opens often, `dashboard` for a tile of a dashboard they open often, `key_metric` for a key metric of the project, shown only when the person has no numbers of their own, `popular` for an insight that many people in the project open, shown only when no other number would show, `watched` for an insight the person gets an alert or a subscription for, `built` for an insight the person created or edited recently, `experiment` for a running experiment the person created, `agent` for an insight the person's AI agents read on several days, `evaluation` for the pass rate of an evaluation the person created. Null for metrics computed before this field existed.
      *
      * * `routine` - You open this often
      * * `dashboard` - On a dashboard you open often
      * * `key_metric` - Project key metric
      * * `popular` - Opened often in this project
      * * `watched` - You get updates on this
-     * * `built` - You created or edited this */
+     * * `built` - You created or edited this
+     * * `experiment` - An experiment you run
+     * * `agent` - Your agents query this
+     * * `evaluation` - An evaluation you created */
     reason: HighlightMetricReasonEnumApi | null
     /**
      * Name of the dashboard the tile comes from when `reason` is `dashboard`, else null.
@@ -195,6 +221,8 @@ export interface HighlightMetricApi {
     previous_value: number | null
     /** For an insight with several series, the series that changed most last period, biggest change first. Empty otherwise. */
     movers: HighlightMoverApi[]
+    /** The primary metric result of an experiment. Then `value` is the change of `variant` against the control, in percent, and `series` is empty. Null for other metrics. */
+    experiment: HighlightExperimentResultApi | null
 }
 
 /**
@@ -220,7 +248,10 @@ export interface PulseSlotApi {
      * * `key_metric` - Project key metric
      * * `popular` - Opened often in this project
      * * `watched` - You get updates on this
-     * * `built` - You created or edited this */
+     * * `built` - You created or edited this
+     * * `experiment` - An experiment you run
+     * * `agent` - Your agents query this
+     * * `evaluation` - An evaluation you created */
     reason?: HighlightMetricReasonEnumApi | null
     /** Stable key of the selected number. */
     key: string
@@ -352,7 +383,7 @@ export interface HighlightsApi {
     /** Key metrics of the project from its settings. */
     pulse: HighlightMetricApi[]
     /**
-     * Selected numbers in stable display order, including unfinished numbers. Ready values are in pulse. Null for clients using complete results.
+     * Selected numbers in stable display order, including unfinished numbers. Ready values are in pulse. Null only in results stored before every computation listed its numbers.
      * @nullable
      */
     pulse_slots?: PulseSlotApi[] | null
@@ -682,6 +713,170 @@ export interface ReportPageApi {
      * @nullable
      */
     last_seen: string | null
+}
+
+/**
+ * * `beret` - Beret
+ * * `cap` - Cap
+ * * `chef` - Chef hat
+ * * `cowboy` - Cowboy hat
+ * * `eyepatch` - Eyepatch
+ * * `flag` - Flag
+ * * `glasses` - Glasses
+ * * `graduation` - Graduation cap
+ * * `parrot` - Parrot
+ * * `party` - Party hat
+ * * `pineapple` - Pineapple
+ * * `sunglasses` - Sunglasses
+ * * `tophat` - Top hat
+ * * `xmas-antlers` - Christmas antlers
+ * * `xmas-hat` - Christmas hat
+ * * `xmas-scarf` - Christmas scarf
+ */
+export type HogAccessoryEnumApi = (typeof HogAccessoryEnumApi)[keyof typeof HogAccessoryEnumApi]
+
+export const HogAccessoryEnumApi = {
+    Beret: 'beret',
+    Cap: 'cap',
+    Chef: 'chef',
+    Cowboy: 'cowboy',
+    Eyepatch: 'eyepatch',
+    Flag: 'flag',
+    Glasses: 'glasses',
+    Graduation: 'graduation',
+    Parrot: 'parrot',
+    Party: 'party',
+    Pineapple: 'pineapple',
+    Sunglasses: 'sunglasses',
+    Tophat: 'tophat',
+    XmasAntlers: 'xmas-antlers',
+    XmasHat: 'xmas-hat',
+    XmasScarf: 'xmas-scarf',
+} as const
+
+/**
+ * * `bell` - Bell
+ * * `bug` - Bug
+ * * `check` - Check
+ * * `flag` - Flag
+ * * `graph` - Graph
+ * * `laptop` - Laptop
+ * * `message` - Message
+ * * `notification` - Notification
+ * * `plug` - Plug
+ * * `pulse` - Pulse
+ * * `rocket` - Rocket
+ * * `server` - Server
+ * * `sparkles` - Sparkles
+ * * `toggle` - Toggle
+ * * `warning` - Warning
+ */
+export type SeasonalItemIconEnumApi = (typeof SeasonalItemIconEnumApi)[keyof typeof SeasonalItemIconEnumApi]
+
+export const SeasonalItemIconEnumApi = {
+    Bell: 'bell',
+    Bug: 'bug',
+    Check: 'check',
+    Flag: 'flag',
+    Graph: 'graph',
+    Laptop: 'laptop',
+    Message: 'message',
+    Notification: 'notification',
+    Plug: 'plug',
+    Pulse: 'pulse',
+    Rocket: 'rocket',
+    Server: 'server',
+    Sparkles: 'sparkles',
+    Toggle: 'toggle',
+    Warning: 'warning',
+} as const
+
+/**
+ * * `ask_ai` - Do it with PostHog AI
+ */
+export type SeasonalActionKindEnumApi = (typeof SeasonalActionKindEnumApi)[keyof typeof SeasonalActionKindEnumApi]
+
+export const SeasonalActionKindEnumApi = {
+    AskAi: 'ask_ai',
+} as const
+
+export interface SeasonalActionApi {
+    /** What the item's button does. ask_ai starts PostHog AI with the prompt.
+     *
+     * * `ask_ai` - Do it with PostHog AI */
+    kind: SeasonalActionKindEnumApi
+    /**
+     * For ask_ai, the prompt PostHog AI starts with. Null for other actions.
+     * @nullable
+     */
+    prompt?: string | null
+}
+
+export interface SeasonalChecklistItemApi {
+    /** Stable key of the item within its campaign. Progress is stored by this key. */
+    key: string
+    /** Short title of the item. */
+    title: string
+    /** One or two sentences on why the item matters. */
+    description: string
+    /** Icon to show next to the item, or null for none.
+     *
+     * * `bell` - Bell
+     * * `bug` - Bug
+     * * `check` - Check
+     * * `flag` - Flag
+     * * `graph` - Graph
+     * * `laptop` - Laptop
+     * * `message` - Message
+     * * `notification` - Notification
+     * * `plug` - Plug
+     * * `pulse` - Pulse
+     * * `rocket` - Rocket
+     * * `server` - Server
+     * * `sparkles` - Sparkles
+     * * `toggle` - Toggle
+     * * `warning` - Warning */
+    icon: SeasonalItemIconEnumApi | null
+    /** What the item's button does. */
+    action: SeasonalActionApi
+    /**
+     * Whether PostHog can see the item is already done for this person. Null when it cannot tell, so the person ticks it.
+     * @nullable
+     */
+    done: boolean | null
+}
+
+export interface SeasonalChecklistApi {
+    /** Key of the campaign. A new key starts everyone's progress again. */
+    campaign: string
+    /** Title of the checklist. */
+    title: string
+    /** Text under the title. */
+    description: string
+    /**
+     * Why the person sees these items, or null.
+     * @nullable
+     */
+    reason: string | null
+    /**
+     * Short badge next to the title, or null.
+     * @nullable
+     */
+    badge: string | null
+    /** Text in the speech bubble above the hedgehog. */
+    bubble: string
+    /** Title once every item is done. */
+    done_title: string
+    /** Text under the title once every item is done. */
+    done_description: string
+    /** Accessories the hedgehog wears, drawn in order. */
+    accessories: HogAccessoryEnumApi[]
+    /** Whether snow falls when the checklist opens and when it is finished. */
+    snow: boolean
+    /** Whether a string of lights runs along the top of the checklist. */
+    lights: boolean
+    /** Items in order. Items with a broken action are left out. */
+    items: SeasonalChecklistItemApi[]
 }
 
 export type TodayHighlightsRetrieveParams = {

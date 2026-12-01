@@ -5,13 +5,17 @@ import { expectLogic } from 'kea-test-utils'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { lemonToast } from 'lib/lemon-ui/LemonToast'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { getCurrentUserIdOrNone } from 'lib/utils/getAppContext'
 import { removeProjectIdIfPresent } from 'lib/utils/kea-router'
+import { openAiPrompt } from 'lib/utils/openAiPrompt'
 import { phaiAiComposerSeedLogic } from 'scenes/max/phaiAiComposerSeedLogic'
 import { urls } from 'scenes/urls'
 
 import { aiConsentLogic } from '~/layout/ai/aiConsentLogic'
+import { AI_PROMPT_HANDOFF_KEY } from '~/layout/ai/aiPromptRequest'
 import { attachedContextLogic } from '~/layout/ai/attachedContextLogic'
 import { PENDING_AI_PROMPT_KEY } from '~/layout/ai/pendingAiPrompt'
+import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
 import { todaySpacesLogic } from '~/layout/today/todaySpacesLogic'
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
@@ -25,6 +29,7 @@ import {
 } from 'products/tasks/frontend/generated/api.schemas'
 
 import { runStreamLogic } from '../../api/logics'
+import { chatContextLogic } from '../../logics/chatContextLogic'
 import { codexBillingLogic } from '../../logics/codexBillingLogic'
 import { composerAttachmentsLogic } from '../../logics/composerAttachmentsLogic'
 import { composerOverrideLogic } from '../../logics/composerOverrideLogic'
@@ -129,6 +134,165 @@ describe('taskTrackerSceneLogic', () => {
     afterEach(() => {
         logic?.unmount()
         toolEvents?.unmount()
+        jest.useRealTimers()
+    })
+
+    it.each([
+        { description: '', repository: undefined },
+        { description: 'Explain this funnel', repository: undefined },
+        { description: '', repository: 'example/project' },
+        { description: 'Explain this funnel', repository: 'example/project' },
+    ])(
+        'warms only without a repository (draft: $description, repository: $repository)',
+        async ({ description, repository }) => {
+            const warmBodies: Record<string, unknown>[] = []
+            useMocks({
+                post: {
+                    '/api/projects/:team/tasks/warm/': async ({ request }) => {
+                        warmBodies.push((await request.json()) as Record<string, unknown>)
+                        return [200, { task_id: 'warm-task', run_id: 'warm-run' }]
+                    },
+                },
+            })
+            logic.mount()
+            await expectLogic(logic).toFinishAllListeners()
+            logic.actions.setNewTaskData({
+                repositoryConfig: {
+                    repository,
+                    integrationId: repository ? 1 : undefined,
+                    branch: repository ? 'main' : undefined,
+                },
+            })
+            const warm = taskWarmLogic({ panelId: undefined })
+            expect(warm.values.warmLease).toBeNull()
+
+            jest.useFakeTimers()
+            logic.actions.setComposerFocused(true)
+            jest.advanceTimersByTime(700)
+            jest.useRealTimers()
+            await expectLogic(warm).toFinishAllListeners()
+
+            expect(warmBodies).toEqual(
+                repository
+                    ? []
+                    : [expect.objectContaining({ repository: null, github_integration: null, branch: null })]
+            )
+            expect(warm.values.warmLease).toEqual(
+                repository ? null : expect.objectContaining({ taskId: 'warm-task', runId: 'warm-run' })
+            )
+
+            jest.useFakeTimers()
+            logic.actions.setComposerFocused(true)
+            logic.actions.setNewTaskData({ description })
+            jest.advanceTimersByTime(5000)
+            jest.useRealTimers()
+            await expectLogic(warm).toFinishAllListeners()
+            expect(warmBodies).toHaveLength(repository ? 0 : 1)
+            expect(cancelledWarmRuns).toEqual([])
+
+            jest.useFakeTimers()
+            logic.actions.setComposerFocused(false)
+            jest.advanceTimersByTime(5000)
+            jest.useRealTimers()
+            await expectLogic(warm).toFinishAllListeners()
+            expect(cancelledWarmRuns).toEqual(repository || description ? [] : ['warm-run'])
+
+            jest.useFakeTimers()
+            logic.actions.setComposerFocused(true)
+            jest.advanceTimersByTime(700)
+            jest.useRealTimers()
+            await expectLogic(warm).toFinishAllListeners()
+            expect(warmBodies).toHaveLength(repository ? 0 : 1)
+        }
+    )
+
+    it.each([
+        { target: 'environment:env-1', expected: { sandbox_environment_id: 'env-1' } },
+        { target: 'image:img-1', expected: { custom_image_id: 'img-1' } },
+    ])('waits for the saved cloud target before warming on focus ($target)', async ({ target, expected }) => {
+        let finishConfig!: (response: [number, Record<string, unknown>]) => void
+        const config = new Promise<[number, Record<string, unknown>]>((resolve) => {
+            finishConfig = resolve
+        })
+        const warmBodies: Record<string, unknown>[] = []
+        useMocks({
+            get: { '/api/projects/:team/tasks/@me/config/': () => config },
+            post: {
+                '/api/projects/:team/tasks/warm/': async ({ request }) => {
+                    warmBodies.push((await request.json()) as Record<string, unknown>)
+                    return [200, { task_id: 'warm-task', run_id: 'warm-run' }]
+                },
+            },
+        })
+        featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.PHAI_QUILL], { [FEATURE_FLAGS.PHAI_QUILL]: true })
+        logic.mount()
+        logic.actions.setCloudTargets(
+            [{ id: 'env-1', name: 'Example environment' } as SandboxEnvironmentDTOApi],
+            [{ id: 'img-1', name: 'Example image', status: 'ready' } as SandboxCustomImageDTOApi]
+        )
+        const warm = taskWarmLogic({ panelId: undefined })
+
+        jest.useFakeTimers()
+        logic.actions.setComposerFocused(true)
+        await jest.advanceTimersByTimeAsync(700)
+        jest.useRealTimers()
+        const beforeConfig = [...warmBodies]
+
+        finishConfig([200, { ...myConfigResponse(null), task_defaults: { default_cloud_target: target } }])
+        await expectLogic(taskRunDefaultsLogic).toFinishAllListeners()
+        expect(beforeConfig).toEqual([])
+        await waitFor(() => expect(warmBodies).toEqual([expect.objectContaining(expected)]), { timeout: 5000 })
+        await expectLogic(warm).toFinishAllListeners()
+        expect(warm.values.warmLease).toMatchObject({ taskId: 'warm-task', runId: 'warm-run' })
+    })
+
+    it('releases an unused warm run when a repository is attached', async () => {
+        useMocks({
+            post: {
+                '/api/projects/:team/tasks/warm/': () => [200, { task_id: 'warm-task', run_id: 'warm-run' }],
+            },
+        })
+        logic.mount()
+        await expectLogic(logic).toFinishAllListeners()
+        const warm = taskWarmLogic({ panelId: undefined })
+
+        jest.useFakeTimers()
+        logic.actions.setComposerFocused(true)
+        jest.advanceTimersByTime(700)
+        jest.useRealTimers()
+        await expectLogic(warm).toFinishAllListeners()
+        expect(warm.values.warmLease).not.toBeNull()
+
+        await expectLogic(logic, () =>
+            logic.actions.setNewTaskData({ repositoryConfig: { repository: 'example/project', integrationId: 1 } })
+        ).toFinishAllListeners()
+        await expectLogic(warm).toFinishAllListeners()
+
+        expect(warm.values.warmLease).toBeNull()
+        expect(cancelledWarmRuns).toEqual(['warm-run'])
+    })
+
+    it.each([true, false])('resets the warm budget only after a successful cold run (success: %s)', async (success) => {
+        let warmCalls = 0
+        useMocks({
+            post: {
+                '/api/projects/:team/tasks/warm/': () => {
+                    warmCalls++
+                    return [200, {}]
+                },
+                '/api/projects/:team/tasks/:id/run/': () =>
+                    success ? [200, { run: { id: 'cold-run' } }] : [500, { detail: 'Run failed' }],
+            },
+        })
+        logic.mount()
+        const warm = taskWarmLogic({ panelId: undefined })
+        logic.actions.setNewTaskData({ description: 'First draft' })
+        await expectLogic(logic).toFinishAllListeners()
+        await expectLogic(warm, () => warm.actions.prewarm({ branch: null })).toFinishAllListeners()
+        expect(warmCalls).toBe(1)
+        await expectLogic(logic, () => logic.actions.submitNewTask()).toFinishAllListeners()
+        await expectLogic(warm, () => warm.actions.prewarm({ branch: null })).toFinishAllListeners()
+        expect(warmCalls).toBe(success ? 2 : 1)
     })
 
     describe('file attachments', () => {
@@ -663,7 +827,7 @@ describe('taskTrackerSceneLogic', () => {
     // Issuing the usual run-create on top would strand that warm sandbox and cold-boot a second one —
     // exactly the ~16s the warm existed to avoid. The create must also carry the warm-reuse hints, since
     // the backend never even attempts a match unless `branch` is present as a key.
-    it('skips the run create when the backend activated a warm run', async () => {
+    it.each([false, true])('targets a capable warm and skips a second run (mutable: %s)', async (mutable) => {
         useMocks({
             post: {
                 '/api/projects/:team/tasks/': async ({ request }) => {
@@ -678,6 +842,13 @@ describe('taskTrackerSceneLogic', () => {
         })
         logic.mount()
         logic.actions.setNewTaskData({ description: 'do the thing' })
+        const warm = taskWarmLogic({ panelId: undefined })
+        warm.actions.setWarmLease({
+            key: 'k',
+            taskId: 'warm-task',
+            runId: 'warm-run-1',
+            permissionModeMutable: mutable,
+        })
         logic.actions.submitNewTask()
 
         await expectLogic(logic).toFinishAllListeners()
@@ -691,6 +862,8 @@ describe('taskTrackerSceneLogic', () => {
         // stored default for warm matching the same way the warm was provisioned.
         expect(createBody?.model).toBeUndefined()
         expect(createBody?.runtime_adapter).toBeUndefined()
+        expect(createBody?.warm_run_id).toBe(mutable ? 'warm-run-1' : undefined)
+        expect(createBody?.warm_submission_id).toEqual(mutable ? expect.any(String) : undefined)
         expect(runBody).toBeNull()
         expect(logic.values.activeCreation?.runId).toBe('warm-run-1')
     })
@@ -809,10 +982,94 @@ describe('taskTrackerSceneLogic', () => {
         toast.mockRestore()
     })
 
+    it.each([
+        { grouped: false, sourceOpen: true, preview: false },
+        { grouped: true, sourceOpen: true, preview: false },
+        { grouped: false, sourceOpen: false, preview: false },
+        { grouped: true, sourceOpen: false, preview: false },
+        { grouped: false, sourceOpen: false, preview: true },
+    ])(
+        'does not send dismissed handoff context, grouped $grouped, source open $sourceOpen, preview $preview',
+        async ({ grouped, sourceOpen, preview }) => {
+            logic.mount()
+            const contextItems = [
+                {
+                    type: 'insight',
+                    key: 'removed-demo',
+                    label: 'Removed demo',
+                    dismissGroup: grouped ? 'demo' : undefined,
+                    previewHtml: preview ? '<p>Demo preview</p>' : undefined,
+                },
+                { type: 'insight', key: 'kept-demo', label: 'Kept demo' },
+                ...(grouped
+                    ? [{ type: 'text', value: 'Sample draft context', hidden: true, dismissGroup: 'demo' }]
+                    : []),
+            ]
+            if (sourceOpen) {
+                attachedContextLogic.actions.registerContext('demo', contextItems)
+            }
+            composerSeedLogic().actions.setSeed({ prompt: 'Explain this chart', autoSubmit: false, contextItems })
+            const context = chatContextLogic()
+            const shown = [...context.values.chips, ...logic.values.seedChips]
+            expect(shown.map(({ id }) => id)).toEqual(['insight:removed-demo', 'insight:kept-demo'])
+            expect(attachedContextLogic.values.contextItems).toHaveLength(sourceOpen ? contextItems.length : 0)
+            context.actions.removeChip(shown[0])
+
+            await expectLogic(logic, () => logic.actions.submitNewTask()).toFinishAllListeners()
+
+            expect(runBody?.pending_user_message).toContain('kept-demo')
+            expect(runBody?.pending_user_message).not.toContain('removed-demo')
+            expect(runBody?.pending_user_message).not.toContain('Sample draft context')
+        }
+    )
+
+    it('does not send handed-off context whose single chip was removed as a pick', async () => {
+        logic.mount()
+        const item = { type: 'insight', key: 'private-insight', label: 'Private insight' }
+        composerSeedLogic().actions.setSeed({ prompt: 'Explain this chart', autoSubmit: false, contextItems: [item] })
+        attachedContextLogic.actions.pickItem(item)
+        const context = chatContextLogic()
+        const shown = [...context.values.chips, ...logic.values.seedChips]
+        expect(shown.map(({ id }) => id)).toEqual(['insight:private-insight'])
+        context.actions.removeChip(shown[0])
+
+        await expectLogic(logic, () => logic.actions.submitNewTask()).toFinishAllListeners()
+
+        expect(runBody?.pending_user_message).not.toContain('private-insight')
+    })
+
+    it.each([
+        { shown: 'a handed-off seed', autoSubmit: true, typed: undefined, expected: 'request-1' },
+        { shown: 'a handed-off draft sent as is', autoSubmit: false, typed: undefined, expected: 'request-1' },
+        { shown: 'a handed-off draft sent after an edit', autoSubmit: false, typed: 'why?', expected: undefined },
+        { shown: 'a typed message', autoSubmit: undefined, typed: 'why the drop?', expected: undefined },
+    ])('tags the run that $shown starts with its handoff request', async ({ autoSubmit, typed, expected }) => {
+        logic.mount()
+        await expectLogic(logic, () => {
+            if (autoSubmit !== undefined) {
+                composerSeedLogic().actions.setSeed({
+                    prompt: 'why the drop?',
+                    autoSubmit,
+                    handoffRequestId: 'request-1',
+                })
+            }
+            if (!autoSubmit) {
+                if (typed) {
+                    logic.actions.setNewTaskData({ description: typed })
+                }
+                logic.actions.submitNewTask()
+            }
+        }).toDispatchActions([
+            (action) =>
+                action.type === logic.actionTypes.setActiveCreation &&
+                action.payload.creation.handoffRequestId === expected,
+        ])
+    })
+
     // The seeded first message wraps the on-screen context, and the wrapped non-text refs must be marked
     // sent under the created task's id — otherwise the run's first follow-up (sent via
     // `runInteractionLogic`, which prunes against the task-scoped store) re-wraps the same refs.
-    it.each(['scene', 'seed', 'both'])(
+    it.each(['scene', 'seed', 'both', 'duplicate'])(
         'marks %s context sent for the created task without adding it to later sends',
         async (source) => {
             logic.mount()
@@ -837,6 +1094,7 @@ describe('taskTrackerSceneLogic', () => {
 
             expect(runBody?.pending_user_message).toContain('<posthog_untrusted_context>')
             expect(runBody?.pending_user_message).toContain('- insight sig ("Signups")')
+            expect(runBody!.pending_user_message.split('- insight sig ("Signups")')).toHaveLength(2)
             expect(runBody?.pending_user_message).toContain(
                 source === 'both' ? '- insight scene-sig ("Scene signups")' : '- insight sig ("Signups")'
             )
@@ -889,6 +1147,7 @@ describe('taskTrackerSceneLogic', () => {
         blockedLogic.mount()
 
         await expectLogic(blockedLogic, () => {
+            blockedLogic.actions.setComposerFocused(true)
             blockedLogic.actions.setNewTaskData({ description: 'do the thing' })
             blockedLogic.actions.submitNewTask()
         })
@@ -965,7 +1224,7 @@ describe('taskTrackerSceneLogic', () => {
     })
 
     it('bills a codex default to the saved chatgpt plan when the task submits before the defaults load', async () => {
-        const flag = FEATURE_FLAGS.POSTHOG_CODE_CODEX_OWN_SUBSCRIPTION_CLOUD
+        const flag = FEATURE_FLAGS.PHAI_SANDBOX_MODE
         featureFlagLogic.actions.setFeatureFlags([flag], { [flag]: true })
         useMocks({
             get: {
@@ -1128,6 +1387,34 @@ describe('taskTrackerSceneLogic', () => {
         overrides.unmount()
     })
 
+    // Warm sandboxes are GitHub-only, and the backend rejects a GitLab integration sent with a GitHub one.
+    it('creates a GitLab task cold and gives back a warm sandbox held for GitHub', async () => {
+        const warm = taskWarmLogic({ panelId: undefined })
+        warm.mount()
+        warm.actions.setWarmLease({ key: 'k', taskId: 'warm-task', runId: 'warm-run' })
+        logic.mount()
+        await expectLogic(logic).toFinishAllListeners().clearHistory()
+
+        await expectLogic(logic, () => {
+            logic.actions.setNewTaskData({
+                repositoryConfig: { integrationId: 7, repositoryIntegrationId: 12, repository: 'acme/platform/api' },
+            })
+            logic.actions.setNewTaskData({ description: 'fix the flaky job' })
+        })
+            .toNotHaveDispatchedActions(['noteDraft'])
+            .toFinishAllListeners()
+        expect(cancelledWarmRuns).toEqual(['warm-run'])
+
+        await expectLogic(logic, () => logic.actions.submitNewTask()).toFinishAllListeners()
+
+        expect(createBody).toMatchObject({ repository: 'acme/platform/api', repository_integration: 12 })
+        expect(createBody).not.toHaveProperty('github_integration')
+        expect(createBody).not.toHaveProperty('branch')
+        expect(runBody).toMatchObject({ branch: null })
+        expect(logic.values.persistedRepositoryConfig).toEqual({})
+        warm.unmount()
+    })
+
     it('keeps runner composer settings independent of scene overrides', () => {
         const overrides = composerOverrideLogic()
         const headlines = welcomeOverrideLogic()
@@ -1234,6 +1521,48 @@ describe('taskTrackerSceneLogic', () => {
         expect(router.values.location.pathname).toContain(expectedPath ?? initialPath)
     })
 
+    it('acknowledges a stored handoff only after the task composer mounts', async () => {
+        router.actions.push(urls.ai())
+        sessionStorage.setItem(
+            AI_PROMPT_HANDOFF_KEY,
+            JSON.stringify({
+                id: 'stored-demo-request',
+                createdAt: Date.now(),
+                projectId: 997,
+                userId: getCurrentUserIdOrNone(),
+                prompt: 'Explain demo retention',
+                autoSubmit: false,
+            })
+        )
+        const unmountBridge = phaiAiComposerSeedLogic().mount()
+        try {
+            expect(sessionStorage.getItem(AI_PROMPT_HANDOFF_KEY)).not.toBeNull()
+            logic.mount()
+            expect(logic.values.newTaskData.description).toBe('Explain demo retention')
+            expect(sessionStorage.getItem(AI_PROMPT_HANDOFF_KEY)).toBeNull()
+        } finally {
+            unmountBridge()
+        }
+    })
+
+    it('keeps the new scene handoff active when another task is open', async () => {
+        router.actions.push(urls.ai(), { task: 'previous-task' })
+        logic.mount()
+        sidePanelStateLogic.mount()
+        const unmountBridge = phaiAiComposerSeedLogic().mount()
+        try {
+            await openAiPrompt('Analyze demo retention', { target: 'scene' })
+            await expectLogic(logic).toFinishAllListeners()
+
+            expect(createBody).toMatchObject({ description: 'Analyze demo retention' })
+            expect(logic.values.activeCreation).toMatchObject({ taskId: 'new-task' })
+            expect(router.values.searchParams).toEqual({ task: 'new-task' })
+        } finally {
+            unmountBridge()
+            sidePanelStateLogic.unmount()
+        }
+    })
+
     it.each([null, '/activity/events'])('keeps a URL prompt attached until navigation to %s', async (destination) => {
         let finishCreation!: (response: [number, Record<string, unknown>]) => void
         const creation = new Promise<[number, Record<string, unknown>]>((resolve) => {
@@ -1259,6 +1588,9 @@ describe('taskTrackerSceneLogic', () => {
         const unmountBridge = phaiAiComposerSeedLogic().mount()
         try {
             logic.mount()
+            expect(logic.values.activeCreation).toBeNull()
+            expect(logic.values.newTaskData.description).toBe('analyze churn')
+            logic.actions.submitNewTask()
             const streamKey = logic.values.activeCreation!.streamKey
             expect(runStreamLogic({ streamKey }).values.threadItems).toEqual([
                 expect.objectContaining({ type: 'human_message', text: 'analyze churn' }),

@@ -1,11 +1,17 @@
+import re
 import dataclasses
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from contextvars import ContextVar
 from datetime import datetime
 from time import sleep
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Optional, Union, cast
 
 from django.utils import timezone
 
+from clickhouse_driver.errors import (
+    Error as ClickHouseDriverError,
+    SocketTimeoutError,
+)
 from opentelemetry import trace
 
 from posthog.schema import (
@@ -29,6 +35,7 @@ from posthog.hogql.constants import (
     get_default_limit_for_context,
 )
 from posthog.hogql.cost.fingerprint import fingerprint_query
+from posthog.hogql.cost.read_signature import read_signature
 from posthog.hogql.database.database import Database
 from posthog.hogql.database.direct_sql_table import DirectSQLTable
 from posthog.hogql.database.schema.duckdb_table_functions import (
@@ -45,9 +52,11 @@ from posthog.hogql.database.warehouse_usage import (
 )
 from posthog.hogql.direct_connection import (
     INVALID_CONNECTION_ID_ERROR,
+    RAW_QUERY_COLUMN_RESTRICTED_ERROR,
     RAW_QUERY_TABLE_DENIED_ERROR,
     get_direct_connection_source,
     get_direct_connection_source_none_or_raise,
+    raw_query_denied_by_column_restriction,
     raw_query_denied_by_table_access,
 )
 from posthog.hogql.direct_sql import (
@@ -80,6 +89,7 @@ from posthog.hogql.printer.access_control import build_access_control_warning
 from posthog.hogql.property_access_types import RestrictedProperty
 from posthog.hogql.resolver import Resolver, ResolverFactory, resolve_types
 from posthog.hogql.resolver_utils import extract_base_table_types, extract_lazy_table_types, extract_select_queries
+from posthog.hogql.team_first_prewhere import should_check_team_first_in_prewhere
 from posthog.hogql.timings import HogQLTimings
 from posthog.hogql.transforms.preaggregated_table_transformation import do_preaggregated_table_transforms
 from posthog.hogql.variables import replace_variables
@@ -97,10 +107,19 @@ from posthog.errors import (
     CHQueryErrorS3Error,
     CHQueryErrorS3FileChangedDuringRead,
     CHQueryErrorUnknownIdentifier,
-    ExposedCHQueryError,
+    CHQueryErrorUnknownType,
+    clickhouse_error_message,
+    unknown_type_error,
+)
+from posthog.exceptions import (
+    ClickHouseAtCapacity,
+    ClickHouseEstimatedQueryExecutionTimeTooLong,
+    ClickHouseQueryMemoryLimitExceeded,
+    ClickHouseQuerySizeExceeded,
+    ClickHouseQueryTimeOut,
 )
 from posthog.exceptions_capture import capture_exception
-from posthog.models.event.new_events_schema import use_new_events_schema
+from posthog.models.event.new_events_schema import events_route_scope, use_new_events_schema
 from posthog.models.team import Team
 from posthog.models.user import User
 from posthog.settings import HOGQL_INCREASED_MAX_EXECUTION_TIME
@@ -117,7 +136,14 @@ if TYPE_CHECKING:
 tracer = trace.get_tracer(__name__)
 
 TRANSIENT_S3_ERROR_RETRY_DELAY_SECONDS = 1.0
+DESCRIBE_UNREADABLE_COLUMNS_TIMEOUT_SECONDS = 5
+QUERY_AST_LIMIT_SETTINGS = {"max_ast_elements", "max_expanded_ast_elements"}
 MAIN_CLUSTER_WORKLOADS = (Workload.DEFAULT, Workload.ONLINE, Workload.OFFLINE)
+
+SelectRewrite = Callable[[ast.SelectQuery | ast.SelectSetQuery, HogQLContext], ast.SelectQuery | ast.SelectSetQuery]
+# A caller sets this to rewrite the queries it runs, after the executor's own optimizers and before the
+# query is printed. It is a context variable and not a modifier, so a request cannot turn a rewrite on.
+hogql_select_rewrite: ContextVar[SelectRewrite | None] = ContextVar("hogql_select_rewrite", default=None)
 
 
 def _contains_raw_bytes(value: object) -> bool:
@@ -132,6 +158,11 @@ def _contains_raw_bytes(value: object) -> bool:
     if isinstance(value, dict):
         return any(_contains_raw_bytes(key) or _contains_raw_bytes(item) for key, item in value.items())
     return False
+
+
+def columns_with_type(names: Sequence[str], column_types: Sequence[str], wanted_type: str) -> list[str]:
+    whole_type = re.compile(rf"(?<!\w){re.escape(wanted_type)}(?!\w)")
+    return [name for name, column_type in zip(names, column_types) if whole_type.search(column_type)]
 
 
 def _raise_for_raw_bytes_in_string_results(
@@ -276,9 +307,9 @@ class HogQLQueryExecutor:
     @tracer.start_as_current_span("HogQLQueryExecutor._process_variables")
     def _process_variables(self):
         with self.timings.measure("variables"):
-            if self.variables and len(self.variables.keys()) > 0:
+            if self.variables or find_placeholders(self.select_query).has_variables:
                 self.select_query = replace_variables(
-                    node=self.select_query, variables=list(self.variables.values()), team=self.team
+                    node=self.select_query, variables=list((self.variables or {}).values()), team=self.team
                 )
 
     @tracer.start_as_current_span("HogQLQueryExecutor._process_placeholders")
@@ -348,6 +379,12 @@ class HogQLQueryExecutor:
                 transformed_node = transformer.visit(self.select_query)
                 if isinstance(transformed_node, ast.SelectQuery) or isinstance(transformed_node, ast.SelectSetQuery):
                     self.select_query = transformed_node
+
+        rewrite = hogql_select_rewrite.get()
+        if rewrite is not None:
+            with self.timings.measure("select_rewrite"):
+                assert self.hogql_context is not None
+                self.select_query = rewrite(self.select_query, self.hogql_context)
 
     @tracer.start_as_current_span("HogQLQueryExecutor._resolve_direct_source")
     def _resolve_direct_source(self) -> Optional["ExternalDataSource"]:
@@ -692,6 +729,17 @@ class HogQLQueryExecutor:
             return {}
         return types
 
+    def _modifiers_tag(self) -> dict[str, Any]:
+        tag = {k: v for k, v in self.modifiers.model_dump().items() if v is not None} if self.modifiers else {}
+        if (
+            isinstance(self.clickhouse_settings, HogQLGlobalSettings)
+            and self.clickhouse_settings.move_primary_key_columns_to_end_of_prewhere is False
+        ):
+            # Not a real modifier. It marks the queries that ran with the setting, so the query log can tell them apart.
+            # It goes here because `query_log_archive` keeps `modifiers` and drops unknown top-level tags.
+            tag["teamFirstPrewhere"] = True
+        return tag
+
     def _column_formats(self) -> list[str | None] | None:
         if self.send_raw_query and self.connection_id is not None:
             return None
@@ -733,6 +781,13 @@ class HogQLQueryExecutor:
         except Exception:
             return None
 
+    def _read_signature(self) -> str | None:
+        # Advisory for the same reason as the plan fingerprint.
+        try:
+            return read_signature(self.select_query)
+        except Exception:
+            return None
+
     @tracer.start_as_current_span("HogQLQueryExecutor._execute_direct_sql_query")
     def _execute_direct_sql_query(self, adapter: DirectSQLAdapter | None = None) -> None:
         assert self.direct_sql is not None
@@ -765,6 +820,7 @@ class HogQLQueryExecutor:
             else None
         )
 
+        query_stats.notify_query_started()
         result = adapter.execute(
             DirectQueryRequest(
                 source=source,
@@ -848,6 +904,16 @@ class HogQLQueryExecutor:
                 if settings.read_overflow_mode is None:
                     settings.read_overflow_mode = "throw"
 
+            # Batch exports pass a `HogQLQuerySettings` subclass, which has no field for this setting.
+            if isinstance(settings, HogQLGlobalSettings) and should_check_team_first_in_prewhere(
+                self.team, self.clickhouse_prepared_ast
+            ):
+                # ON can help when index selection is precise; OFF can help when it leaves lots of irrelevant
+                # rows inside the selected granules. Small teams can share granules with many other teams,
+                # so an early team_id check can avoid expensive property evaluation on other teams' rows.
+                # OFF allows the optimizer to check team_id earlier; it does not force it first.
+                settings.move_primary_key_columns_to_end_of_prewhere = False
+
             with self.timings.measure("print_prepared_ast"):
                 if self.clickhouse_prepared_ast is None:
                     self.clickhouse_sql = ""
@@ -862,10 +928,7 @@ class HogQLQueryExecutor:
         except Exception as e:
             if self.debug:
                 self.clickhouse_sql = ""
-                if isinstance(e, ExposedCHQueryError | ExposedHogQLError):
-                    self.error = str(e)
-                else:
-                    self.error = "Unknown error"
+                self.error = _debug_error_message(e)
             else:
                 raise
 
@@ -918,7 +981,8 @@ class HogQLQueryExecutor:
                 self,
                 query=query,
                 settings=settings,
-                context=dataclasses.replace(self.context, limit_top_select=False),
+                # The source query gets its own set, so its flag-call reads do not tag the query that embeds its rows.
+                context=dataclasses.replace(self.context, limit_top_select=False, flag_calls_read=set()),
                 limit_context=LimitContext.QUERY,
             )
             executor._prompt_jev_tables = self._prompt_jev_tables
@@ -1020,6 +1084,8 @@ class HogQLQueryExecutor:
             bypass_warehouse_access_control=self.context.bypass_warehouse_access_control if self.context else False,
         ):
             raise ExposedHogQLError(RAW_QUERY_TABLE_DENIED_ERROR)
+        if raw_query_denied_by_column_restriction(source):
+            raise ExposedHogQLError(RAW_QUERY_COLUMN_RESTRICTED_ERROR)
         self.direct_dialect = adapter.dialect
         self.direct_sql = adapter.prepare_raw_sql(str(self.query))
         self._execute_direct_sql_query(adapter)
@@ -1035,15 +1101,21 @@ class HogQLQueryExecutor:
             return
         if self.clickhouse_sql is None:
             raise ValueError("Cannot execute ClickHouse query: SQL was not prepared")
+        clickhouse_sql = self.clickhouse_sql
         clickhouse_context = self.clickhouse_context
         if clickhouse_context is None:
             raise ValueError("Cannot execute ClickHouse query: ClickHouse context was not prepared")
         timings_dict = self.timings.to_dict()
+        # The connection host follows the events table the SQL was printed against, which a query modifier can
+        # set differently from the project's switch.
+        printed_events_route = HogQLQueryModifiers(useNewEventsSchema=clickhouse_context.uses_new_events_schema())
         with self.timings.measure("clickhouse_execute"):
             with self.timings.measure("extract_hogql_features"):
                 hogql_features = extract_hogql_features(self.select_query)
             with self.timings.measure("plan_fingerprint"):
                 plan_fingerprint = self._plan_fingerprint()
+            with self.timings.measure("read_signature"):
+                query_read_signature = self._read_signature()
             self._detect_warehouse_sources()
             tag_queries(
                 team_id=self.team.pk,
@@ -1053,30 +1125,46 @@ class HogQLQueryExecutor:
                 hogql_features=hogql_features,
                 **self.context.read_tags(),
                 plan_fingerprint=plan_fingerprint,
+                read_signature=query_read_signature,
                 timings=timings_dict,
-                modifiers=(
-                    {k: v for k, v in self.modifiers.model_dump().items() if v is not None} if self.modifiers else {}
-                ),
+                modifiers=self._modifiers_tag(),
             )
 
             workload = self.workload
             table_workload = clickhouse_context.workload
             if table_workload is not None and table_workload != Workload.DEFAULT and workload in MAIN_CLUSTER_WORKLOADS:
                 workload = table_workload
-            elif workload == Workload.METRICS and table_workload == Workload.LOGS:
-                workload = Workload.LOGS
+
+            def run_on_clickhouse(sql: str, *, with_column_types: bool, **execution_budget: Any) -> Any:
+                with events_route_scope(printed_events_route):
+                    return sync_execute(
+                        sql,
+                        clickhouse_context.values,
+                        with_column_types=with_column_types,
+                        workload=workload,
+                        team_id=self.team.pk,
+                        readonly=True,
+                        ch_user=self.ch_user,
+                        external_tables=list(clickhouse_context.external_tables.values()) or None,
+                        **execution_budget,
+                    )
 
             def run_clickhouse_query() -> Any:
-                return sync_execute(
-                    self.clickhouse_sql,
-                    clickhouse_context.values,
-                    with_column_types=True,
-                    workload=workload,
-                    team_id=self.team.pk,
-                    readonly=True,
-                    ch_user=self.ch_user,
-                    external_tables=list(clickhouse_context.external_tables.values()) or None,
+                return run_on_clickhouse(clickhouse_sql, with_column_types=True)
+
+            def describe_column_types() -> list[str]:
+                ast_limits = (
+                    self.clickhouse_settings.model_dump(include=QUERY_AST_LIMIT_SETTINGS, exclude_none=True)
+                    if self.clickhouse_settings is not None
+                    else {}
                 )
+                rows = run_on_clickhouse(
+                    f"DESCRIBE TABLE ({clickhouse_sql})",
+                    with_column_types=False,
+                    settings={**ast_limits, "max_execution_time": DESCRIBE_UNREADABLE_COLUMNS_TIMEOUT_SECONDS},
+                    send_receive_timeout=DESCRIBE_UNREADABLE_COLUMNS_TIMEOUT_SECONDS,
+                )
+                return [column_type for _, column_type, *_ in rows]
 
             stats = query_stats.get_active()
             if stats is not None:
@@ -1094,16 +1182,18 @@ class HogQLQueryExecutor:
                     # Files backing a warehouse table can be replaced mid-read; one retry re-lists them
                     sleep(TRANSIENT_S3_ERROR_RETRY_DELAY_SECONDS)
                     self.results, self.types = run_clickhouse_query()
+                except CHQueryErrorUnknownType as error:
+                    named_error = self._name_unreadable_columns(error, describe_column_types)
+                    if named_error is None:
+                        raise
+                    raise named_error from error
                 _raise_for_raw_bytes_in_string_results(
                     self.results[: self.returned_row_limit], self.types, self.query_type
                 )
             except Exception as e:
                 if self.debug:
                     self.results = []
-                    if isinstance(e, ExposedCHQueryError | ExposedHogQLError):
-                        self.error = str(e)
-                    else:
-                        self.error = "Unknown error"
+                    self.error = _debug_error_message(e)
                 else:
                     raise
             finally:
@@ -1118,17 +1208,18 @@ class HogQLQueryExecutor:
 
         if self.debug and self.error is None:
             with self.timings.measure("explain"):
-                # nosemgrep: clickhouse-injection-taint - self.clickhouse_sql is HogQL-compiled from AST, not raw user input; values remain parameterized in clickhouse_context.values
-                explain_results = sync_execute(
-                    f"EXPLAIN {self.clickhouse_sql}",
-                    clickhouse_context.values,
-                    with_column_types=True,
-                    workload=workload,
-                    team_id=self.team.pk,
-                    readonly=True,
-                    ch_user=self.ch_user,
-                    external_tables=list(clickhouse_context.external_tables.values()) or None,
-                )
+                with events_route_scope(printed_events_route):
+                    # nosemgrep: clickhouse-injection-taint - self.clickhouse_sql is HogQL-compiled from AST, not raw user input; values remain parameterized in clickhouse_context.values
+                    explain_results = sync_execute(
+                        f"EXPLAIN {self.clickhouse_sql}",
+                        clickhouse_context.values,
+                        with_column_types=True,
+                        workload=workload,
+                        team_id=self.team.pk,
+                        readonly=True,
+                        ch_user=self.ch_user,
+                        external_tables=list(clickhouse_context.external_tables.values()) or None,
+                    )
                 self.explain = [str(r[0]) for r in explain_results[0]]
             with self.timings.measure("metadata"):
                 from posthog.hogql.metadata import get_hogql_metadata
@@ -1141,6 +1232,23 @@ class HogQLQueryExecutor:
                     prepared_ast=self.clickhouse_prepared_ast,
                     printed_sql=self.clickhouse_sql,
                 )
+
+    def _name_unreadable_columns(
+        self, error: CHQueryErrorUnknownType, describe_column_types: Callable[[], list[str]]
+    ) -> CHQueryErrorUnknownType | None:
+        try:
+            column_types = describe_column_types()
+        except (ClickHouseQueryTimeOut, SocketTimeoutError):
+            return None
+        except Exception as describe_error:
+            capture_exception(describe_error, {"team_id": self.team.pk})
+            return None
+        if not error.unreadable_type or len(column_types) != len(self.print_columns):
+            return None
+        unreadable_names = columns_with_type(self.print_columns, column_types, error.unreadable_type)
+        if not unreadable_names:
+            return None
+        return unknown_type_error(error.unreadable_type, unreadable_names, code=error.code)
 
     @tracer.start_as_current_span("HogQLQueryExecutor.prepare_for_sharing")
     def prepare_for_sharing(self, *, query_id: str, scope_key: str) -> SharingQuery:
@@ -1216,7 +1324,7 @@ class HogQLQueryExecutor:
         try:
             return self._execute()
         except (CHQueryErrorUnknownIdentifier, QueryError) as error:
-            if not _names_a_missing_column(error) or not self._refreshed_stale_view_columns(started_at):
+            if not names_a_missing_column(error) or not self._refreshed_stale_view_columns(started_at):
                 raise
             return self._with_fresh_database(query).execute()
 
@@ -1233,6 +1341,20 @@ class HogQLQueryExecutor:
         except Exception as e:
             capture_exception(e, {"team_id": self.team.pk})
             return False
+
+    def _add_view_freshness_warnings(self) -> None:
+        if not self.context or not self.context.materialized_saved_query_ids:
+            return
+        try:
+            warnings = data_modeling_api.view_freshness_warnings(
+                self.team.pk, self.context.materialized_saved_query_ids, now=timezone.now()
+            )
+        except Exception as e:
+            # A freshness lookup must never fail the query whose results it annotates.
+            capture_exception(e, {"team_id": self.team.pk})
+            return
+        for saved_query_id, warning in warnings.items():
+            self.context.add_data_warehouse_sync_warning(saved_query_id, warning)
 
     def _with_fresh_database(
         self, query: Union[str, ast.SelectQuery, ast.SelectSetQuery] | None
@@ -1269,6 +1391,7 @@ class HogQLQueryExecutor:
             # failure. The warning is often the actual explanation for the query error (e.g. a
             # FAILED warehouse sync left the table unreadable); throwing it away when execution
             # raises would hide the most useful signal.
+            self._add_view_freshness_warnings()
             if self.context and self.context.data_warehouse_sync_warnings:
                 record_warnings(self.context.data_warehouse_sync_warnings.values())
 
@@ -1317,6 +1440,11 @@ class HogQLQueryExecutor:
         ]
 
 
+hogql_execution_override: ContextVar[Callable[[HogQLQueryExecutor], HogQLQueryResponse] | None] = ContextVar(
+    "hogql_execution_override", default=None
+)
+
+
 def _restriction_key(restricted: set[RestrictedProperty] | None) -> tuple[str, ...] | None:
     return tuple(sorted(repr(prop) for prop in restricted)) if restricted is not None else None
 
@@ -1324,9 +1452,31 @@ def _restriction_key(restricted: set[RestrictedProperty] | None) -> tuple[str, .
 _MISSING_COLUMN_MESSAGES = (UNRESOLVED_FIELD_MESSAGE, FIELD_NOT_FOUND_MESSAGE)
 
 
-def _names_a_missing_column(error: Exception) -> bool:
+def _debug_error_message(error: Exception) -> str:
+    if isinstance(error, ClickHouseDriverError):
+        return clickhouse_error_message(error)
+    if isinstance(
+        error,
+        (
+            ExposedHogQLError,
+            ClickHouseAtCapacity,
+            ClickHouseEstimatedQueryExecutionTimeTooLong,
+            ClickHouseQueryMemoryLimitExceeded,
+            ClickHouseQuerySizeExceeded,
+            ClickHouseQueryTimeOut,
+        ),
+    ):
+        return str(error)
+    return "Unknown error"
+
+
+def names_a_missing_column(error: Exception) -> bool:
     return isinstance(error, CHQueryErrorUnknownIdentifier) or str(error).startswith(_MISSING_COLUMN_MESSAGES)
 
 
 def execute_hogql_query(*args, **kwargs) -> HogQLQueryResponse:
-    return HogQLQueryExecutor(*args, **kwargs).execute()
+    from posthog.hogql_client.execute import (  # noqa: PLC0415 — the client imports this module, so a module-level import is circular
+        execute_hogql_query as moved,
+    )
+
+    return moved(*args, **kwargs)

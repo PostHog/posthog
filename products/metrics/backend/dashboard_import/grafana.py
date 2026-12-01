@@ -299,9 +299,12 @@ class GrafanaDashboardParser:
     def _place(packer: GridPacker, panel: dict[str, Any]) -> GridLayout:
         grid = _dict(panel.get("gridPos"))
         min_width, min_height = (1, 1) if panel.get("type") == "text" else (MIN_INSIGHT_WIDTH, MIN_INSIGHT_HEIGHT)
+        # Round both edges, not the width: rounding x and w apart makes neighbours overlap or leaves a gap.
+        left = grafana_columns_to_grid(_int(grid.get("x"), 0))
+        right = grafana_columns_to_grid(_int(grid.get("x"), 0) + _int(grid.get("w"), 12))
         return packer.place(
-            x=grafana_columns_to_grid(_int(grid.get("x"), 0)),
-            w=max(grafana_columns_to_grid(_int(grid.get("w"), 12)), min_width),
+            x=left,
+            w=max(right - left, min_width),
             h=max(grafana_height_to_rows(_int(grid.get("h"), 8)), min_height),
         )
 
@@ -440,6 +443,10 @@ class GrafanaDashboardParser:
         else:
             minimum, maximum = axis_bound(defaults.get("min")), axis_bound(defaults.get("max"))
             log_scale = _dict(custom.get("scaleDistribution")).get("type") == "log"
+        if grafana_type == "singlestat":
+            sparkline = _dict(panel.get("sparkline")).get("show") is True
+        else:
+            sparkline = options.get("graphMode") != "none"
         return DisplaySpec(
             type=display_type,
             unit=unit,
@@ -448,6 +455,7 @@ class GrafanaDashboardParser:
             min=minimum,
             max=maximum,
             log_scale=log_scale,
+            sparkline=sparkline,
         )
 
     @staticmethod
@@ -523,12 +531,9 @@ class GrafanaDashboardParser:
             substituted, unresolved = substitution.text, list(substitution.unresolved)
             templated = self._variables.template(expression) if language == "promql" else None
             if language == "promql":
-                rewrite = strip_grafana_ranges(substituted)
-                substituted = drop_match_all_matchers(rewrite.expr)
+                substituted = drop_match_all_matchers(strip_grafana_ranges(substituted))
                 if templated is not None:
-                    templated = drop_match_all_matchers(strip_grafana_ranges(templated).expr)
-                if rewrite.changed_meaning:
-                    notes.append("A $__range window shows per-step values, not one total for the dashboard range.")
+                    templated = drop_match_all_matchers(strip_grafana_ranges(templated))
             notes.extend(f"The variable ${name} has no saved value." for name in unresolved)
             legend = target.get("legendFormat")
             targets.append(

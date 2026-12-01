@@ -51,27 +51,31 @@
 
         &-right-dock {
             flex-direction: row;
+
+            .SessionRecordingPlayer__sidebar {
+                max-width: 50%;
+            }
         }
 
         .SessionRecordingPlayerWrapper__player {
             z-index: 2;
             display: flex;
-            flex: 0 0 clamp(16rem, 70cqh, 60rem);
             background: var(--color-bg-surface-primary);
 
             &--fullscreen {
                 position: static;
-                flex: 1;
                 height: auto;
-            }
-
-            @media (prefers-reduced-motion: no-preference) {
-                transition: flex-grow 200ms ease;
             }
         }
 
-        &-panel-collapsed .SessionRecordingPlayerWrapper__player {
-            flex-grow: 1;
+        &-stacked {
+            height: auto;
+            container-type: inline-size;
+
+            .SessionRecordingPlayerWrapper__player {
+                flex: none;
+                height: clamp(18rem, min(60vh, 62.5cqw + 6rem), 40rem);
+            }
         }
 
         &-right-dock .SessionRecordingPlayer__sidebar,

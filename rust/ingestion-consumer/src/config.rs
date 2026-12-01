@@ -7,7 +7,7 @@ use rdkafka::ClientConfig;
 use tracing::info;
 
 use crate::batcher::governor::{Adaptation, GovernorSettings};
-use crate::batcher::key_queues::RunCap;
+use crate::batcher::key_queues::{EscalationRule, RunCap};
 use crate::batcher::packer::{PackTargets, Packer};
 use crate::batcher::retry_policy::RetryPolicy;
 use crate::batcher::state_machine::{BatcherStateMachine, RequestBudget};
@@ -197,11 +197,19 @@ pub struct Config {
     #[envconfig(from = "INGESTION_REQUEST_SOFT_BUDGET_MS", default = "0")]
     pub request_soft_budget_ms: u64,
 
-    /// How many budgeted attempts may leave a key's messages unfinished, since
-    /// the key last finished a run, before it resends without a budget. At
-    /// least 1. Only read when `INGESTION_REQUEST_SOFT_BUDGET_MS` is set.
+    /// How many settles that count under `INGESTION_BUDGET_ESCALATION_RULE` a
+    /// key may reach before it resends without a budget. At least 1. Only read
+    /// when `INGESTION_REQUEST_SOFT_BUDGET_MS` is set.
     #[envconfig(from = "INGESTION_REQUEST_BUDGET_ATTEMPTS", default = "3")]
     pub request_budget_attempts: u32,
+
+    /// `legacy` (default) or `stalled_key`; see the README's Batcher section.
+    #[envconfig(from = "INGESTION_BUDGET_ESCALATION_RULE", default = "legacy")]
+    pub budget_escalation_rule: EscalationRule,
+
+    /// `false` keeps the resends of escalated keys out of the RTT average.
+    #[envconfig(from = "INGESTION_GOVERNOR_SAMPLE_UNBUDGETED", default = "true")]
+    pub governor_sample_unbudgeted: bool,
 
     /// `off` (default) keeps the governor observing: it measures request
     /// round-trip time and reports the permit pool it would run, while free
@@ -232,12 +240,11 @@ pub struct Config {
     /// How long a revoke waits for the revoked partitions' in-flight messages
     /// before it commits them and hands the partitions to their new owner
     /// (milliseconds). The commit gets the same time again. librdkafka fetches
-    /// no partition while it waits. `0` (default) hands them over at once,
-    /// and the new owner processes their in-flight messages again. At least
+    /// no partition while it waits. Above 0, at least
     /// twice `INGESTION_REQUEST_SOFT_BUDGET_MS` when that is set, and at most
     /// half the smallest of the liveness deadline, the graceful shutdown, and
     /// `KAFKA_CONSUMER_MAX_POLL_INTERVAL_MS`.
-    #[envconfig(from = "CONSUMER_REVOKE_DRAIN_TIMEOUT_MS", default = "0")]
+    #[envconfig(from = "CONSUMER_REVOKE_DRAIN_TIMEOUT_MS", default = "25000")]
     pub consumer_revoke_drain_timeout_ms: u64,
 
     /// Uncommitted events at which a partition's fetch pauses. Required.
@@ -514,6 +521,8 @@ impl Config {
             Instant::now(),
         )?
         .with_request_budget(self.request_budget()?)
+        .with_escalation_rule(self.budget_escalation_rule)
+        .with_unbudgeted_rtt_samples(self.governor_sample_unbudgeted)
         .with_governor(self.governor_settings()?)
     }
 
@@ -643,16 +652,30 @@ impl Config {
         let attempts = NonZeroU32::new(self.request_budget_attempts)
             .ok_or("INGESTION_REQUEST_BUDGET_ATTEMPTS must be at least 1")?;
         // A partial ack that finished nothing does not count as progress, so
-        // it must come back before the stall watchdog fires. Its resend goes
-        // without a budget, so no second one follows for the same key.
-        if budget_ms.saturating_add(self.pack_latency_budget_ms)
-            >= self.consumer_deferred_flush_timeout_ms
-        {
-            return Err(
-                "INGESTION_REQUEST_SOFT_BUDGET_MS plus INGESTION_PACK_LATENCY_BUDGET_MS must be \
-                 below CONSUMER_DEFERRED_FLUSH_TIMEOUT_MS"
-                    .to_string(),
-            );
+        // it must come back before the stall watchdog fires. Under the
+        // stalled-key rule only a bounce in the second half of the stall
+        // window escalates at once, so bounces must come back within half of it.
+        let (unprogressed_ms, window_ms) = match self.budget_escalation_rule {
+            EscalationRule::Legacy => (budget_ms, self.consumer_deferred_flush_timeout_ms),
+            EscalationRule::StalledKey => (
+                budget_ms.saturating_add(self.parked_retry_interval_ms),
+                self.consumer_deferred_flush_timeout_ms / 2,
+            ),
+        };
+        if unprogressed_ms.saturating_add(self.pack_latency_budget_ms) >= window_ms {
+            return Err(match self.budget_escalation_rule {
+                EscalationRule::Legacy => {
+                    "INGESTION_REQUEST_SOFT_BUDGET_MS plus INGESTION_PACK_LATENCY_BUDGET_MS must \
+                     be below CONSUMER_DEFERRED_FLUSH_TIMEOUT_MS"
+                }
+                EscalationRule::StalledKey => {
+                    "under INGESTION_BUDGET_ESCALATION_RULE=stalled_key, \
+                     INGESTION_REQUEST_SOFT_BUDGET_MS plus INGESTION_PARKED_RETRY_INTERVAL_MS plus \
+                     INGESTION_PACK_LATENCY_BUDGET_MS must be below half of \
+                     CONSUMER_DEFERRED_FLUSH_TIMEOUT_MS"
+                }
+            }
+            .to_string());
         }
         Ok(Some(RequestBudget {
             soft_budget: Duration::from_millis(budget_ms),
@@ -664,17 +687,17 @@ impl Config {
     /// than two soft budgets can time out on requests that are about to finish.
     const MIN_REVOKE_DRAIN_SOFT_BUDGETS: u64 = 2;
 
-    pub fn revoke_drain_timeout(&self) -> Result<Option<Duration>, String> {
+    pub fn revoke_drain_timeout(&self) -> Result<Duration, String> {
         let timeout_ms = self.consumer_revoke_drain_timeout_ms;
         if timeout_ms == 0 {
-            return Ok(None);
+            return Err("CONSUMER_REVOKE_DRAIN_TIMEOUT_MS must be above 0".to_string());
         }
         let floor_ms = self
             .request_soft_budget_ms
             .saturating_mul(Self::MIN_REVOKE_DRAIN_SOFT_BUDGETS);
         if timeout_ms < floor_ms {
             return Err(format!(
-                "CONSUMER_REVOKE_DRAIN_TIMEOUT_MS must be 0 or at least {} times \
+                "CONSUMER_REVOKE_DRAIN_TIMEOUT_MS must be at least {} times \
                  INGESTION_REQUEST_SOFT_BUDGET_MS ({floor_ms})",
                 Self::MIN_REVOKE_DRAIN_SOFT_BUDGETS
             ));
@@ -699,7 +722,7 @@ impl Config {
                  KAFKA_CONSUMER_MAX_POLL_INTERVAL_MS ({ceiling_ms})"
             ));
         }
-        Ok(Some(Duration::from_millis(timeout_ms)))
+        Ok(Duration::from_millis(timeout_ms))
     }
 
     pub fn worker_urls(&self) -> Vec<String> {
@@ -806,6 +829,13 @@ mod tests {
         ],
         Some((49999, 3))
     )]
+    #[case::just_below_half_the_stall_timeout_with_the_retry_delay_under_the_stalled_key_rule(
+        &[
+            ("INGESTION_REQUEST_SOFT_BUDGET_MS", "29799"),
+            ("INGESTION_BUDGET_ESCALATION_RULE", "stalled_key"),
+        ],
+        Some((29799, 3))
+    )]
     fn a_valid_request_budget_is_read(
         #[case] vars: &[(&str, &str)],
         #[case] expected: Option<(u64, u32)>,
@@ -837,24 +867,52 @@ mod tests {
         ("INGESTION_REQUEST_SOFT_BUDGET_MS", "250"),
         ("INGESTION_REQUEST_BUDGET_ATTEMPTS", "0"),
     ])]
+    #[case::at_half_the_stall_timeout_with_the_retry_delay_under_the_stalled_key_rule(&[
+        ("INGESTION_REQUEST_SOFT_BUDGET_MS", "29800"),
+        ("INGESTION_BUDGET_ESCALATION_RULE", "stalled_key"),
+    ])]
     fn an_invalid_request_budget_is_rejected(#[case] vars: &[(&str, &str)]) {
         assert!(config(vars).request_budget().is_err());
     }
 
+    #[rstest]
+    #[case::unset(&[], (EscalationRule::Legacy, true))]
+    #[case::set(
+        &[
+            ("INGESTION_BUDGET_ESCALATION_RULE", "stalled_key"),
+            ("INGESTION_GOVERNOR_SAMPLE_UNBUDGETED", "false"),
+        ],
+        (EscalationRule::StalledKey, false)
+    )]
+    fn the_escalation_settings_default_to_the_legacy_behavior(
+        #[case] vars: &[(&str, &str)],
+        #[case] expected: (EscalationRule, bool),
+    ) {
+        let config = config(vars);
+        assert_eq!(
+            (
+                config.budget_escalation_rule,
+                config.governor_sample_unbudgeted
+            ),
+            expected
+        );
+    }
+
     struct DrainTimeoutCase {
         vars: &'static [(&'static str, &'static str)],
-        expected: Result<Option<Duration>, ()>,
+        expected: Result<Duration, ()>,
     }
 
     #[rstest]
-    #[case::off(DrainTimeoutCase { vars: &[("INGESTION_REQUEST_SOFT_BUDGET_MS", "3000")], expected: Ok(None) })]
-    #[case::no_soft_budget(DrainTimeoutCase { vars: &[("CONSUMER_REVOKE_DRAIN_TIMEOUT_MS", "100")], expected: Ok(Some(Duration::from_millis(100))) })]
-    #[case::at_two_soft_budgets(DrainTimeoutCase { vars: &[("CONSUMER_REVOKE_DRAIN_TIMEOUT_MS", "6000"), ("INGESTION_REQUEST_SOFT_BUDGET_MS", "3000")], expected: Ok(Some(Duration::from_millis(6000))) })]
+    #[case::default(DrainTimeoutCase { vars: &[], expected: Ok(Duration::from_millis(25000)) })]
+    #[case::zero(DrainTimeoutCase { vars: &[("CONSUMER_REVOKE_DRAIN_TIMEOUT_MS", "0")], expected: Err(()) })]
+    #[case::no_soft_budget(DrainTimeoutCase { vars: &[("CONSUMER_REVOKE_DRAIN_TIMEOUT_MS", "100")], expected: Ok(Duration::from_millis(100)) })]
+    #[case::at_two_soft_budgets(DrainTimeoutCase { vars: &[("CONSUMER_REVOKE_DRAIN_TIMEOUT_MS", "6000"), ("INGESTION_REQUEST_SOFT_BUDGET_MS", "3000")], expected: Ok(Duration::from_millis(6000)) })]
     #[case::below_two_soft_budgets(DrainTimeoutCase { vars: &[("CONSUMER_REVOKE_DRAIN_TIMEOUT_MS", "5999"), ("INGESTION_REQUEST_SOFT_BUDGET_MS", "3000")], expected: Err(()) })]
-    #[case::at_half_the_liveness_deadline(DrainTimeoutCase { vars: &[("CONSUMER_REVOKE_DRAIN_TIMEOUT_MS", "30000")], expected: Ok(Some(Duration::from_millis(30000))) })]
+    #[case::at_half_the_liveness_deadline(DrainTimeoutCase { vars: &[("CONSUMER_REVOKE_DRAIN_TIMEOUT_MS", "30000")], expected: Ok(Duration::from_millis(30000)) })]
     #[case::above_half_the_liveness_deadline(DrainTimeoutCase { vars: &[("CONSUMER_REVOKE_DRAIN_TIMEOUT_MS", "30001")], expected: Err(()) })]
     #[case::above_half_a_short_poll_interval(DrainTimeoutCase { vars: &[("CONSUMER_REVOKE_DRAIN_TIMEOUT_MS", "10001"), ("KAFKA_CONSUMER_MAX_POLL_INTERVAL_MS", "20000")], expected: Err(()) })]
-    fn the_revoke_drain_timeout_is_off_or_between_two_soft_budgets_and_half_the_tightest_budget(
+    fn the_revoke_drain_timeout_is_between_two_soft_budgets_and_half_the_tightest_budget(
         #[case] case: DrainTimeoutCase,
     ) {
         assert_eq!(
