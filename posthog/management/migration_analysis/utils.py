@@ -4,34 +4,45 @@ import re
 from typing import TYPE_CHECKING, Any, Optional
 
 from django.apps import apps
+from django.db.migrations.loader import MigrationLoader
+from django.db.migrations.state import ProjectState
 
 if TYPE_CHECKING:
     from posthog.management.migration_analysis.models import OperationRisk
 
+# Passing no connection keeps this off the database, so the analysis still runs in CI against a
+# schema that does not exist yet.
+_loader: Optional[MigrationLoader] = None
 
-class VolatileFunctionDetector:
-    """Detects volatile functions in field defaults that cause table rewrites."""
 
-    VOLATILE_PATTERNS = [
-        "uuid",
-        "random",
-        "now",  # datetime.now() is volatile (different from SQL NOW())
-        "today",
-        "time",
-    ]
+def disk_loader() -> Optional[MigrationLoader]:
+    global _loader
+    if _loader is None:
+        try:
+            _loader = MigrationLoader(None)
+        except Exception:
+            return None
+    return _loader
 
-    @classmethod
-    def is_volatile(cls, name: str) -> bool:
-        """Check if a function name indicates a volatile function."""
-        name_lower = name.lower()
-        return any(pattern in name_lower for pattern in cls.VOLATILE_PATTERNS)
 
-    @classmethod
-    def is_stable(cls, name: str) -> bool:
-        """Check if a function name indicates a stable function (SQL stable functions)."""
-        # These are PostgreSQL stable functions that don't cause rewrites
-        stable_functions = ["current_timestamp", "current_date", "current_time"]
-        return name.lower() in stable_functions
+def state_before_migration(migration: Any) -> Optional[ProjectState]:
+    """Django state as it stands before the migration runs, or None when the graph cannot place it."""
+    loader = disk_loader()
+    if loader is None:
+        return None
+    node = (migration.app_label, migration.name)
+    try:
+        # Django resolves swappable and __first__ sentinels while it builds the graph, so
+        # asking for the node beats replaying migration.dependencies, which still holds
+        # the raw sentinels that project_state cannot take as nodes.
+        return loader.project_state(node, at_end=False)
+    except Exception:
+        pass
+    try:
+        return loader.project_state([parent.key for parent in loader.graph.node_map[node].parents])
+    except Exception:
+        # A migration the graph cannot place is not the analyzer's problem to report.
+        return None
 
 
 # The dollar quote must follow AS in the same statement, so a single-quoted body cannot match through to a later $$ block.
@@ -243,7 +254,11 @@ def check_drop_properly_staged(
     if target_type == "column" and not field_name:
         return False
 
-    # Walk back through migration history via dependencies
+    # Walk back through migration history via dependencies. A later migration can add the field or
+    # model back after its state removal, so only the latest migration that touches it counts.
+    # Migration names in one app sort in the order the migrations run.
+    latest_removal: Optional[str] = None
+    latest_addition: Optional[str] = None
     visited = set()
     to_check = list(getattr(migration, "dependencies", []))
 
@@ -260,15 +275,22 @@ def check_drop_properly_staged(
         if not parent_migration:
             continue
 
-        # Check if this migration removed the target from state
-        if _migration_removed_from_state(parent_migration, target_type, model_name, field_name):
-            return True
+        # A state operation names a model of its own app, so a same-named model removed in another
+        # app proves nothing about this table.
+        if dependency_key[0] == app_label:
+            name = dependency_key[1]
+            if _migration_removed_from_state(parent_migration, target_type, model_name, field_name):
+                latest_removal = max(latest_removal or name, name)
+            if _migration_added_to_state(parent_migration, target_type, model_name, field_name):
+                latest_addition = max(latest_addition or name, name)
 
         # Continue walking back through dependencies
         if hasattr(parent_migration, "dependencies"):
             to_check.extend(parent_migration.dependencies)
 
-    return False
+    if latest_removal is None:
+        return False
+    return latest_addition is None or latest_removal > latest_addition
 
 
 def _table_owned_by_live_model(table_name: str) -> bool:
@@ -444,4 +466,26 @@ def _migration_removed_from_state(
                 ):
                     return True
 
+    return False
+
+
+def _migration_added_to_state(
+    migration: Any, target_type: str, model_name: str, field_name: Optional[str] = None
+) -> bool:
+    """Check if a migration added the model or field to Django state, directly or inside SeparateDatabaseAndState."""
+    operations = list(getattr(migration, "operations", []))
+    for op in list(operations):
+        if op.__class__.__name__ == "SeparateDatabaseAndState":
+            operations.extend(getattr(op, "state_operations", []))
+
+    for op in operations:
+        op_type = op.__class__.__name__
+        if target_type == "table" and op_type == "CreateModel":
+            if getattr(op, "name", "").lower() == model_name.lower():
+                return True
+        if target_type == "column" and op_type == "AddField" and field_name:
+            if getattr(op, "model_name", "").lower() == model_name.lower() and _field_owns_column(
+                getattr(op, "name", ""), field_name
+            ):
+                return True
     return False
