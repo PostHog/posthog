@@ -595,6 +595,30 @@ class TestZendeskResume:
             assert dict(request.query) == {}
         assert result.saved_states == []
 
+    def test_a_resumed_ticket_comments_walk_skips_the_tickets_it_already_wrote(self) -> None:
+        # A first sync walks every ticket, which outlasts a worker on a large account. Without a
+        # checkpoint each attempt starts again at the first ticket, so the sync never finishes.
+        tickets = {"tickets": [{"id": 1}, {"id": 2}], "links": {"next": None}}
+
+        def comments(comment_id: int) -> dict[str, Any]:
+            return {"comments": [{"id": comment_id, "created_at": "2026-01-01T00:00:00Z"}], "links": {"next": None}}
+
+        first = self._drive("ticket_comments", [tickets, comments(10)], should_use_incremental_field=False)
+        assert first.raised is not None
+        assert first.response is not None and first.response.supports_resume is True
+        assert first.final_state is not None
+
+        resumed = self._drive(
+            "ticket_comments",
+            [tickets, comments(20)],
+            should_use_incremental_field=False,
+            resume_state=first.final_state,
+        )
+
+        assert resumed.raised is None
+        assert resumed.paths == ["/api/v2/tickets", "/api/v2/tickets/2/comments"]
+        assert [(row["ticket_id"], row["id"]) for row in resumed.rows] == [(2, 20)]
+
     def test_expired_cursor_is_cleared_before_retry(self) -> None:
         result = self._drive(
             "tickets",

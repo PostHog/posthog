@@ -49,6 +49,10 @@ class ZendeskResumeConfig:
     next_url: str | None = None
     # `after_cursor` token, for the cursor-based incremental exports (tickets, users).
     cursor: str | None = None
+    # The `ticket_comments` fan-out over the ticket listing. The state `build_dependent_resource`
+    # checkpoints: the ticket page it had reached, the tickets finished near it, and the comment
+    # page of the ticket in progress.
+    fanout_state: dict[str, Any] | None = None
 
 
 def to_zendesk_start_time(value: Any) -> int:
@@ -604,18 +608,29 @@ def zendesk_client_config(subdomain: str, api_key: str, email_address: str) -> C
     }
 
 
-def zendesk_fanout_source(
-    client_config: ClientConfig,
+@dataclasses.dataclass(frozen=True)
+class ZendeskFanoutPlan:
+    """Which parent a fan-out run reads its tickets from, and how far that parent is complete."""
+
+    fanout: DependentEndpointConfig
+    snapshot_at: datetime | None = None
+
+    @property
+    def checkpoints(self) -> bool:
+        # Only the ticket listing can checkpoint. Its pages give a resume a place to start, so the
+        # checkpoint stays the size of two pages. That walk is the long one: a first sync, or one
+        # too far behind for the warehouse scan, visits every ticket and outlasts a worker. The
+        # warehouse scan is bounded to the tickets changed since the last run.
+        return self.fanout.parent_source == "api"
+
+
+def plan_zendesk_fanout(
     config: ZendeskEndpointConfig,
     team_id: int,
-    job_id: str,
     db_incremental_field_last_value: Optional[Any],
-    should_use_incremental_field: bool = False,
-    incremental_field_name: str | None = None,
     source_id: str | None = None,
     use_warehouse_parent: bool = False,
-) -> Resource:
-    """Fan out over a parent list endpoint, then page the child endpoint per parent row."""
+) -> ZendeskFanoutPlan:
     assert config.fanout is not None
     fanout = _bounded_fanout(config.fanout, db_incremental_field_last_value)
 
@@ -631,9 +646,34 @@ def zendesk_fanout_source(
         snapshot_at = parent_snapshot_covers_through(team_id, source_id or "", fanout.parent_name)
         if snapshot_at is None:
             fanout = dataclasses.replace(fanout, parent_source="api")
+    return ZendeskFanoutPlan(fanout=fanout, snapshot_at=snapshot_at)
+
+
+def zendesk_fanout_source(
+    client_config: ClientConfig,
+    config: ZendeskEndpointConfig,
+    plan: ZendeskFanoutPlan,
+    team_id: int,
+    job_id: str,
+    db_incremental_field_last_value: Optional[Any],
+    should_use_incremental_field: bool = False,
+    incremental_field_name: str | None = None,
+    source_id: str | None = None,
+    use_warehouse_parent: bool = False,
+    resumable_source_manager: ResumableSourceManager[ZendeskResumeConfig] | None = None,
+) -> Resource:
+    """Fan out over a parent list endpoint, then page the child endpoint per parent row."""
+    fanout = plan.fanout
+    manager = resumable_source_manager if plan.checkpoints else None
+    initial_state = _initial_fanout_state(manager)
+
+    def save_fanout_state(state: dict[str, Any] | None) -> None:
+        # None means the fan-out has ended, so there is nothing further to resume from.
+        if manager is not None and state:
+            manager.save_state(ZendeskResumeConfig(fanout_state=state))
 
     parent = FANOUT_PARENTS[fanout.parent_name]
-    return cast(
+    resource = cast(
         Resource,
         build_dependent_resource(
             endpoint_configs={config.name: config, parent.name: parent},
@@ -658,9 +698,24 @@ def zendesk_fanout_source(
             },
             source_id=source_id,
             use_warehouse_parent=use_warehouse_parent,
-            parent_snapshot_at=snapshot_at,
+            parent_snapshot_at=plan.snapshot_at,
+            resume_hook=save_fanout_state if manager is not None else None,
+            initial_paginator_state=initial_state,
+            resume_parent_pagination=True,
         ),
     )
+    if initial_state is None or manager is None:
+        return resource
+    return _clear_rejected_resume_cursor(resource, manager)
+
+
+def _initial_fanout_state(
+    resumable_source_manager: ResumableSourceManager[ZendeskResumeConfig] | None,
+) -> dict[str, Any] | None:
+    if resumable_source_manager is None or not resumable_source_manager.can_resume():
+        return None
+    resume = resumable_source_manager.load_state()
+    return resume.fanout_state if resume is not None and resume.fanout_state else None
 
 
 def _initial_paginator_state(
@@ -719,17 +774,20 @@ def zendesk_source(
     source_id: str | None = None,
     use_warehouse_parent: bool = False,
     resumable_source_manager: ResumableSourceManager[ZendeskResumeConfig] | None = None,
+    fanout_plan: ZendeskFanoutPlan | None = None,
 ):
     client_config = zendesk_client_config(subdomain, api_key, email_address)
 
     endpoint_config = ZENDESK_ENDPOINTS.get(endpoint)
     if endpoint_config is not None and endpoint_config.fanout is not None:
-        # The shared fan-out checkpoint lists every completed parent path and is re-serialized on
-        # each page. A fan-out over every ticket makes that cost grow with the square of the ticket
-        # count, so this path does not checkpoint. `ZendeskSource` marks the run as not resumable.
+        # `ZendeskSource` passes the plan it also reports `supports_resume` from, so the two agree.
+        plan = fanout_plan or plan_zendesk_fanout(
+            endpoint_config, team_id, db_incremental_field_last_value, source_id, use_warehouse_parent
+        )
         return zendesk_fanout_source(
             client_config,
             endpoint_config,
+            plan,
             team_id,
             job_id,
             db_incremental_field_last_value,
@@ -737,6 +795,7 @@ def zendesk_source(
             incremental_field_name,
             source_id=source_id,
             use_warehouse_parent=use_warehouse_parent,
+            resumable_source_manager=resumable_source_manager,
         )
 
     config: RESTAPIConfig = {
@@ -763,7 +822,12 @@ def zendesk_source(
     )
     if initial_paginator_state is None or resumable_source_manager is None:
         return resource
+    return _clear_rejected_resume_cursor(resource, resumable_source_manager)
 
+
+def _clear_rejected_resume_cursor(
+    resource: Resource, resumable_source_manager: ResumableSourceManager[ZendeskResumeConfig]
+) -> Resource:
     def iter_resource():
         try:
             yield from resource
