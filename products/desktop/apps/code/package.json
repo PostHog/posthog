@@ -112,7 +112,7 @@
     "@trpc/server": "catalog:",
     "@trpc/tanstack-react-query": "catalog:",
     "better-sqlite3": "^12.11.1",
-    "bplist-parser": "^0.5.0",
+    "bplist-parser": "^0.6.0",
     "chokidar": "^5.0.0",
     "detect-libc": "^2.1.2",
     "dotenv": "^18.0.10",
