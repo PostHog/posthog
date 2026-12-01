@@ -299,8 +299,8 @@ Measured checkout-step durations, from the GitHub API on real runs:
 ## Pinning and tool versions
 
 - **Pin third-party actions to full 40-character commit SHAs** with `# vX.Y.Z` comments.
-  Workflows already listed in `.github/workflows/actions.lock` may use exact version tags backed by locked commits.
-  Before editing one or the lockfile, read [Maintaining workflow lockfiles](references/workflow-lockfiles.md).
+  Workflows already listed in `.github/workflows/actions.lock` may use exact version tags backed by locked commits, or keep a locked branch name when `gh-actions-lock` rewrites a branch-tip commit.
+  Before editing one or the lockfile, read [Maintaining workflow lockfiles](references/workflow-lockfiles.md) for the exact rule and follow-up.
   Keep inline SHA pins elsewhere: copying an onboarded workflow does not onboard its copy.
   The other sanctioned exception is a debug-only action.
   In-repo composites use a local path with no ref (`uses: ./.github/actions/pnpm-install`).
