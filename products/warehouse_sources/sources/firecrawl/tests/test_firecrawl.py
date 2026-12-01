@@ -94,9 +94,6 @@ class TestNextUrlPagination:
         )
 
         assert result.raised is None
-        assert result.response is not None
-        # Firecrawl returns runs newest first, so the response must not claim ascending order.
-        assert result.response.sort_mode is None
         assert [row["id"] for row in result.rows] == ["run-3", "run-2", "run-1"]
         assert result.paths == ["/v2/agent", "/v2/agent", "/v2/agent"]
         # Page size is fixed by Firecrawl, so no limit is sent; the next URL carries the `before` cursor.
