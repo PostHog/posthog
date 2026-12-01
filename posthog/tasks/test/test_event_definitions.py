@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from django.utils import timezone
 
+import posthog.tasks.event_definitions as event_definitions_task
 from posthog.models import ActivityLog, Team
 from posthog.models.event_filter_config import EventFilterConfig, EventFilterMode
 from posthog.tasks.event_definitions import (
@@ -174,6 +175,23 @@ class TestDeleteScheduledEventDefinitions(ClickhouseTestMixin, BaseTest):
 
         definition.refresh_from_db()
         assert definition.scheduled_deletion_at is None
+
+    def test_a_cancel_keeps_a_schedule_set_after_the_run_read_the_definition(self) -> None:
+        definition = self._scheduled_definition()
+        self._set_hidden(definition, False)
+        rescheduled_at = timezone.now() + SCHEDULED_DELETION_DELAY
+        real_process = event_definitions_task._process
+
+        def stop_again_then_process(read: EventDefinition, hidden: bool, now: Any) -> None:
+            # Someone stops ingestion again after the run read the definition as unhidden
+            EventDefinition.objects.filter(pk=definition.pk).update(scheduled_deletion_at=rescheduled_at)
+            real_process(read, hidden, now)
+
+        with patch.object(event_definitions_task, "_process", side_effect=stop_again_then_process):
+            delete_scheduled_event_definitions()
+
+        definition.refresh_from_db()
+        assert definition.scheduled_deletion_at == rescheduled_at
 
     def test_gives_up_and_keeps_the_event_hidden(self) -> None:
         definition = self._scheduled_definition()

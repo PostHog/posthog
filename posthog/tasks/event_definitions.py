@@ -106,7 +106,10 @@ def _has_recent_events(team_ids: list[int], event_name: str, now: datetime) -> b
 
 
 def _clear_schedule(definition: EventDefinition) -> None:
-    EventDefinition.objects.filter(pk=definition.pk).update(scheduled_deletion_at=None)
+    # Filtering on the schedule this run read keeps a new schedule that a stop just set.
+    EventDefinition.objects.filter(pk=definition.pk, scheduled_deletion_at=definition.scheduled_deletion_at).update(
+        scheduled_deletion_at=None
+    )
 
 
 def _retry_later(definition: EventDefinition, now: datetime) -> None:
