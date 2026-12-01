@@ -115,7 +115,11 @@ export const E2E = {
       binaryPath: NATIVE_CODEX_BIN,
       apiBaseUrl: openAiBase(),
       apiKey: TOKEN,
-      httpHeaders: { "X-PostHog-Product": GATEWAY_PRODUCT },
+      httpHeaders: {
+        "X-PostHog-Product": GATEWAY_PRODUCT,
+        // Encrypted reasoning cannot move between providers, so every turn of a conversation stays on one.
+        "X-PostHog-Provider": "openai",
+      },
       model: modelOverride || this.model("codex"),
       ...(configOverrides ? { configOverrides } : {}),
     };
