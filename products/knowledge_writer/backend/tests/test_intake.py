@@ -1454,7 +1454,7 @@ def test_a_failed_docs_base_read_raises_for_a_retry_and_a_missing_docs_integrati
             )
         _finish_run(refused_branch_task, django_capture_on_commit_callbacks, github=DocsGitHub(is_signing_refused=True))
         _finish_run(missing_change_task, django_capture_on_commit_callbacks, change=None)
-        with override_instance_config("GITHUB_APP_SLUG", ""):
+        with override_settings(GITHUB_APP_SLUG=""):
             github_without_app_slug = _finish_run(missing_app_slug_task, django_capture_on_commit_callbacks)
         Integration.objects.filter(team=team, kind="github").delete()
         _finish_run(missing_integration_task, django_capture_on_commit_callbacks)
