@@ -109,6 +109,16 @@ class _RecordWithOwnSerializer:
         return {"url": self.url, "page": self.reads} if self.structured is ... else self.structured
 
 
+class _LazyQuery:
+    def __init__(self, url: str) -> None:
+        self.url = url
+        self.reads = 0
+
+    def __repr__(self) -> str:
+        self.reads += 1
+        return f"<_LazyQuery read {self.reads} of {self.url}>"
+
+
 class _UnreadableMapping(dict):
     def items(self) -> NoReturn:
         raise RuntimeError("unreadable")
@@ -693,17 +703,35 @@ class TestScrubUrlForLogs(SimpleTestCase):
 
     @parameterized.expand(
         [
-            ("credential", "https://user:pw@example.com/a?api_key=abc", "https://example.com/a?api_key=[REDACTED]"),
-            ("public", "https://example.com/a?page=2", "https://example.com/a?page=2"),
+            (
+                "serializer_with_credential",
+                _RecordWithOwnSerializer("https://user:pw@example.com/a?api_key=abc"),
+                {"url": "https://example.com/a?api_key=[REDACTED]", "page": 1},
+            ),
+            (
+                "public_serializer",
+                _RecordWithOwnSerializer("https://example.com/a?page=2"),
+                {"url": "https://example.com/a?page=2", "page": 1},
+            ),
+            (
+                "lazy_query_with_credential",
+                _LazyQuery("https://user:pw@example.com/a?api_key=abc"),
+                "<_LazyQuery read 1 of https://example.com/a?api_key=[REDACTED]>",
+            ),
+            (
+                "public_lazy_query",
+                _LazyQuery("https://example.com/a?page=2"),
+                "<_LazyQuery read 1 of https://example.com/a?page=2>",
+            ),
         ]
     )
-    def test_log_event_renders_an_object_through_its_own_serializer_once(
-        self, _name: str, url: str, expected: str
+    def test_log_event_reads_an_object_once_when_the_sink_renders_it(
+        self, _name: str, value: object, expected: object
     ) -> None:
-        scrubbed_event = scrub_log_event(None, "info", {"record": _RecordWithOwnSerializer(url)})
+        scrubbed_event = scrub_log_event(None, "info", {"record": value})
         rendered = json.loads(structlog.processors.JSONRenderer()(None, "info", dict(scrubbed_event)))
 
-        assert rendered == {"record": {"url": expected, "page": 1}}
+        assert rendered == {"record": expected}
 
     def test_log_event_leaves_values_past_the_depth_cap_as_they_are(self) -> None:
         past_cap = {"callback": "https://user:pw@example.com/a", "pages": [1, 2]}

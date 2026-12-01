@@ -121,13 +121,17 @@ class ScrubbedValue:
 @dataclass(frozen=True)
 class ScrubbedOnRender:
     value: object
-    depth: int
 
     def __str__(self) -> str:
-        return scrub_log_text(str(self.value))
+        return _scrubbed_or_kept(str(self.value))
 
     def __repr__(self) -> str:
-        return scrub_log_text(repr(self.value))
+        return _scrubbed_or_kept(repr(self.value))
+
+
+@dataclass(frozen=True)
+class ScrubbedSerializerOnRender(ScrubbedOnRender):
+    depth: int
 
     def __structlog__(self) -> object:
         return _scrub_log_value(self.value.__structlog__(), self.depth)  # type: ignore[attr-defined]
@@ -214,17 +218,15 @@ def _scrub_readable_value(value: object, depth: int) -> object:
     if isinstance(value, tuple):
         return tuple(_scrub_log_value(item, depth - 1) for item in value)
     if inspect.getattr_static(value, "__structlog__", None) is not None:
-        return ScrubbedOnRender(value, depth)
+        return ScrubbedSerializerOnRender(value, depth)
+    return ScrubbedOnRender(value)
+
+
+def _scrubbed_or_kept(text: str) -> str:
     try:
-        shown = str(value)
-        detailed = repr(value)
+        return scrub_log_text(text)
     except Exception:
-        return value
-    scrubbed = scrub_log_text(shown)
-    scrubbed_detail = scrub_log_text(detailed)
-    if scrubbed == shown and scrubbed_detail == detailed:
-        return value
-    return ScrubbedValue(scrubbed, scrubbed_detail)
+        return text
 
 
 def _parsed_like(value: ParseResult | SplitResult, url: str) -> object:
