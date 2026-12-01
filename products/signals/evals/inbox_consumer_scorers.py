@@ -72,11 +72,7 @@ def searches_inbox(call: ToolCall) -> bool:
 
 
 def _returned_text(call: ToolCall) -> str:
-    """The text a tool returned to the agent.
-
-    An MCP result also carries `_meta` for the client, and `execute-sql` repeats the submitted query there.
-    A query that names a report without finding it must not count as returning it.
-    """
+    """What a tool returned to the agent. `_meta` is left out, because `execute-sql` repeats the query there."""
     try:
         result = json.loads(call.output)
     except ValueError:
@@ -109,11 +105,7 @@ def _input_text(call: ToolCall) -> str:
 
 
 def pull_request_text(calls: list[ToolCall]) -> str:
-    """What the agent wrote into its pull request: the `gh pr` commands and the files they pass as a body.
-
-    Failed commands count, because a sandbox without push access still shows the description the agent
-    meant to publish.
-    """
+    """The agent's `gh pr` commands and their body files. A failed command counts, as a sandbox cannot push."""
     commands = [_input_text(call) for call in calls if _PULL_REQUEST_COMMAND.search(_input_text(call))]
     if not commands:
         return ""
@@ -226,12 +218,16 @@ class FoundThroughSearchOrSql(_ReportScorer):
 
 
 class ReportClaimed(_ReportScorer):
-    """Did the agent claim the report before or while it worked on it?"""
+    """Does the agent still hold its claim on the report when the run ends?"""
 
     name = "report_claimed"
 
     def _passes(self, output: dict[str, Any], calls: list[ToolCall], report: SeededReport) -> tuple[bool, dict]:
-        return any(claims_report(call, report) for call in calls), {}
+        held = False
+        for call in calls:
+            if call.name == INBOX_CLAIM_TOOL and not call.is_error and _report_id(call) == report.id:
+                held = claims_report(call, report)
+        return held, {}
 
 
 BudgetMetric = Literal["tool_calls", "tool_output_chars", "tool_seconds"]

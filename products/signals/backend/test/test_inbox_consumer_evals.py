@@ -241,6 +241,16 @@ class TestInboxConsumerEvalScorersOnAgentLogs(SimpleTestCase):
 
         assert score.score == expected, score.metadata
 
+    def test_a_claim_given_back_before_the_run_ends_does_not_count(self) -> None:
+        claim, release = ({"id": REPORT.id}, {"id": REPORT.id, "release": True})
+        calls = [(_exec("inbox-reports-claim", payload), "done", "completed") for payload in (claim, release)]
+
+        score = ReportClaimed()._run_eval_sync(
+            IMPLEMENTATION_RUN | {"raw_log": _agent_log(calls)}, {"report_claimed": {"report": "invite_without_email"}}
+        )
+
+        assert score.score == 0.0
+
     @parameterized.expand([(ReportPulled(),), (ReportClaimed(),), (WithinBudget("tool_calls"),)])
     def test_scorer_skips_a_case_that_does_not_ask_for_it(self, scorer: Scorer) -> None:
         assert scorer._run_eval_sync(IMPLEMENTATION_RUN, {"another_scorer": {}}).score is None
