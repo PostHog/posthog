@@ -134,7 +134,10 @@ function bootPublishedRuntime(): {
   requests: () => PostedMessage[];
   respond: (id: string, body: Record<string, unknown>) => void;
 } {
-  const source = builderSource.match(/const runtime = `([^`]*)`/)?.[1];
+  // A canvas gets the runtime with every notebook-only interpolation left out.
+  const source = builderSource
+    .match(/const runtime = \(isNotebook\) =>\s*`([^`]*)`/)?.[1]
+    ?.replace(/\$\{isNotebook \? '[^']*' : ''\}/g, "");
   if (!source) throw new Error("Published runtime not found");
   const listeners = new Map<string, (event: unknown) => void>();
   const portListeners = new Map<string, (event: unknown) => void>();
