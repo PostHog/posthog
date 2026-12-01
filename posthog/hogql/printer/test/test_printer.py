@@ -1,10 +1,11 @@
 import json
 from collections.abc import Callable, Mapping
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, Optional, cast
 from uuid import UUID
 
 import pytest
+import time_machine
 from posthog.test.base import (
     APIBaseTest,
     BaseTest,
@@ -243,6 +244,28 @@ class TestPrinter(BaseTest):
             sql = self._select(f"select count() from {table}", context=context)
         assert f"toIntervalMonth({months})" in sql
         assert f"greater({floored_column}, minus(now" in sql
+
+    @parameterized.expand([("applied", True), ("deletion_path", False)])
+    def test_flag_evaluations_coverage_floor(self, _name: str, apply_events_retention_floor: bool):
+        context = HogQLContext(
+            team_id=self.team.pk, enable_select_queries=True, apply_events_retention_floor=apply_events_retention_floor
+        )
+        with (
+            time_machine.travel(datetime(2026, 11, 24, 12, tzinfo=UTC), tick=False),
+            patch("products.feature_flags.backend.facade.flags.is_flag_evaluations_table_enabled", return_value=True),
+        ):
+            sql = self._select("select count() from posthog.flag_evaluations", context=context)
+        floor = "greaterOrEquals(flag_evaluations.timestamp, toDateTime64('2026-08-25 00:00:00.000000', 6, 'UTC'))"
+        assert (floor in sql) == apply_events_retention_floor
+
+    def test_flag_calls_now_is_fixed_until_the_reads_are_cleared(self):
+        context = HogQLContext(team_id=self.team.pk, enable_select_queries=True)
+        with time_machine.travel(datetime(2026, 11, 24, 23, 59, tzinfo=UTC), tick=False) as traveller:
+            first = context.flag_calls_now()
+            traveller.shift(timedelta(minutes=2))
+            assert context.flag_calls_now() == first
+            context.clear_reads()
+            assert context.flag_calls_now() > first
 
     @override_settings(EVENTS_DATA_RETENTION_ENFORCED=False)
     def test_events_retention_floor_not_applied_when_disabled(self):
@@ -1279,6 +1302,13 @@ class TestPrinter(BaseTest):
             expected_skip_indexes_used={"properties_group_custom_keys_bf", "properties_group_custom_values_bf"},
         )
 
+        # Only the flag_evaluations table reads one flag from its subcolumn. The events table reads the map.
+        self._test_property_group_comparison(
+            "properties.`$feature/beta` = 'value' as eq",
+            "equals(events.properties_group_feature_flags[%(hogql_val_0)s], %(hogql_val_1)s) AS eq",
+            {"hogql_val_0": "$feature/beta", "hogql_val_1": "value"},
+        )
+
         # Don't optimize comparisons to types that require non-trivial type conversions.
         self._test_property_group_comparison("properties.key = 1", None)
 
@@ -1696,6 +1726,10 @@ class TestPrinter(BaseTest):
             "properties.key in [NULL, NULL, NULL]",
             "in(if(has(events.properties_group_custom, %(hogql_val_0)s), events.properties_group_custom[%(hogql_val_1)s], NULL), [NULL, NULL, NULL])",
         )
+        self._test_property_group_comparison(
+            "properties.`$feature/beta` in NULL",
+            "in(if(has(events.properties_group_feature_flags, %(hogql_val_0)s), events.properties_group_feature_flags[%(hogql_val_1)s], NULL), NULL)",
+        )
 
         # Don't optimize comparisons to types that require additional type conversions.
         self._test_property_group_comparison("properties.key in true", None)
@@ -2057,13 +2091,33 @@ class TestPrinter(BaseTest):
             ("toInt64OrZero(event)", "toIntOrZero(event)"),
             ("toInt64OrDefault(event, 3)", "toIntOrDefault(event, 3)"),
             ("toInt64OrDefault(event)", "toIntOrDefault(event)"),
+            ("parseDateTimeBestEffortOrNull(event)", "parseDateTimeBestEffort(event)"),
+            ("toDateTimeOrNull(event)", "toDateTime(event)"),
+            ("toDateOrNull(timestamp)", "toDate(timestamp)"),
+            ("toTimezone(timestamp, 'UTC')", "toTimeZone(timestamp, 'UTC')"),
+            ("toStartOfFiveMinute(timestamp)", "toStartOfFiveMinutes(timestamp)"),
+            ("trimBoth(event)", "trim(event)"),
+            ("leftUTF8(event, 2)", "left(event, 2)"),
+            ("rightUTF8(event, 2)", "right(event, 2)"),
         ]
     )
-    def test_numeric_conversion_aliases_print_as_hogql_names(self, alias_expr: str, hogql_expr: str) -> None:
+    def test_clickhouse_spelling_aliases_print_as_hogql_names(self, alias_expr: str, hogql_expr: str) -> None:
         alias_context = HogQLContext(team_id=self.team.pk)
         hogql_context = HogQLContext(team_id=self.team.pk)
         self.assertEqual(self._expr(alias_expr, alias_context), self._expr(hogql_expr, hogql_context))
         self.assertEqual(alias_context.values, hogql_context.values)
+
+    @parameterized.expand(
+        [
+            ("SHA256(event)", "lower(hex(SHA256(events.event)))"),
+            (
+                "toUnixTimestamp64Micro(timestamp)",
+                "toUnixTimestamp64Micro(toTimeZone(events.timestamp, %(hogql_val_0)s))",
+            ),
+        ]
+    )
+    def test_clickhouse_functions_print(self, expr: str, expected: str) -> None:
+        self.assertEqual(self._expr(expr), expected)
 
     def test_expr_parse_errors(self):
         self._assert_expr_error("", "Empty query")
@@ -5482,15 +5536,21 @@ class TestPrinter(BaseTest):
     def test_events_filter_by_sessions_subquery_uses_global_in(self, op, expected):
         modifiers = HogQLQueryModifiers(sessionTableVersion=SessionTableVersion.V3)
         context = HogQLContext(team_id=self.team.pk, enable_select_queries=True, modifiers=modifiers)
-        printed = self._select(
-            f"""
+        select = f"""
             SELECT uuid
             FROM events
             WHERE $session_id {op} (SELECT session_id FROM sessions)
-            """,
-            context=context,
-        )
+            """
+        printed = self._select(select, context=context)
         assert expected in printed, f"expected {expected} in:\n{printed}"
+        hogql, _ = prepare_and_print_ast(
+            parse_select(select),
+            HogQLContext(team_id=self.team.pk, enable_select_queries=True, modifiers=modifiers),
+            "hogql",
+        )
+        assert expected in self._select(
+            hogql, context=HogQLContext(team_id=self.team.pk, enable_select_queries=True, modifiers=modifiers)
+        )
 
     @parameterized.expand(
         [
@@ -5543,6 +5603,16 @@ class TestPrinter(BaseTest):
                 "not_in_flag_evaluations_subquery",
                 "SELECT distinct_id FROM posthog.flag_evaluations WHERE distinct_id NOT IN (SELECT distinct_id FROM posthog.flag_evaluations WHERE flag_key = 'beta')",
                 "globalNotIn(",
+            ),
+            (
+                "in_document_embeddings_subquery",
+                "SELECT document_id FROM document_embeddings WHERE model_name = 'text-embedding-3-small-1536' AND document_id IN (SELECT document_id FROM document_embeddings WHERE model_name = 'text-embedding-3-small-1536' AND product = 'signals')",
+                "globalIn(",
+            ),
+            (
+                "in_model_specific_embeddings_subquery",
+                "SELECT document_id FROM document_embeddings_text_embedding_3_small_1536 WHERE document_id IN (SELECT document_id FROM document_embeddings_text_embedding_3_small_1536 WHERE product = 'signals')",
+                "globalIn(",
             ),
         ]
     )
@@ -5824,6 +5894,60 @@ class TestPrinter(BaseTest):
         with self.assertRaises(QueryError) as ctx:
             self._expr("accurateCast('1', concat('Int', '64'))")
         self.assertIn("constant string type name", str(ctx.exception))
+
+    @parameterized.expand(
+        [
+            ("json_extract_nested", "JSONExtract(properties, 'content', 1, 'Array(Int64)')", "JSONExtract"),
+            ("json_extract_no_path", "JSONExtract('[1]', 'Array(Nullable(Int64))')", "JSONExtract"),
+            (
+                "json_extract_keys_and_values",
+                "JSONExtractKeysAndValues(properties, 'content', 'String')",
+                "JSONExtractKeysAndValues",
+            ),
+            (
+                "json_extract_folded_constant",
+                "JSONExtract(properties, 'content', concat('Array(', 'String', ')'))",
+                "JSONExtract",
+            ),
+            (
+                "default_value_of_type_name",
+                "defaultValueOfTypeName('Array(Nullable(Int64))')",
+                "defaultValueOfTypeName",
+            ),
+            (
+                "default_value_of_type_name_folded_constant",
+                "defaultValueOfTypeName(concat('U', 'Int64'))",
+                "defaultValueOfTypeName",
+            ),
+        ]
+    )
+    def test_type_name_functions_print(self, _name, expr, function_name):
+        assert function_name in self._expr(expr)
+
+    @parameterized.expand(
+        [
+            ("json_extract_words", "JSONExtract(properties.content, 1, 'content class years')", "JSONExtract", "last"),
+            ("json_extract_empty", "JSONExtract('{}', 'a', '')", "JSONExtract", "last"),
+            ("json_extract_unbalanced", "JSONExtract('{}', 'a', 'Array(Int64')", "JSONExtract", "last"),
+            (
+                "json_extract_keys_and_values_words",
+                "JSONExtractKeysAndValues(properties, 'content', 'key value')",
+                "JSONExtractKeysAndValues",
+                "last",
+            ),
+            ("default_value_of_type_name_empty", "defaultValueOfTypeName('')", "defaultValueOfTypeName", "first"),
+            (
+                "default_value_of_type_name_words",
+                "defaultValueOfTypeName('content class years')",
+                "defaultValueOfTypeName",
+                "first",
+            ),
+        ]
+    )
+    def test_invalid_type_name_rejected(self, _name, expr, function_name, position):
+        with self.assertRaises(QueryError) as ctx:
+            self._expr(expr)
+        assert f"The {position} argument of {function_name} must be a ClickHouse data type" in str(ctx.exception)
 
     def test_cte_materialization_hint_materialized(self):
         self.assertEqual(

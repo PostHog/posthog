@@ -15,7 +15,9 @@ from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.team.team import Team
 from posthog.models.user import User
 
+from products.slack_app.backend.logic.shared_channels import SharedChannelAccess
 from products.slack_app.backend.models import (
+    SlackChannelSettings,
     SlackSettings,
     SlackThreadTaskMapping,
     SlackUserProfileCache,
@@ -180,19 +182,53 @@ class TestRouteThreadMessage(TestCase):
             ("a question that tags the app", {"text": "<@U0BOT> how many signups last week?"}, None, False, False),
             ("a group DM", {"channel_type": "mpim"}, None, False, False),
             ("the author picks up only tagged messages", {}, UntaggedFollowupMode.NEVER, False, False),
+            ("the workspace picks up only tagged messages", {}, None, False, False, UntaggedFollowupMode.NEVER),
+            (
+                "the workspace picks up only tagged messages in a channel that answers automatically",
+                {},
+                None,
+                False,
+                True,
+                UntaggedFollowupMode.NEVER,
+                UntaggedFollowupMode.AUTO,
+            ),
+            (
+                "the author picks up only tagged messages in a channel that answers automatically",
+                {},
+                UntaggedFollowupMode.NEVER,
+                False,
+                False,
+                None,
+                UntaggedFollowupMode.AUTO,
+            ),
             ("an author without a PostHog account", {"user": "U_UNKNOWN"}, None, False, False),
             ("an externally shared channel", {}, None, True, False),
         ]
     )
     def test_top_level_question_starts_the_untagged_question_workflow(
-        self, _name, overrides, author_mode, ext_shared, expect_dispatch
+        self, _name, overrides, author_mode, ext_shared, expect_dispatch, workspace_mode=None, channel_mode=None
     ):
         if author_mode is not None:
             SlackSettings.objects.create(
                 slack_workspace_id="T_SLACK", slack_user_id="U_BOB", untagged_question_mode=author_mode
             )
+        if workspace_mode is not None:
+            SlackSettings.objects.create(
+                slack_workspace_id="T_SLACK", slack_user_id=None, untagged_question_mode=workspace_mode
+            )
+        if channel_mode is not None:
+            SlackChannelSettings.objects.create(
+                slack_workspace_id="T_SLACK",
+                slack_channel_id="C002",
+                organization=self.organization,
+                untagged_question_mode=channel_mode,
+            )
         event = self._make_question_event(**overrides)
         with (
+            patch(
+                "products.slack_app.backend.services.channel_settings.is_slack_app_web_settings_enabled",
+                return_value=True,
+            ),
             patch("products.slack_app.backend.api.get_cached_bot_user_id", return_value="U0BOT"),
             patch("products.slack_app.backend.api._start_mention_workflow") as mock_start,
             patch("products.slack_app.backend.api._post_user_resolution_failure_reply") as mock_failure_reply,
@@ -354,6 +390,62 @@ class TestRouteThreadMessage(TestCase):
         start.assert_called_once()
         mock_delay.assert_not_called()
 
+    @parameterized.expand(
+        [
+            ("a post a product takes", {}, "slack", True, True, False),
+            ("a post no product takes", {}, "slack", False, True, True),
+            # The other region holds other projects, so its handlers see the post that its mirror carries.
+            ("a post the other region mirrored", {}, "mirror", True, True, False),
+            ("a thread reply", {"thread_ts": "1999.0000"}, "slack", True, False, False),
+            ("a bot post", {"bot_id": "B_OTHER"}, "slack", True, False, False),
+            ("an edit", {"subtype": "message_changed"}, "slack", True, False, False),
+            ("an externally shared channel", {}, "shared", True, False, False),
+            # A post that tags the app is a command, which the ``app_mention`` copy runs.
+            (
+                "a post that tags the app",
+                {"text": "<@U0BOT> stamp https://github.com/org/repo/pull/7"},
+                "slack",
+                True,
+                False,
+                False,
+            ),
+        ]
+    )
+    def test_a_channel_message_handler_that_takes_a_post_keeps_it_from_the_agent(
+        self, _name, overrides, delivery, takes, expect_offer, expect_question
+    ):
+        from products.slack_app.backend.api import (
+            EMIT_ONLY_MIRROR_HEADER,
+            REGION_PROXY_HEADER,
+            route_posthog_code_event_to_relevant_region,
+        )
+
+        offered: list[tuple[str, str, str, tuple[int, ...]]] = []
+
+        def handler(message):
+            offered.append((message.channel_id, message.message_ts, message.slack_user_id, message.poster_user_ids()))
+            return takes
+
+        overrides = dict(overrides)
+        text = overrides.pop(
+            "text", "How many people signed up last week in PostHog? https://github.com/org/repo/pull/7"
+        )
+        event = self._make_question_event(text=text, **overrides)
+        headers = {REGION_PROXY_HEADER: "1", EMIT_ONLY_MIRROR_HEADER: "1"} if delivery == "mirror" else {}
+        request = self.factory.post("/slack/event-callback/", HTTP_HOST="us.posthog.com", headers=headers)
+        with (
+            patch.dict("posthog.slack.channel_messages._handlers", {"test": handler}, clear=True),
+            patch("products.slack_app.backend.api.get_cached_bot_user_id", return_value="U0BOT"),
+            patch("products.slack_app.backend.slack_workflow_events.produce_internal_event"),
+            patch("products.slack_app.backend.api._start_mention_workflow") as mock_start,
+        ):
+            route_posthog_code_event_to_relevant_region(
+                request, event, "T_SLACK", is_ext_shared_channel=delivery == "shared"
+            )
+
+        assert offered == ([("C002", "2000.0000", "U_BOB", (self.bob.id,))] if expect_offer else [])
+        assert mock_start.called is expect_question
+
     # --- Mapping + FF gate -------------------------------------------------
 
     def test_thread_without_mapping_dropped(self):
@@ -438,7 +530,7 @@ class TestRouteThreadMessage(TestCase):
             patch(
                 "products.slack_app.backend.api.SlackIntegration.missing_scopes", return_value=frozenset({"chat:write"})
             ),
-            patch("products.slack_app.backend.api._notify_missing_slack_scopes") as mock_notify,
+            patch("products.slack_app.backend.api.notify_missing_scopes") as mock_notify,
             patch("products.slack_app.backend.api._start_mention_workflow") as mock_start,
         ):
             result = self._route(self._make_event())
@@ -452,7 +544,10 @@ class TestRouteThreadMessage(TestCase):
 
         request = self.factory.post("/slack/event-callback/", HTTP_HOST="us.posthog.com")
         with (
-            patch("products.slack_app.backend.api._channel_is_approved", return_value=False),
+            patch(
+                "products.slack_app.backend.api.shared_channel_access",
+                return_value=SharedChannelAccess.NEEDS_APPROVAL,
+            ),
             patch("products.slack_app.backend.api._post_channel_approval_prompt") as mock_prompt,
             patch("products.slack_app.backend.api._start_mention_workflow") as mock_start,
         ):

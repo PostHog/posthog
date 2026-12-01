@@ -32,8 +32,18 @@ export function senderOfCodeSend(
     if (integration.team_id !== teamId) {
         return { kind: 'refused', refusal: 'sandbox_sender_unavailable' }
     }
-    const { cc, bcc, replyTo, from, attachments } = send
-    if (cc?.length || bcc?.length || replyTo?.length || attachments?.length || from?.email || from?.name) {
+    const { cc, bcc, replyTo, from, attachments, thread, headers, category } = send
+    if (
+        cc?.length ||
+        bcc?.length ||
+        replyTo?.length ||
+        attachments?.length ||
+        thread ||
+        headers ||
+        from?.email ||
+        from?.name ||
+        category?.type === 'marketing'
+    ) {
         return { kind: 'refused', refusal: 'sandbox_fields_unsupported' }
     }
     return { kind: 'email_sandbox' }

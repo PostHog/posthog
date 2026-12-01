@@ -5,6 +5,7 @@ from products.signals.backend.presentation.activity_summary import ActivitySumma
 from products.signals.backend.presentation.anomalies import AnomalyViewSet
 from products.signals.backend.presentation.inbox_status import InboxStatusViewSet
 from products.signals.backend.presentation.inbox_summary import InboxSummaryViewSet
+from products.signals.backend.presentation.monitor_pr import MonitorPRViewSet, PRBrowserViewSet
 from products.signals.backend.presentation.onboarding import InboxOnboardingViewSet
 from products.signals.backend.presentation.reviewer_exclusions import SignalReviewerExclusionViewSet
 from products.signals.backend.presentation.scout_rubrics import SignalScoutRubricViewSet
@@ -20,6 +21,7 @@ from products.signals.backend.scout_harness.views import (
     SignalProjectProfileViewSet,
     SignalScoutConfigViewSet,
     SignalScoutMembersViewSet,
+    SignalScoutMessageViewSet,
     SignalScoutMetadataViewSet,
     SignalScoutNoteViewSet,
     SignalScoutReportDiscussionsViewSet,
@@ -32,6 +34,8 @@ from products.signals.backend.views import SignalViewSet
 
 
 def register_routes(routers: RouterRegistry) -> None:
+    routers.projects.register(r"signals/pull_requests", PRBrowserViewSet, "project_signals_pull_requests", ["team_id"])
+    routers.projects.register(r"signals/monitor_pr", MonitorPRViewSet, "project_signals_monitor_pr", ["team_id"])
     routers.projects.register(r"signals/usage", SignalMonthlyUsageViewSet, "project_signals_usage", ["team_id"])
     routers.projects.register(r"signals/spend", SignalSpendViewSet, "project_signals_spend", ["team_id"])
     routers.projects.register(
@@ -117,6 +121,10 @@ def register_routes(routers: RouterRegistry) -> None:
         SignalScoutMetadataViewSet,
         "project_signals_scout_metadata",
         ["team_id"],
+    )
+    # Read side of `scout-send-message`: sent, dry-run and dropped messages with their deliveries.
+    routers.projects.register(
+        r"signals/scout/messages", SignalScoutMessageViewSet, "project_signals_scout_messages", ["team_id"]
     )
     # Reviewer-routing roster. `signal_scout_internal:read` (internal scope) → sandbox-only, never in
     # the public MCP catalog; the org-nested member tools the scoped-team token can't reach can't serve this.

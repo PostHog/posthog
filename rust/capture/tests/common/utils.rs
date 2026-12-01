@@ -26,6 +26,7 @@ use tokio::net::TcpListener;
 use tokio::time::timeout;
 use tracing::{info, warn, Level};
 
+use capture::ai_event_limits::AI_MAX_EVENT_BYTES_DEFAULT;
 use capture::config::{CaptureMode, Config, EnvelopeCompression, OutputsConfig};
 use capture::producers::ProducerName;
 use capture::server::serve;
@@ -144,9 +145,10 @@ pub static DEFAULT_CONFIG: Lazy<Config> = Lazy::new(|| Config {
     s3_fallback_endpoint: None,
     s3_fallback_prefix: String::new(),
     ai_max_sum_of_parts_bytes: 26_214_400, // 25MB default
-    ai_max_event_bytes: 8_388_608,         // 8MiB default
+    ai_max_event_bytes: AI_MAX_EVENT_BYTES_DEFAULT,
     ai_max_event_bytes_overrides_csv: None,
     ai_gateway_signing_secret: None,
+    capture_v1_gateway_provenance_in_options: false,
     http1_header_read_timeout_ms: Some(5000), // 5 seconds default
     body_chunk_read_timeout_ms: None,         // disabled by default in tests
     body_read_chunk_size_kb: 256,             // 256KB default
@@ -154,7 +156,6 @@ pub static DEFAULT_CONFIG: Lazy<Config> = Lazy::new(|| Config {
     capture_v1_max_compressed_body_bytes: None,
     capture_v1_max_decompressed_body_bytes: None,
     capture_v1_scatter_gather_min_batch: 8,
-    capture_v1_legacy_property_splice: true,
     capture_ingestion_warnings_enabled: false,
     capture_ingestion_warnings_kafka_queue_mib: 16,
     capture_ingestion_warnings_kafka_message_max_bytes: 1048576,
@@ -284,6 +285,16 @@ impl ServerHandle {
         config.ai_gateway_signing_secret = Some(secret.to_string());
         // The gateway tests send AI events, which route to the AI topic;
         // point it at the same ephemeral topic so the consumer sees them.
+        config.outputs.ai_main_topic = topic.topic_name().to_string();
+        Self::for_config(config).await
+    }
+
+    /// Like `for_v1_topic_with_signing_secret`, publishing the provenance result as options.
+    pub async fn for_v1_topic_with_gateway_options(topic: &EphemeralTopic, secret: &str) -> Self {
+        let mut config = DEFAULT_CONFIG.clone();
+        point_outputs_at(&mut config, topic.topic_name());
+        config.ai_gateway_signing_secret = Some(secret.to_string());
+        config.capture_v1_gateway_provenance_in_options = true;
         config.outputs.ai_main_topic = topic.topic_name().to_string();
         Self::for_config(config).await
     }

@@ -72,6 +72,7 @@ from products.workflows.backend.services.data_suggestions.team_context import (
 from products.workflows.backend.services.email_sending_controls import ensure_workflows_config
 from products.workflows.backend.tasks.data_suggestions import build_data_suggestion, build_event_workflows
 from products.workflows.backend.tests.api.test_hog_flow_action_email import _email_function_template, webhook_template
+from products.workflows.backend.tests.fakes.fake_capture import properties_of, recorded_analytics_events
 
 SERVICE = "products.workflows.backend.services.data_suggestions.service"
 EVENT_VOLUME = "products.workflows.backend.services.data_suggestions.event_volume"
@@ -1196,11 +1197,10 @@ class TestWorkflowDataSuggestions(ClickhouseTestMixin, APIBaseTest):
         assert (saved.status_code, repeated.status_code) == (200, 409)
         assert (idea.status, idea.hog_flow_id, saved.json()["workflow_id"]) == ("accepted", draft.id, str(draft.id))
 
-    @patch(f"{SERVICE}.posthoganalytics.capture")
     @patch(f"{SERVICE}.plan_steps")
     @patch(f"{SERVICE}.suggest_ideas")
     def test_an_api_save_of_a_premade_idea_reports_the_build_and_the_new_workflow(
-        self, suggest_ideas: MagicMock, plan_steps: MagicMock, capture: MagicMock
+        self, suggest_ideas: MagicMock, plan_steps: MagicMock
     ) -> None:
         idea = self._premade_idea(suggest_ideas, plan_steps)
         key = generate_random_token_personal()
@@ -1209,11 +1209,19 @@ class TestWorkflowDataSuggestions(ClickhouseTestMixin, APIBaseTest):
         )
         self.client.logout()
 
-        saved = self._save_premade(idea, headers={"authorization": f"Bearer {key}"}).json()
+        with recorded_analytics_events() as events:
+            saved = self._save_premade(idea, headers={"authorization": f"Bearer {key}"}).json()
 
-        events = {call.kwargs.get("event"): call.kwargs.get("properties", {}) for call in capture.call_args_list}
-        assert events["workflows data suggestion built"]["source"] == EventSource.API.value
-        assert events["hog_flow_created"]["workflow_id"] == saved["workflow_id"]
+        [built] = properties_of(events, "workflows data suggestion built")
+        [created] = properties_of(events, "hog_flow_created")
+        assert built["source"] == EventSource.API.value
+        assert created["workflow_id"] == saved["workflow_id"]
+        assert {key: created.get(key) for key in ("has_messaging_step", "channels", "kind", "trigger_type")} == {
+            "has_messaging_step": True,
+            "channels": ["email"],
+            "kind": "messaging",
+            "trigger_type": "event",
+        }
 
     @patch(f"{SERVICE}.plan_steps")
     @patch(f"{SERVICE}.suggest_ideas")

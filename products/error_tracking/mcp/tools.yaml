@@ -349,6 +349,30 @@ tools:
         title: List error tracking recommendations
         description_file: ./prompts/error-tracking-recommendations-list.md
         system_prompt_hint: Error tracking setup recommendations and how to act on each (error-tracking category)
+    error-tracking-releases-list:
+        operation: error_tracking_releases_list
+        enabled: true
+        list: true
+        title: List error tracking releases
+        description: >
+            List error tracking releases for the current PostHog project, newest first. Filter by exact release name
+            (`project`), exact `version`, or both. Multiple releases can share the same name and version. Each release
+            includes its stored metadata except for the Git remote URL.
+        response:
+            exclude:
+                - team_id
+                - metadata.git.remote_url
+    error-tracking-releases-retrieve:
+        operation: error_tracking_releases_retrieve
+        enabled: true
+        title: Get error tracking release
+        description: >
+            Get an error tracking release by UUID, including its stored metadata except for the Git remote URL. Use
+            `metadata.git` to find the commit and branch a release was built from, when available.
+        response:
+            exclude:
+                - team_id
+                - metadata.git.remote_url
     error-tracking-settings-get:
         operation: error_tracking_settings_retrieve_settings_retrieve
         enabled: true
@@ -509,7 +533,8 @@ tools:
         description: >
             List source map symbol sets for the current project. Supports pagination plus filtering by exact `ref` or
             upload `status` (`valid`, `invalid`, or `all`) and sorting with `order_by`. Each result includes
-            `has_uploaded_file` so you can tell whether the download tool will work.
+            `has_uploaded_file` so you can tell whether the download tool will work. If linked to a release, use
+            `release.id` with `error-tracking-releases-retrieve` for release details.
         response:
             include:
                 - id
@@ -518,7 +543,7 @@ tools:
                 - last_used
                 - failure_reason
                 - has_uploaded_file
-                - release
+                - release.id
     error-tracking-symbol-sets-retrieve:
         operation: error_tracking_symbol_sets_retrieve
         enabled: true
@@ -531,7 +556,8 @@ tools:
         title: Get error tracking symbol set
         description: >
             Get a source map symbol set by ID. If you only have a symbol set reference, call
-            `error-tracking-symbol-sets-list` with the exact `ref` first.
+            `error-tracking-symbol-sets-list` with the exact `ref` first. If linked to a release, use `release.id` with
+            `error-tracking-releases-retrieve` for release details.
         response:
             include:
                 - id
@@ -540,7 +566,7 @@ tools:
                 - last_used
                 - failure_reason
                 - has_uploaded_file
-                - release
+                - release.id
     error-tracking-tag-rules-create:
         operation: error_tracking_tag_rules_create
         enabled: true
@@ -553,7 +579,8 @@ tools:
         title: Create error tracking tag rule
         description: >
             Create a tag rule for the current project. Provide a `label` and at least one event property filter in
-            `filters`. When the first event of a new issue matches the filters, the issue gets the tag. Once a day, the
+            `filters`. Set `color` to one of the named colors to color the tag, or omit it to get a color picked from
+            the label. When the first event of a new issue matches the filters, the issue gets the tag. Once a day, the
             rule also tags other issues that had a matching event in the past day, unless its filters use
             `$exception_list`. The daily check never removes a tag, and never applies a tag that a person removed. Every
             matching rule applies its own tag. Filters can use event properties only. The call fails with "Issue tags
@@ -585,9 +612,10 @@ tools:
             idempotent: true
         title: List error tracking tag rules
         description: >
-            List the tag rules of the current project, with the label, filters, key, version and disabled state of each.
-            Use a rule's `key` with `error-tracking-issues-tag-partial-update` to apply or remove its tag on one issue.
-            The call fails with "Issue tags are off for this project." when the project does not have issue tags.
+            List the tag rules of the current project, with the label, color, filters, key, version and disabled state
+            of each. Use a rule's `key` with `error-tracking-issues-tag-partial-update` to apply or remove its tag on
+            one issue. The call fails with "Issue tags are off for this project." when the project does not have issue
+            tags.
         feature_flag: error-tracking-issue-tags
     error-tracking-tag-rules-update:
         operation: error_tracking_tag_rules_partial_update
@@ -600,12 +628,12 @@ tools:
             idempotent: true
         title: Update error tracking tag rule
         description: >
-            Update a tag rule by ID. Include `label`, `description`, `filters`, or a combination. Omitted fields keep
-            their existing values. A new `label` shows at once on every issue that has the rule's tag. New filters apply
-            to new issues, and once a day to other issues that had a matching event in the past day. When the new
-            filters read the same event properties, issues that already have the tag keep it. When they read different
-            properties, the rule gets a new `key` and loses its existing tags, so list the rules again to get the new
-            key.
+            Update a tag rule by ID. Include `label`, `description`, `color`, `filters`, or a combination. Omitted
+            fields keep their existing values. Set `color` to null for a color picked from the label. A new `label` or
+            `color` shows at once on every issue that has the rule's tag. New filters apply to new issues, and once a
+            day to other issues that had a matching event in the past day. When the new filters read the same event
+            properties, issues that already have the tag keep it. When they read different properties, the rule gets a
+            new `key` and loses its existing tags, so list the rules again to get the new key.
         feature_flag: error-tracking-issue-tags
     query-error-tracking-issue:
         operation: error_tracking_query_issue_create

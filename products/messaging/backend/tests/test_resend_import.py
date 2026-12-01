@@ -1,8 +1,11 @@
 import re
 import copy
 import json
+import time
 import threading
+from collections.abc import Callable, Iterator
 from datetime import timedelta
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -10,6 +13,7 @@ from urllib.parse import unquote, urlparse
 from uuid import uuid4
 
 import pytest
+import time_machine
 from posthog.test.base import BaseTest, ClickhouseTestMixin, _create_person, flush_persons_and_events
 from unittest.mock import MagicMock, patch
 
@@ -140,7 +144,7 @@ class TestResendImport(BaseTest):
         self.resend = FakeResend()
         _sync_email_template()
         client = "products.messaging.backend.services.resend_client"
-        self.sleep = self._patch(f"{client}.time.sleep")
+        self.sleep = self._patch(f"{client}.ResendClient._sleep")
         self.start_workflow = self._patch(
             "products.messaging.backend.provider_imports.runs.start_provider_import_workflow"
         )
@@ -674,6 +678,68 @@ class TestResendImport(BaseTest):
         org_domain = next(item for item in domains.items if item.label == "mail.example.org")
         assert any("feedback" in note for note in org_domain.notes)
 
+    def test_a_step_that_reads_contacts_one_at_a_time_says_how_long_it_has_left(self) -> None:
+        self.resend.page_size = 2
+        self.resend.failures["/contacts/c0000000-0000-4000-8000-000000000003/topics"] = [(503, {})] * 4
+        run = runs.start_run(self.team.id, "resend", ["opt_outs", "topic_opt_outs"], API_KEY, self.user.id)
+
+        def steps() -> list[tuple[int, int | None, int | None]]:
+            state = get_provider_import_run(self.team.id, run.id)
+            assert state is not None
+            return [(step.processed, step.total, step.seconds_left) for step in state.steps]
+
+        def edit_progress(edit: Callable[[dict[str, Any]], None]) -> None:
+            stored = ProviderImportRun.objects.unscoped().get(id=run.id)
+            edit(stored.progress["topic_opt_outs"])
+            stored.save(update_fields=["progress"])
+
+        with time_machine.travel(timezone.now(), tick=False) as clock:
+            runs.run_step(self.team.id, run.id, "opt_outs", attempt=1)
+            with self.assertRaises(ImportProviderUnavailable):
+                runs.run_step(self.team.id, run.id, "topic_opt_outs", attempt=1)
+            clock.shift(timedelta(minutes=1))
+
+            assert steps() == [(4, None, None), (2, 4, None)]
+
+            # The next attempt read the first half in a minute, so the other half should take one too.
+            edit_progress(
+                lambda progress: progress.update(
+                    reading_since={"at": (timezone.now() - timedelta(minutes=1)).isoformat(), "processed": 0}
+                )
+            )
+            assert steps() == [(4, None, None), (2, 4, 60)]
+
+            # A worker from before this field existed still shows the total, with no time left.
+            edit_progress(lambda progress: progress.pop("reading_since"))
+            assert steps() == [(4, None, None), (2, 4, None)]
+
+    def test_no_time_left_when_the_step_it_counts_from_continued_an_earlier_import(self) -> None:
+        self.resend.page_size = 1
+        first = runs.start_run(self.team.id, "resend", ["opt_outs", "topic_opt_outs"], API_KEY, self.user.id)
+        read = self.resend.get
+
+        def fail_second_page(url: str, params: dict | None = None, **kwargs: Any) -> MagicMock:
+            if urlparse(url).path == "/contacts" and params and params.get("after"):
+                return FakeResend._response(503, {"name": "service_unavailable", "message": "Down"})
+            return read(url, params, **kwargs)
+
+        with patch("products.messaging.backend.services.resend_client.requests.get", fail_second_page):
+            with self.assertRaises(ImportProviderUnavailable):
+                runs.run_step(self.team.id, first.id, "opt_outs", attempt=1)
+        runs.finish_run(self.team.id, first.id)
+        self.resend.failures = {"/contacts/c0000000-0000-4000-8000-000000000003/topics": [(503, {})] * 4}
+        second = runs.start_run(self.team.id, "resend", ["opt_outs", "topic_opt_outs"], API_KEY, self.user.id)
+
+        runs.run_step(self.team.id, second.id, "opt_outs", attempt=1)
+        with self.assertRaises(ImportProviderUnavailable):
+            runs.run_step(self.team.id, second.id, "topic_opt_outs", attempt=1)
+        state = get_provider_import_run(self.team.id, second.id)
+
+        assert state is not None
+        opt_outs, topic_opt_outs = state.steps
+        assert (opt_outs.processed, topic_opt_outs.processed) == (3, 2)
+        assert (topic_opt_outs.total, topic_opt_outs.seconds_left) == (None, None)
+
 
 class TestResendContacts(ClickhouseTestMixin, BaseTest):
     def setUp(self) -> None:
@@ -699,11 +765,21 @@ class TestResendContacts(ClickhouseTestMixin, BaseTest):
             team_id=self.team.id, identifier="happy@example.com", preferences={"$all": "OPTED_OUT"}
         )
 
+        stored_before_the_opt_out: list[bool] = []
+
+        def write(key: str, content: str) -> None:
+            carried = MessageRecipientPreference.objects.filter(team_id=self.team.id, identifier="Happy@Example.com")
+            stored_before_the_opt_out.append(not carried.exists())
+            self.people.stored[key] = content
+
+        # Storing a list is slow, and a preference written before it stays locked until the save commits.
+        self.people.storage.write.side_effect = write
         run = runs.start_run(self.team.id, "resend", [*OPT_OUT_STEPS, "contacts"], API_KEY, self.user.id)
         with self.captureOnCommitCallbacks(execute=True):
             for step in run.steps:
                 runs.run_step(self.team.id, run.id, step, attempt=1)
 
+        assert len(stored_before_the_opt_out) == 2 and all(stored_before_the_opt_out)
         preferences = dict(
             MessageRecipientPreference.objects.filter(team_id=self.team.id).values_list("identifier", "preferences")
         )
@@ -751,6 +827,37 @@ class TestResendContacts(ClickhouseTestMixin, BaseTest):
         else:
             assert run.progress["contact_properties"]["status"] == "completed"
             assert not any(re.fullmatch(r"/contacts/[^/]+", call) for call in self.resend.calls)
+
+    def test_a_retry_after_a_failed_read_continues_after_the_last_saved_page(self) -> None:
+        _create_person(team=self.team, distinct_ids=["user-hal"], properties={"email": "Happy@Example.com"})
+        flush_persons_and_events()
+        self.resend.page_size = 2
+        run = runs.start_run(
+            self.team.id, "resend", [*OPT_OUT_STEPS, "contacts", "contact_properties"], API_KEY, self.user.id
+        )
+        with self.captureOnCommitCallbacks(execute=True):
+            for step in run.steps[:-1]:
+                runs.run_step(self.team.id, run.id, step, attempt=1)
+        happy = "/contacts/c0000000-0000-4000-8000-000000000003"
+        self.resend.failures[happy] = [(503, {})] * 4
+
+        with patch("products.messaging.backend.services.resend_client.ResendClient._sleep"):
+            with self.assertRaises(ImportProviderUnavailable):
+                runs.run_step(self.team.id, run.id, "contact_properties", attempt=1)
+        run.refresh_from_db()
+        assert run.progress["contact_properties"]["checkpoint"] == {"after": FIXTURES["contacts"][1]["id"]}
+        assert self.people.events == []
+
+        self.resend.calls.clear()
+        runs.run_step(self.team.id, run.id, "contact_properties", attempt=2)
+
+        run.refresh_from_db()
+        assert run.progress["contact_properties"]["counts"] == {"people": 1, "contacts": 4}
+        assert [event["distinct_id"] for event in self.people.events] == ["user-hal"]
+        assert [call for call in self.resend.calls if re.fullmatch(r"/contacts/[^/]+", call)] == [
+            happy,
+            "/contacts/c0000000-0000-4000-8000-000000000004",
+        ]
 
     @parameterized.expand([("ended_long_ago",), ("run_deleted",)])
     def test_the_hourly_sweep_deletes_contacts_any_ended_run_left_behind(self, state: str) -> None:
@@ -978,6 +1085,7 @@ class TestResendContacts(ClickhouseTestMixin, BaseTest):
                     "new_people": 2,
                     "not_sent": 0,
                     "skipped_new_people": 0,
+                    "unsendable": 1,
                     "dropped": 1,
                 },
                 False,
@@ -992,6 +1100,7 @@ class TestResendContacts(ClickhouseTestMixin, BaseTest):
                     "new_people": 0,
                     "not_sent": 0,
                     "skipped_new_people": 2,
+                    "unsendable": 1,
                     "dropped": 1,
                 },
                 False,
@@ -1006,6 +1115,7 @@ class TestResendContacts(ClickhouseTestMixin, BaseTest):
                     "new_people": 0,
                     "not_sent": 3,
                     "skipped_new_people": 0,
+                    "unsendable": 1,
                     "dropped": 1,
                 },
                 True,
@@ -1024,7 +1134,12 @@ class TestResendContacts(ClickhouseTestMixin, BaseTest):
         flush_persons_and_events()
         self.resend.data["contacts"] += [
             {"id": f"c0000000-0000-4000-8000-00000000000{n}", "email": email, "unsubscribed": False}
-            for n, email in ((5, "HAPPY@example.com"), (6, " left-a-topic@example.com "), (7, "not-an-email"))
+            for n, email in (
+                (5, "HAPPY@example.com"),
+                (6, " left-a-topic@example.com "),
+                (7, "not-an-email"),
+                (8, "zoë@bad_domain"),
+            )
         ]
 
         run = runs.start_run(self.team.id, "resend", steps, API_KEY, self.user.id)
@@ -1072,13 +1187,14 @@ class TestResendContacts(ClickhouseTestMixin, BaseTest):
         assert (Cohort.objects.get(id=plan["cohort_id"]).name, plan["send_events"]) == ("Resend contacts", True)
         assert [(person["distinct_id"], person.get("member", True)) for person in people] == staged
         assert people[-1]["properties"] == {"email": "happy@example.com", "first_name": "Hal", "last_name": "Happy"}
-        assert run.progress["contacts"]["processed"] == 7
+        assert run.progress["contacts"]["processed"] == 8
         assert run.progress["contacts"]["counts"] == {**counts, "repeats_merged": 2, "invalid_skipped": 1}
         notes = run.progress["contacts"]["items"][0]["notes"]
         assert {
             "2 contacts had the same email as another contact, ignoring capital letters and spaces, so they were "
             "merged with that contact.",
             "1 contact had no valid email, so it was skipped.",
+            "1 contact had a character like é before the @, which PostHog can't send to, so it was skipped.",
         } <= set(notes)
         segment_cohorts = Cohort.objects.filter(team_id=self.team.id, description="Imported from Resend segment seg-1.")
         assert segment_cohorts.count() == 1
@@ -1234,7 +1350,7 @@ class TestResendClientPace(SimpleTestCase):
         client_module = "products.messaging.backend.services.resend_client"
         with (
             patch(f"{client_module}.time.monotonic", side_effect=lambda: clock[0]),
-            patch(f"{client_module}.time.sleep", side_effect=sleep),
+            patch(f"{client_module}.ResendClient._sleep", side_effect=sleep),
             patch(f"{client_module}.requests.get", side_effect=get),
         ):
             client = resend_client.ResendClient(API_KEY)
@@ -1269,7 +1385,7 @@ class TestResendClientPace(SimpleTestCase):
                 clock[0] += seconds
 
             client.get("/domains")
-            with patch(f"{client_module}.time.sleep", side_effect=sleep):
+            with patch(f"{client_module}.ResendClient._sleep", side_effect=sleep):
                 client.get("/domains")
 
         assert sent_at[2] >= sent_at[1] + 2
@@ -1288,7 +1404,7 @@ class TestResendClientPace(SimpleTestCase):
 
         client_module = "products.messaging.backend.services.resend_client"
         with (
-            patch(f"{client_module}.time.sleep"),
+            patch(f"{client_module}.ResendClient._sleep"),
             patch(f"{client_module}.REQUESTS_PER_SECOND", 100000),
             patch(f"{client_module}.requests.get", side_effect=get),
         ):
@@ -1297,6 +1413,89 @@ class TestResendClientPace(SimpleTestCase):
                 client.each(lambda contact_id: client.get(f"/contacts/{contact_id}"), [f"c{i}" for i in range(100)])
 
         assert len(reads) < 10
+
+    def test_a_stopped_import_skips_the_rest_of_the_page_it_was_reading(self) -> None:
+        reads: list[str] = []
+        second_page_started = threading.Event()
+
+        def get(url: str, **_: Any) -> MagicMock:
+            reads.append(url)
+            if url.endswith("/contacts/p1-c0"):
+                second_page_started.set()
+            threading.Event().wait(0.01)
+            return FakeResend._response(200, {"properties": {"plan": "pro"}})
+
+        pages = iter(
+            resend_client.ResendPage(data=[{"id": f"p{page}-c{i}"} for i in range(100)], next_after=None)
+            for page in range(2)
+        )
+        client_module = "products.messaging.backend.services.resend_client"
+        with (
+            patch(f"{client_module}.ResendClient._sleep"),
+            patch(f"{client_module}.REQUESTS_PER_SECOND", 100000),
+            patch(f"{client_module}.requests.get", side_effect=get),
+        ):
+            client = resend_client.ResendClient(API_KEY)
+            batches = resend_client.read_ahead(client, pages, partial(resend._read_page_properties, client))
+            next(batches)
+            assert second_page_started.wait(timeout=5)
+            # What a failed save does: the step stops taking pages.
+            batches.close()
+
+        assert len([url for url in reads if "/contacts/p1-" in url]) < 10
+
+    def test_reading_pauses_while_a_save_outlasts_the_time_it_may_read_ahead(self) -> None:
+        taken: list[int] = []
+
+        def pages() -> Iterator[resend_client.ResendPage]:
+            for page in range(30):
+                taken.append(page)
+                threading.Event().wait(0.05)
+                yield resend_client.ResendPage(data=[], next_after=None)
+
+        client_module = "products.messaging.backend.services.resend_client"
+        with patch(f"{client_module}.MAX_SECONDS_AHEAD", 0.3):
+            client = resend_client.ResendClient(API_KEY)
+            batches = resend_client.read_ahead(client, pages(), lambda page: None)
+            next(batches)
+            # A save that takes much longer than reading may run ahead.
+            threading.Event().wait(1.5)
+            read_during_save = len(taken)
+            batches.close()
+
+        assert read_during_save < 9
+
+    def test_a_stopped_import_ends_a_rate_limit_wait_without_another_request(self) -> None:
+        reads: list[str] = []
+        waiting = threading.Event()
+
+        def get(url: str, **_: Any) -> MagicMock:
+            reads.append(url)
+            if url.endswith("/contacts/p1-c0"):
+                waiting.set()
+                return FakeResend._response(429, {"name": "rate_limit_exceeded"}, {"retry-after": "60"})
+            return FakeResend._response(200, {"properties": {"plan": "pro"}})
+
+        pages = iter(
+            resend_client.ResendPage(data=[{"id": f"p{page}-c{i}"} for i in range(5)], next_after=None)
+            for page in range(2)
+        )
+        client_module = "products.messaging.backend.services.resend_client"
+        with (
+            patch(f"{client_module}.REQUESTS_PER_SECOND", 100000),
+            patch(f"{client_module}.MAX_PARALLEL_REQUESTS", 1),
+            patch(f"{client_module}.requests.get", side_effect=get),
+        ):
+            client = resend_client.ResendClient(API_KEY)
+            batches = resend_client.read_ahead(client, pages, partial(resend._read_page_properties, client))
+            next(batches)
+            assert waiting.wait(timeout=5)
+            reads_while_waiting = len(reads)
+            started = time.monotonic()
+            batches.close()
+
+        assert time.monotonic() - started < 5
+        assert len(reads) == reads_while_waiting
 
 
 class TestResendImportBudget(SimpleTestCase):

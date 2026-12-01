@@ -15,10 +15,10 @@ description: >
 
 PostHog has two command lines in this repo:
 
-| CLI           | Folder | Language        | Status                                                           |
-| ------------- | ------ | --------------- | ---------------------------------------------------------------- |
-| `posthog-cli` | `cli/` | Rust            | Published. Customers and the SDK build integrations run it today |
-| `hog`         | `hog/` | TypeScript, Bun | Version 1, the successor. Not published yet; see `hog/README.md` |
+| CLI           | Folder | Language        | Status                                                                                         |
+| ------------- | ------ | --------------- | ---------------------------------------------------------------------------------------------- |
+| `posthog-cli` | `cli/` | Rust            | Published. Customers and the SDK build integrations run it today                               |
+| `hog`         | `hog/` | TypeScript, Bun | The successor, published as `hog` on npm, Homebrew and the install script. See `hog/README.md` |
 
 hog hands the file work of `hog error-tracking` to hog-worker, a Rust program in `hog/worker/` that ships next to the `hog` binary.
 
@@ -33,7 +33,7 @@ A fix that lands only in `cli/` leaves the bug in hog, and the reverse ships a h
 The only exceptions are commands that exist on one side:
 
 - hog-only commands, such as `hog setup`, `hog api`, `hog ci` and `hog auth migrate`, have no Rust counterpart.
-- `hog/MIGRATING.md` lists the posthog-cli commands that don't come to hog. A change to those touches only `cli/`.
+- The [migration guide](https://posthog.com/docs/cli/migrating) lists the posthog-cli commands that don't come to hog. A change to those touches only `cli/`. The guide lives in `contents/docs/cli/migrating.mdx` in PostHog/posthog.com.
 
 Symbol code is copied, not shared.
 A file in `hog/worker/src/` that copies posthog-cli code names its `cli/` source files in its first comment.
@@ -47,7 +47,7 @@ Reviewers: a PR that touches `cli/src/` or `hog/src/` without the other side, an
 
 Port the behavior, not the code. The two CLIs are laid out differently. The one exception is the symbol code in `hog/worker/`, which is copied.
 
-1. Map the command with the table in `hog/MIGRATING.md` (`sourcemap upload` becomes `error-tracking upload`, and so on).
+1. Map the command with the commands table in the [migration guide](https://posthog.com/docs/cli/migrating#commands) (`sourcemap upload` becomes `error-tracking upload`, and so on).
 2. Find the hog side with the layout table in `hog/AGENTS.md`. Common pairs:
 
    | posthog-cli                                                                                          | hog                                                      |
