@@ -13,6 +13,7 @@ from django.db import connection
 from posthog.hogql.constants import HogQLGlobalSettings
 from posthog.hogql.direct_sql.adapter import DirectQueryRequest, DirectQueryResult
 from posthog.hogql.direct_sql.mysql_adapter import MySQLAdapter
+from posthog.hogql.direct_sql.postgres_adapter import PostgresAdapter
 from posthog.hogql.direct_sql.result_limit import execute_with_result_limit
 from posthog.hogql.errors import ExposedHogQLError
 from posthog.hogql.timings import HogQLTimings
@@ -350,7 +351,7 @@ class TestAppCompute(APIBaseTest):
             patch(
                 "products.notebooks.backend.app_compute.get_raw_adapter_for_source",
                 return_value=MySQLAdapter(),
-            ),
+            ) as adapter,
             patch(
                 "products.notebooks.backend.app_compute.execute_hogql_query",
                 return_value=SimpleNamespace(error=None, columns=["capacity"], results=[[8]]),
@@ -367,3 +368,14 @@ class TestAppCompute(APIBaseTest):
             org_grant.return_value = True
             assert self.client.post(self.url, self.payload, format="json").status_code == 400
             assert query.call_count == 1
+
+            org_grant.return_value = False
+            adapter.return_value = PostgresAdapter()
+            for code in ["SELECT pg_cancel_backend(0)", 'SELECT pg_catalog."pg_terminate_backend"(0)']:
+                publish(code.replace('"', "&quot;"))
+                response = self.client.post(self.url, self.payload, format="json")
+                assert response.status_code == 400, response.content
+                assert "session-management" in response.json()["detail"]
+            assert query.call_count == 1
+            publish("SELECT 'pg_cancel_backend' AS capacity")
+            assert self.client.post(self.url, self.payload, format="json").status_code == 200

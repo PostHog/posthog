@@ -66,7 +66,11 @@ class _FakeSandbox:
             raise RuntimeError("Fake sandbox stream not configured")
         return self.stream
 
-    def write_file(self, path: str, content: bytes) -> _FakeExecutionResult:
+    def execute_bounded(self, command: str, *, timeout_seconds: int, max_output_bytes: int) -> _FakeExecutionResult:
+        assert len(command.encode()) < 128 * 1024
+        return self.execute(command, timeout_seconds)
+
+    def write_file(self, path: str, content: bytes, timeout_seconds: int | None = None) -> _FakeExecutionResult:
         self.written_files[path] = content
         return self.result
 
@@ -316,13 +320,14 @@ class TestKernelRuntimeService(BaseTest):
         assert result == "ok"  # type: ignore
         assert mocked_execute.call_args.kwargs["variable_names"] == ["valid", "_also_valid"]  # type: ignore[unreachable]
 
-    def test_execute_in_sandbox_parses_output(self) -> None:
+    @parameterized.expand([("ordinary", False), ("large_private_calculation", True)])
+    def test_execute_in_sandbox_parses_output(self, _name: str, private: bool) -> None:
         service = KernelRuntimeService(execution_timeout=5)
         notebook = Notebook.objects.create(team=self.team)
         runtime = KernelRuntime.objects.create(
             team=self.team,
-            notebook=notebook,
-            notebook_short_id=notebook.short_id,
+            notebook=None if private else notebook,
+            notebook_short_id="_private" if private else notebook.short_id,
             user=self.user,
             status=KernelRuntime.Status.RUNNING,
             backend=KernelRuntime.Backend.DOCKER,
@@ -351,13 +356,13 @@ class TestKernelRuntimeService(BaseTest):
             "type": "result",
         }
         stream = _FakeSandboxStream(stdout_lines=[json.dumps(payload_out)], result=_FakeExecutionResult(stdout=""))
-        sandbox = _FakeSandbox(_FakeExecutionResult(stdout=""), stream=stream)
+        sandbox = _FakeSandbox(_FakeExecutionResult(stdout=json.dumps(payload_out)), stream=stream)
         _FakeSandboxClass.sandbox = sandbox
 
         with patch.object(service, "_get_sandbox_class", return_value=_FakeSandboxClass):
             execution_result = service._execute_in_sandbox(
                 handle,
-                "print('hi')",
+                "answer = " + repr("x" * 200_000) if private else "print('hi')",
                 capture_variables=True,
                 variable_names=["answer"],
                 timeout=5,
@@ -368,6 +373,10 @@ class TestKernelRuntimeService(BaseTest):
         assert execution_result.execution_count == 3
         assert execution_result.variables == {"answer": {"status": "ok", "type": "int"}}
         assert handle.execution_count == 3
+        if private:
+            [(path, script)] = sandbox.written_files.items()
+            assert sandbox.command and path in sandbox.command
+            assert len(script) > 200_000
 
     def test_execute_in_sandbox_handles_notebook_bridge_messages(self) -> None:
         service = KernelRuntimeService(execution_timeout=5)

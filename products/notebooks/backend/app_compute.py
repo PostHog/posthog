@@ -12,6 +12,7 @@ from django.conf import settings
 
 from pydantic import JsonValue
 from rest_framework.exceptions import NotFound, Throttled, ValidationError
+from sqlparse import tokens as sql_tokens
 
 from posthog.hogql.constants import HogQLGlobalSettings
 from posthog.hogql.direct_connection import get_direct_connection_source, raw_query_uses_organization_grant
@@ -437,5 +438,13 @@ def _external_query(cell: NotebookCellState, notebook: Notebook, user: User, var
         statements = parse_direct_statements(cell.code, dialect="postgres")
         if len(statements) != 1 or statements[0].get_type() != "SELECT":
             raise ValidationError("App queries must read rows with SELECT.")
+        tokens = [token for token in statements[0].flatten() if not token.is_whitespace]
+        if any(
+            name.ttype in sql_tokens.Name
+            and name.value.lower() in {"pg_cancel_backend", "pg_terminate_backend", "set_config"}
+            and following.match(sql_tokens.Punctuation, "(")
+            for name, following in zip(tokens, tokens[1:])
+        ):
+            raise ValidationError("Remove session-management functions from this app query.")
     validated = adapter.prepare_raw_sql(cell.code)
     return apply_raw_page_bounds(validated, MAX_ROWS + 1, 0)
