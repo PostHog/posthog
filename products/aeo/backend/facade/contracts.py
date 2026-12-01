@@ -768,6 +768,13 @@ class EngineSetting:
 
 
 @frozen
+class LastRun:
+    """When the project's latest finished run ended. None before any run has ended."""
+
+    ended_at: dt.datetime | None
+
+
+@frozen
 class EngineSettingUpdate:
     """A partial edit of one engine's setting. None leaves the field as it is."""
 
