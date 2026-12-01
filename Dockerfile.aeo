@@ -8,7 +8,7 @@
 #
 
 # Same as pyproject.toml so that uv can pick it up and doesn't need to download a different Python version.
-FROM ghcr.io/astral-sh/uv:0.13.4 AS uv
+FROM ghcr.io/astral-sh/uv:0.13.4@sha256:9f130421e930bfbdc563c00740466603f8723158e90297d07957c2294640262b AS uv
 
 FROM python:3.14.7-slim-bookworm@sha256:9ab8d9c8514b44f90cf0029dd42fdd7e9e211e639c8b995304cc04568dee900f
 SHELL ["/bin/bash", "-e", "-o", "pipefail", "-c"]
@@ -97,8 +97,23 @@ EXPECTED_HASHES = {
     'tokenizer.json': '727009a8214ddfa5af1deedf1006d4d06e8e51e54aa5f03566263d4e19bfcdce',
 }
 
+SOURCE_HASHES = {
+    'pytorch_model.bin': '4d24a3e32a88ed1c4e5b789fc6644e2e767500554e954b27dccf52a8e762cbae',
+}
+
 cache_dir = os.environ['POSTHOG_SENTIMENT_MODEL_CACHE']
 os.makedirs(cache_dir, exist_ok=True)
+
+# The bytes the export reads. config.json and tokenizer.json are checked after the export below; this checks the
+# weights (and the vocabulary) before anything parses them.
+from huggingface_hub import hf_hub_download
+for filename, expected_sha in SOURCE_HASHES.items():
+    path = hf_hub_download(MODEL_NAME, filename, revision=MODEL_REVISION)
+    actual_sha = hashlib.sha256(open(path, 'rb').read()).hexdigest()
+    if actual_sha != expected_sha:
+        print(f'SOURCE HASH MISMATCH for {filename}: expected {expected_sha}, got {actual_sha}', file=sys.stderr)
+        sys.exit(1)
+    print(f'  verified source {filename}: {actual_sha}')
 
 tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME, revision=MODEL_REVISION)
 
@@ -132,6 +147,8 @@ assert labels.get('positive', 0) > 0.5, f'Smoke test failed: expected positive >
 print(f'  smoke test passed: positive={labels[\"positive\"]:.4f}')
 print(f'Model baked into {cache_dir}')
 "
+# The download cache holds the PyTorch weights the export read; the image keeps only the ONNX copy.
+rm -rf /root/.cache/huggingface
 BAKE_MODEL
 
 # Pre-bake the aspect sentiment model (DeBERTa-v3), which scores (sentence, brand) pairs
@@ -150,8 +167,24 @@ EXPECTED_HASHES = {
     'tokenizer.json': '5124ef2ead1a10a717703bc436de7f353da76d6340e4587719b42b1693707964',
 }
 
+SOURCE_HASHES = {
+    'model.safetensors': '270559fb59fec507f6a105d2c7765af0b61c685670dbbcf52e551c6fa160601e',
+    'spm.model': 'c679fbf93643d19aab7ee10c0b99e460bdbc02fedf34b92b05af343b4af586fd',
+}
+
 cache_dir = os.environ['POSTHOG_ASPECT_SENTIMENT_MODEL_CACHE']
 os.makedirs(cache_dir, exist_ok=True)
+
+# The bytes the export reads. config.json and tokenizer.json are checked after the export below; this checks the
+# weights (and the vocabulary) before anything parses them.
+from huggingface_hub import hf_hub_download
+for filename, expected_sha in SOURCE_HASHES.items():
+    path = hf_hub_download(MODEL_NAME, filename, revision=MODEL_REVISION)
+    actual_sha = hashlib.sha256(open(path, 'rb').read()).hexdigest()
+    if actual_sha != expected_sha:
+        print(f'SOURCE HASH MISMATCH for {filename}: expected {expected_sha}, got {actual_sha}', file=sys.stderr)
+        sys.exit(1)
+    print(f'  verified source {filename}: {actual_sha}')
 
 tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME, revision=MODEL_REVISION)
 
@@ -184,6 +217,10 @@ assert labels.get('positive', 0) > 0.5, f'Smoke test failed: expected positive >
 print(f'  smoke test passed: positive={labels[\"positive\"]:.4f}')
 print(f'Model baked into {cache_dir}')
 "
+rm -rf /root/.cache/huggingface
+# SentencePiece only converts the vocabulary above. The worker reads tokenizer.json, so the image does not ship it.
+uv pip uninstall --python /python-runtime/bin/python sentencepiece
+python -c "import importlib.util, sys; sys.exit(importlib.util.find_spec('sentencepiece') is not None)"
 BAKE_ASPECT_MODEL
 
 # Copy project files. Must stay below the model bakes, which read nothing from the repo; moving it above them
@@ -198,5 +235,10 @@ COPY ee ee/
 COPY bin/temporal-django-worker bin/temporal-django-worker
 
 RUN chmod +x bin/temporal-django-worker
+
+# Run as an unprivileged user, like the main PostHog image. The worker only reads /code and the baked models.
+RUN groupadd -g 10001 posthog && \
+    useradd -u 10001 -g posthog -m -d /home/posthog posthog
+USER posthog
 
 CMD ["bin/temporal-django-worker"]
