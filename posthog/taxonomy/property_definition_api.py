@@ -112,8 +112,6 @@ class PropertyDefinitionsTimedOut(DefinitionListTimedOut):
     default_detail = "Loading properties took too long. Try a narrower search, or try again in a moment."
 
 
-# The name deployments put in READ_REPLICA_OPT_IN to send this list to the replica. It names the model the
-# list read before the metadata tables replaced it, so the opt-in already set keeps working.
 _LIST_REPLICA_OPT_IN = "EnterprisePropertyDefinition"
 
 

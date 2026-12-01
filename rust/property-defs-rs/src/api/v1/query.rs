@@ -185,7 +185,6 @@ impl Manager {
         // ORDER BY clauses
         qb.push(" ORDER BY is_seen_on_filtered_events DESC, ");
         if params.use_enterprise_taxonomy {
-            // "verified" col only exists on the metadata table!
             qb.push(format!(
                 " {PROP_DEFS_METADATA_TABLE}.\"verified\" DESC NULLS LAST, "
             ));
@@ -214,7 +213,6 @@ impl Manager {
             selections.push(format!("{PROPERTY_DEFS_TABLE}.\"{col_name}\""));
         }
 
-        // if we're JOINing in the property metadata, select its cols too
         if use_enterprise_taxonomy {
             for col_name in PROP_DEFS_METADATA_TABLE_COLUMNS {
                 selections.push(format!("{PROP_DEFS_METADATA_TABLE}.\"{col_name}\""));
@@ -225,7 +223,6 @@ impl Manager {
     }
 
     fn gen_from_clause(&self, qb: &mut QueryBuilder<Postgres>, use_enterprise_taxonomy: bool) {
-        // conditionally apply JOIN on the property metadata if request param flag is set
         // https://github.com/PostHog/posthog/blob/master/posthog/taxonomy/property_definition_api.py#L505-L506
         let from_clause = if use_enterprise_taxonomy {
             format!(

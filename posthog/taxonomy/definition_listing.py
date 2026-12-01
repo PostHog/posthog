@@ -26,7 +26,8 @@ def definition_read_db_alias(model: type[Model], replica_opt_in: str | None = No
     opt-in list). The count query and the statement timeout have to land on that same connection
     or they describe a different session than the one doing the work. `replica_opt_in` is a name
     in READ_REPLICA_OPT_IN that sends this list to the replica without opting in every read of
-    `model`.
+    `model`. The lists pass the names of the ee models they read before the metadata tables
+    replaced them, so the opt-in deployments already set keeps working.
     """
     if replica_opt_in in settings.READ_REPLICA_OPT_IN and "replica" in settings.DATABASES:
         return "replica"

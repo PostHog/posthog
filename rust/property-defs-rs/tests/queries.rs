@@ -993,8 +993,6 @@ async fn bootstrap_seed_data(test_pool: PgPool) -> Result<(), sqlx::Error> {
         .await?;
     }
 
-    // metadata rows are a bit different - these serve to join in metadata
-    // on posthog_propertydefinition rows we defined above, so we seed using those rows
     for (ndx, row) in pd_rows.iter().enumerate() {
         // for now, only assign joinable metadata rows for
         // PropertyParentType(s) of Event and Person
