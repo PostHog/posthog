@@ -103,6 +103,13 @@ class TestIsolationCheck:
                 ["b"],
                 id="other_md_link_counts",
             ),
+            # Git lists only the link itself, and discovery follows it to the backend behind it.
+            pytest.param(
+                ["implementation/backend/models.py"],
+                {"products/example": "../implementation"},
+                ["example"],
+                id="symlinked_product_root",
+            ),
         ],
     )
     def test_reads_raw_paths_and_symlinked_backends(
