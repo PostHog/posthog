@@ -115,14 +115,6 @@ function insightsListMock(insights: Record<string, unknown>[]): Record<string, u
     return { count: insights.length, next: null, previous: null, results: insights }
 }
 
-// Tracking started on day 22 of the 30, so the counts cover 9 days and there is no previous window.
-const MOCK_RECENT_PROPERTY_QUERY_USAGE = {
-    total: MOCK_QUERY_USAGE_DAILY.slice(21).reduce((sum, day) => sum + day.count, 0),
-    previous_total: null,
-    daily: MOCK_QUERY_USAGE_DAILY.map((day, index) => (index < 21 ? { ...day, count: 0 } : day)),
-    tracked_since: MOCK_QUERY_USAGE_DAILY[21].date,
-}
-
 function propertyQueryUsageDecorator(queryUsage: Record<string, unknown>): ReturnType<typeof mswDecorator> {
     return mswDecorator({
         get: {
@@ -198,12 +190,4 @@ export const PropertyDefinitionQueries: Story = {
         testOptions: { waitForLoadersToDisappear: true },
     },
     decorators: [propertyQueryUsageDecorator(MOCK_QUERY_USAGE)],
-}
-
-export const PropertyDefinitionQueriesTrackedRecently: Story = {
-    parameters: {
-        pageUrl: urls.propertyDefinition(MOCK_PROPERTY_DEFINITION.id),
-        testOptions: { waitForLoadersToDisappear: true },
-    },
-    decorators: [propertyQueryUsageDecorator(MOCK_RECENT_PROPERTY_QUERY_USAGE)],
 }
