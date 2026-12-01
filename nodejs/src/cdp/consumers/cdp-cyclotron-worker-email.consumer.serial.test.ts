@@ -421,6 +421,8 @@ describe('CdpCyclotronWorkerEmail on Cyclotron Postgres', () => {
             expect(await ended(id)).toBe('completed')
             expect(ses.sent.map((email) => email.subject)).toEqual(subjects)
             expect(new Set(claimsAtEachSend).size).toBe(subjects.length)
+            const { rows } = await db.query('SELECT transition_count FROM cyclotron_jobs WHERE id = $1', [id])
+            expect(rows[0].transition_count).toBe(subjects.length * 2)
         }
     )
 
@@ -489,7 +491,11 @@ describe('CdpCyclotronWorkerEmail on Cyclotron Postgres', () => {
             maxTouchCount: 2,
             stallBackoffBaseMs: 0,
         })
-        await janitor.runOnce()
+        await waitForExpect(async () => {
+            await janitor.runOnce()
+            const { rows } = await db.query('SELECT status FROM cyclotron_jobs WHERE id = $1', [id])
+            expect(rows[0].status).toBe('available')
+        })
         await janitor.stop()
         await startWorker(null)
 
