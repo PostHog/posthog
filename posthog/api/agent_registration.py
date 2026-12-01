@@ -46,6 +46,7 @@ from posthog.agent_registration.registration import (
     registration_for_claim_attempt,
     start_claim,
 )
+from posthog.api.id_jag import JWT_BEARER_GRANT_TYPE
 from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.product_enablement import RECIPES
 from posthog.clickhouse.workload import Workload
@@ -349,13 +350,14 @@ def _no_store(body: dict[str, Any], http_status: int = status.HTTP_200_OK) -> Js
     return JsonResponse(body, status=http_status, headers={"Cache-Control": "no-store", "Pragma": "no-cache"})
 
 
-def handle_anonymous_registration(request: HttpRequest, view: APIView) -> JsonResponse:
+def handle_anonymous_registration(request: HttpRequest, view: View) -> JsonResponse:
     """The identity endpoint for `{"type": "anonymous"}`. PostHog advertises its token endpoint as the identity
     endpoint, so the token view hands this request over."""
     drf_request = cast(Request, request)
     for throttle_class in (AgentRegistrationIPThrottle, AgentRegistrationGlobalThrottle):
         throttle = throttle_class()
-        if not throttle.allow_request(drf_request, view):
+        # The throttles read only `request.META` and ignore the view, so a Django view serves as well.
+        if not throttle.allow_request(drf_request, cast(APIView, view)):
             wait = throttle.wait()
             return JsonResponse(
                 {"error": "rate_limited", "error_description": "Too many registrations. Try again later."},
@@ -426,8 +428,19 @@ def handle_claim_grant(request: HttpRequest) -> JsonResponse:
     )
 
 
-def is_registration_assertion_grant(request: HttpRequest) -> bool:
-    return tokens.is_registration_assertion(request.POST.get("assertion") or "")
+def token_endpoint_response(request: HttpRequest, view: View) -> JsonResponse | None:
+    """The token endpoint's answer to an auth.md anonymous-registration request, or None for any other request."""
+    if not registration_enabled():
+        return None
+    grant_type = request.POST.get("grant_type")
+    if grant_type == JWT_BEARER_GRANT_TYPE and tokens.is_registration_assertion(request.POST.get("assertion") or ""):
+        return handle_registration_assertion(request)
+    if grant_type == tokens.CLAIM_GRANT_TYPE:
+        return handle_claim_grant(request)
+    # Agent metadata names this endpoint as the identity endpoint, where a registration has a type and no grant.
+    if grant_type is None and request.POST.get("type") == "anonymous":
+        return handle_anonymous_registration(request, view)
+    return None
 
 
 class AgentClaimPageView(LoginRequiredMixin, View):
