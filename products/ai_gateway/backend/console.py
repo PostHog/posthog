@@ -302,6 +302,15 @@ class AIGatewayOrganizationWalletTool(ConsoleTool):
     subject = "organization"
 
     def page(self, request: HttpRequest) -> Page:
+        if not api.control_plane_enabled(cast(User, request.user)):
+            return Page(
+                blocks=(
+                    Notice(
+                        text="The organization wallet is not turned on for your account. "
+                        "Ask the AI gateway team for access."
+                    ),
+                )
+            )
         organization = self.subject_of(request)
         if organization is None:
             return Page(

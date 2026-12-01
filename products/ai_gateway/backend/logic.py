@@ -36,6 +36,7 @@ from posthog.models.organization import OrganizationMembership
 from posthog.models.scoping import team_scope
 from posthog.models.team import Team
 from posthog.models.user import User
+from posthog.ph_client import feature_enabled_or_false
 from posthog.redis import get_client
 from posthog.storage.team_llm_gateway_policy_cache import update_team_llm_gateway_policy_cache
 
@@ -920,6 +921,19 @@ def team_wallet(team_id: int) -> TeamWallet:
             TeamWalletEntry(when=entry.when, kind=entry.kind, amount=entry.amount, reference=entry.reference)
             for entry in wallet.recent
         ],
+    )
+
+
+# One flag for every AI gateway control plane view in the admin console, so a staff member gets them together.
+CONTROL_PLANE_FLAG = "ai-gateway-control-plane"
+
+
+def control_plane_enabled(user: User) -> bool:
+    return feature_enabled_or_false(
+        CONTROL_PLANE_FLAG,
+        str(user.distinct_id),
+        person_properties={"email": user.email},
+        send_feature_flag_events=False,
     )
 
 

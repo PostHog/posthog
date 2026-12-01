@@ -86,6 +86,11 @@ def team_wallet(team_id: int) -> contracts.TeamWallet:
     return logic.team_wallet(team_id)
 
 
+def control_plane_enabled(user: User) -> bool:
+    """Whether this staff member sees the AI gateway control plane views in the admin console."""
+    return logic.control_plane_enabled(user)
+
+
 def organization_access(org_id: str) -> contracts.OrganizationAccess:
     return logic.organization_access(org_id)
 

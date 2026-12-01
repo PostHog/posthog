@@ -26,6 +26,9 @@ class TestAIGatewayConsole(BaseTest):
         self.user.is_staff = True
         self.user.save()
         self.client.force_login(self.user)
+        control_plane = patch("products.ai_gateway.backend.logic.feature_enabled_or_false", return_value=True)
+        self.control_plane_flag = control_plane.start()
+        self.addCleanup(control_plane.stop)
 
     def test_the_team_page_links_to_the_wallet_tool(self) -> None:
         content = self.client.get(f"/admin/console/teams/{self.team.pk}/").content.decode()
@@ -110,6 +113,15 @@ class TestAIGatewayConsole(BaseTest):
         assert "Open an organization&#x27;s wallet" in content
         assert 'href="/admin/console/"' in content
         assert "Find an organization" in content
+        get_org_spend.assert_not_called()
+
+    def test_the_organization_wallet_is_closed_to_staff_without_the_control_plane_flag(self) -> None:
+        self.control_plane_flag.return_value = False
+        with patch("posthog.llm.gateway_internal_client.get_org_spend") as get_org_spend:
+            content = self.client.get(self._organization_wallet_url()).content.decode()
+
+        assert "not turned on for your account" in content
+        assert self.control_plane_flag.call_args.args[:2] == ("ai-gateway-control-plane", str(self.user.distinct_id))
         get_org_spend.assert_not_called()
 
     def _organization_wallet_url(self) -> str:
