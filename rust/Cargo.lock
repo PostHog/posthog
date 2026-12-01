@@ -9947,9 +9947,9 @@ dependencies = [
 
 [[package]]
 name = "posthog"
-version = "1.9.1"
+version = "1.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b078a3d6c3657c47f714ac0513bb46a3ab07349bb0e62a5c46aeeecf5203093e"
+checksum = "483af2cde17203ca1c0d655fee0d1e4742204f4a7e43351c9885b02f358e09ac"
 dependencies = [
  "backtrace",
  "brotli 9.1.1",
