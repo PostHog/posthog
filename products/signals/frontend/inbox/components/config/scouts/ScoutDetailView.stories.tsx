@@ -10,10 +10,12 @@ import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 import { userLogic } from 'scenes/userLogic'
 
+import { SceneMenuBarSlotProvider } from '~/layout/scenes/components/SceneMenuBarSlotProvider'
 import { mswDecorator } from '~/mocks/browser'
 
 import { mockDailyQuietRuns, mockScoutConfigs, mockScoutRuns } from '../../../__mocks__/scoutConfigs'
 import { inboxSceneLogic } from '../../../inboxSceneLogic'
+import { QuillScoutSceneTitle } from './QuillScoutSceneTitle'
 import { ScoutDetailView } from './ScoutDetailView'
 import { trialFixtureConfig } from './trials/scoutTrialsFixtures'
 import { createScoutTrialsStoryMocks } from './trials/scoutTrialsStoryMocks'
@@ -38,6 +40,8 @@ const meta: Meta<typeof ScoutDetailView> = {
             get: {
                 '/api/projects/:id/signals/scout/configs/': () => [200, mockScoutConfigs],
                 '/api/projects/:id/signals/scout/runs/recent-per-scout/': () => [200, mockScoutRuns(mockScoutConfigs)],
+                '/api/projects/:id/signals/scout/runs/': () => [200, []],
+                '/api/projects/:id/signals/scout/runs/emissions/recent/': () => [200, []],
                 '/api/projects/:id/signals/scout/runs/findings/summary/': () => [200, null],
                 '/api/projects/:id/signals/scout/metadata/current/': () => [200, null],
                 '/api/projects/:id/signals/scout/scratchpad/': () => [200, []],
@@ -52,7 +56,47 @@ type Story = StoryObj<typeof ScoutDetailView>
 
 export const ScoutPage: Story = {}
 
-// A scout that filed nothing: no reports segment, and Runs leads the tabs.
+const longNameScout = {
+    ...mockScoutConfigs[0],
+    id: 'scout-long-name',
+    skill_name: 'signals-scout-checkout-drop-offs-for-annual-enterprise-plans-in-europe',
+    scout_origin: 'custom' as const,
+}
+
+// The page under the new navigation, with the menu bar in the title row. A long custom name at two widths guards the row
+// against overlap: the name truncates before the menus or actions move. The wrapper stands in for the scene container.
+export const ScoutPageNewNavigation: Story = {
+    args: { skillName: longNameScout.skill_name },
+    parameters: {
+        featureFlags: [
+            FEATURE_FLAGS.PRODUCT_AUTONOMY,
+            FEATURE_FLAGS.PHAI_SANDBOX_MODE,
+            FEATURE_FLAGS.TODAY_RAIL_NAV,
+            FEATURE_FLAGS.SCENE_MENU_BAR,
+        ],
+        testOptions: { waitForLoadersToDisappear: false, viewportWidths: ['medium', 'superwide'] },
+    },
+    decorators: [
+        mswDecorator({
+            get: {
+                '/api/projects/:id/signals/scout/configs/': () => [200, [longNameScout]],
+                '/api/projects/:id/signals/scout/runs/recent-per-scout/': () => [200, mockScoutRuns([longNameScout])],
+            },
+        }),
+    ],
+    render: (args) => (
+        <SceneMenuBarSlotProvider>
+            <div className="@container/main-content flex flex-col p-4">
+                <QuillScoutSceneTitle skillName={args.skillName} />
+                <div className="-mx-4 flex flex-col">
+                    <ScoutDetailView {...args} />
+                </div>
+            </div>
+        </SceneMenuBarSlotProvider>
+    ),
+}
+
+// A scout that filed nothing: no reports segment, and the Reports tab leads with its empty state.
 export const ScoutPageNoReports: Story = {
     args: { skillName: mockScoutConfigs[1].skill_name },
 }

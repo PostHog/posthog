@@ -61,6 +61,7 @@ from products.alerts.backend.platform_alert_wording import insight_alert_url
 from products.alerts.backend.platform_chart_detail import CHART_PENDING_KEY, RenderedChart
 from products.alerts.backend.platform_firing_signal import prepare_platform_firing_signals
 from products.alerts.backend.platform_firing_signal_detail import FiringSignalRequest, requested_firing_signals
+from products.alerts.backend.platform_insight_alert import investigated_alert
 from products.alerts.backend.platform_investigation import claim_requested_investigations
 from products.alerts.backend.platform_investigation_detail import SUPPRESSED_BY_AGENT_KEY, requested_investigation
 from products.alerts.backend.platform_source_cycle import (
@@ -729,14 +730,28 @@ class TestPlatformInsightEvaluation(APIBaseTest):
 
     @parameterized.expand(
         [
-            # name, was_firing, paged through, breaks, (incident_actions, sends_messages) or no delivery
-            ("platform_owned", False, None, False, ({}, True)),
-            ("platform_owned_resolve", True, None, False, None),
-            ("paged_firing", False, "hog_function", False, ({"": IncidentAction.TRIGGER}, True)),
-            ("paged_resolve", True, "hog_function", False, ({"": IncidentAction.RESOLVE}, False)),
-            ("paged_firing_that_breaks", True, "hog_function", True, ({}, True)),
-            ("paged_firing_with_no_row", False, "platform", False, ({"": IncidentAction.TRIGGER}, True)),
-            ("paged_resolve_with_no_row", True, "platform", False, ({"": IncidentAction.RESOLVE}, False)),
+            # name, was_firing, paged through, checks after the firing, (incident_actions, sends_messages) or no delivery
+            ("platform_owned", False, None, ("clear",), ({}, True)),
+            ("platform_owned_resolve", True, None, ("clear",), None),
+            ("paged_firing", False, "hog_function", ("clear",), ({"": IncidentAction.TRIGGER}, True)),
+            ("paged_resolve", True, "hog_function", ("clear",), ({"": IncidentAction.RESOLVE}, False)),
+            ("paged_firing_that_breaks", True, "hog_function", ("error",), ({}, True)),
+            (
+                "paged_firing_that_recovers_after_an_error",
+                True,
+                "hog_function",
+                ("unavailable", "clear"),
+                ({"": IncidentAction.RESOLVE}, False),
+            ),
+            (
+                "paged_firing_that_breaks_again_after_an_error",
+                True,
+                "hog_function",
+                ("unavailable", "breach"),
+                ({}, True),
+            ),
+            ("paged_firing_with_no_row", False, "platform", ("clear",), ({"": IncidentAction.TRIGGER}, True)),
+            ("paged_resolve_with_no_row", True, "platform", ("clear",), ({"": IncidentAction.RESOLVE}, False)),
         ]
     )
     def test_only_a_platform_owned_firing_failure_or_incident_edge_asks_for_a_delivery(
@@ -744,7 +759,7 @@ class TestPlatformInsightEvaluation(APIBaseTest):
         _name: str,
         was_firing: bool,
         paged: str | None,
-        breaks: bool,
+        checks: tuple[str, ...],
         delivered: tuple[dict[str, IncidentAction], bool] | None,
     ) -> None:
         alert = self._alert()
@@ -788,12 +803,19 @@ class TestPlatformInsightEvaluation(APIBaseTest):
             with team_scope(self.team.id):
                 platform_testing.set_due_at(configuration.id, CUTOFF - timedelta(minutes=1))
 
-        self._evaluate(
-            configuration,
-            result=AlertExtractionError("bad query shape")
-            if breaks
-            else AlertEvaluationResult(value=50.0, breaches=[] if was_firing else ["above 100"]),
-        )
+        results = {
+            "error": AlertExtractionError("bad query shape"),
+            "unavailable": AlertDataUnavailableError("not enough rows"),
+            "breach": AlertEvaluationResult(value=150.0, breaches=["above 100"]),
+            "clear": AlertEvaluationResult(value=50.0, breaches=[] if was_firing else ["above 100"]),
+        }
+        for index, check in enumerate(checks):
+            if index:
+                with team_scope(self.team.id):
+                    platform_testing.set_due_at(configuration.id, CUTOFF - timedelta(minutes=1))
+            checked, _ = self._evaluate(configuration, result=results[check])
+            assert checked is not None
+            record_outcomes(self.team.id, (checked,), CUTOFF)
 
         expected = (
             [
@@ -1364,14 +1386,20 @@ class TestPlatformInsightEvaluation(APIBaseTest):
             )
             assert investigation.evaluated["value"] == 150.0
             assert investigation.evaluated["triggered_dates"] == ["2026-09-16"]
+            # Deleting the insight row must not delete the investigation, so the claim does not link it.
+            assert investigation.alert_configuration_id is None
         assert len(claims.deliveries) == (1 if not claimed and verdict is None else 0)
 
-    def test_an_alert_insight_keeps_no_row_for_is_investigated_under_its_own_id(self) -> None:
+    @parameterized.expand([("created with no row", False), ("a copy whose row is deleted", True)])
+    def test_an_alert_insight_keeps_no_row_for_is_investigated_under_its_public_id(
+        self, _name: str, row_deleted: bool
+    ) -> None:
         alert = self._alert(detector_config={"type": "zscore", "threshold": 0.95, "window": 30})
         insight = alert.insight
         configuration = self._copy(
             None,
             owner=PlatformAlertOwner.PLATFORM,
+            legacy_configuration_id=alert.id if row_deleted else None,
             created_by_id=self.user.id,
             source_config={
                 "insight_id": insight.id,
@@ -1380,6 +1408,7 @@ class TestPlatformInsightEvaluation(APIBaseTest):
                 "investigation_gates_notifications": True,
             },
         )
+        public_id = alert.id if row_deleted else configuration.id
         alert.delete()
 
         outcome = self._fire(configuration)
@@ -1388,16 +1417,20 @@ class TestPlatformInsightEvaluation(APIBaseTest):
 
         assert outcome.held_delivery is not None
         (start,) = claims.starts
-        assert (start.alert_id, start.user_id) == (str(configuration.id), self.user.id)
+        assert (start.alert_id, start.user_id) == (str(public_id), self.user.id)
         investigation = InsightAlertInvestigation.objects.for_team(self.team.id).get(id=start.investigation_id)
         assert (investigation.alert_configuration_id, investigation.configuration_id) == (None, configuration.id)
-        investigated = load_investigated_alert(self.team.id, configuration.id)
-        assert investigated is not None
-        assert (investigated.id, investigated.insight_id, investigated.investigation_gates_notifications) == (
-            configuration.id,
-            insight.id,
-            True,
-        )
+        # The agent names the alert by its public id, and a metrics run by the id its investigation keeps.
+        for investigated in (
+            load_investigated_alert(self.team.id, public_id),
+            investigated_alert(self.team.id, configuration.id),
+        ):
+            assert investigated is not None
+            assert (investigated.id, investigated.insight_id, investigated.investigation_gates_notifications) == (
+                public_id,
+                insight.id,
+                True,
+            )
 
     def test_a_firing_whose_investigation_cannot_be_decided_still_goes_out(self) -> None:
         _alert, configuration = self._investigated_alert(investigation_gates_notifications=True)
@@ -1427,6 +1460,15 @@ class TestPlatformInsightEvaluation(APIBaseTest):
                 0,
                 "all_firing_alerts",
                 "native",
+            ),
+            (
+                "an agent turned on after the move, which only the copy holds, waits for the agent's verdict",
+                _AGENT_ON,
+                PlatformAlertOwner.PLATFORM,
+                None,
+                0,
+                "all_firing_alerts",
+                "edited_on_the_copy",
             ),
             (
                 "a breakdown check with several firing values, which the agent never takes, signals each one",
@@ -1506,6 +1548,11 @@ class TestPlatformInsightEvaluation(APIBaseTest):
             configuration = self._copy(alert, owner=owner, grouping=grouping.to_stored())
         else:
             configuration = self._copy(alert, owner=owner)
+        if shape == "edited_on_the_copy":
+            # Edits of a moved alert reach only its copy, so its row still has the agent off.
+            AlertConfiguration.objects.filter(id=alert.id).update(
+                owner=owner, investigation_agent_enabled=False, detector_config=None
+            )
         with team_scope(self.team.id):
             if before == "firing":
                 platform_testing.start_firing(configuration.id, team_id=self.team.id, at=CUTOFF - timedelta(hours=1))
