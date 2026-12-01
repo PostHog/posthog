@@ -12,6 +12,7 @@ from posthog.models.integration.github_readiness import GitHubAccessUnavailable,
 from posthog.models.team.extensions import get_or_create_team_extension
 from posthog.models.team.team import Team
 
+from products.replay_vision.backend.facade.api import has_signal_emitting_scanner
 from products.signals.backend.github_optional import ResearchAccessPolicy
 from products.signals.backend.models import SignalReport, SignalScoutConfig, SignalSourceConfig, SignalTeamConfig
 from products.tasks.backend.facade.github_readiness import get_team_github_readiness
@@ -39,6 +40,7 @@ def record_github_disconnect(row: IntegrationRecord) -> None:
         or SignalSourceConfig.objects.filter(team_id__in=environments, enabled=True).exists()
         or SignalScoutConfig.objects.for_team(project.id).filter(enabled=True).exists()
         or SignalReport.objects.filter(team_id__in=environments).exists()
+        or has_signal_emitting_scanner(project.id, include_child_teams=True)
     ):
         return
     config = get_or_create_team_extension(project, SignalTeamConfig)
