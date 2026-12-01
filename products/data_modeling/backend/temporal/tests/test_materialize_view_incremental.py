@@ -1224,18 +1224,52 @@ class TestWindowedMaterialization:
 
         assert interrupted.watermark == 20, "the repeated key must be below the resume start"
 
-    async def test_a_duplicate_after_clean_windows_fails_as_a_strike_without_saved_progress_text(
-        self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag
+    @pytest.mark.parametrize(
+        "unique_key,rows,fail,error_type,expected_error",
+        [
+            pytest.param(
+                ["c"],
+                [(0, 1), (20, 2), (40, 1)],
+                None,
+                DuplicateUniqueKeyError,
+                "Built through 20 so far. The unique key (c) does not identify a single row: one key appears 2 "
+                "times in this run's result. Add the columns that tell those rows apart.",
+                id="duplicate_unique_key",
+            ),
+            pytest.param(
+                ["day"],
+                [(0, 1), (20, 2)],
+                _fails_when_window_holds(20, ClickHouseQueryTimeoutError("Code: 159. Timeout exceeded")),
+                WindowCannotShrinkError,
+                "Built through 0 so far. The window from 20 did not finish even at its smallest size (1), so "
+                "the next run will stop here too. Add a filter on day or simplify the query.",
+                id="window_cannot_shrink",
+            ),
+        ],
+    )
+    async def test_a_non_retryable_failure_after_progress_says_how_far_and_counts_as_a_strike(
+        self,
+        activity_environment,
+        ateam,
+        anode,
+        asaved_query,
+        ajob,
+        bucket_name,
+        adag,
+        unique_key,
+        rows,
+        fail,
+        error_type,
+        expected_error,
     ):
-        await _configure(asaved_query, {**CONFIG, "unique_key": ["c"]})
-        # Integer keys keep the window bounds independent of the clock, so 0 and 20 are written in
-        # clean windows before the window holding 40 repeats the key of 0.
-        source = _WindowedSource([(0, 1), (20, 2), (40, 1)], windows=[], integer_keys=True)
+        await _configure(asaved_query, {**CONFIG, "unique_key": unique_key})
+        # Integer keys keep the window bounds independent of the clock, so the first window is written
+        # cleanly before the window that fails.
+        source = _WindowedSource(rows, windows=[], integer_keys=True, fail=fail)
 
         with _settings(bucket_name):
-            with pytest.raises(DuplicateUniqueKeyError) as raised:
+            with pytest.raises(error_type) as raised:
                 await _run_windowed(activity_environment, ateam, anode, ajob, adag, source, (0, 63))
-            interrupted = await _state(asaved_query)
             with (
                 unittest.mock.patch(
                     "products.data_modeling.backend.temporal.activities.notify_materialization_failure.create_notification"
@@ -1255,9 +1289,9 @@ class TestWindowedMaterialization:
                     ),
                 )
 
-        assert interrupted.watermark == 20, "the build must have saved progress before the repeat"
+        assert str(raised.value) == expected_error
         await database_sync_to_async(ajob.refresh_from_db)()
-        assert ajob.error == str(raised.value)
+        assert ajob.error == expected_error
         failures = await database_sync_to_async(count_leading_failures)(
             asaved_query.id, DataModelingJobEngine.CLICKHOUSE
         )

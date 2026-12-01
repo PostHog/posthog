@@ -125,6 +125,7 @@ from products.data_modeling.backend.temporal.activities.incremental_write import
 )
 from products.data_modeling.backend.temporal.activities.utils import (
     bind_data_modeling_log_context,
+    built_through_error,
     strip_hostname_from_error,
 )
 from products.data_quality.backend.facade import api as data_quality_facade
@@ -1846,6 +1847,14 @@ async def _write_window(
             tracker.close()
 
 
+def _built_through_by(saved_query: DataWarehouseSavedQuery, job_id: str) -> IncrementalKeyValue | None:
+    """The saved key, when ``job_id`` is the job that moved it there."""
+    state = get_incremental_state(saved_query)
+    if state.progress_job_id != job_id:
+        return None
+    return deserialize_watermark(state.watermark, state.watermark_type)
+
+
 def _no_retry_fixes(error: Exception) -> bool:
     # Imported here because the workflow module imports this one.
     from products.data_modeling.backend.temporal.workflows.materialize_view import NON_RETRYABLE_ERRORS
@@ -2006,9 +2015,8 @@ async def _materialize_in_windows(
                 smaller = span.halved()
                 if smaller is None:
                     raise WindowCannotShrinkError(
-                        f"The window {label} did not finish at the smallest window size ({span.size}). "
-                        f"Reduce the rows the query returns for each {key} value, or turn off incremental "
-                        f"materialization for this view."
+                        f"The window from {start} did not finish even at its smallest size ({span.size}), so the "
+                        f"next run will stop here too. Add a filter on {key} or simplify the query."
                     ) from error
                 await logger.awarning(f"Retrying the window {label} with a span of {smaller.size}: {error}")
                 span = smaller
@@ -2247,12 +2255,19 @@ async def materialize_view_activity(inputs: MaterializeViewInputs) -> Materializ
                                 progress=progress,
                             )
                         except Exception as error:
-                            if _no_retry_fixes(error):
-                                # The next run stops at the same error, so the windows this job wrote
-                                # do not make it partly done, and its failure counts toward suspension.
-                                await database_sync_to_async_pool(forget_progress_by)(
-                                    objects.saved_query, str(objects.job.id)
-                                )
+                            if not _no_retry_fixes(error):
+                                raise
+                            # The next run stops at the same error, so the windows this job wrote do not
+                            # make it partly done, and its failure counts toward suspension. The error
+                            # still says how far the build got.
+                            through = _built_through_by(objects.saved_query, str(objects.job.id))
+                            await database_sync_to_async_pool(forget_progress_by)(
+                                objects.saved_query, str(objects.job.id)
+                            )
+                            if through is not None and isinstance(
+                                error, DuplicateUniqueKeyError | WindowCannotShrinkError
+                            ):
+                                raise type(error)(built_through_error(through, str(error))) from error
                             raise
                     elif plan.incremental:
                         row_count, files = await _materialize_incrementally(
