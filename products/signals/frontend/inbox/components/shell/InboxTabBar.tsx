@@ -17,11 +17,13 @@ export function InboxTabBar(): JSX.Element {
     const { activeTab } = useValues(inboxSceneLogic)
 
     const monitoringEnabled = useFeatureFlag('SIGNALS_REPORT_MONITORING')
-    const tabs = INBOX_TAB_KEYS.filter((key) => key !== 'monitoring' || monitoringEnabled).map((key) => ({
-        key,
-        label: INBOX_TAB_LABEL[key],
-        content: <></>,
-    }))
+    const tabs = INBOX_TAB_KEYS.filter((key) => key !== 'settings' && (key !== 'monitoring' || monitoringEnabled)).map(
+        (key) => ({
+            key,
+            label: INBOX_TAB_LABEL[key],
+            content: <></>,
+        })
+    )
 
     return (
         <LemonTabs<InboxTabKey>

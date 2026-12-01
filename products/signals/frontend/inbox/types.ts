@@ -350,7 +350,7 @@ export type InboxTabKey =
     | 'archived'
     | 'config'
 
-/** The page tabs the inbox renders. */
+/** The inbox's page segments. Each one shows as a tab except Settings, which opens from a header button. */
 export const INBOX_TAB_KEYS: InboxTabKey[] = ['reports', 'monitoring', 'scouts', 'sources', 'settings']
 
 export const INBOX_TAB_LABEL: Record<InboxTabKey, string> = {
