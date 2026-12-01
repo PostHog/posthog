@@ -1,3 +1,4 @@
+import sys
 import math
 import logging
 import multiprocessing
@@ -225,6 +226,11 @@ def run_in_processes[T, R](fn: Callable[[T], R], items: Sequence[T]) -> list[R]:
     """
     if django_settings.TEST or len(items) <= 1:
         return [fn(item) for item in items]
+
+    # Dagster puts the code directory on sys.path only while it imports the code location. A spawned
+    # process copies sys.path, so without this it cannot import posthog.
+    if django_settings.BASE_DIR not in sys.path:
+        sys.path.insert(0, django_settings.BASE_DIR)
 
     # One single-worker pool per item, because a process that exits abruptly breaks its whole pool.
     spawn = multiprocessing.get_context("spawn")

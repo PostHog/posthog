@@ -217,7 +217,6 @@
 1 products/warehouse_sources/sources/calendly/settings.py
 1 products/warehouse_sources/sources/campaign_monitor/campaign_monitor.py
 1 products/warehouse_sources/sources/campayn/settings.py
-1 products/warehouse_sources/sources/capsule_crm/capsule_crm.py
 1 products/warehouse_sources/sources/care_quality_commission/care_quality_commission.py
 1 products/warehouse_sources/sources/chatwoot/chatwoot.py
 1 products/warehouse_sources/sources/chatwoot/settings.py

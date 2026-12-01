@@ -76,6 +76,25 @@ export const SchemaEnforcementModeEnumApi = {
     Reject: 'reject',
 } as const
 
+export interface QueryUsageDayApi {
+    /** Day in the project's timezone. */
+    date: string
+    /** Query executions on this day. */
+    count: number
+}
+
+export interface QueryUsageApi {
+    /** Query executions that referenced this definition in the last 30 days, including cached insight views. The window starts at midnight 29 days ago in the project's timezone and includes today. */
+    total: number
+    /**
+     * Query executions in the 30 days before that window, up to the same time of day as now. Null on list responses, and when usage tracking did not cover that whole period.
+     * @nullable
+     */
+    previous_total: number | null
+    /** Query executions per day for the last 30 days, oldest first. The last day is today and is still in progress. */
+    daily: QueryUsageDayApi[]
+}
+
 /**
  * Serializer mixin that handles tags for objects.
  */
@@ -90,7 +109,8 @@ export interface EnterpriseEventDefinitionApi {
     tags?: unknown[]
     /** @nullable */
     readonly created_at: string | null
-    readonly updated_at: string
+    /** @nullable */
+    readonly updated_at: string | null
     readonly updated_by: UserBasicApi
     /** @nullable */
     readonly last_seen_at: string | null
@@ -118,6 +138,8 @@ export interface EnterpriseEventDefinitionApi {
     post_to_slack?: boolean
     default_columns?: string[]
     readonly media_preview_urls: readonly string[]
+    /** How often queries used this definition in the last 30 days. Only computed when the request passes `include=query_usage`, and null when it doesn't or when the counts could not be loaded in time. */
+    readonly query_usage: QueryUsageApi | null
 }
 
 export interface PaginatedEnterpriseEventDefinitionListApi {
@@ -148,7 +170,8 @@ export interface EnterpriseEventDefinitionRequestApi {
     tags?: unknown[]
     /** @nullable */
     readonly created_at: string | null
-    readonly updated_at: string
+    /** @nullable */
+    readonly updated_at: string | null
     readonly updated_by: UserBasicApi
     /** @nullable */
     readonly last_seen_at: string | null
@@ -176,6 +199,8 @@ export interface EnterpriseEventDefinitionRequestApi {
     post_to_slack?: boolean
     default_columns?: string[]
     readonly media_preview_urls: readonly string[]
+    /** How often queries used this definition in the last 30 days. Only computed when the request passes `include=query_usage`, and null when it doesn't or when the counts could not be loaded in time. */
+    readonly query_usage: QueryUsageApi | null
 }
 
 /**
@@ -195,7 +220,8 @@ export interface PatchedEnterpriseEventDefinitionApi {
     tags?: unknown[]
     /** @nullable */
     readonly created_at?: string | null
-    readonly updated_at?: string
+    /** @nullable */
+    readonly updated_at?: string | null
     readonly updated_by?: UserBasicApi
     /** @nullable */
     readonly last_seen_at?: string | null
@@ -223,6 +249,8 @@ export interface PatchedEnterpriseEventDefinitionApi {
     post_to_slack?: boolean
     default_columns?: string[]
     readonly media_preview_urls?: readonly string[]
+    /** How often queries used this definition in the last 30 days. Only computed when the request passes `include=query_usage`, and null when it doesn't or when the counts could not be loaded in time. */
+    readonly query_usage?: QueryUsageApi | null
 }
 
 /**
@@ -251,6 +279,8 @@ export interface EventDefinitionRecordApi {
     readonly last_calculated_at: string
     readonly created_by: UserBasicApi
     post_to_slack?: boolean
+    /** How often queries used this definition in the last 30 days. Only computed when the request passes `include=query_usage`, and null when it doesn't or when the counts could not be loaded in time. */
+    readonly query_usage: QueryUsageApi | null
 }
 
 export interface EventDefinitionBulkUpdateHiddenRequestApi {
@@ -444,6 +474,10 @@ export type EventDefinitionsListParams = {
      */
     fuzzy_search?: boolean
     /**
+     * Extra data to compute for each definition. `query_usage` adds how often queries used the definition in the last 30 days. Pass values as repeated or comma-separated parameters.
+     */
+    include?: EventDefinitionsListIncludeItem[]
+    /**
      * Number of results to return per page.
      * @minimum 1
      */
@@ -482,6 +516,27 @@ export const EventDefinitionsListEventType = {
     Event: 'event',
     EventCustom: 'event_custom',
     EventPosthog: 'event_posthog',
+} as const
+
+export type EventDefinitionsListIncludeItem =
+    (typeof EventDefinitionsListIncludeItem)[keyof typeof EventDefinitionsListIncludeItem]
+
+export const EventDefinitionsListIncludeItem = {
+    QueryUsage: 'query_usage',
+} as const
+
+export type EventDefinitionsRetrieveParams = {
+    /**
+     * Extra data to compute for each definition. `query_usage` adds how often queries used the definition in the last 30 days. Pass values as repeated or comma-separated parameters.
+     */
+    include?: EventDefinitionsRetrieveIncludeItem[]
+}
+
+export type EventDefinitionsRetrieveIncludeItem =
+    (typeof EventDefinitionsRetrieveIncludeItem)[keyof typeof EventDefinitionsRetrieveIncludeItem]
+
+export const EventDefinitionsRetrieveIncludeItem = {
+    QueryUsage: 'query_usage',
 } as const
 
 export type EventDefinitionsByNameRetrieveParams = {

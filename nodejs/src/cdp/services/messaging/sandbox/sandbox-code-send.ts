@@ -32,13 +32,14 @@ export function senderOfCodeSend(
     if (integration.team_id !== teamId) {
         return { kind: 'refused', refusal: 'sandbox_sender_unavailable' }
     }
-    const { cc, bcc, replyTo, from, attachments, thread, category } = send
+    const { cc, bcc, replyTo, from, attachments, thread, headers, category } = send
     if (
         cc?.length ||
         bcc?.length ||
         replyTo?.length ||
         attachments?.length ||
         thread ||
+        headers ||
         from?.email ||
         from?.name ||
         category?.type === 'marketing'
