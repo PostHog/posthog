@@ -5555,9 +5555,10 @@ describe('Cyclotron V2', () => {
 
             async function dequeueBehindProxy(
                 overrides: Record<string, unknown>,
-                queueName = QUEUE
+                queueName = QUEUE,
+                upstream = new URL(DROP_DB_URL)
             ): Promise<{ proxy: PostgresProxy; job: CyclotronV2DequeuedJob }> {
-                const proxy = await PostgresProxy.start(new URL(DROP_DB_URL))
+                const proxy = await PostgresProxy.start(upstream)
                 stops.push(() => proxy.close())
                 const worker = createWorker(queueName, {
                     pool: { dbUrl: proxy.url },
@@ -5570,23 +5571,61 @@ describe('Cyclotron V2', () => {
                 return { proxy, job }
             }
 
-            it.each([
-                ['refuses several retries', (proxy: PostgresProxy) => proxy.failOver(3)],
-                ['answers the write and its retries as a read-only writer', (proxy: PostgresProxy) => proxy.demote(3)],
-            ])(
-                'lands an ack across a writer failover that %s but ends inside the heartbeat limit',
-                async (_case, failOver) => {
-                    const id = await manager.createJob({ teamId: 1, queueName: QUEUE })
-                    const { proxy, job } = await dequeueBehindProxy({ releaseWriteHeartbeatLimitMs: 20_000 })
+            async function roleThatTurnsReadOnly(): Promise<{
+                url: URL
+                readOnly: (on: boolean) => Promise<unknown>
+            }> {
+                const role = `cyclotron_read_only_${process.pid}`
+                await assertPool.query(`DROP ROLE IF EXISTS ${role}`)
+                await assertPool.query(`CREATE ROLE ${role} LOGIN PASSWORD '${role}' IN ROLE posthog`)
+                stops.push(async () => {
+                    await assertPool.query(
+                        'SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = $1',
+                        [role]
+                    )
+                    await assertPool.query(`DROP ROLE ${role}`)
+                })
+                const url = new URL(DROP_DB_URL)
+                url.username = role
+                url.password = role
+                const readOnly = (on: boolean): Promise<unknown> =>
+                    assertPool.query(
+                        `ALTER ROLE ${role} ${on ? 'SET default_transaction_read_only = on' : 'RESET default_transaction_read_only'}`
+                    )
+                return { url, readOnly }
+            }
 
-                    failOver(proxy)
+            const writesJob = (request: string): boolean => request.includes('UPDATE cyclotron_jobs')
 
-                    await expect(job.ack()).resolves.toBeUndefined()
-                    expect((await queryJob(id)).status).toBe('completed')
-                    expect(await janitorResets(id)).toBe(0)
-                },
-                10_000
-            )
+            it('lands an ack across a writer failover that refuses several retries but ends inside the heartbeat limit', async () => {
+                const id = await manager.createJob({ teamId: 1, queueName: QUEUE })
+                const { proxy, job } = await dequeueBehindProxy({ releaseWriteHeartbeatLimitMs: 20_000 })
+
+                proxy.failOver(3)
+
+                await expect(job.ack()).resolves.toBeUndefined()
+                expect((await queryJob(id)).status).toBe('completed')
+                expect(await janitorResets(id)).toBe(0)
+            }, 10_000)
+
+            it('lands an ack on a writer that answers the write and its first retry read-only, then recovers', async () => {
+                const id = await manager.createJob({ teamId: 1, queueName: QUEUE })
+                const { url, readOnly } = await roleThatTurnsReadOnly()
+                const { proxy, job } = await dequeueBehindProxy({ releaseWriteHeartbeatLimitMs: 20_000 }, QUEUE, url)
+                await readOnly(true)
+                await dropIdleClients('worker')
+                void proxy.hold(writesJob).then((write) => {
+                    write.release()
+                    void proxy.hold(writesJob).then(async (firstRetryWrite) => {
+                        await readOnly(false)
+                        firstRetryWrite.release()
+                    })
+                })
+
+                await expect(job.ack()).resolves.toBeUndefined()
+                expect((await queryJob(id)).status).toBe('completed')
+                expect(await janitorResets(id)).toBe(0)
+            }, 10_000)
 
             it('tries a writer that recovers between the last full backoff and the heartbeat limit', async () => {
                 const fullBackoff = jest.spyOn(Math, 'random').mockReturnValue(1)
@@ -5594,11 +5633,10 @@ describe('Cyclotron V2', () => {
                 const id = await manager.createJob({ teamId: 1, queueName: QUEUE })
                 const { proxy, job } = await dequeueBehindProxy({ releaseWriteHeartbeatLimitMs: 4_000 })
 
-                proxy.failOver(Infinity)
-                const recovery = setTimeout(() => proxy.recover(), 3_790)
-                stops.push(() => Promise.resolve(clearTimeout(recovery)))
+                proxy.failOver(5)
 
                 await expect(job.ack()).resolves.toBeUndefined()
+                expect(proxy.refusedConnections).toBe(5)
                 expect((await queryJob(id)).status).toBe('completed')
             }, 10_000)
 
@@ -5609,22 +5647,29 @@ describe('Cyclotron V2', () => {
                 const { proxy, job } = await dequeueBehindProxy({ releaseWriteHeartbeatLimitMs: 1_000 })
 
                 proxy.failOver(Infinity)
-                const stall = setTimeout(() => {
+                let pastTheLimit: jest.SpyInstance | undefined
+                const backoffOutlivesTheLimit = setTimeout(() => {
                     fullBackoff.mockRestore()
                     proxy.recover()
-                    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1_000)
+                    pastTheLimit = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 1_000)
                 }, 400)
-                stops.push(() => Promise.resolve(clearTimeout(stall)))
+                stops.push(() => Promise.resolve(clearTimeout(backoffOutlivesTheLimit)))
 
                 await expect(job.ack()).rejects.toThrow('reached the heartbeat limit before it started')
+                pastTheLimit?.mockRestore()
                 expect((await queryJob(id)).status).toBe('running')
             }, 10_000)
 
             it('rejects a read-only answer without retrying for a team off the allowlist', async () => {
                 const id = await manager.createJob({ teamId: 1, queueName: QUEUE })
-                const { proxy, job } = await dequeueBehindProxy({ releaseWriteRetryUntilLimitTeams: '2' })
-
-                proxy.demote(1)
+                const { url, readOnly } = await roleThatTurnsReadOnly()
+                const { proxy, job } = await dequeueBehindProxy({ releaseWriteRetryUntilLimitTeams: '2' }, QUEUE, url)
+                await readOnly(true)
+                await dropIdleClients('worker')
+                void proxy.hold(writesJob).then(async (write) => {
+                    await readOnly(false)
+                    write.release()
+                })
 
                 await expect(job.ack()).rejects.toMatchObject({ code: '25006' })
                 expect((await queryJob(id)).status).toBe('running')
@@ -5657,7 +5702,6 @@ describe('Cyclotron V2', () => {
                 const [id] = await manager.bulkCreateJobs([{ teamId: 1, queueName: 'email' }])
                 const { proxy, job } = await dequeueBehindProxy({}, 'email')
                 const touchesSlot = (request: string): boolean => request.includes('cyclotron_email_team_seq')
-                const writesJob = (request: string): boolean => request.includes('UPDATE cyclotron_jobs')
                 void proxy.hold(touchesSlot).then((poolReservation) => poolReservation.drop())
                 void proxy.hold(touchesSlot).then((firstRetrySlot) => {
                     firstRetrySlot.release()

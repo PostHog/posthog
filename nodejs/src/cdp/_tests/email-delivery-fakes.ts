@@ -247,18 +247,6 @@ const SSL_REQUEST = 80877103
 const GSS_ENCRYPTION_REQUEST = 80877104
 const ENDS_A_REQUEST = new Set(['S', 'Q', 'X', 'p', 'H', 'c', 'f'])
 
-function readOnlyWriteRejection(): Buffer {
-    const fields = Buffer.from(
-        'SERROR\0VERROR\0C25006\0Mcannot execute UPDATE in a read-only transaction\0\0',
-        'latin1'
-    )
-    const error = Buffer.alloc(5)
-    error.write('E', 0, 'latin1')
-    error.writeInt32BE(4 + fields.length, 1)
-    const failedTransactionReady = Buffer.from([0x5a, 0, 0, 0, 5, 0x45])
-    return Buffer.concat([error, fields, failedTransactionReady])
-}
-
 export class PostgresProxy {
     url = ''
     private readonly waiting: { matches: (request: string) => boolean; caught: (held: HeldQuery) => void }[] = []
@@ -266,7 +254,6 @@ export class PostgresProxy {
     private readonly sockets = new Set<Socket>()
     private readonly server = createTcpServer((client) => this.forward(client))
     private refusalsLeft = 0
-    private readOnlyWritesLeft = 0
     refusedConnections = 0
 
     static async start(upstream: URL): Promise<PostgresProxy> {
@@ -289,10 +276,6 @@ export class PostgresProxy {
         for (const socket of this.sockets) {
             socket.destroy()
         }
-    }
-
-    demote(writes: number): void {
-        this.readOnlyWritesLeft = writes
     }
 
     recover(): void {
@@ -359,11 +342,6 @@ export class PostgresProxy {
                 }
                 const whole = Buffer.concat(request)
                 request = []
-                if (this.readOnlyWritesLeft > 0 && whole.toString('latin1').includes('UPDATE cyclotron_jobs')) {
-                    this.readOnlyWritesLeft--
-                    client.write(readOnlyWriteRejection())
-                    continue
-                }
                 const index = this.waiting.findIndex(({ matches }) => matches(whole.toString('latin1')))
                 if (index === -1) {
                     upstream.write(whole)
