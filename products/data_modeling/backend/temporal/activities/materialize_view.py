@@ -1729,6 +1729,7 @@ async def _write_window(
     key_columns: frozenset[str],
     progress: _AttemptProgress,
     build_tracker: UniqueKeyTracker | None,
+    snapshot: "_SnapshotRunContext | None" = None,
 ) -> None:
     """Write one window. Without a ``target_schema`` the window seeds the table: its first batch
     creates the table and the rest append. Otherwise every batch is upserted.
@@ -1748,6 +1749,9 @@ async def _write_window(
                 continue
             if target_schema is not None:
                 assert_schema_matches(batch, target_schema)
+            if snapshot is not None:
+                assert_snapshot_contract(batch, snapshot.config.unique_key)
+                await snapshot.lock.renew_if_due()
             await asyncio.to_thread(tracker.check, batch)
 
             stats_fields: dict[str, int | float | str | bool] = {}
@@ -1834,6 +1838,7 @@ async def _materialize_in_windows(
     person_property_staging_cleared: bool,
     *,
     progress: _AttemptProgress,
+    snapshot: "_SnapshotRunContext | None" = None,
 ) -> _FullMaterializationResult:
     """Read and write the key range one bounded window at a time.
 
@@ -1928,6 +1933,7 @@ async def _materialize_in_windows(
                         key_columns=key_columns,
                         progress=progress,
                         build_tracker=build_tracker,
+                        snapshot=snapshot,
                     )
             except (ClickHouseQueryTimeoutError, UniqueKeyCapError, TimeoutError) as error:
                 if isinstance(error, UniqueKeyCapError) and build_tracker is not None:
@@ -2228,18 +2234,19 @@ async def materialize_view_activity(inputs: MaterializeViewInputs) -> Materializ
                 person_property_complete_table_read = False
                 windows: _WindowPlan | None = None
                 with _rust_panics_as_errors():
-                    windows = (
-                        None
-                        if snapshot is not None
-                        else await _plan_windows(
-                            objects,
-                            plan,
-                            hogql_query,
-                            logger,
-                            cdp_sink=cdp_sink,
-                            person_property_sink=person_property_sink,
-                            progress=progress,
-                        )
+                    window_plan = (
+                        plan
+                        if snapshot is None
+                        else await _snapshot_window_plan(objects, snapshot, plan, progress=progress)
+                    )
+                    windows = await _plan_windows(
+                        objects,
+                        window_plan,
+                        hogql_query,
+                        logger,
+                        cdp_sink=cdp_sink,
+                        person_property_sink=person_property_sink,
+                        progress=progress,
                     )
                     if windows is not None and windows.resumed_first_build:
                         objects.job.run_mode = DataModelingJob.RunMode.FULL_REFRESH
@@ -2248,7 +2255,7 @@ async def materialize_view_activity(inputs: MaterializeViewInputs) -> Materializ
                     if windows is not None:
                         windowed = await _materialize_in_windows(
                             objects,
-                            plan,
+                            window_plan,
                             windows,
                             hogql_query,
                             table_uri,
@@ -2258,6 +2265,7 @@ async def materialize_view_activity(inputs: MaterializeViewInputs) -> Materializ
                             person_property_sink,
                             person_property_staging_cleared,
                             progress=progress,
+                            snapshot=snapshot,
                         )
                         row_count = windowed.row_count
                         files = windowed.files
@@ -2291,10 +2299,8 @@ async def materialize_view_activity(inputs: MaterializeViewInputs) -> Materializ
                         row_count = full_materialization.row_count
                         files = full_materialization.files
                         person_property_complete_table_read = full_materialization.person_property_complete_table_read
-                        if snapshot is not None:
-                            await _write_snapshot_history(
-                                objects, snapshot, row_count, table_uri, storage_options, logger, progress
-                            )
+                    if snapshot is not None:
+                        await _write_snapshot_history(objects, snapshot, table_uri, storage_options, logger, progress)
             except (Exception, asyncio.CancelledError):
                 # A retry stages from scratch and a terminal failure produces nothing, so whatever
                 # this attempt wrote is only ever waste.
@@ -2419,16 +2425,38 @@ async def _releasing_snapshot_lock(
             await database_sync_to_async_pool(finish_snapshot_run)(objects.saved_query.id, snapshot.run.job_id)
 
 
+async def _snapshot_window_plan(
+    objects: MatviewInputObjects, snapshot: _SnapshotRunContext, plan: WritePlan, *, progress: _AttemptProgress
+) -> WritePlan:
+    """The plan a snapshot's read is split into windows by: windows over the first unique-key column.
+
+    Every run reads the whole query, so a run starts a new read from the first key. Only a retried
+    attempt of the same run resumes, from the largest key its earlier attempts wrote. A read a
+    different run left unfinished is never resumed, since it holds that run's rows."""
+    config = IncrementalConfig(incremental_key=snapshot.config.unique_key[0], unique_key=snapshot.config.unique_key)
+    progress.enter("reading the snapshot's read progress")
+    state = await database_sync_to_async_pool(get_incremental_state)(objects.saved_query)
+    since = deserialize_watermark(state.watermark, state.watermark_type)
+    if state.first_build_in_progress and state.progress_job_id == snapshot.run.job_id and since is not None:
+        return dataclasses.replace(plan, incremental=True, since=since, config=config)
+    return dataclasses.replace(plan, incremental=False, since=None, config=config)
+
+
 async def _write_snapshot_history(
     objects: MatviewInputObjects,
     snapshot: _SnapshotRunContext,
-    row_count: int,
     table_uri: str,
     storage_options: dict[str, str],
     logger: FilteringBoundLogger,
     progress: _AttemptProgress,
 ) -> None:
-    if row_count == 0:
+    # Counted from the table, not from this attempt's reads: an attempt that resumed a windowed read
+    # may read nothing itself while the table holds the rows of the earlier attempts.
+    progress.enter("counting the rows read")
+    rows = await asyncio.to_thread(
+        lambda: deltalake.DeltaTable(table_uri, storage_options=storage_options).to_pyarrow_dataset().count_rows()
+    )
+    if rows == 0:
         raise SnapshotEmptyResultError(
             "The query returned no rows. A snapshot run would mark every recorded row as removed, so it stopped "
             "without changing the history."

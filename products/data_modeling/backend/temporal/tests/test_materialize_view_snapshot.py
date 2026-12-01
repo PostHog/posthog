@@ -1,5 +1,6 @@
 import typing
 import datetime as dt
+from typing import Any
 
 import pytest
 import unittest.mock
@@ -15,7 +16,12 @@ from posthog.sync import database_sync_to_async
 
 from products.data_modeling.backend.facade.contracts import SnapshotDisabledError, SnapshotRunConflictError
 from products.data_modeling.backend.facade.models import DataModelingJob, DataWarehouseSavedQuery
-from products.data_modeling.backend.logic.snapshot import SNAPSHOT_LOCK_TTL, begin_snapshot_run, reset_history_state
+from products.data_modeling.backend.logic.snapshot import (
+    SNAPSHOT_LOCK_TTL,
+    begin_snapshot_run,
+    finish_snapshot_run,
+    reset_history_state,
+)
 from products.data_modeling.backend.temporal.activities.incremental_write import DuplicateUniqueKeyError
 from products.data_modeling.backend.temporal.activities.materialize_view import (
     MaterializeViewInputs,
@@ -33,7 +39,14 @@ from products.data_modeling.backend.temporal.activities.snapshot_write import (
     SnapshotEmptyResultError,
     SnapshotHistoryUnreadableError,
 )
-from products.data_modeling.backend.temporal.tests.test_materialize_view_incremental import _run, _settings
+from products.data_modeling.backend.temporal.tests.test_materialize_view_incremental import (
+    _fails_when_window_holds,
+    _rows,
+    _run,
+    _run_windowed,
+    _settings,
+    _WindowedSource,
+)
 from products.data_modeling.backend.temporal.workflows.materialize_view import (
     MATERIALIZE_VIEW_RETRY_POLICY,
     MATERIALIZE_VIEW_TIMEOUT,
@@ -263,3 +276,141 @@ class TestSnapshotHistoryPublishing:
         )
         assert republished.id == published.id
         assert republished.url_pattern != published.url_pattern
+
+
+WINDOWED_SNAPSHOT = {"strategy": "check", "unique_key": ["day"]}
+WINDOWED_ROWS = [(1, 10), (20, 20), (40, 30)]
+
+
+async def _configure_windowed(asaved_query) -> None:
+    asaved_query.snapshot_config = WINDOWED_SNAPSHOT
+    await database_sync_to_async(asaved_query.save)(update_fields=["snapshot_config"])
+
+
+def _day_versions(history_table_uri: str) -> list[tuple[int, int, bool]]:
+    table = deltalake.DeltaTable(history_table_uri, storage_options=get_aws_storage_options()).to_pyarrow_table()
+    rows = table.sort_by([("day", "ascending"), (VALID_FROM, "ascending")]).to_pylist()
+    return [(row["day"], row["c"], row[VALID_TO] is None) for row in rows]
+
+
+async def _history_uri(asaved_query) -> str:
+    await database_sync_to_async(asaved_query.refresh_from_db)()
+    return asaved_query.snapshot_state["history_table_uri"]
+
+
+async def _windowed_run(activity_environment, ateam, anode, job, adag, rows, windows, **source_kwargs):
+    source = _WindowedSource(rows, windows=windows, integer_keys=True, **source_kwargs)
+    return await _run_windowed(activity_environment, ateam, anode, job, adag, source, (1, 40))
+
+
+async def _interrupted_run(activity_environment, ateam, anode, job, adag) -> None:
+    with pytest.raises(RuntimeError, match="worker restarted"):
+        await _windowed_run(
+            activity_environment,
+            ateam,
+            anode,
+            job,
+            adag,
+            WINDOWED_ROWS,
+            [],
+            fail=_fails_when_window_holds(40, RuntimeError("worker restarted")),
+        )
+
+
+@pytest.mark.usefixtures("minio_client")
+class TestWindowedSnapshotRead:
+    async def test_a_read_too_big_for_one_query_runs_in_windows_and_records_each_key_once(
+        self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag
+    ):
+        await _configure_windowed(asaved_query)
+        second_job = await _new_job(ateam, asaved_query)
+        first_windows: list[Any] = []
+        second_windows: list[Any] = []
+
+        with _settings(bucket_name), _enabled():
+            await _windowed_run(activity_environment, ateam, anode, ajob, adag, WINDOWED_ROWS, first_windows)
+            result = await _windowed_run(
+                activity_environment, ateam, anode, second_job, adag, [(1, 11), (40, 30)], second_windows
+            )
+
+        assert len(first_windows) > 1 and len(second_windows) > 1
+        assert _rows(result.table_uri) == [(1, 11), (40, 30)]
+        assert _day_versions(await _history_uri(asaved_query)) == [
+            (1, 10, False),
+            (1, 11, True),
+            (20, 20, False),
+            (40, 30, True),
+        ]
+
+    async def test_a_run_that_loses_its_lock_between_windows_stops_before_the_history(
+        self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag
+    ):
+        await _configure_windowed(asaved_query)
+        windows: list[Any] = []
+        source = _WindowedSource(WINDOWED_ROWS, windows=windows, integer_keys=True)
+
+        def stolen_after_first_window(*args, **kwargs):
+            reads = source(*args, **kwargs)
+            if len(windows) < 2:
+                return reads
+
+            async def generator():
+                await database_sync_to_async(DataWarehouseSavedQuery.objects.filter(pk=asaved_query.pk).update)(
+                    snapshot_state={"lock_job_id": "another-job", "lock_taken_at": dt.datetime.now(dt.UTC).isoformat()}
+                )
+                async for item in reads:
+                    yield item
+
+            return generator()
+
+        stolen_after_first_window.has_rows = source.has_rows  # type: ignore[attr-defined]
+        stolen_after_first_window.sample_key = source.sample_key  # type: ignore[attr-defined]
+        with (
+            _settings(bucket_name),
+            _enabled(),
+            unittest.mock.patch(f"{MATERIALIZE_VIEW}.SNAPSHOT_LOCK_RENEW_EVERY", 0),
+            pytest.raises(SnapshotRunConflictError),
+        ):
+            await _run_windowed(
+                activity_environment, ateam, anode, ajob, adag, typing.cast(Any, stolen_after_first_window), (1, 40)
+            )
+
+        assert not any(window.since <= 40 and (window.until is None or window.until > 40) for window in windows)
+        await database_sync_to_async(asaved_query.refresh_from_db)()
+        assert "history_table_uri" not in asaved_query.snapshot_state
+
+    async def test_a_retried_attempt_resumes_its_runs_read_and_records_every_key(
+        self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag
+    ):
+        await _configure_windowed(asaved_query)
+        retry: list[Any] = []
+
+        with _settings(bucket_name), _enabled():
+            await _interrupted_run(activity_environment, ateam, anode, ajob, adag)
+            await _windowed_run(activity_environment, ateam, anode, ajob, adag, WINDOWED_ROWS, retry)
+
+        assert retry[0].since > 1
+        assert _day_versions(await _history_uri(asaved_query)) == [(1, 10, True), (20, 20, True), (40, 30, True)]
+
+    async def test_a_new_run_reads_from_the_start_instead_of_resuming_another_runs_read(
+        self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag
+    ):
+        await _configure_windowed(asaved_query)
+        second_job = await _new_job(ateam, asaved_query)
+        fresh: list[Any] = []
+
+        with _settings(bucket_name), _enabled():
+            await _interrupted_run(activity_environment, ateam, anode, ajob, adag)
+            await database_sync_to_async(finish_snapshot_run)(asaved_query.id, str(ajob.id))
+            await _windowed_run(activity_environment, ateam, anode, second_job, adag, WINDOWED_ROWS, fresh)
+
+        assert fresh[0].since == 1
+        assert _day_versions(await _history_uri(asaved_query)) == [(1, 10, True), (20, 20, True), (40, 30, True)]
+
+    async def test_a_null_key_in_a_windowed_read_fails_the_contract(
+        self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag
+    ):
+        await _configure_windowed(asaved_query)
+
+        with _settings(bucket_name), _enabled(), pytest.raises(SnapshotContractError):
+            await _windowed_run(activity_environment, ateam, anode, ajob, adag, [(None, 5), *WINDOWED_ROWS], [])
