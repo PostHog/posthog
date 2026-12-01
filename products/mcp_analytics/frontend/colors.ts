@@ -38,10 +38,7 @@ export function modelColors(theme: ChartTheme, models: string[]): Map<string, st
     return new Map(unique.map((model) => [model, colors.get(model) ?? labShadeColors.get(model)]))
 }
 
-/**
- * Spreads each lab's labels around its main shade, darkest first, in the order given. Labels whose
- * `labOf` is undefined get no color. Pass only the labels a chart shows, so a few series still span the ramp.
- */
+/** Spreads each lab's labels over its shades, darkest first. Pass only the labels a chart shows, so they span the ramp. */
 export function labShades(labels: string[], labOf: (label: string) => AiLab | undefined): Map<string, string> {
     const byLab = new Map<AiLab, string[]>()
     for (const label of new Set(labels)) {

@@ -118,8 +118,7 @@ export function MCPAnalyticsLeaderboardHome(): JSX.Element {
         .size
     const showProtocol = protocolVersionCount > 1 || (loadingFacet('protocolVersion') && protocolVersionCount === 0)
     const shareProps = { bucketKeys, theme, timezone, interval }
-    // The top models keep their own series and each lab's tail shares one, so a lab's shades spread
-    // over the few series the chart shows. A model in a lab's tail takes that tail's shade in the bars.
+    // A model in a lab's tail takes that tail's shade in the bars.
     const modelRowLabels = useMemo(() => {
         const totals = new Map<string, number>()
         for (const row of facets.model) {
