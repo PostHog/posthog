@@ -16,6 +16,7 @@ import {
 } from '~/queries/schema/schema-general'
 import { Experiment, ExperimentIdType } from '~/types'
 
+import { getVariantInterval } from 'products/experiments/frontend/components/MetricsView/shared/utils'
 import { experimentsTimeseriesResultsRetrieve } from 'products/experiments/frontend/generated/api'
 import type {
     ExperimentTimeseriesResultsApi,
@@ -23,7 +24,6 @@ import type {
 } from 'products/experiments/frontend/generated/api.schemas'
 
 import type { ExperimentMetricUnion } from '../../queries/schema/schema-general'
-import { getVariantInterval } from './MetricsView/shared/utils'
 import { getExperimentVariants } from './utils'
 
 export interface ProcessedTimeseriesDataPoint {
