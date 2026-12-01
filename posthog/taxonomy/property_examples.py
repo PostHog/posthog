@@ -88,7 +88,8 @@ class ExampleValuesFieldMixin(serializers.Serializer):
         help_text=(
             "Up to three values recently seen for this event property, in sort order. Only computed on the list when "
             "the request passes `include=example_values`. Null when it doesn't, for other property types, for hidden "
-            "or restricted properties, and when the values could not be loaded in time."
+            "or restricted properties, for users without access to query results, and when the values could not be "
+            "loaded in time."
         )
     )
 

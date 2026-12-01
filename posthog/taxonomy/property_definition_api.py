@@ -1125,6 +1125,11 @@ class PropertyDefinitionViewSet(
         return serializer
 
     def _example_values_by_name(self, definitions: list[PropertyDefinition]) -> dict[str, list[str]] | None:
+        # Session users carry no scopes, so the query:read scope in dangerously_get_required_scopes misses them, and
+        # AccessControlPermission checks only the property_definition resource. A member denied query access
+        # must not read captured values here either. The list still loads, without the examples.
+        if not self.user_access_control.check_access_level_for_resource("query", "viewer"):
+            return None
         # Hidden and restricted properties keep their values out of the list.
         restricted = self._get_restricted_property_names("event")
         names = [

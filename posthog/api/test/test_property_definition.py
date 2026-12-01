@@ -12,9 +12,11 @@ from parameterized import parameterized
 from rest_framework import status
 
 from posthog.clickhouse.client import sync_execute
+from posthog.constants import AvailableFeature
 from posthog.hogql_queries.utils.event_usage import PROPERTY_USAGE_APP_SOURCE
 from posthog.models import ActivityLog, Organization, Team
 from posthog.models.app_metrics2.sql import TRUNCATE_APP_METRICS2_TABLE_SQL
+from posthog.models.organization import OrganizationMembership
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.taxonomy import definition_search
@@ -1425,6 +1427,36 @@ class TestPropertyDefinitionExampleValues(ClickhouseTestMixin, APIBaseTest):
             [],
             None,
         )
+
+    def test_example_values_are_left_out_without_query_access(self) -> None:
+        from products.access_control.backend.facade.testing import create_access_control
+
+        PropertyDefinition.objects.create(team=self.team, name="plan", type=PropertyDefinition.Type.EVENT)
+        sync_execute(
+            "INSERT INTO property_values (team_id, property_type, property_key, property_value, property_count, last_seen) VALUES",
+            [(self.team.pk, "event", "plan", "pro", 1, datetime.now())],
+        )
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save(update_fields=["available_product_features"])
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save(update_fields=["level"])
+        create_access_control(
+            team_id=self.team.pk,
+            resource="query",
+            access_level="none",
+            organization_member_id=self.organization_membership.id,
+        )
+        cache.clear()
+
+        response = self.client.get(
+            f"/api/projects/{self.team.pk}/property_definitions/", {"type": "event", "include": "example_values"}
+        )
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        plan = next(row for row in response.json()["results"] if row["name"] == "plan")
+        assert plan["example_values"] is None
 
     @parameterized.expand(
         [

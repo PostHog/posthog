@@ -5899,7 +5899,7 @@ export interface EnterprisePropertyDefinitionApi {
     /** How often queries used this definition in the last 30 days. Only computed when the request passes `include=query_usage`, and null when it doesn't or when the counts could not be loaded in time. */
     readonly query_usage: QueryUsageApi | null
     /**
-     * Up to three values recently seen for this event property, in sort order. Only computed on the list when the request passes `include=example_values`. Null when it doesn't, for other property types, for hidden or restricted properties, and when the values could not be loaded in time.
+     * Up to three values recently seen for this event property, in sort order. Only computed on the list when the request passes `include=example_values`. Null when it doesn't, for other property types, for hidden or restricted properties, for users without access to query results, and when the values could not be loaded in time.
      * @nullable
      */
     readonly example_values: readonly string[] | null
@@ -5948,7 +5948,7 @@ export interface PatchedEnterprisePropertyDefinitionApi {
     /** How often queries used this definition in the last 30 days. Only computed when the request passes `include=query_usage`, and null when it doesn't or when the counts could not be loaded in time. */
     readonly query_usage?: QueryUsageApi | null
     /**
-     * Up to three values recently seen for this event property, in sort order. Only computed on the list when the request passes `include=example_values`. Null when it doesn't, for other property types, for hidden or restricted properties, and when the values could not be loaded in time.
+     * Up to three values recently seen for this event property, in sort order. Only computed on the list when the request passes `include=example_values`. Null when it doesn't, for other property types, for hidden or restricted properties, for users without access to query results, and when the values could not be loaded in time.
      * @nullable
      */
     readonly example_values?: readonly string[] | null
