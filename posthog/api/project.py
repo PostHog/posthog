@@ -1747,7 +1747,7 @@ class ProjectViewSet(
     @cached_property
     def team(self) -> Team:
         if self.lookup_field not in self.kwargs:
-            raise AttributeError("Not valid for non-detail routes.")
+            raise KeyError(self.lookup_field)
         return self.get_object().passthrough_team
 
     def perform_destroy(self, project: Project):
@@ -2423,9 +2423,7 @@ class RootProjectViewSet(ProjectViewSet):
     def organization_id(self) -> str:
         if self.lookup_field in self.kwargs:
             return str(self._detail_project.organization_id)
-        if self.action == "create":
-            return super().organization_id
-        raise AttributeError("Not valid for non-detail routes.")
+        return super().organization_id
 
 
 class PremiumMultiProjectPermission(BasePermission):
