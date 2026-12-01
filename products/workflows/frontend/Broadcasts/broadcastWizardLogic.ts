@@ -2629,9 +2629,16 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                         lemonToast.success('Broadcast scheduled')
                     }
                 } catch (error: any) {
-                    if (!activated && launchScheduleId && broadcastId) {
-                        // Another tab may have launched first, and this schedule would fire on top of its send.
-                        await deleteSchedule(projectId, broadcastId, launchScheduleId).catch(() => {})
+                    // Only a refused activation proves this launch didn't go live. Another tab launched first, and
+                    // this schedule would fire on top of its send.
+                    if (error instanceof EditedElsewhereError && launchScheduleId && broadcastId) {
+                        try {
+                            await deleteSchedule(projectId, broadcastId, launchScheduleId)
+                        } catch {
+                            lemonToast.error(
+                                "This broadcast was launched from another tab, and the send time picked here couldn't be removed. Check its schedule before it sends."
+                            )
+                        }
                     }
                     if (error instanceof EditedElsewhereError) {
                         captureLaunchFailed(broadcastId, 'edited_elsewhere')
