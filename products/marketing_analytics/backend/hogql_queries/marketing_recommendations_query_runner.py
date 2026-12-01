@@ -1176,7 +1176,7 @@ class MarketingAnalyticsRecommendationsQueryRunner(
             for row in self._select(
                 """
                 SELECT toString(ad_group_id), sum(toFloat(metrics_cost_micros)) / 1000000,
-                    sum(toFloat(metrics_clicks)), sum(toFloat(metrics_conversions))
+                    sum(toFloat(metrics_impressions)), sum(toFloat(metrics_conversions))
                 FROM {table}
                 WHERE toDate(segments_date) >= toDate({date_from}) AND toDate(segments_date) <= toDate({date_to})
                 GROUP BY ad_group_id
@@ -1191,7 +1191,7 @@ class MarketingAnalyticsRecommendationsQueryRunner(
                 ad_group_id=row[1],
                 name=row[2] or row[1],
                 cost=spend[row[1]][0],
-                clicks=spend[row[1]][1],
+                impressions=spend[row[1]][1],
                 google_conversions=spend[row[1]][2],
                 target_cpa=float(row[3]) / 1000000 if row[3] else None,
                 ad_strengths=strengths.get(row[1], ()),

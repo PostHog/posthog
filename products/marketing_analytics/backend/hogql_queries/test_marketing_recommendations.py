@@ -83,8 +83,8 @@ def _term(
 
 
 # Fixtures use small counts, so only the tests of the data floors set them.
-LOW_DATA_SETTINGS = RecommendationSettings(min_campaign_conversions=1, min_clicks=0)
-FLOORS = RecommendationSettings(min_campaign_conversions=15, min_clicks=100)
+LOW_DATA_SETTINGS = RecommendationSettings(min_campaign_conversions=1)
+FLOORS = RecommendationSettings(min_campaign_conversions=15)
 
 
 def _inputs(
@@ -980,12 +980,6 @@ class TestMarketingRecommendations(SimpleTestCase):
             "funnel analysis": (150, "gain", "estimated"),
             "cohort analysis": (300, "gain", "estimated"),
         }
-        floor = replace(LOW_DATA_SETTINGS, min_clicks=61)
-        assert {
-            rec.subject
-            for rec in recommend(_inputs((_campaign(),), terms, settings=floor))
-            if rec.rule == "content_gap"
-        } == set(gaps)
 
     @parameterized.expand(
         [
@@ -1044,17 +1038,6 @@ class TestMarketingRecommendations(SimpleTestCase):
     @parameterized.expand(
         [
             ("variant_of_a_search_that_converts_cheaply", "funnel tracking tool", "Search"),
-            (
-                "variant_of_a_search_under_the_click_floor",
-                "funnel tracking tool",
-                "Search",
-                None,
-                None,
-                "ELIGIBLE",
-                10,
-                1000,
-                11,
-            ),
             ("adds_a_word_that_converts_only_in_another_search", "funnel tracking session", None),
             ("goes_to_the_campaign_of_the_search_it_varies", "llm tracking tool", "Replay"),
             ("one_word_never_converted", "funnel spy", None),
@@ -1106,7 +1089,6 @@ class TestMarketingRecommendations(SimpleTestCase):
         landing_status: str = "ELIGIBLE",
         landing_conversions: float = 10,
         landing_cost: float = 1000,
-        min_clicks: int = 0,
     ) -> None:
         campaigns = (
             _campaign(
@@ -1145,8 +1127,7 @@ class TestMarketingRecommendations(SimpleTestCase):
                 final_urls=("https://example.com/replay", "https://example.com/replay?id=abc", "https://example.com/"),
             ),
         )
-        settings = replace(LOW_DATA_SETTINGS, min_clicks=min_clicks)
-        inputs = replace(_inputs(campaigns, terms, organic, keywords, pages, settings=settings), ads=ads)
+        inputs = replace(_inputs(campaigns, terms, organic, keywords, pages), ads=ads)
 
         gaps = {
             rec.subject: (rec.campaign, rec.identity.customer_id, rec.identity.campaign_id)
@@ -1842,39 +1823,39 @@ class TestMarketingRecommendations(SimpleTestCase):
     @parameterized.expand(
         [
             ("no_ads", (), 200.0, 0.0, {}, {}, ("Add a responsive search ad", 2)),
-            ("one_strong_ad", ("GOOD",), 200.0, 150.0, {}, {}, ("Add a second responsive search ad", 2)),
+            ("one_strong_ad", ("GOOD",), 200.0, 1500.0, {}, {}, ("Add a second responsive search ad", 2)),
             (
                 "one_weak_ad",
                 ("AVERAGE",),
                 200.0,
-                150.0,
+                1500.0,
                 {},
                 {},
                 ("Add a second responsive search ad and improve ad strength", 3),
             ),
-            ("two_weak_ads", ("POOR", "AVERAGE"), 200.0, 150.0, {}, {}, ("Improve ad strength", 2)),
-            ("two_ads_one_strong", ("POOR", "EXCELLENT"), 200.0, 150.0, {}, {}, None),
-            ("two_strong_ads", ("GOOD", "EXCELLENT"), 200.0, 150.0, {}, {}, None),
-            ("two_ads_not_rated_yet", ("PENDING", "PENDING"), 200.0, 150.0, {}, {}, None),
-            ("too_few_clicks_to_test", ("AVERAGE",), 200.0, 90.0, {}, {}, None),
-            ("no_ads_with_few_clicks", (), 200.0, 90.0, {}, {}, ("Add a responsive search ad", 2)),
-            ("under_one_percent_of_spend", (), 9.0, 150.0, {}, {}, None),
-            ("paused_campaign", (), 200.0, 150.0, {"primary_status": "PAUSED"}, {}, None),
-            ("not_search", (), 200.0, 150.0, {"channel_type": "PERFORMANCE_MAX"}, {}, None),
+            ("two_weak_ads", ("POOR", "AVERAGE"), 200.0, 1500.0, {}, {}, ("Improve ad strength", 2)),
+            ("two_ads_one_strong", ("POOR", "EXCELLENT"), 200.0, 1500.0, {}, {}, None),
+            ("two_strong_ads", ("GOOD", "EXCELLENT"), 200.0, 1500.0, {}, {}, None),
+            ("two_ads_not_rated_yet", ("PENDING", "PENDING"), 200.0, 1500.0, {}, {}, None),
+            ("too_few_impressions_to_test", ("AVERAGE",), 200.0, 900.0, {}, {}, None),
+            ("no_ads_with_few_impressions", (), 200.0, 900.0, {}, {}, ("Add a responsive search ad", 2)),
+            ("under_one_percent_of_spend", (), 9.0, 1500.0, {}, {}, None),
+            ("paused_campaign", (), 200.0, 1500.0, {"primary_status": "PAUSED"}, {}, None),
+            ("not_search", (), 200.0, 1500.0, {"channel_type": "PERFORMANCE_MAX"}, {}, None),
             (
                 "strong_ads_with_low_expected_ctr",
                 ("GOOD", "EXCELLENT"),
                 200.0,
-                150.0,
+                1500.0,
                 {},
                 {"below_average_ctr_keywords": ("crm", "crm software")},
                 ("Write headlines for its low-CTR keywords", 2),
             ),
             (
-                "low_ad_relevance_with_too_few_clicks_to_test",
+                "low_ad_relevance_with_too_few_impressions_to_test",
                 ("AVERAGE",),
                 200.0,
-                90.0,
+                900.0,
                 {},
                 {"below_average_relevance_keywords": ("free crm",)},
                 ("Match its ads to its low-relevance keywords", 2),
@@ -1883,7 +1864,7 @@ class TestMarketingRecommendations(SimpleTestCase):
                 "second_ad_and_both_ratings",
                 ("GOOD",),
                 200.0,
-                150.0,
+                1500.0,
                 {},
                 {"below_average_ctr_keywords": ("crm",), "below_average_relevance_keywords": ("free crm",)},
                 (
@@ -1896,7 +1877,7 @@ class TestMarketingRecommendations(SimpleTestCase):
                 "low_expected_ctr_under_one_percent_of_spend",
                 ("GOOD", "GOOD"),
                 9.0,
-                150.0,
+                1500.0,
                 {},
                 {"below_average_ctr_keywords": ("crm",)},
                 None,
@@ -1908,7 +1889,7 @@ class TestMarketingRecommendations(SimpleTestCase):
         _name: str,
         strengths: tuple[str, ...],
         cost: float,
-        clicks: float,
+        impressions: float,
         campaign: dict[str, object],
         ratings: dict[str, tuple[str, ...]],
         expected: tuple[str, int] | None,
@@ -1918,12 +1899,12 @@ class TestMarketingRecommendations(SimpleTestCase):
             ad_group_id="g1",
             name="Pricing",
             cost=cost,
-            clicks=clicks,
+            impressions=impressions,
             ad_strengths=strengths,
             below_average_ctr_keywords=ratings.get("below_average_ctr_keywords", ()),
             below_average_relevance_keywords=ratings.get("below_average_relevance_keywords", ()),
         )
-        inputs = replace(_inputs((_campaign(**campaign),), settings=FLOORS), ad_groups=(ad_group,))
+        inputs = replace(_inputs((_campaign(**campaign),)), ad_groups=(ad_group,))
 
         rows = [rec for rec in recommend(inputs) if rec.rule == "ad_copy"]
 
@@ -1984,7 +1965,7 @@ class TestMarketingRecommendations(SimpleTestCase):
                 ad_group_id="g1",
                 name="Integrations",
                 cost=cost,
-                clicks=0,
+                impressions=0,
                 ad_strengths=("GOOD", "GOOD"),
                 google_conversions=conversions,
                 target_cpa=float(target) if target is not None else None,
@@ -1994,7 +1975,7 @@ class TestMarketingRecommendations(SimpleTestCase):
                 ad_group_id="g2",
                 name="Core",
                 cost=rest_conversions * 100,
-                clicks=0,
+                impressions=0,
                 ad_strengths=("GOOD", "GOOD"),
                 google_conversions=rest_conversions,
             ),

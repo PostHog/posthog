@@ -398,7 +398,7 @@ class AdGroupAds:
     ad_group_id: str
     name: str
     cost: float
-    clicks: float
+    impressions: float
     # Ad strength of each enabled responsive search ad. PENDING while Google has not rated an ad yet.
     ad_strengths: tuple[str, ...]
     below_average_ctr_keywords: tuple[str, ...] = ()
@@ -732,7 +732,6 @@ class _Recommender:
         self.inputs = inputs
         self.per_month = 30 / max(inputs.days, 1)
         self.min_conversions = inputs.settings.min_campaign_conversions
-        self.min_clicks = inputs.settings.min_clicks
         self.brands = brands_from_site_urls(inputs.site_urls)
         # Query rows come back in no fixed order, and the campaign that carries a shared budget's recommendation must not change between runs.
         self.campaigns = {campaign.id: campaign for campaign in sorted(inputs.campaigns, key=lambda c: c.id)}
@@ -914,8 +913,7 @@ class _Recommender:
             actions.append("add a responsive search ad")
             findings.append("It has no enabled responsive search ad.")
             steps.append(Step(text="Add a responsive search ad and save."))
-        # Two ads split the impressions, so a test needs volume before either ad learns anything.
-        elif ad_group.clicks >= self.min_clicks:
+        elif ad_group.impressions * self.per_month >= self.inputs.settings.min_ad_test_monthly_impressions:
             if len(ad_group.ad_strengths) < RESPONSIVE_SEARCH_ADS_TO_TEST:
                 actions.append("add a second responsive search ad")
                 findings.append(

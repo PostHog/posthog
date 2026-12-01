@@ -1020,15 +1020,15 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
                 "ad_group_id": "Int64",
                 "segments_date": "Date",
                 "metrics_cost_micros": "Int64",
-                "metrics_clicks": "Int64",
+                "metrics_impressions": "Int64",
                 "metrics_conversions": "Float64",
             },
-            "ad_group_id,segments_date,metrics_cost_micros,metrics_clicks,metrics_conversions\n"
-            "11,2026-01-15,300000000,200,0\n"
-            "12,2026-01-15,300000000,200,40\n"
-            "13,2026-01-15,300000000,200,0\n"
+            "ad_group_id,segments_date,metrics_cost_micros,metrics_impressions,metrics_conversions\n"
+            "11,2026-01-15,300000000,2000,0\n"
+            "12,2026-01-15,300000000,2000,40\n"
+            "13,2026-01-15,300000000,2000,0\n"
             # Spend after the selected dates does not count.
-            "11,2026-02-05,900000000,500,30\n",
+            "11,2026-02-05,900000000,5000,30\n",
         )
         keyword_columns = {
             "ad_group_id": "Int64",
