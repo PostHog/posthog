@@ -140,7 +140,11 @@ async def test_gpt6_judges_answer_through_the_responses_api(
             return {"output": output}
 
     judge = PreparedJudge(
-        name="judge", prompt_template="{{output}}", choice_scores={"yes": 1.0, "no": 0.0}, model="gpt-6.2-sol"
+        name="judge",
+        prompt_template="{{output}}",
+        choice_scores={"yes": 1.0, "no": 0.0},
+        model="gpt-6.2-sol",
+        max_tokens=300,
     )
     run_metadata = {"agent_model": "claude-test", "trials": 1, "git_sha": "abc123", "git_dirty": False}
     scorer: TracedScorer | judged.JudgedScorer = (
@@ -162,3 +166,4 @@ async def test_gpt6_judges_answer_through_the_responses_api(
     body = json.loads(requests[0].content)
     assert [tool["name"] for tool in body["tools"]] == ["select_choice"]
     assert body["tool_choice"] == "required"
+    assert body["max_output_tokens"] == 300
