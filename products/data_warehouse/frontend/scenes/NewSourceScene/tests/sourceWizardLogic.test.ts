@@ -1,5 +1,6 @@
 import { MOCK_DEFAULT_TEAM, MOCK_DEFAULT_USER } from 'lib/api.mock'
 
+import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 import posthog from 'posthog-js'
 
@@ -425,6 +426,28 @@ describe('sourceWizardLogic', () => {
                 unmount()
             }
         })
+    })
+
+    it.each([
+        ['stays on the catalog when the flag is off', false, 1, null],
+        ['opens the connection form when the flag is on', true, 2, 'GatedSource'],
+    ])('a link to a flag-gated source %s', (_name, flagOn, expectedStep, expectedConnector) => {
+        const infoToast = jest.spyOn(lemonToast, 'info').mockReturnValue(undefined as any)
+        const gatedSource = buildSourceConfig({ name: 'GatedSource', featureFlag: 'dwh_gated_source' })
+        const logic = sourceWizardLogic({ availableSources: { GatedSource: gatedSource } })
+        const unmount = logic.mount()
+
+        try {
+            featureFlagLogic.actions.setFeatureFlags([], { dwh_gated_source: flagOn })
+            router.actions.push('/data-warehouse/new-source?kind=GatedSource')
+
+            expect(logic.values.currentStep).toEqual(expectedStep)
+            expect(logic.values.selectedConnector?.name ?? null).toEqual(expectedConnector)
+            expect(infoToast).toHaveBeenCalledTimes(flagOn ? 0 : 1)
+        } finally {
+            unmount()
+            infoToast.mockRestore()
+        }
     })
 
     it('does not hydrate the same source URL again after the wizard has started', () => {

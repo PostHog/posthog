@@ -5,6 +5,8 @@ import { router, urlToAction } from 'kea-router'
 import posthog from 'posthog-js'
 
 import { lemonToast } from 'lib/lemon-ui/LemonToast'
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import type { FeatureFlagsSet } from 'lib/logic/featureFlagLogic'
 import { isUUIDLike } from 'lib/utils/guards'
 import { Scene } from 'scenes/sceneTypes'
 import { urls } from 'scenes/urls'
@@ -29,6 +31,7 @@ import type {
     WarehouseMigrationItemApi,
 } from 'products/warehouse_sources/frontend/generated/api.schemas'
 
+import { isSourceConnectable } from '../../shared/isSourceConnectable'
 import { availableSourcesLogic } from '../NewSourceScene/availableSourcesLogic'
 import { getErrorsForFields, resolveConnectErrorMessage } from '../NewSourceScene/sourceWizardLogic'
 
@@ -153,6 +156,7 @@ export function prefilledFields(
 export interface sourceConnectSceneLogicValues {
     availableSources: Record<string, SourceConfigResponseApi> | null // availableSourcesLogic
     availableSourcesLoading: boolean // availableSourcesLogic
+    featureFlags: FeatureFlagsSet // featureFlagLogic
     breadcrumbs: Breadcrumb[]
     credentialsForm: Record<string, any>
     credentialsFormAllErrors: Record<string, any>
@@ -176,6 +180,7 @@ export interface sourceConnectSceneLogicValues {
     prefilledFieldRows: PrefilledField[]
     showCredentialsFormErrors: boolean
     sourceConfig: SourceConfigResponseApi | null
+    sourceUnavailable: boolean
     storedCredential: SourceCredentialApi | null
 }
 
@@ -262,6 +267,7 @@ export interface sourceConnectSceneLogicMeta {
             availableSources: Record<string, SourceConfigResponseApi> | null,
             kind: string | null
         ) => SourceConfigResponseApi | null
+        sourceUnavailable: (sourceConfig: SourceConfigResponseApi | null, featureFlags: FeatureFlagsSet) => boolean
         breadcrumbs: (sourceConfig: SourceConfigResponseApi | null) => Breadcrumb[]
     }
 }
@@ -276,7 +282,12 @@ export type sourceConnectSceneLogicType = MakeLogicType<
 export const sourceConnectSceneLogic = kea<sourceConnectSceneLogicType>([
     path(['products', 'dataWarehouse', 'sourceConnectSceneLogic']),
     connect(() => ({
-        values: [availableSourcesLogic, ['availableSources', 'availableSourcesLoading']],
+        values: [
+            availableSourcesLogic,
+            ['availableSources', 'availableSourcesLoading'],
+            featureFlagLogic,
+            ['featureFlags'],
+        ],
     })),
     actions({
         setKind: (kind: string | null) => ({ kind }),
@@ -383,6 +394,13 @@ export const sourceConnectSceneLogic = kea<sourceConnectSceneLogicType>([
                     ) ?? null
                 )
             },
+        ],
+        // This page opens from a link that names the source, so the catalog's "Coming soon" state
+        // never stood between the user and the form.
+        sourceUnavailable: [
+            (s) => [s.sourceConfig, s.featureFlags],
+            (sourceConfig: SourceConfigResponseApi | null, featureFlags: FeatureFlagsSet): boolean =>
+                !!sourceConfig && !isSourceConnectable(sourceConfig, featureFlags),
         ],
         breadcrumbs: [
             (s) => [s.sourceConfig],
@@ -538,10 +556,10 @@ export const sourceConnectSceneLogic = kea<sourceConnectSceneLogicType>([
                 isUUIDLike(migrationId) &&
                 isUUIDLike(itemId)
             if (kindChanged) {
-                posthog.capture(
-                    CONNECT_PAGE_VIEWED,
-                    connectEventProperties(searchParams, values.sourceConfig?.name ?? kind, fromMigration)
-                )
+                posthog.capture(CONNECT_PAGE_VIEWED, {
+                    ...connectEventProperties(searchParams, values.sourceConfig?.name ?? kind, fromMigration),
+                    source_available: values.sourceConfig ? !values.sourceUnavailable : null,
+                })
             }
             if (fromMigration) {
                 actions.loadMigrationPrefill(migrationId, itemId)

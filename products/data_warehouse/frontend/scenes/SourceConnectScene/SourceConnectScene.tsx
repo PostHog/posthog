@@ -26,6 +26,7 @@ export function SourceConnectScene(): JSX.Element {
     const {
         kind,
         sourceConfig,
+        sourceUnavailable,
         storedCredential,
         availableSourcesLoading,
         isCredentialsFormSubmitting,
@@ -55,6 +56,16 @@ export function SourceConnectScene(): JSX.Element {
     }
 
     const sourceLabel = sourceConfig.label ?? sourceConfig.name
+
+    if (sourceUnavailable) {
+        return (
+            <SceneContent>
+                <LemonBanner type="info" action={{ children: 'Browse sources', to: urls.dataWarehouseSourceNew() }}>
+                    {`${sourceLabel} isn't available to connect yet. Select it in the full list and we'll let you know when it launches.`}
+                </LemonBanner>
+            </SceneContent>
+        )
+    }
 
     return (
         <SceneContent>

@@ -62,6 +62,7 @@ import {
     supportsDirectQuery,
 } from '../../shared/components/forms/schemaGroupingUtils'
 import type { WebhookCreateResult } from '../../shared/components/forms/WebhookSetupForm'
+import { isSourceConnectable } from '../../shared/isSourceConnectable'
 import { sourceManagementLogic } from '../../shared/logics/sourceManagementLogic'
 import { clonePayloadPreservingFiles, findUploadedFiles, readJsonFile } from '../../shared/sourceFieldFiles'
 import { destinationStepBlockReason, shouldShowDestinationStep } from './components/destinationStepUtils'
@@ -3069,6 +3070,19 @@ export const sourceWizardLogic = kea<sourceWizardLogicType>([
             }
 
             const source = values.connectors?.find((s) => s?.name?.toLowerCase?.() === kind)
+
+            // A link can name a source that the catalog shows as "Coming soon" for this user.
+            // Its connection form must stay closed, because the catalog is not the only way here.
+            if (source && !isSourceConnectable(source, values.featureFlags)) {
+                posthog.capture('warehouse new source kind unavailable', { kind: source.name })
+                lemonToast.info(
+                    `${source.label ?? source.name} isn't available to connect yet. Select it in the list and we'll let you know when it launches.`
+                )
+                actions.selectConnector(null)
+                actions.setStep(1)
+                router.actions.replace(urls.dataWarehouseSourceNew())
+                return
+            }
 
             if (source) {
                 if (
