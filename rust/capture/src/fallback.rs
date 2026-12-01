@@ -2,7 +2,7 @@
 //! are checked on every boot, so a broken fallback shows up on an ordinary
 //! deploy rather than in the emergency.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -126,16 +126,11 @@ impl Fallback {
         })
     }
 
-    fn producer_configs(
-        &self,
-        configs: &HashMap<ProducerName, ProducerConfig>,
-    ) -> HashMap<ProducerName, ProducerConfig> {
-        let mut configs = configs.clone();
-        if matches!(self, Self::NotApplicable) && configs.remove(&ProducerName::Fallback).is_some()
-        {
-            info!("{FALLBACK_BROKERS_VAR} is ignored outside CAPTURE_MODE=events");
+    fn producers(&self) -> HashSet<ProducerName> {
+        match self {
+            Self::Configured { table, .. } => table.producers(),
+            Self::NotApplicable | Self::NotConfigured => HashSet::new(),
         }
-        configs
     }
 
     async fn check_at_boot(&self, producers: &ProducerRegistry) -> anyhow::Result<()> {
@@ -162,14 +157,23 @@ pub async fn build_kafka_output(
     }
 
     let fallback = Fallback::resolve(config, producer_configs)?;
-    let producer_configs = fallback.producer_configs(producer_configs);
-    for name in primary.producers() {
+    let used: HashSet<ProducerName> = primary
+        .producers()
+        .union(&fallback.producers())
+        .copied()
+        .collect();
+    for name in &used {
         anyhow::ensure!(
-            producer_configs.contains_key(&name),
+            producer_configs.contains_key(name),
             "an output publishes through producer {}, which is not configured",
             name.as_str()
         );
     }
+    let producer_configs: HashMap<ProducerName, ProducerConfig> = producer_configs
+        .iter()
+        .filter(|(name, _)| used.contains(name))
+        .map(|(name, config)| (*name, config.clone()))
+        .collect();
 
     let live_producers = primary.producers();
     let liveness = liveness
@@ -254,7 +258,6 @@ mod tests {
     use super::*;
     use crate::sinks::producer::MockKafkaProducer;
     use rstest::rstest;
-    use std::collections::HashSet;
 
     fn fallback_config(pairs: &[(&str, &str)]) -> FallbackOutputsConfig {
         envconfig::Envconfig::init_from_hashmap(&env(pairs)).unwrap()
