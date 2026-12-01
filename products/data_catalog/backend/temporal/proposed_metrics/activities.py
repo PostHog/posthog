@@ -4,10 +4,10 @@ from temporalio.exceptions import ApplicationError
 
 from posthog.sync import database_sync_to_async
 
-from ...logic.metric_suggestions import suggest_metrics_for_team
+from ...logic.metric_suggestions import SuggestionRun, suggest_metrics_for_team
 from ...logic.proposed_metrics_gate import ComputeListUnavailable, teams_due_for_proposed_metrics
 from ...logic.usage_snapshots import UsageWindow
-from .types import SuggestTeamInput, TeamSuggested
+from .types import SuggestTeamInput
 
 logger = structlog.get_logger(__name__)
 
@@ -23,15 +23,9 @@ async def list_proposed_metrics_teams() -> list[int]:
 
 
 @activity.defn(name="data-catalog-proposed-metrics-suggest-for-team")
-async def suggest_for_team(input: SuggestTeamInput) -> TeamSuggested:
-    result = await suggest_metrics_for_team(
+async def suggest_for_team(input: SuggestTeamInput) -> SuggestionRun:
+    return await suggest_metrics_for_team(
         team_id=input.team_id,
         window=UsageWindow(start=input.window_start, end=input.window_end),
         heartbeat=activity.heartbeat,
-    )
-    return TeamSuggested(
-        skipped=result.skipped,
-        drafted=result.drafted,
-        proposals=result.proposals,
-        draft_failures=result.draft_failures,
     )

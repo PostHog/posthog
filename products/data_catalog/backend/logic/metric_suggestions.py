@@ -7,7 +7,6 @@ every region. It shares no step with the usage scan.
 import asyncio
 import dataclasses
 from collections.abc import Callable, Iterable, Mapping
-from datetime import timedelta
 
 from django.db import connection, transaction
 
@@ -40,10 +39,6 @@ from .usage_uncovered import (
 )
 
 logger = structlog.get_logger(__name__)
-
-PROPOSED_METRICS_WORKFLOW_NAME = "data-catalog-proposed-metrics"
-# The weekly run ends long before the next one. A run for one team finishes far inside this limit.
-PROPOSED_METRICS_EXECUTION_TIMEOUT = timedelta(days=6)
 
 _PROPOSAL_ADAPTER = TypeAdapter(ProposedMetric)
 
@@ -121,11 +116,12 @@ def store_suggestions(
             update_fields=["noise", "name", "description", "definition", "merge_key", "draft_model"],
         )
         rows.filter(proposal__isnull=False).update(proposal=None)
-        for proposal in proposals:
-            # The first measure of a proposal ranks highest of its measures, so its row holds the proposal.
-            rows.filter(fingerprint_digest=proposal.fingerprint_digests[0]).update(
-                proposal=_PROPOSAL_ADAPTER.dump_python(proposal, mode="json")
-            )
+        # The first measure of a proposal ranks highest of its measures, so its row holds the proposal.
+        leads = {proposal.fingerprint_digests[0]: proposal for proposal in proposals}
+        lead_rows = list(rows.filter(fingerprint_digest__in=list(leads)))
+        for row in lead_rows:
+            row.proposal = _PROPOSAL_ADAPTER.dump_python(leads[row.fingerprint_digest], mode="json")
+        rows.bulk_update(lead_rows, ["proposal"])
 
 
 def suggested_metrics(team_id: int) -> list[ProposedMetric]:
@@ -136,7 +132,7 @@ def suggested_metrics(team_id: int) -> list[ProposedMetric]:
     return sorted((_PROPOSAL_ADAPTER.validate_python(payload) for payload in payloads), key=proposal_rank)
 
 
-def _fold_agents(
+def _fold_query_log_agents(
     folder: MeasureFolder, team: Team, window: UsageWindow, team_ids: tuple[int, ...]
 ) -> list[UncoveredGroup]:
     for run in fetch_agent_runs(
@@ -172,7 +168,9 @@ async def suggest_metrics_for_team(
     team = await database_sync_to_async(Team.objects.get, thread_sensitive=False)(id=team_id)
     team_ids = await database_sync_to_async(environment_team_ids, thread_sensitive=False)(team)
     folder = await fold_human_shapes(team=team, window=window, heartbeat=heartbeat, team_ids=team_ids)
-    groups = await database_sync_to_async(_fold_agents, thread_sensitive=False)(folder, team, window, team_ids)
+    groups = await database_sync_to_async(_fold_query_log_agents, thread_sensitive=False)(
+        folder, team, window, team_ids
+    )
     heartbeat()
 
     candidates = draft_candidates(groups)

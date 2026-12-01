@@ -6,9 +6,12 @@ from temporalio.exceptions import ActivityError
 from posthog.temporal.common.base import PostHogWorkflow
 
 with workflow.unsafe.imports_passed_through():
-    from ...logic.metric_suggestions import PROPOSED_METRICS_WORKFLOW_NAME
     from .activities import list_proposed_metrics_teams, suggest_for_team
     from .types import ProposedMetricsInput, SuggestTeamInput
+
+PROPOSED_METRICS_WORKFLOW_NAME = "data-catalog-proposed-metrics"
+# The weekly run ends long before the next one. A run for one team finishes far inside this limit.
+PROPOSED_METRICS_EXECUTION_TIMEOUT = timedelta(days=6)
 
 _LIST_TIMEOUT = timedelta(minutes=5)
 # A database error gets another try. A compute list that cannot be read fails the run at once.
