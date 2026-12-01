@@ -21,11 +21,19 @@ gh actions-lock --verify .github/workflows/<workflow>.yml
 
 Commit the workflow and the generated lockfile together.
 
-Keep the rule-specific `nosemgrep` annotation on each locked tag reference.
+Keep the rule-specific `nosemgrep` annotation on each locked tag or branch-name reference.
 Semgrep's mutable-action-tag rule does not read `actions.lock`.
+A full-commit reference needs no annotation.
+
+At the pinned `gh-actions-lock` version (`v0.4.0`), regenerating a workflow rewrites a full-commit reference to the branch name whenever that commit is the tip of a branch in the action's repository, on every run and with or without a trailing comment.
+The tool keys the lock entry by that branch name and records the exact commit, and `--verify` passes.
+Because the runner enforces the lockfile on onboarded workflows, the recorded commit is what runs regardless of later pushes to that branch.
+Add or keep the rule-specific `nosemgrep` annotation above that reference while the workflow names a branch.
+Once that branch has a later commit, change the workflow's reference back to the locked 40-character commit SHA, drop the `nosemgrep` annotation, and regenerate and verify the workflow so the tool keeps the commit in place.
 
 Review the generated diff:
 
+- Read the workflow's `uses:` lines as well as the lockfile diff, so you catch any ref rewrite by `gh actions-lock` and add the needed `nosemgrep` annotation.
 - Confirm that changed commits match the intended dependency update, and investigate changed repository or owner IDs.
 - Confirm that the run onboarded no other workflow and rewrote no shared action.
 
