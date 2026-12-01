@@ -4,6 +4,8 @@ from typing import Any, Literal, cast
 from posthog.test.base import BaseTest
 from unittest.mock import Mock, patch
 
+from django.test import SimpleTestCase
+
 from parameterized import param, parameterized
 
 from posthog.schema import HogQLQuery, HogQLQueryModifiers, PersonsOnEventsMode
@@ -904,6 +906,20 @@ class TestDeniedTableError(BaseTest):
             database.get_table("system.nonexistent_table")
 
         assert "Unknown table" in str(cm.exception)
+
+
+class TestDeniedTableName(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("scoped_posthog_table", {"tracing"}, "posthog.trace_attributes"),
+            ("root_product_table", {"logs"}, "logs"),
+            ("product_without_a_root_table", {"metrics"}, "posthog.metrics"),
+        ]
+    )
+    def test_names_a_table_for_every_gated_resource(self, _name: str, scopes: set[str], expected: str) -> None:
+        from posthog.hogql.database.database import denied_table_name
+
+        assert denied_table_name(scopes) == expected
 
 
 class TestAccessControlIntegration(BaseTest):

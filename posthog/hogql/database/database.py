@@ -1121,6 +1121,18 @@ def denied_posthog_table_scopes(
     return scopes
 
 
+def denied_table_name(scopes: Collection[str]) -> str:
+    """A table to name in the access error for a read denied on these resources."""
+    names = sorted(name for name, scope in access_controlled_posthog_tables().items() if scope in scopes)
+    if names:
+        return names[0]
+    # The root product tables carry no access scope, so name one of the product's own tables instead.
+    for resource in sorted(scopes):
+        if resource in PRODUCT_RESOURCE_TABLES:
+            return PRODUCT_RESOURCE_TABLES[resource][0]
+    return min(scopes)
+
+
 @cache
 def _system_table_required_features() -> Mapping[str, str]:
     """Table name -> required AvailableFeature for system tables behind a billing entitlement.

@@ -146,6 +146,7 @@ from posthog.hogql.database.database import (
     access_controlled_posthog_tables,
     current_credential_denied_scopes,
     denied_posthog_table_scopes,
+    denied_table_name,
     read_posthog_table_scopes,
     readable_product_resources,
     record_read_scopes,
@@ -3076,9 +3077,7 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
             # The leader's entry exists but this follower may not read what it was computed from.
             QUERY_SINGLE_FLIGHT_COUNTER.labels(action="follower_denied_cached_read").inc()
             denied = self._cached_read_denied_scopes
-            raise TableAccessDeniedError(
-                min(name for name, scope in access_controlled_posthog_tables().items() if scope in denied)
-            )
+            raise TableAccessDeniedError(denied_table_name(denied))
         # The leader failed in a way that cannot be shared, died, held its lock past the limit, or its entry is gone.
         QUERY_SINGLE_FLIGHT_COUNTER.labels(action=f"follower_unresolved_{wait.outcome}").inc()
         raise QueryRanConcurrently()
