@@ -43,6 +43,7 @@ from hogli_commands.tasks._shared import (
     routes_product,
     token_refresh_reason,
     token_step,
+    writable_token,
     write_env,
 )
 
@@ -172,6 +173,11 @@ def _validate_products(_context: click.Context, _param: click.Parameter, value: 
 )
 @click.option("--refresh-token", is_flag=True, help="Mint a new dev token.")
 @click.option(
+    "--token-stdin",
+    is_flag=True,
+    help="Read a live gateway dev token from stdin instead of checking or minting one.",
+)
+@click.option(
     "--funnel-host",
     callback=_validate_funnel_host,
     help="Funnel host on another machine.",
@@ -194,11 +200,15 @@ def tasks_setup(
     force: bool,
     non_interactive: bool,
     refresh_token: bool,
+    token_stdin: bool,
     funnel_host: str | None,
     products: str | None,
     verbose: bool,
     as_json: bool,
 ) -> None:
+    if token_stdin and refresh_token:
+        raise click.UsageError("--token-stdin and --refresh-token cannot be used together.")
+    supplied_token = _read_supplied_token() if token_stdin else None
     root = Path(REPO_ROOT)
     texts = read_env(root)
     unattended = non_interactive or as_json
@@ -211,6 +221,7 @@ def tasks_setup(
         unattended,
         products=products,
         op_ready=shutil.which("op") is not None and (dry_run or _op_has_account()),
+        supplied_token=supplied_token,
     )
     if not as_json:
         _print_plan(plan, verbose=verbose)
@@ -245,6 +256,15 @@ def _terminal() -> bool:
     return sys.stdin.isatty()
 
 
+def _read_supplied_token() -> str:
+    if _terminal():
+        raise click.UsageError("--token-stdin reads a piped token. Pipe it in, so it is not typed into the terminal.")
+    token = sys.stdin.readline().strip()
+    if not writable_token(token):
+        raise click.UsageError("--token-stdin expects a phe_ gateway dev token on stdin.")
+    return token
+
+
 def build_plan(
     texts: Mapping[str, str],
     example: str,
@@ -252,6 +272,7 @@ def build_plan(
     funnel_host: str | None,
     refresh_token: bool,
     non_interactive: bool,
+    supplied_token: str | None = None,
     products: str | None = None,
     op_ready: bool = True,
 ) -> Plan:
@@ -263,7 +284,7 @@ def build_plan(
     desired.update(_modal_desired(current, remaining, op_ready))
     desired["SANDBOX_AI_GATEWAY_URL"] = Desired(GATEWAY_URL, "AI gateway")
     desired["SANDBOX_AI_GATEWAY_PRODUCTS"] = _products_desired(current["SANDBOX_AI_GATEWAY_PRODUCTS"], products)
-    token = _token_desired(current[TOKEN_KEY], refresh_token, non_interactive, remaining)
+    token = _token_desired(current[TOKEN_KEY], refresh_token, non_interactive, remaining, supplied_token)
     if token is not None:
         desired[TOKEN_KEY] = token
 
@@ -446,15 +467,21 @@ def _new_jwt_key() -> str:
 
 
 def _token_desired(
-    current: str | None, refresh_token: bool, non_interactive: bool, remaining: dict[str, str]
+    current: str | None,
+    refresh_token: bool,
+    non_interactive: bool,
+    remaining: dict[str, str],
+    supplied: str | None,
 ) -> Desired | None:
+    replaceable = not current or current.startswith("phe_")
+    if supplied is not None:
+        return Desired(supplied, "dev token supplied on stdin", overwrite_ok=replaceable)
     problem = token_refresh_reason(current, refresh_token)
     if problem is None:
         return Desired(current, "live")
     if non_interactive:
         remaining["token"] = token_step(problem)
         return Desired(current, f"needs refresh: {problem}") if current is not None else None
-    replaceable = not current or current.startswith("phe_")
     return Desired(None, f"mint in browser: {problem}", overwrite_ok=replaceable)
 
 

@@ -94,6 +94,7 @@ from .coder import (
     port_forward_replace,
     print_setup_summary,
     region_from_workspace_name,
+    remote_hogli,
     restart_workspace,
     run_in_workspace,
     run_with_capacity_fallback,
@@ -2890,7 +2891,4 @@ def devbox_cleanup_disk(workspace: str | None, dry_run: bool, yes: bool, area: t
     # Put the flox tools on PATH without `flox activate`: its hook writes files and fails on a full disk,
     # and it trims flox logs even on a dry run. `hogli` is not on the devbox PATH, so run the checkout's copy.
     # doctor:disk prompts, so it needs a terminal.
-    remote_command = 'cd ~/posthog && for bin in .flox/run/*/bin; do PATH="$PWD/$bin:$PATH"; done && ' + shlex.join(
-        ["./bin/hogli", *doctor_args]
-    )
-    exec_replace(name, ["bash", "-lc", remote_command], tty=True)
+    exec_replace(name, remote_hogli(doctor_args), tty=True)

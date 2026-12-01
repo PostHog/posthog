@@ -144,9 +144,13 @@ def mint_token(remaining: dict[str, str]) -> str | None:
         remaining["token"] = token_step(error.message)
         return None
     token = str(minted["token"])
-    if not token.startswith("phe_") or not env_file.is_safe_value(token):
+    if not writable_token(token):
         raise click.ClickException("Gateway returned an unusable token")
     return token
+
+
+def writable_token(token: str) -> bool:
+    return token.startswith("phe_") and env_file.is_safe_value(token)
 
 
 def write_env(
