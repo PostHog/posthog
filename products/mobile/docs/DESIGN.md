@@ -92,7 +92,7 @@ Its 16pt input has an explicit 20pt line height, centered vertically without And
 
 - **Box sizing.** The prototype's `div`s use CSS `content-box`, so a `height` or `min-height`
   excludes padding and border. React Native is always border-box. Where the two differ, the code
-  uses the rendered size and says so in a comment: inbox rows render 71pt (44pt content), icon
+  uses the rendered size and says so in a comment: icon
   tiles 40pt, the bottom nav pill 64pt, the Chat button 56pt, the Back chip and Prev/Next pill
   46pt, the action pill 54pt, the hand-off agent row 78pt,
   @-mention rows 56pt, the mention popover 274pt max, and the nav menu 75% of the width plus 22pt.
@@ -232,6 +232,7 @@ In Live filters, dragging down from an editor returns to the filter list with th
   It finishes its current hop when refreshing ends and stays still with reduced motion enabled.
 - **Inbox**: rows (source · `#123` PR tag when the report has a PR, green when open, purple when merged, gray otherwise · time),
   pull to refresh, floating nav pill (Home, Inbox selected, Chats, Views) and the Chat button.
+  Titles show up to two lines on phones and three in the split-pane list. The Detailed inbox view adds up to three lines of the report's `summary_lead` between the title and the meta line, and screen readers read it after the title.
   The Inbox slot has an 8pt blue dot while the loaded list has an unread report.
   The native rail uses a light or dark icon image with the same 8pt dot and a clear gap around it.
   The dot fits inside the 24pt icon, so the system does not set its size as a tab badge.
@@ -300,8 +301,8 @@ In Live filters, dragging down from an editor returns to the filter list with th
 - **Sign-in**: the logo, form and account link are vertically centered above the legal footer. Privacy policy and Terms sit at the bottom safe area. The page scrolls when the form needs more room, including with the keyboard open.
 - **Settings**: minimal, built from the same tokens. The large title scrolls with the content.
   A centered title fades into the navigation row as the large title scrolls out, using the shared page-title pattern.
-  Groups run Start page, Project, Notifications, Appearance, Demo (dev builds), App, Account, Environment (internal builds), Legal, then Sign out.
-  Start page, Project and Appearance use the same radio rows (`SettingsRadioRow`).
+  Groups run Start page, Inbox view, Project, Notifications, Appearance, Demo (dev builds), App, Account, Environment (internal builds), Legal, then Sign out.
+  Start page, Inbox view, Project and Appearance use the same radio rows (`SettingsRadioRow`).
   The project list puts the current project and its organization first, with the other projects alphabetical
   within each organization. It initially shows five projects in total. See more expands the full list,
   and See less collapses it again. Organization labels stay visible for accounts with multiple organizations.
@@ -309,6 +310,7 @@ In Live filters, dragging down from an editor returns to the filter list with th
   Start page picks the tab the app opens on (Home, Inbox, Chats or Views) and is saved on the device (`defaultPageStore`).
   Sign in also lands there, and so do Back on Settings or a view and closing the chat when there is no screen to go back to.
   Until the person picks one, the app opens Home.
+  Inbox view is Compact (the default) or Detailed, saved on the device (`inboxViewStore`).
   A start page that an earlier version saved as Inbox or Web analytics goes back to no choice once, and sends `mobile_default_page_migrated` (`from`, `to`),
   because that version saved Inbox on its own for every organization that approved AI.
   A saved Views stays: that version also saved Views on its own for organizations without AI approval, but most saved Views values were chosen in Settings.
