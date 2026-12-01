@@ -16,6 +16,8 @@ describe('scrubUrlForLogs', () => {
         ['slash_in_password', 'postgres://u:ab/cd@example.com/db', 'postgres://example.com/db'],
         ['question_mark_in_password', 'redis://:pa?ss@example.com', 'redis://example.com'],
         ['hash_in_password', 'redis://:pa#ss@example.com/0', 'redis://example.com/0'],
+        ['empty_port_before_delimiter', 'redis://:?fake@example.com/0', 'redis://example.com/0'],
+        ['file_path_at_kept', 'file:///build@cache/report.log', 'file:///build@cache/report.log'],
         ['tab_in_scheme_user_info', 'ht\ttps://user:pw@example.com/a', 'https://example.com/a'],
         ['mailto_kept', 'mailto:someone@example.com', 'mailto:someone@example.com'],
         ['fragment_dropped', 'https://example.com/a?b=1#access_token=abc', 'https://example.com/a?b=1'],

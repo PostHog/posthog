@@ -44,7 +44,8 @@ The ratchet fails when a file has more findings than its baseline count, and als
 
 A ratchet rule that has to reach `nodejs/` or `rust/`, which the devex passes do not scan, goes in `.semgrep/rules/ratchet/` instead.
 Put the rule at `<rule>.yaml`, its fixture next to it, and its baseline at `baselines/<rule>.txt`.
-The `semgrep-ratchet` job runs every rule in that folder over the whole tree, so a new rule needs no workflow change, as long as the `ratchet` paths filter in `ci-security.yaml` covers its `paths.include`.
+The `semgrep-ratchet` job runs every rule in that folder over the whole tree.
+Add the rule's `paths.include` to the `ratchet` paths filter in `ci-security.yaml` in the same PR, or a PR that changes only those files skips the job.
 
 | Rule                      | Guards                                                                                      |
 | ------------------------- | ------------------------------------------------------------------------------------------- |

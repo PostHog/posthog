@@ -43,6 +43,11 @@ function scrubbedLocal(url: string) {
     logger.info('fetching', { url: scrubbedUrl })
 }
 
+function unsafeLocal(unsafeUrl: string) {
+    // ruleid: log-url-not-scrubbed-ts
+    logger.info('fetching', unsafeUrl)
+}
+
 function resultLogs(result: any, invocation: any) {
     // ruleid: log-url-not-scrubbed-ts
     result.logs.push({ level: 'info', message: `Fetched ${invocation.state.fetchUrl}` })

@@ -36,7 +36,7 @@ const CREDENTIAL_NAME_SUFFIX = /[_.-](?:secret|token|password|passwd|signature|c
 
 const SCHEME = /^[\x00-\x20]*([A-Za-z][A-Za-z0-9+.-]*):/
 const SCHEME_RELATIVE = /^[\x00-\x20]*(?:[A-Za-z][A-Za-z0-9+.-]*:)?\/\//
-const SPECIAL_SCHEMES = new Set(['http', 'https', 'ws', 'wss', 'ftp', 'file'])
+const SPECIAL_SCHEMES = new Set(['http', 'https', 'ws', 'wss', 'ftp'])
 
 const START = String.raw`(?:(?<=%[0-9A-Fa-f]{2})|\b)`
 const UNDERSCORE = String.raw`(?:_|%5[Ff])`
@@ -89,7 +89,8 @@ const hasInvalidPort = (authority: string): boolean => {
     const port = authority.startsWith('[')
         ? authority.slice(authority.indexOf(']') + 1).replace(/^:/, '')
         : authority.slice(authority.indexOf(':') + 1)
-    return authority.includes(':') && !/^\d*$/.test(port)
+    const host = authority.startsWith('[') ? authority : authority.slice(0, authority.indexOf(':'))
+    return authority.includes(':') && (host === '' || !/^\d*$/.test(port))
 }
 
 const stripUserInfo = (text: string): string => {

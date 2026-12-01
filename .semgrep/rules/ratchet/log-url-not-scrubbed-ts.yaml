@@ -29,7 +29,7 @@ rules:
                       - pattern: $NAME
                 - metavariable-regex:
                       metavariable: $NAME
-                      regex: (?i)^(?!\w*(scrubbed|loggable|safe|redacted))\w*(url|uri|href)$
+                      regex: (?i)^(?!(scrubbed|loggable|safe|redacted))\w*(url|uri|href)$
           - pattern: $OBJ['$current_url']
           - pattern: $OBJ?.['$current_url']
       pattern-propagators:
