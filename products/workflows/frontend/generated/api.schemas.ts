@@ -456,6 +456,17 @@ export const MessageChannelEnumApi = {
 } as const
 
 /**
+ * * `human` - Human
+ * * `service_account` - Service account
+ */
+export type UserTypeEnumApi = (typeof UserTypeEnumApi)[keyof typeof UserTypeEnumApi]
+
+export const UserTypeEnumApi = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
+
+/**
  * * `engineering` - Engineering
  * * `data` - Data
  * * `product` - Product Management
@@ -499,6 +510,11 @@ export interface UserBasicApi {
      * @nullable
      */
     distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */
@@ -3230,7 +3246,7 @@ export interface CustomerioCampaignApi {
 
 export interface CustomerioSenderIdentityApi {
     /** The sender identity's id, which templates name in `from_identity_id`. */
-    id: string
+    id: string | number
     /** The address the sender sends from. */
     email: string
     /** The sender's display name. */
@@ -3238,11 +3254,8 @@ export interface CustomerioSenderIdentityApi {
 }
 
 export interface CustomerioSegmentApi {
-    /**
-     * The segment's id.
-     * @maxLength 200
-     */
-    id: string
+    /** The segment's id. */
+    id: string | number
     /** The segment's name. */
     name: string
     /** The segment's type: `dynamic`, or `static` for a hand-made list. */
