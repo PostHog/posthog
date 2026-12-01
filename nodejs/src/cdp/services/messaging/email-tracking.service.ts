@@ -24,6 +24,7 @@ import { isClickTrackingEnabled } from '../hogflows/hogflow-sensitivity'
 import { HogFunctionManagerService } from '../managers/hog-function-manager.service'
 import { TeamWorkflowsConfigService } from '../managers/team-workflows-config.service'
 import { HogFunctionMonitoringService } from '../monitoring/hog-function-monitoring.service'
+import { countRepeatSends } from './email-repeat-sends'
 import { EmailStatusService } from './email-status.service'
 import { EmailSuppressionService } from './email-suppression.service'
 import { escapeHtml } from './helpers/escape-html'
@@ -696,10 +697,13 @@ export class EmailTrackingService {
                 complainedRecipients,
                 deliveredRecipients,
                 emailStatusUpdates,
+                sentMessages,
             } = await this.sesWebhookHandler.handleWebhook({ body: envelope, verifySignature: false })
             if (status !== 200) {
                 return { outcome: 'rejected', status, body }
             }
+
+            await countRepeatSends(this.engagementRedis, sentMessages ?? [])
 
             for (const metric of metrics || []) {
                 await this.trackMetric({

@@ -1303,6 +1303,67 @@ describe('EmailTrackingService', () => {
                 expect(mockProducerObserver.getProducedKafkaMessagesForTopic(KAFKA_LOG_ENTRIES)).toHaveLength(0)
             })
 
+            it('counts a second provider message under the same message id once, and only within its team', async () => {
+                const repeats = async (): Promise<number> =>
+                    (await register.getSingleMetric('email_tracking_repeat_sends_total')!.get()).values.find(
+                        (v) => v.labels.outcome === 'repeat'
+                    )?.value ?? 0
+                const messageTag = new UUIDT().toString()
+                const postProviderEvent = async (
+                    eventType: 'Send' | 'Delivery',
+                    sesMessageId: string,
+                    teamId: number,
+                    snsMessageId = new UUIDT().toString()
+                ): Promise<void> => {
+                    const trackingCode = signer.generate(
+                        { functionId: 'flow-id', id: invocationId, teamId, state: { actionId: 'action-id' } },
+                        false
+                    )
+                    const response = await postEnvelope({
+                        Type: 'Notification',
+                        MessageId: snsMessageId,
+                        TopicArn: sesTopicArn,
+                        Message: JSON.stringify({
+                            eventType,
+                            mail: {
+                                timestamp: '2024-01-01T00:00:00.000Z',
+                                source: 'sender@posthog.com',
+                                messageId: sesMessageId,
+                                destination: ['user@example.com'],
+                                headers: [{ name: TRACKING_CODE_HEADER_NAME, value: trackingCode }],
+                                tags: { ph_msg: [messageTag] },
+                            },
+                            ...(eventType === 'Delivery'
+                                ? {
+                                      delivery: {
+                                          timestamp: '2024-01-01T00:00:01.000Z',
+                                          recipients: ['user@example.com'],
+                                      },
+                                  }
+                                : {}),
+                        }),
+                    })
+                    expect(response.status).toBe(200)
+                }
+                const before = await repeats()
+
+                const firstSend = new UUIDT().toString()
+                await postProviderEvent('Send', firstSend, team.id)
+                await postProviderEvent('Delivery', firstSend, team.id)
+                await postProviderEvent('Send', new UUIDT().toString(), team.id + 1)
+                await consumer.processBatch(queuedSesNotifications())
+                expect(await repeats()).toBe(before)
+
+                mockProducerObserver.resetKafkaProducer()
+                const secondSend = new UUIDT().toString()
+                const secondSendNotification = new UUIDT().toString()
+                await postProviderEvent('Send', secondSend, team.id, secondSendNotification)
+                await postProviderEvent('Send', secondSend, team.id, secondSendNotification)
+                await postProviderEvent('Delivery', secondSend, team.id)
+                await consumer.processBatch(queuedSesNotifications())
+                expect(await repeats()).toBe(before + 1)
+            })
+
             const sentAt = Date.UTC(2026, 0, 2, 3, 4, 5, 678)
             const keyedMessageId = uuidv5('a-key', '6ba7b811-9dad-11d1-80b4-00c04fd430c8')
             describe('dated by the message', () => {

@@ -113,6 +113,16 @@ export const SES_MESSAGE_ID_TAG = 'ph_msg'
 // and dashes in a tag, so the value is 'true' as for SES_SENSITIVE_TAG.
 export const SES_EMAIL_STATUS_TAG = 'ph_email_status'
 
+export type SesSentMessage = {
+    teamId: string
+    functionId?: string
+    actionId?: string
+    messageTag: string
+    sesMessageId: string
+}
+
+const SENT_MESSAGE_EVENT_TYPES = new Set<SesEventRecord['eventType']>(['Send', 'Delivery', 'Bounce'])
+
 const isTransactionalMail = (mail: { tags?: Record<string, string[]> }): boolean =>
     mail.tags?.[SES_EMAIL_STATUS_TAG]?.[0] === 'true'
 
@@ -573,6 +583,7 @@ export class SesWebhookHandler extends SnsEnvelopeVerifier {
         }[]
         // Status changes of transactional emails, for the email_status table.
         emailStatusUpdates?: SesEmailStatusUpdate[]
+        sentMessages?: SesSentMessage[]
     }> {
         // Payloads carry recipients and clicked links, including reset links from sensitive emails,
         // so the logs keep identifiers only.
@@ -635,6 +646,7 @@ export class SesWebhookHandler extends SnsEnvelopeVerifier {
         // affects every team, so it only takes events from a configured topic.
         const fromTrustedTopic = verdict.fromEnvelope && this.allowedTopicArns.size > 0
         const emailStatusUpdates: SesEmailStatusUpdate[] = []
+        const sentMessages: SesSentMessage[] = []
 
         for (const rec of records) {
             logger.info('[SesWebhookHandler] processing record', {
@@ -805,6 +817,11 @@ export class SesWebhookHandler extends SnsEnvelopeVerifier {
             // able to perturb production suppression state by targeting a bad recipient.
             const suppressionAllowed = teamId && codeIsTrusted && !isTest
 
+            const messageTag = rec.mail.tags?.[SES_MESSAGE_ID_TAG]?.[0]
+            if (suppressionAllowed && messageTag && SENT_MESSAGE_EVENT_TYPES.has(rec.eventType)) {
+                sentMessages.push({ teamId, functionId, actionId, messageTag, sesMessageId: rec.mail.messageId })
+            }
+
             // Record permanent bounces in the suppression list so future sends to the address are
             // blocked. The SMTP diagnostic is threaded through for operator visibility on the row.
             if (suppressionAllowed && rec.eventType === 'Bounce' && rec.bounce.bounceType === 'Permanent') {
@@ -909,6 +926,7 @@ export class SesWebhookHandler extends SnsEnvelopeVerifier {
             complainedRecipients,
             deliveredRecipients,
             emailStatusUpdates,
+            sentMessages,
         }
     }
 }
