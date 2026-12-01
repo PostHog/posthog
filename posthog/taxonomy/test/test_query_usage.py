@@ -7,9 +7,10 @@ from unittest.mock import MagicMock, patch
 from django.core.cache import cache
 from django.test import SimpleTestCase
 
+from clickhouse_driver.errors import NetworkError, SocketTimeoutError
 from parameterized import parameterized
 
-from posthog.errors import ClickHouseQueryTimeOut
+from posthog.errors import ClickHouseClusterMemoryLimitExceeded, ClickHouseQueryTimeOut
 from posthog.hogql_queries.utils.event_usage import EVENT_USAGE_APP_SOURCE, PROPERTY_USAGE_APP_SOURCE
 from posthog.models.app_metrics2.sql import TRUNCATE_APP_METRICS2_TABLE_SQL
 from posthog.taxonomy.query_usage import fetch_query_usage, query_usage_windows
@@ -40,12 +41,35 @@ class TestQueryUsageWindows(SimpleTestCase):
         assert windows.previous_end == now.astimezone(ZoneInfo(timezone)) - timedelta(days=30)
 
 
-class TestQueryUsageTimeout(SimpleTestCase):
-    @patch("posthog.taxonomy.query_usage.sync_execute", side_effect=ClickHouseQueryTimeOut())
-    def test_returns_none_when_clickhouse_times_out(self, _mock_sync_execute: MagicMock) -> None:
+class TestQueryUsageUnavailable(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("timeout", ClickHouseQueryTimeOut()),
+            ("memory_limit", ClickHouseClusterMemoryLimitExceeded()),
+            ("network", NetworkError("connection refused")),
+            ("socket_timeout", SocketTimeoutError("timed out")),
+        ]
+    )
+    def test_returns_none_when_clickhouse_cannot_answer(self, _name: str, error: Exception) -> None:
         team = MagicMock(pk=1, timezone_info=ZoneInfo("UTC"))
 
-        assert fetch_query_usage(team, EVENT_USAGE_APP_SOURCE, ["event:signed_up"], with_previous=True) is None
+        with patch("posthog.taxonomy.query_usage.sync_execute", side_effect=error):
+            assert fetch_query_usage(team, EVENT_USAGE_APP_SOURCE, ["event:signed_up"], with_previous=True) is None
+
+    def test_keeps_the_counts_when_the_previous_window_fails(self) -> None:
+        cache.clear()
+        team = MagicMock(pk=1, timezone_info=ZoneInfo("UTC"))
+        today = datetime.now(UTC).date()
+
+        with patch(
+            "posthog.taxonomy.query_usage.sync_execute",
+            side_effect=[[("event:signed_up", today, 4)], ClickHouseQueryTimeOut()],
+        ):
+            usage = fetch_query_usage(team, EVENT_USAGE_APP_SOURCE, ["event:signed_up"], with_previous=True)
+
+        assert usage is not None
+        assert usage["event:signed_up"].total == 4
+        assert usage["event:signed_up"].previous_total is None
 
 
 class TestFetchQueryUsage(ClickhouseTestMixin, BaseTest):

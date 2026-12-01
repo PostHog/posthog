@@ -1,4 +1,5 @@
 from collections.abc import Iterable, Mapping, Sequence
+from contextlib import suppress
 from datetime import UTC, date, datetime, time, timedelta
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
@@ -6,6 +7,7 @@ from zoneinfo import ZoneInfo
 from django.core.cache import cache
 from django.db.models import TextChoices
 
+from clickhouse_driver.errors import NetworkError, SocketTimeoutError
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema_field
 from rest_framework import serializers
@@ -14,7 +16,7 @@ from rest_framework.request import Request
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.workload import Workload
 from posthog.dataclasses import frozen
-from posthog.errors import ClickHouseAtCapacity, ClickHouseQueryTimeOut
+from posthog.errors import ClickHouseAtCapacity, ClickHouseQueryMemoryLimitExceeded, ClickHouseQueryTimeOut
 
 if TYPE_CHECKING:
     from posthog.models import Team
@@ -22,6 +24,15 @@ if TYPE_CHECKING:
 QUERY_USAGE_WINDOW_DAYS = 30
 # Usage comes back with the definition, so a slow read must not hold the page. On a timeout the counts are left out.
 QUERY_USAGE_MAX_EXECUTION_SECONDS = 5
+# max_execution_time stops only the server, so a stalled connection would otherwise hold the request.
+QUERY_USAGE_SOCKET_TIMEOUT_SECONDS = QUERY_USAGE_MAX_EXECUTION_SECONDS + 2
+QUERY_USAGE_UNAVAILABLE_ERRORS = (
+    ClickHouseQueryTimeOut,
+    ClickHouseAtCapacity,
+    ClickHouseQueryMemoryLimitExceeded,
+    NetworkError,
+    SocketTimeoutError,
+)
 # A usage row just before the previous window proves that tracking was on for all of it, so its total is not partial.
 COVERAGE_LOOKBACK_DAYS = 7
 COVERAGE_CACHE_TTL_SECONDS = 24 * 60 * 60
@@ -137,14 +148,15 @@ def fetch_query_usage(
             settings={"max_execution_time": QUERY_USAGE_MAX_EXECUTION_SECONDS},
             team_id=team.pk,
             workload=Workload.ONLINE,
+            send_receive_timeout=QUERY_USAGE_SOCKET_TIMEOUT_SECONDS,
         )
-        previous_totals = (
-            _fetch_previous_totals(team, app_source, unique_ids, windows)
-            if with_previous and _previous_window_covered(team, app_source, windows)
-            else None
-        )
-    except (ClickHouseQueryTimeOut, ClickHouseAtCapacity):
+    except QUERY_USAGE_UNAVAILABLE_ERRORS:
         return None
+    previous_totals: dict[str, int] | None = None
+    if with_previous:
+        with suppress(*QUERY_USAGE_UNAVAILABLE_ERRORS):
+            if _previous_window_covered(team, app_source, windows):
+                previous_totals = _fetch_previous_totals(team, app_source, unique_ids, windows)
 
     daily_counts: dict[str, list[tuple[date, int]]] = {instance_id: [] for instance_id in unique_ids}
     for instance_id, day, count in current_rows or []:
@@ -203,6 +215,7 @@ def _fetch_previous_totals(
         settings={"max_execution_time": QUERY_USAGE_MAX_EXECUTION_SECONDS},
         team_id=team.pk,
         workload=Workload.ONLINE,
+        send_receive_timeout=QUERY_USAGE_SOCKET_TIMEOUT_SECONDS,
     )
     return {instance_id: int(total) for instance_id, total in rows or []}
 
@@ -233,6 +246,7 @@ def _previous_window_covered(team: "Team", app_source: str, windows: QueryUsageW
         settings={"max_execution_time": QUERY_USAGE_MAX_EXECUTION_SECONDS},
         team_id=team.pk,
         workload=Workload.ONLINE,
+        send_receive_timeout=QUERY_USAGE_SOCKET_TIMEOUT_SECONDS,
     )
     covered = bool(rows)
     cache.set(cache_key, covered, timeout=COVERAGE_CACHE_TTL_SECONDS)

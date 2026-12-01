@@ -1,6 +1,7 @@
 import { MakeLogicType, actions, connect, kea, key, listeners, path, props, reducers, selectors } from 'kea'
 import { loaders } from 'kea-loaders'
 import { actionToUrl, combineUrl, router, urlToAction } from 'kea-router'
+import { subscriptions } from 'kea-subscriptions'
 import posthog from 'posthog-js'
 
 import { lemonToast } from '@posthog/lemon-ui'
@@ -942,6 +943,14 @@ export const eventDefinitionsTableLogic = kea<eventDefinitionsTableLogicType>([
                     error: error ?? 'There was an unknown error fetching nested property definitions.',
                 })
                 cache.propertiesStartTime = undefined
+            }
+        },
+    })),
+    subscriptions(({ actions }) => ({
+        showQueryUsage: (showQueryUsage: boolean, wasShowing: boolean | undefined) => {
+            // Flags can resolve after the first list request, which then asked for no counts.
+            if (showQueryUsage && wasShowing === false) {
+                actions.loadEventDefinitions()
             }
         },
     })),
