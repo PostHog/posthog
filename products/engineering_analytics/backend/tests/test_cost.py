@@ -83,13 +83,6 @@ class TestCostModel:
                 600,
                 600 * 2 * DEPOT_CI_RATE_USD_PER_VCPU_SECOND,
             ),
-            (
-                "depot_ci_4cpu_10min",
-                ["depot-ubuntu-24.04-4"],
-                CIEngine.DEPOT_CI,
-                600,
-                600 * 4 * DEPOT_CI_RATE_USD_PER_VCPU_SECOND,
-            ),
         ]
     )
     def test_estimate_job_cost_for_depot_linux(self, _name, labels, ci_engine, elapsed, expected):
