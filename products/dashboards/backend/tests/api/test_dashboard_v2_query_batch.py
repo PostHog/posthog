@@ -578,6 +578,30 @@ class TestQueryBatchRuns(_QueryBatchMixin, NonAtomicAPIBaseTest):
         # A SQL tile is fresh for as long as its range's interval allows, so the hour tile expires first.
         self.assertEqual([line["result"]["cache"]["stale"] for line in later[1:]], [False, True])
 
+    def test_a_sql_tile_reads_dashboard_variables_as_values_never_as_sql(self) -> None:
+        sql = "select {variables.service} as service, has({variables.region}, 'eu') as in_eu"
+        query = {
+            "target": {"refId": "sql", "language": "hogql", "query": sql},
+            "variables": {
+                "service": {"values": ["api'; drop table events --"]},
+                "region": {"values": ["eu", "us"], "all": True},
+            },
+        }
+
+        [line] = self._lines([query])
+
+        self.assertEqual(line["result"]["result"]["results"], [["api'; drop table events --", 1]])
+
+    def test_all_with_no_options_fails_the_sql_tile_with_a_reason(self) -> None:
+        query = {
+            "target": {"refId": "sql", "language": "hogql", "query": "select {variables.service}"},
+            "variables": {"service": {"values": [], "all": True}},
+        }
+
+        [line] = self._lines([query])
+
+        self.assertIn("All isn't supported for the SQL variable service", line["error"])
+
     @parameterized.expand(
         [
             (kind, access_level)
@@ -1474,6 +1498,33 @@ class TestResolveQuery(SimpleTestCase):
         self.assertEqual(resolved_hogql.query["filters"]["properties"], [browser])
         assert resolved_node.filters is not None
         self.assertEqual(resolved_node.filters["properties"], [own, browser])
+
+    def test_dashboard_variables_reach_promql_and_the_sql_variables_a_query_declares(self) -> None:
+        picked = {"service": {"values": ["api"]}, "region": {"values": ["eu", "us"], "all": True}}
+        promql = QueryBatchTarget(ref_id="a", language=QueryBatchLanguage.PROMQL, query='up{service="$service"}')
+        declared = {
+            "var-1": {"variableId": "var-1", "code_name": "service"},
+            "var-3": {"variableId": "var-3", "code_name": "region"},
+        }
+        node = QueryBatchTarget(
+            ref_id="b",
+            language=QueryBatchLanguage.QUERY,
+            query=json.dumps({"kind": "HogQLQuery", "query": "select {variables.service}", "variables": declared}),
+        )
+        v1_override = {"var-2": {"variableId": "var-2", "code_name": "env", "value": "prod"}}
+
+        resolved_promql = resolve_query(QueryBatchInput(target=promql, variables=picked))
+        resolved_node = resolve_query(QueryBatchInput(target=node, variables={**picked, **v1_override}))
+
+        self.assertEqual(resolved_promql.query["variables"], picked)
+        self.assertEqual(
+            resolved_node.variables,
+            {
+                **v1_override,
+                "var-1": {"variableId": "var-1", "code_name": "service", "value": "api"},
+                "var-3": {"variableId": "var-3", "code_name": "region", "value": ["eu", "us"]},
+            },
+        )
 
     @parameterized.expand(
         [

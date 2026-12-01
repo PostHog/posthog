@@ -3,6 +3,8 @@ import { TaxonomicFilterGroupType } from 'lib/components/TaxonomicFilter/types'
 
 import { eventsValuesRetrieve, propertyDefinitionsList } from '~/generated/core/api'
 import { PropertyDefinitionsListType } from '~/generated/core/api.schemas'
+import { performQuery } from '~/queries/query'
+import { type HogQLQuery, NodeKind } from '~/queries/schema/schema-general'
 import { getCoreFilterDefinition } from '~/taxonomy/helpers'
 
 import { BreakdownFilter } from '../breakdown/BreakdownFilter'
@@ -15,6 +17,8 @@ import { type FilterDefinition, defineFilter } from '../filterDefinition'
 import { createPropertyFilter } from '../property/createPropertyFilter'
 import type { FeaturedProperty, PropertyValues } from '../property/propertyFilterSpec'
 import { createTimeFilter } from '../time/createTimeFilter'
+import { createVariableFilter } from '../variable/createVariableFilter'
+import type { VariableOptionsLoader } from '../variable/VariableFilter'
 
 /**
  * Recent values of an event property, most common first. Person properties get no suggestions, so they are typed. The
@@ -93,7 +97,22 @@ const BREAKDOWN_FILTER = defineFilter<BreakdownFilterConfig, BreakdownFilterValu
     Control: BreakdownFilter,
 })
 
+/** A `query` variable's options: the first column of a HogQL query, in its order, without repeats. */
+const hogqlVariableOptions: VariableOptionsLoader = async ({ query }, signal) => {
+    if (!query) {
+        return []
+    }
+    const node: HogQLQuery = { kind: NodeKind.HogQLQuery, query }
+    const response = await performQuery(node, { signal })
+    return [...new Set((response.results ?? []).map((row: unknown[]) => String(row[0])))]
+}
+
+const VARIABLE_FILTER = createVariableFilter({
+    loadOptions: hogqlVariableOptions,
+    queryHint: 'A HogQL query. Its first column holds the options.',
+})
+
 /** Keep the result stable between renders: each call makes a new time filter control. */
 export function analyticsFilterKinds({ timezone }: { timezone?: string } = {}): FilterDefinition[] {
-    return [createTimeFilter({ timezone }), PROPERTY_FILTER, BREAKDOWN_FILTER]
+    return [createTimeFilter({ timezone }), PROPERTY_FILTER, BREAKDOWN_FILTER, VARIABLE_FILTER]
 }
