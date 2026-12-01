@@ -1,9 +1,9 @@
 {
     "repository": "https://github.com/PostHog/posthog-sdk-test-harness",
-    "release": "1.39.0",
-    "commit": "732ce7c12b394225d5770a66ad3947c9ff6bab87",
+    "release": null,
+    "commit": "cf17cff74a0498f97b907d9158d0ac4dcc572b54",
     "path": "contracts/feature_flag_rules_v2",
-    "contract_version": "12.0.0",
+    "contract_version": "12.1.0",
     "files": {
         "fixtures/config/invalid/assign_by_not_person.json": "52d356d2bcdcbf705b0fe2673eb147ac352bda13c9b1bc3d53c4bbb1cb01a5aa",
         "fixtures/config/invalid/default_value_type_mismatch.json": "516e72b6bd9f761de62166457528242723694f86e417b1aee6eb37b924acc4b5",
@@ -60,11 +60,11 @@
         "fixtures/config/valid/reserved_object_value.json": "316ca827654b1a5585d25c534a889e963e5c603d293e605b3902357117802d27",
         "fixtures/config/valid/string_group_assignment.json": "414987b3d374fc5fc2d912616cadce8241be9b346d66d6cf4945ca69c169354d",
         "fixtures/config/valid/version_float_literal.json": "a848ae2e3e0dd2119600bb90ebbcba59040b3bb788586ba127a57eab1848a403",
-        "manifest.json": "0c5e99ac6db71f43f7fce90ca723db004d772dba5793bf2345b5ac325602e6bb",
+        "manifest.json": "2c2625f881b124a10fc672a620e045ea5a24ec1aeddb1e5907aacaa456a3630d",
         "registries/literals.json": "3e87e6c7c760f0ebac80289faa5412a6ecd17749cb5c79dabe5ed1efaea22578",
         "schemas/config.schema.json": "780c21feefa0763c0e58b28170c7ffbc3ea6950e0b5546788c1d76a9f4f8a1e5",
         "schemas/definitions_entry.schema.json": "6d920c77fb7f20c2031dc188d495ed28c3789b3f362334517a2e86021a226e85",
-        "schemas/definitions_v2.schema.json": "1e7343fbe8ed26d0b4033a81df25e0f0c0ad571dea0e44340a036b892f9142b4",
+        "schemas/definitions_v2.schema.json": "30d8db8f988f9e9d88c6be72df6baeee53556a2a2baba44af7aec4c41a64c7d0",
         "schemas/management_warning.schema.json": "9aafe3c28785298bbc143e170881df43866d1b6f1070f685cbdf3d6e4418f361"
     }
 }

@@ -24,7 +24,7 @@ from django.conf import settings
 from django.contrib.postgres.aggregates import ArrayAgg
 from django.db import transaction
 from django.db.models import Q
-from django.db.models.signals import post_delete, post_save
+from django.db.models.signals import post_delete, post_init, post_save, pre_save
 from django.dispatch import receiver
 
 import structlog
@@ -499,6 +499,7 @@ def _local_eval_response(
     minimal_flag_called_events: bool,
     property_matching_version: int,
     null_counts_as_not_set: bool,
+    timezone: str,
 ) -> dict[str, Any]:
     return {
         "flags": flags,
@@ -507,6 +508,7 @@ def _local_eval_response(
         "minimal_flag_called_events": minimal_flag_called_events,
         "property_matching_version": property_matching_version,
         "null_counts_as_not_set": null_counts_as_not_set,
+        "timezone": timezone,
     }
 
 
@@ -768,6 +770,7 @@ def _get_flags_response_for_local_evaluation_batch(teams: list[Team]) -> dict[in
                     for flag in flags_data
                     for cohort_id in flag_cohort_ids[flag["key"]]
                 },
+                timezone=team.timezone,
                 **team_config_by_team_id.get(tid, CACHED_SETTING_DEFAULTS),
             )
             results[tid] = _apply_flag_dependency_transformation(response_data, flag_id_to_key)
@@ -784,6 +787,7 @@ def _get_flags_response_for_local_evaluation_batch(teams: list[Team]) -> dict[in
                 flags=[],
                 group_type_mapping=gtm_by_project.get(team_by_id[tid].project_id, {}),
                 cohorts={},
+                timezone=team_by_id[tid].timezone,
                 **team_config_by_team_id.get(tid, CACHED_SETTING_DEFAULTS),
             )
 
@@ -802,10 +806,10 @@ def _update_flag_definitions(team: Team | int, ttl: int | None = None) -> bool:
 # HyperCache management config for warming/verification. Uses the same team-scoping
 # queryset as flags_cache, giving flag definitions the same ~89% team reduction that
 # the flags cache already has.
-# The refresh builds flag definitions from team id/project_id; it reads no other Team
+# The refresh builds flag definitions from team id/project_id/timezone; it reads no other Team
 # columns. Narrowing the SELECT keeps it resilient to newly added Team columns the read
 # replica may not have applied yet (organization_id keeps the select_related valid).
-_FLAG_DEFINITIONS_REFRESH_ONLY_FIELDS = ["id", "project_id", "organization_id"]
+_FLAG_DEFINITIONS_REFRESH_ONLY_FIELDS = ["id", "project_id", "organization_id", "timezone"]
 
 FLAG_DEFINITIONS_HYPERCACHE_MANAGEMENT_CONFIG = HyperCacheManagementConfig(
     hypercache=flag_definitions_hypercache,
@@ -833,6 +837,8 @@ _TOP_LEVEL_FIELDS_TO_COMPARE: list[tuple[str, str, Any]] = [
     ("cohorts", "COHORTS_MISMATCH", None),
     ("group_type_mapping", "GROUP_TYPE_MAPPING_MISMATCH", None),
     *((field, f"{field.upper()}_MISMATCH", default) for field, default in CACHED_SETTING_DEFAULTS.items()),
+    # Team.timezone defaults to UTC, so a blob that predates the field is rewritten only for other timezones.
+    ("timezone", "TIMEZONE_MISMATCH", "UTC"),
 ]
 
 
@@ -999,6 +1005,54 @@ def team_deleted(sender, instance: Team, **kwargs) -> None:
             logger.exception("Failed to enqueue definitions cache clear for deleted team", team_id=team_id)
 
     transaction.on_commit(enqueue_clear)
+
+
+_SAVED_TIMEZONE_ATTR = "_flag_definitions_saved_timezone"
+
+
+@receiver(post_init, sender=Team)
+def team_timezone_loaded(sender, instance: Team, **kwargs) -> None:
+    # Reads __dict__, so a deferred timezone is skipped rather than loaded.
+    if "timezone" in instance.__dict__:
+        instance.__dict__[_SAVED_TIMEZONE_ATTR] = instance.__dict__["timezone"]
+
+
+@receiver(pre_save, sender=Team)
+def team_timezone_before_save(sender, instance: Team, **kwargs) -> None:
+    update_fields = kwargs.get("update_fields")
+    if _SAVED_TIMEZONE_ATTR in instance.__dict__ or instance._state.adding:
+        return
+    if update_fields is not None and "timezone" not in update_fields:
+        return
+    saved = Team.objects.filter(pk=instance.pk).values_list("timezone", flat=True).first()
+    if saved is not None:
+        instance.__dict__[_SAVED_TIMEZONE_ATTR] = saved
+
+
+@receiver(post_save, sender=Team)
+def team_timezone_changed(sender, instance: Team, created: bool, **kwargs) -> None:
+    update_fields = kwargs.get("update_fields")
+    if update_fields is not None and "timezone" not in update_fields:
+        return
+    saved = instance.__dict__.get(_SAVED_TIMEZONE_ATTR)
+    current = instance.__dict__.get("timezone")
+    if current is not None:
+        instance.__dict__[_SAVED_TIMEZONE_ATTR] = current
+    if created or saved is None or current is None or saved == current:
+        return
+
+    from products.feature_flags.backend.tasks import update_team_flags_cache
+
+    team_id = instance.id
+
+    def enqueue_rebuild() -> None:
+        try:
+            update_team_flags_cache.delay(team_id)
+        except Exception:
+            # A broker failure must not fail the save. Verification rewrites the stale entries later.
+            logger.exception("Failed to enqueue definitions rebuild after a timezone change", team_id=team_id)
+
+    transaction.on_commit(enqueue_rebuild)
 
 
 def experiment_changed(sender: Any, change: ExperimentChanged, **kwargs: Any) -> None:

@@ -36,6 +36,10 @@
     },
     "null_counts_as_not_set": {
       "type": "boolean"
+    },
+    "timezone": {
+      "type": "string",
+      "minLength": 1
     }
   }
 }
