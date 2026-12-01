@@ -946,13 +946,13 @@ export interface sqlEditorLogicActions {
     closeEditingObject: () => {
         value: true
     }
-    confirmDiscardChanges: () => {
-        value: true
-    }
     closeMaterializationModal: () => {
         value: true
     }
     closeSaveAsMetricModal: () => {
+        value: true
+    }
+    confirmDiscardChanges: () => {
         value: true
     }
     createTab: (
@@ -1359,7 +1359,7 @@ export interface sqlEditorLogicMeta {
         changesToSave: (editingView: DataWarehouseSavedQuery | undefined, queryInput: string | null) => boolean
         savedQueryInput: (
             editingView: DataWarehouseSavedQuery | undefined,
-            editingInsight: InsightModel | null,
+            editingInsight: InsightModel<Node<Record<string, any>>> | null,
             lastRunQuery: DataVisualizationNode | null
         ) => string
         hasEditorChanges: (
