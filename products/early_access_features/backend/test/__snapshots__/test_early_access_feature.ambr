@@ -35,7 +35,8 @@
          "posthog_integration"."sensitive_config",
          "posthog_integration"."errors",
          "posthog_integration"."created_at",
-         "posthog_integration"."created_by_id"
+         "posthog_integration"."created_by_id",
+         "posthog_integration"."row_version"
   FROM "posthog_integration"
   WHERE (("posthog_integration"."kind" = 'vercel'
           AND (("posthog_integration"."config" -> 'auth_type') IS NULL
@@ -69,8 +70,6 @@
          "posthog_team"."ingested_production_event",
          "posthog_team"."ingested_production_event_last_checked_at",
          "posthog_team"."person_processing_opt_out",
-         "posthog_team"."secret_api_token",
-         "posthog_team"."secret_api_token_backup",
          "posthog_team"."session_recording_opt_in",
          "posthog_team"."session_recording_sample_rate",
          "posthog_team"."session_recording_minimum_duration_milliseconds",
@@ -192,6 +191,7 @@
          "posthog_user"."uuid",
          "posthog_user"."current_organization_id",
          "posthog_user"."current_team_id",
+         "posthog_user"."type",
          "posthog_user"."email",
          "posthog_user"."pending_email",
          "posthog_user"."distinct_id",
@@ -245,7 +245,6 @@
          "posthog_organizationintegration"."kind",
          "posthog_organizationintegration"."integration_id",
          "posthog_organizationintegration"."config",
-         "posthog_organizationintegration"."sensitive_config",
          "posthog_organizationintegration"."created_by_id",
          "posthog_organizationintegration"."created_at",
          "posthog_organizationintegration"."updated_at"
@@ -291,7 +290,8 @@
          "posthog_integration"."sensitive_config",
          "posthog_integration"."errors",
          "posthog_integration"."created_at",
-         "posthog_integration"."created_by_id"
+         "posthog_integration"."created_by_id",
+         "posthog_integration"."row_version"
   FROM "posthog_integration"
   WHERE (("posthog_integration"."kind" = 'vercel'
           AND (("posthog_integration"."config" -> 'auth_type') IS NULL
@@ -311,7 +311,6 @@
          "posthog_organizationintegration"."kind",
          "posthog_organizationintegration"."integration_id",
          "posthog_organizationintegration"."config",
-         "posthog_organizationintegration"."sensitive_config",
          "posthog_organizationintegration"."created_by_id",
          "posthog_organizationintegration"."created_at",
          "posthog_organizationintegration"."updated_at"
@@ -385,6 +384,7 @@
          "posthog_user"."uuid",
          "posthog_user"."current_organization_id",
          "posthog_user"."current_team_id",
+         "posthog_user"."type",
          "posthog_user"."email",
          "posthog_user"."pending_email",
          "posthog_user"."distinct_id",
@@ -463,7 +463,8 @@
          "posthog_integration"."sensitive_config",
          "posthog_integration"."errors",
          "posthog_integration"."created_at",
-         "posthog_integration"."created_by_id"
+         "posthog_integration"."created_by_id",
+         "posthog_integration"."row_version"
   FROM "posthog_integration"
   WHERE (("posthog_integration"."kind" = 'vercel'
           AND (("posthog_integration"."config" -> 'auth_type') IS NULL
@@ -483,7 +484,6 @@
          "posthog_organizationintegration"."kind",
          "posthog_organizationintegration"."integration_id",
          "posthog_organizationintegration"."config",
-         "posthog_organizationintegration"."sensitive_config",
          "posthog_organizationintegration"."created_by_id",
          "posthog_organizationintegration"."created_at",
          "posthog_organizationintegration"."updated_at"
@@ -531,6 +531,7 @@
          "posthog_user"."uuid",
          "posthog_user"."current_organization_id",
          "posthog_user"."current_team_id",
+         "posthog_user"."type",
          "posthog_user"."email",
          "posthog_user"."pending_email",
          "posthog_user"."distinct_id",
@@ -594,8 +595,6 @@
          "posthog_team"."ingested_production_event",
          "posthog_team"."ingested_production_event_last_checked_at",
          "posthog_team"."person_processing_opt_out",
-         "posthog_team"."secret_api_token",
-         "posthog_team"."secret_api_token_backup",
          "posthog_team"."session_recording_opt_in",
          "posthog_team"."session_recording_sample_rate",
          "posthog_team"."session_recording_minimum_duration_milliseconds",
@@ -717,6 +716,7 @@
          "posthog_user"."uuid",
          "posthog_user"."current_organization_id",
          "posthog_user"."current_team_id",
+         "posthog_user"."type",
          "posthog_user"."email",
          "posthog_user"."pending_email",
          "posthog_user"."distinct_id",
@@ -784,8 +784,6 @@
          "posthog_team"."ingested_production_event",
          "posthog_team"."ingested_production_event_last_checked_at",
          "posthog_team"."person_processing_opt_out",
-         "posthog_team"."secret_api_token",
-         "posthog_team"."secret_api_token_backup",
          "posthog_team"."session_recording_opt_in",
          "posthog_team"."session_recording_sample_rate",
          "posthog_team"."session_recording_minimum_duration_milliseconds",
@@ -897,7 +895,8 @@
          "posthog_integration"."sensitive_config",
          "posthog_integration"."errors",
          "posthog_integration"."created_at",
-         "posthog_integration"."created_by_id"
+         "posthog_integration"."created_by_id",
+         "posthog_integration"."row_version"
   FROM "posthog_integration"
   WHERE (("posthog_integration"."kind" = 'vercel'
           AND (("posthog_integration"."config" -> 'auth_type') IS NULL
@@ -917,7 +916,6 @@
          "posthog_organizationintegration"."kind",
          "posthog_organizationintegration"."integration_id",
          "posthog_organizationintegration"."config",
-         "posthog_organizationintegration"."sensitive_config",
          "posthog_organizationintegration"."created_by_id",
          "posthog_organizationintegration"."created_at",
          "posthog_organizationintegration"."updated_at"
@@ -965,6 +963,7 @@
          "posthog_user"."uuid",
          "posthog_user"."current_organization_id",
          "posthog_user"."current_team_id",
+         "posthog_user"."type",
          "posthog_user"."email",
          "posthog_user"."pending_email",
          "posthog_user"."distinct_id",
@@ -1053,6 +1052,7 @@
          "posthog_user"."uuid",
          "posthog_user"."current_organization_id",
          "posthog_user"."current_team_id",
+         "posthog_user"."type",
          "posthog_user"."email",
          "posthog_user"."pending_email",
          "posthog_user"."distinct_id",
@@ -1135,7 +1135,8 @@
          "posthog_integration"."sensitive_config",
          "posthog_integration"."errors",
          "posthog_integration"."created_at",
-         "posthog_integration"."created_by_id"
+         "posthog_integration"."created_by_id",
+         "posthog_integration"."row_version"
   FROM "posthog_integration"
   WHERE (("posthog_integration"."kind" = 'vercel'
           AND (("posthog_integration"."config" -> 'auth_type') IS NULL
@@ -1155,7 +1156,6 @@
          "posthog_organizationintegration"."kind",
          "posthog_organizationintegration"."integration_id",
          "posthog_organizationintegration"."config",
-         "posthog_organizationintegration"."sensitive_config",
          "posthog_organizationintegration"."created_by_id",
          "posthog_organizationintegration"."created_at",
          "posthog_organizationintegration"."updated_at"
@@ -1203,6 +1203,7 @@
          "posthog_user"."uuid",
          "posthog_user"."current_organization_id",
          "posthog_user"."current_team_id",
+         "posthog_user"."type",
          "posthog_user"."email",
          "posthog_user"."pending_email",
          "posthog_user"."distinct_id",
@@ -1291,6 +1292,7 @@
          "posthog_user"."uuid",
          "posthog_user"."current_organization_id",
          "posthog_user"."current_team_id",
+         "posthog_user"."type",
          "posthog_user"."email",
          "posthog_user"."pending_email",
          "posthog_user"."distinct_id",

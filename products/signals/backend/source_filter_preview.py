@@ -1,6 +1,6 @@
 """Show which recent warehouse records pass a source filter. Creates no signals, calls no AI and moves no cursor."""
 
-from collections.abc import Mapping
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import cast
 from uuid import UUID
@@ -28,11 +28,12 @@ from posthog.models import Team, User
 
 from products.signals.backend.emission.fetchers.data_warehouse import FILTER_SOURCE_ALIAS, scope_ids_from_source_config
 from products.signals.backend.emission.registry import (
+    PreviewRecordDisplay,
     SignalSourceTableConfig,
     get_signal_config,
+    signal_configs_for,
     warehouse_source_types_for,
 )
-from products.signals.backend.enums import SignalSourceProduct, SignalSourceType
 from products.signals.backend.filter_expression import FilterExpression, FilterValidationError
 from products.signals.backend.filter_recipes import WarehouseFilterBindings
 from products.signals.backend.models import SignalSourceConfig
@@ -44,28 +45,19 @@ logger = structlog.get_logger(__name__)
 PREVIEW_LOOKBACK_DAYS = 7
 PREVIEW_SAMPLE_LIMIT = 10
 PREVIEW_TIMEOUT_S = 20
+PREVIEW_MAX_CONDITIONS = 8
 
 _PASSES = "__preview_passes"
 _MALFORMED = "__preview_malformed"
 _CREATED_AT = "__preview_created_at"
+_CONDITION_PREFIX = "__preview_condition_"
 _FIELD_PREFIX = "__preview_field_"
 _OLDEST = datetime.min.replace(tzinfo=UTC)
 
 
-@frozen
-class PreviewRecordColumns:
-    id: str
-    identifier: str
-    title: str
-    url: str
-
-
-# The columns that identify a record to a person. A source without an entry has no preview.
-_RECORD_COLUMNS: Mapping[tuple[str, str], PreviewRecordColumns] = {
-    (SignalSourceProduct.LINEAR, SignalSourceType.ISSUE): PreviewRecordColumns(
-        id="id", identifier="identifier", title="title", url="url"
-    ),
-}
+def preview_supported(source_product: str, source_type: str) -> bool:
+    configs = signal_configs_for(source_product, source_type)
+    return bool(configs) and all(config.preview_record is not None for config in configs)
 
 
 @frozen
@@ -78,6 +70,7 @@ class PreviewRecord:
     passes: bool
     malformed: bool
     fields: dict[str, JsonValue]
+    failed_conditions: tuple[str, ...] | None
 
 
 @frozen
@@ -86,6 +79,9 @@ class SourceFilterPreview:
     error: str | None
     catalog_version: int
     lookback_days: int
+    error_code: str | None = None
+    error_start: int | None = None
+    error_end: int | None = None
     total_count: int = 0
     passing_count: int = 0
     malformed_count: int = 0
@@ -107,12 +103,21 @@ class _EmittingSchema:
 class _PreviewTable:
     name: str
     config: SignalSourceTableConfig
+    record: PreviewRecordDisplay
 
 
 def preview_source_filter(
-    *, team: Team, user: User, source_product: str, source_type: str, expression: str
+    *,
+    team: Team,
+    user: User,
+    source_product: str,
+    source_type: str,
+    expression: str,
+    scope_ids: list[str] | None = None,
 ) -> SourceFilterPreview:
     """Evaluate an unsaved expression against the records emission would read over the lookback window.
+
+    `scope_ids` replaces the source's saved allowlist when it is not None. Pass validated, stripped ids.
 
     Raises `FilterValidationError("not_available")` when this organization cannot write the source's filter.
     The query runs as `user`, under warehouse access control, unlike emission, which reads as the system.
@@ -120,8 +125,7 @@ def preview_source_filter(
     source = writable_source(
         organization_id=str(team.organization_id), source_product=source_product, source_type=source_type
     )
-    record_columns = _RECORD_COLUMNS.get((source_product, source_type))
-    if record_columns is None:
+    if not preview_supported(source_product, source_type):
         raise FilterValidationError("not_available", "Filters cannot be previewed for this source.")
 
     def outcome(status: SourceFilterPreviewStatus, error: str | None = None) -> SourceFilterPreview:
@@ -130,18 +134,28 @@ def preview_source_filter(
         )
 
     try:
-        FilterExpression(expression, source.field_types)
+        filter_conditions = FilterExpression(expression, source.field_types).conditions()
     except FilterValidationError as error:
-        return outcome(SourceFilterPreviewStatus.INVALID_EXPRESSION, str(error))
+        return replace(
+            outcome(SourceFilterPreviewStatus.INVALID_EXPRESSION, str(error)),
+            error_code=error.code,
+            error_start=error.start,
+            error_end=error.end,
+        )
+    if filter_conditions is not None and len(filter_conditions) > PREVIEW_MAX_CONDITIONS:
+        filter_conditions = None
 
     schemas = _emitting_schemas(team.pk, source_product, source_type)
     if not schemas:
         return outcome(SourceFilterPreviewStatus.NOT_CONNECTED)
     table_keys = warehouse_sources.all_queryable_table_keys(team.pk)
+    # `preview_supported` already checked that every emitting table has a display spec.
     tables = [
-        _PreviewTable(name=table_keys[schema.table_id].queryable_key, config=schema.config)
+        _PreviewTable(name=table_keys[schema.table_id].queryable_key, config=schema.config, record=record)
         for schema in schemas
-        if schema.table_id is not None and schema.table_id in table_keys
+        if schema.table_id is not None
+        and schema.table_id in table_keys
+        and (record := schema.config.preview_record) is not None
     ]
     if not tables:
         return outcome(SourceFilterPreviewStatus.NOT_SYNCED)
@@ -156,7 +170,17 @@ def preview_source_filter(
     for table in tables:
         try:
             previews.append(
-                _preview_table(team, user, database, source, record_columns, table, expression, source_config)
+                _preview_table(
+                    team,
+                    user,
+                    database,
+                    source,
+                    table,
+                    expression,
+                    filter_conditions,
+                    source_config,
+                    scope_ids,
+                )
             )
         except TableAccessDeniedError:
             return outcome(SourceFilterPreviewStatus.ACCESS_DENIED)
@@ -201,10 +225,11 @@ def _preview_table(
     user: User,
     database: Database,
     source: WritableSource,
-    record_columns: PreviewRecordColumns,
     table: _PreviewTable,
     expression: str,
+    filter_conditions: tuple[str, ...] | None,
     source_config: object,
+    scope_ids_override: list[str] | None,
 ) -> SourceFilterPreview:
     columns = {
         name: field for name, field in database.get_table(table.name).fields.items() if isinstance(field, DatabaseField)
@@ -226,7 +251,11 @@ def _preview_table(
     ]
     if config.where_clause:
         conditions.append(parse_expr(config.where_clause))
-    scope_ids = scope_ids_from_source_config(config, source_config)
+    if config.emittable_where:
+        conditions.append(parse_expr(config.emittable_where))
+    scope_ids = (
+        scope_ids_from_source_config(config, source_config) if scope_ids_override is None else scope_ids_override
+    )
     if scope_ids and config.scope_field:
         conditions.append(
             parse_expr(
@@ -271,15 +300,24 @@ def _preview_table(
         )
         for name, projection in bindings.projections.items()
     ]
+    condition_predicates = [bindings.predicate(condition) for condition in filter_conditions or ()]
+    condition_selects = [
+        ast.Alias(
+            alias=f"{_CONDITION_PREFIX}{index}",
+            expr=condition.matches if condition is not None else ast.Constant(value=True),
+        )
+        for index, condition in enumerate(condition_predicates)
+    ]
     samples_query = ast.SelectQuery(
         select=[
-            ast.Call(name="toString", args=[ast.Field(chain=[record_columns.id])]),
-            ast.Field(chain=[record_columns.identifier]),
-            ast.Field(chain=[record_columns.title]),
-            ast.Field(chain=[record_columns.url]),
+            ast.Call(name="toString", args=[parse_expr(table.record.id)]),
+            parse_expr(table.record.identifier),
+            parse_expr(table.record.title),
+            parse_expr(table.record.url),
             ast.Alias(alias=_CREATED_AT, expr=parse_expr(config.partition_expression)),
             ast.Alias(alias=_PASSES, expr=clone_expr(passes)),
             ast.Alias(alias=_MALFORMED, expr=clone_expr(malformed)),
+            *condition_selects,
             *field_selects,
         ],
         select_from=source_table(),
@@ -289,7 +327,7 @@ def _preview_table(
     )
     samples = _execute(team, user, database, samples_query)
     field_names = list(bindings.projections)
-    records = [_record(row, field_names) for row in samples.results or []]
+    records = [_record(row, filter_conditions, field_names) for row in samples.results or []]
     return SourceFilterPreview(
         status=SourceFilterPreviewStatus.OK,
         error=None,
@@ -318,8 +356,15 @@ def _execute(
         )
 
 
-def _record(row: tuple[object, ...], field_names: list[str]) -> PreviewRecord:
-    record_id, identifier, title, url, created_at, passes, malformed, *field_values = row
+def _record(row: tuple[object, ...], conditions: tuple[str, ...] | None, field_names: list[str]) -> PreviewRecord:
+    record_id, identifier, title, url, created_at, passes, malformed, *values = row
+    condition_count = len(conditions or ())
+    condition_values, field_values = values[:condition_count], values[condition_count:]
+    failed_conditions = (
+        None
+        if passes or conditions is None
+        else tuple(condition for condition, met in zip(conditions, condition_values) if not met)
+    )
     return PreviewRecord(
         id=str(record_id),
         identifier=None if identifier is None else str(identifier),
@@ -329,6 +374,7 @@ def _record(row: tuple[object, ...], field_names: list[str]) -> PreviewRecord:
         passes=bool(passes),
         malformed=bool(malformed),
         fields={name: cast(JsonValue, value) for name, value in zip(field_names, field_values)},
+        failed_conditions=failed_conditions,
     )
 
 

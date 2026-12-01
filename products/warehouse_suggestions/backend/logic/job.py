@@ -1,6 +1,7 @@
 from collections import defaultdict
+from collections.abc import Callable
 from contextlib import AbstractContextManager
-from datetime import date, datetime, timedelta
+from datetime import datetime, timedelta
 from enum import StrEnum
 from uuid import UUID
 
@@ -21,7 +22,7 @@ from .candidates.base import CandidateContext, CandidateResult, MeasurementReque
 from .candidates.registry import evaluate_candidates
 from .inventory import load_inventory
 from .lifecycle import FLIP_KINDS, LifecycleResult, apply_run, pick_waiting, surface_on_demand, waiting_count
-from .reads import ReadWindow, RollupDays, TeamReads, read_rollup_days, read_team_reads
+from .reads import TeamReads
 from .rules import RULES, EligibilityRules, Rules
 
 tracer = trace.get_tracer(__name__)
@@ -59,8 +60,7 @@ def run_team(
     team_id: int,
     *,
     run_id: str,
-    today: date,
-    rollup_days: RollupDays,
+    load_reads: Callable[[], TeamReads],
     now: datetime | None = None,
     rules: Rules = RULES,
 ) -> TeamRunResult:
@@ -69,7 +69,7 @@ def run_team(
     if not get_or_create_team_extension(team, WarehouseSuggestionTeamConfig).enabled:
         return TeamRunResult(team_id=team_id, status=TeamRunStatus.DISABLED)
     with _stage_span(RunStage.READ_TEAM_READS, team_id):
-        reads = read_team_reads(team_id, ReadWindow.ending(today, rules), rules, rollup_days)
+        reads = load_reads()
     eligible = is_eligible(reads, rules.eligibility)
     status = TeamRunStatus.PROCESSED if eligible else TeamRunStatus.NOT_ELIGIBLE
     if not eligible and not _has_suggestions_to_maintain(team_id):
@@ -130,16 +130,6 @@ def waiting_suggestions(
 
 def shows_new_suggestions(config: WarehouseSuggestionTeamConfig) -> bool:
     return config.enabled and config.eligible and config.paused_reason is None
-
-
-def explain_team(
-    team_id: int, *, today: date, rules: Rules = RULES
-) -> tuple[CandidateContext, dict[WarehouseSuggestionKind, CandidateResult]]:
-    team = Team.objects.get(id=team_id)
-    window = ReadWindow.ending(today, rules)
-    reads = read_team_reads(team_id, window, rules, read_rollup_days(window))
-    context = build_context(team, reads, run_id="explain", rules=rules, now=timezone.now())
-    return context, evaluate_candidates(context)
 
 
 def _evaluate_and_report(context: CandidateContext) -> dict[WarehouseSuggestionKind, CandidateResult]:

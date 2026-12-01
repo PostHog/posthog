@@ -49,12 +49,18 @@ tools:
 
 
             - Dynamic cohort (default): provide 'filters' with AND/OR groups of property conditions (person properties,
-            behavioral filters, or cohort references). Membership is recalculated automatically.
+            behavioral filters, or cohort references). PostHog recalculates membership on a schedule and when the
+            filters change, not in realtime.
 
             - Static cohort ('is_static: true'): a fixed snapshot of persons. PREFER populating it from a 'query' (see
             below) — the server runs the query and inserts every matching person in a single call, with no row limit.
             Only use 'cohorts-add-persons-to-static-cohort-partial-update' for tiny, ad-hoc additions (up to ~20
             people).
+
+
+            To turn realtime on for a new dynamic cohort, create it, then call 'cohorts-set-realtime'. Setting
+            'cohort_type' doesn't turn realtime on. A feature flag can target a cohort with event criteria only once
+            realtime is on for it and its 'realtime.state' is 'ready', as 'cohorts-set-realtime' describes.
 
 
             Populate a static cohort from a query by setting BOTH 'is_static: true' and 'query'. 'query' accepts a
@@ -109,15 +115,16 @@ tools:
         enrich_url: '{id}'
         list: true
         title: List all cohorts
-        description: >
-
-            List all cohorts in the project. Returns a summary of each cohort including  id, name, description, count
-            (person count), is_static (cohort type), and created_at timestamp. To find a cohort by name, pass 'search'
-            rather than listing everything and filtering client-side — it matches the cohort name with fuzzy trigram
-            search (tolerates typos and partial words) and orders exact matches first. Use 'cohorts-retrieve' with the
-            cohort ID to get full details including filters, calculation status,
-
-            and query definition.
+        description:
+            List all cohorts in the project. Returns a summary of each cohort including id, name, description, count
+            (person count), is_static (cohort type), created_at timestamp, 'realtime_enabled' (whether realtime is on),
+            'realtime.state' (whether feature flags can target the cohort yet, described in 'cohorts-set-realtime') and
+            'realtime.reason' (why they can't, or null). 'realtime' is missing, not null, when the project hasn't joined
+            the realtime cohorts beta, when the cohort has neither event nor person property criteria, or briefly when
+            PostHog can't read the state. To find a cohort by name, pass 'search' rather than listing everything and
+            filtering client-side. It matches the cohort name with fuzzy trigram search (tolerates typos and partial
+            words) and orders exact matches first. Use 'cohorts-retrieve' with the cohort ID to get full details
+            including filters, calculation status, and query definition.
         param_overrides:
             limit:
                 cast: string-int
@@ -136,6 +143,9 @@ tools:
                 - count
                 - is_static
                 - created_at
+                - realtime_enabled
+                - realtime.state
+                - realtime.reason
     cohorts-partial-update:
         operation: cohorts_partial_update
         enabled: true
@@ -165,6 +175,12 @@ tools:
             An update that sets 'query' returns a 400 while the cohort's 'is_calculating' is true. That includes the
             first population right after 'cohorts-create' with a query. Before you send the next query, call
             'cohorts-retrieve' and wait until 'is_calculating' is false.
+
+
+            To turn realtime on or off, use 'cohorts-set-realtime'. Setting 'cohort_type' doesn't turn realtime on. When
+            realtime is on for a cohort, an edit that would take the cohort out of realtime, such as criteria that can't
+            be realtime, is refused, and the error says why. Tell the user, and ask them before you turn realtime off to
+            make the edit.
         exclude_params:
             - groups
             - version
@@ -195,7 +211,8 @@ tools:
         title: Get cohort
         description: >
             Get a specific cohort by ID. Returns the cohort name, description, filters (for dynamic cohorts), count of
-            matching users, and calculation status.
+            matching users, and calculation status. 'realtime_enabled' says whether realtime is on, and 'realtime.state'
+            whether feature flags can target the cohort yet.
         param_overrides:
             id:
                 cast: string-int
@@ -222,3 +239,67 @@ tools:
             Remove a person from a static cohort by their UUID. Only works for static cohorts (is_static: true). The
             person must exist in the project. Idempotent: removing a person who exists but is not a member of the cohort
             succeeds silently.
+    cohorts-set-realtime:
+        operation: cohorts_realtime_create
+        enabled: true
+        annotations:
+            readOnly: false
+            destructive: false
+            idempotent: true
+        enrich_url: '{id}'
+        title: Turn realtime on or off for a cohort
+        description: >-
+            Turn realtime on or off for a dynamic cohort. With realtime on, PostHog keeps the cohort's membership
+            current within about a minute, so feature flags can target it. Send 'enabled: true' to turn it on and
+            'enabled: false' to turn it off. Sending the value the cohort already has changes nothing, except for a
+            cohort in 'needs_attention', described below.
+
+
+            Read the cohort with 'cohorts-retrieve' first. 'realtime_enabled' says whether realtime is on. Only a cohort
+            whose 'cohort_type' is 'realtime' can be turned on, which means its criteria qualify. Setting 'cohort_type'
+            never turns realtime on. When 'realtime.state' is 'daily', the criteria can't be realtime, and
+            'realtime.reason' says why when PostHog can tell.
+
+
+            Turning realtime on also turns it on for every realtime cohort this cohort includes as criteria. PostHog
+            then prepares them from past events, and feature flags can't target them until that finishes. This tool's
+            response and 'cohorts-retrieve' both return 'realtime.state'. It is 'building' or 'rebuilding' while the
+            build runs, with progress in 'realtime.build', and 'ready' once feature flags can target the cohort.
+            Preparing a cohort usually takes under 30 minutes. Tell the user so, and check 'realtime.state' again later
+            with 'cohorts-retrieve', not in a tight loop. Don't wait on any other state. 'person_properties' means
+            feature flags read the cohort directly and it never becomes 'ready'. 'needs_attention' means nothing is
+            preparing the cohort. When its 'realtime.reason' is null, sending 'enabled: true' again asks PostHog to
+            prepare it again. Otherwise, or when that call fails, tell the user. A null 'realtime' has no state to
+            follow.
+
+
+            PostHog refuses to turn realtime on for a static or deleted cohort, for criteria that can't be realtime,
+            when the project's plan allows no more realtime cohorts, when the criteria look back further than the plan
+            allows, or when the cohort includes a cohort the user can't edit. It refuses to turn realtime off while a
+            feature flag, another cohort with realtime on, or an active workflow reads the cohort. A workflow can read
+            it only in organizations where workflows can use realtime cohorts. The error says what reads it. Ask the
+            user before you change any of those.
+
+
+            When a feature flag or survey save is refused because a cohort has an event-based condition, has realtime
+            off or isn't ready, the cohort the error names can be one that the targeted cohort includes. Find it with
+            'cohorts-list' and its 'search' param, act on its 'realtime.state' as described above, and save again once
+            the state is 'ready'. A 'daily' cohort can't be targeted, so tell the user why. If that cohort has no
+            'realtime', read 'realtime_cohorts.access' with 'project-get'. 'off' means the project hasn't joined the
+            beta, described below. 'serving' means the state is briefly unavailable, so read the cohort again later.
+
+
+            Realtime cohorts are in beta. On a project that hasn't joined the beta, the call fails with "Realtime
+            cohorts aren't available for this project." API keys can't join the beta. Ask the user to open the Cohorts
+            page in PostHog, which shows whether the project can join and offers the beta when it can.
+        param_overrides:
+            id:
+                cast: string-int
+        response:
+            exclude:
+                - filters.properties.values.*.values.*.bytecode
+                - filters.properties.values.*.values.*.bytecode_error
+                - filters.properties.values.*.values.*.conditionHash
+                - filters.properties.values.*.bytecode
+                - filters.properties.values.*.bytecode_error
+                - filters.properties.values.*.conditionHash

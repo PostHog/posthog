@@ -19,6 +19,7 @@ from posthog.models.utils import execute_with_timeout
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 
 from ..models.skills import LLMSkill, LLMSkillFile
+from .skill_catalog import readable_ordinary_skills
 
 SKILL_SEARCH_RESULT_LIMIT = 10
 SKILL_SEARCH_MATCH_LIMIT = 2
@@ -103,14 +104,7 @@ def search_queryset(team: Team, user_access_control: UserAccessControl, query: s
         Value(0),
     )
 
-    queryset = LLMSkill.objects.filter(
-        team=team,
-        deleted=False,
-        is_latest=True,
-        category="",
-    )
-    queryset = user_access_control.filter_queryset_by_access_level(queryset, resource="llm_skill")
-    queryset = queryset.filter(
+    queryset = readable_ordinary_skills(team, user_access_control).filter(
         _skill_search_field_query("name", query, tokens)
         | _skill_search_field_query("description", query, tokens)
         | _skill_search_field_query("body", query, tokens)

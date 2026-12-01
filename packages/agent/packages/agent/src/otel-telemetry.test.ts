@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { SpanKind, SpanStatusCode } from "@opentelemetry/api";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mapNotificationToLogRecord, OtelRunTelemetry } from "./otel-telemetry";
@@ -110,6 +113,13 @@ describe("OtelRunTelemetry", () => {
           agent_version: "1.0.0",
           session_id: "acp-1",
         },
+      },
+      {
+        name: "session_log_gap",
+        entry: makeEntry("_posthog/session_log_gap", { droppedCount: 2 }),
+        severityText: "WARN",
+        body: "session log gap",
+        attrs: { dropped_count: 2 },
       },
       {
         name: "double-prefixed extension method",
@@ -726,6 +736,136 @@ describe("OtelRunTelemetry", () => {
       );
       expect(surface).not.toContain("SECRET");
       expect(surface).not.toContain(".env");
+    });
+
+    it("counts wiki pages read by tools, shell commands and MCP, and exports no path", async () => {
+      await telemetry.shutdown();
+      mockSpanExport.mockClear();
+      const wiki = mkdtempSync(join(tmpdir(), "context-wiki-"));
+      try {
+        vi.stubEnv("POSTHOG_CONTEXT_LAYER_PATH", `${wiki}/`);
+        telemetry = new OtelRunTelemetry(
+          {
+            url: "https://us.i.posthog.com/i/v1/logs",
+            token: "phc_test_key",
+            tracesUrl: "https://us.i.posthog.com/i/v1/traces",
+            flushIntervalMs: 100,
+          },
+          RESOURCE,
+        );
+        telemetry.append(RUN_ID, makeEntry("session/prompt", { prompt: [] }));
+        const tool = (
+          toolCallId: string,
+          kind: string,
+          status: string,
+          start: string[],
+          update: string[],
+          extra: Record<string, unknown> = {},
+        ): void => {
+          telemetry.append(
+            RUN_ID,
+            sessionUpdate({
+              sessionUpdate: "tool_call",
+              toolCallId,
+              kind,
+              status: "pending",
+              locations: start.map((path) => ({ path })),
+              ...extra,
+            }),
+          );
+          telemetry.append(
+            RUN_ID,
+            sessionUpdate({
+              sessionUpdate: "tool_call_update",
+              toolCallId,
+              status,
+              locations: update.map((path) => ({ path })),
+            }),
+          );
+        };
+        tool(
+          "read",
+          "read",
+          "completed",
+          [`${wiki}/areas/secret-acquisition.md`, `${wiki}/AGENTS.md`],
+          [
+            `${wiki}/projects/1/spaces/growth.md`,
+            `${wiki}/index.md`,
+            `${wiki}/../repos/app/notes.md`,
+          ],
+        );
+        tool("failed", "read", "failed", [`${wiki}/areas/missing.md`], []);
+        tool("edit", "edit", "completed", [`${wiki}/decisions/d.md`], []);
+        tool("claude-shell", "execute", "completed", [], [], {
+          rawInput: {
+            command: `sed -n 1,40p ${wiki}/decisions/pricing.md | head && cat ${wiki}/index.md`,
+          },
+        });
+        tool("codex-shell", "execute", "completed", [], [], {
+          title: `cat ${wiki}/org/mission.md`,
+        });
+        tool("mcp", "other", "completed", [], [], {
+          _meta: { claudeCode: { toolName: "mcp__posthog__exec" } },
+          rawInput: {
+            command:
+              'call task-context-wiki-page-retrieve --json {"path": "projects/2/slack-channels/C0123ABCD.md"} --confirm',
+          },
+        });
+        tool("other-server-exec", "other", "completed", [], [], {
+          _meta: { claudeCode: { toolName: "mcp__acme__exec" } },
+          rawInput: {
+            command:
+              'call task-context-wiki-page-retrieve {"path": "org/mission.md"}',
+          },
+        });
+        tool("project-folder", "other", "completed", [], [], {
+          _meta: { claudeCode: { toolName: "mcp__posthog__exec" } },
+          rawInput: {
+            command:
+              'call task-context-wiki-page-retrieve {"path": "projects/2/customer-merger/plan.md"}',
+          },
+        });
+        await telemetry.shutdown();
+
+        const byId = (id: string) =>
+          exportedSpans().find((span) => span.attributes.tool_call_id === id)
+            ?.attributes;
+        expect(byId("read")).toMatchObject({
+          context_wiki_page_reads: 2,
+          context_wiki_page_kinds: "areas,spaces",
+        });
+        expect(byId("failed")).not.toHaveProperty("context_wiki_page_reads");
+        expect(byId("edit")).not.toHaveProperty("context_wiki_page_reads");
+        expect(byId("claude-shell")).toMatchObject({
+          context_wiki_page_reads: 1,
+          context_wiki_page_kinds: "decisions",
+        });
+        expect(byId("codex-shell")).toMatchObject({
+          context_wiki_page_reads: 1,
+          context_wiki_page_kinds: "org",
+        });
+        expect(byId("mcp")).toMatchObject({
+          context_wiki_page_reads: 1,
+          context_wiki_page_kinds: "slack-channels",
+        });
+        expect(byId("other-server-exec")).not.toHaveProperty(
+          "context_wiki_page_reads",
+        );
+        expect(byId("project-folder")).toMatchObject({
+          context_wiki_page_reads: 1,
+          context_wiki_page_kinds: "project",
+        });
+        const surface = JSON.stringify(
+          exportedSpans().map((span) => span.attributes),
+        );
+        expect(surface).not.toContain("secret-acquisition");
+        expect(surface).not.toContain("growth");
+        expect(surface).not.toContain("pricing");
+        expect(surface).not.toContain("C0123ABCD");
+        expect(surface).not.toContain("customer-merger");
+      } finally {
+        rmSync(wiki, { recursive: true, force: true });
+      }
     });
 
     it("keeps correlation context attached to its run during concurrent turns", async () => {

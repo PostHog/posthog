@@ -39,6 +39,62 @@ ENDPOINTS: dict[str, NuntlyEndpointConfig] = {
         name="Namespaces", path="/namespaces", table_name="namespaces", primary_keys=["id"]
     ),
     "Contacts": NuntlyEndpointConfig(name="Contacts", path="/contacts", table_name="contacts", primary_keys=["id"]),
+    "Broadcasts": NuntlyEndpointConfig(
+        name="Broadcasts", path="/broadcasts", table_name="broadcasts", primary_keys=["id"]
+    ),
+    "Segments": NuntlyEndpointConfig(name="Segments", path="/segments", table_name="segments", primary_keys=["id"]),
+    "Topics": NuntlyEndpointConfig(name="Topics", path="/topics", table_name="topics", primary_keys=["id"]),
+    "BroadcastRecipients": NuntlyEndpointConfig(
+        name="BroadcastRecipients",
+        path="/broadcasts/{broadcastId}/recipients",
+        table_name="broadcast_recipients",
+        primary_keys=["broadcastId", "id"],
+        fanout=DependentEndpointConfig(
+            parent_name="Broadcasts",
+            resolve_param="broadcastId",
+            resolve_field="id",
+            # Recipient rows do not carry the broadcast id.
+            include_from_parent=["id"],
+            parent_field_renames={"id": "broadcastId"},
+            parent_params={"limit": MAX_PAGE_SIZE},
+            child_params={"limit": MAX_PAGE_SIZE},
+            child_response_actions=_SKIP_MISSING_PARENT,
+        ),
+    ),
+    "SegmentMembers": NuntlyEndpointConfig(
+        name="SegmentMembers",
+        path="/segments/{segmentId}/members",
+        table_name="segment_members",
+        primary_keys=["segmentId", "contactId"],
+        fanout=DependentEndpointConfig(
+            parent_name="Segments",
+            resolve_param="segmentId",
+            resolve_field="id",
+            # Member rows only carry `contactId` and `createdAt`.
+            include_from_parent=["id"],
+            parent_field_renames={"id": "segmentId"},
+            parent_params={"limit": MAX_PAGE_SIZE},
+            child_params={"limit": MAX_PAGE_SIZE},
+            child_response_actions=_SKIP_MISSING_PARENT,
+        ),
+    ),
+    # Lists only contacts with an explicit state; every other contact is subscribed by default.
+    "TopicMemberships": NuntlyEndpointConfig(
+        name="TopicMemberships",
+        path="/topics/{topicId}/memberships",
+        table_name="topic_memberships",
+        primary_keys=["topicId", "contactId"],
+        fanout=DependentEndpointConfig(
+            parent_name="Topics",
+            resolve_param="topicId",
+            resolve_field="id",
+            include_from_parent=["id"],
+            parent_field_renames={"id": "topicId"},
+            parent_params={"limit": MAX_PAGE_SIZE},
+            child_params={"limit": MAX_PAGE_SIZE},
+            child_response_actions=_SKIP_MISSING_PARENT,
+        ),
+    ),
     "Threads": NuntlyEndpointConfig(
         name="Threads",
         path="/inboxes/{inboxId}/threads",

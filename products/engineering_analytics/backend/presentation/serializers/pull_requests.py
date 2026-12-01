@@ -249,8 +249,8 @@ class PRCostSummarySerializer(DataclassSerializer):
                 "Parallel jobs add up, so this is compute time spent, not wall-clock run duration.",
             },
             "estimated_cost_usd": {
-                "help_text": "Estimated dollar cost (sum of per-job estimates: elapsed x tier multiplier x "
-                "reference rate). Null when no job was costable.",
+                "help_text": "Estimated dollar cost, summed over jobs. A GitHub Actions job is priced per runner "
+                "minute and tier, and a Depot CI job per vCPU-second. Null when no job was costable.",
                 "allow_null": True,
             },
             "costed_jobs": {"help_text": "Jobs counted in the estimate (billable Linux runner, finished)."},

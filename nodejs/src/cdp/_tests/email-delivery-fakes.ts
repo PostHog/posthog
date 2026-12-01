@@ -1,4 +1,3 @@
-import { SESv2Client } from '@aws-sdk/client-sesv2'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { IncomingMessage, Server, ServerResponse, createServer, request as httpRequest } from 'node:http'
 import { AddressInfo, Socket, connect, createServer as createTcpServer } from 'node:net'
@@ -6,11 +5,11 @@ import { AddressInfo, Socket, connect, createServer as createTcpServer } from 'n
 import { FakeSes, FakeSesAttachment } from '~/cdp/_tests/fake-ses'
 import { getDefaultCdpConfig } from '~/cdp/config'
 import { EmailAttachmentMetadata } from '~/cdp/schema/cyclotron'
-import { CyclotronV2Worker, CyclotronV2WorkerConfig } from '~/cdp/services/cyclotron-v2'
 import { CyclotronV2IdempotentClaim } from '~/cdp/services/cyclotron-v2/types'
 import { CyclotronJobQueuePostgresV2 } from '~/cdp/services/job-queue/job-queue-postgres-v2'
 import { IdempotentInvocation } from '~/cdp/services/job-queue/job-queue.interface'
 import { AttachmentStore, buildAttachmentStore } from '~/cdp/services/messaging/attachment-store'
+import { SesClientOptions, SesTransport } from '~/cdp/services/messaging/ses-transport'
 import { CyclotronJobInvocation, CyclotronJobInvocationResult, CyclotronJobQueueKind } from '~/cdp/types'
 
 export const attachmentStoreConfig = {
@@ -172,8 +171,7 @@ export class BucketProxy {
                 response.writeHead(answer.statusCode!, answer.headers)
                 if (fileItHas && this.answer === 'stallFileBodies') {
                     answer.once('data', (chunk: Buffer) => {
-                        response.write(chunk.subarray(0, 1))
-                        setTimeout(this.bodyStalled, 100)
+                        response.write(chunk.subarray(0, 1), () => this.bodyStalled())
                     })
                     answer.resume()
                     this.stalled.push(response)
@@ -186,11 +184,10 @@ export class BucketProxy {
     }
 }
 
-export const sesClientFor = (
-    ses: FakeSes,
-    overrides: Partial<ConstructorParameters<typeof SESv2Client>[0]> = {}
-): SESv2Client =>
-    new SESv2Client({
+export const ENDPOINT_THAT_REFUSES_CONNECTIONS = 'http://127.0.0.1:1'
+
+export const sesTransportFor = (ses: Pick<FakeSes, 'endpoint'>, overrides: SesClientOptions = {}): SesTransport =>
+    new SesTransport({
         region: 'us-east-1',
         endpoint: ses.endpoint,
         credentials: { accessKeyId: 'fake-ses', secretAccessKey: 'fake-ses' },
@@ -200,14 +197,9 @@ export const sesClientFor = (
 export class EmailQueueOfOneTest extends CyclotronJobQueuePostgresV2 {
     constructor(
         private readonly queueName: string,
-        config: ConstructorParameters<typeof CyclotronJobQueuePostgresV2>[1],
-        private readonly workerOverrides: Partial<CyclotronV2WorkerConfig> = {}
+        config: ConstructorParameters<typeof CyclotronJobQueuePostgresV2>[1]
     ) {
         super(10, config)
-    }
-
-    protected override createWorker(workerConfig: CyclotronV2WorkerConfig): CyclotronV2Worker {
-        return super.createWorker({ ...workerConfig, ...this.workerOverrides })
     }
 
     public override startAsConsumer(
@@ -255,6 +247,8 @@ export class PostgresProxy {
     private readonly holding = new Set<HeldQuery>()
     private readonly sockets = new Set<Socket>()
     private readonly server = createTcpServer((client) => this.forward(client))
+    private refusalsLeft = 0
+    refusedConnections = 0
 
     static async start(upstream: URL): Promise<PostgresProxy> {
         const proxy = new PostgresProxy(upstream)
@@ -269,6 +263,17 @@ export class PostgresProxy {
 
     hold(matches: (request: string) => boolean): Promise<HeldQuery> {
         return new Promise((caught) => this.waiting.push({ matches, caught }))
+    }
+
+    failOver(refusals: number): void {
+        this.refusalsLeft = refusals
+        for (const socket of this.sockets) {
+            socket.destroy()
+        }
+    }
+
+    recover(): void {
+        this.refusalsLeft = 0
     }
 
     releaseAll(): void {
@@ -286,6 +291,12 @@ export class PostgresProxy {
     }
 
     private forward(client: Socket): void {
+        if (this.refusalsLeft > 0) {
+            this.refusalsLeft--
+            this.refusedConnections++
+            client.destroy()
+            return
+        }
         const upstream = connect(Number(this.upstream.port || 5432), this.upstream.hostname)
         for (const socket of [client, upstream]) {
             this.sockets.add(socket)

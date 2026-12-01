@@ -7,16 +7,17 @@ import { logger } from '~/common/utils/logger'
 
 import { type EmailStatus, type EmailStatusReason } from '../email-status.service'
 import { removeWorkflowRunTag } from './link-tags'
+import { carriesPreferencesToken } from './preferences-token-link'
 import { SesBounce, SesEventRecord, sanitizeSesField } from './ses-events'
 import { SnsEnvelope, SnsEnvelopeVerifier } from './sns-envelope'
-import { unquoteMailbox } from './suppressed-recipients'
+import { quoteMailbox, unquoteMailbox } from './suppressed-recipients'
 import {
     EmailTrackingCodeSigner,
     MESSAGE_CREATED_HEADER_NAME,
     TRACKING_CODE_HEADER_NAME,
     trackingCodeFormatCounter,
 } from './tracking-code'
-import { sentTransactionalEmailIdentity } from './transactional-email-identity'
+import { sentCallerEmailTags, sentTransactionalEmailIdentity } from './transactional-email-identity'
 
 // Below the default, so a batch records well within the 30s heartbeat health check.
 export const SES_NOTIFICATIONS_PER_BATCH = 200
@@ -105,11 +106,22 @@ export const SES_LINK_INDEX_TAG = 'phl'
 // reset token, so its events keep no subject and only each clicked link's origin. `$link_index` still
 // tells the links apart.
 export const SES_SENSITIVE_TAG = 'ph_sensitive'
+export const SES_MESSAGE_ID_TAG = 'ph_msg'
 
 // SES message tag set at send time on transactional emails, the only emails whose status is recorded,
 // and echoed back on every event for that message. SES allows only ASCII letters, digits, underscores
 // and dashes in a tag, so the value is 'true' as for SES_SENSITIVE_TAG.
 export const SES_EMAIL_STATUS_TAG = 'ph_email_status'
+
+export type SesSentMessage = {
+    teamId: string
+    functionId?: string
+    actionId: string
+    messageTag: string
+    sesMessageId: string
+}
+
+const SENT_MESSAGE_EVENT_TYPES = new Set<SesEventRecord['eventType']>(['Send', 'Delivery', 'Bounce'])
 
 const isTransactionalMail = (mail: { tags?: Record<string, string[]> }): boolean =>
     mail.tags?.[SES_EMAIL_STATUS_TAG]?.[0] === 'true'
@@ -140,6 +152,40 @@ const toHeaderAddresses = (rec: SesEventRecord): Set<string> => mailboxAddresses
 const reachesToRecipient = (to: Set<string>, addresses: string[]): boolean =>
     addresses.some((address) => to.has(normalizeAddress(address)))
 
+const MAX_REPORTED_RECIPIENT_LENGTH = 512
+
+const decodedMailbox = (address: string): string | null => {
+    const decoded = unquoteMailbox(address)
+    return decoded && decoded === decoded.trimStart() ? decoded : null
+}
+
+const singleMailbox = (entry: string): string | null => {
+    const trimmed = entry.trimEnd()
+    if (!trimmed.endsWith('>')) {
+        return decodedMailbox(entry)
+    }
+    const parsed = addressparser(entry, { flatten: true })
+    if (parsed.length !== 1) {
+        return null
+    }
+    const { address } = parsed[0]
+    if (!trimmed.endsWith(`<${address}>`) || quoteMailbox(unquoteMailbox(address)) !== address) {
+        return null
+    }
+    return decodedMailbox(address)
+}
+
+const reportedMailbox = (entry: string): string | null =>
+    entry.length > MAX_REPORTED_RECIPIENT_LENGTH ? null : singleMailbox(entry)
+
+const singleMailboxes = (entries: string[]): Set<string> =>
+    new Set(entries.flatMap((entry) => singleMailbox(entry)?.toLowerCase() ?? []))
+
+const reportsToRecipient = (rec: SesEventRecord, entries: string[]): boolean => {
+    const to = singleMailboxes(rec.mail.commonHeaders?.to ?? [])
+    return entries.some((entry) => to.has(reportedMailbox(entry)?.toLowerCase() ?? ''))
+}
+
 const sesDeliveriesNotToRecipientCounter = new Counter({
     name: 'email_tracking_deliveries_not_to_recipient_total',
     help: 'SES Delivery records left out of email_delivered because they reached only cc or bcc recipients',
@@ -166,8 +212,11 @@ const sesRecipientsNotSentToCounter = new Counter({
 // SES reports a bounce or complaint recipient from the receiving server's report, which can name any address.
 // Only an address this send went to may change suppression state.
 export const sentToRecipients = <T extends { emailAddress: string }>(rec: SesEventRecord, recipients: T[]): T[] => {
-    const sentTo = mailboxAddresses(rec.mail.destination)
-    const kept = recipients.filter((r) => sentTo.has(normalizeAddress(r.emailAddress)))
+    const sentTo = singleMailboxes(rec.mail.destination)
+    const kept = recipients.flatMap((r) => {
+        const address = reportedMailbox(r.emailAddress)
+        return address !== null && sentTo.has(address.toLowerCase()) ? [{ ...r, emailAddress: address }] : []
+    })
     if (kept.length < recipients.length) {
         sesRecipientsNotSentToCounter.inc({ event_type: rec.eventType }, recipients.length - kept.length)
     }
@@ -184,15 +233,14 @@ export const sentToRecipients = <T extends { emailAddress: string }>(rec: SesEve
 const resolveEmailStatusUpdate = (
     rec: SesEventRecord
 ): Pick<SesEmailStatusUpdate, 'status' | 'reason' | 'timestamp'> | null => {
-    const to = toHeaderAddresses(rec)
     switch (rec.eventType) {
         case 'Delivery':
-            return reachesToRecipient(to, rec.delivery.recipients ?? [])
+            return reachesToRecipient(toHeaderAddresses(rec), rec.delivery.recipients ?? [])
                 ? { status: 'delivered', timestamp: rec.delivery.timestamp }
                 : null
         case 'Bounce':
-            return reachesToRecipient(
-                to,
+            return reportsToRecipient(
+                rec,
                 rec.bounce.bouncedRecipients.map((r) => r.emailAddress)
             )
                 ? {
@@ -204,8 +252,8 @@ const resolveEmailStatusUpdate = (
         case 'Complaint':
             // A "not-spam" feedback type corrects an earlier spam report, so it is not a complaint.
             return rec.complaint.complaintFeedbackType?.toLowerCase() !== 'not-spam' &&
-                reachesToRecipient(
-                    to,
+                reportsToRecipient(
+                    rec,
                     rec.complaint.complainedRecipients.map((r) => r.emailAddress)
                 )
                 ? { status: 'complained', timestamp: rec.complaint.timestamp }
@@ -263,6 +311,20 @@ const isSensitiveMail = (mail: { tags?: Record<string, unknown> } | undefined): 
 
 // Applied to its own output, it returns that output, so a link redacted before queueing records the same value.
 const sensitiveClickLink = (link: string): string => sensitiveLinkOrigin(resolveClickDestination(link))
+
+type RecordedClickLink = { eventUrl: string; perLinkUrl: string }
+
+const recordedClickLink = (isSensitive: boolean, link: string): RecordedClickLink => {
+    if (isSensitive) {
+        const origin = sensitiveClickLink(link)
+        return { eventUrl: origin, perLinkUrl: origin }
+    }
+    const destination = resolveClickDestination(link)
+    return {
+        eventUrl: carriesPreferencesToken(link) ? sensitiveClickLink(link) : destination,
+        perLinkUrl: normalizeClickUrl(destination),
+    }
+}
 
 type LooseSesRecord = {
     mail?: { tags?: Record<string, unknown>; commonHeaders?: Record<string, unknown>; headers?: unknown }
@@ -521,6 +583,7 @@ export class SesWebhookHandler extends SnsEnvelopeVerifier {
         }[]
         // Status changes of transactional emails, for the email_status table.
         emailStatusUpdates?: SesEmailStatusUpdate[]
+        sentMessages?: SesSentMessage[]
     }> {
         // Payloads carry recipients and clicked links, including reset links from sensitive emails,
         // so the logs keep identifiers only.
@@ -583,6 +646,7 @@ export class SesWebhookHandler extends SnsEnvelopeVerifier {
         // affects every team, so it only takes events from a configured topic.
         const fromTrustedTopic = verdict.fromEnvelope && this.allowedTopicArns.size > 0
         const emailStatusUpdates: SesEmailStatusUpdate[] = []
+        const sentMessages: SesSentMessage[] = []
 
         for (const rec of records) {
             logger.info('[SesWebhookHandler] processing record', {
@@ -628,7 +692,11 @@ export class SesWebhookHandler extends SnsEnvelopeVerifier {
                     $email_message_id: rec.mail.messageId,
                     ...(isSensitive ? {} : { $email_subject: rec.mail.commonHeaders?.subject }),
                     ...(isTransactionalMail(rec.mail)
-                        ? { $email_transactional: true, ...sentTransactionalEmailIdentity(rec.mail.tags) }
+                        ? {
+                              $email_transactional: true,
+                              ...sentTransactionalEmailIdentity(rec.mail.tags),
+                              ...sentCallerEmailTags(rec.mail.tags),
+                          }
                         : {}),
                 }
 
@@ -636,13 +704,13 @@ export class SesWebhookHandler extends SnsEnvelopeVerifier {
                 // — prefer those over the webhook receipt time so the event reflects when the action
                 // actually happened, not when AWS got around to delivering the notification.
                 let timestamp: string | undefined
+                let clickLink: RecordedClickLink | undefined
                 if ('open' in rec && rec.open) {
                     timestamp = rec.open.timestamp
                 } else if ('click' in rec && rec.click) {
                     timestamp = rec.click.timestamp
-                    properties.$link_url = isSensitive
-                        ? sensitiveClickLink(rec.click.link)
-                        : resolveClickDestination(rec.click.link)
+                    clickLink = recordedClickLink(isSensitive, rec.click.link)
+                    properties.$link_url = clickLink.eventUrl
                     const linkIndex = rec.click.linkTags?.[SES_LINK_INDEX_TAG]?.[0]
                     if (linkIndex !== undefined) {
                         properties.$link_index = linkIndex
@@ -686,7 +754,7 @@ export class SesWebhookHandler extends SnsEnvelopeVerifier {
                 // back to the invocation id, producing a row per send per link rather than an
                 // aggregate, and the breakdown is per-action anyway. It carries its own metric name
                 // so the existing `email_link_clicked` totals and trends can't double-count it.
-                if (rec.eventType === 'Click' && actionId) {
+                if (rec.eventType === 'Click' && actionId && clickLink) {
                     metrics.push({
                         functionId,
                         invocationId,
@@ -698,9 +766,7 @@ export class SesWebhookHandler extends SnsEnvelopeVerifier {
                         instanceIdOverride: buildLinkInstanceId(
                             actionId,
                             rec.click.linkTags?.[SES_LINK_INDEX_TAG]?.[0] ?? '',
-                            isSensitive
-                                ? sensitiveClickLink(rec.click.link)
-                                : normalizeClickUrl(resolveClickDestination(rec.click.link))
+                            clickLink.perLinkUrl
                         ),
                         timestamp,
                         workflowVersion,
@@ -754,6 +820,17 @@ export class SesWebhookHandler extends SnsEnvelopeVerifier {
             // Suppression writes (below) skip test sends — editor "Run test" traffic must not be
             // able to perturb production suppression state by targeting a bad recipient.
             const suppressionAllowed = teamId && codeIsTrusted && !isTest
+
+            const messageTag = rec.mail.tags?.[SES_MESSAGE_ID_TAG]?.[0]
+            if (
+                suppressionAllowed &&
+                fromTrustedTopic &&
+                messageTag &&
+                actionId &&
+                SENT_MESSAGE_EVENT_TYPES.has(rec.eventType)
+            ) {
+                sentMessages.push({ teamId, functionId, actionId, messageTag, sesMessageId: rec.mail.messageId })
+            }
 
             // Record permanent bounces in the suppression list so future sends to the address are
             // blocked. The SMTP diagnostic is threaded through for operator visibility on the row.
@@ -816,7 +893,7 @@ export class SesWebhookHandler extends SnsEnvelopeVerifier {
             // last-recorded bounce (checked at the SQL layer), so an out-of-order delivery from an
             // older send can't erase a fresh bounce.
             if (suppressionAllowed && rec.eventType === 'Delivery') {
-                const emails = rec.delivery.recipients ?? rec.mail.destination ?? []
+                const emails = (rec.delivery.recipients ?? []).flatMap((entry) => reportedMailbox(entry) ?? [])
                 if (emails.length > 0) {
                     deliveredRecipients.push({
                         teamId,
@@ -859,6 +936,7 @@ export class SesWebhookHandler extends SnsEnvelopeVerifier {
             complainedRecipients,
             deliveredRecipients,
             emailStatusUpdates,
+            sentMessages,
         }
     }
 }
