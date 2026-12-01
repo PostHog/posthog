@@ -1,0 +1,60 @@
+rules:
+    - id: log-url-not-scrubbed-rust
+      message: |
+          A tracing macro logs a URL that is not wrapped in `scrub_url_for_logs`.
+          A URL can carry credentials in its user info, its query string, its fragment,
+          or its path, and a log line keeps them where people and log tools can read them.
+
+          Wrap the value in the shared helper:
+
+              use common_log_redaction::scrub_url_for_logs;
+              tracing::warn!(url = %scrub_url_for_logs(&url), "request failed");
+
+          When you only need the route, log `uri.path()` instead of the whole URI.
+
+          The rule finds a field named `url`, `uri`, `*_url`, or `*_uri`, a field or
+          format argument whose value has one of those names (`%url`, `?req.uri()`,
+          `self.target_url`), and an inline `{url}` in the format string.
+          Semgrep reads macro arguments as a token tree, so the rule matches text, not
+          types. It does not see a URL in a variable with another name or a URL built
+          inside the macro. It can flag a URL passed to a helper inside the macro.
+          Semgrep skips code its Rust parser cannot read, such as some `let ... else`
+          blocks, so a macro there goes unchecked.
+
+          When the value holds no URL, or the code scrubs it before the macro, put
+          `// nosemgrep: log-url-not-scrubbed-rust` on the line before it with the reason.
+
+          Existing findings are listed per file in
+          `rust/common/log-redaction/unscrubbed_url_logs_baseline.txt`. A pull request that
+          adds a finding fails CI, and one that removes a finding lowers that file's line.
+      severity: INFO
+      languages: [rust]
+      metadata:
+          category: security
+      patterns:
+          - pattern-either:
+                - pattern-inside: info!(...)
+                - pattern-inside: tracing::info!(...)
+                - pattern-inside: warn!(...)
+                - pattern-inside: tracing::warn!(...)
+                - pattern-inside: error!(...)
+                - pattern-inside: tracing::error!(...)
+                - pattern-inside: debug!(...)
+                - pattern-inside: tracing::debug!(...)
+                - pattern-inside: trace!(...)
+                - pattern-inside: tracing::trace!(...)
+                - pattern-inside: event!(...)
+                - pattern-inside: tracing::event!(...)
+                - pattern-inside: span!(...)
+                - pattern-inside: tracing::span!(...)
+                - pattern-inside: info_span!(...)
+                - pattern-inside: tracing::info_span!(...)
+                - pattern-inside: warn_span!(...)
+                - pattern-inside: tracing::warn_span!(...)
+                - pattern-inside: error_span!(...)
+                - pattern-inside: tracing::error_span!(...)
+                - pattern-inside: debug_span!(...)
+                - pattern-inside: tracing::debug_span!(...)
+                - pattern-inside: trace_span!(...)
+                - pattern-inside: tracing::trace_span!(...)
+          - pattern-regex: '(?<=[(,])\s*(?:url|uri|\w+_url|\w+_uri)\s*=(?!=)(?!\s*[%?]?\s*&?\s*(?:\w+::)*scrub_url_for_logs\()[^,()]*(?:\([^()]*\)[^,()]*)*|(?<=[(,=])(?<!scrub_url_for_logs\()\s*[%?]?\s*&?(?:\w+(?:\(\))?\.)*(?:url|uri|\w+_url|\w+_uri)(?:\(\))?(?:\.(?:as_str|as_ref|to_string|clone)\(\))?\s*(?=[,)])|\{(?:url|uri|\w+_url|\w+_uri)(?::[^}]*)?\}'

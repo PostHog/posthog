@@ -34,13 +34,14 @@ For a migration that runs over many PRs, use a per-file baseline instead:
 
 1. Give the rule `severity: INFO`. The three passes above select WARNING and ERROR only, so they do not run it.
 2. Check in a baseline file that lists `<path> <count>` for each file with findings. `bin/semgrep_ratchet.py --update` writes it from `semgrep --json` output.
-3. Add a step to the `semgrep-devex` job that runs the rule with `--json` and then `bin/semgrep_ratchet.py --findings <json> --baseline <file>`.
+3. Add a step to the job that scans the rule's files, `semgrep-devex` or `semgrep-rust`, that runs the rule with `--json` and then `bin/semgrep_ratchet.py --findings <json> --baseline <file>`.
 
 The ratchet fails when a file has more findings than its baseline count, and also when it has fewer. So each migration PR lowers the count or removes the line.
 
-| Rule                            | Baseline                                         |
-| ------------------------------- | ------------------------------------------------ |
-| `integration-model-through-sdk` | `posthog/integrations/model_access_baseline.txt` |
+| Rule                            | Baseline                                                     |
+| ------------------------------- | ------------------------------------------------------------ |
+| `integration-model-through-sdk` | `posthog/integrations/model_access_baseline.txt`             |
+| `log-url-not-scrubbed-rust`     | `rust/common/log-redaction/unscrubbed_url_logs_baseline.txt` |
 
 ## Manifest-wide rules
 
