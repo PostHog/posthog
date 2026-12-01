@@ -323,7 +323,13 @@ def _elapsed_ms(started: float) -> int:
 # fast tokenizer is enough: the Rust tokenizer cannot be shared across threads.
 _aspect_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="aeo-aspect-sentiment")
 _aspect_lock = threading.Lock()
-_aspect_cache: dict[str, Any] = {}
+_aspect_cache: dict[str, _AspectModel] = {}
+
+
+@frozen
+class _AspectModel:
+    session: Any
+    tokenizer: Any
 
 
 async def _run_aspect(mention: ShadowMention) -> list[dict[str, float]]:
@@ -337,8 +343,9 @@ def classify_aspect(sentences: list[str], aspect: str) -> list[dict[str, float]]
     """Per sentence, the probability that it speaks of `aspect` negatively, neutrally or positively."""
     import numpy as np  # noqa: PLC0415 -- the worker image's ML dependencies
 
-    model, tokenizer = _aspect_model()
-    encoded = tokenizer(
+    aspect_model = _aspect_model()
+    model = aspect_model.session
+    encoded = aspect_model.tokenizer(
         sentences,
         [aspect] * len(sentences),
         return_tensors="np",
@@ -353,7 +360,7 @@ def classify_aspect(sentences: list[str], aspect: str) -> list[dict[str, float]]
     return [{labels[i]: float(row[i]) for i in labels} for row in probabilities]
 
 
-def _aspect_model() -> tuple[Any, Any]:
+def _aspect_model() -> _AspectModel:
     with _aspect_lock:
         if "model" not in _aspect_cache:
             onnx_path = ASPECT_MODEL_CACHE / "model.onnx"
@@ -366,8 +373,10 @@ def _aspect_model() -> tuple[Any, Any]:
             options = SessionOptions()
             options.intra_op_num_threads = 1
             options.inter_op_num_threads = 1
-            _aspect_cache["model"] = ORTModelForSequenceClassification.from_pretrained(
-                str(ASPECT_MODEL_CACHE), session_options=options
+            _aspect_cache["model"] = _AspectModel(
+                session=ORTModelForSequenceClassification.from_pretrained(
+                    str(ASPECT_MODEL_CACHE), session_options=options
+                ),
+                tokenizer=AutoTokenizer.from_pretrained(str(ASPECT_MODEL_CACHE)),
             )
-            _aspect_cache["tokenizer"] = AutoTokenizer.from_pretrained(str(ASPECT_MODEL_CACHE))
-        return _aspect_cache["model"], _aspect_cache["tokenizer"]
+        return _aspect_cache["model"]

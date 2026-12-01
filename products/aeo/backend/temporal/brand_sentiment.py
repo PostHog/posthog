@@ -298,7 +298,6 @@ async def classify_aeo_brand_sentiment(inputs: AEOBrandSentimentInputs) -> dict[
     # A pass that runs out of time keeps what it saved; the rest waits for the next pass instead of a
     # retry that would classify it all again.
     deadline = time.monotonic() + SCORING_BUDGET.total_seconds()
-    shadow_on = await database_sync_to_async(sentiment_shadow.enabled, thread_sensitive=False)(inputs.team_id)
     shadow_mentions: list[sentiment_shadow.ShadowMention] = []
     written = classified = 0
     for start in range(0, len(pending), ANSWERS_PER_WRITE):
@@ -329,8 +328,7 @@ async def classify_aeo_brand_sentiment(inputs: AEOBrandSentimentInputs) -> dict[
         written += await database_sync_to_async(_write_scores, thread_sensitive=False)(
             inputs.team_id, batch.own_domains_key, scored
         )
-        if shadow_on:
-            shadow_mentions.extend(_own_shadow_mentions(group, scored))
+        shadow_mentions.extend(_own_shadow_mentions(group, scored))
         classified += len(group)
         activity.heartbeat(classified)
 
@@ -360,12 +358,11 @@ async def classify_aeo_brand_sentiment(inputs: AEOBrandSentimentInputs) -> dict[
                 raise
             _warn_brand_rows_denied(inputs, error)
             break
-        if shadow_on:
-            shadow_mentions.extend(
-                _brand_shadow_mention(brand, brand_scores[brand.check_brand_id])
-                for brand in group_brands
-                if brand.check_brand_id in brand_scores
-            )
+        shadow_mentions.extend(
+            _brand_shadow_mention(brand, brand_scores[brand.check_brand_id])
+            for brand in group_brands
+            if brand.check_brand_id in brand_scores
+        )
         brands_classified += len(group_brands)
         activity.heartbeat(classified + brands_classified)
 
@@ -379,15 +376,21 @@ async def classify_aeo_brand_sentiment(inputs: AEOBrandSentimentInputs) -> dict[
         brands_scored=brands_written,
         brands_remaining=len(brands) - brands_classified,
     )
-    if shadow_mentions:
-        # The live scores are already written, so the shadow can only add time to the pass, never change its
-        # result. It stops well inside the activity timeout.
-        shadow_deadline = min(
-            started + (CLASSIFY_TIMEOUT - SHADOW_TIMEOUT_MARGIN).total_seconds(),
-            time.monotonic() + sentiment_shadow.SHADOW_BUDGET_SECONDS,
-        )
-        await sentiment_shadow.record(inputs.team_id, shadow_mentions, deadline=shadow_deadline)
+    await _record_shadow(inputs.team_id, shadow_mentions, started=started)
     return {"scored": written, "answers": classified, "brands_scored": brands_written}
+
+
+async def _record_shadow(team_id: int, mentions: list[sentiment_shadow.ShadowMention], *, started: float) -> None:
+    """Hand the mentions this pass scored to the shadow labelers when the team has them on. The live scores are
+    already written, so the shadow can only add time to the pass, never change its result, and it stops well
+    inside the activity timeout."""
+    if not mentions or not await database_sync_to_async(sentiment_shadow.enabled, thread_sensitive=False)(team_id):
+        return
+    deadline = min(
+        started + (CLASSIFY_TIMEOUT - SHADOW_TIMEOUT_MARGIN).total_seconds(),
+        time.monotonic() + sentiment_shadow.SHADOW_BUDGET_SECONDS,
+    )
+    await sentiment_shadow.record(team_id, mentions, deadline=deadline)
 
 
 def _own_shadow_mentions(
