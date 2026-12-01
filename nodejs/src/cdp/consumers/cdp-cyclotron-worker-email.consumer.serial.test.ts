@@ -417,7 +417,7 @@ describe('CdpCyclotronWorkerEmail on Cyclotron Postgres', () => {
             await startWorker(null, transport)
 
             expect(await ended(id)).toBe('completed')
-            expect(sends.map(({ subject }) => subject)).toEqual(subjects)
+            expect(sends).toEqual(subjects.map((subject) => ({ subject, claim: expect.any(String) })))
             expect(new Set(sends.map(({ claim }) => claim)).size).toBe(subjects.length)
             expect(ses.sent.map((email) => email.subject)).toEqual(subjects)
             const { rows } = await db.query('SELECT transition_count FROM cyclotron_jobs WHERE id = $1', [id])
