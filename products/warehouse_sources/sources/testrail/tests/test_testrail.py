@@ -30,6 +30,7 @@ class _FakeResumableManager:
     def __init__(self, state: TestrailResumeConfig | None = None) -> None:
         self._state = state
         self.saved: list[TestrailResumeConfig] = []
+        self.safe_points = 0
 
     def can_resume(self) -> bool:
         return self._state is not None
@@ -39,6 +40,9 @@ class _FakeResumableManager:
 
     def save_state(self, data: TestrailResumeConfig) -> None:
         self.saved.append(data)
+
+    def safe_point(self) -> None:
+        self.safe_points += 1
 
 
 def _parse_api_url(url: str) -> tuple[str, Optional[int], dict[str, str]]:
@@ -275,6 +279,78 @@ class TestRunScopedFanOut:
         assert all(params["created_after"] == "1700000000" for params in api.params_for("get_results_for_run"))
 
 
+class TestCaseHistoryEndpoint:
+    def _api(self) -> _FakeApi:
+        def history_50(params: dict[str, str]) -> dict:
+            if params["offset"] == "0":
+                return _bulk("history", [{"id": 1, "created_on": 1700000100}], has_more=True)
+            return _bulk("history", [{"id": 2, "created_on": 1700000200}])
+
+        return _FakeApi(
+            {
+                ("get_projects", None): _bulk("projects", [{"id": 1}]),
+                ("get_suites", 1): [{"id": 10}, {"id": 11}],
+                ("get_cases", 1): lambda params: _bulk(
+                    "cases",
+                    ([{"id": 50}, {"id": 51}] if params["suite_id"] == "10" else [{"id": 60}])[int(params["offset"]) :],
+                ),
+                ("get_history_for_case", 50): history_50,
+                ("get_history_for_case", 51): _bulk("history", []),
+                ("get_history_for_case", 60): _bulk("history", [{"id": 3, "created_on": 1700000300}]),
+            }
+        )
+
+    def test_walks_every_case_history_and_stages_the_next_case_before_each_yield(self, monkeypatch: Any) -> None:
+        api = self._api()
+        manager = _FakeResumableManager()
+        rows = _collect(api, "case_history", monkeypatch, manager=manager)
+
+        assert [(row["case_id"], row["id"]) for row in rows] == [(50, 1), (50, 2), (60, 3)]
+        assert [params["offset"] for params in api.params_for("get_history_for_case")] == [
+            "0",
+            str(PAGE_SIZE),
+            "0",
+            "0",
+        ]
+        # A non-final history page keeps the cursor on its case; the last page moves past it.
+        assert [(s.parent_path, s.offset) for s in manager.saved] == [
+            ([1, 10], 0),
+            ([1, 10], 1),
+            ([1, 10], 2),
+            ([1, 11], 1),
+        ]
+        # Case 51 has no history, so the walk reaches a safe point instead of yielding.
+        assert manager.safe_points == 1
+
+    @pytest.mark.parametrize(
+        "use_incremental, last_value, expected_cutoff",
+        [(False, None, None), (True, 1700000000, "1700000000")],
+        ids=["full_refresh", "incremental"],
+    )
+    def test_watermark_filters_the_case_listing_not_the_history(
+        self, use_incremental: bool, last_value: Any, expected_cutoff: Optional[str], monkeypatch: Any
+    ) -> None:
+        api = self._api()
+        _collect(
+            api,
+            "case_history",
+            monkeypatch,
+            should_use_incremental_field=use_incremental,
+            db_incremental_field_last_value=last_value,
+        )
+        assert [params.get("updated_after") for params in api.params_for("get_cases")] == [expected_cutoff] * 2
+        assert all("updated_after" not in params for params in api.params_for("get_history_for_case"))
+
+    def test_resume_restarts_at_the_saved_case_position(self, monkeypatch: Any) -> None:
+        api = self._api()
+        manager = _FakeResumableManager(TestrailResumeConfig(parent_path=[1, 10], offset=1))
+        rows = _collect(api, "case_history", monkeypatch, manager=manager)
+
+        # Suite 10 restarts at case 51 (no history), so case 50 is not read again.
+        assert [params["offset"] for params in api.params_for("get_cases")] == ["1", "0"]
+        assert [(row["case_id"], row["id"]) for row in rows] == [(60, 3)]
+
+
 class TestUsersEndpoint:
     def test_admin_listing_is_used_when_permitted(self, monkeypatch: Any) -> None:
         api = _FakeApi({("get_users", None): [{"id": 1}, {"id": 2}]})
@@ -336,10 +412,10 @@ class TestTestrailSourceResponse:
             resumable_source_manager=MagicMock(),
         )
         assert response.name == endpoint
-        assert response.primary_keys == ["id"]
+        config = TESTRAIL_ENDPOINTS[endpoint]
+        assert response.primary_keys == config.primary_keys
         # Fan-out rows never arrive globally time-ordered, so incremental endpoints must commit
         # their watermark only at end of sync (desc); asc would corrupt it on mid-sync restarts.
-        config = TESTRAIL_ENDPOINTS[endpoint]
         assert response.sort_mode == ("desc" if config.incremental_param else "asc")
         # Only endpoints carrying a stable `created_on` partition; the rest stay unpartitioned so a
         # missing/moving key never becomes a datetime bucket. `created_on` (not the `updated_on`

@@ -47,7 +47,11 @@ class TestTestrailSource:
 
         assert mock_source.call_args.kwargs["db_incremental_field_last_value"] is None
 
-    def test_every_endpoint_uses_id_primary_key(self) -> None:
+    def test_every_endpoint_uses_a_table_wide_primary_key(self) -> None:
         # TestRail record IDs are instance-global; a non-unique key would multi-match on merge.
-        assert all(config.primary_keys == ["id"] for config in TESTRAIL_ENDPOINTS.values())
+        # Case statuses carry no `id`, and case change ids are only documented per case.
+        exceptions = {"case_statuses": ["case_status_id"], "case_history": ["case_id", "id"]}
+        assert {name: config.primary_keys for name, config in TESTRAIL_ENDPOINTS.items()} == {
+            name: exceptions.get(name, ["id"]) for name in TESTRAIL_ENDPOINTS
+        }
         assert set(TESTRAIL_ENDPOINTS) == set(ENDPOINTS)

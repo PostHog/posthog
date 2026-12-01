@@ -358,6 +358,75 @@ def _runs_rows(
                 yield runs
 
 
+def _history_for_case(
+    session: requests.Session,
+    base_url: str,
+    case_id: int,
+    logger: FilteringBoundLogger,
+    resumable_source_manager: ResumableSourceManager[TestrailResumeConfig],
+    parent_path: tuple[int, ...],
+    position: int,
+) -> Iterator[list[dict[str, Any]]]:
+    offset = 0
+    while True:
+        params = {"limit": PAGE_SIZE, "offset": offset}
+        data = _fetch(session, _build_url(base_url, "get_history_for_case", case_id, params), logger)
+        changes, has_more = _extract_items(data, "history")
+        # The cursor moves past a case only with its last history page, so a resume inside a
+        # long history re-reads that case from its first page instead of skipping the rest.
+        resumable_source_manager.save_state(
+            TestrailResumeConfig(parent_path=list(parent_path), offset=position if has_more else position + 1)
+        )
+        if changes:
+            yield [{**change, "case_id": case_id} for change in changes]
+        else:
+            resumable_source_manager.safe_point()
+        if not has_more:
+            return
+        offset += PAGE_SIZE
+
+
+def _case_history_rows(
+    session: requests.Session,
+    base_url: str,
+    logger: FilteringBoundLogger,
+    resumable_source_manager: ResumableSourceManager[TestrailResumeConfig],
+    cursor: _ResumeCursor,
+    cutoff: int | None,
+) -> Iterator[list[dict[str, Any]]]:
+    """One get_history_for_case walk per case, over every suite. An incremental sync lists only
+    the cases updated after the watermark. The resume offset is the case's absolute position in
+    its suite's get_cases listing, so a resume restarts at the first case without full history.
+    """
+    case_params: dict[str, Any] = {"updated_after": cutoff} if cutoff is not None else {}
+    project_ids = _list_project_ids(session, base_url, logger)
+
+    for project_id, suite_id in _list_suite_units(session, base_url, project_ids, logger):
+        parent_path = (project_id, suite_id)
+        case_offset = cursor.start_offset(parent_path)
+        if case_offset is None:
+            continue
+        while True:
+            params = {**case_params, "suite_id": suite_id, "limit": PAGE_SIZE, "offset": case_offset}
+            data = _fetch(session, _build_url(base_url, "get_cases", project_id, params), logger)
+            cases, has_more = _extract_items(data, "cases")
+            if not cases:
+                resumable_source_manager.safe_point()
+            for index, case in enumerate(cases):
+                yield from _history_for_case(
+                    session,
+                    base_url,
+                    case["id"],
+                    logger,
+                    resumable_source_manager,
+                    parent_path,
+                    case_offset + index,
+                )
+            if not has_more:
+                break
+            case_offset += PAGE_SIZE
+
+
 def get_rows(
     subdomain: str,
     username: str,
@@ -390,6 +459,10 @@ def get_rows(
 
     if endpoint == "users":
         yield from _users_rows(session, base_url, logger)
+        return
+
+    if endpoint == "case_history":
+        yield from _case_history_rows(session, base_url, logger, resumable_source_manager, cursor, cutoff)
         return
 
     extra_params: dict[str, Any] = {}
