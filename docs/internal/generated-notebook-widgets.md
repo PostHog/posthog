@@ -36,6 +36,8 @@ Each visitor to a published app starts with its published defaults. Changing an 
 
 For an editable table, declare one **List of text** variable per column. Add an input to the app, choose its first variable, set **Control** to **Editable table**, and select any additional columns. Viewers can edit values, add rows and remove rows. **Apply changes** updates every column together. SQL cells can pair column arrays with `arrayZip({segment}, {target})`, and Python cells can use `zip(segment, target)` when the notebook runs. Shorter column defaults display empty cells so rows stay aligned.
 
+Select a SQL cell in the app builder and choose **Set an input on selection**. Choose the result column, the published input to set, and an optional destination tab. Readers can select a table cell or a point on a line or bar chart. Charts expose the selected x-axis value. A Hog condition can use `value`, `row`, and `inputs`, for example `row.signups > 0 and inputs.include_trials`. The app evaluates the condition in the reader’s browser when they select a result.
+
 Choose **Copy view link** in a published app to share its active tab and applied inputs. The link opens in the original project and uses the recipient’s permissions. Referenced inputs or tabs that have since been removed fall back to the current release.
 
 Choose **Saved views** to name the current tab and applied filters. Your views appear here and in your project’s **Starred** items. Open a saved view in a new tab or remove it when you no longer need it.
