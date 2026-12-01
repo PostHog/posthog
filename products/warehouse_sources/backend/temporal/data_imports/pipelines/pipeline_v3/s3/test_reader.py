@@ -8,13 +8,18 @@ import aiohttp
 import pyarrow as pa
 import pyarrow.parquet as pq
 import botocore.exceptions
+from aiobotocore.response import AioReadTimeoutError
 from fsspec.implementations.memory import MemoryFileSystem
 from parameterized import parameterized
 
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.errors import (
+    TransientObjectStoreError,
+)
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.hogql_schema import HogQLSchema
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.s3 import reader
 
 _READER = "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.s3.reader"
+_ENDPOINT = "https://bucket.s3.amazonaws.com/a.parquet"
 
 
 @pytest.fixture(autouse=True)
@@ -102,17 +107,34 @@ class TestReadParquetClientReuse:
         assert mock_read_table.call_count == 2
         mock_get_client.assert_called_once()
 
+    @parameterized.expand(
+        [
+            ("client_payload_error", aiohttp.ClientPayloadError("Response payload is not completed")),
+            ("response_streaming_error", botocore.exceptions.ResponseStreamingError(error="peer closed connection")),
+            ("connection_closed", botocore.exceptions.ConnectionClosedError(endpoint_url=_ENDPOINT)),
+            ("body_read_timeout", AioReadTimeoutError(endpoint_url=_ENDPOINT, error=TimeoutError())),
+        ]
+    )
     @patch("tenacity.nap.time.sleep")
     @patch(f"{_READER}.pq.read_table")
     @patch(f"{_READER}.get_s3_client")
-    def test_dropped_connection_mid_read_reraises_once_retries_are_spent(
-        self, mock_get_client: MagicMock, mock_read_table: MagicMock, _mock_sleep: MagicMock
+    def test_dropped_connection_mid_read_fails_as_transient_once_retries_are_spent(
+        self,
+        _name: str,
+        error: Exception,
+        mock_get_client: MagicMock,
+        mock_read_table: MagicMock,
+        _mock_sleep: MagicMock,
     ) -> None:
+        # TransientObjectStoreError is NonReportable, so a long S3 outage fails the batch without an
+        # error tracking issue.
         mock_get_client.return_value = _client()
-        mock_read_table.side_effect = aiohttp.ClientPayloadError("Response payload is not completed")
+        mock_read_table.side_effect = error
 
-        with pytest.raises(aiohttp.ClientPayloadError):
+        with pytest.raises(TransientObjectStoreError) as exc_info:
             reader.read_parquet("s3://bucket/a.parquet")
+
+        assert exc_info.value.__cause__ is error
 
         # A fast failure (the default here, with no simulated elapsed time) gets one extra
         # attempt, bounded by stop_after_attempt(2).
@@ -132,10 +154,24 @@ class TestReadParquetClientReuse:
         mock_get_client.return_value = _client()
         mock_read_table.side_effect = aiohttp.ClientPayloadError("Response payload is not completed")
 
-        with pytest.raises(aiohttp.ClientPayloadError):
+        with pytest.raises(TransientObjectStoreError):
             reader.read_parquet("s3://bucket/a.parquet")
 
         assert mock_read_table.call_count == 1
+
+    @patch("tenacity.nap.time.sleep")
+    @patch(f"{_READER}.pq.read_table")
+    @patch(f"{_READER}.get_s3_client")
+    def test_unexpected_send_failure_stays_reportable(
+        self, mock_get_client: MagicMock, mock_read_table: MagicMock, _mock_sleep: MagicMock
+    ) -> None:
+        # aiobotocore raises the bare HTTPClientError for any send failure it does not recognise, which
+        # can be a bug on our side, so it must reach error tracking.
+        mock_get_client.return_value = _client()
+        mock_read_table.side_effect = botocore.exceptions.HTTPClientError(error=ValueError("bad header"))
+
+        with pytest.raises(botocore.exceptions.HTTPClientError):
+            reader.read_parquet("s3://bucket/a.parquet")
 
     @patch(f"{_READER}.pq.read_table")
     @patch(f"{_READER}.get_s3_client")
