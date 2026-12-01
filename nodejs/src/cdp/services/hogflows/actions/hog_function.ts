@@ -674,8 +674,12 @@ export class HogFunctionHandler implements ActionHandler {
                       canHold: !invocation.state.currentAction?.hogFunctionState,
                       deadlineAt: invocation.state.currentAction?.frequencyCapHoldDeadlineAt,
                   })
+        const hold = frequencyCap.capped ? frequencyCapHold(invocation, frequencyCap) : null
+        if (!hold) {
+            // A send that bypasses the cap, such as a paused email, never runs the script that removes it from the line.
+            await this.releaseFrequencyCapHold(invocation)
+        }
         if (holdExpired || frequencyCap.capped) {
-            const hold = frequencyCap.capped ? frequencyCapHold(invocation, frequencyCap) : null
             if (hold) {
                 return {
                     finished: false,

@@ -773,7 +773,8 @@ describe('HogFunctionHandler', () => {
                     'Skipping send: the domain has no reachable mail servers.'
                 ),
         ],
-    ])('should give up the place in line of a held send skipped for %s', async (_label, skip) => {
+        ['a cap bypass', () => undefined],
+    ])('should give up the place in line of a held send that leaves for %s', async (_label, skip) => {
         skip()
         invocation.state.currentAction!.frequencyCapHoldDeadlineAt = DateTime.now().plus({ hours: 1 }).toISO()!
         invocation.state.currentAction!.frequencyCapHoldLine = heldLine

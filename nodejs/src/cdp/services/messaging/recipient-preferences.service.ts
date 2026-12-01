@@ -76,6 +76,9 @@ end
 return slot
 `
 
+// A release that cannot reach Valkey must not stall the worker batch; the entry leaves at its deadline anyway.
+const RELEASE_HOLD_DEADLINE_MS = 2_000
+
 export type FrequencyCapLine = { key: string; member: string }
 
 export type FrequencyCapCheck =
@@ -208,8 +211,9 @@ export class RecipientPreferencesService {
             return
         }
         try {
-            await this.frequencyCap.valkey.useClient({ name: 'workflows-frequency-cap', failOpen: true }, (client) =>
-                client.zrem(line.key, line.member)
+            await this.frequencyCap.valkey.useClient(
+                { name: 'workflows-frequency-cap', failOpen: true, deadlineMs: RELEASE_HOLD_DEADLINE_MS },
+                (client) => client.zrem(line.key, line.member)
             )
         } catch (error) {
             // The held send leaves the line at its deadline anyway, so a failed release only delays the sends behind it.
