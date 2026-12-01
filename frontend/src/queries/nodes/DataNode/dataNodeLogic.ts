@@ -176,6 +176,10 @@ export interface DataNodeLogicProps {
 
 export const AUTOLOAD_INTERVAL = 30000
 const LOAD_MORE_ROWS_LIMIT = 10000
+// The persons total uses ClickHouse `uniq`, because an exact deduplicated count runs out of memory on large projects.
+// `uniq` keeps a hash of every id up to 65,536 ids (UNIQUES_HASH_MAX_SIZE), so a smaller total is exact apart from rare hash collisions.
+// Above that size `uniq` samples the hashes, so the total is an estimate and the UI labels it "about".
+// Smaller projects get no label because their total is effectively exact.
 const PERSONS_COUNT_APPROXIMATE_ABOVE = 65_536
 const PERSONS_COUNT_QUERY: HogQLQuery = {
     kind: NodeKind.HogQLQuery,
