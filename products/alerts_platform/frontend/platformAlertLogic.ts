@@ -37,7 +37,7 @@ import {
     canChangeFromList,
     canSnoozeGroups,
 } from './platformAlertFormat'
-import { PLATFORM_ALERTS_BREADCRUMB, reloadWhenSnoozeEnds } from './platformAlertsLogic'
+import { PLATFORM_ALERTS_BREADCRUMB, platformAlertsLogic, reloadWhenSnoozeEnds } from './platformAlertsLogic'
 
 const EMPTY_RULE_METADATA_FORM: RuleMetadataForm = { labels: [], annotations: [] }
 const RULE_METADATA_FIELD_BY_ATTR: Record<string, keyof RuleMetadataForm> = {
@@ -345,6 +345,10 @@ export const platformAlertLogic: LogicWrapper<platformAlertLogicType> = kea<plat
         loadCurrentTeamSuccess: () => {
             actions.loadConfiguration()
         },
+        // In the list's drawer, a change made from the list's menus shows here too.
+        [platformAlertsLogic.actionTypes.loadConfigurationsSuccess]: () => {
+            actions.loadConfiguration()
+        },
         loadConfigurationSuccess: ({ configuration }) => {
             const snoozeUntil = configuration?.snooze_until
             if (!snoozeUntil || !dayjs(snoozeUntil).isAfter(dayjs())) {
@@ -389,6 +393,7 @@ export const platformAlertLogic: LogicWrapper<platformAlertLogicType> = kea<plat
                 annotation_count: Object.keys(values.configuration?.annotations ?? {}).length,
             })
             lemonToast.success('Labels and annotations saved')
+            platformAlertsLogic.findMounted()?.actions.loadConfigurations()
         },
         snoozeGroupFor: ({ groupingKey, duration }) => {
             const { hours } = GROUP_SNOOZE_DURATIONS.find((option) => option.duration === duration)!
@@ -411,6 +416,7 @@ export const platformAlertLogic: LogicWrapper<platformAlertLogicType> = kea<plat
                     snooze_until: snoozeUntil,
                 })
                 actions.setGroupSnoozeSuccess(alert)
+                platformAlertsLogic.findMounted()?.actions.loadConfigurations()
                 // pinned: analytics event names and properties. Renaming them breaks dashboards.
                 posthog.capture(snoozeUntil ? 'platform alert group snoozed' : 'platform alert group unsnoozed', {
                     configuration_id: props.id,

@@ -34,7 +34,8 @@ MAX_PAGES_PER_TARGET = 5
 # unbounded target list lets a saved config fan out into arbitrarily many charged requests per
 # scheduled sync.
 MAX_TARGETS = 25
-# The SERP table spends one billable request per keyword per sync, so bound the keyword list too.
+# The per-keyword tables spend at least one billable request per keyword per sync (keyword
+# suggestions up to its page cap), so bound the keyword list too.
 MAX_KEYWORDS = 50
 REQUEST_TIMEOUT_SECONDS = 120
 MAX_RETRIES = 5
@@ -57,6 +58,9 @@ class DataForSEOResumeConfig:
     target: str = ""
     keyword: str = ""
     offset: int = 0
+    # The keyword list a batched request series was paged for. An offset saved for one keyword
+    # set does not apply to another, so a batch resumes only when the list is unchanged.
+    keyword_set: str = ""
 
 
 def _make_session(api_login: str, api_password: str) -> requests.Session:
@@ -300,6 +304,56 @@ def _parse_lookup_rows(results: list[dict[str, Any]], target: str | None) -> Ite
     yield from results
 
 
+def _parse_keyword_rows(results: list[dict[str, Any]], _value: str | None) -> Iterator[dict[str, Any]]:
+    # Google Ads search volume puts one row per keyword directly on tasks[].result[]. The keyword
+    # is the whole primary key, so keep only its first row in case the API repeats one.
+    seen: set[str] = set()
+    for result in results:
+        keyword = result.get("keyword")
+        if not keyword or keyword in seen:
+            continue
+        seen.add(keyword)
+        yield result
+
+
+def _parse_keyword_items(results: list[dict[str, Any]], seed_keyword: str | None) -> Iterator[dict[str, Any]]:
+    # A per-keyword fan-out stamps the seed it was fetched for; the batched keyword_ideas request
+    # covers the whole seed set, so its rows carry no seed.
+    for result in results:
+        items = result.get("items")
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if not isinstance(item, dict) or not item.get("keyword"):
+                continue
+            yield item if seed_keyword is None else {**item, "seed_keyword": seed_keyword}
+
+
+def _parse_related_keywords(results: list[dict[str, Any]], seed_keyword: str | None) -> Iterator[dict[str, Any]]:
+    # The same keyword can be reached through more than one branch of the related-searches tree,
+    # so keep its shallowest occurrence. The configured depth fits every seed in one page, so
+    # de-duplicating within the page covers the whole seed.
+    by_keyword: dict[str, dict[str, Any]] = {}
+    for result in results:
+        items = result.get("items")
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            keyword = (item.get("keyword_data") or {}).get("keyword")
+            if not keyword:
+                continue
+            existing = by_keyword.get(keyword)
+            depth = item.get("depth")
+            if existing is not None and not (
+                isinstance(depth, int) and isinstance(existing.get("depth"), int) and depth < existing["depth"]
+            ):
+                continue
+            by_keyword[keyword] = {**item, "seed_keyword": seed_keyword, "keyword": keyword}
+    yield from by_keyword.values()
+
+
 _PARSERS: dict[ParseKind, Callable[[list[dict[str, Any]], str | None], Iterator[dict[str, Any]]]] = {
     "items": _parse_items,
     "ranked_keywords": _parse_ranked_keywords,
@@ -308,6 +362,9 @@ _PARSERS: dict[ParseKind, Callable[[list[dict[str, Any]], str | None], Iterator[
     "lookup_rows": _parse_lookup_rows,
     "keyword_monthly_searches": _parse_keyword_monthly_searches,
     "serp_items": _parse_serp_items,
+    "keyword_rows": _parse_keyword_rows,
+    "keyword_items": _parse_keyword_items,
+    "related_keywords": _parse_related_keywords,
 }
 
 
@@ -370,13 +427,50 @@ def _next_page_offset(
     if not _has_more_pages(results, item_count, next_offset):
         return None
 
-    if next_offset >= PAGE_SIZE * MAX_PAGES_PER_TARGET:
-        logger.warning(
+    max_rows = PAGE_SIZE * (config.max_pages or MAX_PAGES_PER_TARGET)
+    if next_offset >= max_rows:
+        # An endpoint's own page cap is a deliberate per-value limit, so reaching it is expected.
+        log = logger.info if config.max_pages else logger.warning
+        log(
             f"DataForSEO: page cap reached, truncating results. endpoint={endpoint} value={value} "
-            f"rows_fetched={next_offset} max_rows={PAGE_SIZE * MAX_PAGES_PER_TARGET}"
+            f"rows_fetched={next_offset} max_rows={max_rows}"
         )
         return None
     return next_offset
+
+
+def _keywords_within_limits(
+    config: DataForSEOEndpointConfig, keywords: list[str], endpoint: str, logger: FilteringBoundLogger
+) -> list[str]:
+    kept = [
+        keyword
+        for keyword in keywords
+        if (config.max_keyword_length is None or len(keyword) <= config.max_keyword_length)
+        and (config.max_keyword_words is None or len(keyword.split()) <= config.max_keyword_words)
+        and not any(char in config.forbidden_keyword_chars for char in keyword)
+        and (config.allows_supplementary_chars or all(ord(char) <= 0xFFFF for char in keyword))
+    ]
+    if len(kept) < len(keywords):
+        skipped = [keyword for keyword in keywords if keyword not in kept]
+        logger.warning(
+            f"DataForSEO: skipping keywords over the endpoint's limits. endpoint={endpoint} keywords={skipped}"
+        )
+    return kept
+
+
+def _drop_seen(
+    rows: Iterator[dict[str, Any]], primary_keys: list[str], seen: set[tuple[Any, ...]]
+) -> list[dict[str, Any]]:
+    # Offset pages follow a sort that is not unique (relevance, backlink counts), so a row can move
+    # across a page boundary between two requests. Drop a key already handed over in this run. A
+    # resumed run starts with an empty set, so it can repeat one boundary row.
+    kept = []
+    for row in rows:
+        key = tuple(row.get(field) for field in primary_keys)
+        if key not in seen:
+            seen.add(key)
+            kept.append(row)
+    return kept
 
 
 def _resume_state(config: DataForSEOEndpointConfig, value: str, offset: int) -> DataForSEOResumeConfig:
@@ -400,14 +494,32 @@ def get_rows(
     parser = _PARSERS[config.kind]
     session = _make_session(api_login, api_password)
 
-    # A lookup has no fan-out and the batched keyword endpoint covers every keyword in one
-    # request, so neither has a cursor to resume from.
+    # A lookup has no fan-out and a batched keyword endpoint sends every keyword in each request,
+    # so only a paginated batch has a cursor: the page offset, saved with no target or keyword.
     if config.scope in ("global", "keyword_batch"):
-        payload = _payload(config, keywords, location_name, language_name)
-        rows = list(parser(_request_task(session, config.method, config.path, payload, logger), None))
-        if rows:
-            yield rows
-        return
+        keywords = _keywords_within_limits(config, keywords, endpoint, logger)
+        if config.scope == "keyword_batch" and not keywords:
+            return
+        keyword_set = ",".join(keywords)
+        seen_keys: set[tuple[Any, ...]] = set()
+        offset = 0
+        if config.paginated and resumable_source_manager.can_resume():
+            resume = resumable_source_manager.load_state()
+            if resume is not None and not resume.target and not resume.keyword and resume.keyword_set == keyword_set:
+                offset = resume.offset
+
+        while True:
+            payload = _payload(config, keywords, location_name, language_name, offset)
+            results = _request_task(session, config.method, config.path, payload, logger)
+            rows = _drop_seen(parser(results, None), config.primary_keys, seen_keys)
+            next_offset = _next_page_offset(config, results, offset, endpoint, "keyword batch", logger)
+            if next_offset is not None:
+                resumable_source_manager.save_state(DataForSEOResumeConfig(offset=next_offset, keyword_set=keyword_set))
+            if rows:
+                yield rows
+            if next_offset is None:
+                return
+            offset = next_offset
 
     values = keywords if config.scope == "keyword" else targets
 
@@ -424,6 +536,7 @@ def get_rows(
         value = values[index]
         offset = start_offset if index == start_index else 0
         next_value = values[index + 1] if index + 1 < len(values) else None
+        value_seen_keys: set[tuple[Any, ...]] = set()
 
         while True:
             results = _request_task(
@@ -433,20 +546,25 @@ def get_rows(
                 _payload(config, value, location_name, language_name, offset),
                 logger,
             )
-            rows = list(parser(results, value))
+            rows = _drop_seen(parser(results, value), config.primary_keys, value_seen_keys)
+            next_offset = _next_page_offset(config, results, offset, endpoint, value, logger)
+            # Stage the cursor past this page before handing the page over, so a hand-off resumes
+            # after it rather than writing it twice.
+            if next_offset is not None:
+                resumable_source_manager.save_state(_resume_state(config, value, next_offset))
+            elif next_value is not None:
+                resumable_source_manager.save_state(_resume_state(config, next_value, 0))
+
             if rows:
                 yield rows
+            else:
+                # Many keywords or targets can come back empty in a row; the staged cursor covers
+                # every row yielded so far, so the pipeline can hand the run over here.
+                resumable_source_manager.safe_point()
 
-            next_offset = _next_page_offset(config, results, offset, endpoint, value, logger)
             if next_offset is None:
                 break
-
-            # Persist AFTER yielding — a crash re-yields the last page rather than skipping it.
-            resumable_source_manager.save_state(_resume_state(config, value, next_offset))
             offset = next_offset
-
-        if next_value is not None:
-            resumable_source_manager.save_state(_resume_state(config, next_value, 0))
 
 
 def dataforseo_source(

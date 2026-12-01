@@ -31,6 +31,9 @@ interface SourceKind {
     // The source product's own page for the alert, or null when the configuration cannot reach it.
     alertUrl: (configuration: PlatformAlertConfigurationApi) => string | null
     readOnly?: boolean
+    // Mirrors `platform_destinations` in the kind's backend source config. When false, the platform's
+    // destinations route answers 409 even for an alert the platform owns.
+    platformDestinations: boolean
 }
 
 function legacyAlertUrl(url: (legacyConfigurationId: string) => string): SourceKind['alertUrl'] {
@@ -42,6 +45,7 @@ export const SOURCE_KINDS: Record<PlatformAlertConfigurationSourceKindEnumApi, S
         label: 'Logs',
         iconType: 'logs',
         alertUrl: legacyAlertUrl(urls.logsAlertDetail),
+        platformDestinations: false,
     },
     [PlatformAlertConfigurationSourceKindEnumApi.Insight]: {
         label: 'Insight',
@@ -49,32 +53,38 @@ export const SOURCE_KINDS: Record<PlatformAlertConfigurationSourceKindEnumApi, S
         readOnly: true,
         // An insight alert with no source row keeps the configuration's id as its own.
         alertUrl: ({ id, legacy_configuration_id }) => urls.alert(legacy_configuration_id ?? id),
+        platformDestinations: false,
     },
     // A warehouse alert has no page of its own, so it links to the page that lists what it watches.
     [PlatformAlertConfigurationSourceKindEnumApi.WarehouseSource]: {
         label: 'Warehouse source',
         iconType: 'data_warehouse',
         alertUrl: () => urls.sources(),
+        platformDestinations: true,
     },
     [PlatformAlertConfigurationSourceKindEnumApi.WarehouseDestination]: {
         label: 'Warehouse destination',
         iconType: 'data_warehouse',
         alertUrl: () => urls.warehouseDestinations(),
+        platformDestinations: true,
     },
     [PlatformAlertConfigurationSourceKindEnumApi.Metrics]: {
         label: 'Metrics',
         iconType: 'metrics',
         alertUrl: () => urls.metrics('alerts'),
+        platformDestinations: true,
     },
     [PlatformAlertConfigurationSourceKindEnumApi.Traces]: {
         label: 'Traces',
         iconType: 'tracing',
         alertUrl: () => urls.tracing(),
+        platformDestinations: true,
     },
     [PlatformAlertConfigurationSourceKindEnumApi.ErrorTracking]: {
         label: 'Error tracking',
         iconType: 'error_tracking',
         alertUrl: () => urls.errorTracking(),
+        platformDestinations: true,
     },
 }
 

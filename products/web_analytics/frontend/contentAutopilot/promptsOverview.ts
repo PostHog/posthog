@@ -1,8 +1,9 @@
-import { humanFriendlyNumber, percentage } from 'lib/utils/numbers'
+import { humanFriendlyNumber } from 'lib/utils/numbers'
 
 import type { AEOPromptSetOverviewApi } from 'products/web_analytics/frontend/generated/api.schemas'
 
 import { positionLabel } from './promptReport'
+import { formatShare } from './shares'
 import { sortEngines } from './utils'
 
 /** Without a single check in either window, the overview has nothing to show. */
@@ -64,17 +65,23 @@ export const engineTopicGrid = ({
     }
 }
 
-export type OverviewTileKey = 'prompts' | 'visibility' | 'cited' | 'position'
+export type OverviewTileKey = 'prompts' | 'visibility' | 'cited' | 'position' | 'mentionPlace'
 
 /** The overview's headline numbers. Each tile shows only its value: bases and changes stay in the tables below. */
 export const overviewTiles = (overview: AEOPromptSetOverviewApi): Record<OverviewTileKey, string> => {
     const { current } = overview
     const answered = current.checks - current.failed
-    const share = (part: number): string => (answered > 0 ? percentage(part / answered, 0) : '-')
+    const share = (part: number): string => (answered > 0 ? formatShare(part / answered) : '-')
     return {
         prompts: humanFriendlyNumber(overview.prompts_tracked),
         visibility: share(current.mentioned),
         cited: share(current.cited),
         position: current.avg_position === null ? 'Not cited' : positionLabel(current.avg_position),
+        mentionPlace:
+            overview.tracked_competitors === 0
+                ? '-'
+                : overview.avg_mention_place === null
+                  ? 'Not named'
+                  : positionLabel(overview.avg_mention_place),
     }
 }

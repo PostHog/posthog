@@ -6,21 +6,24 @@ export interface AdventRewardArtProps {
     reward: AdventReward
     className?: string
     isTitled?: boolean
+    fillsDoor?: boolean
 }
 
-export function AdventRewardArt({ reward, className, isTitled }: AdventRewardArtProps): JSX.Element {
+export function AdventRewardArt({ reward, className, isTitled, fillsDoor }: AdventRewardArtProps): JSX.Element {
+    const isFilledPortrait = !!reward.isPortrait && !!fillsDoor
     return (
         <span
             className={cn(
                 'inline-flex items-center justify-center',
-                reward.isPortrait && 'rounded border-4 border-warning bg-surface-primary p-[6%]',
+                isFilledPortrait && 'overflow-hidden',
+                reward.isPortrait && !fillsDoor && 'rounded border-4 border-warning bg-surface-primary p-[6%]',
                 className
             )}
         >
             <img
                 src={reward.image.src}
                 alt={isTitled ? reward.name : ''}
-                className="size-full object-contain"
+                className={cn('size-full', isFilledPortrait ? 'object-cover object-top' : 'object-contain')}
                 decoding="async"
                 draggable={false}
             />

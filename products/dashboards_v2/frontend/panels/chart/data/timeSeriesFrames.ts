@@ -1,6 +1,10 @@
 import type { Series, YAxisConfig } from '@posthog/quill-charts'
 
 import type { DataFrame } from '../../../query/queryTypes'
+import { unitValuesFormatter } from './units'
+
+// The first unit's axis. A series on it carries no `yAxisId`.
+const LEFT_AXIS = 'left'
 
 export type TimeSeriesData = {
     labels: string[]
@@ -10,7 +14,7 @@ export type TimeSeriesData = {
     multiTarget: boolean
 }
 
-function fieldValues(frame: DataFrame, type: DataFrame['fields'][number]['type']): unknown[] {
+export function fieldValues(frame: DataFrame, type: DataFrame['fields'][number]['type']): unknown[] {
     return frame.fields.find((field) => field.type === type)?.values ?? []
 }
 
@@ -72,7 +76,7 @@ export function stableSeriesColors(
     return colors
 }
 
-function timeOf(label: string): number {
+export function timeOf(label: string): number {
     return label.trim() !== '' && Number.isFinite(Number(label)) ? Number(label) : Date.parse(label)
 }
 
@@ -84,10 +88,26 @@ function inTimeOrder(a: string, b: string): number {
 }
 
 /** Joins times by the instant they name, so a date-only `2026-11-01` meets a full `2026-11-01T00:00:00.000Z`. */
-function timeKey(value: unknown): string {
+export function timeKey(value: unknown): string {
     const text = String(value)
     const ms = timeOf(text)
     return Number.isFinite(ms) ? String(ms) : text
+}
+
+/** Each frame's series key and label. Frames from several targets are told apart by their target. */
+export function seriesNames(frames: DataFrame[]): { key: string; label: string }[] {
+    const multiTarget = frames.some((frame) => frame.refId !== undefined)
+    // A legend such as `{{job}}` can give several frames of one target the same name, and the chart needs unique keys.
+    const keyCounts = new Map<string, number>()
+    return frames.map((frame, index) => {
+        const baseKey = multiTarget ? `${frame.refId}:${frame.name ?? index}` : (frame.name ?? `series-${index}`)
+        const repeats = keyCounts.get(baseKey) ?? 0
+        keyCounts.set(baseKey, repeats + 1)
+        return {
+            key: repeats === 0 ? baseKey : `${baseKey}#${repeats + 1}`,
+            label: frame.name ?? (multiTarget ? `${frame.refId}` : `Series ${index + 1}`),
+        }
+    })
 }
 
 /**
@@ -113,7 +133,17 @@ export function timeSeriesFromFrames(
         return key
     }
     const labelByKey = new Map<string, string>()
-    for (const time of frames.flatMap((frame) => fieldValues(frame, 'time').map(String))) {
+    // Epoch milliseconds become ISO strings, the form the chart's date formatting reads.
+    const labelOf = new Map<string, string>()
+    const asLabel = (time: string): string => {
+        let label = labelOf.get(time)
+        if (label === undefined) {
+            label = /^\d+$/.test(time) ? new Date(Number(time)).toISOString() : time
+            labelOf.set(time, label)
+        }
+        return label
+    }
+    for (const time of frames.flatMap((frame) => fieldValues(frame, 'time').map((value) => asLabel(String(value))))) {
         const key = keyOf(time)
         const existing = labelByKey.get(key)
         if (existing === undefined || time.length > existing.length) {
@@ -127,26 +157,20 @@ export function timeSeriesFromFrames(
     const units = [...new Set(frames.map(unitOf))]
     const axes =
         units.length > 1 || units[0]
-            ? units.map((unit, index) => ({ id: index === 0 ? 'left' : `unit-${index}`, unit }))
+            ? units.map((unit, index) => ({ id: index === 0 ? LEFT_AXIS : `unit-${index}`, unit }))
             : []
-    // A legend such as `{{job}}` can give several frames of one target the same name, and the chart needs unique keys.
-    const keyCounts = new Map<string, number>()
+    const names = seriesNames(frames)
     const series = frames.map((frame, index): Series => {
         const values = fieldValues(frame, 'number')
         const axis = axes.find((candidate) => candidate.unit === unitOf(frame))
         const byTime = new Map(fieldValues(frame, 'time').map((time, position) => [keyOf(time), values[position]]))
-        const name = frame.name ?? (multiTarget ? `${frame.refId}` : `Series ${index + 1}`)
-        const baseKey = multiTarget ? `${frame.refId}:${frame.name ?? index}` : (frame.name ?? `series-${index}`)
-        const repeats = keyCounts.get(baseKey) ?? 0
-        keyCounts.set(baseKey, repeats + 1)
         return {
-            key: repeats === 0 ? baseKey : `${baseKey}#${repeats + 1}`,
-            label: name,
+            ...names[index],
             data: labelKeys.map((labelKey) => {
                 const value = byTime.get(labelKey)
                 return typeof value === 'number' ? value : NaN
             }),
-            ...(axis && axis.id !== 'left' ? { yAxisId: axis.id } : {}),
+            ...(axis && axis.id !== LEFT_AXIS ? { yAxisId: axis.id } : {}),
         }
     })
     if (multiTarget && palette) {
@@ -160,17 +184,23 @@ export function timeSeriesFromFrames(
     return { labels, series, axes, multiTarget }
 }
 
-const UNIT_FORMATS: Record<string, YAxisConfig['format']> = { s: 'duration', ms: 'duration_ms', ns: 'duration_ns' }
-
-export function yAxisFor(axes: TimeSeriesData['axes']): YAxisConfig | YAxisConfig[] {
+/**
+ * One axis per unit, its ticks and tooltips formatted as OpenTelemetry units: `s`, `ms`, `By`,
+ * `1`, `{request}/s` and so on. A ratio axis reads as a percent only when every value on it fits one.
+ */
+export function yAxisFor(axes: TimeSeriesData['axes'], series: Series[]): YAxisConfig | YAxisConfig[] {
     if (axes.length === 0) {
         return { showGrid: true }
     }
-    return axes.map(({ id, unit }, index) => ({
-        id,
-        position: index === 0 ? 'left' : 'right',
-        // A duration axis already prints its unit on every tick.
-        ...(UNIT_FORMATS[unit] ? { format: UNIT_FORMATS[unit] } : unit ? { label: unit } : {}),
-        showGrid: index === 0,
-    }))
+    return axes.map(({ id, unit }, index) => {
+        const values = series
+            .filter((one) => (one.yAxisId ?? LEFT_AXIS) === id)
+            .flatMap((one) => one.data.filter(Number.isFinite))
+        return {
+            id,
+            position: index === 0 ? 'left' : 'right',
+            ...(unit ? { tickFormatter: unitValuesFormatter(unit, values) } : {}),
+            showGrid: index === 0,
+        }
+    })
 }

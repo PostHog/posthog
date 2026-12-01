@@ -13,6 +13,7 @@ import {
     IntegrationType,
     MessageAssetRow,
     MinimalAppMetric,
+    isEmailQueue,
 } from '~/cdp/types'
 import { createAddLogFunction, logEntry } from '~/cdp/utils'
 import { createInvocationResult } from '~/cdp/utils/invocation-utils'
@@ -52,7 +53,7 @@ import { UtmTagging, htmlForSes, tagEmailLinks, utmTagsFor } from './helpers/ema
 import { plainTextFromHtml } from './helpers/email-text'
 import { escapeHtml } from './helpers/escape-html'
 import { mailDevTransport, mailDevWebUrl } from './helpers/maildev'
-import { SES_EMAIL_STATUS_TAG, SES_SENSITIVE_TAG } from './helpers/ses'
+import { SES_EMAIL_STATUS_TAG, SES_MESSAGE_ID_TAG, SES_SENSITIVE_TAG } from './helpers/ses'
 import {
     parseAddressList as parseMailboxList,
     quoteMailbox,
@@ -67,9 +68,17 @@ import {
 import { transactionalEmailIdentity, transactionalEmailIdentityTags } from './helpers/transactional-email-identity'
 import { WorkflowRunTag } from './helpers/utm'
 import { parseWorkflowEmailPause } from './helpers/workflow-email-pause'
-import { callsSettledBefore, declaredFileBytes, exceedsLargestSend, settledBeforeAbort } from './in-flight-registry'
+import {
+    AttachmentsNotAdmittedError,
+    callsSettledBefore,
+    declaredFileBytes,
+    exceedsLargestSend,
+    requireAdmission,
+    settledBeforeAbort,
+} from './in-flight-registry'
 import { MessageAssetsService } from './message-assets.service'
 import { MESSAGE_MAX_BYTES, estimateMessageBytes } from './message-estimate'
+import { messageIdOf } from './message-id'
 import {
     PreferencesTokenSource,
     RecipientTokensService,
@@ -214,7 +223,9 @@ class SesNotReachedError extends Error {
 }
 
 const isAttachmentLoadFailure = (error: unknown): boolean =>
-    error instanceof AttachmentStoreUnavailableError || error instanceof EmailSendDeadlineError
+    error instanceof AttachmentStoreUnavailableError ||
+    error instanceof EmailSendDeadlineError ||
+    error instanceof AttachmentsNotAdmittedError
 
 const isRetryableBeforeSes = (error: unknown): boolean =>
     isAttachmentLoadFailure(error) || error instanceof SesNotReachedError
@@ -312,7 +323,7 @@ function notSentError(outcome: SesSendOutcomeOf<'not_sent'>): Error {
             return new SESThrottleError(outcome.errorName, pickThrottleRetryDelayMs(), outcome.message)
         case 'before_deadline':
             return new EmailSendDeadlineError(outcome.cause)
-        case 'before_connect':
+        case 'never_reached_ses':
             return new SesNotReachedError(outcome.message)
     }
 }
@@ -555,6 +566,7 @@ export interface EmailServiceConfig {
     workflowRunLinkTagTeams?: string
     templateTagsTeams?: string
     textPartTeams?: string
+    sesOneAttemptTeams?: string
     attachmentSendDeadlineMs?: number
     ownershipCheckTimeoutMs?: number
 }
@@ -666,6 +678,7 @@ export class EmailService {
     private stillOwnsJob: JobOwnershipCheck = () => Promise.resolve(true)
     private templateTagsTeams: ValueMatcher<number>
     private textPartTeams: ValueMatcher<number>
+    private sesOneAttemptTeams: ValueMatcher<number>
 
     constructor(
         private sesConfig: EmailServiceConfig,
@@ -695,6 +708,7 @@ export class EmailService {
         this.workflowRunLinkTagTeams = buildIntegerMatcher(this.sesConfig.workflowRunLinkTagTeams, true)
         this.templateTagsTeams = buildIntegerMatcher(this.sesConfig.templateTagsTeams, true)
         this.textPartTeams = buildIntegerMatcher(this.sesConfig.textPartTeams, true)
+        this.sesOneAttemptTeams = buildIntegerMatcher(this.sesConfig.sesOneAttemptTeams, true)
     }
 
     private textPart(params: CyclotronInvocationQueueParametersEmailType, teamId: number): string {
@@ -767,6 +781,7 @@ export class EmailService {
             logger.warn('Workflow run link tag lookup failed - sending without the tag', {
                 teamId: invocation.teamId,
                 functionId: invocation.functionId,
+                messageId: messageIdOf(invocation),
                 error: error instanceof Error ? error.message : String(error),
             })
             return untagged
@@ -797,7 +812,7 @@ export class EmailService {
         const addLog = createAddLogFunction(result.logs)
 
         // Read from the incoming invocation: result.invocation is a clone, and a clone drops the scheduled time.
-        const queueWait = invocation.queue === 'email' && !isTest ? emailQueueWait(invocation) : undefined
+        const queueWait = isEmailQueue(invocation.queue) && !isTest ? emailQueueWait(invocation) : undefined
 
         const params = invocation.queueParameters
         const integrationId = selectEmailSenderIntegrationId(invocation.id, params.from)
@@ -1004,7 +1019,7 @@ export class EmailService {
                 )
             }
         } catch (error) {
-            if (error instanceof SESThrottleError) {
+            if (error instanceof SESThrottleError && !isTest) {
                 // Treat as a transient delivery delay — reschedule rather than fail
                 // the job. Our local bucket is the primary throttle; this path
                 // catches the cases where SES disagrees with our estimate.
@@ -1114,10 +1129,11 @@ export class EmailService {
             if (this.emailStatusService && isTransactionalEmailSend(invocation)) {
                 this.emailStatusService.queue({
                     teamId: invocation.teamId,
-                    messageId: invocation.id,
+                    messageId: messageIdOf(invocation),
                     status: success ? 'sent' : 'failed',
                     reason: success ? sentStatusReason(invocation, trackingEnabled) : failureReason,
                     sendingDomain,
+                    providerMessageId: messageId,
                     messageCreatedAt: messageCreatedAtOf(invocation.state.globals.event),
                 })
             }
@@ -1185,6 +1201,7 @@ export class EmailService {
             if (suspensionCause) {
                 logger.warn('Skipping email send for a suspended team', {
                     teamId: invocation.teamId,
+                    messageId: messageIdOf(invocation),
                     cause: suspensionCause,
                 })
                 return {
@@ -1265,10 +1282,11 @@ export class EmailService {
             // function. Checking here means callers can't bypass it by taking a different upstream
             // route. Suppressed addresses are removed from every list. A suppressed `to` is replaced by
             // the first deliverable cc address, and the send is skipped only when none is left.
+            const recipients = this.withoutMarketingCopies(invocation, params, addLog)
             const suppressionOptions: SuppressionCheckOptions = {
                 transactional: invocation.hogFunction?.metadata?.message_category_type === 'transactional',
             }
-            const suppression = await removeSuppressedRecipients(params, (email) =>
+            const suppression = await removeSuppressedRecipients(recipients, (email) =>
                 this.emailSuppressionService.isSuppressed(invocation.teamId, email, suppressionOptions)
             )
             if (suppression.skip) {
@@ -1293,12 +1311,12 @@ export class EmailService {
             }
             // Always send the lists the suppression check parsed, so delivery uses the addresses it checked.
             const deliverableParams = this.withUnsubscribeLink(invocation, {
-                ...params,
+                ...recipients,
                 to:
                     suppression.promotedTo ??
-                    (params.to?.email
-                        ? { ...params.to, email: quoteMailbox(unquoteMailbox(params.to.email)) }
-                        : params.to),
+                    (recipients.to?.email
+                        ? { ...recipients.to, email: quoteMailbox(unquoteMailbox(recipients.to.email)) }
+                        : recipients.to),
                 cc: suppression.cc,
                 bcc: suppression.bcc,
             })
@@ -1364,6 +1382,7 @@ export class EmailService {
                 functionId: invocation.functionId,
                 actionId: invocation.state.actionId,
                 invocationId: invocation.id,
+                messageId: messageIdOf(invocation),
                 error: error instanceof Error ? error.message : String(error),
             })
             addLog('warn', 'Could not read the engagement setting, so no engagement event was recorded for this email.')
@@ -1452,6 +1471,7 @@ export class EmailService {
                     : 'Team email sending cap would have delayed this send',
                 {
                     teamId: invocation.teamId,
+                    messageId: messageIdOf(invocation),
                     tier,
                     bucket: 'day',
                     cap: bucket.label,
@@ -1516,6 +1536,7 @@ export class EmailService {
             logger.warn('Email tracking consent lookup failed - sending untracked', {
                 teamId: invocation.teamId,
                 functionId: invocation.functionId,
+                messageId: messageIdOf(invocation),
                 error: error instanceof Error ? error.message : String(error),
             })
             return false
@@ -1602,6 +1623,7 @@ export class EmailService {
         if (exceedsLargestSend(declaredFileBytes(files))) {
             throw new MessageTooLargeError()
         }
+        const admission = requireAdmission(files)
         if (!this.attachmentStore) {
             throw new AttachmentStoreUnavailableError(new Error('No attachment store is configured on this pod'))
         }
@@ -1610,7 +1632,7 @@ export class EmailService {
         })
         const loadFailed = new AbortController()
         try {
-            return await this.attachmentStore.load(teamId, files, AbortSignal.any([deadline, loadFailed.signal]))
+            return await this.attachmentStore.load(teamId, admission, AbortSignal.any([deadline, loadFailed.signal]))
         } catch (error) {
             loadFailed.abort(error)
             throw error
@@ -1754,6 +1776,7 @@ export class EmailService {
             // environments where the configuration set isn't yet emitting original headers.
             EmailTags: [
                 { Name: 'ph_id', Value: shortTrackingCode },
+                { Name: SES_MESSAGE_ID_TAG, Value: messageIdOf(result.invocation) },
                 ...(isSensitiveMessage(result.invocation) ? [{ Name: SES_SENSITIVE_TAG, Value: 'true' }] : []),
                 ...(!isTest && isTransactionalEmailSend(result.invocation)
                     ? [
@@ -1842,9 +1865,28 @@ export class EmailService {
         }
 
         const outcome = await this.sesTransport.send(
-            deadline ? { email: sendEmailParams, files, deadline } : { email: sendEmailParams }
+            deadline
+                ? { email: sendEmailParams, files, deadline }
+                : { email: sendEmailParams, oneAttempt: this.sesOneAttemptTeams(result.invocation.teamId) }
         )
         return messageIdOrSendError(outcome, from.email)
+    }
+
+    private withoutMarketingCopies(
+        invocation: CyclotronJobInvocationHogFunction,
+        params: CyclotronInvocationQueueParametersEmailType,
+        addLog: ReturnType<typeof createAddLogFunction>
+    ): CyclotronInvocationQueueParametersEmailType {
+        if (invocation.state?.send?.category?.type !== 'marketing') {
+            return params
+        }
+        if (params.cc?.trim() || params.bcc?.trim()) {
+            addLog(
+                'warn',
+                "Not sending this email's copies: a marketing email goes only to its recipient, with their own unsubscribe link."
+            )
+        }
+        return { ...params, cc: undefined, bcc: undefined }
     }
 
     private withUnsubscribeLink(
