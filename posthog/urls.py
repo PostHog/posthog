@@ -383,8 +383,6 @@ urlpatterns = [
     # auth
     opt_slash_path("logout", authentication.logout, name="logout"),
     opt_slash_path("reauth/complete", authentication.sso_reauth_complete, name="sso_reauth_complete"),
-    path("login/oidc", authentication.sso_login, {"backend": "oidc"}),
-    path("login/oidc/<uuid:oidc_config_id>", authentication.sso_login, {"backend": "oidc"}),
     path(
         "login/<str:backend>/", authentication.sso_login, name="social_begin"
     ),  # overrides from `social_django.urls` to validate proper license

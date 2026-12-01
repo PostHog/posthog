@@ -6,13 +6,11 @@ import { LemonInput } from 'lib/lemon-ui/LemonInput/LemonInput'
 
 export function OIDCConfigFields({
     siteUrl,
-    configurationId,
     hasClientSecret,
     clientSecretCleared,
     onClearClientSecret,
 }: {
     siteUrl: string
-    configurationId?: string
     hasClientSecret: boolean
     clientSecretCleared: boolean
     onClearClientSecret: () => void
@@ -26,16 +24,6 @@ export function OIDCConfigFields({
             <LemonField label="Redirect URL" name="_oidc_redirect_url">
                 <CopyToClipboardInline>{`${siteUrl}/complete/oidc/`}</CopyToClipboardInline>
             </LemonField>
-            {configurationId && (
-                <LemonField.Pure
-                    label="Login initiation URL"
-                    help="Register this URL in your identity provider if it starts sign-in from its app dashboard."
-                >
-                    <CopyToClipboardInline className="max-w-full">
-                        {`${siteUrl}/login/oidc/${configurationId}`}
-                    </CopyToClipboardInline>
-                </LemonField.Pure>
-            )}
             <LemonField label="Issuer URL" name="oidc_issuer_url">
                 <LemonInput placeholder="https://idp.example.com" autoComplete="off" />
             </LemonField>

@@ -4,7 +4,6 @@ from functools import cached_property
 from hashlib import sha256
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import quote, urlsplit
-from uuid import UUID
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
@@ -26,7 +25,7 @@ from posthog.constants import AvailableFeature
 from posthog.dataclasses import frozen
 from posthog.helpers.email_utils import email_domain
 from posthog.helpers.sso import is_sso_reauth_begin, validate_idp_partial
-from posthog.models.identity_provider_config import IdentityProviderConfig, IdentityProviderConfigQuerySet
+from posthog.models.identity_provider_config import IdentityProviderConfig
 from posthog.redis import get_client
 from posthog.security.pinned_requests import SSRFBlockedError, pinned_session
 
@@ -56,6 +55,7 @@ OIDC_AUTHENTICATION_TTL_SECONDS = 30 * 60
 
 
 OIDC_FETCH_TIMEOUT_SECONDS = 10
+OIDC_ISSUER_LOGIN_CANDIDATE_LIMIT = 16
 
 
 @frozen
@@ -182,52 +182,56 @@ class MultitenantOIDCAuth(OpenIdConnectAuth):
             raise AuthFailed(self, "The sign-in link contains an invalid login hint.")
         return hint
 
-    def _scoped_config_id(self) -> UUID | None:
-        request = cast("DjangoStrategy", self.strategy).request
-        if request is None or request.resolver_match is None:
-            return None
-        return request.resolver_match.kwargs.get("oidc_config_id")
-
-    def _select_login_config(
-        self, configs: IdentityProviderConfigQuerySet, *, issuer: str | None, email: str | None
-    ) -> IdentityProviderConfig | None:
+    def _email_login_config(self, email: str) -> IdentityProviderConfig:
         eligible_configs = [
             config
-            for config in configs.select_related("organization")
+            for config in IdentityProviderConfig.objects.get_queryset()
+            .oidc_for_email(email)
+            .select_related("organization")
             if config.has_oidc
             and config.organization.is_feature_available(AvailableFeature.OIDC)
-            and (email is None or self._email_matches_config(email, config))
+            and self._email_matches_config(email, config)
         ]
-        if len(eligible_configs) == 1:
-            return eligible_configs[0]
-        if issuer is not None:
-            if len(eligible_configs) > 1:
-                request = cast("DjangoStrategy", self.strategy).request
-                if request is None or not is_sso_reauth_begin(request):
-                    return None
+        if len(eligible_configs) != 1:
+            raise AuthFailed(self, "OIDC requires one configured identity provider for this email domain.")
+        return eligible_configs[0]
+
+    def _issuer_login_config(self, issuer: str) -> IdentityProviderConfig | None:
+        candidates = list(
+            IdentityProviderConfig.objects.get_queryset()
+            .oidc_for_issuer(issuer)
+            .select_related("organization")
+            .only("id", "organization_id", "organization__available_product_features")[
+                : OIDC_ISSUER_LOGIN_CANDIDATE_LIMIT + 1
+            ]
+        )
+        if len(candidates) <= OIDC_ISSUER_LOGIN_CANDIDATE_LIMIT:
+            eligible_configs = [
+                config for config in candidates if config.organization.is_feature_available(AvailableFeature.OIDC)
+            ]
+            if len(eligible_configs) == 1:
+                return eligible_configs[0]
+            if not eligible_configs:
+                raise AuthFailed(self, "OIDC is not available for this issuer.")
+
+        request = cast("DjangoStrategy", self.strategy).request
+        if request is not None and is_sso_reauth_begin(request):
             raise AuthFailed(self, "OIDC is not available for this issuer.")
-        raise AuthFailed(self, "OIDC requires one configured identity provider for this email domain.")
+        return None
 
     def auth_url(self) -> str:
         issuer = self._login_issuer()
-        config_id = self._scoped_config_id()
         self._authorization_login_hint = self._login_hint() if issuer is not None else None
         email = None
-        configs = IdentityProviderConfig.objects.get_queryset()
         if issuer is not None:
-            configs = configs.oidc_for_issuer(issuer)
-            if config_id is not None:
-                configs = configs.filter(id=config_id)
+            config = self._issuer_login_config(issuer)
+            if config is None:
+                return settings.LOGIN_URL
         else:
-            if config_id is not None:
-                raise AuthMissingParameter(self, "iss")
             email = self.data.get("email")
             if not email or not isinstance(email, str):
                 raise AuthMissingParameter(self, "email")
-            configs = configs.oidc_for_email(email)
-        config = self._select_login_config(configs, issuer=issuer, email=email)
-        if config is None:
-            return settings.LOGIN_URL
+            config = self._email_login_config(email)
         self.strategy.session_set("oidc_config_id", str(config.id))
         self.strategy.session_set("oidc_email", email)
         self.strategy.session_set("oidc_login_issuer", issuer)

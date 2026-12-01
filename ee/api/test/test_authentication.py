@@ -196,7 +196,6 @@ class TestOIDCAuthentication(APILicensedTest):
         code: str | None = None,
         callback_delay_seconds: int = 0,
         initiation_parameters: dict[str, str] | None = None,
-        initiation_config_id: str | None = None,
     ) -> HttpResponse:
         private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         public_key = {**json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(private_key.public_key())), "kid": "example-key"}
@@ -235,12 +234,9 @@ class TestOIDCAuthentication(APILicensedTest):
             return response
 
         callback_clock = time_machine.travel(timezone.now(), tick=False) if callback_delay_seconds else nullcontext()
-        login_path = "/login/oidc/" if initiation_parameters is None else "/login/oidc"
-        if initiation_config_id is not None:
-            login_path = f"/login/oidc/{initiation_config_id}"
         with patch.object(MultitenantOIDCAuth, "request", side_effect=oidc_response), callback_clock as clock:
             response = self.client.get(
-                login_path,
+                "/login/oidc/",
                 {
                     **(initiation_parameters if initiation_parameters is not None else {"email": email}),
                     **({"reauth": "true"} if reauth else {}),
@@ -281,7 +277,6 @@ class TestOIDCAuthentication(APILicensedTest):
             ("missing", None),
             ("issuer_initiated", True, True),
             ("issuer_initiated_with_hint", True, True, "employee+alias"),
-            ("scoped_shared_issuer", True, True, "employee+alias", True),
         ]
     )
     def test_oidc_login_completes_without_storing_tokens(
@@ -290,7 +285,6 @@ class TestOIDCAuthentication(APILicensedTest):
         email_verified: bool | None,
         issuer_initiated: bool = False,
         login_hint: str | None = None,
-        scoped: bool = False,
     ) -> None:
         self.user.email = "member@example.com"
         self.user.save()
@@ -302,14 +296,10 @@ class TestOIDCAuthentication(APILicensedTest):
             initiation_parameters = {"iss": self.config.oidc_issuer_url.rstrip("/")}
             if login_hint is not None:
                 initiation_parameters["login_hint"] = login_hint
-        if scoped:
-            self._create_config_with_same_issuer()
-
         response = self._complete_oidc_login(
             "member@example.com",
             email_verified=email_verified,
             initiation_parameters=initiation_parameters,
-            initiation_config_id=str(self.config.id) if scoped else None,
         )
 
         self.assertEqual(response.status_code, 302)
@@ -319,50 +309,51 @@ class TestOIDCAuthentication(APILicensedTest):
         self.assertEqual(social_auth.uid, f"{self.config.oidc_issuer_url.rstrip('/')}:example-user")
         self.assertEqual(social_auth.extra_data, {})
 
-    def _create_config_with_same_issuer(self) -> None:
-        other_organization = Organization.objects.create(
-            name="Other organization", available_product_features=self.organization.available_product_features
-        )
-        OrganizationDomain.objects.create(
-            organization=other_organization, domain="other.example", verified_at=timezone.now()
-        )
-        IdentityProviderConfig.objects.create(
-            organization=other_organization,
-            config_scope="oidc",
-            domain_scope="all",
-            oidc_issuer_url=self.config.oidc_issuer_url.rstrip("/") + "/",
-            oidc_client_id="another-client",
-            oidc_credentials={"client_secret": "another-secret"},
-        )
-
     @parameterized.expand(
         [
             ("unknown", {"iss": "https://unknown.example.com"}),
             ("repeated", {"iss": ["https://idp.example.com", "https://idp.example.com"]}),
-            ("unknown_config", {"iss": "https://idp.example.com"}, "00000000-0000-0000-0000-000000000000"),
-            ("wrong_issuer_for_config", {"iss": "https://unknown.example.com"}, "configured"),
-            ("missing_issuer_for_config", {}, "configured"),
             ("repeated_hint", {"iss": "https://idp.example.com", "login_hint": ["first", "second"]}),
             ("control_in_hint", {"iss": "https://idp.example.com", "login_hint": "employee\n"}),
         ]
     )
     def test_oidc_issuer_initiation_rejects_invalid_parameters(
-        self, _name: str, parameters: dict[str, str | list[str]], configuration: str | None = None
+        self, _name: str, parameters: dict[str, str | list[str]]
     ) -> None:
-        configuration = str(self.config.id) if configuration == "configured" else configuration
-        login_path = f"/login/oidc/{configuration}" if configuration is not None else "/login/oidc"
         with patch.object(MultitenantOIDCAuth, "request", side_effect=AssertionError("Unexpected request to an IdP")):
-            response = self.client.get(login_path, {**parameters, "email": "member@example.com"})
+            response = self.client.get("/login/oidc/", {**parameters, "email": "member@example.com"})
 
         self.assertEqual(response.status_code, 302)
         self.assertEqual(urlparse(response["Location"]).path, "/login")
         self.assertEqual(parse_qs(urlparse(response["Location"]).query)["error_code"], ["improperly_configured_sso"])
 
-    def test_oidc_shared_issuer_without_config_returns_to_email_sign_in(self) -> None:
-        self._create_config_with_same_issuer()
+    @parameterized.expand([("shared", 1, True), ("over_budget", 20, False)])
+    def test_oidc_shared_issuer_returns_to_email_sign_in(self, _name: str, count: int, entitled: bool) -> None:
+        other_organization = Organization.objects.create(
+            name="Other organization",
+            available_product_features=self.organization.available_product_features,
+        )
+        if not entitled:
+            Organization.objects.filter(pk=other_organization.pk).update(available_product_features=[])
+        OrganizationDomain.objects.create(
+            organization=other_organization, domain="other.example", verified_at=timezone.now()
+        )
+        IdentityProviderConfig.objects.bulk_create(
+            [
+                IdentityProviderConfig(
+                    organization=other_organization,
+                    config_scope="oidc",
+                    domain_scope="all",
+                    oidc_issuer_url=self.config.oidc_issuer_url.rstrip("/") + "/",
+                    oidc_client_id=f"other-client-{index}",
+                    oidc_credentials={"client_secret": "other-secret"},
+                )
+                for index in range(count)
+            ]
+        )
 
         with patch.object(MultitenantOIDCAuth, "request", side_effect=AssertionError("Unexpected request to an IdP")):
-            response = self.client.get("/login/oidc", {"iss": self.config.oidc_issuer_url})
+            response = self.client.get("/login/oidc/", {"iss": self.config.oidc_issuer_url})
 
         self.assertRedirects(response, "/login", fetch_redirect_response=False)
 

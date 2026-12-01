@@ -169,7 +169,6 @@ export function IdentityProviderConfigScene(): JSX.Element | null {
                                     ) : configScope === ConfigScopeEnumApi.Oidc ? (
                                         <OIDCConfigFields
                                             siteUrl={siteUrl}
-                                            configurationId={identityProviderConfig?.id}
                                             hasClientSecret={Boolean(identityProviderConfig?.has_oidc_client_secret)}
                                             clientSecretCleared={identityProviderConfigForm.oidc_client_secret_cleared}
                                             onClearClientSecret={() => {

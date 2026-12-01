@@ -126,6 +126,7 @@ class IdentityProviderConfigQuerySet(models.QuerySet["IdentityProviderConfig"]):
             self.alias(normalized_issuer_url=normalized_issuer_url)
             .filter(
                 has_verified_organization_domain_q(),
+                oidc_configured_q(),
                 config_scope=ConfigScope.OIDC,
                 normalized_issuer_url=issuer.rstrip("/"),
             )
