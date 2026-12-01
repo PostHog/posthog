@@ -375,7 +375,7 @@ export const PlatformAlertsCreateBody = () => zod.union([
                 .boolean()
                 .default(platformAlertsCreateBodyOneSendResolvedDefault)
                 .describe(
-                    'Whether destinations get a message when a firing ends. Incident destinations always get the resolve, so their incidents close. Defaults to true.'
+                    'False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. Defaults to true.'
                 ),
             labels: zod
                 .record(zod.string(), zod.string())
@@ -2375,7 +2375,7 @@ export const PlatformAlertsCreateBody = () => zod.union([
                 .boolean()
                 .default(platformAlertsCreateBodyTwoSendResolvedDefault)
                 .describe(
-                    'Whether destinations get a message when a firing ends. Incident destinations always get the resolve, so their incidents close. Defaults to true.'
+                    'False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. Defaults to true.'
                 ),
             labels: zod
                 .record(zod.string(), zod.string())
@@ -2520,7 +2520,7 @@ export const PlatformAlertsCreateBody = () => zod.union([
                 .boolean()
                 .default(platformAlertsCreateBodyThreeSendResolvedDefault)
                 .describe(
-                    'Whether destinations get a message when a firing ends. Incident destinations always get the resolve, so their incidents close. Defaults to true.'
+                    'False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. Defaults to true.'
                 ),
             labels: zod
                 .record(zod.string(), zod.string())
@@ -4537,7 +4537,7 @@ export const PlatformAlertsCreateBody = () => zod.union([
                 .boolean()
                 .default(platformAlertsCreateBodyFourSendResolvedDefault)
                 .describe(
-                    'Whether destinations get a message when a firing ends. Incident destinations always get the resolve, so their incidents close. Defaults to true.'
+                    'False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. Defaults to true.'
                 ),
             labels: zod
                 .record(zod.string(), zod.string())
@@ -4672,7 +4672,7 @@ export const PlatformAlertsCreateBody = () => zod.union([
                 .boolean()
                 .default(platformAlertsCreateBodyFiveSendResolvedDefault)
                 .describe(
-                    'Whether destinations get a message when a firing ends. Incident destinations always get the resolve, so their incidents close. Defaults to true.'
+                    'False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. Defaults to true.'
                 ),
             labels: zod
                 .record(zod.string(), zod.string())
@@ -4819,7 +4819,7 @@ export const PlatformAlertsCreateBody = () => zod.union([
                 .boolean()
                 .default(platformAlertsCreateBodySixSendResolvedDefault)
                 .describe(
-                    'Whether destinations get a message when a firing ends. Incident destinations always get the resolve, so their incidents close. Defaults to true.'
+                    'False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. Defaults to true.'
                 ),
             labels: zod
                 .record(zod.string(), zod.string())
@@ -5170,7 +5170,7 @@ export const PlatformAlertsPartialUpdateBody = () => zod.union([
                 .boolean()
                 .optional()
                 .describe(
-                    'Whether destinations get a message when a firing ends. Incident destinations always get the resolve, so their incidents close.'
+                    'False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close.'
                 ),
             labels: zod
                 .record(zod.string(), zod.string())
@@ -5385,7 +5385,7 @@ export const PlatformAlertsPartialUpdateBody = () => zod.union([
                 .boolean()
                 .optional()
                 .describe(
-                    'Whether destinations get a message when a firing ends. Incident destinations always get the resolve, so their incidents close.'
+                    'False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close.'
                 ),
             labels: zod
                 .record(zod.string(), zod.string())
@@ -7385,7 +7385,7 @@ export const PlatformAlertsPartialUpdateBody = () => zod.union([
                 .boolean()
                 .optional()
                 .describe(
-                    'Whether destinations get a message when a firing ends. Incident destinations always get the resolve, so their incidents close.'
+                    'False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close.'
                 ),
             labels: zod
                 .record(zod.string(), zod.string())
@@ -7530,7 +7530,7 @@ export const PlatformAlertsPartialUpdateBody = () => zod.union([
                 .boolean()
                 .optional()
                 .describe(
-                    'Whether destinations get a message when a firing ends. Incident destinations always get the resolve, so their incidents close.'
+                    'False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close.'
                 ),
             labels: zod
                 .record(zod.string(), zod.string())
@@ -9547,7 +9547,7 @@ export const PlatformAlertsPartialUpdateBody = () => zod.union([
                 .boolean()
                 .optional()
                 .describe(
-                    'Whether destinations get a message when a firing ends. Incident destinations always get the resolve, so their incidents close.'
+                    'False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close.'
                 ),
             labels: zod
                 .record(zod.string(), zod.string())
@@ -9682,7 +9682,7 @@ export const PlatformAlertsPartialUpdateBody = () => zod.union([
                 .boolean()
                 .optional()
                 .describe(
-                    'Whether destinations get a message when a firing ends. Incident destinations always get the resolve, so their incidents close.'
+                    'False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close.'
                 ),
             labels: zod
                 .record(zod.string(), zod.string())
@@ -9829,7 +9829,7 @@ export const PlatformAlertsPartialUpdateBody = () => zod.union([
                 .boolean()
                 .optional()
                 .describe(
-                    'Whether destinations get a message when a firing ends. Incident destinations always get the resolve, so their incidents close.'
+                    'False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close.'
                 ),
             labels: zod
                 .record(zod.string(), zod.string())
