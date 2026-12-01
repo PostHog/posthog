@@ -99,6 +99,7 @@ const depotBackend = suite(DEPOT_BACKEND, backendSelectors)
 const frontend = suite('ci-frontend.yml', frontendSelectors)
 const deltalite = suite('build-deltalite.yml')
 const agentEgress = suite('ci-agent-egress.yml')
+const aeoImage = suite('cd-aeo-image.yml')
 const storybook = suite('ci-storybook.yml')
 const PINNED_WORKFLOWS = [DEPOT_BACKEND, 'ci-frontend.yml']
 
@@ -525,6 +526,87 @@ const EXPECTATIONS: Expectation[] = [
             steps: { images: { 'Check runtime startup, relay transport and enrollment': { outcome: 'failure' } } },
         },
         { results: { images: 'failure', publish: 'skipped' } }
+    ),
+    ...[push(), workflowDispatch()].map((github, index) =>
+        aeoImage(
+            { name: index ? 'master dispatch' : 'master push', github, vars: { CD_DEPLOY_ENABLED: 'true' } },
+            { runs: ['posthog_aeo_build', 'deploy_dispatch', 'ordered_image_alias'] }
+        )
+    ),
+    aeoImage(
+        {
+            name: 'publication paused',
+            github: push(),
+            vars: { CD_DEPLOY_ENABLED: 'true', ORDERED_IMAGE_ALIAS_PAUSED: 'true' },
+        },
+        { runs: ['posthog_aeo_build', 'deploy_dispatch'], skipped: ['ordered_image_alias'] }
+    ),
+    aeoImage(
+        { name: 'publishing disabled', github: push(), vars: { CD_DEPLOY_ENABLED: 'false' } },
+        { runs: ['posthog_aeo_build'], skipped: ['deploy_dispatch', 'ordered_image_alias'] }
+    ),
+    aeoImage(
+        {
+            name: 'labeled PR',
+            github: pullRequest({ labels: ['build-aeo-image'] }),
+            vars: { CD_DEPLOY_ENABLED: 'true' },
+        },
+        { runs: ['posthog_aeo_build'], skipped: ['deploy_dispatch', 'ordered_image_alias'] }
+    ),
+    // A fork's labeled PR never reaches the AWS steps, which would fail without the repository's secrets.
+    aeoImage(
+        {
+            name: 'labeled fork PR',
+            github: pullRequest({ labels: ['build-aeo-image'], fork: true }),
+            vars: { CD_DEPLOY_ENABLED: 'true' },
+        },
+        { skipped: ['posthog_aeo_build', 'deploy_dispatch', 'ordered_image_alias'] }
+    ),
+    aeoImage(
+        { name: 'ready PR', vars: { CD_DEPLOY_ENABLED: 'true' } },
+        { skipped: ['posthog_aeo_build', 'deploy_dispatch', 'ordered_image_alias'] }
+    ),
+    aeoImage(
+        { name: 'branch dispatch', github: workflowDispatch('feat/example'), vars: { CD_DEPLOY_ENABLED: 'true' } },
+        { runs: ['posthog_aeo_build'], skipped: ['deploy_dispatch', 'ordered_image_alias'] }
+    ),
+    aeoImage(
+        {
+            name: 'foreign repository',
+            github: { ...push(), repository_owner: 'octocat' },
+            vars: { CD_DEPLOY_ENABLED: 'true' },
+        },
+        { skipped: ['posthog_aeo_build', 'deploy_dispatch', 'ordered_image_alias'] }
+    ),
+    aeoImage(
+        {
+            name: 'failed build',
+            github: push(),
+            vars: { CD_DEPLOY_ENABLED: 'true' },
+            steps: { posthog_aeo_build: { build: { outcome: 'failure' } } },
+        },
+        {
+            results: {
+                posthog_aeo_build: 'failure',
+                deploy_dispatch: 'skipped',
+                ordered_image_alias: 'skipped',
+            },
+        }
+    ),
+    aeoImage(
+        {
+            name: 'failed dispatch',
+            github: push(),
+            vars: { CD_DEPLOY_ENABLED: 'true' },
+            steps: { deploy_dispatch: { deployer: { outcome: 'failure' } } },
+        },
+        {
+            results: {
+                posthog_aeo_build: 'success',
+                deploy_dispatch: 'failure',
+                ordered_image_alias: 'success',
+            },
+        }
     ),
     deltalite({ name: 'ready PR' }, { runs: ['check-version', 'build-wheels'], skipped: ['publish'] }),
     deltalite(
