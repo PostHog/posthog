@@ -73,7 +73,13 @@ function isReadInto(field: string, rows: OutputMapping[]): boolean {
 
 function readsRealResult(mapping: OutputMapping, rows: OutputMapping[]): boolean {
     const path = mapping.result_path
-    if (!path || BUILT_IN_RESULT_PATHS.has(path) || path.startsWith('[') || RESULT_FIELDS.has(path.split(/[.[]/)[0])) {
+    if (
+        !path ||
+        path === 'output' ||
+        BUILT_IN_RESULT_PATHS.has(path) ||
+        path.startsWith('[') ||
+        RESULT_FIELDS.has(path.split(/[.[]/)[0])
+    ) {
         return true
     }
     const read = outputField(path)
@@ -115,8 +121,10 @@ function toKeyRows(mappings: OutputMapping[], takenKeys: Set<string>): OutputMap
         return [isNewField ? keyRow : { ...mapping, ...keyRow }]
     })
     const taken = new Set([...takenKeys, ...rows.map((row) => row.key)])
+    // A mapping of the whole result already carries the built-in results, and a second copy would crowd the variable budget.
+    const keepsWholeResult = rows.some((row) => row.key && !row.result_path)
     for (const builtIn of AI_TASK_BUILT_IN_RESULTS) {
-        if (!rows.some((row) => row.result_path === builtIn.result_path)) {
+        if (!keepsWholeResult && !rows.some((row) => row.result_path === builtIn.result_path)) {
             let key = builtIn.key
             for (let n = 2; taken.has(key); n++) {
                 key = `${builtIn.key}_${n}`

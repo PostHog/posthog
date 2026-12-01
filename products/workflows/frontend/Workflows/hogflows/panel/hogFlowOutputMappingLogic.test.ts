@@ -556,74 +556,96 @@ describe('hogFlowOutputMappingLogic', () => {
                 ])
             })
 
+            const aiTask = (id: string, outputVariable: HogFlowAction['output_variable']): HogFlowAction =>
+                ({
+                    ...makeActionNode(id, outputVariable).data,
+                    config: { template_id: 'template-posthog-create-task', inputs: {} },
+                }) as HogFlowAction
+            const openAiTask = async (
+                rows: HogFlowAction['output_variable'],
+                variables: any[],
+                otherActions: HogFlowAction[] = []
+            ): Promise<void> => {
+                await expectLogic(wfLogic).toFinishAllListeners()
+                wfLogic.actions.setWorkflowInfo({ actions: [aiTask('ai-step', rows), ...otherActions], variables })
+                editorLogic.actions.setSelectedNodeId('ai-step')
+                logic.actions.setSelectedActionId('ai-step')
+            }
+            const savedRows = (): any =>
+                wfLogic.values.workflow.actions.find((a) => a.id === 'ai-step')?.output_variable
+
             it.each([
                 ['an agent field', 'output.score', { key: 'rating', result_path: 'output.rating', spread: true }],
                 ['a built-in result', 'final_message', { key: 'rating', result_path: 'final_message', spread: true }],
             ])('renames the key of %s together with its variable', async (_case, path, renamed) => {
-                selectStep('action-rename', [
-                    { key: 'score', label: 'score', type: 'number', default: '', description: '1-5' },
-                ])
-                logic.actions.initMappings([{ key: 'score', result_path: path, spread: true }])
+                await openAiTask(
+                    [
+                        { key: 'score', result_path: path, spread: true },
+                        { key: 'links', result_path: 'pr_urls' },
+                    ],
+                    [{ key: 'score', label: 'score', type: 'number', default: '', description: '1-5' }]
+                )
 
                 logic.actions.setAgentField(0, 'rating')
 
-                expect(wfLogic.values.workflow.actions.find((a) => a.id === 'action-rename')?.output_variable).toEqual(
-                    renamed
-                )
-                expect(wfLogic.values.workflow.variables).toEqual([
-                    { key: 'rating', label: 'rating', type: 'number', default: '', description: '1-5' },
-                ])
+                expect(savedRows().find((row: any) => row.key === 'rating')).toEqual(renamed)
+                expect(wfLogic.values.workflow.variables?.find((v) => v.key === 'rating')).toEqual({
+                    key: 'rating',
+                    label: 'rating',
+                    type: 'number',
+                    default: '',
+                    description: '1-5',
+                })
+                expect(wfLogic.values.workflow.variables?.some((v) => v.key === 'score')).toBe(false)
             })
 
             it.each([
-                ['a new key another row already uses', 2, 'summary'],
-                ['a new key named after a variable another step writes', 2, 'owner'],
-                ['a new key the task result reserves', 2, 'ci_status'],
-                ['an empty name on a saved key', 4, ''],
-                ['a rename onto an existing variable', 4, 'notes'],
+                ['a new key another row already uses', 6, 'summary'],
+                ['a new key named after a variable another step writes', 6, 'owner'],
+                ['a new key the task result reserves', 6, 'ci_status'],
+                ['an empty name on a saved key', 3, ''],
+                ['a rename onto an existing variable', 3, 'notes'],
                 ['a rename of a key another step also writes', 1, 'rating'],
                 ['a rename of a key another row reads into', 0, 'brief'],
-            ])('refuses %s and leaves every variable alone', async (_case, index, name) => {
-                const variables = ['summary', 'score', 'notes', 'owner', 'detail', 'plain'].map((key) => ({
+            ])('refuses %s and leaves the saved step alone', async (_case, index, name) => {
+                const rows = [
+                    { key: 'summary', result_path: 'output.summary' },
+                    { key: 'score', result_path: 'output.score' },
+                    { key: 'detail', result_path: 'output.summary.detail' },
+                    { key: 'plain', result_path: 'output.plain' },
+                    { key: 'final_message', result_path: 'final_message' },
+                    { key: 'pr_urls', result_path: 'pr_urls' },
+                ]
+                const variables = [...rows.map((row) => row.key), 'notes', 'owner'].map((key) => ({
                     key,
                     label: key,
                     type: 'string',
                     default: '',
                 }))
-                selectStep('action-collision', variables)
-                wfLogic.actions.setWorkflowInfo({
-                    actions: [
-                        ...wfLogic.values.workflow.actions,
-                        makeActionNode('other-step', [
-                            { key: 'owner', result_path: 'body.owner' },
-                            { key: 'score', result_path: 'body.score' },
-                        ]).data,
-                    ],
-                })
-                const mappings = [
-                    { key: 'summary', result_path: 'output.summary' },
-                    { key: 'score', result_path: 'output.score' },
-                    { key: '', result_path: '' },
-                    { key: 'detail', result_path: 'output.summary.detail' },
-                    { key: 'plain', result_path: 'output.plain' },
-                ]
-                logic.actions.initMappings(mappings)
+                await openAiTask(rows, variables, [
+                    makeActionNode('other-step', [
+                        { key: 'owner', result_path: 'body.owner' },
+                        { key: 'score', result_path: 'body.score' },
+                    ]).data,
+                ])
+                logic.actions.addMapping()
 
                 logic.actions.setAgentField(index, name)
 
-                expect(logic.values.mappings).toEqual(mappings)
-                expect(wfLogic.values.workflow.actions.find((a) => a.id === 'action-collision')?.output_variable).toBe(
-                    undefined
-                )
+                expect(savedRows()).toEqual(rows)
                 expect(wfLogic.values.workflow.variables).toEqual(variables)
             })
 
+            it('adds no built-in rows next to a mapping of the whole result', async () => {
+                await openAiTask(
+                    [{ key: 'task', result_path: '' }],
+                    [{ key: 'task', label: 'task', type: 'json', default: '' }]
+                )
+
+                expect(savedRows()).toEqual([{ key: 'task', result_path: '' }])
+            })
+
             it('turns old rows into key rows and adds the built-in results when an AI task step opens', async () => {
-                const aiTask = (id: string, outputVariable: HogFlowAction['output_variable']): HogFlowAction =>
-                    ({
-                        ...makeActionNode(id, outputVariable).data,
-                        config: { template_id: 'template-posthog-create-task', inputs: {} },
-                    }) as HogFlowAction
                 const variable = (key: string): Record<string, string> => ({
                     key,
                     label: key,
@@ -640,6 +662,7 @@ describe('hogFlowOutputMappingLogic', () => {
                             { key: 'triage_summary', result_path: 'output.summary', spread: true },
                             { key: 'task_run_id', result_path: 'run_id' },
                             { key: 'run', result_path: '["run_id"]' },
+                            { key: 'agent_output', result_path: 'output' },
                             { key: 'report', result_path: 'output.details' },
                             { key: 'report_score', result_path: 'output.details.score' },
                             { key: 'risk_score', result_path: 'output.missing.score' },
@@ -654,6 +677,7 @@ describe('hogFlowOutputMappingLogic', () => {
                         'task_final_message',
                         'task_run_id',
                         'run',
+                        'agent_output',
                         'report',
                         'report_score',
                         'risk_score',
@@ -668,6 +692,7 @@ describe('hogFlowOutputMappingLogic', () => {
                     { key: 'triage_summary', result_path: 'output.triage_summary', spread: true },
                     { key: 'task_run_id', result_path: 'run_id' },
                     { key: 'run', result_path: '["run_id"]' },
+                    { key: 'agent_output', result_path: 'output' },
                     { key: 'report', result_path: 'output.details' },
                     { key: 'report_score', result_path: 'output.details.score' },
                     { key: 'risk_score', result_path: 'output.risk_score' },
@@ -682,6 +707,7 @@ describe('hogFlowOutputMappingLogic', () => {
                     'task_final_message',
                     'task_run_id',
                     'run',
+                    'agent_output',
                     'report',
                     'report_score',
                     'risk_score',
