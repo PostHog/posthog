@@ -22,7 +22,7 @@ export interface PeopleListLoaded {
 }
 
 export interface PeopleReadFailed {
-    read: 'list' | 'new_count'
+    read: 'list' | 'first_seen' | 'new_count'
 }
 
 export const peopleTracking = {
@@ -34,7 +34,7 @@ export const peopleTracking = {
     listLoaded: ({ count, order, includeAnonymous, loadMs }: PeopleListLoaded): void => {
         posthog.capture(EVENTS.listLoaded, { count, order, include_anonymous: includeAnonymous, load_ms: loadMs })
     },
-    /** Sent each time a read fails: a page of the list, or the count of new people. */
+    /** Sent each time a read fails: a page of the list, the first seen of its people, or the count of new people. */
     readFailed: ({ read }: PeopleReadFailed): void => {
         posthog.capture(EVENTS.readFailed, { read })
     },
