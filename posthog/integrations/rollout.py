@@ -291,3 +291,26 @@ def _parse_kinds(payload: object) -> frozenset[str] | None:
     if ALL_KINDS in kinds:
         return frozenset({ALL_KINDS})
     return frozenset(kinds)
+
+
+def flag_payload_kinds() -> frozenset[str] | None:
+    """Every kind that a payload of the flag names, read from the loaded local flag definitions.
+
+    None when the definitions are not loaded. `ALL_KINDS` in the set means a payload names every kind.
+    A kind in the set does not prove that a team dual writes it: the flag conditions select the teams.
+    """
+    try:
+        definitions = posthoganalytics.feature_flag_definitions()
+    except Exception as error:
+        logger.warning("integrations_service_rollout_definitions_failed", error_type=type(error).__name__)
+        return None
+    if definitions is None:
+        return None
+    definition = next((flag for flag in definitions if flag.get("key") == DUAL_WRITE_FLAG), None)
+    if definition is None or definition.get("deleted") or not definition.get("active"):
+        return NO_KINDS
+    payloads = (definition.get("filters") or {}).get("payloads") or {}
+    kinds: set[str] = set()
+    for payload in payloads.values():
+        kinds |= _parse_kinds(payload) or NO_KINDS
+    return frozenset(kinds)
