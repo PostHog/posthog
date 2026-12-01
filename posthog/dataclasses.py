@@ -4,7 +4,20 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, TypeVar, dataclass_transform, overload
 
+from pydantic import Field
+from pydantic.fields import FieldInfo
+
 _T = TypeVar("_T")
+
+
+def described(description: str, /) -> FieldInfo:
+    """Annotation metadata that documents a field for the API: `name: Annotated[str, described("...")]`.
+
+    The text sits in the annotation and not in the default slot, so a field without a default stays
+    a required constructor argument for a type checker, whatever decorator builds the dataclass.
+    It is pydantic's `Field(description=...)`, so pydantic models and dataclasses publish it too.
+    """
+    return Field(description=description)
 
 
 @overload
