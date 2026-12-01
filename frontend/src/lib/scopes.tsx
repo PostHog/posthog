@@ -163,6 +163,33 @@ export function scopeRowWarning(
     )
 }
 
+export function apiKeyScopeRows(
+    scopes: APIScope[],
+    levels: Record<string, string>,
+    restrictToProjects: boolean
+): (ScopePickerRow & { scope: APIScope })[] {
+    return scopes.map((scope) => {
+        const projectScoped = restrictToProjects && scope.disabledWhenProjectScoped
+        const disabledReason = (action: 'read' | 'write'): string | undefined =>
+            scope.disabledActions?.includes(action)
+                ? 'Does not apply to this resource'
+                : projectScoped
+                  ? 'Not available for project scoped keys'
+                  : undefined
+        const value = (levels[scope.key] ?? 'none') as ScopeAccessLevel
+        return {
+            scope,
+            key: scope.key,
+            label: scope.objectName,
+            info: scope.info,
+            value,
+            warning: scopeRowWarning(scope, scope.key, value),
+            muted: Boolean(projectScoped),
+            disabledReasons: { read: disabledReason('read'), write: disabledReason('write') },
+        }
+    })
+}
+
 // Every scope object a picker offers, built from the backend ScopeDoc declarations.
 export const API_SCOPES: APIScope[] = Object.entries(SCOPE_DOCS).map(([key, doc]) => ({
     key: key as APIScopeObject,

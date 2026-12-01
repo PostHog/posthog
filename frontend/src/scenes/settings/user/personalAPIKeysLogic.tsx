@@ -20,7 +20,7 @@ import {
     type ScopePickerGroup,
     type ScopeAccessLevel,
     type ScopePickerRow,
-    scopeRowWarning,
+    apiKeyScopeRows,
     clampScopeLevel,
     groupScopeRows,
     scopeMatchesSearch,
@@ -525,26 +525,7 @@ export const personalAPIKeysLogic = kea<personalAPIKeysLogicType>([
                 formScopeRadioValues: Record<string, string>,
                 editingKey: EditingKeyFormValues
             ): PersonalAPIKeyScopeRow[] =>
-                allowedScopes.map((scope) => {
-                    const projectScoped = scope.disabledWhenProjectScoped && editingKey.access_type === 'teams'
-                    const disabledReason = (action: 'read' | 'write'): string | undefined =>
-                        scope.disabledActions?.includes(action)
-                            ? 'Does not apply to this resource'
-                            : projectScoped
-                              ? 'Not available for project scoped keys'
-                              : undefined
-                    const value = (formScopeRadioValues[scope.key] ?? 'none') as ScopeAccessLevel
-                    return {
-                        scope,
-                        key: scope.key,
-                        label: scope.objectName,
-                        info: scope.info,
-                        value,
-                        warning: scopeRowWarning(scope, scope.key, value),
-                        muted: Boolean(projectScoped),
-                        disabledReasons: { read: disabledReason('read'), write: disabledReason('write') },
-                    }
-                }),
+                apiKeyScopeRows(allowedScopes, formScopeRadioValues, editingKey.access_type === 'teams'),
         ],
         filteredScopeGroups: [
             (s) => [s.searchTerm, s.scopeRows],
