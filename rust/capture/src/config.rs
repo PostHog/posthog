@@ -783,6 +783,45 @@ mod tests {
         assert_eq!(field(&config), "configured_topic");
     }
 
+    fn topic(field: &Option<String>) -> Option<String> {
+        field.clone()
+    }
+
+    fn producer(field: &Option<ProducerName>) -> Option<String> {
+        field.map(|name| name.as_str().to_string())
+    }
+
+    #[rstest::rstest]
+    #[case("CAPTURE_OUTPUT_ANALYTICS_MAIN_FALLBACK_TOPIC", "t", |c: &Config| topic(&c.fallback_outputs.analytics_main_topic))]
+    #[case("CAPTURE_OUTPUT_ANALYTICS_MAIN_FALLBACK_PRODUCER", "INGESTION", |c: &Config| producer(&c.fallback_outputs.analytics_main_producer))]
+    #[case("CAPTURE_OUTPUT_ANALYTICS_OVERFLOW_FALLBACK_TOPIC", "t", |c: &Config| topic(&c.fallback_outputs.analytics_overflow_topic))]
+    #[case("CAPTURE_OUTPUT_ANALYTICS_OVERFLOW_FALLBACK_PRODUCER", "INGESTION", |c: &Config| producer(&c.fallback_outputs.analytics_overflow_producer))]
+    #[case("CAPTURE_OUTPUT_ANALYTICS_HISTORICAL_FALLBACK_TOPIC", "t", |c: &Config| topic(&c.fallback_outputs.analytics_historical_topic))]
+    #[case("CAPTURE_OUTPUT_ANALYTICS_HISTORICAL_FALLBACK_PRODUCER", "INGESTION", |c: &Config| producer(&c.fallback_outputs.analytics_historical_producer))]
+    #[case("CAPTURE_OUTPUT_HEATMAPS_FALLBACK_TOPIC", "t", |c: &Config| topic(&c.fallback_outputs.heatmaps_topic))]
+    #[case("CAPTURE_OUTPUT_HEATMAPS_FALLBACK_PRODUCER", "INGESTION", |c: &Config| producer(&c.fallback_outputs.heatmaps_producer))]
+    #[case("CAPTURE_OUTPUT_CLIENT_WARNINGS_FALLBACK_TOPIC", "t", |c: &Config| topic(&c.fallback_outputs.client_warnings_topic))]
+    #[case("CAPTURE_OUTPUT_CLIENT_WARNINGS_FALLBACK_PRODUCER", "INGESTION", |c: &Config| producer(&c.fallback_outputs.client_warnings_producer))]
+    #[case("CAPTURE_OUTPUT_ERROR_TRACKING_FALLBACK_TOPIC", "t", |c: &Config| topic(&c.fallback_outputs.error_tracking_topic))]
+    #[case("CAPTURE_OUTPUT_ERROR_TRACKING_FALLBACK_PRODUCER", "INGESTION", |c: &Config| producer(&c.fallback_outputs.error_tracking_producer))]
+    #[case("CAPTURE_OUTPUT_DLQ_FALLBACK_TOPIC", "t", |c: &Config| topic(&c.fallback_outputs.dlq_topic))]
+    #[case("CAPTURE_OUTPUT_DLQ_FALLBACK_PRODUCER", "INGESTION", |c: &Config| producer(&c.fallback_outputs.dlq_producer))]
+    #[case("CAPTURE_OUTPUT_AI_MAIN_FALLBACK_TOPIC", "t", |c: &Config| topic(&c.fallback_outputs.ai_main_topic))]
+    #[case("CAPTURE_OUTPUT_AI_MAIN_FALLBACK_PRODUCER", "INGESTION", |c: &Config| producer(&c.fallback_outputs.ai_main_producer))]
+    #[case("CAPTURE_OUTPUT_AI_OVERFLOW_FALLBACK_TOPIC", "t", |c: &Config| topic(&c.fallback_outputs.ai_overflow_topic))]
+    #[case("CAPTURE_OUTPUT_AI_OVERFLOW_FALLBACK_PRODUCER", "INGESTION", |c: &Config| producer(&c.fallback_outputs.ai_overflow_producer))]
+    #[case("CAPTURE_OUTPUT_CUSTOM_FALLBACK_PRODUCER", "INGESTION", |c: &Config| producer(&c.fallback_outputs.custom_producer))]
+    fn fallback_env_var_binds_to_its_field(
+        #[case] env_var: &str,
+        #[case] value: &str,
+        #[case] field: fn(&Config) -> Option<String>,
+    ) {
+        let mut env = required_config_env();
+        env.insert(env_var.into(), value.into());
+        let config: Config = envconfig::Envconfig::init_from_hashmap(&env).unwrap();
+        assert_eq!(field(&config).as_deref(), Some(value));
+    }
+
     #[rstest::rstest]
     #[case("KAFKA_TOPIC")]
     #[case("KAFKA_OVERFLOW_TOPIC")]

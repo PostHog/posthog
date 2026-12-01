@@ -86,6 +86,26 @@ async fn strict_refuses_boot_on_a_missing_idle_fallback_topic() {
 }
 
 #[tokio::test]
+#[should_panic(expected = "fallback target failed its topic check")]
+async fn strict_refuses_boot_on_an_unreachable_fallback_cluster() {
+    setup_tracing();
+    let env: HashMap<String, String> = [
+        (
+            "KAFKA_INGESTION_PRODUCER_METADATA_BROKER_LIST",
+            TEST_KAFKA_HOSTS,
+        ),
+        (FALLBACK_BROKERS_VAR, "127.0.0.1:1"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    let mut config = fallback_config();
+    config.kafka_emergency_fallback_check = Some("strict".to_string());
+
+    ServerHandle::for_config_with_sink_env(config, env).await;
+}
+
+#[tokio::test]
 async fn unarmed_events_stay_on_the_primary_despite_a_broken_idle_fallback() -> Result<()> {
     setup_tracing();
     let main = EphemeralTopic::new().await;

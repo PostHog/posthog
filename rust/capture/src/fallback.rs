@@ -333,6 +333,8 @@ mod tests {
         envconfig::Envconfig::init_from_hashmap(&env(pairs)).unwrap()
     }
 
+    const MOCK_CLUSTER: &str = "<mock cluster>";
+
     fn env(pairs: &[(&str, &str)]) -> HashMap<String, String> {
         pairs
             .iter()
@@ -385,16 +387,48 @@ mod tests {
         );
     }
 
+    #[rstest]
+    #[case::strict_without_a_cluster(
+        &[(CHECK_VAR, "strict")],
+        &[],
+        FALLBACK_BROKERS_VAR
+    )]
+    #[case::an_output_on_an_unconfigured_fallback(
+        &[("CAPTURE_OUTPUT_HEATMAPS_PRODUCER", "FALLBACK")],
+        &[],
+        "producer FALLBACK, which is not configured"
+    )]
+    #[case::a_fallback_that_can_create_topics(
+        &[],
+        &[(FALLBACK_BROKERS_VAR, MOCK_CLUSTER), ("KAFKA_FALLBACK_PRODUCER_ALLOW_AUTO_CREATE_TOPICS", "true")],
+        "ALLOW_AUTO_CREATE_TOPICS=false"
+    )]
     #[tokio::test]
-    async fn strict_without_a_fallback_cluster_refuses_boot() {
-        let producer_configs = crate::producers::load_all(&HashMap::new()).unwrap();
+    async fn build_kafka_output_refuses_boot(
+        #[case] config_vars: &[(&str, &str)],
+        #[case] producer_vars: &[(&str, &str)],
+        #[case] expected: &str,
+    ) {
+        let cluster = rdkafka::mocking::MockCluster::new(1).unwrap();
+        let brokers = cluster.bootstrap_servers();
+        let producer_env: HashMap<String, String> = producer_vars
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.replace(MOCK_CLUSTER, &brokers)))
+            .collect();
+        let producer_configs = crate::producers::load_all(&producer_env).unwrap();
+        let mut config_env = env(&[
+            ("REDIS_URL", "redis://localhost:6379/"),
+            ("CAPTURE_MODE", "events"),
+        ]);
+        config_env.extend(env(config_vars));
+        let config: Config = envconfig::Envconfig::init_from_hashmap(&config_env).unwrap();
 
-        let err = build_kafka_output(&config("events", "strict"), &producer_configs, None)
+        let err = build_kafka_output(&config, &producer_configs, None)
             .await
             .err()
             .expect("boot must be refused");
 
-        assert!(format!("{err:#}").contains(FALLBACK_BROKERS_VAR), "{err:#}");
+        assert!(format!("{err:#}").contains(expected), "{err:#}");
     }
 
     #[rstest]
