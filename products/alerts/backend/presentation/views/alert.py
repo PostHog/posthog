@@ -64,7 +64,7 @@ from posthog.models import User
 from posthog.models.activity_logging.model_activity import get_was_impersonated
 from posthog.models.tag import tagify
 from posthog.models.tagged_item import TaggedItem
-from posthog.permissions import get_authenticator_scopes
+from posthog.permissions import get_authenticator_scopes, scopes_missing_after_legacy_fallback
 from posthog.query_creator_access import (
     CreatorLeftOrganizationError,
     assert_creator_can_run,
@@ -2264,8 +2264,18 @@ class AlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             event_source=get_event_source(request).value,
             method=request.method,
             managed_read_header=request.headers.get(MANAGED_READ_HEADER),
+            token_can_write=self._token_can_write(request),
         )
         return response
+
+    def _token_can_write(self, request: Request) -> bool:
+        # Session auth carries no scopes. A declarative client such as Terraform always sends a token.
+        scopes = get_authenticator_scopes(request.successful_authenticator)
+        if scopes is None:
+            return False
+        return "*" in scopes or not scopes_missing_after_legacy_fallback(
+            request, self, scopes, [f"{self.scope_object}:write"]
+        )
 
     def check_throttles(self, request) -> None:
         # DRF checks permissions first. Reject an unscoped charged request before it

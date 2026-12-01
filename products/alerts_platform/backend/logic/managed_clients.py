@@ -76,6 +76,7 @@ def record_managed_request(
     event_source: str,
     method: str | None,
     managed_read_header: str | None,
+    token_can_write: bool,
 ) -> None:
     if (
         action not in _STAMPED_ACTIONS
@@ -85,7 +86,10 @@ def record_managed_request(
     ):
         return
     is_read = method in ("GET", "HEAD")
-    if is_read and (managed_read_header or "").lower() == "skip":
+    # A client that manages an alert must be able to write it, so a read from a token that cannot
+    # write is no sign of management. Without this check, a read-only token could set the stamp,
+    # because nothing verifies the user agent that names the client.
+    if is_read and (not token_can_write or (managed_read_header or "").lower() == "skip"):
         return
     try:
         record_managed_access(

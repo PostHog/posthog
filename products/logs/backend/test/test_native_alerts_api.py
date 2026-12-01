@@ -12,8 +12,10 @@ from rest_framework import status
 
 from posthog.constants import AvailableFeature
 from posthog.models.organization import OrganizationMembership
+from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.scoping import team_scope
 from posthog.models.user import User
+from posthog.models.utils import generate_random_token_personal, hash_key_value
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.alerts_platform.backend.facade import testing as platform_testing
@@ -86,6 +88,13 @@ class TestLogsAlertWithNoLogsRow(APIBaseTest):
                 "status": "stable",
             },
         )
+
+    def _api_key(self, scopes: list[str]) -> str:
+        key_value = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            label="Terraform", user=self.user, secure_value=hash_key_value(key_value), scopes=scopes
+        )
+        return key_value
 
     def _create_with_logs_row(self) -> str:
         response = self.client.post(
@@ -380,13 +389,17 @@ class TestLogsAlertWithNoLogsRow(APIBaseTest):
         create: str,
     ) -> None:
         url = f"{self.base_url}{getattr(self, create)()}/"
-        terraform = {"User-Agent": "posthog/terraform-provider; version: 1.0.40"}
+        user_agent = {"User-Agent": "posthog/terraform-provider; version: 1.0.40"}
+        terraform = {**user_agent, "Authorization": f"Bearer {self._api_key(['logs:write'])}"}
+        read_only = {**user_agent, "Authorization": f"Bearer {self._api_key(['logs:read'])}"}
 
         def stamp() -> Any:
             return self.client.get(url).json()["managed_via"]
 
         seen = [stamp()]
         self.client.get(url, headers={**terraform, "X-PostHog-Managed-Read": "skip"})
+        seen.append(stamp())
+        self.client.get(url, headers=read_only)
         seen.append(stamp())
         read = self.client.get(url, headers=terraform)
         seen.append(read.json()["managed_via"])
@@ -401,6 +414,7 @@ class TestLogsAlertWithNoLogsRow(APIBaseTest):
             seen.append(stamp())
 
         assert seen == [
+            {},
             {},
             {},
             # The response was built before the stamp, so it shows the alert as it was read.

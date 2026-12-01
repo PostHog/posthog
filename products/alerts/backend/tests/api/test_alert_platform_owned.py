@@ -24,9 +24,11 @@ from posthog.constants import AvailableFeature
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.integration import Integration
 from posthog.models.organization import OrganizationMembership
+from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.scoping import team_scope
 from posthog.models.sharing_configuration import SharingConfiguration
 from posthog.models.user import User
+from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.schema_enums import AlertCalculationInterval, AlertState
 from posthog.tasks.alerts.utils import due_insight_alerts_q
 from posthog.temporal.ai.anomaly_investigation.workflow import _investigated_alert as load_investigated_alert
@@ -1318,8 +1320,19 @@ class TestPlatformOwnedInsightAlertWrites(APIBaseTest):
         url = f"{self.url}/{alert_id}/"
         read_at = self.now + timedelta(minutes=1)
 
+        key_value = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            label="Terraform", user=self.user, secure_value=hash_key_value(key_value), scopes=["alert:write"]
+        )
+
         with time_machine.travel(read_at, tick=False):
-            self.client.get(url, HTTP_USER_AGENT="posthog/terraform-provider; version: 1.0.40")
+            self.client.get(
+                url,
+                headers={
+                    "User-Agent": "posthog/terraform-provider; version: 1.0.40",
+                    "Authorization": f"Bearer {key_value}",
+                },
+            )
         response = self.client.get(url)
 
         assert response.status_code == status.HTTP_200_OK, response.json()

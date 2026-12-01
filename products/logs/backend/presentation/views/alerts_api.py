@@ -33,7 +33,11 @@ from posthog.exceptions_capture import capture_exception
 from posthog.helpers.impersonation import is_impersonated
 from posthog.models.activity_logging.activity_log import Change, Detail, log_activity
 from posthog.models.user import User
-from posthog.permissions import posthog_feature_flag_enabled
+from posthog.permissions import (
+    get_authenticator_scopes,
+    posthog_feature_flag_enabled,
+    scopes_missing_after_legacy_fallback,
+)
 from posthog.queryset_paging import stable_queryset_ordering
 from posthog.utils import relative_date_parse
 
@@ -1778,8 +1782,18 @@ class LogsAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             event_source=get_event_source(request).value,
             method=request.method,
             managed_read_header=request.headers.get(MANAGED_READ_HEADER),
+            token_can_write=self._token_can_write(request),
         )
         return response
+
+    def _token_can_write(self, request: Request) -> bool:
+        # Session auth carries no scopes. A declarative client such as Terraform always sends a token.
+        scopes = get_authenticator_scopes(request.successful_authenticator)
+        if scopes is None:
+            return False
+        return "*" in scopes or not scopes_missing_after_legacy_fallback(
+            request, self, scopes, [f"{self.scope_object}:write"]
+        )
 
     def get_serializer_class(self) -> type[LogsAlertConfigurationSerializer]:
         # Only a single-alert read carries the destinations. Every other action would pay
