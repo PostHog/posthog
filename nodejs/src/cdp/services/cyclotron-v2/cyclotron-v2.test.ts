@@ -3,6 +3,7 @@ import { Client, Pool, PoolClient } from 'pg'
 import { Histogram, register } from 'prom-client'
 import { v7 as uuidv7 } from 'uuid'
 
+import { PostgresProxy } from '~/cdp/_tests/email-delivery-fakes'
 import { HOG_INVOCATION_RESULTS_OUTPUT } from '~/common/outputs'
 import { IngestionOutput } from '~/common/outputs/ingestion-output'
 import { IngestionOutputs } from '~/common/outputs/ingestion-outputs'
@@ -5528,7 +5529,12 @@ describe('Cyclotron V2', () => {
                     { releaseWriteRetry: true, releaseWriteHeartbeatLimitMs: -1 },
                     1,
                 ],
-                ['the retry loses its connection too', 'pg_terminate_backend' as const, { releaseWriteRetry: true }, 2],
+                [
+                    'the retry loses its connection too, for a team outside the retry-until-limit list',
+                    'pg_terminate_backend' as const,
+                    { releaseWriteRetry: true, releaseWriteRetryUntilLimitTeams: '2' },
+                    2,
+                ],
             ])('leaves the job to the janitor when %s', async (_case, interrupt, overrides, interrupts) => {
                 const id = await manager.createJob({ teamId: 1, queueName: QUEUE })
                 const job = await dequeueOnDropTestPool(overrides)
@@ -5541,59 +5547,72 @@ describe('Cyclotron V2', () => {
                 expect(await janitorResets(id)).toBe(1)
             })
 
-            async function startWriter(): Promise<{
-                url: string
-                failOver(refusedConnections: number): void
-                stop(): Promise<void>
-            }> {
-                const open = new Set<Socket>()
-                let refusalsLeft = 0
-                const writer = createServer((socket) => {
-                    if (refusalsLeft > 0) {
-                        refusalsLeft--
-                        socket.destroy()
-                        return
-                    }
-                    const db = connect(5432, 'localhost')
-                    open.add(socket).add(db)
-                    socket.on('close', () => open.delete(socket))
-                    db.on('close', () => open.delete(db))
-                    socket.on('error', () => db.destroy())
-                    db.on('error', () => socket.destroy())
-                    socket.pipe(db).pipe(socket)
-                })
-                await new Promise<void>((resolve) => writer.listen(0, '127.0.0.1', resolve))
-                const { port } = writer.address() as AddressInfo
-                return {
-                    url: `postgres://posthog:posthog@127.0.0.1:${port}/test_cyclotron_node`,
-                    failOver: (refusedConnections) => {
-                        refusalsLeft = refusedConnections
-                        open.forEach((socket) => socket.destroy())
-                    },
-                    stop: async () => {
-                        open.forEach((socket) => socket.destroy())
-                        await new Promise((resolve) => writer.close(resolve))
-                    },
-                }
-            }
-
-            it('lands an ack across a writer failover that refuses its first retry but ends inside the heartbeat limit', async () => {
-                const writer = await startWriter()
-                stops.push(() => writer.stop())
-                const id = await manager.createJob({ teamId: 1, queueName: QUEUE })
-                const worker = createWorker(QUEUE, {
-                    pool: { dbUrl: writer.url },
+            async function dequeueBehindProxy(
+                overrides: Record<string, unknown>,
+                queueName = QUEUE
+            ): Promise<{ proxy: PostgresProxy; job: CyclotronV2DequeuedJob }> {
+                const proxy = await PostgresProxy.start(new URL(DROP_DB_URL))
+                stops.push(() => proxy.close())
+                const worker = createWorker(queueName, {
+                    pool: { dbUrl: proxy.url },
                     releaseWriteRetry: true,
-                    releaseWriteHeartbeatLimitMs: 20_000,
+                    releaseWriteRetryUntilLimitTeams: '1',
+                    ...overrides,
                 })
                 stops.push(() => worker.disconnect())
                 const [job] = await dequeueOneBatch(worker)
+                return { proxy, job }
+            }
 
-                writer.failOver(1)
+            it('lands an ack across a writer failover that refuses several retries but ends inside the heartbeat limit', async () => {
+                const id = await manager.createJob({ teamId: 1, queueName: QUEUE })
+                const { proxy, job } = await dequeueBehindProxy({ releaseWriteHeartbeatLimitMs: 20_000 })
+
+                proxy.failOver(3)
 
                 await expect(job.ack()).resolves.toBeUndefined()
                 expect((await queryJob(id)).status).toBe('completed')
                 expect(await janitorResets(id)).toBe(0)
+            })
+
+            it('leaves the job to the janitor when a writer failover outlasts the heartbeat limit, and the next worker runs it once', async () => {
+                const id = await manager.createJob({ teamId: 1, queueName: QUEUE })
+                const { proxy, job } = await dequeueBehindProxy({ releaseWriteHeartbeatLimitMs: 1_000 })
+
+                proxy.failOver(Infinity)
+
+                await expect(job.ack()).rejects.toThrow()
+                expect(proxy.refusedConnections).toBeGreaterThan(1)
+                expect((await queryJob(id)).status).toBe('running')
+                expect(await janitorResets(id)).toBe(1)
+                const nextWorker = createWorker(QUEUE)
+                stops.push(() => nextWorker.disconnect())
+                const rerun = await dequeueOneBatch(nextWorker)
+                expect(rerun.map((j) => j.id)).toEqual([id])
+                await rerun[0].ack()
+                expect((await queryJob(id)).status).toBe('completed')
+            }, 10_000)
+
+            it('reserves a fresh email slot on each retry, so a slot a dropped retry rolled back never reaches the job', async () => {
+                const [id] = await manager.bulkCreateJobs([{ teamId: 1, queueName: 'email' }])
+                const { proxy, job } = await dequeueBehindProxy({}, 'email')
+                const touchesSlot = (request: string): boolean => request.includes('cyclotron_email_team_seq')
+                const writesJob = (request: string): boolean => request.includes('UPDATE cyclotron_jobs')
+                void proxy.hold(touchesSlot).then((poolReservation) => poolReservation.drop())
+                void proxy.hold(touchesSlot).then((firstRetrySlot) => {
+                    firstRetrySlot.release()
+                    void proxy.hold(writesJob).then((firstRetryWrite) => firstRetryWrite.drop())
+                })
+                let enqueuedMeanwhile = ''
+                void proxy.hold(touchesSlot).then(async (secondRetrySlot) => {
+                    ;[enqueuedMeanwhile] = await manager.bulkCreateJobs([{ teamId: 1, queueName: 'email' }])
+                    secondRetrySlot.release()
+                })
+
+                await job.defer({ scheduledAt: new Date() })
+
+                const [deferred, enqueued] = await Promise.all([queryJob(id), queryJob(enqueuedMeanwhile)])
+                expect(deferred.dequeue_seq).not.toEqual(enqueued.dequeue_seq)
             })
         })
     })

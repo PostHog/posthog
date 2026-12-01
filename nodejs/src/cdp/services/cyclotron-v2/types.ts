@@ -279,6 +279,9 @@ export type CyclotronV2WorkerConfig = Pick<CyclotronV2QueueRoles, 'fairDequeueQu
     heartbeatTimeoutMs?: number
     releaseWriteHeartbeatLimitMs?: number
     releaseWriteRetry?: boolean
+    // Teams whose release writes keep retrying until the heartbeat limit instead of once.
+    // Comma-separated team ids or '*'. Needs releaseWriteRetry on.
+    releaseWriteRetryUntilLimitTeams?: string
     includeEmptyBatches?: boolean
     boundedPolls?: boolean
     ownershipReadTimeoutMs?: number
