@@ -88,6 +88,9 @@ export type ExperimentHealthFindingActionKind =
     | 'freeze_exposure'
     | 'move_start_date'
 
+// pinned: `rating` property values, for the same reason as the codes above.
+export type ExperimentHealthFindingRating = 'up' | 'down'
+
 const EXPERIMENT_WARNING_FINDING_CODES: Record<ExperimentWarningKey, ExperimentHealthFindingCode> = {
     running_but_flag_disabled: 'flag_off_while_running',
     running_but_no_rollout: 'flag_off_while_running',
@@ -226,6 +229,34 @@ export function captureExperimentHealthFindingActedOn(
         action_kind: actionKind,
         // A click starts the action. The save that completes it happens in a modal or on another page.
         action_step: 'started',
+    })
+}
+
+export function captureExperimentHealthFindingRated(
+    experiment: Experiment,
+    finding: ExperimentHealthFinding,
+    healthUi: ExperimentHealthUi,
+    rating: ExperimentHealthFindingRating
+): void {
+    // pinned: analytics event name, so renaming it breaks insights
+    posthog.capture('experiment health finding rated', {
+        ...healthFindingEventProperties(experiment, finding, healthUi),
+        rating,
+    })
+}
+
+/** The note a reader adds to a thumbs down. The `rated` event already counts the rating, so this one adds only the why. */
+export function captureExperimentHealthFindingNoteSent(
+    experiment: Experiment,
+    finding: ExperimentHealthFinding,
+    healthUi: ExperimentHealthUi,
+    note: string
+): void {
+    // pinned: analytics event name, so renaming it breaks insights
+    posthog.capture('experiment health finding note sent', {
+        ...healthFindingEventProperties(experiment, finding, healthUi),
+        // The reader's own words. It is the only free text on the finding events, and the reader chose to send it.
+        note,
     })
 }
 
