@@ -720,6 +720,26 @@ class TestWebhookStateAndFallbackStamp(BaseTest):
                 WebhookState.CATCH_UP,
             ),
             ("after_a_webhook_read", ExternalDataJob.Status.COMPLETED, {}, WebhookState.ACTIVE),
+            ("after_an_append_poll", ExternalDataJob.Status.COMPLETED, {"sync_type": "append"}, WebhookState.CATCH_UP),
+            (
+                "after_an_incremental_poll",
+                ExternalDataJob.Status.COMPLETED,
+                {"sync_type": "incremental"},
+                WebhookState.CATCH_UP,
+            ),
+            (
+                "after_a_full_refresh",
+                ExternalDataJob.Status.COMPLETED,
+                {"sync_type": "full_refresh"},
+                WebhookState.CATCH_UP,
+            ),
+            (
+                "after_a_job_without_a_recorded_sync_type",
+                ExternalDataJob.Status.COMPLETED,
+                {"sync_type": None},
+                WebhookState.ACTIVE,
+            ),
+            ("after_a_failed_append_poll", ExternalDataJob.Status.FAILED, {"sync_type": "append"}, WebhookState.ACTIVE),
             (
                 "after_a_failed_fallback_poll",
                 ExternalDataJob.Status.FAILED,

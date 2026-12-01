@@ -60,8 +60,9 @@ class WebhookState(StrEnum):
     # The table is on webhook sync, but no webhook delivers its rows: the source has no enabled webhook,
     # or the webhook drops every delivery because a required input such as the signing secret is missing.
     NO_WEBHOOK = "no_webhook"
-    # The webhook delivers now, but the last completed run polled because it did not, or its catch-up poll
-    # stopped early. Rows created before the first delivery reach no webhook, so this run polls once more.
+    # The webhook delivers now, but the last completed run polled: the table used another sync type, no
+    # webhook delivered, or a catch-up poll stopped early. Rows created before the first delivery reach no
+    # webhook, so this run polls once more.
     CATCH_UP = "catch_up"
 
 
@@ -90,6 +91,7 @@ def _stamp_job_snapshot(job_id: str, team_id: int, key: str, value: Any) -> None
 
 def _last_completed_run_left_rows_unread(job_id: str, team_id: int, schema_id: str) -> bool:
     from products.warehouse_sources.backend.models.external_data_job import ExternalDataJob
+    from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
 
     snapshot = (
         ExternalDataJob.objects.filter(team_id=team_id, schema_id=schema_id, status=ExternalDataJob.Status.COMPLETED)
@@ -100,6 +102,11 @@ def _last_completed_run_left_rows_unread(job_id: str, team_id: int, schema_id: s
     )
     if not isinstance(snapshot, dict):
         return False
+    # The table switched to webhook sync after this job polled. The webhook only exists since the switch,
+    # so it never delivers the rows created between this poll and the switch.
+    sync_type = snapshot.get("sync_type")
+    if sync_type is not None and sync_type != ExternalDataSchema.SyncType.WEBHOOK:
+        return True
     return WEBHOOK_FALLBACK_SNAPSHOT_KEY in snapshot or snapshot.get(WEBHOOK_CATCH_UP_INCOMPLETE_SNAPSHOT_KEY) is True
 
 
@@ -262,7 +269,7 @@ class WebhookSourceManager:
         )
         if needs_catch_up:
             await self._logger.ainfo(
-                "The webhook delivers now, but the last sync polled the source API instead. "
+                "The webhook delivers now, but the last sync read the source API. "
                 "This sync polls once more to read the rows created before the first delivery."
             )
             await database_sync_to_async_pool(_stamp_job_snapshot)(
