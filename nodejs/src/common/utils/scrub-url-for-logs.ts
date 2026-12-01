@@ -122,6 +122,8 @@ const JOINED_URL = /,[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}/g
 const QUERY_OR_FRAGMENT = /[?#]/g
 const PARAMETER_MARK = /[=&]/g
 
+const PATH_BEFORE_AT = /^[/\\][^/\\]*[/\\]/
+
 const stripUserInfo = (text: string): string => {
     const authority = authorityStart(text)
     if (!authority) {
@@ -140,7 +142,11 @@ const stripUserInfo = (text: string): string => {
             next < 0 || beyond(query) || beyond(joined)
                 ? -1
                 : text.lastIndexOf('@', delimiterAfter(text, next, special) - 1)
-        if (at >= start && /[&=]/.test(text.slice(at + 1, delimiterAfter(text, at + 1, special)))) {
+        if (
+            at >= start &&
+            (/[&=]/.test(text.slice(at + 1, delimiterAfter(text, at + 1, special))) ||
+                PATH_BEFORE_AT.test(text.slice(end, at)))
+        ) {
             at = -1
         }
     }
@@ -178,17 +184,26 @@ const isCredentialName = (name: string): boolean => {
 const NAME_END = /[=&?]/g
 const SAFE_VALUE_END = /[&?]/g
 
-const safeValueEnd = (params: string, valueStart: number): number => {
-    const path = params.indexOf('/', valueStart)
-    let end = nextMatch(SAFE_VALUE_END, params, valueStart)
-    while (params[end] === '?' && (path < 0 || path > end)) {
-        end = nextMatch(SAFE_VALUE_END, params, end + 1)
-    }
-    return end
+const SAFE_VALUE_END_IN_TEXT = /[&?]|,(?=[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})/g
+const PLAIN_VALUE_END = /&/g
+const PLAIN_VALUE_END_IN_TEXT = /&|,(?=[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})/g
+const REDIRECT_VALUE = /[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}|[/\\]/y
+
+const safeValueEnd = (params: string, valueStart: number, inText: boolean): number => {
+    REDIRECT_VALUE.lastIndex = valueStart
+    const redirect = REDIRECT_VALUE.test(params)
+    const end = redirect
+        ? inText
+            ? SAFE_VALUE_END_IN_TEXT
+            : SAFE_VALUE_END
+        : inText
+          ? PLAIN_VALUE_END_IN_TEXT
+          : PLAIN_VALUE_END
+    return nextMatch(end, params, valueStart)
 }
 
 const CREDENTIAL_VALUE_END = /&/g
-const CREDENTIAL_VALUE_END_IN_TEXT = /&|,(?=[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})/g
+const CREDENTIAL_VALUE_END_IN_TEXT = /&|,(?=[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}|[A-Za-z_][\w.-]*=)/g
 
 const redactParams = (params: string, inText: boolean): string => {
     let output = ''
@@ -212,7 +227,7 @@ const redactParams = (params: string, inText: boolean): string => {
             output += params[valueEnd] === '&' ? '&' : ''
             continue
         }
-        const end = params[nameEnd] === '=' ? safeValueEnd(params, nameEnd + 1) : nameEnd
+        const end = params[nameEnd] === '=' ? safeValueEnd(params, nameEnd + 1, inText) : nameEnd
         if (end < 0) {
             return output + params.slice(start)
         }
@@ -270,6 +285,13 @@ const CLOSERS: Record<string, string> = { '(': ')', '[': ']', '{': '}' }
 const CLOSES_QUOTE = /[\s"<>`,;:)\]}]/
 const SCHEME_AHEAD = /[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}/y
 
+const FIELD_AHEAD = /[A-Za-z_][\w.-]*=/y
+
+const startsField = (text: string, at: number): boolean => {
+    FIELD_AHEAD.lastIndex = at
+    return FIELD_AHEAD.test(text)
+}
+
 const startsUrl = (text: string, at: number): boolean => {
     SCHEME_AHEAD.lastIndex = at
     return SCHEME_AHEAD.test(text)
@@ -290,7 +312,7 @@ const endOfQuotedUrl = (text: string, start: number, closer: string | undefined)
             char === '&' ||
             char === '#' ||
             (char === '?' && !inCredential) ||
-            (char === ',' && inCredential && startsUrl(text, i + 1))
+            (char === ',' && inCredential && (startsUrl(text, i + 1) || startsField(text, i + 1)))
         ) {
             nameStart = i + 1
             sawEquals = false

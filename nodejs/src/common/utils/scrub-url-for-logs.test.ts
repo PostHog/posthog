@@ -374,6 +374,21 @@ describe('scrubUrlForLogs', () => {
             'GET https://example.com/search?q=what?code=404 done',
         ],
         [
+            'slash_and_question_mark_in_search_text_kept',
+            'GET https://example.com/docs?q=why/path?code=404 done',
+            'GET https://example.com/docs?q=why/path?code=404 done',
+        ],
+        [
+            'credential_then_comma_fields',
+            'GET https://example.com/?token=fixture,status=503,attempt=2',
+            'GET https://example.com/?token=[REDACTED],status=503,attempt=2',
+        ],
+        [
+            'invalid_port_then_at_in_path_kept',
+            'GET https://example.com:bad/docs/@alice/profile failed',
+            'GET https://example.com:bad/docs/@alice/profile failed',
+        ],
+        [
             'bearer_search_term_with_a_year_kept',
             'GET https://example.com/search?q=bearer+bond+2026 done',
             'GET https://example.com/search?q=bearer+bond+2026 done',
