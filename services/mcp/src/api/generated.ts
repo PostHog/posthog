@@ -46201,6 +46201,25 @@ export namespace Schemas {
       Reject: 'reject',
     } as const;
 
+    export interface QueryUsageDay {
+      /** Day in the project's timezone. */
+      date: string;
+      /** Query executions on this day. */
+      count: number;
+    }
+
+    export interface QueryUsage {
+      /** Query executions that referenced this definition in the last 30 days, including cached insight views. The window starts at midnight 29 days ago in the project's timezone and includes today. */
+      total: number;
+      /**
+         * Query executions in the 30 days before that window, up to the same time of day as now. Null on list responses, and when usage tracking did not cover that whole period.
+         * @nullable
+         */
+      previous_total: number | null;
+      /** Query executions per day for the last 30 days, oldest first. The last day is today and is still in progress. */
+      daily: QueryUsageDay[];
+    }
+
     /**
      * Serializer mixin that handles tags for objects.
      */
@@ -46244,6 +46263,8 @@ export namespace Schemas {
       post_to_slack?: boolean;
       default_columns?: string[];
       readonly media_preview_urls: readonly string[];
+      /** How often queries used this definition in the last 30 days. Only computed when the request passes `include=query_usage`, and null when it doesn't or when the counts could not be loaded in time. */
+      readonly query_usage: QueryUsage | null;
     }
 
     /**
@@ -46292,6 +46313,8 @@ export namespace Schemas {
       post_to_slack?: boolean;
       default_columns?: string[];
       readonly media_preview_urls: readonly string[];
+      /** How often queries used this definition in the last 30 days. Only computed when the request passes `include=query_usage`, and null when it doesn't or when the counts could not be loaded in time. */
+      readonly query_usage: QueryUsage | null;
     }
 
     /**
@@ -47160,6 +47183,18 @@ export namespace Schemas {
       Suppressed: 'suppressed',
     } as const;
 
+    /**
+     * * `next_occurrence` - Next occurrence
+     * * `new_release` - New release
+     */
+    export type ResolvedUntilEnum = typeof ResolvedUntilEnum[keyof typeof ResolvedUntilEnum];
+
+
+    export const ResolvedUntilEnum = {
+      NextOccurrence: 'next_occurrence',
+      NewRelease: 'new_release',
+    } as const;
+
     export interface ErrorTrackingIssueBulkRequest {
       /** Which mutation to apply to every listed issue.
        *
@@ -47176,6 +47211,11 @@ export namespace Schemas {
       status?: ErrorTrackingIssueWritableStatusEnum;
       /** Assignment target. Required when action is assign; null unassigns. */
       assignee?: ErrorTrackingIssueAssigneeWrite | null;
+      /** What reopens the issues while they are resolved, as on a single issue update. Only valid when action is set_status and status is resolved. When omitted or null, issues that become resolved get next_occurrence, and issues that are already resolved keep their value.
+       *
+       * * `next_occurrence` - Next occurrence
+       * * `new_release` - New release */
+      resolved_until?: ResolvedUntilEnum | null;
     }
 
     export interface ErrorTrackingIssueCohortRead {
@@ -47718,6 +47758,17 @@ export namespace Schemas {
       source: string;
     }
 
+    export interface ErrorTrackingIssueReleaseRead {
+      /** ID of the release. */
+      id: string;
+      /** Version of the release, as the build reported it. */
+      version: string;
+      /** Project the release belongs to. */
+      project: string;
+      /** When the release was created. Releases are ordered by it. */
+      created_at: string;
+    }
+
     /**
      * Read-only serializer for issue contract types returned by the facade.
      */
@@ -47737,6 +47788,18 @@ export namespace Schemas {
       cohort: ErrorTrackingIssueCohortRead | null;
       /** The enabled tags that are applied to the issue. Only issue detail returns it, and only while the project has an enabled tag. */
       tags?: ErrorTrackingIssueTagRead[];
+      /**
+         * When the issue was resolved. Null unless the status is resolved, and for issues resolved before this was recorded.
+         * @nullable
+         */
+      resolved_at: string | null;
+      /** What reopens the issue while it is resolved. next_occurrence: any new exception. new_release: only an exception from a release newer than latest_release, or an exception without a release. Null unless the status is resolved. A resolved issue with null reopens on the next exception.
+       *
+       * * `next_occurrence` - Next occurrence
+       * * `new_release` - New release */
+      resolved_until: ResolvedUntilEnum | null;
+      /** The newest release, by creation time, that an exception of this issue came from. An issue resolved until a new release stays resolved for exceptions from this release or older ones. Null when no exception of the issue had a release. */
+      latest_release: ErrorTrackingIssueReleaseRead | null;
     }
 
     export interface ErrorTrackingIssueRedirectResponse {
@@ -48111,6 +48174,11 @@ export namespace Schemas {
          * @nullable
          */
       description?: string | null;
+      /** What reopens the issue while it is resolved. next_occurrence reopens it on any new exception. new_release reopens it only on an exception from a newer release than any it was seen in, or on an exception without a release. Send it together with status resolved. When omitted or null, an issue that becomes resolved gets next_occurrence, and an issue that is already resolved keeps its value.
+       *
+       * * `next_occurrence` - Next occurrence
+       * * `new_release` - New release */
+      resolved_until?: ResolvedUntilEnum | null;
     }
 
     export interface ErrorTrackingIssuesListQueryRequest {
@@ -51027,6 +51095,8 @@ export namespace Schemas {
       readonly last_calculated_at: string;
       readonly created_by: UserBasic;
       post_to_slack?: boolean;
+      /** How often queries used this definition in the last 30 days. Only computed when the request passes `include=query_usage`, and null when it doesn't or when the counts could not be loaded in time. */
+      readonly query_usage: QueryUsage | null;
     }
 
     /**
@@ -80544,6 +80614,29 @@ export namespace Schemas {
       upstream: string[];
     }
 
+    export interface NotebookAppComputeRequest {
+      /** @minimum 0 */
+      revision: number;
+      variables: NotebookVariable[];
+      /** @maxLength 200 */
+      node_id: string;
+    }
+
+    export interface NotebookAppComputeResult {
+      text?: string;
+      columns?: string[];
+      rows?: unknown[][];
+    }
+
+    export interface NotebookAppDraftComputeRequest {
+      /** @minimum 0 */
+      revision: number;
+      variables: NotebookVariable[];
+      /** @maxLength 200 */
+      node_id: string;
+      layout: NotebookAppLayout;
+    }
+
     export interface NotebookAppDraftQueryRequest {
       /** @minimum 0 */
       revision: number;
@@ -95834,6 +95927,8 @@ export namespace Schemas {
       post_to_slack?: boolean;
       default_columns?: string[];
       readonly media_preview_urls?: readonly string[];
+      /** How often queries used this definition in the last 30 days. Only computed when the request passes `include=query_usage`, and null when it doesn't or when the counts could not be loaded in time. */
+      readonly query_usage?: QueryUsage | null;
     }
 
     /**
@@ -96022,6 +96117,11 @@ export namespace Schemas {
          * @nullable
          */
       description?: string | null;
+      /** What reopens the issue while it is resolved. next_occurrence reopens it on any new exception. new_release reopens it only on an exception from a newer release than any it was seen in, or on an exception without a release. Send it together with status resolved. When omitted or null, an issue that becomes resolved gets next_occurrence, and an issue that is already resolved keeps its value.
+       *
+       * * `next_occurrence` - Next occurrence
+       * * `new_release` - New release */
+      resolved_until?: ResolvedUntilEnum | null;
     }
 
     /**
@@ -110839,6 +110939,42 @@ export namespace Schemas {
     } as const;
 
     /**
+     * * `event` - Event
+     * * `person` - Person
+     */
+    export type QueryBatchPropertyTypeEnum = typeof QueryBatchPropertyTypeEnum[keyof typeof QueryBatchPropertyTypeEnum];
+
+
+    export const QueryBatchPropertyTypeEnum = {
+      Event: 'event',
+      Person: 'person',
+    } as const;
+
+    export interface QueryBatchProperty {
+      /**
+         * The property's name, such as `$browser`.
+         * @maxLength 400
+         */
+      key: string;
+      /** Whether `key` is an event or a person property.
+       *
+       * * `event` - Event
+       * * `person` - Person */
+      type: QueryBatchPropertyTypeEnum;
+      /**
+         * A PostHog property operator, such as `exact`, `is_not` or `icontains`.
+         * @maxLength 40
+         */
+      operator: string;
+      /**
+         * The values the operator compares against. Left out for `is_set` and `is_not_set`.
+         * @maxItems 100
+         * @items.maxLength 1000
+         */
+      value?: string[];
+    }
+
+    /**
      * SQL variable values by variable ID, as `/query` takes in `variables_override`.
      * @nullable
      */
@@ -110935,6 +111071,11 @@ export namespace Schemas {
          * @maxLength 64
          */
       tile?: string;
+      /**
+         * Property filters around the panel, such as a dashboard's. They apply to query targets as dashboard filters do, and to hogql targets through `{filters}`. Ignored by promql and logql targets.
+         * @maxItems 50
+         */
+      properties?: QueryBatchProperty[];
     }
 
     export interface QueryBatchRequest {
@@ -126331,6 +126472,7 @@ export namespace Schemas {
     }
 
     /**
+     * * `auto` - Answers automatically
      * * `ask` - Asks before answering
      * * `never` - Only answers @-mentions
      */
@@ -126338,6 +126480,7 @@ export namespace Schemas {
 
 
     export const SlackChannelQuestionModeEnum = {
+      Auto: 'auto',
       Ask: 'ask',
       Never: 'never',
     } as const;
@@ -126355,8 +126498,9 @@ export namespace Schemas {
          * @nullable
          */
       default_repository: string | null;
-      /** What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. A channel only makes it stricter.
+      /** What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. `ask` and `never` make each person's mode stricter. `auto` applies only to people who never picked a mode.
        *
+       * * `auto` - Answers automatically
        * * `ask` - Asks before answering
        * * `never` - Only answers @-mentions */
       untagged_question_mode: SlackChannelQuestionModeEnum | null;
@@ -126389,8 +126533,9 @@ export namespace Schemas {
          * @nullable
          */
       default_repository: string | null;
-      /** What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. A channel only makes it stricter.
+      /** What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. `ask` and `never` make each person's mode stricter. `auto` applies only to people who never picked a mode.
        *
+       * * `auto` - Answers automatically
        * * `ask` - Asks before answering
        * * `never` - Only answers @-mentions */
       untagged_question_mode: SlackChannelQuestionModeEnum | null;
@@ -126560,7 +126705,7 @@ export namespace Schemas {
          * @nullable
          */
       slack_workspace_name: string | null;
-      /** Whether this person can change workspace settings: the person who installed Slack, or a project admin. */
+      /** Whether this person can change workspace settings: the person who last connected Slack, a Slack admin or owner they linked, or a project admin. */
       can_edit_workspace: boolean;
       /** Settings for everyone in the Slack workspace. */
       workspace: SlackAppWorkspaceSettings;
@@ -150610,6 +150755,10 @@ export namespace Schemas {
      */
     fuzzy_search?: boolean;
     /**
+     * Extra data to compute for each definition. `query_usage` adds how often queries used the definition in the last 30 days. Pass values as repeated or comma-separated parameters.
+     */
+    include?: EventDefinitionsListIncludeItem[];
+    /**
      * Number of results to return per page.
      * @minimum 1
      */
@@ -150648,6 +150797,27 @@ export namespace Schemas {
       Event: 'event',
       EventCustom: 'event_custom',
       EventPosthog: 'event_posthog',
+    } as const;
+
+    export type EventDefinitionsListIncludeItem = typeof EventDefinitionsListIncludeItem[keyof typeof EventDefinitionsListIncludeItem];
+
+
+    export const EventDefinitionsListIncludeItem = {
+      QueryUsage: 'query_usage',
+    } as const;
+
+    export type EventDefinitionsRetrieveParams = {
+    /**
+     * Extra data to compute for each definition. `query_usage` adds how often queries used the definition in the last 30 days. Pass values as repeated or comma-separated parameters.
+     */
+    include?: EventDefinitionsRetrieveIncludeItem[];
+    };
+
+    export type EventDefinitionsRetrieveIncludeItem = typeof EventDefinitionsRetrieveIncludeItem[keyof typeof EventDefinitionsRetrieveIncludeItem];
+
+
+    export const EventDefinitionsRetrieveIncludeItem = {
+      QueryUsage: 'query_usage',
     } as const;
 
     export type EventDefinitionsByNameRetrieveParams = {
