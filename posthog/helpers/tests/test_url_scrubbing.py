@@ -477,6 +477,11 @@ class TestScrubUrlForLogs(SimpleTestCase):
                 "GET https://a.example.com/?page=1,https://b.example.com/?token=[REDACTED] done",
             ),
             (
+                "encoded_url_then_comma_field",
+                "url=https://a.example.com/?next=https%3A%2F%2Fb.example.com%2F%3Fcode%3Dfake,status=503",
+                "url=https://a.example.com/?next=https%3A%2F%2Fb.example.com%2F%3Fcode%3D[REDACTED],status=503",
+            ),
+            (
                 "invalid_port_then_at_in_path_kept",
                 "GET https://example.com:bad/docs/@alice/profile failed",
                 "GET https://example.com:bad/docs/@alice/profile failed",

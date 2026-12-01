@@ -472,14 +472,16 @@ def _redact_field(field: str, nesting: int, in_text: bool) -> str:
             position = value_end + 1
             continue
         value_start = equals + 1
-        joined = _next_position(joined_urls, value_start)
         if _ENCODED_URL.match(field, value_start):
-            value_end = joined if joined >= 0 else len(field)
-            parts += [field[position:value_start], _scrub_encoded_url(field[value_start:value_end], nesting)]
-            if joined < 0:
+            value_end = _next_position(credential_ends, value_start)
+            encoded = field[value_start:value_end] if value_end >= 0 else field[value_start:]
+            parts += [field[position:value_start], _scrub_encoded_url(encoded, nesting)]
+            if value_end < 0:
                 break
-            position = value_end
+            parts.append(",")
+            position = value_end + 1
             continue
+        joined = _next_position(joined_urls, value_start)
         nested = question if _REDIRECT_VALUE.match(field, value_start) else -1
         if joined >= 0 and (nested < 0 or joined < nested):
             parts.append(field[position:joined])
