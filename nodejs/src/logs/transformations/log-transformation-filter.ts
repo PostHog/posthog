@@ -26,12 +26,20 @@ function isEmptyGroupTree(node: unknown, depth: number): boolean {
     return maybe.values.every((child) => isEmptyGroupTree(child, depth + 1))
 }
 
+function hasEmptyGroup(group: FilterGroupNode): boolean {
+    return (
+        group.values.length === 0 ||
+        group.values.some((child) => 'values' in child && Array.isArray(child.values) && hasEmptyGroup(child))
+    )
+}
+
 function compileFilterGroup(raw: unknown): CompiledLogFilter {
     if (raw === undefined || raw === null || isEmptyGroupTree(raw, 0)) {
         return ALL
     }
     const group = parseFilterGroup(raw)
-    return group ? { kind: 'group', group } : INVALID
+    // An empty group next to real filters never matches, which would silently disable the function.
+    return group && !hasEmptyGroup(group) ? { kind: 'group', group } : INVALID
 }
 
 export function compileLogTransformationFilter(filters: HogFunctionFilters | null | undefined): CompiledLogFilter {

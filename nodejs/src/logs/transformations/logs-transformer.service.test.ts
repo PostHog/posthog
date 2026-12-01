@@ -175,6 +175,18 @@ describe('LogsTransformerService', () => {
             { failed: 2 },
         ],
         [
+            'no records and fails for an empty group next to a real filter',
+            {
+                type: 'AND',
+                values: [
+                    { type: 'OR', values: [] },
+                    { type: 'AND', values: [{ key: 'service.name', operator: 'exact', value: 'auth-api' }] },
+                ],
+            },
+            ['jane@example.com', 'jane@example.com'],
+            { failed: 2 },
+        ],
+        [
             'records missing the field of a negated condition',
             {
                 type: 'AND',

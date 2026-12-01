@@ -1,6 +1,8 @@
 //! Port of `transformations/log-transformation-filter.ts`.
 
-use crate::filter_group::{match_filter_group_with, FilterGroupNode, MAX_FILTER_GROUP_DEPTH};
+use crate::filter_group::{
+    match_filter_group_with, FilterGroupNode, FilterNode, MAX_FILTER_GROUP_DEPTH,
+};
 use crate::js::JsValue;
 use crate::record::LogRecord;
 
@@ -41,6 +43,14 @@ fn is_empty_group_tree(node: &JsValue, depth: usize) -> bool {
     }
 }
 
+fn has_empty_group(group: &FilterGroupNode) -> bool {
+    group.values.is_empty()
+        || group.values.iter().any(|child| match child {
+            FilterNode::Group(g) => has_empty_group(g),
+            FilterNode::Leaf(_) => false,
+        })
+}
+
 impl LogFilter {
     pub fn compile(filters: &JsValue) -> Self {
         let raw = match prop(filters, "filter_group") {
@@ -51,7 +61,8 @@ impl LogFilter {
             return LogFilter::All;
         }
         match crate::sampling::parse_filter_group(raw) {
-            Ok(Some(group)) => LogFilter::Group(group),
+            // An empty group next to real filters never matches, which would silently disable the function.
+            Ok(Some(group)) if !has_empty_group(&group) => LogFilter::Group(group),
             _ => LogFilter::Invalid,
         }
     }
@@ -120,6 +131,10 @@ mod tests {
             ),
             (
                 r#"{"filter_group":{"type":"AND","values":[{"type":"AND","values":[{"key":"__defineGetter__","operator":"is_set"}]}]}}"#.to_string(),
+                LogFilterResult::Invalid,
+            ),
+            (
+                r#"{"filter_group":{"type":"AND","values":[{"type":"OR","values":[]},{"type":"AND","values":[{"key":"level","operator":"exact","value":"warn"}]}]}}"#.to_string(),
                 LogFilterResult::Invalid,
             ),
             (leaf("exact", "level", "warn"), LogFilterResult::Match),
