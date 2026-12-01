@@ -28,8 +28,10 @@ def delete_rows(team_id: int, legacy_ids: Sequence[UUID], apply: bool) -> int:
         InsightAlertInvestigation.objects.unscoped().filter(alert_configuration_id__in=ids).update(
             alert_configuration=None
         )
-        _, deleted = AlertConfiguration.objects.filter(id__in=ids).delete()
-        _delete_unreferenced_thresholds([threshold_id for _, threshold_id in locked if threshold_id is not None])
+        _, deleted = AlertConfiguration.objects.filter(team_id=team_id, id__in=ids).delete()
+        _delete_unreferenced_thresholds(
+            team_id, [threshold_id for _, threshold_id in locked if threshold_id is not None]
+        )
     return deleted.get(AlertConfiguration._meta.label, 0)
 
 
@@ -50,12 +52,16 @@ def delete_orphaned_thresholds(*, team_ids: Collection[int] | None, batch_size: 
         if not batch:
             return counts
         after = batch[-1][0]
+        by_team: dict[int, list[UUID]] = {}
+        for threshold_id, team_id in batch:
+            by_team.setdefault(team_id, []).append(threshold_id)
         with transaction.atomic():
-            _delete_unreferenced_thresholds([threshold_id for threshold_id, _ in batch])
-        counts.update(team_id for _, team_id in batch)
+            for team_id, threshold_ids in by_team.items():
+                _delete_unreferenced_thresholds(team_id, threshold_ids)
+        counts.update({team_id: len(threshold_ids) for team_id, threshold_ids in by_team.items()})
 
 
-def _delete_unreferenced_thresholds(threshold_ids: Collection[UUID]) -> None:
+def _delete_unreferenced_thresholds(team_id: int, threshold_ids: Collection[UUID]) -> None:
     # Raw, so a row that took the threshold up since the read fails its insert instead of being cascaded.
-    thresholds = Threshold.objects.filter(id__in=threshold_ids, alertconfiguration__isnull=True)
+    thresholds = Threshold.objects.filter(team_id=team_id, id__in=threshold_ids, alertconfiguration__isnull=True)
     thresholds._raw_delete(thresholds.db)
