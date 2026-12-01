@@ -405,6 +405,18 @@ _FIRST_ARGUMENT_TYPE_AGGREGATES = frozenset(
         "minif",
     }
 )
+_ARRAY_READ = "__hogql_array_read"
+_ARRAY_READ_DEFAULTS: tuple[tuple[type[ast.ConstantType], str], ...] = (
+    (ast.IntegerType, "TINYINT '0'"),
+    (ast.FloatType, "REAL '0'"),
+    (ast.DecimalType, "DECIMAL '0'"),
+    (ast.StringType, "''"),
+    (ast.BooleanType, "FALSE"),
+    (ast.DateType, "DATE '1970-01-01'"),
+    (ast.DateTimeType, "TIMESTAMP '1970-01-01 00:00:00'"),
+    (ast.ArrayType, "ARRAY[]"),
+    (ast.MapType, "MAP()"),
+)
 _INTERVAL_PRESERVING_AGGREGATES = _FIRST_ARGUMENT_TYPE_AGGREGATES | {"sum", "sumif", "avg", "avgif"}
 _ARITHMETIC_CALL_OPERATORS = {
     "plus": ast.ArithmeticOperationOp.Add,
@@ -427,6 +439,15 @@ def _arithmetic_operands(node: ast.Expr) -> _ArithmeticOperands | None:
         return _ArithmeticOperands(
             op=_ARITHMETIC_CALL_OPERATORS[node.name.lower()], left=node.args[0], right=node.args[1]
         )
+    return None
+
+
+def _array_read_default(item_type: ast.ConstantType) -> str | None:
+    if item_type.nullable or isinstance(item_type, ast.StringJSONType):
+        return None
+    for default_type, default in _ARRAY_READ_DEFAULTS:
+        if isinstance(item_type, default_type):
+            return default
     return None
 
 
@@ -5056,12 +5077,33 @@ class TrinoPrinter(PostgresPrinter):
         return self._visit_element_at(node.args[0], node.args[1])
 
     def _visit_element_at(self, container: ast.Expr, key: ast.Expr) -> str:
+        container_type = self._resolve_type(container)
         printed_container = self.visit(container)
         printed_key = self.visit(key)
+        if not isinstance(container_type, ast.ArrayType):
+            return f"element_at({printed_container}, {printed_key})"
         is_literal_index = isinstance(key, ast.Constant) and isinstance(key.value, int)
-        if isinstance(self._resolve_type(container), ast.ArrayType) and not is_literal_index:
-            printed_key = f"NULLIF({printed_key}, 0)"
-        return f"element_at({printed_container}, {printed_key})"
+        default = _array_read_default(container_type.item_type)
+        if default is None:
+            if not is_literal_index:
+                printed_key = f"NULLIF({printed_key}, 0)"
+            return f"element_at({printed_container}, {printed_key})"
+        return self._array_read_with_default(
+            printed_container, printed_key, default, zero_index_possible=not is_literal_index
+        )
+
+    @staticmethod
+    def _array_read_with_default(
+        printed_array: str, printed_index: str, default: str, *, zero_index_possible: bool
+    ) -> str:
+        array, index = f"{_ARRAY_READ}[1]", f"{_ARRAY_READ}[2]"
+        out_of_range = f"{index} > cardinality({array}) OR {index} < -cardinality({array})"
+        if zero_index_possible:
+            out_of_range = f"{index} = 0 OR {out_of_range}"
+        return (
+            f"element_at(transform(ARRAY[ROW({printed_array}, {printed_index})], {_ARRAY_READ} -> "
+            f"IF({array} IS NOT NULL AND ({out_of_range}), {default}, element_at({array}, {index}))), 1)"
+        )
 
     def _constant_string(self, node: ast.Expr) -> str:
         if isinstance(node, ast.Constant) and isinstance(node.value, str):

@@ -404,14 +404,36 @@ def test_ignores_clickhouse_cte_materialization_hint() -> None:
         ("arrayFilter(value -> value > 1, [1, 2])", 'filter(ARRAY[1, 2], "value" -> ("value" > 1))'),
         ("arrayFold((state, value) -> state + value, [1, 2], 0)", "reduce(ARRAY[1, 2], 0,"),
         ("arrayReverseSort(value -> value, [1, 2])", "reverse(transform(array_sort("),
-        ("arrayElement([1, 2], 1)", "element_at(ARRAY[1, 2], 1)"),
+        (
+            "arrayElement([1, 2], 1)",
+            "element_at(transform(ARRAY[ROW(ARRAY[1, 2], 1)], __hogql_array_read -> "
+            "IF(__hogql_array_read[1] IS NOT NULL AND (__hogql_array_read[2] > cardinality(__hogql_array_read[1]) "
+            "OR __hogql_array_read[2] < -cardinality(__hogql_array_read[1])), TINYINT '0', "
+            "element_at(__hogql_array_read[1], __hogql_array_read[2]))), 1)",
+        ),
         (
             "arrayElement([1, 2], length(user_id) - 1)",
-            'element_at(ARRAY[1, 2], NULLIF((length("users"."user_id") - 1), 0))',
+            'ROW(ARRAY[1, 2], (length("users"."user_id") - 1))], __hogql_array_read -> '
+            "IF(__hogql_array_read[1] IS NOT NULL AND (__hogql_array_read[2] = 0 OR ",
         ),
-        ("[1, 2][length(user_id) % 3]", 'element_at(ARRAY[1, 2], NULLIF(MOD(length("users"."user_id"), 3), 0))'),
-        ("[1, 2][-1]", "element_at(ARRAY[1, 2], -1)"),
-        ("arrayElement([1, 2], 0)", "element_at(ARRAY[1, 2], 0)"),
+        (
+            "[1, 2][-1]",
+            "ROW(ARRAY[1, 2], -1)], __hogql_array_read -> IF(__hogql_array_read[1] IS NOT NULL AND (__hogql_array_read[2] > ",
+        ),
+        (
+            "arrayElement([1, 2], 0)",
+            "ROW(ARRAY[1, 2], 0)], __hogql_array_read -> IF(__hogql_array_read[1] IS NOT NULL AND (__hogql_array_read[2] > ",
+        ),
+        ("['a'][3]", "cardinality(__hogql_array_read[1])), '', element_at("),
+        ("[1.5, 2.5][3]", "cardinality(__hogql_array_read[1])), REAL '0', element_at("),
+        ("[assumeNotNull(toDecimal(id, 2))][3]", "cardinality(__hogql_array_read[1])), DECIMAL '0', element_at("),
+        ("[empty(user_id)][3]", "cardinality(__hogql_array_read[1])), FALSE, element_at("),
+        ("[created_at][3]", "cardinality(__hogql_array_read[1])), TIMESTAMP '1970-01-01 00:00:00', element_at("),
+        ("[[1]][3]", "cardinality(__hogql_array_read[1])), ARRAY[], element_at("),
+        ("[1, NULL][3]", "element_at(ARRAY[1, NULL], 3)"),
+        ("[properties][3]", 'element_at(ARRAY["users"."properties"], 3)'),
+        ("[uuid][3]", 'element_at(ARRAY["users"."uuid"], 3)'),
+        ("[now() - created_at][3]", 'element_at(ARRAY[(now() - "users"."created_at")], 3)'),
         ("indexOf([1, 2], 2)", "array_position(ARRAY[1, 2], 2)"),
         ("leftPad(user_id, 4, '0')", 'lpad("users"."user_id", 4,'),
         ("right(user_id, 2)", 'substr("users"."user_id", -(2))'),
@@ -3375,7 +3397,6 @@ def test_prints_all_median_aggregate_combinators(name: str, window: str) -> None
         ("JSONHas(properties, user_id)", 'json_format(CAST(CAST("users"."user_id" AS VARCHAR) AS JSON))'),
         ("JSONExtractString(properties)", 'json_extract_scalar("users"."properties",'),
         ("created_at + 2", "date_add('second', CAST(2 AS BIGINT)"),
-        ("['a'][3]", "element_at(ARRAY['a'], 3)"),
         ("divideDecimal(toDecimal(1, 10), toDecimal(100, 10))", "1) / element_at(transform(ARRAY[100],"),
         (
             "divideDecimal(toDecimal(1, 10), toDecimal(100, 10), 4)",
