@@ -13,6 +13,8 @@ from typing import Any, cast
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
+import posthoganalytics
+
 from posthog.schema import HogQLQueryModifiers
 
 from posthog.hogql import ast
@@ -27,7 +29,6 @@ from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
 from posthog.models import Team, User
 from posthog.models.event.new_events_schema import events_route_scope
-from posthog.ph_client import feature_enabled_or_false
 from posthog.settings import CLICKHOUSE_PER_TEAM_QUERY_SETTINGS
 
 from products.messaging.backend.facade.contracts import (
@@ -404,12 +405,16 @@ def get_transactional_email(
 
 def transactional_email_log_enabled(team: Team) -> bool:
     """Whether the project's log pages open, which they do only behind the transactional email API flag."""
-    return feature_enabled_or_false(
-        TRANSACTIONAL_EMAIL_API_FLAG,
-        str(team.uuid),
-        groups={"organization": str(team.organization_id)},
-        group_properties={"organization": {"id": str(team.organization_id)}},
-        send_feature_flag_events=False,
+    # The log's endpoints ignore PERSISTED_FEATURE_FLAGS, so this check must too, or a self-hosted list offers a page
+    # that answers 404.
+    return bool(
+        posthoganalytics.feature_enabled(
+            TRANSACTIONAL_EMAIL_API_FLAG,
+            str(team.uuid),
+            groups={"organization": str(team.organization_id)},
+            group_properties={"organization": {"id": str(team.organization_id)}},
+            send_feature_flag_events=False,
+        )
     )
 
 

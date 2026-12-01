@@ -5,16 +5,10 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 from zoneinfo import ZoneInfo
 
 import time_machine
-from posthog.test.base import (
-    APIBaseTest,
-    ClickhouseTestMixin,
-    NonAtomicAPIBaseTest,
-    _create_event,
-    flush_persons_and_events,
-)
+from posthog.test.base import APIBaseTest, ClickhouseTestMixin, _create_event, flush_persons_and_events
 from unittest.mock import patch
 
-from django.db import connection
+from django.db import OperationalError
 from django.test import SimpleTestCase, override_settings
 
 from clickhouse_driver.errors import ServerException
@@ -44,6 +38,7 @@ from products.messaging.backend.facade.contracts import EmailStatsInterval
 from products.messaging.backend.models.email_status_sql import EMAIL_STATUS_DATA_TABLE, EMAIL_STATUS_EVENTS_DATA_TABLE
 from products.messaging.backend.models.message_template import MessageTemplate
 from products.messaging.backend.models.transactional_email_key import TransactionalEmailKey
+from products.messaging.backend.services.message_templates import TRANSACTIONAL_EMAIL_API_FLAG
 from products.messaging.backend.services.transactional_email_log import MAX_RESULTS_RECIPIENTS, _bucket_starts
 from products.workflows.backend.facade.team_extension import TeamWorkflowsConfig
 from products.workflows.backend.facade.testing import create_workflow_for_test
@@ -444,6 +439,7 @@ class TestTransactionalEmailLog(TransactionalEmailLogHelpers, ClickhouseTestMixi
             "sent three hours ago": (180, three_hours_ago, None),
             "workflow email of that run": (180, three_hours_ago, None),
             "of a denied workflow": (20, self._send(20, "jane@example.com", sent, workflow_id=restricted), restricted),
+            "only opened, no delivery status": (40, self._send(40, "jane@example.com", [], first="opened"), None),
             "past the log's 30 days, still stored": (
                 EXPIRED_MINUTES_AGO,
                 self._send(EXPIRED_MINUTES_AGO, "jane@example.com", sent),
@@ -482,6 +478,7 @@ class TestTransactionalEmailLog(TransactionalEmailLogHelpers, ClickhouseTestMixi
             "sent three hours ago": True,
             "workflow email of that run": None,
             "of a denied workflow": False,
+            "only opened, no delivery status": False,
             "past the log's 30 days, still stored": False,
             "keyed, past the log's 30 days, still stored": False,
             "workflow email": None,
@@ -514,10 +511,18 @@ class TestTransactionalEmailLog(TransactionalEmailLogHelpers, ClickhouseTestMixi
             ("a_project_without_the_log", ["person:read", "hog_flow:read"], False, None, None),
             ("a_member_denied_workflows_who_made_this_one", ["person:read", "hog_flow:read"], True, "none", None),
             ("a_member_denied_workflows_but_granted_this_one", ["person:read", "hog_flow:read"], True, "viewer", True),
+            (
+                "a_self_hosted_project_with_only_the_flag_persisted",
+                ["person:read", "hog_flow:read"],
+                False,
+                None,
+                None,
+                True,
+            ),
         ]
     )
     def test_a_persons_emails_say_what_the_log_keeps_only_to_a_reader_of_the_log(
-        self, _flag, _name, scopes, log_enabled, access_to_this_workflow, expected
+        self, _flag, _name, scopes, log_enabled, access_to_this_workflow, expected, persisted=False
     ):
         own_workflow = create_workflow_for_test(team_id=self.team.id, name="Mine", created_by_id=self.user.id).id
         message_id = self._send(10, "jane@example.com", [("sent", 1, "")], workflow_id=own_workflow)
@@ -536,8 +541,9 @@ class TestTransactionalEmailLog(TransactionalEmailLogHelpers, ClickhouseTestMixi
                 organization_member_id=self.organization_membership.id,
             )
 
-        response = self.client.get(url, headers={"authorization": f"Bearer {key}"})
-        detail = self.client.get(self._url(f"{message_id}/"), headers={"authorization": f"Bearer {key}"})
+        with override_settings(PERSISTED_FEATURE_FLAGS=[TRANSACTIONAL_EMAIL_API_FLAG] if persisted else []):
+            response = self.client.get(url, headers={"authorization": f"Bearer {key}"})
+            detail = self.client.get(self._url(f"{message_id}/"), headers={"authorization": f"Bearer {key}"})
 
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert [row["in_transactional_email_log"] for row in response.json()] == [expected]
@@ -548,6 +554,16 @@ class TestTransactionalEmailLog(TransactionalEmailLogHelpers, ClickhouseTestMixi
         url = self._record_person_emails({"a send": (10, message_id, self.workflow_id)})
 
         with self._org_query_slots_full():
+            response = self.client.get(url)
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert [row["in_transactional_email_log"] for row in response.json()] == [None]
+
+    def test_a_persons_emails_load_without_the_field_when_the_workflow_lookup_fails(self, _flag):
+        message_id = self._send(10, "jane@example.com", [("sent", 1, "")])
+        url = self._record_person_emails({"a send": (10, message_id, self.workflow_id)})
+
+        with patch("posthog.api.person.get_workflow_view_access", side_effect=OperationalError("connection lost")):
             response = self.client.get(url)
 
         assert response.status_code == status.HTTP_200_OK, response.json()
@@ -1765,48 +1781,6 @@ class TestTransactionalEmailLog(TransactionalEmailLogHelpers, ClickhouseTestMixi
         assert listed.status_code == status.HTTP_200_OK, listed.json()
         assert [r["message_id"] for r in listed.json()["results"]] == [granted_id]
         assert self.client.get(self._url(f"{deleted_id}/")).status_code == status.HTTP_404_NOT_FOUND
-
-
-@time_machine.travel(NOW, tick=False)
-@patch(
-    "products.messaging.backend.presentation.views.message_templates.posthoganalytics.feature_enabled",
-    return_value=True,
-)
-class TestPersonEmailsWhenTheWorkflowLookupFails(
-    TransactionalEmailLogHelpers, ClickhouseTestMixin, NonAtomicAPIBaseTest
-):
-    # The emails list reads the workflow table just before the lookup does. Inside a test transaction that read keeps
-    # its lock to the end, so no second connection could lock the table between the two reads.
-    def setUp(self):
-        super().setUp()
-        self.workflow_id = create_workflow_for_test(team_id=self.team.id, name="Password reset").id
-
-    def test_a_persons_emails_load_without_the_field(self, _flag):
-        message_id = self._send(10, "jane@example.com", [("sent", 1, "")])
-        url = self._record_person_emails({"a send": (10, message_id, self.workflow_id)})
-        holder = connection.get_new_connection(connection.get_connection_params())
-
-        def lock_the_workflows_before_reading_their_ids(execute, sql, params, many, context):
-            # The list's name read selects each workflow's name, and the lookup's reads select only their ids.
-            if '"posthog_hogflow"' in sql and '"posthog_hogflow"."name"' not in sql:
-                with holder.cursor() as cursor:
-                    # A row lock never blocks a plain read, so only a table lock makes the lookup's read fail.
-                    cursor.execute("LOCK TABLE posthog_hogflow IN ACCESS EXCLUSIVE MODE")
-            return execute(sql, params, many, context)
-
-        try:
-            with connection.cursor() as cursor:
-                cursor.execute("SET lock_timeout = '100ms'")
-            with connection.execute_wrapper(lock_the_workflows_before_reading_their_ids):
-                response = self.client.get(url)
-        finally:
-            holder.rollback()
-            holder.close()
-            with connection.cursor() as cursor:
-                cursor.execute("RESET lock_timeout")
-
-        assert response.status_code == status.HTTP_200_OK, response.json()
-        assert [row["in_transactional_email_log"] for row in response.json()] == [None]
 
 
 class TestStatsBuckets(SimpleTestCase):
