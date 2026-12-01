@@ -15,7 +15,7 @@ from posthog.integrations import IntegrationManager
 from posthog.models.github_integration_base import _is_safe_github_repo_path
 from posthog.models.integration import GitHubIntegration, GitHubIntegrationError
 from posthog.models.team.team import Team
-from posthog.ph_client import get_feature_flag_or_none, ph_scoped_capture
+from posthog.ph_client import get_feature_flag_or_none, ph_background_capture
 from posthog.utils import get_instance_region
 
 from products.signals.backend.models import SignalTeamConfig
@@ -123,19 +123,18 @@ def capture_github_optional_exposure(team: Team, onboarding_origin: str) -> None
     if not isinstance(variant, str) or team_has_code_access(team.id):
         return
     try:
-        with ph_scoped_capture(event_region=get_instance_region()) as capture:
-            capture(
-                distinct_id=str(project.uuid),
-                event="$experiment_exposure",
-                groups=groups(team.organization, project),
-                properties={
-                    "$feature_flag": GITHUB_OPTIONAL_FLAG,
-                    "$feature_flag_response": variant,
-                    f"$feature/{GITHUB_OPTIONAL_FLAG}": variant,
-                    "project_id": team.id,
-                    "onboarding_origin": onboarding_origin,
-                },
-            )
+        ph_background_capture(event_region=get_instance_region())(
+            distinct_id=str(project.uuid),
+            event="$experiment_exposure",
+            groups=groups(team.organization, project),
+            properties={
+                "$feature_flag": GITHUB_OPTIONAL_FLAG,
+                "$feature_flag_response": variant,
+                f"$feature/{GITHUB_OPTIONAL_FLAG}": variant,
+                "project_id": team.id,
+                "onboarding_origin": onboarding_origin,
+            },
+        )
     except Exception as error:
         capture_exception(error)
 

@@ -122,13 +122,13 @@ class TestInboxOnboarding(APIBaseTest):
             Integration.objects.create(team=self.team, kind="github")
         with (
             patch("products.signals.backend.github_optional.get_feature_flag_or_none", return_value=variant),
-            patch("products.signals.backend.github_optional.ph_scoped_capture") as scoped_capture,
+            patch("products.signals.backend.github_optional.ph_background_capture") as background_capture,
             self.captureOnCommitCallbacks(execute=True),
         ):
             for _ in range(2):
                 response = self.client.post(f"{self.url}expose/", {}, format="json")
                 assert response.status_code == 200, response.json()
-        capture = scoped_capture.return_value.__enter__.return_value
+        capture = background_capture.return_value
         if not exposed:
             capture.assert_not_called()
             return
