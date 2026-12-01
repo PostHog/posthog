@@ -190,6 +190,39 @@ def dual_write_kinds_or_unknown_for_teams(team_ids: Iterable[int]) -> dict[int, 
     return result
 
 
+def confirmed_dual_write_kinds(team_ids: Iterable[int]) -> dict[int, frozenset[str] | None]:
+    """`dual_write_kinds_for_teams` for a check that must fail closed, such as the guard of a purge.
+
+    It skips the cache, so a flag change shows at once. A team whose flag could not be evaluated,
+    also because the SDK is disabled in this process, maps to None. A team that does not exist maps
+    to no kinds.
+    """
+    ids = list(dict.fromkeys(team_ids))
+    teams = _load_teams(ids)
+    sdk_disabled = _sdk_disabled()
+    result: dict[int, frozenset[str] | None] = {}
+    for team_id in ids:
+        team = teams.get(team_id)
+        if team is None:
+            result[team_id] = NO_KINDS
+        elif sdk_disabled:
+            result[team_id] = None
+        else:
+            try:
+                result[team_id] = _evaluate_and_cache(team, strict=True)
+            except RolloutUnavailable:
+                result[team_id] = None
+    return result
+
+
+def _sdk_disabled() -> bool:
+    try:
+        return bool(posthoganalytics.setup().disabled)
+    except Exception:
+        # Cannot tell, so the caller treats every team as unknown.
+        return True
+
+
 def reset_caches() -> None:
     _cache.clear()
 
