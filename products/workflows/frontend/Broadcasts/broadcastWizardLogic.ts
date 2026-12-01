@@ -2919,7 +2919,10 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                     if (values.launching || latest.status !== 'draft' || latest.updated_at !== loaded.updated_at) {
                         return
                     }
-                    actions.draftAutosaved(await saveDraftSchedule(projectId, loaded, values))
+                    // Another tab's autosave can add a schedule this tab never saw, so replace the server's list.
+                    actions.draftAutosaved(
+                        await saveDraftSchedule(projectId, { ...loaded, schedules: latest.schedules }, values)
+                    )
                 })
             } catch {
                 // Continue saves the schedule again and reports a lasting failure.

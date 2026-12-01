@@ -890,37 +890,62 @@ describe('broadcastWizardLogic', () => {
     })
 
     it.each([
-        { outcome: 'saves it', editedElsewhere: false, saved: 1 },
-        { outcome: 'leaves it for Continue when another tab changed the broadcast', editedElsewhere: true, saved: 0 },
-    ])('on a send time picked on the schedule step, $outcome', async ({ editedElsewhere, saved }) => {
-        const createdSchedules: Record<string, any>[] = []
-        useMocks({
-            post: {
-                '/api/projects/:team_id/hog_flows/:id/schedules/': async ({ request }) => {
-                    const body = (await request.json()) as Record<string, any>
-                    createdSchedules.push(body)
-                    return [201, { id: 'schedule-1', ...body }]
+        { outcome: 'saves it', editedElsewhere: false, otherTabSchedules: [], saved: 1, deleted: [] },
+        {
+            outcome: 'replaces a schedule another tab saved',
+            editedElsewhere: false,
+            otherTabSchedules: [{ id: 'saved-in-another-tab' }],
+            saved: 1,
+            deleted: ['saved-in-another-tab'],
+        },
+        {
+            outcome: 'leaves it for Continue when another tab changed the broadcast',
+            editedElsewhere: true,
+            otherTabSchedules: [],
+            saved: 0,
+            deleted: [],
+        },
+    ])(
+        'on a send time picked on the schedule step, $outcome',
+        async ({ editedElsewhere, otherTabSchedules, saved, deleted }) => {
+            const createdSchedules: Record<string, any>[] = []
+            const deletedSchedules: string[] = []
+            useMocks({
+                post: {
+                    '/api/projects/:team_id/hog_flows/:id/schedules/': async ({ request }) => {
+                        const body = (await request.json()) as Record<string, any>
+                        createdSchedules.push(body)
+                        return [201, { id: 'schedule-1', ...body }]
+                    },
                 },
-            },
-        })
-        router.actions.push('/broadcasts/new')
-        logic.actions.setStep('content')
-        releaseCreate()
-        await expectLogic(logic).toDispatchActions(['draftAutosaved'])
-        latest = {
-            ...logic.values.broadcast!,
-            updated_at: editedElsewhere ? '2026-09-24T11:00:00Z' : logic.values.broadcast!.updated_at,
+                delete: {
+                    '/api/projects/:team_id/hog_flows/:id/schedules/:schedule_id/': ({ params }) => {
+                        deletedSchedules.push(String(params.schedule_id))
+                        return [204]
+                    },
+                },
+            })
+            router.actions.push('/broadcasts/new')
+            logic.actions.setStep('content')
+            releaseCreate()
+            await expectLogic(logic).toDispatchActions(['draftAutosaved'])
+            latest = {
+                ...logic.values.broadcast!,
+                updated_at: editedElsewhere ? '2026-09-24T11:00:00Z' : logic.values.broadcast!.updated_at,
+                schedules: otherTabSchedules as any,
+            }
+            logic.actions.setStep('schedule')
+            const sendAt = dayjs().add(1, 'day').startOf('minute').toISOString()
+
+            logic.actions.setScheduleMode('later')
+            logic.actions.setSendAt(sendAt)
+            await expectLogic(logic).toFinishAllListeners()
+
+            expect(createdSchedules).toHaveLength(saved)
+            expect(deletedSchedules).toEqual(deleted)
+            expect(logic.values.broadcast?.schedules).toHaveLength(saved)
         }
-        logic.actions.setStep('schedule')
-        const sendAt = dayjs().add(1, 'day').startOf('minute').toISOString()
-
-        logic.actions.setScheduleMode('later')
-        logic.actions.setSendAt(sendAt)
-        await expectLogic(logic).toFinishAllListeners()
-
-        expect(createdSchedules).toHaveLength(saved)
-        expect(logic.values.broadcast?.schedules).toHaveLength(saved)
-    })
+    )
 
     it('keeps an email edit made while Continue is saving and moves to the draft URL after it saves', async () => {
         const validEmail = {
