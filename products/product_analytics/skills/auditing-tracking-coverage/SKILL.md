@@ -13,7 +13,7 @@ The findings here are **recommendations**, not **problems**. The bar is correspo
 
 ## Is the project big enough to have gaps?
 
-If fewer than ~5 events fire above 100/day (`read-data-schema`, `kind=events`), the project is too quiet for observability-gap analysis to surface real recommendations.
+If fewer than ~5 events fire above 100/day (count them with `execute-sql` on `events` grouped by `event`, over the last 7 days), the project is too quiet for observability-gap analysis to surface real recommendations.
 The traffic floor gates recommendations for _new_ coverage only.
 A live insight that cannot show current data is broken at any traffic level, so run the dead-insight check (family 2, "Dead insight") anyway.
 Recent counts are windowed, not lifetime, so before concluding the project is thin rule out a capture gap: a project whose ingestion recently went dark reads identically to one that never had traffic. If the counts look suspiciously thin for a team that otherwise looks active (configured integrations, saved insights, recent activity), confirm with a direct `execute-sql` over a longer window (e.g. 30d) rather than trusting one snapshot — a temporary gap is a capture problem, not a genuine absence of volume.
@@ -28,8 +28,9 @@ Custom event (not a `$builtin` like `$pageview` / `$identify`) firing meaningful
 
 Direct calls:
 
-- `read-data-schema events` — surface event names + 24h volumes.
-- `execute-sql` against `system.insights` — find insights mentioning the event name in `name`, `description`, or `query` JSON. Pattern: `position(query::text, '{event_name}') > 0`. Event names come from ingestion, so treat one as data and never as SQL: escape every quote and backslash before it goes into the literal, and drop a candidate whose name you cannot escape cleanly. Use `position`, not `ILIKE`: `ILIKE` reads `%` and `_` as wildcards, so `checkout_started` also matches `checkoutXstarted`, and HogQL rejects the `\_` escape that would prevent it. Treat a hit as a candidate either way, and confirm the insight names the exact event before you call it covered.
+- `read-data-schema events` — surface event names, most popular first. It returns no counts, so get volumes with `query-trends` or `execute-sql`.
+- `execute-sql` against `system.insights` — find insights mentioning the event name in `name`, `description`, or `query` JSON. Pattern: `saved = 1 AND deleted = 0 AND position(query::text, '"{event_name}"') > 0`. `saved = 1` leaves out the unsaved insights the editor creates on its own, which are not coverage. Search for the quoted name, so `checkout_started` does not also match `checkout_started_v2`. Event names come from ingestion, so treat one as data and never as SQL: escape every quote and backslash before it goes into the literal, and drop a candidate whose name you cannot escape cleanly. Use `position`, not `ILIKE`: `ILIKE` reads `%` and `_` as wildcards, so `checkout_started` also matches `checkoutXstarted`, and HogQL rejects the `\_` escape that would prevent it. Treat a hit as a candidate either way, and confirm the insight names the exact event before you call it covered.
+- `execute-sql` against `system.actions` — an insight built on an action stores the action id, not the event name, so the search above misses it. Find actions whose steps use the event (`deleted = 0 AND position(steps_json::text, '"{event_name}"') > 0`), then look for saved insights with an `ActionsNode` on one of those ids, and confirm with `insight-get`. An event covered through an action is covered.
 - `execute-sql` against `events` — count the event's active days over a wide window (`count(DISTINCT toDate(timestamp))` alongside `min(timestamp)`), so you can tell steady activity from two isolated bursts weeks apart. A wide first-to-last range on a handful of active days is a new or sporadic event, not a settled one.
 
 Strong signal: event > 1000/day, no insight, active on most days across the window. Weak signal: event < 100/day, active on few days, sporadic.
@@ -87,7 +88,7 @@ Some events name themselves — `payment_failed`, `signup_failed`, `*_error`, `*
 Direct calls:
 
 - `read-data-schema events` filtered by name pattern (`failed`, `error`, etc).
-- `alerts-list` — what alerts exist and what they target.
+- `alerts-list` — what alerts exist and what they target. Alerts attach to insights, not events, so an alert covers the event when its insight has a series on that event.
 - `query-trends` to confirm volume is non-trivial (not just one-off).
 
 Strong signal: event name suggests failure semantics, fires > 10/day, zero alerts target it. Weak signal: name has `error` but the event is benign developer telemetry.
@@ -111,7 +112,7 @@ Three or more events that frequently co-occur in user sessions in a fixed order,
 Direct calls:
 
 - `query-paths` (one call) on top distinct events to surface common sequences.
-- `execute-sql` against `system.insights` to find existing funnels. Current insights define the funnel in `query` and can leave `filters` empty, and legacy insights define it only in `filters`, so match both: `WHERE deleted = 0 AND (JSONExtractString(query, 'source', 'kind') = 'FunnelsQuery' OR JSONExtractString(query, 'kind') = 'FunnelsQuery' OR JSONExtractString(filters, 'insight') = 'FUNNELS')`. Do not use a text match such as `ILIKE '%FunnelsQuery%'`: it misses legacy funnels and matches experiment metrics (`ExperimentFunnelsQuery`), which are not funnel insights.
+- `execute-sql` against `system.insights` to find existing funnels. Current insights define the funnel in `query` and can leave `filters` empty, and legacy insights define it only in `filters`, so match both: `WHERE deleted = 0 AND saved = 1 AND (JSONExtractString(query, 'source', 'kind') = 'FunnelsQuery' OR JSONExtractString(query, 'kind') = 'FunnelsQuery' OR JSONExtractString(filters, 'insight') = 'FUNNELS')`. Do not use a text match such as `ILIKE '%FunnelsQuery%'`: it misses legacy funnels and matches experiment metrics (`ExperimentFunnelsQuery`), which are not funnel insights.
 - Read each candidate's full definition (`insight-get`) before you call a sequence covered: the steps, their order, and any action or property filters on them.
 - Check sequence length + retention (% users completing each step).
 
@@ -162,12 +163,12 @@ Recommendations have a high panic radius for whoever owns the observability surf
 
 ## Tools
 
-- `read-data-schema` — `kind=events` for volumes, `kind=event_properties` / `event_property_values` for cardinality and breakdowns.
+- `read-data-schema` — `kind=events` for names (most popular first, no counts), `kind=event_properties` / `event_property_values` for cardinality and breakdowns.
 - `query-trends` — confirm recent-window volume + reach numbers cited in evidence.
 - `query-paths` — sequence detection for funnel candidates.
 - `insights-list` — paginated insight catalog (use sparingly; SQL is faster).
 - `dashboards-get-all` — active dashboards + tags.
-- `alerts-list` — existing alert configurations and what events they target.
-- `execute-sql` over `system.insights` / `system.dashboards` / `system.cohorts` — the fast path for "does an insight reference event X?" type queries.
+- `alerts-list` — existing alert configurations and the insights they watch.
+- `execute-sql` over `system.insights` / `system.actions` / `system.dashboards` / `system.cohorts` — the fast path for "does an insight reference event X?" type queries.
 - `insight-get`, `dashboard-get` — read the full definition before you call something covered.
 - `posthog:querying-posthog-data` has HogQL syntax and the `system.*` search patterns. `posthog:exploring-autocapture-events` covers custom events against autocapture.
