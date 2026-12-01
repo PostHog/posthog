@@ -156612,26 +156612,17 @@ export namespace Schemas {
     source_kind?: PlatformAlertsListSourceKindItem[];
     };
 
-    /**
-     * * `logs` - Logs
-     * * `insight` - Insight
-     * * `warehouse_source` - Warehouse source
-     * * `warehouse_destination` - Warehouse destination
-     * * `metrics` - Metrics
-     * * `traces` - Traces
-     * * `error_tracking` - Error tracking
-     */
     export type PlatformAlertsListSourceKindItem = typeof PlatformAlertsListSourceKindItem[keyof typeof PlatformAlertsListSourceKindItem];
 
 
     export const PlatformAlertsListSourceKindItem = {
-      Logs: 'logs',
+      ErrorTracking: 'error_tracking',
       Insight: 'insight',
-      WarehouseSource: 'warehouse_source',
-      WarehouseDestination: 'warehouse_destination',
+      Logs: 'logs',
       Metrics: 'metrics',
       Traces: 'traces',
-      ErrorTracking: 'error_tracking',
+      WarehouseDestination: 'warehouse_destination',
+      WarehouseSource: 'warehouse_source',
     } as const;
 
     export type PlatformAlertsEventsListParams = {
