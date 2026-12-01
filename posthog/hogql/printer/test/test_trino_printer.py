@@ -405,6 +405,13 @@ def test_ignores_clickhouse_cte_materialization_hint() -> None:
         ("arrayFold((state, value) -> state + value, [1, 2], 0)", "reduce(ARRAY[1, 2], 0,"),
         ("arrayReverseSort(value -> value, [1, 2])", "reverse(transform(array_sort("),
         ("arrayElement([1, 2], 1)", "element_at(ARRAY[1, 2], 1)"),
+        (
+            "arrayElement([1, 2], length(user_id) - 1)",
+            'element_at(ARRAY[1, 2], NULLIF((length("users"."user_id") - 1), 0))',
+        ),
+        ("[1, 2][length(user_id) % 3]", 'element_at(ARRAY[1, 2], NULLIF(MOD(length("users"."user_id"), 3), 0))'),
+        ("[1, 2][-1]", "element_at(ARRAY[1, 2], -1)"),
+        ("arrayElement([1, 2], 0)", "element_at(ARRAY[1, 2], 0)"),
         ("indexOf([1, 2], 2)", "array_position(ARRAY[1, 2], 2)"),
         ("leftPad(user_id, 4, '0')", 'lpad("users"."user_id", 4,'),
         ("right(user_id, 2)", 'substr("users"."user_id", -(2))'),
