@@ -411,8 +411,11 @@ class TestCdcCompanionSeeding:
 
 
 class TestZeroRowRunFinalizesBookkeeping:
+    @parameterized.expand([("finalized", False, 1), ("deferred_to_the_caller", True, 0)])
     @pytest.mark.asyncio
-    async def test_no_delta_table_still_sets_initial_sync_complete(self) -> None:
+    async def test_no_delta_table_still_sets_initial_sync_complete(
+        self, _name: str, defer_sync_bookkeeping: bool, expected_awaits: int
+    ) -> None:
         # A clean run that wrote zero rows creates no delta table. Post-load used to bail before the
         # bookkeeping, so initial_sync_complete never advanced and the schema stayed "completed but
         # not initial-synced" forever. It must be finalized even with no table to register.
@@ -437,11 +440,12 @@ class TestZeroRowRunFinalizesBookkeeping:
                 table_schema_dict={},
                 resource_name="subscription_reports",
                 logger=logger,
+                defer_sync_bookkeeping=defer_sync_bookkeeping,
             )
 
         assert result == PostLoadResult(queryable_folder=None, table_size_written=False)
-        set_complete.assert_awaited_once()
-        synced.assert_awaited_once()
+        assert set_complete.await_count == expected_awaits
+        assert synced.await_count == expected_awaits
 
 
 class TestGetIncrementalFieldValue:

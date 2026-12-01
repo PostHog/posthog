@@ -21,6 +21,7 @@ from products.warehouse_sources.backend.temporal.data_imports.metrics import LOC
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.common.load import PostLoadResult
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor import (
     _complete_run,
+    _defers_sync_bookkeeping,
     _mark_job_completed,
     _process_external_destinations_only,
 )
@@ -130,10 +131,18 @@ def effects() -> Iterator[dict[str, MagicMock]]:
         patch(f"{_PROCESSOR}._promote_staged_cursor") as promote,
         patch(f"{_PROCESSOR}._trigger_ducklake_register_data_imports") as ducklake,
         patch(f"{_PROCESSOR}._trigger_post_import_workflow") as post_import,
+        # Writes the schema on a connection of its own, outside the test transaction.
+        patch(f"{_PROCESSOR}.finalize_sync_bookkeeping", new_callable=AsyncMock) as bookkeeping,
         patch(f"{_DELIVERY}.deliver_batch_to_destinations"),
         patch(f"{_JOBS}.emit_data_import_app_metrics"),
     ):
-        yield {"release": release, "promote": promote, "ducklake": ducklake, "post_import": post_import}
+        yield {
+            "release": release,
+            "promote": promote,
+            "ducklake": ducklake,
+            "post_import": post_import,
+            "bookkeeping": bookkeeping,
+        }
 
 
 class TestMarkJobCompleted:
@@ -239,3 +248,41 @@ class TestPostCompletionWorkflows:
         assert run.job_status() == ExternalDataJob.Status.COMPLETED
         effects["ducklake"].assert_not_called()
         effects["post_import"].assert_not_called()
+
+
+class TestSyncBookkeeping:
+    @pytest.mark.parametrize("warehouse_first", [True, False])
+    def test_the_sync_counts_as_done_only_once_every_sink_lands(
+        self, effects: dict[str, MagicMock], warehouse_first: bool
+    ) -> None:
+        run = _Run()
+
+        def warehouse() -> None:
+            _complete_run(run.signal("warehouse"), PostLoadResult(queryable_folder="folder", table_size_written=True))
+
+        def postgres() -> None:
+            _process_external_destinations_only(run.signal("postgres"), verify_ownership=None)
+
+        first, last = (warehouse, postgres) if warehouse_first else (postgres, warehouse)
+
+        first()
+        effects["bookkeeping"].assert_not_called()
+
+        last()
+        effects["bookkeeping"].assert_awaited_once()
+        assert effects["bookkeeping"].await_args.kwargs["schema_id"] == str(run.schema.id)
+
+    def test_a_run_with_no_warehouse_sink_does_no_bookkeeping(self, effects: dict[str, MagicMock]) -> None:
+        run = _Run(external_only=True)
+
+        _process_external_destinations_only(run.signal("postgres"), verify_ownership=None)
+
+        effects["bookkeeping"].assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("external_only", "sink", "defers"), [(False, "warehouse", True), (True, "postgres", False)]
+    )
+    def test_post_load_leaves_the_bookkeeping_to_completion_only_with_several_sinks(
+        self, external_only: bool, sink: str, defers: bool
+    ) -> None:
+        assert _defers_sync_bookkeeping(_Run(external_only=external_only).signal(sink)) is defers
