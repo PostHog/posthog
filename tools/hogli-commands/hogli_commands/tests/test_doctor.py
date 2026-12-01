@@ -649,6 +649,15 @@ def test_cleanup_without_terminal_or_flags_names_the_flag(
             id="login-shell-adopted-by-container-init",
         ),
         pytest.param(
+            [
+                (960, 1, "/bin/bash ./bin/start-backend"),
+                (961, 960, "python -m granian posthog.asgi:application"),
+            ],
+            {960: "{repo}", 961: "{repo}"},
+            {961},
+            id="repo-script-whose-manager-died",
+        ),
+        pytest.param(
             [(940, 1, "python {repo}/manage.py runserver")],
             {940: "/Users/dev"},
             {940},

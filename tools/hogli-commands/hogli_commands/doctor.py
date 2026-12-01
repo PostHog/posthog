@@ -1893,13 +1893,13 @@ def _scan_posthog_processes(repo_root: Path) -> list[DevProcess]:
     candidate_pids = {entry[0] for entry in candidates}
     owner_by_pid = {pid: _find_owner(pid, all_procs) for pid in candidate_pids}
     # launchd and a container's init also adopt live processes such as apps, login shells
-    # and editor helpers. Only a dev process or a `<shell> -c` wrapper counts as abandoned.
+    # and editor helpers. Only a dev process or a shell running a script counts as abandoned.
     abandonable_roots = {
         owner
         for owner in set(owner_by_pid.values())
         if all_procs[owner][0] <= 1
         and not _identify_manager(all_procs[owner][1])
-        and (owner in candidate_pids or _is_shell_command(all_procs[owner][1]))
+        and (owner in candidate_pids or _is_scripted_shell(all_procs[owner][1]))
     }
     cwd_by_pid = process_cwds(sorted(cwd_pids | abandonable_roots))
 
@@ -1973,13 +1973,11 @@ def _describe_owner(pid: int, ppid: int, owner: int, all_procs: dict[int, tuple[
 _SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "fish"})
 
 
-def _is_shell_command(args: str) -> bool:
-    """Match `bash -c ...` and `sh -ec ...`, the wrapper phrocs and mprocs put around each unit."""
-    tokens = args.split()
-    if len(tokens) < 2 or tokens[0].rsplit("/", 1)[-1].lstrip("-") not in _SHELLS:
-        return False
-    flags = tokens[1]
-    return flags.startswith("-") and not flags.startswith("--") and "c" in flags
+def _is_scripted_shell(args: str) -> bool:
+    """Match a shell that runs a script or a `-c` command string, such as `bash -c ...` or
+    `bash ./bin/start-backend`. An interactive shell has flags at most, such as `-zsh` or `zsh -il`."""
+    shell, *rest = args.split() or [""]
+    return shell.rsplit("/", 1)[-1].lstrip("-") in _SHELLS and any(not arg.startswith("-") for arg in rest)
 
 
 _KNOWN_MANAGERS = (
