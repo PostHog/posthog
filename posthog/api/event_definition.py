@@ -78,7 +78,7 @@ from posthog.taxonomy.definition_listing import (
     definition_list_select,
     definition_read_db_alias,
 )
-from posthog.taxonomy.definition_metadata_view import attach_metadata_users, with_metadata
+from posthog.taxonomy.definition_metadata_view import with_metadata
 from posthog.taxonomy.definition_search import (
     LARGE_PROJECT_COUNT_CAP,
     NAME_ORDER_MIN_DEFINITIONS,
@@ -902,8 +902,6 @@ class EventDefinitionViewSet(
             queryset = self.filter_queryset(self.get_queryset())
             page = self.paginate_queryset(queryset)
             objects = page if page is not None else list(queryset)
-            if EE_AVAILABLE:
-                attach_metadata_users(objects)
 
             # Batch-fetch media preview URLs to avoid N+1 queries in the serializer
             event_ids = [obj.id for obj in objects]

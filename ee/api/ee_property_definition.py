@@ -13,7 +13,11 @@ from posthog.taxonomy.query_usage import QueryUsageFieldMixin
 from products.event_definitions.backend.facade.api import update_definition_metadata
 from products.event_definitions.backend.models import PropertyDefinition
 
-from ee.api.ee_event_definition import DefinitionMetadataFieldsSerializer, split_definition_update
+from ee.api.ee_event_definition import (
+    DefinitionListSerializer,
+    DefinitionMetadataFieldsSerializer,
+    split_definition_update,
+)
 
 
 class EnterprisePropertyDefinitionSerializer(
@@ -35,6 +39,7 @@ class EnterprisePropertyDefinitionSerializer(
 
     class Meta:
         model = PropertyDefinition
+        list_serializer_class = DefinitionListSerializer
         fields = (
             "id",
             "name",

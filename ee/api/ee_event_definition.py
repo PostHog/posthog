@@ -14,7 +14,7 @@ from posthog.api.tagged_item import TaggedItemSerializerMixin
 from posthog.event_usage import groups
 from posthog.models import ObjectMediaPreview, User
 from posthog.models.organization import OrganizationMembership
-from posthog.taxonomy.definition_metadata_view import with_metadata
+from posthog.taxonomy.definition_metadata_view import attach_metadata_users, with_metadata
 from posthog.taxonomy.query_usage import QueryUsageFieldMixin
 
 from products.event_definitions.backend.facade.api import update_definition_metadata
@@ -73,6 +73,15 @@ class EnterpriseEventDefinitionSerializerExtension(OpenApiSerializerExtension):
         return schema
 
 
+class DefinitionListSerializer(serializers.ListSerializer):
+    """Loads the users a page of definitions names in one query, before serializing the page."""
+
+    def to_representation(self, data: Any) -> list[Any]:
+        definitions = list(data)
+        attach_metadata_users(definitions)
+        return super().to_representation(definitions)
+
+
 class DefinitionMetadataFieldsSerializer(serializers.Serializer):
     """The metadata fields both definition serializers show, which the definition carries as attributes."""
 
@@ -120,6 +129,7 @@ class EnterpriseEventDefinitionSerializer(
 
     class Meta:
         model = EventDefinition
+        list_serializer_class = DefinitionListSerializer
         fields = (
             "id",
             "name",

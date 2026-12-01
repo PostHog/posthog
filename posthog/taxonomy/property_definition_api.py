@@ -50,7 +50,7 @@ from posthog.taxonomy.definition_listing import (
     definition_list_select,
     definition_read_db_alias,
 )
-from posthog.taxonomy.definition_metadata_view import attach_metadata_users, with_metadata
+from posthog.taxonomy.definition_metadata_view import with_metadata
 from posthog.taxonomy.definition_search import search_plan
 from posthog.taxonomy.property_examples import (
     EXAMPLE_VALUES_CONTEXT_KEY,
@@ -1208,12 +1208,6 @@ class PropertyDefinitionViewSet(
             str(non_enterprise_property.id)
         )
         return with_metadata("property", non_enterprise_property, metadata)
-
-    def paginate_queryset(self, queryset: Any) -> list | None:
-        page = cast(list | None, super().paginate_queryset(queryset))
-        if EE_AVAILABLE and page is not None:
-            attach_metadata_users(page)
-        return page
 
     @extend_schema(parameters=[PropertyDefinitionQuerySerializer, PROPERTY_INCLUDE_PARAMETER])
     def list(self, request: request.Request, *args: Any, **kwargs: Any) -> response.Response:
