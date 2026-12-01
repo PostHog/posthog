@@ -4,8 +4,8 @@ import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { initKeaTests } from '~/test/init'
 
 import { experimentsFlagCleanupTargetRetrieve } from 'products/experiments/frontend/generated/api'
+import { modalsLogic } from 'products/experiments/frontend/modalsLogic'
 
-import { modalsLogic } from '../modalsLogic'
 import { flagCleanupTargetLogic } from './flagCleanupTargetLogic'
 
 jest.mock('products/experiments/frontend/generated/api', () => ({

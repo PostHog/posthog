@@ -5,12 +5,13 @@ import posthog from 'posthog-js'
 
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { experimentLogic } from 'scenes/experiments/experimentLogic'
-import { experimentMetricsLogic } from 'scenes/experiments/experimentMetricsLogic'
-import { modalsLogic } from 'scenes/experiments/modalsLogic'
 
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 import { Experiment } from '~/types'
+
+import { experimentMetricsLogic } from 'products/experiments/frontend/experimentMetricsLogic'
+import { modalsLogic } from 'products/experiments/frontend/modalsLogic'
 
 import { roundUpDetectableEffect } from './calculations'
 import { runningTimeLogic } from './runningTimeLogic'

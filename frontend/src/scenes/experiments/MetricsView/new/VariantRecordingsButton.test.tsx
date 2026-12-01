@@ -3,11 +3,11 @@ import userEvent from '@testing-library/user-event'
 import { router } from 'kea-router'
 import posthog from 'posthog-js'
 
-import { type ExperimentRecordingModes } from 'scenes/experiments/ExperimentView/experimentRecordingModes'
-
 import { ExperimentMetric, ExperimentMetricType, NodeKind } from '~/queries/schema/schema-general'
 import { initKeaTests } from '~/test/init'
 import { Experiment } from '~/types'
+
+import { type ExperimentRecordingModes } from 'products/experiments/frontend/components/ExperimentView/experimentRecordingModes'
 
 import { VariantRecordingsButton } from './VariantRecordingsButton'
 

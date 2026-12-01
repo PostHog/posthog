@@ -23,7 +23,6 @@ import {
 } from '~/queries/schema/schema-general'
 import { NodeKind } from '~/queries/schema/schema-general'
 import { experimentLogic } from '~/scenes/experiments/experimentLogic'
-import { experimentMetricsLogic } from '~/scenes/experiments/experimentMetricsLogic'
 import { useColumnWidthSync } from '~/scenes/experiments/MetricsView/hooks/useColumnWidthSync'
 import { ChartEmptyState } from '~/scenes/experiments/MetricsView/shared/ChartEmptyState'
 import { SkeletonResultCells } from '~/scenes/experiments/MetricsView/shared/ChartLoadingSkeleton'
@@ -65,6 +64,7 @@ import {
     isSignificant,
     isWinning,
 } from 'products/experiments/frontend/components/MetricsView/shared/utils'
+import { experimentMetricsLogic } from 'products/experiments/frontend/experimentMetricsLogic'
 import { isLaunched } from 'products/experiments/frontend/experimentStatus'
 import { DetailsModal } from 'products/experiments/frontend/modals/DetailsModal/DetailsModal'
 import { TimeseriesModal } from 'products/experiments/frontend/modals/TimeseriesModal/TimeseriesModal'

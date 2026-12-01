@@ -6,7 +6,6 @@ import { expectLogic } from 'kea-test-utils'
 
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { experimentLogic } from 'scenes/experiments/experimentLogic'
-import { modalsLogic } from 'scenes/experiments/modalsLogic'
 
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
@@ -15,6 +14,7 @@ import { Experiment, ExperimentStatsMethod } from '~/types'
 import { NEW_EXPERIMENT } from 'products/experiments/frontend/constants'
 import { CupedModal } from 'products/experiments/frontend/modals/CupedModal/CupedModal'
 import { StatsMethodModal } from 'products/experiments/frontend/modals/StatsMethodModal/StatsMethodModal'
+import { modalsLogic } from 'products/experiments/frontend/modalsLogic'
 
 jest.mock('lib/lemon-ui/LemonToast/LemonToast', () => ({
     lemonToast: { success: jest.fn(), error: jest.fn(), info: jest.fn() },

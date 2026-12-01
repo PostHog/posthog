@@ -6,8 +6,9 @@ import { LemonButton, LemonModal } from '@posthog/lemon-ui'
 
 import { LemonTextArea } from 'lib/lemon-ui/LemonTextArea/LemonTextArea'
 
+import { modalsLogic } from 'products/experiments/frontend/modalsLogic'
+
 import { experimentLogic } from '../experimentLogic'
-import { modalsLogic } from '../modalsLogic'
 
 export function Hypothesis(): JSX.Element {
     const { experiment } = useValues(experimentLogic)

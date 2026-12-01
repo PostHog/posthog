@@ -7,11 +7,11 @@ import { IconAreaChart } from 'lib/lemon-ui/icons'
 
 import type { ExperimentMetric } from '~/queries/schema/schema-general'
 import { experimentLogic } from '~/scenes/experiments/experimentLogic'
-import { experimentMetricsLogic } from '~/scenes/experiments/experimentMetricsLogic'
 import { Experiment } from '~/types'
 
 import { AddMetricButton } from 'products/experiments/frontend/components/AddMetricButton'
 import { SummarizeExperimentButton } from 'products/experiments/frontend/components/SummarizeExperimentButton'
+import { experimentMetricsLogic } from 'products/experiments/frontend/experimentMetricsLogic'
 import { METRIC_CONTEXTS } from 'products/experiments/frontend/modals/ExperimentMetricModal/experimentMetricModalLogic'
 import { getExperimentVariants, isSavedExperiment, metricResults } from 'products/experiments/frontend/utils'
 

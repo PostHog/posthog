@@ -8,10 +8,11 @@ import { useAnimatedNumber } from '@posthog/quill-charts'
 import { Spinner } from 'lib/lemon-ui/Spinner'
 import { humanFriendlyNumber } from 'lib/utils/numbers'
 
-import { type RecalculationPayload, experimentMetricsLogic } from '~/scenes/experiments/experimentMetricsLogic'
-import { experimentResultsNotificationLogic } from '~/scenes/experiments/experimentResultsNotificationLogic'
 import { useRetryCountdownLabel } from '~/scenes/experiments/MetricsView/shared/MetricRetryState'
 import { Experiment } from '~/types'
+
+import { type RecalculationPayload, experimentMetricsLogic } from 'products/experiments/frontend/experimentMetricsLogic'
+import { experimentResultsNotificationLogic } from 'products/experiments/frontend/experimentResultsNotificationLogic'
 
 /**
  * Run progress and the configuration provenance of saved results.

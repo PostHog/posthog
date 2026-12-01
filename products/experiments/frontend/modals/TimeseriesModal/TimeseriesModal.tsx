@@ -7,7 +7,6 @@ import { LemonBanner, LemonButton, LemonDialog, LemonDivider, LemonModal, Link, 
 import { dayjs } from 'lib/dayjs'
 import { More } from 'lib/lemon-ui/LemonButton/More'
 import { Spinner } from 'lib/lemon-ui/Spinner'
-import { experimentTimeseriesLogic } from 'scenes/experiments/experimentTimeseriesLogic'
 import { VariantTag } from 'scenes/experiments/ExperimentView/VariantTag'
 import { ElapsedTime } from 'scenes/experiments/MetricsView/new/ElapsedTime'
 import { VariantTimeseriesChart } from 'scenes/experiments/MetricsView/new/VariantTimeseriesChart'
@@ -20,6 +19,7 @@ import type { Experiment } from '~/types'
 import { ExperimentVariantResult } from 'products/experiments/frontend/components/MetricsView/shared/utils'
 import { EXPERIMENT_RECALCULATION_MAX_AGE_DAYS } from 'products/experiments/frontend/constants'
 import { hasEnded, isLaunched } from 'products/experiments/frontend/experimentStatus'
+import { experimentTimeseriesLogic } from 'products/experiments/frontend/experimentTimeseriesLogic'
 
 interface TimeseriesModalProps {
     isOpen: boolean

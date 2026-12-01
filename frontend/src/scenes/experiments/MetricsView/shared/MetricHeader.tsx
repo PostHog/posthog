@@ -9,7 +9,6 @@ import { TaxonomicFilter } from 'lib/components/TaxonomicFilter/TaxonomicFilter'
 import { TaxonomicFilterGroupType } from 'lib/components/TaxonomicFilter/types'
 import { Spinner } from 'lib/lemon-ui/Spinner'
 import { experimentLogic, getSectionMetricUuids } from 'scenes/experiments/experimentLogic'
-import { experimentMetricsLogic } from 'scenes/experiments/experimentMetricsLogic'
 import { isMetricThresholdCueVisible } from 'scenes/experiments/ExperimentMetricThreshold'
 import { urls } from 'scenes/urls'
 
@@ -17,6 +16,7 @@ import type { Breakdown, EventsNode, ExperimentMetric } from '~/queries/schema/s
 import { NodeKind } from '~/queries/schema/schema-general'
 import type { Experiment } from '~/types'
 
+import { experimentMetricsLogic } from 'products/experiments/frontend/experimentMetricsLogic'
 import {
     EXPOSURE_DEFAULT_EVENT,
     getActivationConfig,

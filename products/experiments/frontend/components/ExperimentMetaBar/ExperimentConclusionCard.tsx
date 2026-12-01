@@ -4,7 +4,8 @@ import { IconPencil } from '@posthog/icons'
 import { LemonButton } from '@posthog/lemon-ui'
 
 import { experimentLogic } from 'scenes/experiments/experimentLogic'
-import { modalsLogic } from 'scenes/experiments/modalsLogic'
+
+import { modalsLogic } from 'products/experiments/frontend/modalsLogic'
 
 import { ExperimentConclusionComment } from './ExperimentConclusionComment'
 

@@ -49,10 +49,10 @@ import {
 } from 'products/experiments/frontend/experimentActions'
 import { isExperimentExposureFrozen, isExperimentPaused } from 'products/experiments/frontend/experimentStatus'
 import { getTotalExposures } from 'products/experiments/frontend/health/exposureHealth'
+import { modalsLogic } from 'products/experiments/frontend/modalsLogic'
 import { isLegacyExperiment } from 'products/experiments/frontend/utils'
 
 import { experimentLogic } from '../experimentLogic'
-import { modalsLogic } from '../modalsLogic'
 
 const RESOURCE_TYPE = 'experiment'
 

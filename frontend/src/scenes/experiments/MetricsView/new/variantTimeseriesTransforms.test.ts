@@ -1,4 +1,5 @@
-import type { ProcessedTimeseriesDataPoint } from '../../experimentTimeseriesLogic'
+import type { ProcessedTimeseriesDataPoint } from 'products/experiments/frontend/experimentTimeseriesLogic'
+
 import { DELTA_SERIES_KEY, buildVariantTimeseriesSeries } from './variantTimeseriesTransforms'
 
 const VARIANT_COLOR = '#1d4aff'

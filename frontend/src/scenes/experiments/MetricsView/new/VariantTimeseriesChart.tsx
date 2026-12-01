@@ -7,8 +7,8 @@ import { useChartConfig, useChartTheme } from 'lib/charts/hooks'
 import { teamLogic } from 'scenes/teamLogic'
 
 import { useChartColors } from 'products/experiments/frontend/components/MetricsView/shared/colors'
+import type { ProcessedChartData } from 'products/experiments/frontend/experimentTimeseriesLogic'
 
-import type { ProcessedChartData } from '../../experimentTimeseriesLogic'
 import { VariantTimeseriesTooltip } from './VariantTimeseriesTooltip'
 import { DELTA_SERIES_KEY, buildVariantTimeseriesSeries } from './variantTimeseriesTransforms'
 

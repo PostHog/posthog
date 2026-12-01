@@ -7,14 +7,13 @@ import api from 'lib/api'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { objectsEqual } from 'lib/utils/objects'
 import { experimentLogic, saveExperimentUpdate } from 'scenes/experiments/experimentLogic'
-import { experimentMetricsLogic } from 'scenes/experiments/experimentMetricsLogic'
-import { modalsLogic } from 'scenes/experiments/modalsLogic'
 
 import type { CachedNewExperimentQueryResponse } from '~/queries/schema/schema-general'
 import { experimentsConfigLogic } from '~/scenes/settings/environment/experimentsConfigLogic'
 import { ConversionRateInputType, Experiment } from '~/types'
 
 import { getDefaultMetricTitle } from 'products/experiments/frontend/components/MetricsView/shared/utils'
+import { experimentMetricsLogic } from 'products/experiments/frontend/experimentMetricsLogic'
 import { isExperimentExposureFrozen, isLaunched } from 'products/experiments/frontend/experimentStatus'
 import {
     experimentsCalculateRunningTimeCreate,
@@ -24,6 +23,7 @@ import type {
     RunningTimeCalculationInputApi,
     RunningTimeTargetApi,
 } from 'products/experiments/frontend/generated/api.schemas'
+import { modalsLogic } from 'products/experiments/frontend/modalsLogic'
 import {
     getFlagVariants,
     metricResults,
