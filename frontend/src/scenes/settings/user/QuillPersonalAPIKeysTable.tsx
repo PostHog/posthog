@@ -26,10 +26,11 @@ import { dayjs } from 'lib/dayjs'
 
 import { PersonalAPIKeyType } from '~/types'
 
+import { isExpired } from '../shared/apiKeyExpiration'
 import { openDeleteKeyDialog } from '../shared/apiKeyTableUtils'
 import { QuillAPIKeyActionsMenu } from '../shared/QuillAPIKeyActionsMenu'
 import { QuillOptionalTime } from '../shared/QuillOptionalTime'
-import { isExpired, personalAPIKeysLogic } from './personalAPIKeysLogic'
+import { personalAPIKeysLogic } from './personalAPIKeysLogic'
 import {
     DELETE_KEY_DESCRIPTION,
     EXPIRY_DATE_FORMAT,

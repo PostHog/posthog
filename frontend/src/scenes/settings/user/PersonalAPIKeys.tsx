@@ -31,8 +31,9 @@ import { userLogic } from 'scenes/userLogic'
 
 import { PersonalAPIKeyType } from '~/types'
 
+import { expiresAtForOption, isExpired } from '../shared/apiKeyExpiration'
 import { APIKeyTable } from '../shared/APIKeyTable'
-import { expiresAtForOption, isExpired, personalAPIKeysLogic } from './personalAPIKeysLogic'
+import { personalAPIKeysLogic } from './personalAPIKeysLogic'
 import {
     DELETE_KEY_DESCRIPTION,
     EXPIRY_DATE_FORMAT,

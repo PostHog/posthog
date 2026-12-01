@@ -10,7 +10,6 @@ import api from 'lib/api'
 import { ApiError } from 'lib/api-error'
 import { CodeSnippet } from 'lib/components/CodeSnippet'
 import { FEATURE_FLAGS, OrganizationMembershipLevel } from 'lib/constants'
-import { dayjs } from 'lib/dayjs'
 import { clearManualError, showServerFormError } from 'lib/forms/manualFormErrors'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
@@ -35,6 +34,7 @@ import { API_KEY_SCOPE_PRESETS } from '~/lib/scopes'
 import { AvailableFeature, OrganizationBasicType, PersonalAPIKeyType, TeamBasicType, UserType } from '~/types'
 
 import type { FeatureFlagsSet } from '../../../lib/logic/featureFlagLogic'
+import { KeyExpirationOption, expiresAtForOption } from '../shared/apiKeyExpiration'
 
 export type EditingKeyFormValues = Pick<
     PersonalAPIKeyType,
@@ -43,29 +43,6 @@ export type EditingKeyFormValues = Pick<
     preset?: string
     access_type?: 'all' | 'organizations' | 'teams'
     expiration?: KeyExpirationOption
-}
-
-/** `keep` leaves an edited key's expiry as it is. The day counts start when the form is saved. */
-export type KeyExpirationOption = 'keep' | 'never' | '1' | '7' | '30' | '90' | '365'
-
-export function isExpired(expiresAt: string | null | undefined, now: dayjs.Dayjs = dayjs()): boolean {
-    return !!expiresAt && !dayjs(expiresAt).isAfter(now)
-}
-
-/** The `expires_at` to send for the chosen option, or undefined to leave it unchanged. */
-export function expiresAtForOption(
-    expiration: KeyExpirationOption | undefined,
-    now: dayjs.Dayjs = dayjs()
-): string | null | undefined {
-    switch (expiration) {
-        case undefined:
-        case 'keep':
-            return undefined
-        case 'never':
-            return null
-        default:
-            return now.add(Number(expiration), 'day').toISOString()
-    }
 }
 
 /** A picker row for a personal API key, with the scope it stands for so the search can match it. */

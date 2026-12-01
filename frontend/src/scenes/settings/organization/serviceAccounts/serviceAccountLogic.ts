@@ -34,7 +34,7 @@ import {
     scopesArrayToObject,
     withScopeLevels,
 } from 'lib/scopes'
-import { expiresAtForOption, KeyExpirationOption } from 'scenes/settings/user/personalAPIKeysLogic'
+import { expiresAtForOption, KeyExpirationOption } from 'scenes/settings/shared/apiKeyExpiration'
 import { userLogic } from 'scenes/userLogic'
 
 import {
