@@ -598,7 +598,10 @@ describe('dataNodeLogic', () => {
         }
     )
 
-    const personsCountQuery = { kind: NodeKind.HogQLQuery, query: expect.stringContaining('FROM raw_persons') }
+    const personsCountQuery = {
+        kind: NodeKind.HogQLQuery,
+        query: 'SELECT uniq(id) - uniqIf(id, is_deleted = 1) FROM raw_persons',
+    }
     const eventsCountQuery = { kind: NodeKind.EventsQuery, select: ['count(*)'] }
 
     it.each([
