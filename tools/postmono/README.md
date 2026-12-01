@@ -42,6 +42,7 @@ The caller then runs everything.
    A full-run request turns `outside_selector` and `test_cascade` into `selector_full`.
 4. **Stage.** The stage's rows remove kinds per group (`units` or a suite id) and send them to a `later` stage.
    `after_full_pass` rows apply only when the facts say a full run passed.
+   A row with `unless_shared = true` applies only when no admitted `[shared]` file outside a unit changed.
    `"*"` is every kind that no other row of the stage lists for that group.
    A target whose obligations are all removed is `deferred`.
    A target the facts skip is `skipped`, whatever its obligations, unless the stage runs everything.
@@ -49,7 +50,7 @@ The caller then runs everything.
    A suite whose only remaining kind is `selected` runs the selector's subset per variant.
    An `everything = true` stage runs every unit and every variant.
 
-`postmono check` refuses an unknown kind, group or stage, a row whose `later` is its own stage, and a row whose `later` stage would defer one of the row's kinds again, with or without a full pass.
+`postmono check` refuses an unknown kind, group or stage, a row whose `later` is its own stage, and a row whose `later` stage would defer one of the row's kinds again, with or without a full pass or a `[shared]` change.
 It also refuses a `[run_all]` path, an `[[inputs]]` path or a reach trigger that `[admit]` never admits, since rules only see admitted files.
 A path without wildcards must be admitted itself; a glob must overlap an `[admit] paths` or `runtime` glob, and excludes and `inert` are not checked for it.
 With `--root`, it also refuses an `[[inputs]]` row that names a unit with no directory.

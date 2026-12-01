@@ -3405,10 +3405,5 @@
                 }
             }
         }
-    },
-    "accepted_missing": {
-        "ready": {
-            "knowledge_writer:*": "Ready PRs run the direct dependents of an isolated unit's contract and defer the rest to the queue (postmono.toml, ready row). turbo-discover.js does the same on a product-only diff (contractCascadeIsDirect), but on a diff with a core edit it walks every hop (legacyMustRunProducts). knowledge_writer is three hops from the alerts_platform contract, so the queue runs it. Owner decision pending: keep the direct rule, or keep transitive dependents on ready diffs with a core edit."
-        }
     }
 }

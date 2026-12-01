@@ -141,10 +141,13 @@ why = "drafts run only the Django subset"
 name = "ready"
 
 [[stages.defer]]
+# turbo-discover.js takes one hop on a product-only diff (contractCascadeIsDirect) and walks every hop when
+# the diff also edits core (legacyMustRunProducts).
 groups = ["units"]
 kinds = ["transitive_dependent"]
 later = "queue"
-why = "PRs test direct dependents; the queue walks the rest"
+unless_shared = true
+why = "PRs test direct dependents, and every dependent when a shared file changed; the queue walks the rest"
 
 [[stages.defer]]
 groups = ["units", "django"]
@@ -166,6 +169,7 @@ name = "recovery"
 groups = ["units"]
 kinds = ["transitive_dependent"]
 later = "queue"
+unless_shared = true
 
 [[stages.defer]]
 groups = ["units", "django"]

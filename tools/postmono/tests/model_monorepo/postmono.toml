@@ -57,7 +57,8 @@ name = "review"
 groups = ["units"]
 kinds = ["transitive_dependent"]
 later = "gate"
-why = "reviews test direct dependents"
+unless_shared = true
+why = "reviews test direct dependents, and every dependent when a shared file changed"
 
 [[stages.defer]]
 groups = ["units", "core"]

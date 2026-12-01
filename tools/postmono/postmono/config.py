@@ -40,6 +40,7 @@ class DeferRow:
     later: str
     why: str
     fact: str | None
+    unless_shared: bool
 
 
 @dataclass(frozen=True)
@@ -48,8 +49,12 @@ class Stage:
     rows: tuple[DeferRow, ...]
     everything: bool
 
-    def rows_for(self, group: str, full_pass: bool) -> list[DeferRow]:
-        return [row for row in self.rows if group in row.groups and (row.fact is None or full_pass)]
+    def rows_for(self, group: str, full_pass: bool, shared_changed: bool) -> list[DeferRow]:
+        return [
+            row
+            for row in self.rows
+            if group in row.groups and (row.fact is None or full_pass) and not (row.unless_shared and shared_changed)
+        ]
 
     def kinds_listed(self, group: str, skip: DeferRow) -> set[str]:
         listed: set[str] = set()
@@ -59,9 +64,9 @@ class Stage:
             listed.update(kind for kind in row.kinds if kind != ALL_OTHER_KINDS)
         return listed
 
-    def row_removing(self, group: str, kind: str, full_pass: bool) -> DeferRow | None:
+    def row_removing(self, group: str, kind: str, full_pass: bool, shared_changed: bool) -> DeferRow | None:
         """The row that defers `kind` for `group` in this stage, or None when the stage keeps it."""
-        for row in self.rows_for(group, full_pass):
+        for row in self.rows_for(group, full_pass, shared_changed):
             if kind in row.kinds:
                 return row
             if ALL_OTHER_KINDS in row.kinds and kind not in self.kinds_listed(group, skip=row):
@@ -244,6 +249,9 @@ class ConfigReader:
         later = table.get("later")
         if not isinstance(later, str):
             raise ConfigError(f"{row_id} needs a later stage")
+        unless_shared = table.get("unless_shared", False)
+        if not isinstance(unless_shared, bool):
+            raise ConfigError(f"{row_id} unless_shared must be true or false")
         return DeferRow(
             id=row_id,
             stage=stage,
@@ -252,6 +260,7 @@ class ConfigReader:
             later=later,
             why=table.get("why", ""),
             fact=fact,
+            unless_shared=unless_shared,
         )
 
 
@@ -337,11 +346,12 @@ class ConfigChecker:
         for group in row.groups:
             for kind in self._row_kinds(stage, row, group):
                 for full_pass in (False, True):
-                    blocker = later.row_removing(group, kind, full_pass)
-                    if blocker is not None:
-                        raise ConfigError(
-                            f"{row.id} defers {kind} for {group} to {later.name!r}, but {blocker.id} defers it again"
-                        )
+                    for shared_changed in (False, True):
+                        blocker = later.row_removing(group, kind, full_pass, shared_changed)
+                        if blocker is not None:
+                            raise ConfigError(
+                                f"{row.id} defers {kind} for {group} to {later.name!r}, but {blocker.id} defers it again"
+                            )
 
     def _row_kinds(self, stage: Stage, row: DeferRow, group: str) -> list[str]:
         if ALL_OTHER_KINDS not in row.kinds:

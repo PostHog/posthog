@@ -50,6 +50,7 @@ class ObligationBuilder:
         self.obligations = Obligations([*inventory.ids, *self.suite_ids])
         self.admitted: list[str] = []
         self.unclaimed: list[str] = []
+        self.shared_changed = False
         self.triggered: dict[str, list[str]] = {}
 
     def build(self) -> Obligations:
@@ -131,6 +132,7 @@ class ObligationBuilder:
     def _shared(self, files: list[str]) -> None:
         if not files:
             return
+        self.shared_changed = True
         for unit in self.inventory.ids:
             self.obligations.add(unit, "outside_selector", files)
         for suite in self.config.suites:
@@ -197,11 +199,12 @@ class ObligationBuilder:
 class StageApplier:
     """Removes what the current stage defers, and records the row behind every removal."""
 
-    def __init__(self, config: Config, stage: Stage, facts: Facts, evidence: EvidenceSet) -> None:
+    def __init__(self, config: Config, stage: Stage, facts: Facts, evidence: EvidenceSet, shared_changed: bool) -> None:
         self.config = config
         self.stage = stage
         self.facts = facts
         self.evidence = evidence
+        self.shared_changed = shared_changed
         self.used_rows: dict[str, DeferRow] = {}
 
     def unit(self, unit: str, obligations: Obligations) -> dict[str, Any]:
@@ -251,6 +254,8 @@ class StageApplier:
             decision: dict[str, Any] = {"later": row.later, "why": row.why}
             if row.fact is not None:
                 decision["fact"] = row.fact
+            if row.unless_shared:
+                decision["unless_shared"] = True
             listed[row_id] = decision
         if self.stage.everything:
             listed[f"{self.stage.name}.everything"] = {"why": "the stage runs every unit and every variant"}
@@ -266,7 +271,7 @@ class StageApplier:
         kept: set[str] = set()
         rows: dict[str, DeferRow] = {}
         for kind in kinds:
-            row = self.stage.row_removing(group, kind, self.facts.full_pass)
+            row = self.stage.row_removing(group, kind, self.facts.full_pass, self.shared_changed)
             if row is None:
                 kept.add(kind)
                 continue
@@ -299,7 +304,7 @@ class Planner:
         builder = ObligationBuilder(self.config, self.inventory, self.changes, self.evidence)
         obligations = builder.build()
         started = stage.everything or bool(builder.admitted)
-        applier = StageApplier(self.config, stage, self.facts, self.evidence)
+        applier = StageApplier(self.config, stage, self.facts, self.evidence, builder.shared_changed)
         targets: dict[str, Any] = {}
         for unit in self.inventory.ids:
             targets[unit] = applier.unit(unit, obligations) if started else {"verdict": "unaffected"}
