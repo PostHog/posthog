@@ -1,6 +1,6 @@
 import json
 from collections.abc import Callable
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from functools import partial
 from itertools import count
 from types import SimpleNamespace
@@ -30,6 +30,7 @@ from products.engineering_analytics.backend.facade.contracts import (
 )
 from products.engineering_analytics.backend.logic import build_workflow_health
 from products.engineering_analytics.backend.logic._shared import _parse_date
+from products.engineering_analytics.backend.logic.queries._buckets import Granularity
 from products.engineering_analytics.backend.logic.queries._curated import CuratedGitHubSource
 from products.engineering_analytics.backend.logic.queries._workflow_filters import UNPAGED_SCAN_LIMIT
 from products.engineering_analytics.backend.logic.queries.pr_cost import query_cost_per_merge_series, query_pr_cost
@@ -262,24 +263,73 @@ class TestCostPerMergeSeries(SimpleTestCase):
         dead = by_day[datetime(2026, 6, 20, tzinfo=UTC)]
         assert (dead.estimated_cost_usd, dead.merges, dead.cost_per_merge_usd) == (None, 0, None)
 
-    def test_buckets_are_team_local_days_returned_as_utc_instants(self) -> None:
-        team_tz = ZoneInfo("America/Los_Angeles")
-        # The window crosses the Nov 1 fall-back, so the local days start at 07:00 UTC, then 08:00 UTC.
-        date_from = datetime(2026, 10, 31, tzinfo=team_tz)
-        date_to = datetime(2026, 11, 2, 12, tzinfo=team_tz)
-        cost_rows = [
-            (datetime(2026, 10, 31, tzinfo=team_tz), 120.0, 0.016, 1, 0, 0),
-            (datetime(2026, 11, 2, tzinfo=team_tz), 60.0, 0.008, 1, 0, 0),
+    _TEAM_TZ = ZoneInfo("America/Los_Angeles")
+
+    # Each case pairs the bucket value HogQL returns (a team-local datetime, or a date for a week)
+    # with the UTC bucket start the series must carry.
+    @parameterized.expand(
+        [
+            (
+                "day_across_fall_back",
+                "day",
+                datetime(2026, 10, 31, tzinfo=_TEAM_TZ),
+                datetime(2026, 11, 2, 12, tzinfo=_TEAM_TZ),
+                [
+                    (datetime(2026, 10, 31, tzinfo=_TEAM_TZ), datetime(2026, 10, 31, 7, tzinfo=UTC)),
+                    (datetime(2026, 11, 1, tzinfo=_TEAM_TZ), datetime(2026, 11, 1, 7, tzinfo=UTC)),
+                    (datetime(2026, 11, 2, tzinfo=_TEAM_TZ), datetime(2026, 11, 2, 8, tzinfo=UTC)),
+                ],
+            ),
+            (
+                "day_across_spring_forward",
+                "day",
+                datetime(2026, 3, 7, tzinfo=_TEAM_TZ),
+                datetime(2026, 3, 9, 12, tzinfo=_TEAM_TZ),
+                [
+                    (datetime(2026, 3, 7, tzinfo=_TEAM_TZ), datetime(2026, 3, 7, 8, tzinfo=UTC)),
+                    (datetime(2026, 3, 8, tzinfo=_TEAM_TZ), datetime(2026, 3, 8, 8, tzinfo=UTC)),
+                    (datetime(2026, 3, 9, tzinfo=_TEAM_TZ), datetime(2026, 3, 9, 7, tzinfo=UTC)),
+                ],
+            ),
+            (
+                "hour_across_repeated_local_hour",
+                "hour",
+                datetime(2026, 11, 1, 0, tzinfo=_TEAM_TZ),
+                datetime(2026, 11, 1, 2, 30, tzinfo=_TEAM_TZ),
+                [
+                    (datetime(2026, 11, 1, 0, tzinfo=_TEAM_TZ), datetime(2026, 11, 1, 7, tzinfo=UTC)),
+                    (datetime(2026, 11, 1, 1, tzinfo=_TEAM_TZ), datetime(2026, 11, 1, 8, tzinfo=UTC)),
+                    (datetime(2026, 11, 1, 1, fold=1, tzinfo=_TEAM_TZ), datetime(2026, 11, 1, 9, tzinfo=UTC)),
+                    (datetime(2026, 11, 1, 2, tzinfo=_TEAM_TZ), datetime(2026, 11, 1, 10, tzinfo=UTC)),
+                ],
+            ),
+            (
+                "week_across_spring_forward",
+                "week",
+                datetime(2026, 3, 2, tzinfo=_TEAM_TZ),
+                datetime(2026, 3, 10, tzinfo=_TEAM_TZ),
+                [
+                    (date(2026, 3, 2), datetime(2026, 3, 2, 8, tzinfo=UTC)),
+                    (date(2026, 3, 9), datetime(2026, 3, 9, 7, tzinfo=UTC)),
+                ],
+            ),
         ]
-        merges_rows = [(datetime(2026, 11, 1, tzinfo=team_tz), 2)]
+    )
+    def test_buckets_are_team_local_and_start_at_utc_instants(
+        self,
+        _name: str,
+        granularity: Granularity,
+        date_from: datetime,
+        date_to: datetime,
+        row_and_start: list[tuple[datetime | date, datetime]],
+    ) -> None:
+        merges_rows = [(row_bucket, 1) for row_bucket, _ in row_and_start]
         buckets = query_cost_per_merge_series(
-            curated=self._curated(cost_rows, merges_rows), date_from=date_from, date_to=date_to, granularity="day"
+            curated=self._curated([], merges_rows), date_from=date_from, date_to=date_to, granularity=granularity
         )
 
-        assert [(b.bucket_start, b.estimated_cost_usd, b.merges) for b in buckets] == [
-            (datetime(2026, 10, 31, 7, tzinfo=UTC), pytest.approx(0.016), 0),
-            (datetime(2026, 11, 1, 7, tzinfo=UTC), None, 2),
-            (datetime(2026, 11, 2, 8, tzinfo=UTC), pytest.approx(0.008), 0),
+        assert [(bucket.bucket_start, bucket.merges) for bucket in buckets] == [
+            (start, 1) for _, start in row_and_start
         ]
 
     def test_empty_when_jobs_source_unsynced(self) -> None:

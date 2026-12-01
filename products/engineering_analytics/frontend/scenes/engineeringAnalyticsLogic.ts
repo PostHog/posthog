@@ -145,9 +145,8 @@ export interface WorkflowFailureSeries {
 }
 
 export function formatBucket(bucketStart: string, granularity: WorkflowGranularity, timezone: string): string {
-    // The server cuts buckets on the team timezone's boundaries and returns each start as a UTC
-    // instant, so the label reads it in the team timezone. The browser's timezone or UTC can shift
-    // a midnight bucket to the wrong day.
+    // bucketStart is the UTC instant of a project-local boundary. Read in UTC or in the browser's
+    // timezone, a midnight bucket can land on the wrong day.
     const at = dayjs(bucketStart).tz(timezone)
     if (granularity === 'hour') {
         return at.format('MMM D, HH:mm')
