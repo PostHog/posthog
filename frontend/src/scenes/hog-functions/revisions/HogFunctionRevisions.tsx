@@ -16,6 +16,7 @@ export function HogFunctionRevisions({ id }: { id: string }): JSX.Element {
     const {
         revisions,
         revisionsCount,
+        revisionsResponse,
         revisionsResponseLoading,
         restoringVersion,
         liveVersion,
@@ -43,7 +44,11 @@ export function HogFunctionRevisions({ id }: { id: string }): JSX.Element {
                         </div>
                     ) : undefined
                 }
-                emptyState="No versions yet. One is saved each time the live destination changes."
+                emptyState={
+                    revisionsResponse
+                        ? 'No versions yet. One is saved each time the live destination changes.'
+                        : 'Could not load versions. Refresh the page to try again.'
+                }
                 columns={[
                     {
                         title: 'Version',
