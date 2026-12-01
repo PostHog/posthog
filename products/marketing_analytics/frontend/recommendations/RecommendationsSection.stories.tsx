@@ -1,8 +1,12 @@
+import { MOCK_DEFAULT_TEAM } from 'lib/api.mock'
+
 import { Meta, StoryObj } from '@storybook/react'
 import { within } from '@testing-library/dom'
-import { BindLogic } from 'kea'
+import { BindLogic, useActions } from 'kea'
+import { useEffect, useState } from 'react'
 
 import { FEATURE_FLAGS } from 'lib/constants'
+import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 import { MarketingAnalyticsFilters } from 'scenes/web-analytics/tabs/marketing-analytics/frontend/components/MarketingAnalyticsFilters/MarketingAnalyticsFilters'
 import { MARKETING_ANALYTICS_DATA_COLLECTION_NODE_ID } from 'scenes/web-analytics/tabs/marketing-analytics/frontend/logic/marketingAnalyticsTilesLogic'
@@ -11,11 +15,13 @@ import { mswDecorator } from '~/mocks/browser'
 import { Mocks } from '~/mocks/utils'
 import { dataNodeCollectionLogic } from '~/queries/nodes/DataNode/dataNodeCollectionLogic'
 import {
+    ConversionGoalFilter,
     MarketingAnalyticsRecommendation,
     MarketingAnalyticsRecommendationResolutionState,
     MarketingAnalyticsRecommendationCpa,
     MarketingAnalyticsRecommendationCpaBenchmarkSource,
     MarketingAnalyticsRecommendationsQueryResponse,
+    NodeKind,
 } from '~/queries/schema/schema-general'
 
 import IconGoogleAds from 'public/services/google-ads.png'
@@ -714,6 +720,87 @@ export const PostHogConversionGapsInModal: Story = {
             '[data-attr="marketing-recommendations-modal-data-gaps"]'
         )
         await userEvent.click(modalButton as HTMLElement)
+    },
+}
+
+const SIGNUP_GOAL = { kind: NodeKind.EventsNode as const, event: 'signup', schema_map: {}, name: 'signup' }
+
+function WithConversionGoals({ goals }: { goals: ConversionGoalFilter[] }): JSX.Element {
+    const { loadCurrentTeamSuccess } = useActions(teamLogic)
+    const [teamOverridden, setTeamOverridden] = useState(false)
+    useEffect(() => {
+        loadCurrentTeamSuccess({
+            ...MOCK_DEFAULT_TEAM,
+            marketing_analytics_config: {
+                ...MOCK_DEFAULT_TEAM.marketing_analytics_config,
+                conversion_goals: goals,
+                target_cpa_by_account: {
+                    '1234567890': { value: 45, currency: 'USD', conversionUnit: 'posthog:signups' },
+                },
+            },
+        })
+        setTeamOverridden(true)
+    }, [loadCurrentTeamSuccess, goals])
+    return teamOverridden ? (
+        <>
+            <MarketingAnalyticsFilters tabs={<></>} />
+            <RecommendationsSection />
+        </>
+    ) : (
+        <></>
+    )
+}
+
+async function openConversionSource(canvasElement: HTMLElement): Promise<ReturnType<typeof within>> {
+    await openRecommendations(canvasElement)
+    const source = canvasElement.ownerDocument.querySelector<HTMLElement>(
+        '[data-attr="marketing-recommendations-conversion-source"]'
+    )
+    await userEvent.click(source as HTMLElement)
+    return within(canvasElement.ownerDocument.body)
+}
+
+const TWO_GOALS: ConversionGoalFilter[] = [
+    { ...SIGNUP_GOAL, conversion_goal_id: 'signups', conversion_goal_name: 'Sign ups', use_in_recommendations: true },
+    { ...SIGNUP_GOAL, conversion_goal_id: 'purchases', conversion_goal_name: 'Purchases' },
+]
+
+export const ConversionSourceInModal: Story = {
+    parameters: {
+        msw: {
+            mocks: {
+                ...MOCKS,
+                get: {
+                    ...MOCKS.get,
+                    '/api/projects/:id/marketing_analytics/target_cpa_accounts/': {
+                        accounts: [
+                            {
+                                customer_id: '1234567890',
+                                name: 'Acme Ads',
+                                currency: 'USD',
+                                conversion_unit: 'posthog:signups',
+                                conversion_label: 'PostHog goals: Sign ups',
+                            },
+                        ],
+                    },
+                },
+            },
+        },
+    },
+    render: () => <WithConversionGoals goals={TWO_GOALS} />,
+    play: async ({ canvasElement }) => {
+        const page = await openConversionSource(canvasElement)
+        await userEvent.click(await page.findByText('Purchases'))
+        await page.findByText(/stop applying until you enter them again/)
+    },
+}
+
+export const ConversionSourceWithoutGoalsInModal: Story = {
+    render: () => <WithConversionGoals goals={[]} />,
+    play: async ({ canvasElement }) => {
+        const page = await openConversionSource(canvasElement)
+        await userEvent.click(await page.findByText('PostHog', { selector: 'button *' }))
+        await page.findByText('Create a conversion goal')
     },
 }
 

@@ -25,7 +25,6 @@ import { RecommendationResolutionButtons } from './RecommendationResolutionButto
 import {
     IMPACT_DIRECTION_DESCRIPTIONS,
     IMPACT_DIRECTION_LABELS,
-    conversionSourceLabel,
     impactColumnTitle,
     RECOMMENDATION_CATEGORY_LABELS,
     RECOMMENDATION_RULE_DESCRIPTIONS,
@@ -34,6 +33,7 @@ import {
     RecommendationGroup,
     RecommendationTotal,
 } from './recommendations'
+import { RecommendationsConversionSource } from './RecommendationsConversionSource'
 import { recommendationsLogic } from './recommendationsLogic'
 import { RecommendationSteps } from './RecommendationSteps'
 
@@ -200,7 +200,6 @@ export function RecommendationsModal(): JSX.Element {
         selectedGroupTotals,
         dataGaps,
         serverDataGaps,
-        conversionSource,
         disclaimer,
     } = useValues(recommendationsLogic)
     const { reportRecommendationsActionClicked, setShowResolved, selectRule, closeRecommendations } =
@@ -249,9 +248,7 @@ export function RecommendationsModal(): JSX.Element {
                 <span className="flex flex-wrap items-center gap-2">
                     <span>{`${activeRecommendations.length} for the selected sources and dates`}</span>
                     <ImpactTotals totals={totals} />
-                    {conversionSource && (
-                        <span className="text-secondary">{conversionSourceLabel(conversionSource)}</span>
-                    )}
+                    <RecommendationsConversionSource />
                     {resolvedCount > 0 && (
                         <LemonButton
                             size="xsmall"
