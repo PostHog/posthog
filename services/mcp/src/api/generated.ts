@@ -41579,7 +41579,7 @@ export namespace Schemas {
       before_first_approval_share: ScopeRepoFigure;
       /** Mean pushes after the first approval per merged PR, over PRs with an approval. */
       pushes_after_approval_per_merged_pr: ScopeRepoFigure;
-      /** Mean merge-queue gate attempts per merged PR that went through the queue. A bisection probe folds into its attempt. */
+      /** Mean merge-queue gate attempts per merged PR that went through the queue. A bisection probe counts as its own attempt. */
       merge_queue_attempts_per_merged_pr: ScopeRepoFigure;
       /** Share (0 to 1) of queue-landed merged PRs with at least one failed gate attempt. A failure caused by another PR ahead in the queue also counts, because the queue history is not in the warehouse. */
       failed_merge_queue_share: ScopeRepoFigure;
@@ -42834,6 +42834,11 @@ export namespace Schemas {
       L2Distance: 'L2Distance',
       CosineDistance: 'cosineDistance',
     } as const;
+
+    export interface DistributedTraceLink {
+      /** The distributed trace, as lowercase hex. Tracing stores at least one span of it. */
+      traceId: string;
+    }
 
     export interface DixaConversationSignalExtra {
       status: string | null;
@@ -46237,6 +46242,11 @@ export namespace Schemas {
       readonly group_type_index: number | null;
       /** How often queries used this definition in the last 30 days. Only computed when the request passes `include=query_usage`, and null when it doesn't or when the counts could not be loaded in time. */
       readonly query_usage: QueryUsage | null;
+      /**
+         * Up to three values recently seen for this event property, in sort order. Only computed on the list when the request passes `include=example_values`. Null when it doesn't, for other property types, for hidden or restricted properties, for users without access to query results, and when the values could not be loaded in time.
+         * @nullable
+         */
+      readonly example_values: readonly string[] | null;
     }
 
     export interface ErrorDetail {
@@ -64054,6 +64064,11 @@ export namespace Schemas {
     export interface HogFunctionRevisionRestoreRequest {
       /** Replace the open staged draft with this revision's config. Without it, restoring while a draft is open returns 409. */
       overwrite?: boolean;
+      /**
+         * The draft_updated_at of the staged draft this overwrite was confirmed against. If a draft exists with a different stamp (it was staged or edited since the confirmation was shown), the restore returns 409 instead of overwriting it. Omit to overwrite unconditionally.
+         * @nullable
+         */
+      expected_draft_updated_at?: string | null;
     }
 
     /**
@@ -76736,6 +76751,24 @@ export namespace Schemas {
       SyncPaused: 'sync_paused',
     } as const;
 
+    /**
+     * * `in_sync` - in_sync
+     * * `behind` - behind
+     * * `failing` - failing
+     * * `not_in_warehouse` - not_in_warehouse
+     * * `paused` - paused
+     */
+    export type ManagedWarehouseLandingStateEnum = typeof ManagedWarehouseLandingStateEnum[keyof typeof ManagedWarehouseLandingStateEnum];
+
+
+    export const ManagedWarehouseLandingStateEnum = {
+      InSync: 'in_sync',
+      Behind: 'behind',
+      Failing: 'failing',
+      NotInWarehouse: 'not_in_warehouse',
+      Paused: 'paused',
+    } as const;
+
     export interface ManagedWarehouseDatasetStatus {
       /** Warehouse dataset represented by this status.
        *
@@ -76770,6 +76803,44 @@ export namespace Schemas {
          * @nullable
          */
       last_updated_at: string | null;
+      /** Whether this dataset's data has landed in the warehouse: in_sync, behind, failing or not_in_warehouse.
+       *
+       * * `in_sync` - in_sync
+       * * `behind` - behind
+       * * `failing` - failing
+       * * `not_in_warehouse` - not_in_warehouse
+       * * `paused` - paused */
+      landing_state: ManagedWarehouseLandingStateEnum;
+      /** Number of backfill partitions whose latest run failed. */
+      failed_partitions: number;
+      /**
+         * Error from the failed partition named in current_partition, when one failed.
+         * @nullable
+         */
+      last_error: string | null;
+      /**
+         * When a backfill partition most recently completed, or null if none completed.
+         * @nullable
+         */
+      last_completed_at: string | null;
+      /**
+         * Most recent day covered by a completed daily backfill partition, or null if none completed.
+         * @nullable
+         */
+      latest_day_loaded: string | null;
+    }
+
+    export interface ManagedWarehouseLandingCounts {
+      /** Schemas whose latest import is applied to the warehouse. */
+      in_sync: number;
+      /** Schemas with an import waiting or being applied. */
+      behind: number;
+      /** Schemas whose latest warehouse workflow failed. */
+      failing: number;
+      /** Schemas never applied to the warehouse. */
+      not_in_warehouse: number;
+      /** Schemas with sync paused. */
+      paused: number;
     }
 
     export interface ManagedWarehouseSourceSummary {
@@ -76804,6 +76875,23 @@ export namespace Schemas {
          * @nullable
          */
       last_synced_at: string | null;
+      /** Rolled-up landing state across this source's schemas, worst first: failing, behind, not_in_warehouse, in_sync, paused.
+       *
+       * * `in_sync` - in_sync
+       * * `behind` - behind
+       * * `failing` - failing
+       * * `not_in_warehouse` - not_in_warehouse
+       * * `paused` - paused */
+      landing_state: ManagedWarehouseLandingStateEnum;
+      /** Number of this source's schemas in each landing state. */
+      landing_counts: ManagedWarehouseLandingCounts;
+      /**
+         * Oldest time an upstream import started waiting for the warehouse, or null if nothing is waiting.
+         * @nullable
+         */
+      pending_since: string | null;
+      /** Number of active schemas whose upstream source sync is currently failing. */
+      sync_failed_schemas: number;
     }
 
     export interface ManagedWarehouseSourcesStatus {
@@ -76840,6 +76928,26 @@ export namespace Schemas {
       sources: ManagedWarehouseSourcesStatus;
       /** When this status snapshot was generated. */
       generated_at: string;
+    }
+
+    export interface ManagedWarehouseLandingHistoryBucket {
+      /** Calendar day in the project timezone. */
+      date: string;
+      /** Copy or register workflow attempts for imported sources that completed on this day. */
+      source_succeeded: number;
+      /** Copy or register workflow attempts for imported sources that failed on this day. */
+      source_failed: number;
+      /** Events and persons backfill partitions whose latest outcome was completed on this day. A partition row is overwritten on retry, so each partition counts once, at its latest outcome. */
+      backfill_succeeded: number;
+      /** Events and persons backfill partitions whose latest outcome was failed on this day. A partition row is overwritten on retry, so each partition counts once, at its latest outcome. */
+      backfill_failed: number;
+    }
+
+    export interface ManagedWarehouseLandingHistoryResponse {
+      /** Number of days covered by the buckets. */
+      days: number;
+      /** One bucket per calendar day, oldest first, zero filled. */
+      buckets: ManagedWarehouseLandingHistoryBucket[];
     }
 
     export interface ManagedWarehouseMonitoringCoverage {
@@ -77140,6 +77248,44 @@ export namespace Schemas {
          * @nullable
          */
       last_synced_at: string | null;
+      /** Whether the latest upstream import has landed in the warehouse: in_sync, behind, failing, not_in_warehouse or paused.
+       *
+       * * `in_sync` - in_sync
+       * * `behind` - behind
+       * * `failing` - failing
+       * * `not_in_warehouse` - not_in_warehouse
+       * * `paused` - paused */
+      landing_state: ManagedWarehouseLandingStateEnum;
+      /**
+         * When an upstream import started waiting for the warehouse to apply it, or null if nothing is waiting.
+         * @nullable
+         */
+      pending_since: string | null;
+      /**
+         * When the latest copy or register workflow finished, or null if it has not.
+         * @nullable
+         */
+      workflow_finished_at: string | null;
+      /**
+         * Error from the latest copy or register workflow, only when that workflow failed.
+         * @nullable
+         */
+      workflow_error: string | null;
+      /**
+         * Status of the upstream source sync for this table.
+         * @nullable
+         */
+      sync_status: string | null;
+      /**
+         * Error from the upstream source sync, only when that sync is failing.
+         * @nullable
+         */
+      sync_error: string | null;
+      /**
+         * Rows imported by the most recent completed upstream sync, or null if none.
+         * @nullable
+         */
+      last_sync_rows: number | null;
     }
 
     export interface ManagedWarehouseSourceSchemasResponse {
@@ -83788,7 +83934,7 @@ export namespace Schemas {
       /** Billable CI minutes: each costed (self-hosted) job's elapsed time, summed. Parallel jobs add up, so this is compute time spent, not wall-clock run duration. */
       billable_minutes: number;
       /**
-         * Estimated dollar cost (sum of per-job estimates: elapsed x tier multiplier x reference rate). Null when no job was costable.
+         * Estimated dollar cost, summed over jobs. A GitHub Actions job is priced per runner minute and tier, and a Depot CI job per vCPU-second. Null when no job was costable.
          * @nullable
          */
       estimated_cost_usd: number | null;
@@ -95840,6 +95986,11 @@ export namespace Schemas {
       readonly group_type_index?: number | null;
       /** How often queries used this definition in the last 30 days. Only computed when the request passes `include=query_usage`, and null when it doesn't or when the counts could not be loaded in time. */
       readonly query_usage?: QueryUsage | null;
+      /**
+         * Up to three values recently seen for this event property, in sort order. Only computed on the list when the request passes `include=example_values`. Null when it doesn't, for other property types, for hidden or restricted properties, for users without access to query results, and when the values could not be loaded in time.
+         * @nullable
+         */
+      readonly example_values?: readonly string[] | null;
     }
 
     export interface PatchedEnvironmentMappingUpdate {
@@ -110100,7 +110251,7 @@ export namespace Schemas {
          */
       queue_seconds: number | null;
       /**
-         * Merge queue attempts where at least one workflow run failed. A failed check the queue does not require leaves the pull request in the queue, so this is an upper bound on the times the queue removed it. Null when the pull request never entered the merge queue.
+         * Merge queue attempts where a workflow run failed, or where a job failed in a run that did not succeed. A failed check the queue does not require leaves the pull request in the queue, so this is an upper bound on the times the queue removed it. Null when the pull request never entered the merge queue.
          * @nullable
          */
       kickout_count: number | null;
@@ -115491,7 +115642,7 @@ export namespace Schemas {
          */
       merge_queue_p99_first_gate_to_merge_seconds_prev: number | null;
       /**
-         * Mean distinct gate attempts (distinct gate branches, flake-bisection branches collapsed) per queue-landed merge. Null when no queue-landed merges.
+         * Mean gate attempts (distinct gate branches, each bisection probe included) per queue-landed merge. Null when no queue-landed merges.
          * @nullable
          */
       merge_queue_avg_attempts_per_merge: number | null;
@@ -115511,7 +115662,7 @@ export namespace Schemas {
          */
       merge_queue_multi_attempt_merge_share_prev: number | null;
       /**
-         * Fraction (0-1) of queue-landed merges with at least one failed gate run before merging. Derived from CI run conclusions, not the queue's own eviction records. Null when no queue-landed merges.
+         * Fraction (0-1) of queue-landed merges with at least one failed gate run before merging. Derived from CI run and job conclusions, not the queue's own eviction records. Null when no queue-landed merges.
          * @nullable
          */
       merge_queue_failed_gate_merge_share: number | null;
@@ -123403,6 +123554,12 @@ export namespace Schemas {
      */
     export type SendEmailHeaders = {[key: string]: string} | null;
 
+    /**
+     * Tags for the email your code rendered, as an object of name and value, such as `{"plan": "pro"}`: up to 10, each a name of 1 to 64 and a value of 1 to 256 letters, numbers, `_` and `-`, with the name starting with a letter or digit. Needs a JSON body. PostHog adds them as `$email_tags` to the email's sent, delivered, opened, clicked and bounced events. Break down by one with `properties.$email_tags.plan`.
+     * @nullable
+     */
+    export type SendEmailTags = {[key: string]: string} | null;
+
     export interface SendEmail {
       /** Email address of the recipient. */
       to: string;
@@ -123455,6 +123612,11 @@ export namespace Schemas {
          * @nullable
          */
       headers?: SendEmailHeaders;
+      /**
+         * Tags for the email your code rendered, as an object of name and value, such as `{"plan": "pro"}`: up to 10, each a name of 1 to 64 and a value of 1 to 256 letters, numbers, `_` and `-`, with the name starting with a letter or digit. Needs a JSON body. PostHog adds them as `$email_tags` to the email's sent, delivered, opened, clicked and bounced events. Break down by one with `properties.$email_tags.plan`.
+         * @nullable
+         */
+      tags?: SendEmailTags;
       /**
          * When to send the email, as `YYYY-MM-DDThh:mm:ss.sss` followed by a UTC offset, such as `2026-11-20T09:00:00Z` or `2026-11-20T10:00:00+01:00`. Seconds and their fraction are optional. PostHog holds the email until then, at most 7 days after the request, and rounds a finer time up to the next millisecond. A time that has passed sends the email now. Leave it out or send null to send now. Send it once: a JSON body that repeats it keeps the last value, and a form body that repeats it gets a 400. Scheduling is on only in some projects so far, and a project without it refuses a time with a 400.
          * @nullable
@@ -126543,6 +126705,16 @@ export namespace Schemas {
          * @nullable
          */
       updated_at: string | null;
+      /**
+         * When someone in this channel approved PostHog to answer in it. Only externally shared channels need approval. Null when nobody approved it.
+         * @nullable
+         */
+      approved_at: string | null;
+      /**
+         * First name of the person who approved PostHog in this channel. Null when nobody approved it or the name is unknown.
+         * @nullable
+         */
+      approved_by_name: string | null;
     }
 
     export interface SlackAppChannelSettingsList {
@@ -128279,6 +128451,15 @@ export namespace Schemas {
        * * `chatgpt` - ChatGPT
        * * `other` - Other */
       agent: TranscriptAgentEnum;
+    }
+
+    export interface StepDistributedTraceLink {
+      /** The tree node of the step: its event uuid. */
+      nodeId: string;
+      /** The distributed trace, as lowercase hex. Tracing stores at least one span of it. */
+      traceId: string;
+      /** The step's span in that trace, as lowercase hex. Null when the step sent no valid span id. */
+      spanId: string | null;
     }
 
     /**
@@ -133222,6 +133403,13 @@ export namespace Schemas {
     export interface TraceClusters {
       /** The clusters that list the trace: for each clustering job, the newest scheduled run that lists it. Manual runs are left out. Clusters come before outliers, then newest first. */
       clusters: TraceCluster[];
+    }
+
+    export interface TraceDistributedTraces {
+      /** The distributed trace the AI trace as a whole links to: its own id when Tracing stores it, else its trace event's, else the earliest step's that Tracing stores. Null when none holds spans or the viewer cannot view Tracing. */
+      trace: DistributedTraceLink | null;
+      /** One link per step whose distributed trace Tracing stores, in time order. At most 20 distinct traces are checked per AI trace: the AI trace's own, its trace event's, then its steps' by time. */
+      steps: StepDistributedTraceLink[];
     }
 
     export type TraceEvaluationResultOutcomeEnum = typeof TraceEvaluationResultOutcomeEnum[keyof typeof TraceEvaluationResultOutcomeEnum];
@@ -145347,6 +145535,13 @@ export namespace Schemas {
     created_at: string;
     };
 
+    export type AiObservabilityTracesDistributedTracesRetrieveParams = {
+    /**
+     * When the trace happened, as carried by links into it. Lets a trace older than the AI events retention load from the shared events table.
+     */
+    timestamp_hint?: string;
+    };
+
     export type AiObservabilityTracesExportsContentRetrieveParams = {
     /**
      * What the file is read for. Only a download is recorded as one.
@@ -148781,6 +148976,24 @@ export namespace Schemas {
 
     export const DataWarehouseJobStatsRetrieveDays = {
       Number1: 1,
+      Number7: 7,
+      Number30: 30,
+    } as const;
+
+    export type DataWarehouseManagedWarehouseLandingHistoryRetrieveParams = {
+    /**
+     * Number of calendar days to return, ending today in the project timezone.
+     *
+     * * `7` - 7
+     * * `30` - 30
+     */
+    days?: DataWarehouseManagedWarehouseLandingHistoryRetrieveDays;
+    };
+
+    export type DataWarehouseManagedWarehouseLandingHistoryRetrieveDays = typeof DataWarehouseManagedWarehouseLandingHistoryRetrieveDays[keyof typeof DataWarehouseManagedWarehouseLandingHistoryRetrieveDays];
+
+
+    export const DataWarehouseManagedWarehouseLandingHistoryRetrieveDays = {
       Number7: 7,
       Number30: 30,
     } as const;
@@ -156545,7 +156758,7 @@ export namespace Schemas {
      */
     group_type_index?: number;
     /**
-     * Extra data to compute for each definition. `query_usage` adds how often queries used the definition in the last 30 days. Pass values as repeated or comma-separated parameters.
+     * Extra data to compute for each definition. `query_usage` adds how often queries used the definition in the last 30 days. `example_values` adds up to three values seen recently, for event properties on the list. Pass values as repeated or comma-separated parameters.
      */
     include?: PropertyDefinitionsListIncludeItem[];
     /**
@@ -156585,6 +156798,11 @@ export namespace Schemas {
      */
     search?: string;
     /**
+     * JSON-encoded list of tag names, at most 100 names of up to 255 characters each. Keeps properties that carry any of them.
+     * @minLength 1
+     */
+    tags?: string;
+    /**
      * What property definitions to return
      *
      * * `event` - event
@@ -156605,6 +156823,7 @@ export namespace Schemas {
 
 
     export const PropertyDefinitionsListIncludeItem = {
+      ExampleValues: 'example_values',
       QueryUsage: 'query_usage',
     } as const;
 
