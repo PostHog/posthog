@@ -1469,7 +1469,7 @@ describe('EmailTrackingService', () => {
                     }
                 )
 
-                it('records the notification, counts it unchecked, and checks the next one on a new client, when Redis stops answering mid-call', async () => {
+                it('writes the suppression list without waiting, counts the stalled check unchecked, and checks again on a new client, when Redis stops answering mid-call', async () => {
                     startWithAllowedTopics(sesTopicArn)
                     const valkey = new StallingValkeyProxy({
                         host: defaultConfig.CDP_REDIS_HOST,
@@ -1491,34 +1491,67 @@ describe('EmailTrackingService', () => {
                         acquireTimeoutMillis: 30_000,
                     })
                     jest.spyOn(consumer.redis, 'useClient').mockImplementation(silentRedis.useClient)
-                    const postSend = (): Promise<void> =>
-                        postProviderEvent({
-                            eventType: 'Send',
-                            messageTag: new UUIDT().toString(),
-                            sesMessageId: new UUIDT().toString(),
-                        })
+                    const checkedTag = new UUIDT().toString()
+                    const softBounceRows = async (): Promise<unknown[]> =>
+                        (
+                            await hub.postgres.query(
+                                PostgresUse.COMMON_READ,
+                                `SELECT identifier, transient_bounce_count FROM posthog_messagesuppression WHERE team_id = $1`,
+                                [team.id],
+                                'test-read-suppression'
+                            )
+                        ).rows
+                    const processQueued = async (post: () => Promise<void>): Promise<void> => {
+                        mockProducerObserver.resetKafkaProducer()
+                        await post()
+                        await consumer.processBatch(queuedSesNotifications())
+                    }
                     const uncheckedBefore = await repeatSendsAt('unchecked')
+                    const repeatBefore = await repeatSendsAt('repeat')
                     const recordedBefore = await queuedAtStage('recorded')
 
                     try {
-                        await postSend()
-                        await consumer.processBatch(queuedSesNotifications())
+                        await processQueued(() =>
+                            postProviderEvent({
+                                eventType: 'Send',
+                                messageTag: checkedTag,
+                                sesMessageId: new UUIDT().toString(),
+                            })
+                        )
                         expect(await repeatSendsAt('unchecked')).toBe(uncheckedBefore)
 
                         valkey.stopAnswering()
                         mockProducerObserver.resetKafkaProducer()
-                        await postSend()
+                        await postProviderEvent({
+                            eventType: 'Bounce',
+                            messageTag: new UUIDT().toString(),
+                            sesMessageId: new UUIDT().toString(),
+                        })
                         const stalledBatchStarted = Date.now()
-                        await consumer.processBatch(queuedSesNotifications())
+                        const stalledBatch = consumer.processBatch(queuedSesNotifications())
+                        await waitForExpect(
+                            async () =>
+                                expect(await softBounceRows()).toEqual([
+                                    { identifier: 'user@example.com', transient_bounce_count: 1 },
+                                ]),
+                            2_000,
+                            20
+                        )
+                        expect(await repeatSendsAt('unchecked')).toBe(uncheckedBefore)
+                        await stalledBatch
                         expect(Date.now() - stalledBatchStarted).toBeLessThan(3_000)
                         expect(await queuedAtStage('recorded')).toBe(recordedBefore + 2)
                         expect(await repeatSendsAt('unchecked')).toBe(uncheckedBefore + 1)
 
                         valkey.answerNewConnections()
-                        mockProducerObserver.resetKafkaProducer()
-                        await postSend()
-                        await consumer.processBatch(queuedSesNotifications())
-                        expect(await queuedAtStage('recorded')).toBe(recordedBefore + 3)
+                        await processQueued(() =>
+                            postProviderEvent({
+                                eventType: 'Send',
+                                messageTag: checkedTag,
+                                sesMessageId: new UUIDT().toString(),
+                            })
+                        )
+                        expect(await repeatSendsAt('repeat')).toBe(repeatBefore + 1)
                         expect(await repeatSendsAt('unchecked')).toBe(uncheckedBefore + 1)
                     } finally {
                         valkey.stop()
