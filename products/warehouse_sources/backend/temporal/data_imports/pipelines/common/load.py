@@ -470,6 +470,14 @@ async def _finalize_sync_bookkeeping(
         await finalize_desc_sort_incremental_value(resource, schema, last_incremental_field_value, logger)
 
 
+async def finalize_sync_bookkeeping(*, job_id: str, schema_id: str, team_id: int, logger: FilteringBoundLogger) -> None:
+    """The bookkeeping that `run_post_load_operations` skipped when told to defer it."""
+    from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_sync import update_last_synced_at
+
+    await update_last_synced_at(job_id=job_id, schema_id=schema_id, team_id=team_id)
+    await set_initial_sync_complete(schema_id=schema_id, team_id=team_id, logger=logger)
+
+
 @recorded_phase("register_table")
 async def _register_table(
     job: ExternalDataJob,
@@ -717,6 +725,7 @@ async def run_post_load_operations(
     last_incremental_field_value: Any = None,
     resource: "Optional[SourceResponse]" = None,
     cdc_write_mode: Optional[str] = None,
+    defer_sync_bookkeeping: bool = False,
 ) -> PostLoadResult:
     """
     Orchestrator that runs all post-load operations, in order:
@@ -730,6 +739,9 @@ async def run_post_load_operations(
 
     Returns the queryable folder the table now serves from (None when there is no delta table), and
     whether the register step recorded the table size.
+
+    `defer_sync_bookkeeping` skips step 3, for a caller that runs `finalize_sync_bookkeeping` itself
+    once the whole run has landed.
     """
     if delta_table_ref is None or await delta_table_ref.get_delta_table() is None:
         # A clean run that wrote zero rows creates no delta table, so there is nothing to publish or
@@ -737,7 +749,8 @@ async def run_post_load_operations(
         # initial_sync_complete never advance, leaving the schema stuck "completed but not
         # initial-synced" on every subsequent run.
         logger.debug("No deltalake table; finalizing bookkeeping for a zero-row run")
-        await _finalize_sync_bookkeeping(job, schema, resource, last_incremental_field_value, logger)
+        if not defer_sync_bookkeeping:
+            await _finalize_sync_bookkeeping(job, schema, resource, last_incremental_field_value, logger)
         return PostLoadResult(queryable_folder=None)
 
     # Detect CDC companion writes — scd2_append writes always go to the companion _cdc resource.
@@ -755,7 +768,8 @@ async def run_post_load_operations(
         job, schema, delta_table_ref, resource_name, is_cdc_companion, logger
     )
 
-    await _finalize_sync_bookkeeping(job, schema, resource, last_incremental_field_value, logger)
+    if not defer_sync_bookkeeping:
+        await _finalize_sync_bookkeeping(job, schema, resource, last_incremental_field_value, logger)
 
     # For cdc_only mode during the initial load, skip registering the consolidated
     # DataWarehouseTable — only the _cdc companion table should be visible.

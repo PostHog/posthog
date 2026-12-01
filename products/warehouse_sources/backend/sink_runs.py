@@ -132,6 +132,10 @@ def run_sinks_for_job(*, job_id: str, team_id: int) -> list[RunSink]:
     ]
 
 
+def has_several_sinks(*, job_id: str, team_id: int) -> bool:
+    return ExternalDataSinkRun.objects.for_team(team_id, canonical=True).filter(job_id=job_id).count() > 1
+
+
 def complete_sink_run(*, job_id: str, team_id: int, sink_id: str | None) -> SinkCompletion:
     """Record that a sink loaded its last batch, and say whether the job may complete.
 

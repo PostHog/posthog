@@ -37,6 +37,7 @@ from products.warehouse_sources.backend.models.external_data_schema import (
 from products.warehouse_sources.backend.models.table import DataWarehouseTable
 from products.warehouse_sources.backend.sink_runs import (
     complete_sink_run,
+    has_several_sinks,
     save_post_load_result,
     saved_post_load_result,
 )
@@ -66,6 +67,7 @@ from products.warehouse_sources.backend.temporal.data_imports.incremental_histor
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.common.load import (
     PostLoadResult,
+    finalize_sync_bookkeeping,
     run_post_load_operations,
     supports_partial_data_loading,
 )
@@ -690,6 +692,7 @@ def _run_post_load_for_already_processed_batch(export_signal: ExportSignalMessag
             resource_name=export_signal.resource_name,
             logger=logger,
             cdc_write_mode=export_signal.cdc_write_mode,
+            defer_sync_bookkeeping=defer_sync_bookkeeping,
         )
 
         logger.debug("post_load_operations_complete_for_already_processed_batch")
@@ -697,6 +700,7 @@ def _run_post_load_for_already_processed_batch(export_signal: ExportSignalMessag
 
     if stages_history(export_signal.cdc_write_mode, export_signal.sync_type):
         _refuse_incomplete_run(export_signal)
+    defer_sync_bookkeeping = _defers_sync_bookkeeping(export_signal)
     return async_to_sync(_run)()
 
 
@@ -789,6 +793,15 @@ def _refuse_unloaded_continued_jobs(export_signal: ExportSignalMessage) -> None:
     raise IncompleteRunError()
 
 
+def _defers_sync_bookkeeping(signal: ExportSignalMessage) -> bool:
+    """Whether the warehouse's post-load leaves the sync bookkeeping to the job's completion.
+
+    With several sinks the warehouse can land first while another sink still fails the run, and a
+    sync marked done (first sync complete, last synced) would not load that sink's rows again.
+    """
+    return signal.sink_id is not None and has_several_sinks(job_id=signal.job_id, team_id=signal.team_id)
+
+
 def _mark_job_completed(export_signal: ExportSignalMessage) -> bool:
     """Complete the job of a run whose last batch landed. Returns whether the job is now Completed.
 
@@ -843,6 +856,15 @@ def _mark_job_completed(export_signal: ExportSignalMessage) -> bool:
                 )
 
     if job_completed:
+        if _defers_sync_bookkeeping(export_signal) and saved_post_load_result(
+            job_id=export_signal.job_id, team_id=export_signal.team_id
+        ):
+            async_to_sync(finalize_sync_bookkeeping)(
+                job_id=export_signal.job_id,
+                schema_id=export_signal.schema_id,
+                team_id=export_signal.team_id,
+                logger=logger,
+            )
         async_to_sync(finish_row_tracking)(export_signal.team_id, export_signal.schema_id)
         if (model.schema_snapshot or {}).get("sync_type") == ExternalDataSchema.SyncType.WEBHOOK:
             _delete_consumed_webhook_files(export_signal)
@@ -1449,6 +1471,7 @@ def _finalize_run(
             resource_name=run_signal.resource_name,
             logger=logger,
             cdc_write_mode=run_signal.cdc_write_mode,
+            defer_sync_bookkeeping=_defers_sync_bookkeeping(run_signal),
         )
 
         # Post-load can run minutes (compaction, S3 prep) — re-check before
