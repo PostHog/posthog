@@ -24,13 +24,20 @@ def subscribers_with_error_tracking_access(
     from posthog.models import Team  # noqa: PLC0415
 
     from products.access_control.backend.facade.user_access_control import UserAccessControl  # noqa: PLC0415
+    from products.authorization.backend.facade import api as authorization  # noqa: PLC0415
+    from products.authorization.backend.facade.contracts import Resource, Subject  # noqa: PLC0415
+    from products.authorization.backend.facade.enums import Action, ResourceType  # noqa: PLC0415
 
     controls = UserAccessControl.for_user_ids(user_ids=user_ids, team=Team.objects.get(id=team_id))
-    return [
-        user_id
-        for user_id, control in controls.items()
-        if control.check_access_level_for_resource("error_tracking", "viewer")
-    ]
+    resource = Resource(type=ResourceType.ERROR_TRACKING, project_id=team_id)
+    with authorization.authorization_session():
+        for control in controls.values():
+            authorization.reuse_current_rules(control)
+        return [
+            user_id
+            for user_id in controls
+            if authorization.check(resource=resource, action=Action.VIEW, subject=Subject(user_id=user_id))
+        ]
 
 
 def register() -> None:

@@ -39,6 +39,13 @@ export const Alerts: Story = {
 }
 
 export const LoadFailed: Story = {
+    decorators: [
+        (Story) => (
+            <div className="w-130">
+                <Story />
+            </div>
+        ),
+    ],
     parameters: {
         msw: { mocks: { get: { [ALERTS_ENDPOINT]: () => [500, { detail: 'Could not load alerts' }] } } },
         testOptions: { waitForSelector: 'text=Could not load Error tracking alerts.' },
