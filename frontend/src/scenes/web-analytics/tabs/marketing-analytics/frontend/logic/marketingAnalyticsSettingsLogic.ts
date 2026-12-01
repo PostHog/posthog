@@ -215,6 +215,12 @@ export interface marketingAnalyticsSettingsLogicActions {
     updateFilterTestAccounts: (filterTestAccounts: boolean) => {
         filterTestAccounts: boolean
     }
+    updateRecommendationMinCampaignConversions: (minConversions: number | null) => {
+        minConversions: number | null
+    }
+    updateRecommendationMinClicks: (minClicks: number | null) => {
+        minClicks: number | null
+    }
     updateSourceMapping: (
         tableId: string,
         fieldName: MarketingAnalyticsColumnsSchemaNames,
@@ -291,6 +297,8 @@ export const marketingAnalyticsSettingsLogic = kea<marketingAnalyticsSettingsLog
         updateFilterTestAccounts: (filterTestAccounts: boolean) => ({
             filterTestAccounts,
         }),
+        updateRecommendationMinCampaignConversions: (minConversions: number | null) => ({ minConversions }),
+        updateRecommendationMinClicks: (minClicks: number | null) => ({ minClicks }),
         updateCampaignNameMappings: (campaignNameMappings: Record<string, Record<string, string[]>>) => ({
             campaignNameMappings,
         }),
@@ -416,6 +424,14 @@ export const marketingAnalyticsSettingsLogic = kea<marketingAnalyticsSettingsLog
                     }
                     return { ...state, filter_test_accounts: filterTestAccounts }
                 },
+                updateRecommendationMinCampaignConversions: (
+                    state: MarketingAnalyticsConfig | null,
+                    { minConversions }
+                ) => ({ ...(state ?? createEmptyConfig()), recommendation_min_campaign_conversions: minConversions }),
+                updateRecommendationMinClicks: (state: MarketingAnalyticsConfig | null, { minClicks }) => ({
+                    ...(state ?? createEmptyConfig()),
+                    recommendation_min_clicks: minClicks,
+                }),
                 updateCampaignNameMappings: (state: MarketingAnalyticsConfig | null, { campaignNameMappings }) => {
                     if (!state) {
                         return { ...createEmptyConfig(), campaign_name_mappings: campaignNameMappings }
@@ -657,6 +673,9 @@ export const marketingAnalyticsSettingsLogic = kea<marketingAnalyticsSettingsLog
             updateAttributionMode: () => trackSettingsUpdated('attribution_mode'),
             // Persist only: this one is a dashboard filter, not a trip to the settings screen.
             updateFilterTestAccounts: () => updateCurrentTeam('filter_test_accounts'),
+            updateRecommendationMinCampaignConversions: () =>
+                trackSettingsUpdated('recommendation_min_campaign_conversions'),
+            updateRecommendationMinClicks: () => trackSettingsUpdated('recommendation_min_clicks'),
             updateCampaignNameMappings: () => trackSettingsUpdated('campaign_name_mappings'),
             updateCustomSourceMappings: () => trackSettingsUpdated('custom_source_mappings'),
             updateCampaignFieldPreferences: () => trackSettingsUpdated('campaign_field_preferences'),

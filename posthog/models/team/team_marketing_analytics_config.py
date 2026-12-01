@@ -308,6 +308,26 @@ class TeamMarketingAnalyticsConfig(models.Model):
         "admin",
     )
 
+    # Null keeps the recommendation engine's default, so a change to the default reaches every team that never set one.
+    recommendation_min_campaign_conversions = field_access_control(
+        models.PositiveIntegerField(
+            null=True,
+            blank=True,
+            help_text="Conversions a campaign needs before recommendations judge its cost per conversion",
+        ),
+        "project",
+        "admin",
+    )
+    recommendation_min_clicks = field_access_control(
+        models.PositiveIntegerField(
+            null=True,
+            blank=True,
+            help_text="Clicks a search term or ad group needs before recommendations judge how it performs",
+        ),
+        "project",
+        "admin",
+    )
+
     # Mangled fields incoming:
     # Because we want to validate the schema for these fields, we'll have mangled DB fields/columns
     # that are then wrapped by schema-validation getters/setters

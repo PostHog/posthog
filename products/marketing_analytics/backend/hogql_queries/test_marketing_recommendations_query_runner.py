@@ -84,6 +84,17 @@ SESSION_START_MS = 1768478400000  # 2026-01-15 12:00 UTC
 
 
 class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, BaseTest):
+    def setUp(self) -> None:
+        super().setUp()
+        # Fixtures use small counts, so only the tests of the data floors keep the defaults.
+        self._set_thresholds(1, 1)
+
+    def _set_thresholds(self, min_campaign_conversions: int | None, min_clicks: int | None) -> None:
+        config = self.team.marketing_analytics_config
+        config.recommendation_min_campaign_conversions = min_campaign_conversions
+        config.recommendation_min_clicks = min_clicks
+        config.save()
+
     def _table(self, name: str, columns: dict[str, str], csv: str) -> str:
         with TemporaryDirectory() as directory:
             path = Path(directory) / f"{name}.csv"
@@ -472,7 +483,7 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
     @parameterized.expand(
         [
             ("primary_actions_by_default", None, BOTH_SPLITS, "alpha", 100.0, "target_cpa", []),
-            ("selected_secondary_action", [SIGNUP], BOTH_SPLITS, "beta", 200.0, "account", []),
+            ("selected_secondary_action", [SIGNUP], BOTH_SPLITS, "beta", 200.0, "campaign", []),
             ("no_split_tables", [SIGNUP], (), "alpha", 100.0, "target_cpa", ["conversion_action_tables_not_synced"]),
             (
                 "only_campaign_split",
@@ -492,14 +503,14 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
                 "target_cpa",
                 [],
             ),
-            ("manager_account_action", [MANAGER_SIGNUP], BOTH_SPLITS, "beta", 200.0, "account", [], MANAGER_SIGNUP),
+            ("manager_account_action", [MANAGER_SIGNUP], BOTH_SPLITS, "beta", 200.0, "campaign", [], MANAGER_SIGNUP),
             (
                 "performance_max_terms_without_performance_max_campaigns",
                 [SIGNUP],
                 (*BOTH_SPLITS, "performance_max"),
                 "beta",
                 200.0,
-                "account",
+                "campaign",
                 [],
             ),
             (
@@ -1019,15 +1030,15 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
                 "ad_group_id": "Int64",
                 "segments_date": "Date",
                 "metrics_cost_micros": "Int64",
-                "metrics_impressions": "Int64",
+                "metrics_clicks": "Int64",
                 "metrics_conversions": "Float64",
             },
-            "ad_group_id,segments_date,metrics_cost_micros,metrics_impressions,metrics_conversions\n"
-            "11,2026-01-15,300000000,2000,0\n"
-            "12,2026-01-15,300000000,2000,20\n"
-            "13,2026-01-15,300000000,2000,0\n"
+            "ad_group_id,segments_date,metrics_cost_micros,metrics_clicks,metrics_conversions\n"
+            "11,2026-01-15,300000000,200,0\n"
+            "12,2026-01-15,300000000,200,20\n"
+            "13,2026-01-15,300000000,200,0\n"
             # Spend after the selected dates does not count.
-            "11,2026-02-05,900000000,5000,30\n",
+            "11,2026-02-05,900000000,500,30\n",
         )
         keyword_columns = {
             "ad_group_id": "Int64",
@@ -1150,7 +1161,7 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
             "94% of Google Ads visits in the selected dates came from people who were already customers (30 of 32)"
         ]
 
-    def test_marking_a_goal_as_customer_changes_the_cache_key(self) -> None:
+    def test_customer_goals_and_data_floors_change_the_cache_key(self) -> None:
         def cache_key() -> str:
             return MarketingAnalyticsRecommendationsQueryRunner(
                 query=MarketingAnalyticsRecommendationsQuery(dateRange=DateRange(date_from="2026-01-01")),
@@ -1171,8 +1182,10 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
         before = cache_key()
         self.team.marketing_analytics_config.conversion_goals = [{**goal, "counts_as_customer": True}]
         self.team.marketing_analytics_config.save()
+        with_customers = cache_key()
+        self._set_thresholds(None, None)
 
-        assert cache_key() != before
+        assert len({before, with_customers, cache_key()}) == 3
 
     def _signups(self, utm_campaign: str, count: int, utm_source: str = "google") -> None:
         for index in range(count):

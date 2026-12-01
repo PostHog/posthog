@@ -38,6 +38,7 @@ from products.marketing_analytics.backend.hogql_queries.marketing_recommendation
     recommend,
 )
 from products.marketing_analytics.backend.hogql_queries.recommendation_identity import validate_identity
+from products.marketing_analytics.backend.hogql_queries.recommendation_thresholds import RecommendationThresholds
 
 COPY = ("Product analytics for teams", "Understand your users")
 TRADEMARK = PolicyTopic(topic="TRADEMARKS_IN_AD_TEXT", type="PROHIBITED", texts=("Acme", "Acme Pro"))
@@ -81,6 +82,11 @@ def _term(
     )
 
 
+# Fixtures use small counts, so only the tests of the data floors set them.
+LOW_DATA_THRESHOLDS = RecommendationThresholds(min_campaign_conversions=1, min_clicks=0)
+FLOORS = RecommendationThresholds(min_campaign_conversions=15, min_clicks=100)
+
+
 def _inputs(
     campaigns: tuple[CampaignStats, ...] = (),
     terms: tuple[SearchTermStats, ...] = (),
@@ -88,6 +94,7 @@ def _inputs(
     term_keywords: tuple[TermKeywordStats, ...] = (),
     ranking_pages: tuple[RankingPage, ...] = (),
     keywords: tuple[Keyword, ...] = (),
+    thresholds: RecommendationThresholds = LOW_DATA_THRESHOLDS,
 ) -> RecommendationInputs:
     return RecommendationInputs(
         keywords=keywords,
@@ -100,6 +107,7 @@ def _inputs(
         currency="USD",
         days=30,
         customer_id="1234567890",
+        thresholds=thresholds,
     )
 
 
@@ -163,6 +171,15 @@ class TestMarketingRecommendations(SimpleTestCase):
                 False,
             ),
             (
+                "too_few_conversions_to_judge_its_cpa",
+                ("BUDGET_CONSTRAINED",),
+                "ELIGIBLE",
+                300.0,
+                {"target_cpa": 200.0, "cost": 1000.0, "conversions": 10.0},
+                (),
+                False,
+            ),
+            (
                 "too_few_conversions_to_judge_extra_spend",
                 ("BUDGET_CONSTRAINED",),
                 "ELIGIBLE",
@@ -203,9 +220,18 @@ class TestMarketingRecommendations(SimpleTestCase):
         expected: bool,
     ) -> None:
         campaign = _campaign(
-            status_reasons=reasons, primary_status=status, recommended_daily_budget=recommended, **overrides
+            **{
+                "cost": 2000.0,
+                "conversions": 20.0,
+                "status_reasons": reasons,
+                "primary_status": status,
+                "recommended_daily_budget": recommended,
+                **overrides,
+            }
         )
-        rules = [rec for rec in recommend(_inputs((campaign,), terms)) if rec.rule == "budget_constrained"]
+        rules = [
+            rec for rec in recommend(_inputs((campaign,), terms, thresholds=FLOORS)) if rec.rule == "budget_constrained"
+        ]
         assert bool(rules) == expected
         if expected:
             assert rules[0].action == "Raise the daily budget from $100 to $300"
@@ -425,7 +451,7 @@ class TestMarketingRecommendations(SimpleTestCase):
             _term("waste", "c1", cost=300, conversions=0),
         )
 
-        waste = next(rec for rec in recommend(_inputs(campaigns, terms)) if rec.subject == "waste")
+        waste = next(rec for rec in recommend(_inputs(campaigns, terms, thresholds=FLOORS)) if rec.subject == "waste")
 
         assert waste.rule == "spend_without_conversions"
         assert waste.cpa is not None
@@ -850,6 +876,8 @@ class TestMarketingRecommendations(SimpleTestCase):
         assert '"cheap keeper"' in steps[2].text
         assert "costly converter" not in steps[2].text and "cheap but excluded" not in steps[2].text
         assert all(step.linkText and step.linkText in step.text for step in steps if step.url)
+        floor = replace(LOW_DATA_THRESHOLDS, min_campaign_conversions=3)
+        assert not [rec for rec in recommend(replace(inputs, thresholds=floor)) if rec.rule == "review_campaign"]
 
     @parameterized.expand(
         [
@@ -952,6 +980,10 @@ class TestMarketingRecommendations(SimpleTestCase):
             "funnel analysis": (150, "gain", "estimated"),
             "cohort analysis": (300, "gain", "estimated"),
         }
+        floor = replace(LOW_DATA_THRESHOLDS, min_clicks=61)
+        assert not [
+            rec for rec in recommend(_inputs((_campaign(),), terms, thresholds=floor)) if rec.rule == "content_gap"
+        ]
 
     @parameterized.expand(
         [
@@ -1010,6 +1042,17 @@ class TestMarketingRecommendations(SimpleTestCase):
     @parameterized.expand(
         [
             ("variant_of_a_search_that_converts_cheaply", "funnel tracking tool", "Search"),
+            (
+                "variant_of_a_search_under_the_click_floor",
+                "funnel tracking tool",
+                None,
+                None,
+                None,
+                "ELIGIBLE",
+                10,
+                1000,
+                11,
+            ),
             ("adds_a_word_that_converts_only_in_another_search", "funnel tracking session", None),
             ("goes_to_the_campaign_of_the_search_it_varies", "llm tracking tool", "Replay"),
             ("one_word_never_converted", "funnel spy", None),
@@ -1061,6 +1104,7 @@ class TestMarketingRecommendations(SimpleTestCase):
         landing_status: str = "ELIGIBLE",
         landing_conversions: float = 10,
         landing_cost: float = 1000,
+        min_clicks: int = 0,
     ) -> None:
         campaigns = (
             _campaign(
@@ -1099,7 +1143,8 @@ class TestMarketingRecommendations(SimpleTestCase):
                 final_urls=("https://example.com/replay", "https://example.com/replay?id=abc", "https://example.com/"),
             ),
         )
-        inputs = replace(_inputs(campaigns, terms, organic, keywords, pages), ads=ads)
+        thresholds = replace(LOW_DATA_THRESHOLDS, min_clicks=min_clicks)
+        inputs = replace(_inputs(campaigns, terms, organic, keywords, pages, thresholds=thresholds), ads=ads)
 
         gaps = {
             rec.subject: (rec.campaign, rec.identity.customer_id, rec.identity.campaign_id)
@@ -1354,7 +1399,9 @@ class TestMarketingRecommendations(SimpleTestCase):
 
         recs = [
             rec
-            for rec in recommend(_inputs((pmax, *search), terms))
+            for rec in recommend(
+                _inputs((pmax, *search), terms, thresholds=replace(FLOORS, min_campaign_conversions=5))
+            )
             if rec.level == "campaign" and rec.identity.campaign_id == "pmax"
         ]
 
@@ -1786,7 +1833,7 @@ class TestMarketingRecommendations(SimpleTestCase):
             }
         )
 
-        rows = [rec for rec in recommend(_inputs((campaign,))) if rec.rule == "search_settings"]
+        rows = [rec for rec in recommend(_inputs((campaign,), thresholds=FLOORS)) if rec.rule == "search_settings"]
 
         assert [(rec.subject, rec.impact, rec.impactType, len(rec.steps or [])) for rec in rows] == (
             [("Search", *expected)] if expected else []
@@ -1795,39 +1842,39 @@ class TestMarketingRecommendations(SimpleTestCase):
     @parameterized.expand(
         [
             ("no_ads", (), 200.0, 0.0, {}, {}, ("Add a responsive search ad", 2)),
-            ("one_strong_ad", ("GOOD",), 200.0, 1500.0, {}, {}, ("Add a second responsive search ad", 2)),
+            ("one_strong_ad", ("GOOD",), 200.0, 150.0, {}, {}, ("Add a second responsive search ad", 2)),
             (
                 "one_weak_ad",
                 ("AVERAGE",),
                 200.0,
-                1500.0,
+                150.0,
                 {},
                 {},
                 ("Add a second responsive search ad and improve ad strength", 3),
             ),
-            ("two_weak_ads", ("POOR", "AVERAGE"), 200.0, 1500.0, {}, {}, ("Improve ad strength", 2)),
-            ("two_ads_one_strong", ("POOR", "EXCELLENT"), 200.0, 1500.0, {}, {}, None),
-            ("two_strong_ads", ("GOOD", "EXCELLENT"), 200.0, 1500.0, {}, {}, None),
-            ("two_ads_not_rated_yet", ("PENDING", "PENDING"), 200.0, 1500.0, {}, {}, None),
-            ("too_few_impressions_to_test", ("AVERAGE",), 200.0, 900.0, {}, {}, None),
-            ("no_ads_with_few_impressions", (), 200.0, 900.0, {}, {}, ("Add a responsive search ad", 2)),
-            ("under_one_percent_of_spend", (), 9.0, 1500.0, {}, {}, None),
-            ("paused_campaign", (), 200.0, 1500.0, {"primary_status": "PAUSED"}, {}, None),
-            ("not_search", (), 200.0, 1500.0, {"channel_type": "PERFORMANCE_MAX"}, {}, None),
+            ("two_weak_ads", ("POOR", "AVERAGE"), 200.0, 150.0, {}, {}, ("Improve ad strength", 2)),
+            ("two_ads_one_strong", ("POOR", "EXCELLENT"), 200.0, 150.0, {}, {}, None),
+            ("two_strong_ads", ("GOOD", "EXCELLENT"), 200.0, 150.0, {}, {}, None),
+            ("two_ads_not_rated_yet", ("PENDING", "PENDING"), 200.0, 150.0, {}, {}, None),
+            ("too_few_clicks_to_test", ("AVERAGE",), 200.0, 90.0, {}, {}, None),
+            ("no_ads_with_few_clicks", (), 200.0, 90.0, {}, {}, ("Add a responsive search ad", 2)),
+            ("under_one_percent_of_spend", (), 9.0, 150.0, {}, {}, None),
+            ("paused_campaign", (), 200.0, 150.0, {"primary_status": "PAUSED"}, {}, None),
+            ("not_search", (), 200.0, 150.0, {"channel_type": "PERFORMANCE_MAX"}, {}, None),
             (
                 "strong_ads_with_low_expected_ctr",
                 ("GOOD", "EXCELLENT"),
                 200.0,
-                1500.0,
+                150.0,
                 {},
                 {"below_average_ctr_keywords": ("crm", "crm software")},
                 ("Write headlines for its low-CTR keywords", 2),
             ),
             (
-                "low_ad_relevance_with_too_few_impressions_to_test",
+                "low_ad_relevance_with_too_few_clicks_to_test",
                 ("AVERAGE",),
                 200.0,
-                900.0,
+                90.0,
                 {},
                 {"below_average_relevance_keywords": ("free crm",)},
                 ("Match its ads to its low-relevance keywords", 2),
@@ -1836,7 +1883,7 @@ class TestMarketingRecommendations(SimpleTestCase):
                 "second_ad_and_both_ratings",
                 ("GOOD",),
                 200.0,
-                1500.0,
+                150.0,
                 {},
                 {"below_average_ctr_keywords": ("crm",), "below_average_relevance_keywords": ("free crm",)},
                 (
@@ -1849,7 +1896,7 @@ class TestMarketingRecommendations(SimpleTestCase):
                 "low_expected_ctr_under_one_percent_of_spend",
                 ("GOOD", "GOOD"),
                 9.0,
-                1500.0,
+                150.0,
                 {},
                 {"below_average_ctr_keywords": ("crm",)},
                 None,
@@ -1861,7 +1908,7 @@ class TestMarketingRecommendations(SimpleTestCase):
         _name: str,
         strengths: tuple[str, ...],
         cost: float,
-        impressions: float,
+        clicks: float,
         campaign: dict[str, object],
         ratings: dict[str, tuple[str, ...]],
         expected: tuple[str, int] | None,
@@ -1871,12 +1918,12 @@ class TestMarketingRecommendations(SimpleTestCase):
             ad_group_id="g1",
             name="Pricing",
             cost=cost,
-            impressions=impressions,
+            clicks=clicks,
             ad_strengths=strengths,
             below_average_ctr_keywords=ratings.get("below_average_ctr_keywords", ()),
             below_average_relevance_keywords=ratings.get("below_average_relevance_keywords", ()),
         )
-        inputs = replace(_inputs((_campaign(**campaign),)), ad_groups=(ad_group,))
+        inputs = replace(_inputs((_campaign(**campaign),), thresholds=FLOORS), ad_groups=(ad_group,))
 
         rows = [rec for rec in recommend(inputs) if rec.rule == "ad_copy"]
 
@@ -1910,8 +1957,15 @@ class TestMarketingRecommendations(SimpleTestCase):
                 "ad_group_target_cpa",
                 120.0,
                 1.0,
-                {"ad_group_target_cpa": 50.0, "rest_conversions": 0.0},
+                {"ad_group_target_cpa": 50.0},
                 "Its cost per Google Ads conversion is $120, 2.4x its target CPA ($50).",
+            ),
+            (
+                "campaign_under_the_floor_with_a_target",
+                120.0,
+                1.0,
+                {"ad_group_target_cpa": 50.0, "rest_conversions": 10.0},
+                None,
             ),
             ("campaign_buys_brand_searches", 220.0, 1.0, {"brand_cost": 60.0}, None),
             ("campaign_already_up_for_review", 220.0, 1.0, {"campaign_target_cpa": 10.0}, None),
@@ -1930,7 +1984,7 @@ class TestMarketingRecommendations(SimpleTestCase):
                 ad_group_id="g1",
                 name="Integrations",
                 cost=cost,
-                impressions=0,
+                clicks=0,
                 ad_strengths=("GOOD", "GOOD"),
                 google_conversions=conversions,
                 target_cpa=float(target) if target is not None else None,
@@ -1940,17 +1994,18 @@ class TestMarketingRecommendations(SimpleTestCase):
                 ad_group_id="g2",
                 name="Core",
                 cost=rest_conversions * 100,
-                impressions=0,
+                clicks=0,
                 ad_strengths=("GOOD", "GOOD"),
                 google_conversions=rest_conversions,
             ),
         )
         campaign = _campaign(
+            conversions=20.0,
             **({"primary_status": setup["primary_status"]} if "primary_status" in setup else {}),
             **({"target_cpa": setup["campaign_target_cpa"]} if "campaign_target_cpa" in setup else {}),
         )
         terms = (_term("example pricing", "c1", float(setup["brand_cost"]), 0),) if "brand_cost" in setup else ()
-        inputs = replace(_inputs((campaign,), terms), ad_groups=ad_groups)
+        inputs = replace(_inputs((campaign,), terms, thresholds=FLOORS), ad_groups=ad_groups)
 
         rows = [rec for rec in recommend(inputs) if rec.rule == "review_ad_group" and rec.subject == "Integrations"]
 

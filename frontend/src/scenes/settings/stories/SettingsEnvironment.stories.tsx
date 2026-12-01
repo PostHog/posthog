@@ -135,6 +135,32 @@ export const SettingsEnvironmentRevenueAnalytics: Story = { args: { sectionId: '
 
 export const SettingsEnvironmentRevenueAnalyticsQuill: Story = withTodayRailNav(SettingsEnvironmentRevenueAnalytics)
 
+function MarketingAnalyticsSettingsStory({
+    sectionId,
+    recommendationThresholds,
+}: StoryProps & {
+    recommendationThresholds: { min_campaign_conversions: number | null; min_clicks: number | null }
+}): JSX.Element {
+    const { loadCurrentTeamSuccess } = useActions(teamLogic)
+    const [teamOverridden, setTeamOverridden] = useState(false)
+    useEffect(() => {
+        loadCurrentTeamSuccess({
+            ...MOCK_DEFAULT_TEAM,
+            marketing_analytics_config: {
+                ...MOCK_DEFAULT_TEAM.marketing_analytics_config,
+                recommendation_min_campaign_conversions: recommendationThresholds.min_campaign_conversions,
+                recommendation_min_clicks: recommendationThresholds.min_clicks,
+                recommendation_threshold_defaults: { min_campaign_conversions: 30, min_clicks: 100 },
+            },
+        })
+        setTeamOverridden(true)
+    }, [loadCurrentTeamSuccess, recommendationThresholds])
+    return <>{teamOverridden && <SettingsStoryApp sectionId={sectionId} />}</>
+}
+
+const DEFAULT_RECOMMENDATION_THRESHOLDS = { min_campaign_conversions: null, min_clicks: null }
+const SAVED_RECOMMENDATION_THRESHOLDS = { min_campaign_conversions: 15, min_clicks: 250 }
+
 export const SettingsEnvironmentMarketingAnalytics: Story = {
     args: { sectionId: 'environment-marketing-analytics' },
     parameters: {
@@ -143,9 +169,24 @@ export const SettingsEnvironmentMarketingAnalytics: Story = {
             mocks: { post: { '/api/environments/:team_id/query/DatabaseSchemaQuery/': { tables: {}, joins: [] } } },
         },
     },
+    render: ({ sectionId }: StoryProps) => (
+        <MarketingAnalyticsSettingsStory
+            sectionId={sectionId}
+            recommendationThresholds={DEFAULT_RECOMMENDATION_THRESHOLDS}
+        />
+    ),
 }
 
-export const SettingsEnvironmentMarketingAnalyticsQuill: Story = withTodayRailNav(SettingsEnvironmentMarketingAnalytics)
+// The quill copy shows saved recommendation thresholds, so the two stories cover both states of that section.
+export const SettingsEnvironmentMarketingAnalyticsQuill: Story = {
+    ...withTodayRailNav(SettingsEnvironmentMarketingAnalytics),
+    render: ({ sectionId }: StoryProps) => (
+        <MarketingAnalyticsSettingsStory
+            sectionId={sectionId}
+            recommendationThresholds={SAVED_RECOMMENDATION_THRESHOLDS}
+        />
+    ),
+}
 
 export const SettingsEnvironmentWebAnalytics: Story = { args: { sectionId: 'environment-web-analytics' } }
 

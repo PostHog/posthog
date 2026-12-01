@@ -87,6 +87,10 @@ from products.marketing_analytics.backend.hogql_queries.marketing_recommendation
     hidden_search_spend,
     recommend,
 )
+from products.marketing_analytics.backend.hogql_queries.recommendation_thresholds import (
+    DEFAULT_RECOMMENDATION_THRESHOLDS,
+    RecommendationThresholds,
+)
 from products.marketing_analytics.backend.hogql_queries.utils import (
     convert_team_conversion_goals_to_objects,
     test_account_conditions,
@@ -270,6 +274,10 @@ class MarketingAnalyticsRecommendationsQueryRunner(
                 "filter_test_accounts": config.filter_test_accounts,
                 "test_account_filters": self.team.test_account_filters,
             }
+        payload["thresholds"] = {
+            "min_campaign_conversions": self._thresholds.min_campaign_conversions,
+            "min_clicks": self._thresholds.min_clicks,
+        }
         return payload
 
     def _is_transient_result(self, cached: GenericCachedQueryResponse) -> bool:
@@ -277,6 +285,15 @@ class MarketingAnalyticsRecommendationsQueryRunner(
         return any(
             gap.kind == MarketingAnalyticsRecommendationsDataGapKind.POSTHOG_CONVERSIONS_NOT_READY
             for gap in getattr(cached, "dataGaps", None) or []
+        )
+
+    @cached_property
+    def _thresholds(self) -> RecommendationThresholds:
+        config = self.team.marketing_analytics_config
+        return RecommendationThresholds(
+            min_campaign_conversions=config.recommendation_min_campaign_conversions
+            or DEFAULT_RECOMMENDATION_THRESHOLDS.min_campaign_conversions,
+            min_clicks=config.recommendation_min_clicks or DEFAULT_RECOMMENDATION_THRESHOLDS.min_clicks,
         )
 
     @cached_property
@@ -510,6 +527,7 @@ class MarketingAnalyticsRecommendationsQueryRunner(
                         active_keywords=active_keywords,
                         negative_keywords=negative_keywords,
                         customer_visits=self._customer_visits,
+                        thresholds=self._thresholds,
                         search_term_conversions=posthog_by_campaign is None,
                         posthog_conversions_unmatched=bool(posthog and posthog.unmatched_campaigns),
                     )
@@ -1173,7 +1191,7 @@ class MarketingAnalyticsRecommendationsQueryRunner(
             for row in self._select(
                 """
                 SELECT toString(ad_group_id), sum(toFloat(metrics_cost_micros)) / 1000000,
-                    sum(toFloat(metrics_impressions)), sum(toFloat(metrics_conversions))
+                    sum(toFloat(metrics_clicks)), sum(toFloat(metrics_conversions))
                 FROM {table}
                 WHERE toDate(segments_date) >= toDate({date_from}) AND toDate(segments_date) <= toDate({date_to})
                 GROUP BY ad_group_id
@@ -1188,7 +1206,7 @@ class MarketingAnalyticsRecommendationsQueryRunner(
                 ad_group_id=row[1],
                 name=row[2] or row[1],
                 cost=spend[row[1]][0],
-                impressions=spend[row[1]][1],
+                clicks=spend[row[1]][1],
                 google_conversions=spend[row[1]][2],
                 target_cpa=float(row[3]) / 1000000 if row[3] else None,
                 ad_strengths=strengths.get(row[1], ()),

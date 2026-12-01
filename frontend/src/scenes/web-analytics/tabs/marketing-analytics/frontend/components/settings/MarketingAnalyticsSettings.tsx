@@ -16,6 +16,7 @@ import { ConversionGoalsConfiguration } from './ConversionGoalsConfiguration'
 import { ExternalDataSourceConfiguration } from './ExternalDataSourceConfiguration'
 import { MarketingIntegrationAdvancedSettings } from './MarketingIntegrationAdvancedSettings'
 import { QuillMarketingAnalyticsSettings } from './QuillMarketingAnalyticsSettings'
+import { RecommendationThresholdsSettings } from './RecommendationThresholdsSettings'
 
 export function MarketingAnalyticsSettings({
     hideTitle = false,
@@ -48,6 +49,7 @@ export function MarketingAnalyticsSettings({
             <SceneDivider />
             <AttributionSettings />
             <SceneDivider />
+            <RecommendationThresholdsSettings />
             {!hideBaseCurrency && (
                 <>
                     <SceneDivider />

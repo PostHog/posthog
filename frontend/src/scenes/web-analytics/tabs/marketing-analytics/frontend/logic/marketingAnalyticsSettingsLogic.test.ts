@@ -135,6 +135,30 @@ describe('marketing settings project changes', () => {
         logic.unmount()
     })
 
+    it('saves each recommendation floor under its own field and sends null to restore the default', async () => {
+        const logic = marketingAnalyticsSettingsLogic()
+        logic.mount()
+        await expectLogic(logic).toFinishAllListeners()
+        await expectLogic(logic, () => {
+            logic.actions.updateRecommendationMinCampaignConversions(15)
+            logic.actions.updateRecommendationMinClicks(null)
+        })
+            .toDispatchActions([
+                teamLogic.actionCreators.updateCurrentTeam({
+                    marketing_analytics_config: { recommendation_min_campaign_conversions: 15 },
+                }),
+                teamLogic.actionCreators.updateCurrentTeam({
+                    marketing_analytics_config: { recommendation_min_clicks: null },
+                }),
+            ])
+            .toFinishAllListeners()
+        expect(posthog.capture).toHaveBeenCalledWith('marketing analytics settings updated', {
+            field: 'recommendation_min_clicks',
+            entry_point: 'project_settings',
+        })
+        logic.unmount()
+    })
+
     it('replaces prior-project goals and clears them for an unconfigured project', async () => {
         const logic = marketingAnalyticsSettingsLogic()
         logic.mount()
