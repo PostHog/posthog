@@ -8,6 +8,7 @@ from django.utils import timezone
 
 from parameterized import parameterized
 from rest_framework.test import APIRequestFactory
+from social_django.models import UserSocialAuth
 
 from posthog.models.organization import OrganizationMembership
 from posthog.models.team.extensions import get_or_create_team_extension
@@ -234,6 +235,47 @@ class TestExperimentCleanupPr(APIBaseTest):
         experiment.refresh_from_db()
         self.assertEqual(mock_create_task.call_args.kwargs["repository"], "acme/api")
         self.assertEqual(experiment.repository, "acme/api")
+
+    @parameterized.expand(
+        [
+            # (name, github_login, expected_assign_command or None)
+            ("github_login_known", "octo-dev", "gh pr edit <number> --add-assignee octo-dev"),
+            ("no_github_login", None, None),
+        ]
+    )
+    @patch("products.experiments.backend.experiment_service.report_user_action")
+    @patch("products.experiments.backend.experiment_service.tasks_facade.create_and_run_task")
+    @patch("products.tasks.backend.facade.repo_selection.team_repository_names")
+    def test_cleanup_pr_is_assigned_to_the_user_who_ended_the_experiment(
+        self,
+        _name,
+        github_login,
+        expected_assign_command,
+        mock_repository_names,
+        mock_create_task,
+        _mock_report,
+    ):
+        mock_repository_names.return_value = {"posthog/posthog": "posthog/posthog"}
+        mock_create_task.return_value = SimpleNamespace(task_id=uuid4())
+        if github_login:
+            UserSocialAuth.objects.create(
+                user=self.user, provider="github", uid="12345", extra_data={"login": github_login}
+            )
+        experiment = self._running_experiment(repository="posthog/posthog")
+
+        with self.captureOnCommitCallbacks(execute=True):
+            ExperimentService(team=self.team, user=self.user).end_experiment(
+                experiment,
+                conclusion="won",
+                open_cleanup_pr=True,
+                request=self._make_request(),
+            )
+
+        description = mock_create_task.call_args.kwargs["description"]
+        if expected_assign_command:
+            self.assertIn(expected_assign_command, description)
+        else:
+            self.assertNotIn("--add-assignee", description)
 
     @patch("products.experiments.backend.experiment_service.report_user_action")
     @patch("products.experiments.backend.experiment_service.tasks_facade.create_and_run_task")

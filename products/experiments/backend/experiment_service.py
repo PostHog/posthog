@@ -2961,7 +2961,8 @@ class ExperimentService:
                 experiment.save(update_fields=["repository"])
 
             plan = cleanup_plan(conclusion, experiment.feature_flag.variants or [])
-            title, description = build_cleanup_prompt(experiment, flag_key, plan)
+            assignee_login = self.user.get_github_login() if isinstance(self.user, User) else None
+            title, description = build_cleanup_prompt(experiment, flag_key, plan, assignee_login)
             team = experiment.team
             user_id = self.user.id
             experiment_id = experiment.id

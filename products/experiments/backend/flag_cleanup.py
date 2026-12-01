@@ -97,7 +97,9 @@ def cleanup_plan(conclusion: str, variants: list[dict]) -> CleanupPlan:
     )
 
 
-def build_cleanup_prompt(experiment: Experiment, flag_key: str, plan: CleanupPlan) -> tuple[str, str]:
+def build_cleanup_prompt(
+    experiment: Experiment, flag_key: str, plan: CleanupPlan, assignee_login: str | None = None
+) -> tuple[str, str]:
     """Return (title, description) — the task title and the agent's full instructions."""
     title = f"Clean up feature flag {flag_key} after experiment {experiment.id}"
     remove = ", ".join(f'"{k}"' for k in plan.remove_variants) or "(none)"
@@ -107,6 +109,14 @@ def build_cleanup_prompt(experiment: Experiment, flag_key: str, plan: CleanupPla
         else "- Keep the winning variant's code path (decide per site — see the note below)."
     )
     variants = ", ".join(variant_keys(experiment.feature_flag.variants or [])) or "(boolean / none)"
+    assign_lines = (
+        [
+            f'After opening the pull request, assign it to the GitHub user "{assignee_login}", who ended the experiment: `gh pr edit <number> --add-assignee {assignee_login}`.',
+            "If GitHub refuses the assignment, say so in your final note.",
+        ]
+        if assignee_login
+        else []
+    )
 
     description = "\n".join(
         [
@@ -143,6 +153,7 @@ def build_cleanup_prompt(experiment: Experiment, flag_key: str, plan: CleanupPla
             "## Output",
             f'Open a draft pull request titled "{title}". In the description, summarise what you removed and anything you left for manual review.',
             'Describe the outcome accurately: when the baseline is kept because the experiment lost or was inconclusive, say the change was rolled back. Do not describe the kept variant as having "won".',
+            *assign_lines,
         ]
     )
     return title, description
