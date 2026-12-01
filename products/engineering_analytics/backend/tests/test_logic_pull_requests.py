@@ -103,8 +103,8 @@ class TestPRLifecycleMapping(BaseTest):
             api.get_pr_lifecycle(team=self.team, pr_number=10, repo=repo)
 
     def test_passes_through_view_derived_fields(self) -> None:
-        header = _header("closed", merged_at=None, closed_at=_dt("2026-01-12T15:00:00"), is_bot=True, head_sha="")
-        with mock.patch(_RUN_QUERY, return_value=_resp([header])):
+        header = _header("closed", merged_at=None, closed_at=_dt("2026-01-12T15:00:00"), is_bot=True)
+        with mock.patch(_RUN_QUERY, side_effect=[_resp([header]), _resp([])]):
             lifecycle = api.get_pr_lifecycle(team=self.team, pr_number=10, repo="PostHog/posthog")
 
         assert lifecycle is not None
@@ -552,7 +552,7 @@ class TestPullRequestEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
         matches = api.resolve_branch(team=self.team, branch="feat/reuse", timestamp=during_old)
         assert [m.number for m in matches] == [70, 71]
 
-    def test_pr_runs_span_all_commits(self) -> None:
+    def test_pr_runs_and_lifecycle_span_all_commits(self) -> None:
         self._create_table(
             "github_pull_requests",
             PULL_REQUESTS_COLUMNS,
@@ -584,6 +584,13 @@ class TestPullRequestEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
         runs = api.list_pr_runs(team=self.team, pr_number=70, repo="PostHog/posthog")
         assert {r.id: r.is_merge_queue for r in runs} == {9300: False, 9301: False, 9303: True}
         assert {r.head_sha for r in runs} == {"shaA", "shaB", "shaQ"}
+        lifecycle = api.get_pr_lifecycle(team=self.team, pr_number=70, repo="PostHog/posthog")
+        assert lifecycle is not None
+        assert {(e.kind, e.run_id) for e in lifecycle.events if e.run_id is not None} == {
+            (kind, run_id)
+            for kind in (PRLifecycleEventKind.CI_STARTED, PRLifecycleEventKind.CI_FINISHED)
+            for run_id in (9300, 9301, 9303)
+        }
 
     def test_pull_request_list_rollup_partitions_runs_without_a_verdict(self) -> None:
         self._create_table(

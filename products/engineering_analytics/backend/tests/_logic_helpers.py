@@ -139,7 +139,6 @@ def _header(
     merged_at: datetime | None,
     closed_at: datetime | None = None,
     is_bot: bool = False,
-    head_sha: str = "sha10",
 ) -> tuple:
     # Mirrors the SELECT column order in query_pr_lifecycle's header query.
     return (
@@ -156,7 +155,6 @@ def _header(
         is_bot,
         "PostHog",
         "posthog",
-        head_sha,
     )
 
 

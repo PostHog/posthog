@@ -22,7 +22,7 @@ _HEADER = pr_header_query(
         id, number, title, state, is_draft,
         created_at, merged_at, closed_at,
         author_handle, author_avatar_url, is_bot,
-        repo_owner, repo_name, head_sha
+        repo_owner, repo_name
     """
 )
 
@@ -30,7 +30,7 @@ _HEADER = pr_header_query(
 _RUNS = f"""
     SELECT id, workflow_name, status, conclusion, run_started_at, updated_at, ci_engine
     FROM __RUNS_SOURCE__ AS r
-    WHERE head_sha = {{head_sha}}
+    WHERE pr_number = {{pr_number}} AND repo_owner = {{repo_owner}} AND repo_name = {{repo_name}}
     ORDER BY run_started_at DESC
     LIMIT {UNPAGED_SCAN_LIMIT}
 """
@@ -81,7 +81,6 @@ def query_pr_lifecycle(
         is_bot,
         owner,
         name,
-        head_sha,
     ) = header.results[0]
 
     pull_request = PullRequest(
@@ -131,34 +130,29 @@ def query_pr_lifecycle(
             if kind is not None:
                 add(kind, at, detail=actor_login or None)
 
-    runs = (
-        curated.run(
-            _RUNS.replace("__RUNS_SOURCE__", curated.run_source(live=True)),
-            query_type="engineering_analytics.pr_lifecycle.runs",
-            placeholders={"head_sha": ast.Constant(value=head_sha)},
-        )
-        if head_sha
-        else None
+    runs = curated.run(
+        curated.scoped_to_pr_history(_RUNS.replace("__RUNS_SOURCE__", curated.run_source(live=True, scoped=True))),
+        query_type="engineering_analytics.pr_lifecycle.runs",
+        placeholders={**placeholders, "pr_numbers": ast.Constant(value=[pr_number])},
     )
-    if runs is not None:
-        for run_id, workflow_name, status, conclusion, run_started_at, updated_at, ci_engine in reversed(runs.results):
-            run_id = int(run_id) if run_id is not None else None
+    for run_id, workflow_name, status, conclusion, run_started_at, updated_at, ci_engine in reversed(runs.results):
+        run_id = int(run_id) if run_id is not None else None
+        add(
+            PRLifecycleEventKind.CI_STARTED,
+            run_started_at,
+            detail=workflow_name,
+            run_id=run_id,
+            ci_engine=CIEngine(ci_engine),
+        )
+        if status == "completed":
+            detail = f"{workflow_name}: {conclusion}" if conclusion else workflow_name
             add(
-                PRLifecycleEventKind.CI_STARTED,
-                run_started_at,
-                detail=workflow_name,
+                PRLifecycleEventKind.CI_FINISHED,
+                updated_at,
+                detail=detail,
                 run_id=run_id,
                 ci_engine=CIEngine(ci_engine),
             )
-            if status == "completed":
-                detail = f"{workflow_name}: {conclusion}" if conclusion else workflow_name
-                add(
-                    PRLifecycleEventKind.CI_FINISHED,
-                    updated_at,
-                    detail=detail,
-                    run_id=run_id,
-                    ci_engine=CIEngine(ci_engine),
-                )
 
     if merged_at is not None:
         add(PRLifecycleEventKind.MERGED, merged_at)
