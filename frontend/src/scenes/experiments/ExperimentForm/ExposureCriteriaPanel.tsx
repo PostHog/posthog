@@ -32,6 +32,7 @@ import {
     resolveFilterTestAccounts,
     resolvedExposureEvent,
 } from 'products/experiments/frontend/exposureContract'
+import { exposureConfigToSeries, seriesToExposureConfig } from 'products/experiments/frontend/utils'
 import { WarehouseNativeExposureFields } from 'products/experiments/frontend/warehouseNative/WarehouseNativeExposureFields'
 import {
     EMPTY_WAREHOUSE_NATIVE_BINDING,
@@ -39,8 +40,6 @@ import {
     getExposureSourceBlockedReasons,
     getWarehouseNativeExposure,
 } from 'products/experiments/frontend/warehouseNative/warehouseNativeSources'
-
-import { exposureConfigToSeries, seriesToExposureConfig } from '../utils'
 
 const DEFAULT_EXPOSURE_CONFIG: ExperimentEventExposureConfig = {
     kind: NodeKind.ExperimentEventExposureConfig,

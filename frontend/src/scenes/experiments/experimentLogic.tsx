@@ -127,15 +127,6 @@ import { holdoutsLogic } from 'products/experiments/frontend/scenes/holdoutsLogi
 import { SharedMetric } from 'products/experiments/frontend/scenes/sharedMetricLogic'
 import { sharedMetricsLogic } from 'products/experiments/frontend/scenes/sharedMetricsLogic'
 import {
-    alignMetricsWithExposure,
-    getWarehouseNativeExposure,
-} from 'products/experiments/frontend/warehouseNative/warehouseNativeSources'
-
-import type { ExperimentMetricUnion } from '../../queries/schema/schema-general'
-import type { ExperimentHoldoutType, ExperimentIdType } from '../../types'
-import { experimentMetricsLogic, resultsQueryToLoaded } from './experimentMetricsLogic'
-import { modalsLogic } from './modalsLogic'
-import {
     type ExperimentSavedMetric,
     type ExperimentUpdatePayload,
     type ExperimentUpdateRequest,
@@ -147,7 +138,16 @@ import {
     toConcurrencyPayload,
     toFlagVariantsInput,
     withoutProjectedFlagConfig,
-} from './utils'
+} from 'products/experiments/frontend/utils'
+import {
+    alignMetricsWithExposure,
+    getWarehouseNativeExposure,
+} from 'products/experiments/frontend/warehouseNative/warehouseNativeSources'
+
+import type { ExperimentMetricUnion } from '../../queries/schema/schema-general'
+import type { ExperimentHoldoutType, ExperimentIdType } from '../../types'
+import { experimentMetricsLogic, resultsQueryToLoaded } from './experimentMetricsLogic'
+import { modalsLogic } from './modalsLogic'
 
 export const FORM_MODES = {
     create: 'create',
