@@ -514,7 +514,11 @@ SCAN_RESULT: dict[str, Any] = {
                     "id": "d1",
                     "users": [_user("b@example.com")],
                     "datasourceUsages": [{"datasourceInstanceId": "s1"}, {"datasourceInstanceId": "s-missing"}],
-                    "misconfiguredDatasourceUsages": [{"datasourceInstanceId": "s2"}],
+                    "misconfiguredDatasourceUsages": [
+                        {"datasourceInstanceId": "s2"},
+                        {"datasourceInstanceId": "s3"},
+                        {"datasourceInstanceId": "s4"},
+                    ],
                 },
                 {"id": "d2"},
             ],
@@ -535,7 +539,13 @@ SCAN_RESULT: dict[str, Any] = {
             "datasourceId": "s2",
             "datasourceType": "Web",
             "connectionDetails": {"url": "https://fake-user:fake-pass@api.example.com:8443/odata?token=fake-token#top"},
-        }
+        },
+        {
+            "datasourceId": "s3",
+            "datasourceType": "Extension",
+            "connectionDetails": {"path": "https://api.example.com/feed?api_key=fake-key"},
+        },
+        {"datasourceId": "s4", "datasourceType": "File", "connectionDetails": {"path": "c:\\reports\\sales.xlsx"}},
     ],
 }
 
@@ -586,6 +596,24 @@ class TestScanEndpoints:
                 "datasourceType": "Web",
                 "connectionDetails": {"url": "https://api.example.com:8443/odata"},
                 "datasourceInstanceId": "s2",
+                "is_misconfigured": True,
+                "dataset_id": "d1",
+                "workspace_id": "w1",
+            },
+            {
+                "datasourceId": "s3",
+                "datasourceType": "Extension",
+                "connectionDetails": {"path": "https://api.example.com/feed"},
+                "datasourceInstanceId": "s3",
+                "is_misconfigured": True,
+                "dataset_id": "d1",
+                "workspace_id": "w1",
+            },
+            {
+                "datasourceId": "s4",
+                "datasourceType": "File",
+                "connectionDetails": {"path": "c:\\reports\\sales.xlsx"},
+                "datasourceInstanceId": "s4",
                 "is_misconfigured": True,
                 "dataset_id": "d1",
                 "workspace_id": "w1",

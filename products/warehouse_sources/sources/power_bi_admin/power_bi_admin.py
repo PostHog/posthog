@@ -349,15 +349,27 @@ def _report_user_rows(result: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
+def _strip_url(value: str) -> str:
+    url = urllib.parse.urlsplit(value)
+    host = url.hostname or ""
+    netloc = f"{host}:{url.port}" if url.port else host
+    return urllib.parse.urlunsplit((url.scheme, netloc, url.path, "", ""))
+
+
 def _without_credentials(instance: dict[str, Any]) -> dict[str, Any]:
     # A DirectQuery connection string and a web data source URL can hold a password or a token.
     row = {key: value for key, value in instance.items() if key != "connectionString"}
     details = row.get("connectionDetails")
-    if isinstance(details, dict) and isinstance(details.get("url"), str):
-        url = urllib.parse.urlsplit(details["url"])
-        host = url.hostname or ""
-        netloc = f"{host}:{url.port}" if url.port else host
-        row["connectionDetails"] = {**details, "url": urllib.parse.urlunsplit((url.scheme, netloc, url.path, "", ""))}
+    if not isinstance(details, dict):
+        return row
+    details = dict(details)
+    if isinstance(details.get("url"), str):
+        details["url"] = _strip_url(details["url"])
+    # Extension data sources can put a URL in `path`; a file system path stays as it is.
+    path = details.get("path")
+    if isinstance(path, str) and urllib.parse.urlsplit(path).scheme in ("http", "https"):
+        details["path"] = _strip_url(path)
+    row["connectionDetails"] = details
     return row
 
 
