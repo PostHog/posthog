@@ -1,6 +1,6 @@
 import { BindLogic, useActions, useValues } from 'kea'
-import { router } from 'kea-router'
-import { useCallback, useMemo, useRef, useState } from 'react'
+import { combineUrl, router } from 'kea-router'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { Button, Spinner } from '@posthog/quill'
 import { ChartThemeProvider } from '@posthog/quill-charts'
@@ -10,6 +10,7 @@ import { FlaggedFeature } from 'lib/components/FlaggedFeature'
 import { NotFound } from 'lib/components/NotFound'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { copyToClipboard } from 'lib/utils/copyToClipboard'
 import { sampleDataStateLogic } from 'scenes/insights/EmptyStates/sampleDataStateLogic'
 import { organizationLogic } from 'scenes/organizationLogic'
 import { SceneExport } from 'scenes/sceneTypes'
@@ -24,6 +25,7 @@ import { SaveConflictDialog } from '../dashboard/saved/SaveConflictDialog'
 import { savedDashboardLogic } from '../dashboard/saved/savedDashboardLogic'
 import { SaveStatus } from '../dashboard/saved/SaveStatus'
 import { ANALYTICS_FILTER_TYPES } from '../filters/analytics/analyticsFilterTypes'
+import { BREAKDOWN_FILTER_TYPE } from '../filters/breakdown/breakdownFilterSpec'
 import { useDashboardFilters } from '../filters/useDashboardFilters'
 import { runSampleQuery } from '../fixtures/runSampleQuery'
 import { ImportDashboardDialog } from '../import/ImportDashboardDialog'
@@ -66,6 +68,64 @@ export function DashboardScene({ uid }: DashboardSceneLogicProps): JSX.Element {
                 </BindLogic>
             </FlaggedFeature>
         </FlaggedFeature>
+    )
+}
+
+const REAL_QUERY_FILTER_TYPES = ANALYTICS_FILTER_TYPES.filter((type) => type.type !== BREAKDOWN_FILTER_TYPE)
+
+/**
+ * Adds "Copy link" to each tile and section, and scrolls to the tile a link names. The link carries the tab, which
+ * `dashboardSceneLogic` already opens from the URL.
+ */
+function useTileLinks(
+    shownTabId: string | null,
+    loaded: boolean
+): (actions: MenuAction[], tile: { id: string }) => MenuAction[] {
+    const { searchParams } = useValues(router)
+    const linkedTileId = typeof searchParams.tile === 'string' ? searchParams.tile : null
+    const shownTabRef = useRef(shownTabId)
+    shownTabRef.current = shownTabId
+
+    useEffect(() => {
+        if (!linkedTileId || !loaded) {
+            return
+        }
+        // The tab renders after the board loads, so the tile is looked for over the next frames. Opening its tab again
+        // looks again.
+        let frame = 0
+        let tries = 0
+        const find = (): void => {
+            const element = document.querySelector<HTMLElement>(`[data-dv2-tile="${CSS.escape(linkedTileId)}"]`)
+            if (element) {
+                element.scrollIntoView({ block: 'center' })
+            } else if (++tries < 300) {
+                frame = requestAnimationFrame(find)
+            }
+        }
+        frame = requestAnimationFrame(find)
+        return () => cancelAnimationFrame(frame)
+    }, [linkedTileId, loaded, shownTabId])
+
+    // Stable, so adding the action does not re-render every tile on each edit.
+    return useCallback(
+        (actions, tile) => [
+            ...actions,
+            {
+                key: 'copy-link',
+                label: 'Copy link',
+                dataAttr: 'dashboard-v2-tile-copy-link',
+                disabledReason: null,
+                group: 'view',
+                onSelect: () => {
+                    const { url } = combineUrl(router.values.location.pathname, {
+                        tab: shownTabRef.current ?? undefined,
+                        tile: tile.id,
+                    })
+                    void copyToClipboard(window.location.origin + url, 'link to tile')
+                },
+            },
+        ],
+        []
     )
 }
 
@@ -117,10 +177,10 @@ function DashboardV2(): JSX.Element {
             KITCHEN_SINK_CUSTOM_PANEL,
         ]
     }, [runsRealQueries, currentTeamId, sampleData])
-    // TODO(2026-11-25): Offer filters with real queries once the query batch request carries them; until then only the
-    // sample runner applies them, so a filter bar there would narrow nothing.
+    // TODO(2026-11-30): Offer the breakdown filter with real queries once the query batch request carries it.
+    // The batch carries property filters only, so a breakdown there would split nothing.
     const { filters, timeRange } = useDashboardFilters({
-        types: runsRealQueries ? undefined : ANALYTICS_FILTER_TYPES,
+        types: runsRealQueries ? REAL_QUERY_FILTER_TYPES : ANALYTICS_FILTER_TYPES,
         time: { timezone },
     })
     const dashboardActions = useCallback(
@@ -140,6 +200,7 @@ function DashboardV2(): JSX.Element {
         ],
         [disabledReasonFor, runsRealQueries]
     )
+    const tileActions = useTileLinks(shownTabId, !!dashboard)
     if (!dashboard) {
         return unavailable ? (
             <DashboardUnavailable
@@ -176,6 +237,7 @@ function DashboardV2(): JSX.Element {
                 disabledReasonFor={disabledReasonFor}
                 onEdit={applyDashboardEdit}
                 onActiveTabChange={setActiveTab}
+                tileActions={tileActions}
                 history={{ canUndo, canRedo, onUndo: undo, onRedo: redo }}
                 dashboardActions={dashboardActions}
                 refresh={{}}

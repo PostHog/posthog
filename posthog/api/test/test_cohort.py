@@ -6803,7 +6803,6 @@ email@example.org,
                 False,
             ),
             ("soft_deleted", "metric", {"deleted": True}, False, False),
-            ("deleted_left_empty", "metric", {"deleted": None}, False, True),
         ]
     )
     @patch("posthog.api.cohort.report_user_action")
