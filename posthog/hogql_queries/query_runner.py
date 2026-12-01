@@ -150,6 +150,7 @@ from posthog.hogql.database.database import (
     readable_product_resources,
     record_read_scopes,
 )
+from posthog.hogql.errors import TableAccessDeniedError
 from posthog.hogql.modifiers import create_default_modifiers_for_user
 from posthog.hogql.printer import prepare_and_print_ast, to_printed_hogql
 from posthog.hogql.query import create_default_modifiers_for_team
@@ -2127,6 +2128,7 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
     raw_cached_results_bytes: Optional[bytes] = None
     # What the run that filled the cache reported about itself, read back with the entry for its cache-hit event.
     _cached_computed_run: Optional[dict[str, Any]] = None
+    _cached_read_denied_scopes: frozenset[str] = frozenset()
     # Set by plan_cache_key, so the next run reuses the key instead of building it again.
     planned_cache_key: Optional[str] = None
     cache_key_ignored_fields: ClassVar[tuple[CacheKeyIgnoredField, ...]] = ()
@@ -2452,6 +2454,7 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
         cached_response_candidate: Optional[dict]
         self.raw_cached_results_bytes = None
         self._cached_computed_run = None
+        self._cached_read_denied_scopes = frozenset()
         raw_results: Optional[bytes] = None
         # The breaker record is only needed here to gate async dispatch; blocking execution is
         # gated once, inside _execute_and_cache_blocking.
@@ -2499,6 +2502,7 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
             read_scopes = self._legacy_cache_entry_read_scopes() if legacy_entry else stored_scopes
             if read_scopes and self._denies_cached_read_scopes(read_scopes):
                 # Recomputing raises the access error a fresh run of this query gets.
+                self._cached_read_denied_scopes = self._denied_cached_read_scopes(read_scopes)
                 cached_response = CacheMissResponse(cache_key=cache_manager.cache_key)
             else:
                 # When rolling out schema changes, cached responses may not match the new schema.
@@ -3068,6 +3072,13 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
             if error is not None:
                 QUERY_SINGLE_FLIGHT_COUNTER.labels(action="follower_failed_with_leader").inc()
                 raise error
+        if wait.outcome == "done" and self._cached_read_denied_scopes:
+            # The leader's entry exists but this follower may not read what it was computed from.
+            QUERY_SINGLE_FLIGHT_COUNTER.labels(action="follower_denied_cached_read").inc()
+            denied = self._cached_read_denied_scopes
+            raise TableAccessDeniedError(
+                min(name for name, scope in access_controlled_posthog_tables().items() if scope in denied)
+            )
         # The leader failed in a way that cannot be shared, died, held its lock past the limit, or its entry is gone.
         QUERY_SINGLE_FLIGHT_COUNTER.labels(action=f"follower_unresolved_{wait.outcome}").inc()
         raise QueryRanConcurrently()
@@ -3834,10 +3845,12 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
 
     def _denies_cached_read_scopes(self, read_scopes: Collection[str]) -> bool:
         """True when this run's principal may not read a `posthog.*` table the cached result was computed from."""
+        return bool(self._denied_cached_read_scopes(read_scopes))
+
+    def _denied_cached_read_scopes(self, read_scopes: Collection[str]) -> frozenset[str]:
         # `user` is typed Optional[User] but shared renders and service tokens pass other principals at runtime.
         user = cast("Optional[User | SyntheticUser | SharedLinkUser]", self.user)
-        denied = denied_posthog_table_scopes(self.team, user, self.user_access_control)
-        return not denied.isdisjoint(read_scopes)
+        return frozenset(denied_posthog_table_scopes(self.team, user, self.user_access_control) & set(read_scopes))
 
     def _read_cache_entry_freshness(self, record: Any) -> None:
         """Restores the decision that `_cache_entry_with_freshness` stored, before the response is parsed."""
