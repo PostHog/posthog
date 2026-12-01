@@ -103,8 +103,6 @@ class Location:
 # follows `packages:`, and every package it misses would pass the gate unscanned.
 def pnpm_packages(lockfile: str) -> set[Package]:
     packages: set[Package] = set()
-    if not lockfile:
-        return packages
     # pnpm installs the packages of every document: a boot document with pnpm itself and any
     # config dependencies can precede the dependency graph.
     for document in yaml.load_all(lockfile, Loader=YAML_LOADER):

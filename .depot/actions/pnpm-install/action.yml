@@ -79,7 +79,7 @@ runs:
               key: ${{ inputs.store-key-prefix }}-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
               restore-keys: ${{ inputs.store-key-prefix }}-${{ runner.os }}-
 
-        # pnpm 11 checks the lockfile against the supply-chain policies in pnpm-workspace.yaml
+        # pnpm checks the lockfile against the supply-chain policies in pnpm-workspace.yaml
         # on every install, and the check fetches registry metadata even when the store is warm.
         # pnpm records a passed check in lockfile-verified.jsonl, keyed by lockfile path, content
         # and policy, and skips the check when the record matches. No restore-keys: a record for

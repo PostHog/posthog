@@ -21,6 +21,7 @@ from change_prover import (
 )
 from change_prover.core.issuer import InvalidIssuerManifest
 from change_prover.core.policy import RENOVATE_BOT_USER_ID, SDK_UPGRADER_BOT_USER_ID, ChangedFile, Refused
+from test_lockfile_yaml import BOOT
 from test_python_sdk import NEW, OLD, FakePyPI, tree
 
 REPOSITORY = "PostHog/posthog"
@@ -94,13 +95,6 @@ def catalog_trees(head_catalog: str = "^1.3.1", head_version: str = "1.3.1") -> 
         "pnpm-lock.yaml": lockfile("left-pad", "catalog:", head_version, catalog=head_catalog),
     }
     return {WORKFLOW_SHA: {**base, ISSUER: ISSUER_TEXT, ".nvmrc": b"24\n"}, MERGE_BASE: base, HEAD: head}
-
-
-BOOT = (
-    b"---\nlockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    configDependencies: {}\n"
-    b"    packageManagerDependencies:\n      pnpm:\n        specifier: 12.23.0\n        version: 12.23.0\n\n"
-    b"packages:\n\n  pnpm@12.23.0:\n    resolution: {integrity: sha512-p}\n\nsnapshots:\n\n  pnpm@12.23.0: {}\n---\n"
-)
 
 
 def booted(update: dict, head_boot: bytes = BOOT) -> dict:
