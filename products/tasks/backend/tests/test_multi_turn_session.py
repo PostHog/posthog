@@ -2180,6 +2180,21 @@ class TestCreateTaskAndTriggerForwardsContext:
         assert public_state["disable_skills"] is True
 
     @pytest.mark.asyncio
+    async def test_checkout_free_read_grant_is_persisted_at_task_creation(self) -> None:
+        team, user = await sync_to_async(self._setup_team_and_user)()
+        context = CustomPromptSandboxContext(
+            team_id=team.id,
+            user_id=user.id,
+            github_access=GithubAccess.READ,
+            github_read_repositories=("example/repo",),
+        )
+        with patch("products.tasks.backend.temporal.client.execute_task_processing_workflow"):
+            run = await agents_facade.create_task_and_trigger("prompt", context, profile=USER)
+        saved = await sync_to_async(TaskRun.objects.get)(id=run.run_id)
+        assert saved.state["github_read_access"] is True
+        assert saved.state["github_access_repositories"] == ["example/repo"]
+
+    @pytest.mark.asyncio
     async def test_a_run_without_github_attaches_no_github_credential(self) -> None:
         team, user = await sync_to_async(self._setup_team_and_user)()
         context = CustomPromptSandboxContext(team_id=team.id, user_id=user.id, github_access=GithubAccess.NONE)
