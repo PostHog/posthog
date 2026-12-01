@@ -98,6 +98,28 @@ end
 return next_team
 """
 
+# Drops a token whose take raised, so a reply that arrived after the client timed out does not hold
+# it until its lease ends. A member is a fresh uuid, so one that is present is always that take's.
+_DROP_SCRIPT = """
+local inflight, counts, wanting = KEYS[1], KEYS[2], KEYS[3]
+if redis.call('ZREM', inflight, ARGV[1]) ~= 1 then
+    return false
+end
+if redis.call('HINCRBY', counts, ARGV[2], -1) <= 0 then
+    redis.call('HDEL', counts, ARGV[2])
+end
+local clock = redis.call('TIME')
+local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
+local next_team, fewest = false, nil
+for _, team in ipairs(redis.call('ZRANGEBYSCORE', wanting, '(' .. now, '+inf')) do
+    local held = tonumber(redis.call('HGET', counts, team) or '0')
+    if fewest == nil or held < fewest then
+        next_team, fewest = team, held
+    end
+end
+return next_team
+"""
+
 
 @frozen
 class FairSharePool:
@@ -136,20 +158,24 @@ class PoolToken:
 def take_token(pool: FairSharePool, team_id: int) -> PoolToken | None:
     """One attempt at a token. None when the pool is full or a waiting team holds fewer tokens."""
     member = f"{team_id}|{uuid4().hex}"
-    held_until = int(
-        _client().eval(
-            _TAKE_SCRIPT,
-            3,
-            pool.inflight_key,
-            pool.teams_key,
-            pool.wanting_key,
-            pool.limit,
-            int(pool.lease_seconds * 1000),
-            member,
-            team_id,
-            int(pool.wanting_seconds * 1000),
+    try:
+        held_until = int(
+            _client().eval(
+                _TAKE_SCRIPT,
+                3,
+                pool.inflight_key,
+                pool.teams_key,
+                pool.wanting_key,
+                pool.limit,
+                int(pool.lease_seconds * 1000),
+                member,
+                team_id,
+                int(pool.wanting_seconds * 1000),
+            )
         )
-    )
+    except Exception:
+        _drop(pool, member, team_id)
+        raise
     return PoolToken(team_id=team_id, member=member, held_until=held_until) if held_until else None
 
 
@@ -168,6 +194,18 @@ def release_token(pool: FairSharePool, token: PoolToken) -> None:
         )
     except Exception:
         logger.exception("alerts_platform.pool_token_release_failed", team_id=token.team_id)
+        return
+    if next_team is not None:
+        _wake(pool, int(next_team))
+
+
+def _drop(pool: FairSharePool, member: str, team_id: int) -> None:
+    try:
+        next_team = _client().eval(
+            _DROP_SCRIPT, 3, pool.inflight_key, pool.teams_key, pool.wanting_key, member, team_id
+        )
+    except Exception:
+        logger.exception("alerts_platform.pool_token_drop_failed", team_id=team_id)
         return
     if next_team is not None:
         _wake(pool, int(next_team))

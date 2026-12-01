@@ -7,6 +7,7 @@ from unittest.mock import patch
 from django.test import SimpleTestCase
 
 from parameterized import parameterized
+from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from posthog import redis
 from posthog.test.waiting import wait_until
@@ -90,6 +91,23 @@ class TestFairSharePool(SimpleTestCase):
         assert take_token(_pool(limit=1, lease_seconds=-1), TEAM_A) is not None
 
         assert take_token(_pool(limit=1), TEAM_B) is not None
+
+    def test_a_take_whose_reply_times_out_gives_its_token_back(self) -> None:
+        pool = _pool(limit=1)
+        real = redis.get_client()
+
+        class LateReply:
+            def eval(self, script: str, *args: object) -> object:
+                result = real.eval(script, *args)
+                if script == fair_share_pool._TAKE_SCRIPT:
+                    raise RedisTimeoutError("the reply came after the client gave up")
+                return result
+
+        with patch.object(fair_share_pool, "_client", LateReply):
+            with self.assertRaises(RedisTimeoutError):
+                take_token(pool, TEAM_A)
+
+        assert take_token(pool, TEAM_B) is not None
 
     def test_releasing_a_lapsed_token_leaves_its_team_count_alone(self) -> None:
         pool = _pool(limit=2)
