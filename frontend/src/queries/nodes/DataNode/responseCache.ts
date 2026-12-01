@@ -47,10 +47,7 @@ function getInflightQueries(): InflightQueries {
     return queries
 }
 
-/**
- * Abandons the oldest query that no node uses and that holds a slot in `slotPool`, the load queue or
- * concurrency controller that ran it, so a query someone is waiting for can take that slot.
- */
+/** Abandons the oldest unused query holding a slot in `slotPool` (its load queue or controller), freeing that slot. */
 export function reclaimReleasedQuery(slotPool: object): boolean {
     for (const entry of getInflightQueries().released.values()) {
         if (entry.slotPool === slotPool) {

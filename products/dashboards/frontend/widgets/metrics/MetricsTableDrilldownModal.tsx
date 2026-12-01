@@ -56,7 +56,6 @@ export function MetricsTableDrilldownModal({
 }): JSX.Element | null {
     const { timezone } = useValues(teamLogic)
     // The default query queue runs serially; bound parallel work to this modal so its charts can load together.
-    // The queue outlives each opening, so requests a closed row left running count against the bound until reclaimed.
     const [loadQueue] = useState(() => new TaskQueue(3))
     const queryContext = useMemo(
         () => ({
