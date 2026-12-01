@@ -305,9 +305,13 @@ export const scannerEstimateLogic: LogicWrapper<scannerEstimateLogicType> = kea<
                     // Sent alongside the query so the preview counts the same exposed-person
                     // population the scan will, instead of every eligible session. The API
                     // refuses a request that sends both fields.
-                    experiment_targeting: isExperimentType ? null : (scanner.experiment_targeting ?? null),
+                    // On the scope, not the type: a scanner of any answer format can carry one, and
+                    // sending its targeting instead would count every matching session rather than
+                    // the experiment's participants.
+                    experiment_targeting:
+                        isExperimentType || scanner.scope ? null : (scanner.experiment_targeting ?? null),
                     experiment:
-                        isExperimentType && scope
+                        (isExperimentType || scanner.scope) && scope
                             ? { experiment_id: scope.experimentId, variants: scope.variants }
                             : null,
                     sampling_rate: scanner.sampling_rate,

@@ -1,12 +1,14 @@
 import { Experiment } from '~/types'
 
 import {
+    buildExperimentScope,
     experimentScannerName,
     experimentScannerParams,
     parseExperimentScannerParams,
     prefillScannerForExperiment,
     reconcileVariantKey,
     scannerExperimentScope,
+    scopeDraftOf,
     watchesAnExperiment,
 } from './experimentTargeting'
 import type { ReplayScanner } from './types'
@@ -27,6 +29,107 @@ const experiment = {
     },
     exposure_criteria: { filterTestAccounts: true },
 } as unknown as Experiment
+
+describe('buildExperimentScope', () => {
+    it('names every variant when the picker is empty, because a scope has no wildcard', () => {
+        expect(buildExperimentScope({ experimentId: 7, variants: null }, experiment)).toEqual({
+            kind: 'experiment',
+            experiment_id: 7,
+            variants: ['control', 'test'],
+            variants_source: 'all_at_creation',
+        })
+    })
+
+    it('marks a picked subset as user, so the launch receiver leaves it alone', () => {
+        expect(buildExperimentScope({ experimentId: 7, variants: ['test'] }, experiment)).toEqual({
+            kind: 'experiment',
+            experiment_id: 7,
+            variants: ['test'],
+            variants_source: 'user',
+        })
+    })
+
+    it('marks a picked full set as all_at_creation, so a later variant is added to it', () => {
+        expect(buildExperimentScope({ experimentId: 7, variants: ['control', 'test'] }, experiment)).toEqual({
+            kind: 'experiment',
+            experiment_id: 7,
+            variants: ['control', 'test'],
+            variants_source: 'all_at_creation',
+        })
+    })
+
+    it('carries balance and start_on_launch only when they differ from the defaults', () => {
+        expect(
+            buildExperimentScope(
+                { experimentId: 7, variants: ['test'], balance: false, startOnLaunch: true },
+                experiment
+            )
+        ).toEqual({
+            kind: 'experiment',
+            experiment_id: 7,
+            variants: ['test'],
+            variants_source: 'user',
+            balance: false,
+            start_on_launch: true,
+        })
+        expect(
+            buildExperimentScope(
+                { experimentId: 7, variants: ['test'], balance: true, startOnLaunch: false },
+                experiment
+            )
+        ).toEqual({ kind: 'experiment', experiment_id: 7, variants: ['test'], variants_source: 'user' })
+    })
+
+    it('answers null without an experiment, because the column would refuse it', () => {
+        expect(buildExperimentScope({ experimentId: null, variants: null }, experiment)).toBeNull()
+    })
+
+    it('leaves variants off when the experiment has not loaded, rather than claiming an empty set', () => {
+        expect(buildExperimentScope({ experimentId: 7, variants: null }, null)).toEqual({
+            kind: 'experiment',
+            experiment_id: 7,
+        })
+    })
+})
+
+describe('scopeDraftOf', () => {
+    it('starts an edit from the stored scope, so a resend does not narrow it', () => {
+        const scanner = {
+            scanner_type: 'summarizer',
+            scope: {
+                kind: 'experiment',
+                experiment_id: 7,
+                variants: ['test'],
+                variants_source: 'user',
+                balance: false,
+            },
+        } as unknown as ReplayScanner
+        expect(scopeDraftOf(scanner)).toEqual({
+            experimentId: 7,
+            variants: ['test'],
+            balance: false,
+            startOnLaunch: undefined,
+        })
+    })
+
+    it('answers null for a scanner that watches nothing', () => {
+        expect(scopeDraftOf({ scanner_type: 'summarizer' } as unknown as ReplayScanner)).toBeNull()
+        expect(scopeDraftOf(null)).toBeNull()
+    })
+
+    it('round-trips a stored scope through the builder unchanged', () => {
+        const stored = {
+            kind: 'experiment',
+            experiment_id: 7,
+            variants: ['control', 'test'],
+            variants_source: 'all_at_creation',
+        }
+        const scanner = { scanner_type: 'summarizer', scope: stored } as unknown as ReplayScanner
+        const draft = scopeDraftOf(scanner)
+        expect(draft).not.toBeNull()
+        expect(buildExperimentScope(draft!, experiment)).toEqual(stored)
+    })
+})
 
 describe('experimentTargeting', () => {
     it.each([[{ experimentId: 7, variantKey: null }], [{ experimentId: 7, variantKey: 'test' }]])(
@@ -85,7 +188,7 @@ describe('experimentTargeting', () => {
             query: { kind: 'RecordingsQuery' },
         } as unknown as ReplayScanner
 
-        const prefilled = prefillScannerForExperiment(scanner, { experiment, variantKey }, true)
+        const prefilled = prefillScannerForExperiment(scanner, { experiment, variantKey }, 'experimentType')
 
         expect(prefilled).toMatchObject({
             scanner_type: 'experiment',
@@ -97,10 +200,25 @@ describe('experimentTargeting', () => {
         expect(prefilled.query).not.toHaveProperty('experiment_exposure')
 
         // Until the flag is on for a team, the template keeps its type and gets legacy targeting.
-        expect(prefillScannerForExperiment(scanner, { experiment, variantKey }, false)).toMatchObject({
+        expect(prefillScannerForExperiment(scanner, { experiment, variantKey }, 'legacyTargeting')).toMatchObject({
             scanner_type: 'monitor',
             experiment_targeting: { experiment_id: 7, variant: variantKey },
         })
+
+        // Under the scope flag the answer format is kept and the experiment moves to the column:
+        // the experiment type is retired there, so naming it would build a payload the API refuses.
+        const scoped = prefillScannerForExperiment(scanner, { experiment, variantKey }, 'scope')
+        expect(scoped).toMatchObject({
+            scanner_type: 'monitor',
+            scope: {
+                kind: 'experiment',
+                experiment_id: 7,
+                variants: variantKey ? [variantKey] : ['control', 'test'],
+                variants_source: variantKey ? 'user' : 'all_at_creation',
+            },
+            experiment_targeting: null,
+        })
+        expect(scoped.query?.filter_test_accounts).toBe(true)
     })
 
     it.each([

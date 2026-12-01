@@ -133,7 +133,10 @@ function ExperimentTargeting({ scannerId }: { scannerId: string }): JSX.Element 
     // Until experiment scanners ship, legacy targeting keeps its variant picker.
     const experimentScanners = useFeatureFlag('VISION_EXPERIMENT_SCANNER')
 
-    if (!experimentContext || !scanner || scanner.scanner_type === 'experiment') {
+    // A scanner that carries a scope edits it in the scope field. This card writes the older store
+    // and its "Remove targeting" clears only the context, so it would read as removing a scope it
+    // cannot touch.
+    if (!experimentContext || !scanner || scanner.scanner_type === 'experiment' || scanner.scope) {
         return null
     }
     const { experiment, variantKey } = experimentContext

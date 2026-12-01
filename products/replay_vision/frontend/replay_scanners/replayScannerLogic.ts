@@ -19,8 +19,10 @@ import { CombinedLocation } from 'kea-router/lib/utils'
 import posthog from 'posthog-js'
 
 import api from 'lib/api'
+import { FEATURE_FLAGS } from 'lib/constants'
 import { scrollToFormError } from 'lib/forms/scrollToFormError'
 import { lemonToast } from 'lib/lemon-ui/LemonToast'
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { removeProjectIdIfPresent } from 'lib/utils/kea-router'
 import { objectsEqual } from 'lib/utils/objects'
 import { recordingsQueryToUniversalFilters } from 'scenes/session-recordings/filters/recordingsQueryConversions'
@@ -28,6 +30,7 @@ import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
 import { SIDE_PANEL_CONTEXT_KEY, SidePanelSceneContext } from '~/layout/navigation-3000/sidepanel/types'
+import type { Experiment } from '~/types'
 
 import {
     visionScannersAffectedCohortCreate,
@@ -41,6 +44,7 @@ import { draftChanges, scannerModelChoice } from './draftChanges'
 import { clampDurationFilter, durationFilterError } from './durationBounds'
 import {
     ExperimentScannerContext,
+    buildExperimentScope,
     buildExperimentTargeting,
     experimentScannerConfig,
     scannerExperimentScope,
@@ -97,6 +101,56 @@ function defaultConfigForType(scannerType: ScannerType): ScannerConfig {
         return { prompt: '', length: 'medium', experiment_id: null, variants: null, balance_variants: true }
     }
     return { prompt: '' }
+}
+
+function scannerScopeEnabled(): boolean {
+    return !!featureFlagLogic.values.featureFlags[FEATURE_FLAGS.VISION_SCANNER_SCOPE]
+}
+
+/**
+ * Sends a scope only when the person edited one.
+ *
+ * The model's own save mirrors the column from the older stores, so an unchanged resend buys
+ * nothing: the serializer reads any written scope as "this row is scope-owned" and retires the
+ * store behind it. A rebuilt scope never equals its mirror either, because `variants_source` is a
+ * key only this editor writes.
+ */
+function withExperimentScope(
+    scanner: ScannerFormValues,
+    original: ScannerFormValues | null,
+    experiment: Experiment | null
+): ScannerFormValues {
+    const draft = scanner.scope
+    const withoutScope = (): ScannerFormValues => {
+        const { scope: _scope, ...rest } = scanner
+        return rest as ScannerFormValues
+    }
+    if (!draft || draft.kind !== 'experiment' || !scannerScopeEnabled()) {
+        return withoutScope()
+    }
+    // Retiring this type's store drops the `experiment_id` it needs to build.
+    if (scanner.scanner_type === 'experiment') {
+        return withoutScope()
+    }
+    if (original && objectsEqual(draft, original.scope)) {
+        return withoutScope()
+    }
+    const scope = buildExperimentScope(
+        {
+            experimentId: draft.experiment_id ?? null,
+            variants: draft.variants ?? null,
+            balance: draft.balance,
+            startOnLaunch: draft.start_on_launch,
+        },
+        experiment
+    )
+    if (!scope) {
+        return withoutScope()
+    }
+    // Left out, not cleared: sending it is refused as a second writer, clearing it as a scope
+    // removal. The serializer retires it once it accepts the scope.
+    const { experiment_targeting: _targeting, ...rest } = scanner
+    return { ...rest, scope } as ScannerFormValues
 }
 
 function omitQuery(scanner: ReplayScanner): Omit<ReplayScanner, 'query'> {
@@ -253,6 +307,9 @@ export interface replayScannerLogicActions {
     setScannerManualErrors: (errors: Record<string, any>) => {
         errors: Record<string, any>
     }
+    setScannerScopeExperiment: (experimentId: number | null) => {
+        experimentId: number | null
+    }
     setScannerType: (scannerType: ScannerType) => {
         scannerType: ScannerTypeEnumApi
     }
@@ -366,6 +423,7 @@ export const replayScannerLogic: LogicWrapper<replayScannerLogicType> = kea<repl
         linkExperimentContext: (context: ExperimentScannerContext) => ({ context }),
         setExperimentVariant: (variantKey: string | null) => ({ variantKey }),
         setScannerExperiment: (experimentId: number | null) => ({ experimentId }),
+        setScannerScopeExperiment: (experimentId: number | null) => ({ experimentId }),
         detachExperimentContext: true,
         // Pass the experiment the wizard was entered from to restore that link with the context.
         rebuildExperimentContext: (linkedExperimentId: number | null = null) => ({ linkedExperimentId }),
@@ -390,7 +448,7 @@ export const replayScannerLogic: LogicWrapper<replayScannerLogicType> = kea<repl
         turnOnSelfDrivingFailure: true,
     }),
 
-    forms(({ props, actions }) => ({
+    forms(({ props, actions, values }) => ({
         scanner: {
             defaults: newScanner(teamLogic.findMounted()?.values.currentTeam?.name),
             errors: (scanner: ScannerFormValues) => {
@@ -468,7 +526,12 @@ export const replayScannerLogic: LogicWrapper<replayScannerLogicType> = kea<repl
                     name:
                         rest.name?.trim() || defaultScannerName(teamLogic.values.currentTeam?.name, rest.scanner_type),
                 }
-                const body = apiScanner.query == null ? omitQuery(apiScanner) : apiScanner
+                const scoped = withExperimentScope(
+                    apiScanner,
+                    values.originalScanner,
+                    values.experimentContext?.experiment ?? null
+                )
+                const body = scoped.query == null ? omitQuery(scoped) : scoped
                 try {
                     if (props.id === 'new') {
                         const { creationMethod, entryPoint, goalDraftBaseline } = newScannerProvenance(props.id)
@@ -851,6 +914,19 @@ export const replayScannerLogic: LogicWrapper<replayScannerLogicType> = kea<repl
                     return
                 }
                 actions.setScannerValue('experiment_targeting', buildExperimentTargeting(context))
+            },
+
+            setScannerScopeExperiment: ({ experimentId }) => {
+                if (values.experimentContext && values.experimentContext.experiment.id !== experimentId) {
+                    actions.setExperimentContext(null)
+                }
+                if (experimentId === null) {
+                    actions.setScannerValue('scope', null)
+                    return
+                }
+                // Variants reset with the experiment: the previous one's keys do not exist on this one.
+                actions.setScannerValue('scope', { kind: 'experiment', experiment_id: experimentId, variants: null })
+                actions.rebuildExperimentContext()
             },
 
             setScannerExperiment: ({ experimentId }) => {

@@ -18,7 +18,7 @@ describe('replayVisionScanner', () => {
                     prefillScannerForExperiment(
                         { name: 'Frustration score' } as ReplayScanner,
                         { experiment, variantKey: null },
-                        true
+                        'experimentType'
                     ).scanner_config,
             },
             {
@@ -94,7 +94,7 @@ describe('replayVisionScanner', () => {
             const prefilled = prefillScannerForExperiment(
                 { name: 'Frustration score' } as ReplayScanner,
                 { experiment, variantKey: null },
-                true
+                'experimentType'
             )
 
             const body = experimentScannerBody(experiment)
