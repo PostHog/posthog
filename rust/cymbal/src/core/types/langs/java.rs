@@ -414,7 +414,8 @@ impl<'a> From<(&'a RawJavaFrame, StackFrame<'a>)> for Frame {
 /// The keys a frame's source file can have in a JVM symbol set. They must match the keys
 /// `posthog-cli jvm upload` writes: the package of the class as a path, then the file name
 /// (`com.acme.Foo$Bar` in `Foo.kt` gives `com/acme/Foo.kt`). A frame without a file name tries
-/// the outermost class name with each JVM source extension.
+/// the outermost class name with each JVM source extension, and for a Kotlin file class
+/// (`PricingKt`), the file it was compiled from (`Pricing.kt`).
 fn source_keys(class: &str, file: Option<&str>) -> Vec<String> {
     let (package, simple_name) = match class.rsplit_once('.') {
         Some((package, simple_name)) => (Some(package), simple_name),
@@ -424,7 +425,11 @@ fn source_keys(class: &str, file: Option<&str>) -> Vec<String> {
         Some(file) => vec![file.to_string()],
         None => {
             let outer = simple_name.split('$').next().unwrap_or(simple_name);
-            vec![format!("{outer}.java"), format!("{outer}.kt")]
+            let mut names = vec![format!("{outer}.java"), format!("{outer}.kt")];
+            if let Some(file_stem) = outer.strip_suffix("Kt").filter(|stem| !stem.is_empty()) {
+                names.push(format!("{file_stem}.kt"));
+            }
+            names
         }
     };
     file_names
@@ -1028,5 +1033,22 @@ mod tests {
             assert!(!frame.resolved);
             assert_eq!(frame.in_app, raw_in_app);
         }
+    }
+
+    #[test]
+    fn source_keys_follow_the_file_name_or_guess_it_from_the_class() {
+        assert_eq!(
+            super::source_keys("com.acme.Foo$Bar", Some("Foo.kt")),
+            vec!["com/acme/Foo.kt"]
+        );
+        assert_eq!(
+            super::source_keys("com.acme.PricingKt", None),
+            vec![
+                "com/acme/PricingKt.java",
+                "com/acme/PricingKt.kt",
+                "com/acme/Pricing.kt"
+            ]
+        );
+        assert_eq!(super::source_keys("Kt", None), vec!["Kt.java", "Kt.kt"]);
     }
 }
