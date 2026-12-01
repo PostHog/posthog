@@ -143,6 +143,7 @@ The processor does not load it, and the shuffler forwards no event for a team wh
   When the cohort API turns a cohort on, from the `realtime` action or a create with realtime on, it records the requesting user in `realtime_ready_notify_user_id` on the requested cohort, unless flags can target that cohort already.
   The finalizer notifies that user once flags can target the cohort ([completion and readiness](completion-and-readiness.md)).
   The cohorts it includes, and a turn-on after an edit, record nobody.
+  A request with `enabled: true` for a cohort that is already on, which the "Try again" action sends, records nobody and leaves an earlier recipient in place.
 - **Off.** It clears the stamps and the recorded user and, on commit, supersedes the cohort's active runs of both kinds.
   It leaves the cohorts it includes on.
   The cohort API refuses it while a flag that is not deleted or archived reaches the cohort and the cohort has event criteria, while an active workflow relies on the cohort, or while a realtime cohort that is on and not static includes it.

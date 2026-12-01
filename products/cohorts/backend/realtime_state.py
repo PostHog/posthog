@@ -48,7 +48,7 @@ from products.cohorts.backend.models.backfill import (
 from products.cohorts.backend.models.cohort import REALTIME_COHORT_MAX_PERSON_COUNT, Cohort, CohortOrEmpty, CohortType
 from products.cohorts.backend.models.dependencies import cohort_backfill_pending_key
 from products.cohorts.backend.models.leaf_shape import walk_filter_leaves
-from products.cohorts.backend.models.util import get_all_cohort_dependencies
+from products.cohorts.backend.models.util import cohorts_evaluated_for_flags
 from products.cohorts.backend.parity.eligibility import (
     UNSUPPORTED_STATE_VARIANT,
     behavioral_history_over_limit,
@@ -159,11 +159,11 @@ def flags_can_target(cohort: Cohort, seen_cohorts_cache: dict[int, CohortOrEmpty
     A caller that checks several cohorts of one team passes the same ``seen_cohorts_cache``, so a cohort they share
     is read once. The cache records a missing cohort by id alone, so it must not be shared between teams.
     """
-    cohorts = [
-        cohort,
-        *get_all_cohort_dependencies(cohort, stop_traversal_at_static=True, seen_cohorts_cache=seen_cohorts_cache),
-    ]
-    return all(each.is_flag_compatible for each in cohorts if not each.is_static and has_event_criteria(each))
+    return all(
+        each.is_flag_compatible
+        for each in cohorts_evaluated_for_flags(cohort, seen_cohorts_cache)
+        if has_event_criteria(each)
+    )
 
 
 def _has_person_criteria(cohort: Cohort) -> bool:

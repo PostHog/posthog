@@ -141,15 +141,26 @@ class TestCohortEnablement(BaseTest):
         readiness = resolve_realtime_readiness(cohorts)
         assert [readiness[each.id].state for each in cohorts] == [CohortRealtimeState.BUILDING] * 2
 
-    def test_turning_on_a_cohort_flags_can_already_target_records_nobody_to_tell(self) -> None:
-        cohort = self._cohort(PERSON_LEAF)
+    @parameterized.expand(
+        [
+            ("flags_can_already_target_it", False, False),
+            ("it_includes_a_cohort_with_event_criteria", True, True),
+        ]
+    )
+    def test_turning_on_a_person_only_cohort_records_who_to_tell_only_while_flags_cant_target_it(
+        self, _name: str, includes_event_cohort: bool, records_the_user: bool
+    ) -> None:
+        leaves: list[dict] = [PERSON_LEAF]
+        if includes_event_cohort:
+            leaves.append({"type": "cohort", "key": "id", "value": self._cohort(PAGEVIEW_LEAF).id})
+        cohort = self._cohort(*leaves)
 
         with mock.patch("posthog.tasks.calculate_cohort.trigger_cohort_backfill_run_task.apply_async"):
             turn_realtime_on(self.team.id, cohort.id, can_edit=lambda _: True, notify_user_id=self.user.id)
 
         cohort.refresh_from_db()
         assert cohort.realtime_enabled
-        assert cohort.realtime_ready_notify_user_id is None
+        assert cohort.realtime_ready_notify_user_id == (self.user.id if records_the_user else None)
 
     @parameterized.expand(
         [

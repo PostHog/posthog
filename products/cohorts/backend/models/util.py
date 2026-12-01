@@ -1284,6 +1284,24 @@ def get_all_cohort_dependencies(
     return cohorts
 
 
+def cohorts_evaluated_for_flags(
+    cohort: Cohort, seen_cohorts_cache: dict[int, CohortOrEmpty] | None = None
+) -> list[Cohort]:
+    """The cohort and the cohorts it includes whose criteria a feature flag that targets it evaluates.
+
+    A static cohort holds a materialised person list, so its stored criteria are inert, and neither they nor the
+    cohorts they include are evaluated. The flag engine's dependency extraction skips them the same way.
+    """
+    return [
+        each
+        for each in [
+            cohort,
+            *get_all_cohort_dependencies(cohort, seen_cohorts_cache=seen_cohorts_cache, stop_traversal_at_static=True),
+        ]
+        if not each.is_static
+    ]
+
+
 def get_all_cohort_dependents(cohort: Cohort, using_database: str = "default") -> list[Cohort]:
     """
     Get all cohorts that reference the given cohort, traversing the full dependent chain.

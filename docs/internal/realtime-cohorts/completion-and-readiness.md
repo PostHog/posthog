@@ -236,7 +236,7 @@ An edit that clears a stamp makes the cohort report again once it is rebuilt, an
 In the same pass, the finalizer sends an in-app notification, of type `cohort_realtime_ready`, to the user who turned realtime on for a cohort.
 The turn-on records that user in `realtime_ready_notify_user_id` (see [turning realtime on and off](backfill-coordination.md#turning-realtime-on-and-off)).
 For each team with a cohort that became ready in the pass, the finalizer reads the cohorts of the team that still have a recipient.
-It notifies for a cohort only when the flag API's readiness check passes for it: the cohort and every cohort it includes that has event criteria are flag-compatible.
+It notifies for a cohort only when the flag API's readiness check passes for it: every cohort that has event criteria and is not static, whether the cohort itself or one it includes, is flag-compatible, and the check does not follow a static cohort to the cohorts it includes.
 It does not check the realtime cohorts gate described below, which the request that turned the cohort on had passed.
 So the notification can come in a later pass than the cohort's own `cohort realtime ready` event, when a cohort it includes becomes ready after it.
 After the notification, the finalizer clears the recipient with a conditional update, so a turn-off or a new turn-on that committed in between stays as it is.
