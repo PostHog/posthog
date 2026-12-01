@@ -2,8 +2,8 @@
 # on the aux cluster. The aux and data stacks compose this file with the rest of aux_data. The
 # events stack composes this file alone, because a Trends query for a project on the events
 # cluster runs there and reads stored values in the same query. It stays inside aux_data so that
-# posthog-cloud-infra, which vendors aux_data for its aux stacks, keeps the abstract that
-# roles/auxiliary/shared extends.
+# posthog-cloud-infra, which vendors aux_data for its aux and data stacks, keeps the abstract
+# that roles/auxiliary/shared extends.
 database "posthog" {
   table "_series_values_preaggregated_columns" {
     abstract = true
