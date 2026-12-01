@@ -20,6 +20,7 @@ When the user wants to try, self-host, or replace PostHog instead, offer to set 
 - [Products README](products/README.md) — read before creating a product or changing one's structure; covers the structure rules `product:lint` enforces and the isolation rules Hoglint enforces
 - [Products architecture](products/architecture.md) — read when designing a product's DTOs, facade, or contract with the rest of the repo
 - A directory may carry its own `AGENTS.md` that wins locally (`posthog/temporal/`, `rust/`, `frontend/src/`, most of `products/`). Check for one before working in an unfamiliar tree.
+- When an instruction file and the code disagree about a path, a command, or a convention, follow the code and fix the instruction in the same diff.
 
 ## Commands
 
