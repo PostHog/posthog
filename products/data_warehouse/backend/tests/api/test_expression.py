@@ -89,18 +89,23 @@ class TestExpressionApi(APIBaseTest):
             ("has", "has(['$feature_flag_called'], event)"),
             ("subquery", "(SELECT count() FROM events WHERE event = '$feature_flag_called')"),
             ("through_an_unfiltered_view", "(SELECT count() FROM event_names WHERE event = '$feature_flag_called')"),
+            (
+                "through_a_view_that_only_labels_flag_calls",
+                "(SELECT count() FROM labeled_event_names WHERE event = '$feature_flag_called')",
+            ),
             ("through_another_field", "event_name = '$feature_flag_called'"),
             ("action", None),
         ]
     )
     def test_expression_selecting_flag_calls_rejected(self, _name: str, expression: str | None) -> None:
+        self._read_flag_calls_only_from_flag_evaluations()
         self.assertEqual(self._create(field_name="event_name", expression="event").status_code, 201)
-        DataWarehouseSavedQuery.objects.create(
-            team=self.team,
-            name="event_names",
-            query={"kind": "HogQLQuery", "query": "SELECT event FROM events"},
-            columns={"event": {"hogql": "StringDatabaseField", "clickhouse": "String", "valid": True}},
-            created_by=self.user,
+        self._saved_view("event_names", "SELECT event FROM events", ["event"])
+        # The literal labels a column and filters nothing, so the flag-call swap leaves the view's scan on events.
+        self._saved_view(
+            "labeled_event_names",
+            "SELECT event, '$feature_flag_called' AS flag_name FROM events",
+            ["event", "flag_name"],
         )
         if expression is None:
             action = create_action(team=self.team, name="flag calls", steps_json=[{"event": "$feature_flag_called"}])
@@ -139,20 +144,37 @@ class TestExpressionApi(APIBaseTest):
         ]
     )
     def test_expression_naming_flag_calls_allowed(self, _name: str, expression: str) -> None:
-        DataWarehouseSavedQuery.objects.create(
-            team=self.team,
-            name="calls",
-            query={
-                "kind": "HogQLQuery",
-                "query": "SELECT count() AS n FROM events WHERE event = '$feature_flag_called'",
-            },
-            columns={"n": {"hogql": "IntegerDatabaseField", "clickhouse": "Int64", "valid": True}},
-            created_by=self.user,
-        )
+        self._read_flag_calls_only_from_flag_evaluations()
+        self._saved_view("calls", "SELECT count() AS n FROM events WHERE event = '$feature_flag_called'", ["n"])
 
         response = self._create(field_name="flag_call_value", expression=expression)
 
         self.assertEqual(response.status_code, 201, response.content)
+
+    def test_expression_reading_flag_calls_through_a_saved_view_rejected_while_events_holds_them(self) -> None:
+        self._saved_view("calls", "SELECT count() AS n FROM events WHERE event = '$feature_flag_called'", ["n"])
+
+        response = self._create(field_name="flag_call_value", expression="(SELECT n FROM calls)")
+
+        self.assertEqual(response.status_code, 400, response.content)
+
+    def _read_flag_calls_only_from_flag_evaluations(self) -> None:
+        OrganizationFeatureFlagsConfig.objects.update_or_create(
+            organization=self.organization,
+            defaults={"flag_evaluations_mode": FlagEvaluationsMode.FLAG_EVALUATIONS_ONLY},
+        )
+        self.enterContext(
+            patch("products.feature_flags.backend.facade.flags.is_flag_evaluations_table_enabled", return_value=True)
+        )
+
+    def _saved_view(self, name: str, query: str, columns: list[str]) -> None:
+        DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name=name,
+            query={"kind": "HogQLQuery", "query": query},
+            columns=dict.fromkeys(columns, {"hogql": "StringDatabaseField", "clickhouse": "String", "valid": True}),
+            created_by=self.user,
+        )
 
     def test_expression_reading_event_through_a_join_to_another_table_allowed(self) -> None:
         DataWarehouseTable.objects.create(

@@ -1771,9 +1771,9 @@ class _ExpressionFieldFlagCallFinder(SyntaxVisitor):
 
 
 class _ExpansionReads(SyntaxVisitor):
-    """Whether an expansion names `$feature_flag_called` and reads the `event` of an `events` scan. It skips the body of
-    a saved view that names `$feature_flag_called`, because the view's own swap moves that body, and the view check
-    raises when the swap cannot. The swap never reads a view body that does not name it."""
+    """Whether an expansion names `$feature_flag_called` and reads the `event` of an `events` scan. A saved view's body
+    counts like any other subquery. When the resolver swapped that body, its scan reads another table and does not
+    count."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -1783,10 +1783,6 @@ class _ExpansionReads(SyntaxVisitor):
     def visit(self, node: ast.AST | None) -> None:
         if not (self.names_flag_calls and self.reads_events_event):
             super().visit(node)
-
-    def visit_select_query(self, node: ast.SelectQuery) -> None:
-        if node.view_name is None or not names_flag_called_event(node):
-            super().visit_select_query(node)
 
     def visit_constant(self, node: ast.Constant) -> None:
         self.names_flag_calls = self.names_flag_calls or _names_flag_called_to_swap(node.value)

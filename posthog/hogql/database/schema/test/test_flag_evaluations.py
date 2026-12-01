@@ -146,6 +146,23 @@ def _create_unfiltered_view_expression(team: Team) -> str:
     return "SELECT flag_calls FROM events WHERE timestamp >= now() - INTERVAL 7 DAY"
 
 
+def _create_labeled_view_expression(team: Team) -> str:
+    # The literal labels a column and filters nothing, so the flag-call swap leaves the view's scan on events.
+    DataWarehouseSavedQuery.objects.create(
+        team=team,
+        name="labeled_event_names",
+        query={"kind": "HogQLQuery", "query": "SELECT event, '$feature_flag_called' AS flag_name FROM events"},
+        columns={"event": "String", "flag_name": "String"},
+    )
+    DataWarehouseExpression.objects.for_team(team.pk).create(
+        team=team,
+        table_name="events",
+        field_name="flag_calls",
+        expression="(SELECT count() FROM labeled_event_names WHERE event = '$feature_flag_called')",
+    )
+    return "SELECT flag_calls FROM events WHERE timestamp >= now() - INTERVAL 7 DAY"
+
+
 def _create_lazy_join_expression(team: Team) -> str:
     DataWarehouseJoin.objects.create(
         team=team,
@@ -1568,6 +1585,7 @@ class TestFlagEvaluationsTable(ClickhouseTestMixin, BaseTest):
             ("filter", _create_flag_call_filter_expression),
             ("negated_exclusion", _create_negated_exclusion_expression),
             ("unfiltered_view", _create_unfiltered_view_expression),
+            ("view_that_only_labels_flag_calls", _create_labeled_view_expression),
             ("lazy_join", _create_lazy_join_expression),
         ]
     )

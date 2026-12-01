@@ -15,7 +15,7 @@ from posthog.hogql.direct_sql import get_adapter_for_source
 from posthog.hogql.errors import BaseHogQLError, ExposedHogQLError
 from posthog.hogql.parser import parse_expr
 from posthog.hogql.printer import prepare_and_print_ast
-from posthog.hogql.resolver import resolve_types
+from posthog.hogql.resolver import resolve_types, swapping_flag_calls_in_views
 from posthog.hogql.transforms.flag_calls_from_flag_evaluations import expression_field_reading_flag_calls_from_events
 from posthog.hogql.visitor import clone_expr
 
@@ -192,8 +192,16 @@ class DataWarehouseExpressionSerializer(serializers.ModelSerializer):
                 select=[ast.Field(chain=[field_name])],
                 select_from=ast.JoinExpr(table=ast.Field(chain=cast(list[str | int], table_name.split(".")))),
             )
+            # The probe resolves saved views the way the printer does, so a view body that the flag-call swap moves no
+            # longer reads events. The swap runs only for an organization that reads flag calls from
+            # posthog.flag_evaluations, so elsewhere every view body reads events and the check refuses the expression.
             if dialect == "clickhouse" and expression_field_reading_flag_calls_from_events(
-                resolve_types(clone_expr(probe_query), context, dialect)
+                resolve_types(
+                    clone_expr(probe_query),
+                    context,
+                    dialect,
+                    resolver_factory=swapping_flag_calls_in_views(None),
+                )
             ):
                 raise serializers.ValidationError(
                     {
