@@ -40,7 +40,7 @@ It writes these keys:
 | --------------------------------------- | --------------------------------------------------------- |
 | `SANDBOX_PROVIDER`                      | `MODAL_DOCKER`                                            |
 | `MODAL_TOKEN_ID` / `MODAL_TOKEN_SECRET` | The shared Modal token (see [Modal token](#modal-token))  |
-| `SANDBOX_AI_GATEWAY_URL`                | `https://gateway.us.posthog.com`                          |
+| `SANDBOX_AI_GATEWAY_URL`                | `https://ai-gateway.us.posthog.com`                       |
 | `SANDBOX_AI_GATEWAY_PRODUCTS`           | The local run products, including `posthog_code`          |
 | `SANDBOX_AI_GATEWAY_DEV_TOKEN`          | Your staff dev mode token (see [AI gateway](#ai-gateway)) |
 | `SANDBOX_API_URL`                       | `https://<machine>.<tailnet>.ts.net`                      |
