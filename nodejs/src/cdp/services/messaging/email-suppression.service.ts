@@ -170,6 +170,7 @@ export class EmailSuppressionService {
     private readonly stampsSoftBounceWithEventTime: ValueMatcher<number>
     private readonly writeRetry: NonNullable<EmailSuppressionConfig['writeRetry']>
     private writesUnavailable = false
+    private landedWrites = 0
     // A key's active suppression, or false when it has none.
     private readonly lazyLoader: LazyLoader<SuppressionEntry | false>
 
@@ -395,15 +396,20 @@ export class EmailSuppressionService {
         const deadline = Date.now() + this.writeRetry.budgetMs
         let delayMs = this.writeRetry.initialDelayMs
         for (;;) {
+            const landedBefore = this.landedWrites
             try {
                 const result = await write()
+                this.landedWrites++
                 this.writesUnavailable = false
                 return result
             } catch (error) {
                 const transient = error instanceof DependencyUnavailableError
                 const remainingMs = deadline - Date.now()
                 if (!retries || !transient || remainingMs <= 0) {
-                    this.writesUnavailable ||= !throwOnFailure && transient
+                    // A write that landed while this try was in flight shows the database is back.
+                    if (!throwOnFailure && transient && this.landedWrites === landedBefore) {
+                        this.writesUnavailable = true
+                    }
                     throw error
                 }
                 logger.warn('[EmailSuppression] Retrying a suppression write after a dropped connection', { delayMs })

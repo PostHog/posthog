@@ -1165,24 +1165,68 @@ describe('EmailSuppressionService', () => {
         const noWaitRetry = { writeRetry: { budgetMs: 50, initialDelayMs: 0 } }
 
         it.each(REFUSED_WRITES.slice(0, 4))(
-            'retries a %s write through a dropped connection, and the caller that takes the error owns its retry',
+            'retries a %s write through a dropped connection',
             async (operation, table, _setup, write) => {
                 const fake = dropping()
                 const svc = new EmailSuppressionService(fake.postgres, {
                     ...emailSuppressionConfigFromEnv(),
                     ...noWaitRetry,
                 })
-                const retried = `retried-${operation}-${team.id}@example.com`
-                const rethrown = `rethrown-dropped-${operation}-${team.id}@example.com`
+                const email = `retried-${operation}-${team.id}@example.com`
 
                 fake.failures = 2
-                await write(svc, retried)
-                fake.failures = 1
-                await expect(write(svc, rethrown, { throwOnFailure: true })).rejects.toThrow('ECONNRESET')
+                await write(svc, email)
 
-                expect([await stored(table, retried), await stored(table, rethrown)]).toEqual([true, false])
+                expect(await stored(table, email)).toBe(true)
             }
         )
+
+        it.each(REFUSED_WRITES.slice(0, 4))(
+            'leaves the retry of a dropped %s write to a caller that takes the error',
+            async (operation, table, _setup, write) => {
+                const fake = dropping()
+                const svc = new EmailSuppressionService(fake.postgres, {
+                    ...emailSuppressionConfigFromEnv(),
+                    ...noWaitRetry,
+                })
+                const email = `rethrown-dropped-${operation}-${team.id}@example.com`
+
+                fake.failures = 1
+                await expect(write(svc, email, { throwOnFailure: true })).rejects.toThrow('ECONNRESET')
+
+                expect(await stored(table, email)).toBe(false)
+            }
+        )
+
+        it('lets a write that lands during a slow failed try end the outage', async () => {
+            const fake = dropping()
+            const svc = new EmailSuppressionService(fake.postgres, {
+                ...emailSuppressionConfigFromEnv(),
+                ...noWaitRetry,
+            })
+            const email = (name: string): string => `${name}-${team.id}@example.com`
+            fake.failures = Infinity
+            await svc.recordHardBounces(team.id, [email('exhausted')])
+
+            let failSlowTry: () => void = () => {}
+            const slowTry = new Promise<void>((resolve) => (failSlowTry = resolve))
+            const passThrough = fake.postgres.query
+            fake.postgres.query = (...args) =>
+                args[2]?.includes(email('slow'))
+                    ? slowTry.then(() => {
+                          throw new DependencyUnavailableError('ECONNRESET', 'Postgres', new Error('ECONNRESET'))
+                      })
+                    : passThrough(...args)
+            fake.failures = 0
+            const slowWrite = svc.recordHardBounces(team.id, [email('slow')])
+            await svc.recordHardBounces(team.id, [email('lands')])
+            failSlowTry()
+            await slowWrite
+            fake.failures = 1
+            await svc.recordHardBounces(team.id, [email('retried')])
+
+            expect(await stored(TEAM_LIST, email('retried'))).toBe(true)
+        })
 
         it('gives each write one try after a write runs out of retries, until a write lands', async () => {
             const fake = dropping()
