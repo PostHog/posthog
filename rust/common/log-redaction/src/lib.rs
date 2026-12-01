@@ -208,14 +208,16 @@ fn closes_url(c: char) -> bool {
 }
 
 // Once the authority has ended, a quoted URL runs on to the next space, double quote, angle
-// bracket, backtick, backslash or control character, so a JSON line stays valid. A credential value
-// has no end marker, so a quote that closes the URL and the fields after it would be redacted with
-// it. A quote inside a credential value that is followed by a field separator, a closing bracket or
-// the end of the text ends the URL there instead. The scan reads each character once.
+// bracket, backtick, backslash or control character, so a JSON line stays valid, and a path can hold
+// a quote. In the query or the fragment, a quote that is followed by a field separator, a closing
+// bracket or the end of the text ends the URL instead, so the fields after it are not read as
+// parameters, and a credential value, which has no end marker, does not take them. The scan reads
+// each character once.
 fn end_of_quoted_url(text: &str, start: usize) -> usize {
     let mut name_start = start;
     let mut saw_equals = false;
     let mut in_credential = false;
+    let mut in_query = false;
     let mut chars = text[start..]
         .char_indices()
         .map(|(at, c)| (start + at, c))
@@ -233,11 +235,12 @@ fn end_of_quoted_url(text: &str, start: usize) -> usize {
             name_start = at + 1;
             saw_equals = false;
             in_credential = false;
+            in_query |= matches!(c, '?' | '#');
         } else if c == '=' && !saw_equals {
             saw_equals = true;
             in_credential = is_credential_name(&text[name_start..at]);
         } else if c == '\''
-            && in_credential
+            && (in_credential || in_query)
             && next
                 .is_none_or(|next| closes_url(next) || matches!(next, ',' | ';' | ')' | ']' | '}'))
         {
@@ -317,10 +320,16 @@ fn strip_user_info(text: &str) -> Cow<'_, str> {
         let joined = COMMA_BEFORE_URL
             .find_at(text, start)
             .map(|joined| joined.start());
+        let from_path = text[end..].starts_with(['/', '\\']);
         let query = text[end..]
-            .starts_with(['/', '\\'])
-            .then(|| text[end..].find(['?', '#']).map(|offset| end + offset))
-            .flatten();
+            .find(|c| {
+                if from_path {
+                    matches!(c, '?' | '#')
+                } else {
+                    matches!(c, '=' | '&')
+                }
+            })
+            .map(|offset| end + offset);
         let before =
             |limit: Option<usize>, following: usize| limit.is_none_or(|limit| following < limit);
         if let Some(following) = text[end..]
@@ -333,22 +342,9 @@ fn strip_user_info(text: &str) -> Cow<'_, str> {
         }
     }
     match at {
-        Some(at) if sits_in_credential_value(&text[start..at]) => {
-            Cow::Owned(format!("{}{REDACTED}", &text[..start]))
-        }
         Some(at) => Cow::Owned(format!("{}{}", &text[..start], &text[at + 1..])),
         None => Cow::Borrowed(text),
     }
-}
-
-fn sits_in_credential_value(before_at: &str) -> bool {
-    let Some(params_start) = before_at.find(['?', '#']) else {
-        return false;
-    };
-    before_at[params_start + 1..]
-        .split(['&', '?', '#'])
-        .filter_map(|param| param.split_once('='))
-        .any(|(name, _)| is_credential_name(name))
 }
 
 // The URL parser removes tabs and newlines before it reads the scheme, so `ht\tps://user:pw@host`
@@ -556,7 +552,7 @@ mod tests {
             ("rust_extra_at_in_first_segment_after_port", "https://example.com:8443/users@example.org/members".into(), "https://example.com:8443/users@example.org/members".into()),
             ("rust_extra_slash_in_password_and_at_in_credential", "postgres://u:pa/ss@example.com/db?token=left@right".into(), "postgres://example.com/db?token=[REDACTED]".into()),
             ("rust_extra_invalid_percent_escape_in_name_kept", "https://example.com/?%+1oken=a&%zz=b".into(), "https://example.com/?%+1oken=a&%zz=b".into()),
-            ("rust_extra_fallback_question_mark_in_credential_value", "https://example.com:bad?token=a?b@c".into(), "https://[REDACTED]".into()),
+            ("rust_extra_fallback_question_mark_in_credential_value", "https://example.com:bad?token=a?b@c".into(), "https://example.com:bad?token=[REDACTED]".into()),
             ("rust_extra_redirect_url_in_query_value", "https://example.com/auth?next=https://u:pw@example.org/cb?token=fake&page=2".into(), "https://example.com/auth?next=https://example.org/cb?token=[REDACTED]&page=2".into()),
             ("rust_extra_at_colon_and_slash_in_password", "postgres://alice:pa@ss:word/rest@db.example.com/app".into(), "postgres://db.example.com/app".into()),
             ("rust_extra_authorization_param", "https://example.com/?Authorization=opaque&page=2".into(), "https://example.com/?Authorization=[REDACTED]&page=2".into()),
@@ -570,12 +566,12 @@ mod tests {
             (
                 "rust_extra_fallback_at_in_credential_query_value",
                 "https://example.com:bad?token=part1@part2".into(),
-                "https://[REDACTED]".into(),
+                "https://example.com:bad?token=[REDACTED]".into(),
             ),
             (
                 "rust_extra_fallback_at_in_credential_fragment_value",
                 "https://example.com:bad#access_token=part1@part2".into(),
-                "https://[REDACTED]".into(),
+                "https://example.com:bad".into(),
             ),
             (
                 "rust_extra_bearer_with_mixed_separators",
@@ -641,6 +637,8 @@ mod tests {
             ("quoted_url_with_safe_last_param", "Event: 'https://example.com/p?token=fake&event=signup' done", "Event: 'https://example.com/p?token=[REDACTED]&event=signup' done"),
             ("invalid_port_before_a_comma_joined_url_kept", "hosts https://cdn.example.com:8443,https://assets.example.com/notice/@me done", "hosts https://cdn.example.com:8443,https://assets.example.com/notice/@me done"),
             ("invalid_port_then_at_in_fragment_kept", "GET https://example.com:bad/manual#contact=alice@example.com failed", "GET https://example.com:bad/manual#contact=alice@example.com failed"),
+            ("invalid_port_then_at_in_a_query_value", "GET https://example.com:bad?token=prefix@secretSuffix failed", "GET https://example.com:bad?token=[REDACTED] failed"),
+            ("quoted_safe_query_then_fields_kept", "url='https://example.com/?event=signup',result=ok&code=200 done", "url='https://example.com/?event=signup',result=ok&code=200 done"),
             ("json_newline_after_scheme_kept", r#"{"message":"see https:\ncontact@example.com"}"#, r#"{"message":"see https:\ncontact@example.com"}"#),
             ("bearer_search_term_in_text_kept", "GET https://example.com/search?q=bearer+bond done", "GET https://example.com/search?q=bearer+bond done"),
             ("json_escaped_quote_in_credential", r#"{"url":"https://example.com/?token=ab\"cd","status":500}"#, r#"{"url":"https://example.com/?token=[REDACTED]\"cd","status":500}"#),
