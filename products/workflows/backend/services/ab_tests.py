@@ -72,6 +72,25 @@ def validate_ab_test_step(
         )
 
 
+def validate_ab_test_flow(
+    actions: list[dict[str, Any]], edges: list[dict[str, Any]], trigger: dict[str, Any], *, strict: bool
+) -> None:
+    """Refuse a workflow whose ab_test steps could not split people: a missing arm edge, or runs with no person."""
+    if not strict or not any(action.get("type") == AB_TEST_ACTION_TYPE for action in actions):
+        return
+    if arm_errors := missing_arm_edges(actions, edges):
+        raise serializers.ValidationError({"edges": arm_errors})
+    if not ab_test_trigger_has_person(trigger):
+        raise serializers.ValidationError(
+            {
+                "actions": (
+                    "An A/B test step needs a trigger whose runs always have a person: an event, a cohort, "
+                    "or a batch of persons."
+                )
+            }
+        )
+
+
 def missing_arm_edges(actions: list[dict[str, Any]], edges: list[dict[str, Any]]) -> list[str]:
     """One message per ab_test step that lacks a branch edge for one of its arms."""
     wired = {(edge.get("from"), edge.get("index")) for edge in edges if edge.get("type") == "branch"}
@@ -142,7 +161,9 @@ def refuse_ab_test_start(
         name = step.get("name") or "A/B test"
         test_id = (step.get("config") or {}).get("test_id")
         test = (
-            HogFlowABTest.objects.unscoped().filter(team_id=team.id, id=test_id).first() if _is_uuid(test_id) else None
+            HogFlowABTest.objects.unscoped().filter(team_id=team.id, id=str(test_id)).first()
+            if _is_uuid(test_id)
+            else None
         )
         if test is None:
             raise serializers.ValidationError({"actions": f'The "{name}" step has no A/B test. Create one first.'})

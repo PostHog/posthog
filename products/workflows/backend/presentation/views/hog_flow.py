@@ -163,11 +163,10 @@ from products.tasks.backend.facade.workflow_tasks import (
 )
 from products.workflows.backend.facade.ab_tests import (
     AB_TEST_ACTION_TYPE,
-    ab_test_trigger_has_person,
     ab_tests_enabled,
     create_ab_test,
-    missing_arm_edges,
     refuse_ab_test_start,
+    validate_ab_test_flow,
     validate_ab_test_step,
 )
 from products.workflows.backend.facade.activity import (
@@ -4561,28 +4560,20 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
 
         data["trigger"] = trigger_actions[0]["config"]
 
-        if any(action.get("type") == AB_TEST_ACTION_TYPE for action in actions):
-            if _should_validate_strictly(self.context, is_draft) and (
-                arm_errors := missing_arm_edges(actions, data.get("edges", instance.edges if instance else []))
-            ):
-                raise serializers.ValidationError({"edges": arm_errors})
-            if _should_validate_strictly(self.context, is_draft) and not ab_test_trigger_has_person(data["trigger"]):
-                raise serializers.ValidationError(
-                    {
-                        "actions": (
-                            "An A/B test step needs a trigger whose runs always have a person: an event, a cohort, "
-                            "or a batch of persons."
-                        )
-                    }
-                )
-            if goes_live and get_team is not None:
-                live_flow = instance or self.context.get("instance")
-                refuse_ab_test_start(
-                    actions,
-                    data.get("edges", live_flow.edges if live_flow else []),
-                    data.get("conversion", live_flow.conversion if live_flow else None),
-                    get_team(),
-                )
+        validate_ab_test_flow(
+            actions,
+            data.get("edges", instance.edges if instance else []),
+            data["trigger"],
+            strict=_should_validate_strictly(self.context, is_draft),
+        )
+        if goes_live and get_team is not None:
+            live_flow = instance or self.context.get("instance")
+            refuse_ab_test_start(
+                actions,
+                data.get("edges", live_flow.edges if live_flow else []),
+                data.get("conversion", live_flow.conversion if live_flow else None),
+                get_team(),
+            )
 
         # Store the exit condition that actually runs rather than reject one that never fires. The builder
         # shows the exit options only for event triggers, so a value kept from before a trigger change has
