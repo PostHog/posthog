@@ -3488,6 +3488,11 @@ class UsageMetricFormat(StrEnum):
     CURRENCY = "currency"
 
 
+class Type(StrEnum):
+    HUMAN = "human"
+    SERVICE_ACCOUNT = "service_account"
+
+
 class WarehouseSuggestionNoteKind(StrEnum):
     MATERIALIZE = "materialize"
     UNMATERIALIZE = "unmaterialize"
