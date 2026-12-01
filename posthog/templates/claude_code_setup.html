@@ -80,7 +80,7 @@
                 // prompt to open it, takes focus from this page, so a page that keeps focus falls back to Claude on the web.
                 setTimeout(() => {
                     if (!leftPage) {
-                        window.location.replace(webLink)
+                        window.location.replace(`${webLink}?automatic=1`)
                     }
                 }, 3000)
             }

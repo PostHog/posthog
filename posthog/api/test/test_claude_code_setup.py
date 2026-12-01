@@ -69,23 +69,25 @@ class TestClaudeCodeSetupViews(APIBaseTest):
     @parameterized.expand(
         product(
             [
-                ("/setup/claude-code/", "claude code setup opened"),
-                ("/setup/claude-code/web/", "claude code setup fallback used"),
+                ("/setup/claude-code/", "claude code setup opened", {}),
+                ("/setup/claude-code/web/", "claude code setup fallback used", {"automatic": False}),
+                ("/setup/claude-code/web/?automatic=1", "claude code setup fallback used", {"automatic": True}),
             ],
             [True, False],
         )
     )
     @patch("posthoganalytics.capture")
     def test_each_visit_reports_its_event(
-        self, path_and_event: tuple[str, str], signed_in: bool, mock_capture: MagicMock
+        self, visit: tuple[str, str, dict[str, bool]], signed_in: bool, mock_capture: MagicMock
     ) -> None:
-        path, event = path_and_event
+        path, event, expected_properties = visit
         if not signed_in:
             self.client.logout()
 
         self.client.get(path)
 
         [call] = [c for c in mock_capture.call_args_list if c.kwargs.get("event") == event]
+        assert {key: call.kwargs["properties"][key] for key in expected_properties} == expected_properties
         if signed_in:
             assert call.kwargs["distinct_id"] == self.user.distinct_id
             assert call.kwargs["groups"]["organization"] == str(self.organization.id)
