@@ -1956,7 +1956,12 @@ class TestSignalReportArtefactLogWriteViewSet(APIBaseTest):
             content=RepoSelectionResult(repository="example/app", reason="Research recommended this repository."),
             attribution=ArtefactAttribution.system(),
         )
-        content = {"repository": "example/other", "reason": "Agent rewrite.", "blocked_reason": "not_connected"}
+        content = {
+            "repository": "example/other",
+            "reason": "Agent rewrite.",
+            "blocked_reason": "not_connected",
+            "discovery_scope": {"source_repositories": [], "require_private_destination": False},
+        }
         if method == "post":
             response = self.client.post(
                 self._list_url(str(report.id)),
@@ -1973,7 +1978,11 @@ class TestSignalReportArtefactLogWriteViewSet(APIBaseTest):
 
         latest = SignalReportArtefact.objects.filter(report=report, type="repo_selection").latest("created_at")
         selection = RepoSelectionResult.model_validate_json(latest.content)
-        assert (selection.repository, selection.blocked_reason) == ("example/other", None)
+        assert (selection.repository, selection.blocked_reason, selection.discovery_scope) == (
+            "example/other",
+            None,
+            None,
+        )
 
     def test_post_status_type_is_latest_wins(self):
         report = self._create_report()

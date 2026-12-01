@@ -63,13 +63,14 @@ from products.signals.backend.report_generation.research import (
     PriorityUpdate,
     ReportPresentationOutput,
     ReportResearchOutput,
+    RepositoryRecommendation,
     ResearchReviewerDecision,
     SignalFinding,
     _resolve_actionability_response,
     _resolve_priority_response,
     run_multi_turn_research,
 )
-from products.signals.backend.report_generation.select_repo import RepoSelectionResult
+from products.signals.backend.report_generation.select_repo import RepoSelectionResult, choose_implementation_repository
 from products.signals.backend.report_metrics import REPORT_METRIC_GOAL_FIELDS, ReportMetric
 from products.signals.backend.startup_failure import RESEARCH_STARTUP_FAILURE, research_startup_failure
 from products.signals.backend.supersession import ImplementationResearchContext
@@ -77,6 +78,7 @@ from products.signals.backend.temporal.agentic.report import (
     RESEARCH_MCP_SCOPES,
     RESEARCH_SANDBOX_UNAVAILABLE_ERROR_TYPE,
     RunAgenticReportInput,
+    _discovered_selection,
     _load_linked_report_context,
     _load_previous_research,
     _load_recurrence_report_context,
@@ -109,7 +111,7 @@ from products.tasks.backend.facade.agents import (
     SandboxRunFailed,
 )
 from products.tasks.backend.facade.contracts import AgentStartupFailure
-from products.tasks.backend.facade.repo_selection_types import ReportResearchContext
+from products.tasks.backend.facade.repo_selection_types import ReportResearchContext, RepositoryDiscoveryScope
 from products.tasks.backend.models import Task
 
 
@@ -1421,6 +1423,7 @@ async def test_run_agentic_report_activity_persists_artefacts(
         repo_selection_content = json.loads(artefacts[3].content)
         assert repo_selection_content == {
             "blocked_reason": None,
+            "discovery_scope": None,
             "repository": "posthog/posthog",
             "reason": "Single repository connected: posthog/posthog",
             "research_context": None,
@@ -3039,3 +3042,78 @@ def test_resolve_priority_response(response, previous, expected_explanation, exp
     result, is_new = _resolve_priority_response(response, previous)
     assert is_new is expected_is_new
     assert result.explanation == expected_explanation
+
+
+@pytest.mark.parametrize(
+    "target,still_allowed,expected",
+    [("EXAMPLE/APP", True, "example/app"), ("example/other", True, None), ("example/app", False, None)],
+)
+def test_discovery_only_autostarts_on_a_still_authorized_candidate(monkeypatch, target, still_allowed, expected):
+    selection = RepoSelectionResult(repository=None, reason="Unresolved")
+    request = RunAgenticReportInput(
+        team_id=1, report_id=str(uuid4()), signals=[], repo_selection=selection, discover_repository=True
+    )
+    output = _build_research_output()
+    output.repository_recommendation = RepositoryRecommendation(
+        repository=target, reason="The component lives in this repository."
+    )
+    module = "products.signals.backend.temporal.agentic.report"
+    monkeypatch.setattr(f"{module}.recurrence_rejects_repository", lambda **kwargs: False)
+    monkeypatch.setattr(f"{module}.discovery_candidates", lambda *args: ["example/app"] if still_allowed else [])
+    monkeypatch.setattr(f"{module}.ResearchAccessPolicy.repository_available", lambda *args: True)
+
+    scope = RepositoryDiscoveryScope(source_repositories=[], require_private_destination=False)
+    applied = _discovered_selection(request, output, ["example/app"], scope)
+    assert applied.repository == expected
+    if expected:
+        assert applied.autostart_eligible
+        assert applied.task_id == output.research_task_id
+    else:
+        assert applied.discovery_scope == scope
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("target_replaced", [False, True])
+async def test_implementation_chooses_from_the_finished_report_and_respects_later_edits(
+    ateam, monkeypatch, target_replaced
+):
+    scope = RepositoryDiscoveryScope(source_repositories=["example/private"], require_private_destination=True)
+    report = await SignalReport.objects.acreate(
+        team=ateam,
+        title="Example finding",
+        summary="The failure is in the rendering component.",
+        status=SignalReport.Status.READY,
+    )
+    pending = RepoSelectionResult(repository=None, reason="Research left the target open", discovery_scope=scope)
+    await SignalReportArtefact.objects.acreate(
+        team=ateam, report=report, type="repo_selection", content=pending.model_dump_json()
+    )
+    module = "products.signals.backend.report_generation.select_repo"
+    monkeypatch.setattr(f"{module}.discovery_candidates", lambda team_id, scope: ["example/app"])
+    monkeypatch.setattr(f"{module}.monitoring_repository_allowed", lambda *args: True)
+    monkeypatch.setattr(f"{module}.recurrence_rejects_repository", lambda **kwargs: False)
+
+    async def select(team_id, user_id, request, **kwargs):
+        assert report.summary in request
+        assert kwargs["candidates"] == ["example/app"]
+        assert kwargs["source_repositories"] == ["example/private"]
+        assert kwargs["require_private_destination"]
+        if target_replaced:
+            await SignalReportArtefact.objects.acreate(
+                team=ateam,
+                report=report,
+                type="repo_selection",
+                content=RepoSelectionResult(
+                    repository="example/corrected", reason="A reviewer corrected the target"
+                ).model_dump_json(),
+            )
+        return RepoSelectionResult(repository="example/app", reason="The renderer is here")
+
+    monkeypatch.setattr(f"{module}.select_repository_for_team", select)
+    assert await choose_implementation_repository(report, 1, scope) is (not target_replaced)
+    latest = await SignalReportArtefact.alatest_content(
+        team_id=ateam.id, report_id=str(report.id), model=RepoSelectionResult
+    )
+    assert latest is not None
+    assert latest.repository == ("example/corrected" if target_replaced else "example/app")
