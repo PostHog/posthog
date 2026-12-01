@@ -27,6 +27,8 @@ pub enum Error {
     DecompressedTooLarge(u64),
     #[error("Data holds {0} entries, more than the limit of {1}")]
     TooManyEntries(u64, u64),
+    #[error("Entries are not in order, or repeat a key")]
+    UnsortedEntries,
 }
 
 impl From<FromUtf8Error> for Error {

@@ -1,8 +1,8 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, ops::Range};
 
 use crate::{
     error::Error,
-    symbol_data::{SymbolData, SymbolDataType},
+    symbol_data::{decompress_zstd_limited, SymbolData, SymbolDataType},
     utils::assert_at_least_as_long_as,
 };
 
@@ -12,20 +12,88 @@ use crate::{
 /// path joined with its file name (`com/acme/Foo.kt`), because a JVM stack frame carries only the
 /// class name and the source file name, not the path of the file in the repository.
 ///
-/// The encoding is deterministic: the same mapping and sources always give the same bytes. The
-/// CLI derives the symbol set id from these bytes, so that the same build never gets two ids.
-// Each source entry needs memory for its map node and string headers, also when its key and
-// contents are empty. The reader rejects a larger count before it builds the map, so that a small
-// bundle cannot make the reader allocate much more memory than the bundle size suggests. The limit
-// also keeps that overhead small next to a symbol cache budget, so that a cache can hold a bundle of
-// many empty files instead of evicting it and parsing it again for each frame. One application has
-// far fewer source files.
-pub const MAX_JVM_BUNDLE_SOURCES: usize = 100_000;
-
+/// The encoding compresses the mapping and each source file on its own, and the container around
+/// it stays uncompressed. A reader ([`IndexedJvmBundle`]) then keeps the compressed bytes and
+/// decompresses only the file a stack frame points at, instead of every file of the build.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct JvmBundle {
     pub mapping: Option<String>,
     pub sources: BTreeMap<String, String>,
+}
+
+// Each source entry needs memory for its index entry, also when its key and contents are empty.
+// The reader rejects a larger count before it builds the index, so that a small bundle cannot make
+// the reader allocate much more memory than the bundle size suggests. One application has far
+// fewer source files.
+pub const MAX_JVM_BUNDLE_SOURCES: usize = 100_000;
+
+/// The largest source file a reader decompresses. The CLI leaves out larger files, which are
+/// almost always generated code that no stack frame points at.
+pub const MAX_JVM_SOURCE_FILE_BYTES: usize = 1024 * 1024;
+
+// Bumped when the payload layout changes, so that a reader rejects a layout it does not know
+// instead of misreading it.
+const FORMAT_VERSION: u8 = 1;
+const ZSTD_LEVEL: i32 = 3;
+
+impl JvmBundle {
+    /// The mapping and sources as uncompressed bytes. They are the same for the same mapping and
+    /// sources, also across zstd versions, which can compress the same text to different bytes.
+    /// The CLI derives the symbol set id and content hash from them.
+    pub fn canonical_bytes(&self) -> Vec<u8> {
+        let mut buffer = Vec::new();
+        match &self.mapping {
+            Some(mapping) => {
+                buffer.push(1);
+                push_bytes(&mut buffer, mapping.as_bytes());
+            }
+            None => buffer.push(0),
+        }
+        buffer.extend_from_slice(&(self.sources.len() as u64).to_le_bytes());
+        for (key, content) in &self.sources {
+            push_bytes(&mut buffer, key.as_bytes());
+            push_bytes(&mut buffer, content.as_bytes());
+        }
+        buffer
+    }
+}
+
+/// A JVM bundle read for lookups. It holds the bundle's compressed bytes and an index of its
+/// source files, and decompresses a file only when asked for it. Reading it decompresses nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexedJvmBundle {
+    data: Vec<u8>,
+    mapping: Option<Range<usize>>,
+    sources: Vec<(Range<usize>, Range<usize>)>,
+}
+
+impl IndexedJvmBundle {
+    pub fn mapping(&self, max_bytes: usize) -> Result<Option<String>, Error> {
+        self.mapping
+            .clone()
+            .map(|range| decompress_text(&self.data[range], max_bytes))
+            .transpose()
+    }
+
+    pub fn source(&self, key: &str) -> Result<Option<String>, Error> {
+        let Ok(index) = self
+            .sources
+            .binary_search_by(|(key_range, _)| self.data[key_range.clone()].cmp(key.as_bytes()))
+        else {
+            return Ok(None);
+        };
+        let content = self.sources[index].1.clone();
+        decompress_text(&self.data[content], MAX_JVM_SOURCE_FILE_BYTES).map(Some)
+    }
+
+    pub fn source_count(&self) -> usize {
+        self.sources.len()
+    }
+
+    pub fn byte_count(&self) -> usize {
+        self.data.capacity()
+            + self.sources.capacity() * std::mem::size_of::<(Range<usize>, Range<usize>)>()
+    }
 }
 
 struct Reader<'a> {
@@ -33,83 +101,149 @@ struct Reader<'a> {
     offset: usize,
 }
 
-impl<'a> Reader<'a> {
-    fn take(&mut self, len: usize) -> Result<&'a [u8], Error> {
+impl Reader<'_> {
+    fn take(&mut self, len: usize) -> Result<Range<usize>, Error> {
         let end = self
             .offset
             .checked_add(len)
             .ok_or(Error::DataTooShort(u64::MAX, self.data.len() as u64))?;
         assert_at_least_as_long_as(end, self.data.len())?;
-        let bytes = &self.data[self.offset..end];
+        let range = self.offset..end;
         self.offset = end;
-        Ok(bytes)
+        Ok(range)
+    }
+
+    fn u8(&mut self) -> Result<u8, Error> {
+        let range = self.take(1)?;
+        Ok(self.data[range.start])
     }
 
     fn u64(&mut self) -> Result<u64, Error> {
-        Ok(u64::from_le_bytes(self.take(8)?.try_into().unwrap()))
+        let range = self.take(8)?;
+        Ok(u64::from_le_bytes(self.data[range].try_into().unwrap()))
     }
 
-    fn string(&mut self) -> Result<String, Error> {
+    fn bytes(&mut self) -> Result<Range<usize>, Error> {
         let len = self.u64()?;
         let len = usize::try_from(len).map_err(|_| Error::DataTooShort(len, 0))?;
-        Ok(String::from_utf8(self.take(len)?.to_vec())?)
+        self.take(len)
     }
 }
 
-fn push_string(buffer: &mut Vec<u8>, value: &str) {
+fn push_bytes(buffer: &mut Vec<u8>, value: &[u8]) {
     buffer.extend_from_slice(&(value.len() as u64).to_le_bytes());
-    buffer.extend_from_slice(value.as_bytes());
+    buffer.extend_from_slice(value);
 }
 
-impl SymbolData for JvmBundle {
+fn compress(text: &str) -> Result<Vec<u8>, Error> {
+    zstd::bulk::compress(text.as_bytes(), ZSTD_LEVEL)
+        .map_err(|e| Error::CompressionError(e.to_string()))
+}
+
+fn decompress_text(frame: &[u8], max_bytes: usize) -> Result<String, Error> {
+    Ok(String::from_utf8(decompress_zstd_limited(
+        frame, max_bytes,
+    )?)?)
+}
+
+impl SymbolData for IndexedJvmBundle {
     fn from_bytes(data: Vec<u8>) -> Result<Self, Error> {
         let mut reader = Reader {
             data: &data,
             offset: 0,
         };
 
-        let mapping = match reader.take(1)?[0] {
+        let version = reader.u8()?;
+        if version != FORMAT_VERSION {
+            return Err(Error::WrongVersion(version.into(), FORMAT_VERSION.into()));
+        }
+
+        let mapping = match reader.u8()? {
             0 => None,
-            _ => Some(reader.string()?),
+            _ => Some(reader.bytes()?),
         };
 
         let count = reader.u64()?;
         if count > MAX_JVM_BUNDLE_SOURCES as u64 {
             return Err(Error::TooManyEntries(count, MAX_JVM_BUNDLE_SOURCES as u64));
         }
-        let mut sources = BTreeMap::new();
+        let mut sources: Vec<(Range<usize>, Range<usize>)> = Vec::with_capacity(count as usize);
         for _ in 0..count {
-            let key = reader.string()?;
-            let content = reader.string()?;
-            sources.insert(key, content);
+            let key = reader.bytes()?;
+            std::str::from_utf8(&data[key.clone()])
+                .map_err(|e| Error::InvalidUtf8(e.to_string()))?;
+            // Lookups binary search the keys, so they must be in order and unique, as the writer
+            // writes them.
+            if let Some((previous, _)) = sources.last() {
+                if data[previous.clone()] >= data[key.clone()] {
+                    return Err(Error::UnsortedEntries);
+                }
+            }
+            let content = reader.bytes()?;
+            sources.push((key, content));
         }
 
         if reader.offset != data.len() {
             return Err(Error::DataTooLong(data.len() as u64, reader.offset as u64));
         }
 
+        Ok(Self {
+            data,
+            mapping,
+            sources,
+        })
+    }
+
+    fn into_bytes(self) -> Result<Vec<u8>, Error> {
+        Ok(self.data)
+    }
+
+    fn data_type() -> SymbolDataType {
+        SymbolDataType::JvmBundle
+    }
+
+    fn compress_container() -> bool {
+        false
+    }
+}
+
+impl SymbolData for JvmBundle {
+    fn from_bytes(data: Vec<u8>) -> Result<Self, Error> {
+        let indexed = IndexedJvmBundle::from_bytes(data)?;
+        let mapping = indexed.mapping(usize::MAX)?;
+        let mut sources = BTreeMap::new();
+        for (key, content) in &indexed.sources {
+            let key = String::from_utf8(indexed.data[key.clone()].to_vec())?;
+            let content =
+                decompress_text(&indexed.data[content.clone()], MAX_JVM_SOURCE_FILE_BYTES)?;
+            sources.insert(key, content);
+        }
         Ok(Self { mapping, sources })
     }
 
-    fn into_bytes(self) -> Vec<u8> {
-        let mut buffer = Vec::new();
+    fn into_bytes(self) -> Result<Vec<u8>, Error> {
+        let mut buffer = vec![FORMAT_VERSION];
         match &self.mapping {
             Some(mapping) => {
                 buffer.push(1);
-                push_string(&mut buffer, mapping);
+                push_bytes(&mut buffer, &compress(mapping)?);
             }
             None => buffer.push(0),
         }
         buffer.extend_from_slice(&(self.sources.len() as u64).to_le_bytes());
         for (key, content) in &self.sources {
-            push_string(&mut buffer, key);
-            push_string(&mut buffer, content);
+            push_bytes(&mut buffer, key.as_bytes());
+            push_bytes(&mut buffer, &compress(content)?);
         }
-        buffer
+        Ok(buffer)
     }
 
     fn data_type() -> SymbolDataType {
         SymbolDataType::JvmBundle
+    }
+
+    fn compress_container() -> bool {
+        false
     }
 }
 
@@ -117,15 +251,130 @@ impl SymbolData for JvmBundle {
 mod tests {
     use super::*;
 
+    fn bundle(sources: &[(&str, &str)]) -> JvmBundle {
+        JvmBundle {
+            mapping: None,
+            sources: sources
+                .iter()
+                .map(|(key, content)| (key.to_string(), content.to_string()))
+                .collect(),
+        }
+    }
+
     #[test]
     fn a_bundle_over_the_source_limit_is_rejected_before_its_entries_are_read() {
         let count = MAX_JVM_BUNDLE_SOURCES as u64 + 1;
-        let mut data = vec![0];
+        let mut data = vec![FORMAT_VERSION, 0];
         data.extend_from_slice(&count.to_le_bytes());
 
         assert_eq!(
-            JvmBundle::from_bytes(data),
+            IndexedJvmBundle::from_bytes(data),
             Err(Error::TooManyEntries(count, MAX_JVM_BUNDLE_SOURCES as u64))
         );
+    }
+
+    #[test]
+    fn an_indexed_bundle_finds_each_file_and_only_those() {
+        let data = bundle(&[
+            ("Root.java", "class Root {}"),
+            ("com/acme/Empty.kt", ""),
+            ("com/acme/Foo.kt", "package com.acme\n"),
+        ])
+        .into_bytes()
+        .unwrap();
+        let indexed = IndexedJvmBundle::from_bytes(data).unwrap();
+
+        assert_eq!(indexed.source_count(), 3);
+        assert_eq!(
+            indexed.source("Root.java").unwrap().as_deref(),
+            Some("class Root {}")
+        );
+        assert_eq!(
+            indexed.source("com/acme/Empty.kt").unwrap().as_deref(),
+            Some("")
+        );
+        assert_eq!(
+            indexed.source("com/acme/Foo.kt").unwrap().as_deref(),
+            Some("package com.acme\n")
+        );
+        assert_eq!(indexed.source("com/acme/Bar.kt").unwrap(), None);
+        assert_eq!(indexed.source("").unwrap(), None);
+    }
+
+    #[test]
+    fn an_indexed_bundle_holds_the_compressed_size_of_its_sources() {
+        let text = "public class Foo { void bar() { System.out.println(42); } }\n".repeat(200);
+        let sources: BTreeMap<String, String> = (0..100)
+            .map(|i| (format!("com/acme/Foo{i}.java"), text.clone()))
+            .collect();
+        let text_bytes: usize = sources.values().map(String::len).sum();
+        let data = JvmBundle {
+            mapping: None,
+            sources,
+        }
+        .into_bytes()
+        .unwrap();
+        let indexed = IndexedJvmBundle::from_bytes(data).unwrap();
+
+        assert!(
+            indexed.byte_count() * 10 < text_bytes,
+            "{} bytes held for {text_bytes} bytes of text",
+            indexed.byte_count()
+        );
+    }
+
+    #[test]
+    fn a_file_over_the_size_limit_is_rejected_before_it_is_decompressed() {
+        let data = bundle(&[("Big.java", &"a".repeat(MAX_JVM_SOURCE_FILE_BYTES + 1))])
+            .into_bytes()
+            .unwrap();
+        let indexed = IndexedJvmBundle::from_bytes(data).unwrap();
+
+        assert_eq!(
+            indexed.source("Big.java"),
+            Err(Error::DecompressedTooLarge(
+                MAX_JVM_SOURCE_FILE_BYTES as u64
+            ))
+        );
+    }
+
+    #[test]
+    fn keys_out_of_order_are_rejected() {
+        let mut data = vec![FORMAT_VERSION, 0];
+        data.extend_from_slice(&2u64.to_le_bytes());
+        for key in ["b.kt", "a.kt"] {
+            push_bytes(&mut data, key.as_bytes());
+            push_bytes(&mut data, &compress("").unwrap());
+        }
+
+        assert_eq!(
+            IndexedJvmBundle::from_bytes(data),
+            Err(Error::UnsortedEntries)
+        );
+    }
+
+    #[test]
+    fn an_unknown_layout_version_is_rejected() {
+        let mut data = bundle(&[]).into_bytes().unwrap();
+        data[0] = FORMAT_VERSION + 1;
+
+        assert!(matches!(
+            IndexedJvmBundle::from_bytes(data),
+            Err(Error::WrongVersion(..))
+        ));
+    }
+
+    #[test]
+    fn canonical_bytes_do_not_depend_on_compression() {
+        let a = bundle(&[("com/acme/Foo.kt", "package com.acme\n")]);
+        let b = bundle(&[("com/acme/Foo.kt", "package com.acme\n")]);
+        let c = bundle(&[("com/acme/Foo.kt", "package com.acme.other\n")]);
+
+        assert_eq!(a.canonical_bytes(), b.canonical_bytes());
+        assert_ne!(a.canonical_bytes(), c.canonical_bytes());
+        assert!(a
+            .canonical_bytes()
+            .windows(b"package com.acme\n".len())
+            .any(|w| w == b"package com.acme\n"));
     }
 }

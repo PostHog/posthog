@@ -1,4 +1,4 @@
-use std::io::{Cursor, Read as _, Write as _};
+use std::io::{Read as _, Write as _};
 
 use crate::{error::Error, utils::assert_at_least_as_long_as};
 
@@ -37,15 +37,26 @@ impl TryFrom<u8> for Compression {
 
 pub trait SymbolData: Sized {
     fn from_bytes(data: Vec<u8>) -> Result<Self, Error>;
-    fn into_bytes(self) -> Vec<u8>;
+    fn into_bytes(self) -> Result<Vec<u8>, Error>;
     fn data_type() -> SymbolDataType;
+
+    /// Whether `write` compresses the payload. A type that compresses its parts itself turns it
+    /// off, so that a reader can decompress one part without the others.
+    fn compress_container() -> bool {
+        true
+    }
 }
 
 pub fn write<T>(data: T) -> Result<Vec<u8>, Error>
 where
     T: SymbolData,
 {
-    write_inner(data, Compression::Zstd)
+    let compression = if T::compress_container() {
+        Compression::Zstd
+    } else {
+        Compression::None
+    };
+    write_inner(data, compression)
 }
 
 pub fn write_uncompressed<T>(data: T) -> Result<Vec<u8>, Error>
@@ -60,7 +71,7 @@ where
     T: SymbolData,
 {
     let d_type = T::data_type();
-    let raw_bytes = data.into_bytes();
+    let raw_bytes = data.into_bytes()?;
 
     let payload = match compression {
         Compression::None => raw_bytes,
@@ -177,29 +188,31 @@ where
                     assert_within_limit(payload.len(), max_bytes)?;
                     payload.to_vec()
                 }
-                Compression::Zstd => {
-                    // zstd fails a frame whose content differs from its declared size, so that
-                    // size is safe to reject on. A frame can omit it, so the read keeps a cap.
-                    if let Ok(Some(declared)) = known_zstd_decompressed_size(payload) {
-                        assert_within_limit(declared, max_bytes)?;
-                    }
-                    let decoder = zstd::Decoder::new(Cursor::new(payload))
-                        .map_err(|e| Error::CompressionError(e.to_string()))?;
-                    let mut out = Vec::new();
-                    // Read one byte past the limit to tell an oversized payload from an exact fit.
-                    decoder
-                        .take((max_bytes as u64).saturating_add(1))
-                        .read_to_end(&mut out)
-                        .map_err(|e| Error::CompressionError(e.to_string()))?;
-                    assert_within_limit(out.len(), max_bytes)?;
-                    out
-                }
+                Compression::Zstd => decompress_zstd_limited(payload, max_bytes)?,
             };
             let byte_count = decompressed.len();
             T::from_bytes(decompressed).map(|v| (v, byte_count))
         }
         other => Err(Error::WrongVersion(other, VERSION)),
     }
+}
+
+pub(crate) fn decompress_zstd_limited(data: &[u8], max_bytes: usize) -> Result<Vec<u8>, Error> {
+    // zstd fails a frame whose content differs from its declared size, so that size is safe to
+    // reject on. A frame can omit it, so the read keeps a cap.
+    if let Ok(Some(declared)) = known_zstd_decompressed_size(data) {
+        assert_within_limit(declared, max_bytes)?;
+    }
+    let decoder =
+        zstd::Decoder::with_buffer(data).map_err(|e| Error::CompressionError(e.to_string()))?;
+    let mut out = Vec::new();
+    // Read one byte past the limit to tell an oversized payload from an exact fit.
+    decoder
+        .take((max_bytes as u64).saturating_add(1))
+        .read_to_end(&mut out)
+        .map_err(|e| Error::CompressionError(e.to_string()))?;
+    assert_within_limit(out.len(), max_bytes)?;
+    Ok(out)
 }
 
 fn assert_within_limit(len: usize, max_bytes: usize) -> Result<(), Error> {

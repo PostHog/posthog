@@ -1,10 +1,11 @@
-use std::{collections::BTreeMap, fmt::Display};
+use std::fmt::Display;
 
 use async_trait::async_trait;
 use bytes::Bytes;
 use posthog_symbol_data::{
-    read_symbol_data_with_byte_count_limited, JvmBundle, ProguardMapping, SymbolDataError,
+    read_symbol_data_with_byte_count_limited, IndexedJvmBundle, ProguardMapping, SymbolDataError,
 };
+use tracing::warn;
 
 use crate::{
     core::config::ResolverConfig,
@@ -20,23 +21,16 @@ use crate::{
 /// holds the sources of an unobfuscated build and no mapping.
 pub struct FetchedMapping {
     cache_bytes: Option<Vec<u8>>,
-    sources: BTreeMap<String, String>,
+    sources: Option<IndexedJvmBundle>,
 }
-
-// Memory that one source entry holds beyond the bytes of its key and contents: the two `String`
-// headers, its share of a B-tree node, and allocator rounding. B-tree nodes are often only half
-// full, so this is about twice the 48 bytes of the headers. Without it, a bundle of many empty
-// files reports almost no bytes, and the cache keeps far more sets than its budget allows.
-const SOURCE_ENTRY_OVERHEAD_BYTES: usize = 128;
 
 impl Countable for FetchedMapping {
     fn byte_count(&self) -> usize {
         let cache = self.cache_bytes.as_ref().map_or(0, Vec::len);
-        let sources: usize = self
+        let sources = self
             .sources
-            .iter()
-            .map(|(key, content)| key.capacity() + content.capacity() + SOURCE_ENTRY_OVERHEAD_BYTES)
-            .sum();
+            .as_ref()
+            .map_or(0, IndexedJvmBundle::byte_count);
         std::mem::size_of::<Self>() + cache + sources
     }
 }
@@ -95,13 +89,13 @@ impl Parser for ProguardProvider {
             // A JVM symbol set is one of two container types under the same ref. The type tag
             // decides, so only a type mismatch falls through to the second type.
             if let Err(SymbolDataError::InvalidDataType(..)) = mapping {
-                let (bundle, decompressed_bytes): (JvmBundle, usize) =
+                let (bundle, decompressed_bytes): (IndexedJvmBundle, usize) =
                     read_symbol_data_with_byte_count_limited(&source, max_decompressed_bytes)
                         .inspect_err(|e| record_size_limit_exceeded(e, "jvm", "container"))
                         .map_err(ProguardError::DataError)?;
                 metrics::histogram!(SYMBOL_SET_DECOMPRESSED_BYTES, "kind" => "jvm")
                     .record(decompressed_bytes as f64);
-                return Ok(FetchedMapping::from_bundle(bundle)?);
+                return Ok(FetchedMapping::from_bundle(bundle, max_decompressed_bytes)?);
             }
             let (map, decompressed_bytes) = mapping
                 .inspect_err(|e| record_size_limit_exceeded(e, "proguard", "container"))
@@ -135,14 +129,21 @@ impl FetchedMapping {
     pub fn new(inner: ProguardMapping, _decompressed_bytes: usize) -> Result<Self, ProguardError> {
         Ok(Self {
             cache_bytes: Some(build_cache(&inner.content)?),
-            sources: BTreeMap::new(),
+            sources: None,
         })
     }
 
-    pub fn from_bundle(bundle: JvmBundle) -> Result<Self, ProguardError> {
+    pub fn from_bundle(
+        bundle: IndexedJvmBundle,
+        max_mapping_bytes: usize,
+    ) -> Result<Self, ProguardError> {
+        let mapping = bundle
+            .mapping(max_mapping_bytes)
+            .inspect_err(|e| record_size_limit_exceeded(e, "jvm", "mapping"))
+            .map_err(ProguardError::DataError)?;
         Ok(Self {
-            cache_bytes: bundle.mapping.as_deref().map(build_cache).transpose()?,
-            sources: bundle.sources,
+            cache_bytes: mapping.as_deref().map(build_cache).transpose()?,
+            sources: Some(bundle),
         })
     }
 
@@ -163,8 +164,18 @@ impl FetchedMapping {
         }
     }
 
-    pub fn source(&self, key: &str) -> Option<&str> {
-        self.sources.get(key).map(String::as_str)
+    /// The text of the source file under `key`. A file that fails to decompress counts as
+    /// missing, so its frames resolve without source context.
+    pub fn source(&self, key: &str) -> Option<String> {
+        self.sources
+            .as_ref()?
+            .source(key)
+            .inspect_err(|e| {
+                record_size_limit_exceeded(e, "jvm", "source");
+                warn!("Failed to read source file {key} from a JVM symbol set: {e}");
+            })
+            .ok()
+            .flatten()
     }
 }
 
@@ -176,7 +187,7 @@ impl Display for ProguardRef {
 
 #[cfg(test)]
 mod tests {
-    use posthog_symbol_data::{read_symbol_data_with_byte_count, write_symbol_data};
+    use posthog_symbol_data::{read_symbol_data_with_byte_count, write_symbol_data, JvmBundle};
 
     use super::*;
 
@@ -209,16 +220,23 @@ mod tests {
     }
 
     #[test]
-    fn empty_source_files_still_count_against_the_cache_budget() {
-        let sources: BTreeMap<String, String> = (0..1000)
-            .map(|i| (format!("{i:06}"), String::new()))
+    fn a_source_bundle_counts_its_compressed_size_against_the_cache_budget() {
+        let text = "public class Foo { void bar() { System.out.println(42); } }\n".repeat(200);
+        let sources: std::collections::BTreeMap<String, String> = (0..100)
+            .map(|i| (format!("com/acme/Foo{i}.java"), text.clone()))
             .collect();
-        let fetched = FetchedMapping::from_bundle(JvmBundle {
+        let text_bytes: usize = sources.values().map(String::len).sum();
+        let data = write_symbol_data(JvmBundle {
             mapping: None,
             sources,
         })
         .unwrap();
+        let (bundle, _) = read_symbol_data_with_byte_count::<IndexedJvmBundle>(&data).unwrap();
+        let fetched = FetchedMapping::from_bundle(bundle, usize::MAX).unwrap();
 
-        assert!(fetched.byte_count() >= 1000 * SOURCE_ENTRY_OVERHEAD_BYTES);
+        assert!(fetched.byte_count() >= data.len() / 2);
+        assert!(fetched.byte_count() * 10 < text_bytes);
+        assert_eq!(fetched.source("com/acme/Foo7.java"), Some(text));
+        assert_eq!(fetched.source("com/acme/Missing.java"), None);
     }
 }

@@ -3,7 +3,8 @@ use std::io::Write;
 use posthog_symbol_data::{
     read_symbol_data, read_symbol_data_with_byte_count_limited,
     symbol_data_known_decompressed_size, write_symbol_data, write_symbol_data_uncompressed,
-    AppleDsym, ElfDebugInfo, HermesMap, JvmBundle, ProguardMapping, SourceAndMap, SymbolDataError,
+    AppleDsym, ElfDebugInfo, HermesMap, IndexedJvmBundle, JvmBundle, ProguardMapping, SourceAndMap,
+    SymbolDataError,
 };
 
 const MAGIC_LEN: usize = b"posthog_error_tracking".len();
@@ -201,6 +202,30 @@ roundtrip_test!(
         data: b"\x7fELF fake debug payload".to_vec(),
     }
 );
+
+#[test]
+fn test_jvm_bundle_container_stays_uncompressed_for_per_file_reads() {
+    let bytes = write_symbol_data(JvmBundle {
+        mapping: Some("proguard mapping data".to_string()),
+        sources: [(
+            "com/acme/Foo.kt".to_string(),
+            "package com.acme\n".to_string(),
+        )]
+        .into(),
+    })
+    .unwrap();
+    assert_eq!(bytes[COMPRESSION_OFFSET], 0);
+
+    let indexed = read_symbol_data::<IndexedJvmBundle>(&bytes).unwrap();
+    assert_eq!(
+        indexed.mapping(usize::MAX).unwrap().as_deref(),
+        Some("proguard mapping data")
+    );
+    assert_eq!(
+        indexed.source("com/acme/Foo.kt").unwrap().as_deref(),
+        Some("package com.acme\n")
+    );
+}
 
 #[test]
 fn test_cross_type_reads_fail() {
