@@ -11,6 +11,7 @@ from posthog.models.user import OnboardingSkippedReason
 
 NOW = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
 SIGNUP_ORGANIZATION_ID = uuid4()
+CLIENT_ID = "https://app.example.com/oauth/client-metadata.json"
 
 
 class TestSetupStepCandidate(SimpleTestCase):
@@ -22,6 +23,12 @@ class TestSetupStepCandidate(SimpleTestCase):
             ("connecting_something_other_than_the_mcp_server", {"connects_posthog_mcp": False}, False),
             ("connecting_a_client_that_redirects_to_a_loopback_or_app_url", {"redirects_to_web": False}, False),
             ("staff_impersonating_the_person", {"impersonated": True}, False),
+            ("no_pending_connection", {"pending_connection_client_id": None}, False),
+            (
+                "signed_up_through_another_client",
+                {"pending_connection_client_id": "https://other.example.com/oauth/client-metadata.json"},
+                False,
+            ),
             ("signed_up_on_the_web", {"onboarding_skipped_reason": None}, False),
             (
                 "signed_up_through_a_device_login",
@@ -38,6 +45,8 @@ class TestSetupStepCandidate(SimpleTestCase):
             "connects_posthog_mcp": True,
             "redirects_to_web": True,
             "impersonated": False,
+            "client_id": CLIENT_ID,
+            "pending_connection_client_id": CLIENT_ID,
             "onboarding_skipped_reason": OnboardingSkippedReason.CONNECTOR,
             "signup_organization_id": SIGNUP_ORGANIZATION_ID,
             "current_organization_id": SIGNUP_ORGANIZATION_ID,

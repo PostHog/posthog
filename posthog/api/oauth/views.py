@@ -93,6 +93,7 @@ from posthog.api.oauth.toolbar_service import sync_toolbar_scope_ceiling_on_refr
 from posthog.auth import IDJagAccessTokenAuthentication, OAuthAccessTokenAuthentication, SessionAuthentication
 from posthog.helpers.impersonation import get_original_user_from_session, is_impersonated_session
 from posthog.helpers.oauth_pending_connection import (
+    PENDING_OAUTH_CONNECTION_COOKIE,
     PendingOAuthConnection,
     clear_pending_oauth_connection_cookie,
     set_pending_oauth_connection_cookie,
@@ -1642,6 +1643,7 @@ class OAuthAuthorizationView(OAuthLibMixin, APIView):
                 OAuthGrant.objects.filter(code=codes[0]).only("scope", "scoped_organizations", "scoped_teams").first()
             )
         granted_scopes = (grant.scope if grant else requested_scopes) or ""
+        organization = request.user.organization
         posthoganalytics.capture(
             distinct_id=str(request.user.distinct_id),
             event="oauth_authorization_granted",
@@ -1654,6 +1656,7 @@ class OAuthAuthorizationView(OAuthLibMixin, APIView):
                 "has_scoped_teams": bool(grant.scoped_teams) if grant else False,
                 **(get_region_info() or {}),
             },
+            groups={"organization": str(organization.id)} if organization is not None else None,
         )
 
     def _capture_scopes_clamped(self, request, application: OAuthApplication, submitted_scope: str) -> None:
@@ -1936,6 +1939,8 @@ class OAuthAuthorizationView(OAuthLibMixin, APIView):
         template_context.update(
             connect_setup_step_context(
                 request.user,
+                client_id=application.client_id,
+                pending_connection_cookie=request.COOKIES.get(PENDING_OAUTH_CONNECTION_COOKIE),
                 resource=resource,
                 redirect_uri=credentials.get("redirect_uri"),
                 impersonated=impersonator_id is not None,
