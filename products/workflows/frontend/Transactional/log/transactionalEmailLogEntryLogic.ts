@@ -134,7 +134,7 @@ export interface transactionalEmailLogEntryLogicMeta {
             email: TransactionalEmailLogDetailApi | null | undefined,
             activity: PersonActivity | null
         ) => EmailClickRow[]
-        clicksShown: (featureFlags: any, clickRows: EmailClickRow[]) => boolean
+        clicksShown: (featureFlags: FeatureFlagsSet, clickRows: EmailClickRow[]) => boolean
         moreClicks: (email: TransactionalEmailLogDetailApi | null | undefined) => boolean
         clickLinks: (
             email: TransactionalEmailLogDetailApi | null | undefined,
