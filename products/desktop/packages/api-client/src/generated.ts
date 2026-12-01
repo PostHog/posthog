@@ -3707,6 +3707,7 @@ export namespace Schemas {
     }>;
     export type WebAnalyticsQueryModifiers = Partial<{
         useDimensionalTables: boolean | null;
+        useDimensionalTopKPaths: boolean | null;
     }>;
     export type WebStatsTableQuery = {
         aggregation_group_type_index?: (number | null) | undefined;
@@ -4296,6 +4297,7 @@ export namespace Schemas {
     export type ExperimentWarehouseNativeRowsLeftOut = Partial<{
         empty_id: number | null;
         exposed_without_rows: Record<string, number> | null;
+        unknown_variant_rows: number | null;
         unknown_variants: Record<string, number> | null;
     }>;
     export type ExperimentQueryResponse = Partial<{
@@ -7323,6 +7325,7 @@ export namespace Schemas {
             | undefined;
     };
     export type WebVitalsPathBreakdownResultItem = {
+        count?: (number | null) | undefined;
         path: string;
         value: number;
     };
@@ -7518,6 +7521,7 @@ export namespace Schemas {
         | "google-pubsub"
         | "google-cloud-service-account"
         | "google-cloud-storage"
+        | "google-admob"
         | "google-ads"
         | "google-analytics"
         | "google-calendar"
@@ -7554,6 +7558,7 @@ export namespace Schemas {
         | "apple-ads"
         | "postgresql"
         | "aws-s3"
+        | "aws-warehouse-sources"
         | "aws-redshift"
         | "s3-compatible"
         | "snowflake"
@@ -8542,6 +8547,7 @@ export namespace Schemas {
         interval?: (IntervalType | null) | undefined;
         kind?: string | undefined;
         metric: WebVitalsMetric;
+        minSamples?: (number | null) | undefined;
         modifiers?: (HogQLQueryModifiers | null) | undefined;
         orderBy?:
             | (Array<
@@ -9553,6 +9559,29 @@ export namespace Schemas {
         source: string;
     };
     /**
+     * * `next_occurrence` - Next occurrence
+     * * `new_release` - New release
+     */
+    export type ResolvedUntilEnum = "next_occurrence" | "new_release";
+    export type ErrorTrackingIssueReleaseRead = {
+        /**
+         * ID of the release.
+         */
+        id: string;
+        /**
+         * Version of the release, as the build reported it.
+         */
+        version: string;
+        /**
+         * Project the release belongs to.
+         */
+        project: string;
+        /**
+         * When the release was created. Releases are ordered by it.
+         */
+        created_at: string;
+    };
+    /**
      * Read-only serializer for issue contract types returned by the facade.
      */
     export type ErrorTrackingIssueRead = {
@@ -9572,6 +9601,21 @@ export namespace Schemas {
          * Read-only serializer for issue contract types returned by the facade.
          */
         tags?: Array<ErrorTrackingIssueTagRead> | undefined;
+        /**
+         * When the issue was resolved. Null unless the status is resolved, and for issues resolved before this was recorded.
+         */
+        resolved_at: string | null;
+        /**
+         * What reopens the issue while it is resolved. next_occurrence: any new exception. new_release: only an exception from a release newer than latest_release, or an exception without a release. Null unless the status is resolved. A resolved issue with null reopens on the next exception.
+         *
+         * * `next_occurrence` - Next occurrence
+         * * `new_release` - New release
+         */
+        resolved_until: ResolvedUntilEnum | NullEnum;
+        /**
+         * The newest release, by creation time, that an exception of this issue came from. An issue resolved until a new release stays resolved for exceptions from this release or older ones. Null when no exception of the issue had a release.
+         */
+        latest_release: ErrorTrackingIssueReleaseRead | null;
     };
     export type ErrorTrackingIssueRedirectResponse = {
         /**
@@ -9593,6 +9637,7 @@ export namespace Schemas {
         severity: ErrorTrackingIssueSeverity | null;
         name: string | null;
         description: string | null;
+        resolved_until: ResolvedUntilEnum | NullEnum;
     }>;
     /**
      * * `agent_reported` - agent_reported
@@ -9943,6 +9988,30 @@ export namespace Schemas {
      * * `reject` - Reject
      */
     export type SchemaEnforcementModeEnum = "allow" | "reject";
+    export type QueryUsageDay = {
+        /**
+         * Day in the project's timezone.
+         */
+        date: string;
+        /**
+         * Query executions on this day.
+         */
+        count: number;
+    };
+    export type QueryUsage = {
+        /**
+         * Query executions that referenced this definition in the last 30 days, including cached insight views. The window starts at midnight 29 days ago in the project's timezone and includes today.
+         */
+        total: number;
+        /**
+         * Query executions in the 30 days before that window, up to the same time of day as now. Null on list responses, and when usage tracking did not cover that whole period.
+         */
+        previous_total: number | null;
+        /**
+         * Query executions per day for the last 30 days, oldest first. The last day is today and is still in progress.
+         */
+        daily: Array<QueryUsageDay>;
+    };
     /**
      * Serializer mixin that handles tags for objects.
      */
@@ -9979,6 +10048,10 @@ export namespace Schemas {
          * Serializer mixin that handles tags for objects.
          */
         post_to_slack?: boolean | undefined;
+        /**
+         * How often queries used this definition in the last 30 days. Only computed when the request passes `include=query_usage`, and null when it doesn't or when the counts could not be loaded in time.
+         */
+        query_usage: QueryUsage | null;
     };
     /**
      * * `exit_on_conversion` - Conversion
@@ -10540,6 +10613,7 @@ export namespace Schemas {
      * * `result_ready` - Result Ready
      * * `flag_shared` - Flag Shared
      * * `stale_experiment` - Stale Experiment
+     * * `exposure_rows_left_out` - Exposure Rows Left Out
      */
     export type ExperimentHealthFindingCodeEnum =
         | "flag_off_while_running"
@@ -10572,7 +10646,8 @@ export namespace Schemas {
         | "metrics_not_matured"
         | "result_ready"
         | "flag_shared"
-        | "stale_experiment";
+        | "stale_experiment"
+        | "exposure_rows_left_out";
     /**
      * * `critical` - Critical severity
      * * `warning` - Warning severity
@@ -10637,6 +10712,7 @@ export namespace Schemas {
      * * `multiple_variants_share` - Multiple Variants Share
      * * `events_billing_limit` - Events Billing Limit
      * * `feature_flags_billing_limit` - Feature Flags Billing Limit
+     * * `exposure_rows_left_out` - Exposure Rows Left Out
      */
     export type ExperimentHealthCheckKeyEnum =
         | "flag_state"
@@ -10667,7 +10743,8 @@ export namespace Schemas {
         | "bias_risk_multiple_excluded"
         | "multiple_variants_share"
         | "events_billing_limit"
-        | "feature_flags_billing_limit";
+        | "feature_flags_billing_limit"
+        | "exposure_rows_left_out";
     export type ExperimentHealthFinding = {
         /**
          * Stable identifier of the problem. Each code has one meaning across every surface that reports it.
@@ -10703,6 +10780,7 @@ export namespace Schemas {
          * * `result_ready` - Result Ready
          * * `flag_shared` - Flag Shared
          * * `stale_experiment` - Stale Experiment
+         * * `exposure_rows_left_out` - Exposure Rows Left Out
          */
         code: ExperimentHealthFindingCodeEnum;
         /**
@@ -10773,6 +10851,7 @@ export namespace Schemas {
          * * `multiple_variants_share` - Multiple Variants Share
          * * `events_billing_limit` - Events Billing Limit
          * * `feature_flags_billing_limit` - Feature Flags Billing Limit
+         * * `exposure_rows_left_out` - Exposure Rows Left Out
          */
         check: ExperimentHealthCheckKeyEnum;
     };
@@ -10858,6 +10937,9 @@ export namespace Schemas {
      * * `assigned_outside_count` - Users or groups who got a variant from a call that the flag service didn't evaluate and that is no local evaluation, such as a bootstrapped value. Read only while a running experiment's feature flag has a 0% rollout
      * * `other_draft_experiment_count` - Other draft experiments on the same feature flag that are not archived
      * * `filters_test_accounts` - Whether the counts leave out internal and test users, because the experiment applies the test account filters
+     * * `left_out_row_count` - Rows of the warehouse-native exposure query that the exposures leave out, for any reason
+     * * `unknown_variant_row_count` - Rows of the warehouse-native exposure query whose variant is none of the experiment's variants
+     * * `empty_id_row_count` - Rows of the warehouse-native exposure query whose entity_id is empty
      */
     export type ExperimentHealthValueKeyEnum =
         | "exposed_count"
@@ -10929,7 +11011,10 @@ export namespace Schemas {
         | "other_running_experiment_count"
         | "assigned_outside_count"
         | "other_draft_experiment_count"
-        | "filters_test_accounts";
+        | "filters_test_accounts"
+        | "left_out_row_count"
+        | "unknown_variant_row_count"
+        | "empty_id_row_count";
     /**
      * * `above` - Finding above the threshold
      * * `below` - Finding below the threshold
@@ -11013,6 +11098,9 @@ export namespace Schemas {
          * * `assigned_outside_count` - Users or groups who got a variant from a call that the flag service didn't evaluate and that is no local evaluation, such as a bootstrapped value. Read only while a running experiment's feature flag has a 0% rollout
          * * `other_draft_experiment_count` - Other draft experiments on the same feature flag that are not archived
          * * `filters_test_accounts` - Whether the counts leave out internal and test users, because the experiment applies the test account filters
+         * * `left_out_row_count` - Rows of the warehouse-native exposure query that the exposures leave out, for any reason
+         * * `unknown_variant_row_count` - Rows of the warehouse-native exposure query whose variant is none of the experiment's variants
+         * * `empty_id_row_count` - Rows of the warehouse-native exposure query whose entity_id is empty
          */
         value: ExperimentHealthValueKeyEnum;
         /**
@@ -11094,6 +11182,9 @@ export namespace Schemas {
          * * `assigned_outside_count` - Users or groups who got a variant from a call that the flag service didn't evaluate and that is no local evaluation, such as a bootstrapped value. Read only while a running experiment's feature flag has a 0% rollout
          * * `other_draft_experiment_count` - Other draft experiments on the same feature flag that are not archived
          * * `filters_test_accounts` - Whether the counts leave out internal and test users, because the experiment applies the test account filters
+         * * `left_out_row_count` - Rows of the warehouse-native exposure query that the exposures leave out, for any reason
+         * * `unknown_variant_row_count` - Rows of the warehouse-native exposure query whose variant is none of the experiment's variants
+         * * `empty_id_row_count` - Rows of the warehouse-native exposure query whose entity_id is empty
          */
         value: ExperimentHealthValueKeyEnum;
         /**
@@ -11151,6 +11242,7 @@ export namespace Schemas {
          * * `multiple_variants_share` - Multiple Variants Share
          * * `events_billing_limit` - Events Billing Limit
          * * `feature_flags_billing_limit` - Feature Flags Billing Limit
+         * * `exposure_rows_left_out` - Exposure Rows Left Out
          */
         key: ExperimentHealthCheckKeyEnum;
         /**
@@ -11198,6 +11290,10 @@ export namespace Schemas {
                 | null
             >
         >;
+        /**
+         * The end of the data that the check read, in UTC. For a check on the stored metric results, the end of the data of the latest calculation or of the current result. For a check on the feature flag's calls, the time of the scan, which is cached for up to a day. The time of the check for a check that reads only settings. A check that reads several of these gives the earliest.
+         */
+        as_of: string;
     };
     export type ExperimentHealthReleaseCondition = {
         /**
@@ -11372,6 +11468,7 @@ export namespace Schemas {
          */
         checks: Array<ExperimentHealthCheckResult>;
         setup?: (ExperimentHealthSetup | null) | undefined;
+        stale_before?: (string | null) | undefined;
     };
     /**
      * Full experiment representation for the detail, create, and update endpoints.
@@ -11513,7 +11610,7 @@ export namespace Schemas {
          * fields, and refreshes stale action names while serializing. The list endpoint uses the
          * leaner ``ExperimentBasicSerializer`` instead.
          */
-        deleted?: (boolean | null) | undefined;
+        deleted?: boolean | undefined;
         created_by: UserBasic & unknown;
         created_at: string;
         updated_at: string;
@@ -11716,7 +11813,8 @@ export namespace Schemas {
         | "test_account_filter_removes_exposures"
         | "unserved_variant_exposures"
         | "events_billing_limit"
-        | "feature_flags_billing_limit";
+        | "feature_flags_billing_limit"
+        | "exposure_rows_left_out";
     export type ExperimentExposureHealthValueKey =
         | "exposed_count"
         | "compared_count"
@@ -11728,7 +11826,10 @@ export namespace Schemas {
         | "exposed_without_test_account_filter_count"
         | "kept_by_test_account_filter_percentage"
         | "unserved_exposed_count"
-        | "unserved_exposed_percentage";
+        | "unserved_exposed_percentage"
+        | "left_out_row_count"
+        | "unknown_variant_row_count"
+        | "empty_id_row_count";
     export type ExperimentExposureHealthRuleMinimum = {
         /**
          * The value that the key must reach. Below it, the check reports no finding.
@@ -11768,6 +11869,7 @@ export namespace Schemas {
         | "not_applicable"
         | "not_checked";
     export type ExperimentExposureHealthCheck = {
+        as_of?: (string | null) | undefined;
         description?: (string | null) | undefined;
         /**
          * Stable identifier of the check.
@@ -11804,7 +11906,8 @@ export namespace Schemas {
         | "test_account_filter_removes_exposures"
         | "unserved_variant_exposures"
         | "events_billing_limit"
-        | "feature_flags_billing_limit";
+        | "feature_flags_billing_limit"
+        | "exposure_rows_left_out";
     export type ExperimentExposureHealthFindingSeverity =
         | "critical"
         | "warning"
@@ -12005,7 +12108,7 @@ export namespace Schemas {
         /**
          * Experiment write payload. Identical to Experiment, plus the writable `feature_flag` config input.
          */
-        deleted?: (boolean | null) | undefined;
+        deleted?: boolean | undefined;
         created_by: UserBasic & unknown;
         created_at: string;
         updated_at: string;
@@ -12661,6 +12764,10 @@ export namespace Schemas {
          * Whether the experiment is currently running (started and not yet stopped). A running experiment blocks deletion of the linked flag.
          */
         is_running: boolean;
+        /**
+         * The experiment rule of the flag that this experiment runs on, for a flag with rules. A rule runs one experiment.
+         */
+        feature_flag_rule_id: string | null;
     };
     /**
      * * `feature_flags` - feature_flags
@@ -12787,7 +12894,7 @@ export namespace Schemas {
          */
         is_used_in_replay_settings: boolean;
         /**
-         * Whether this flag can back an experiment: multivariate with 2 to 20 variants.
+         * Whether this flag can back an experiment: multivariate with 2 to 20 variants, or, for a flag with rules, an experiment rule with 2 to 20 variants.
          */
         is_eligible_for_experiment: boolean;
     };
@@ -12917,6 +13024,19 @@ export namespace Schemas {
         | "transactional_emails"
         | "transactional_email_keys"
         | "transactional_push";
+    export type WorkflowKindEnum =
+        | "messaging"
+        | "automation"
+        | "loop"
+        | "broadcast"
+        | "transactional_email"
+        | "transactional_push";
+    /**
+     * * `email` - Email
+     * * `sms` - SMS
+     * * `push` - Push
+     */
+    export type MessageChannelEnum = "email" | "sms" | "push";
     export type HogFlowMasking = {
         ttl?: (number | null) | undefined;
         threshold?: (number | null) | undefined;
@@ -13202,6 +13322,14 @@ export namespace Schemas {
          */
         origin_product?: (HogFlowOriginProductEnum | NullEnum) | undefined;
         /**
+         * What the workflow is: the surface that owns it (loop, broadcast, transactional email or push), else messaging when a live step sends email, SMS or push, else automation.
+         */
+        kind: WorkflowKindEnum & unknown;
+        /**
+         * Channels the live steps send on: email, sms or push. Empty when no step sends a message.
+         */
+        channels: Array<MessageChannelEnum>;
+        /**
          * Mixin for serializers to add user access control fields
          */
         source_record?: (string | null) | undefined;
@@ -13308,6 +13436,14 @@ export namespace Schemas {
         version: number;
         status: HogFlowStateEnum & unknown;
         origin_product: HogFlowOriginProductEnum | NullEnum;
+        /**
+         * What the workflow is: the surface that owns it (loop, broadcast, transactional email or push), else messaging when a live step sends email, SMS or push, else automation.
+         */
+        kind: WorkflowKindEnum & unknown;
+        /**
+         * Channels the live steps send on: email, sms or push. Empty when no step sends a message.
+         */
+        channels: Array<MessageChannelEnum>;
         created_at: string;
         created_by: UserBasic & unknown;
         updated_at: string;
@@ -13391,6 +13527,14 @@ export namespace Schemas {
          * * `transactional_push` - Transactional push notifications
          */
         origin_product: HogFlowOriginProductEnum | NullEnum;
+        /**
+         * What the workflow is: the surface that owns it (loop, broadcast, transactional email or push), else messaging when a live step sends email, SMS or push, else automation.
+         */
+        kind: WorkflowKindEnum & unknown;
+        /**
+         * Channels the live steps send on: email, sms or push. Empty when no step sends a message.
+         */
+        channels: Array<MessageChannelEnum>;
         created_at: string;
         created_by: UserBasic & unknown;
         updated_at: string;
@@ -16826,6 +16970,7 @@ export namespace Schemas {
         severity: ErrorTrackingIssueSeverity | null;
         name: string | null;
         description: string | null;
+        resolved_until: ResolvedUntilEnum | NullEnum;
     }>;
     /**
      * An evaluation that scores LLM generations, traces, or sessions.
@@ -16904,7 +17049,7 @@ export namespace Schemas {
         saved_metrics_ids: Array<unknown> | null;
         filters: unknown;
         archived: boolean;
-        deleted: boolean | null;
+        deleted: boolean;
         created_by: UserBasic & unknown;
         created_at: string;
         updated_at: string;
@@ -17024,6 +17169,8 @@ export namespace Schemas {
         version: number;
         status: HogFlowStateEnum;
         origin_product: HogFlowOriginProductEnum | NullEnum;
+        kind: WorkflowKindEnum & unknown;
+        channels: Array<MessageChannelEnum>;
         created_at: string;
         created_by: UserBasic & unknown;
         updated_at: string;

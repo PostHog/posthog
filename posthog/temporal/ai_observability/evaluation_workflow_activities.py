@@ -304,6 +304,9 @@ def build_evaluation_event_properties(
         properties["$ai_evaluation_skipped"] = True
         properties["$ai_evaluation_skip_reason"] = result.get("skip_reason")
 
+    if result.get("input_truncated"):
+        properties["$ai_evaluation_input_truncated"] = True
+
     # Keyed on a model rather than on the skip flag: a skip that reached the provider was billed,
     # and a skip that never called one carries no model, so it still gets no attribution.
     if evaluation_type == "llm_judge" and result.get("model"):
@@ -414,7 +417,7 @@ async def emit_generation_evaluation_event(inputs: EmitEvaluationEventInputs) ->
     evaluation = inputs.evaluation
     # The judge path reads the same generation twice, once here and once in the judge activity.
     # Both are point lookups on the ai_events sort key, which is cheaper than pushing an event
-    # that capture accepts up to 8 MiB through a Temporal payload capped near 2 MiB.
+    # that capture accepts at several times the size of a Temporal payload, which is capped near 2 MiB.
     event_data = await database_sync_to_async(hydrate_event_reference, thread_sensitive=False)(inputs.event_data)
     result = inputs.result
     start_time = inputs.start_time

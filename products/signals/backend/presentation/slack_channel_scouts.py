@@ -40,6 +40,12 @@ class SlackScoutChannelSerializer(serializers.Serializer):
 
 class SlackScoutChannelSourceSerializer(serializers.Serializer):
     id = serializers.CharField(help_text="Id of the Slack data warehouse source.")
+    label = serializers.CharField(  # type: ignore[assignment]  # field named `label` shadows DRF Field.label
+        help_text=(
+            "Name that tells the project's Slack sources apart: the source's table prefix, or the date it was "
+            "connected when it has no prefix."
+        )
+    )
     channels = SlackScoutChannelSerializer(many=True, help_text="Channels the source syncs, ordered by name.")
 
 
@@ -82,10 +88,6 @@ class SlackChannelScoutCreateSerializer(serializers.Serializer):
             "Optional five-field cron expression evaluated in the project timezone, e.g. '0 9 * * 1-5'. "
             "Occurrences must be at least 30 minutes apart. Omit for the daily default."
         ),
-    )
-    emit = serializers.BooleanField(
-        default=True,
-        help_text="Whether the scout files reports in the inbox. False is a dry run: it runs and logs only.",
     )
 
 
@@ -163,7 +165,7 @@ class SlackChannelScoutViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             )
         except SlackChannelSelectionError as error:
             raise exceptions.ValidationError({"channel_ids": str(error)})
-        config_options: dict[str, Any] = {"emit": validated["emit"], "precheck_query": definition.precheck_query}
+        config_options: dict[str, Any] = {"precheck_query": definition.precheck_query}
         if validated.get("run_cron_schedule"):
             config_options["run_cron_schedule"] = validated["run_cron_schedule"]
         # The facade checks the skill-authoring bar a scout needs, so this view only adds the warehouse read check.
@@ -187,7 +189,6 @@ class SlackChannelScoutViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 "channel_count": len(dict.fromkeys(validated["channel_ids"])),
                 "has_steer": bool(validated.get("steer", "").strip()),
                 "has_cron_schedule": bool(validated.get("run_cron_schedule")),
-                "emit": validated["emit"],
             },
             team=self.team,
             request=request,

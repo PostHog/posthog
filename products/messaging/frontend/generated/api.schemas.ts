@@ -26,6 +26,12 @@ export type SendEmailApiTracking =
           engagement?: boolean
       }
 
+/**
+ * Extra headers for the email your code rendered, as an object of name and value: up to 8 of `In-Reply-To`, `References`, `List-Unsubscribe`, `List-Unsubscribe-Post`, `List-Id` and your own `X-` headers. `X-PostHog-` and `X-SES-` are reserved. A header PostHog sets itself, such as the `List-Unsubscribe` of a marketing email, keeps PostHog's value.
+ * @nullable
+ */
+export type SendEmailApiHeaders = { [key: string]: string } | null
+
 export interface EmailAttachmentApi {
     /**
      * SHA-256 of a file uploaded through `POST /api/projects/{project_id}/messaging/attachments/uploads/`, as 64 lowercase hex characters.
@@ -96,6 +102,11 @@ export interface SendEmailApi {
     capture_engagement?: boolean
     /** What PostHog tracks for the email your code rendered. `true` tracks opens and clicks and captures engagement events. `false` turns off all of it, now and for any kind of tracking added later. An object sets each kind on its own, and a kind it leaves out keeps its default. Without `clicks`, PostHog follows the matched template's `click_tracking_enabled` setting (unless the send marks `sensitive: true` on a non-sensitive template), and otherwise tracks clicks only when the email is not sensitive. Pass `tracking: true` or `tracking: { clicks: true }` to opt a sensitive email into click tracking, or `tracking: { clicks: false }` to keep links direct even if its matched template opted in. A link with `data-ph-no-track` keeps its own address, so an app link still opens the app. Click tracking needs open tracking. A project whose admin turned engagement capture off captures nothing, whatever the send says. The object form needs a JSON body. */
     tracking?: SendEmailApiTracking
+    /**
+     * Extra headers for the email your code rendered, as an object of name and value: up to 8 of `In-Reply-To`, `References`, `List-Unsubscribe`, `List-Unsubscribe-Post`, `List-Id` and your own `X-` headers. `X-PostHog-` and `X-SES-` are reserved. A header PostHog sets itself, such as the `List-Unsubscribe` of a marketing email, keeps PostHog's value.
+     * @nullable
+     */
+    headers?: SendEmailApiHeaders
     /**
      * When to send the email, as `YYYY-MM-DDThh:mm:ss.sss` followed by a UTC offset, such as `2026-11-20T09:00:00Z` or `2026-11-20T10:00:00+01:00`. Seconds and their fraction are optional. PostHog holds the email until then, at most 7 days after the request, and rounds a finer time up to the next millisecond. A time that has passed sends the email now. Leave it out or send null to send now. Send it once: a JSON body that repeats it keeps the last value, and a form body that repeats it gets a 400. Scheduling is on only in some projects so far, and a project without it refuses a time with a 400.
      * @nullable
@@ -630,6 +641,16 @@ export interface ImportStepProgressApi {
     warnings_omitted: number
     /** How many more objects there were than `items` holds. In the list of runs, this counts every object. */
     items_omitted: number
+    /**
+     * While the step runs, about how many records it reads in all, when an earlier step of the run read the same records. Null otherwise.
+     * @nullable
+     */
+    total: number | null
+    /**
+     * While the step runs, an estimate of the seconds it needs to read the rest of `total`, from its pace so far. Null until the step has a pace and a total.
+     * @nullable
+     */
+    seconds_left: number | null
     /** True when the step completed without reading anything, because the key can't read it. `warnings` says why. */
     skipped: boolean
 }
@@ -1721,7 +1742,17 @@ export interface TransactionalEmailActivitySessionApi {
     started_after_send: boolean
 }
 
-export interface TransactionalEmailActivityApi {
+export interface TransactionalEmailClickApi {
+    /** When the recipient clicked. */
+    at: string
+    /**
+     * The link that was clicked, with no path for an email marked sensitive. Null when no engagement event of the click carries a link: the project or the send turned engagement events off, the send named no distinct ID, or the link could not be read.
+     * @nullable
+     */
+    link_url: string | null
+}
+
+export interface TransactionalEmailSendActivityApi {
     /** The distinct ID the send named. Empty when it named none, and then there are no events. */
     distinct_id: string
     /** When the email went to the provider, or when it was queued if it was never sent. */
@@ -1736,6 +1767,10 @@ export interface TransactionalEmailActivityApi {
     has_more_after: boolean
     /** The sessions the returned events belong to, in the order they first appear. */
     sessions: TransactionalEmailActivitySessionApi[]
+    /** The newest 200 clicks on the email's links, oldest first. */
+    clicks: TransactionalEmailClickApi[]
+    /** True when older clicks were left out. */
+    has_more_clicks: boolean
 }
 
 export interface TransactionalEmailConversionsApi {
@@ -1767,12 +1802,33 @@ export interface TransactionalEmailImpactApi {
     /** Delivered sends nobody clicked and how many converted. Null without an event. */
     without_click: TransactionalEmailConversionsApi | null
     /**
-     * Sessions with a pageview from a link in this email: the pageview URL carries the ph_workflow_run tag of one of its clicked sends, up to window_days after the period. Reads the newest 10,000 clicked sends at most. Sends that went out while link tagging was off carry no tag. Null when link_tagging_enabled is false, when the user has no access to querying events, or when the count could not be computed.
+     * Sessions with a pageview from a link in this email: the pageview URL carries the ph_workflow_run tag of one of its clicked sends, up to window_days after the period. Reads the newest 10,000 clicked sends at most, see sessions_capped_at. Sends that went out while link tagging was off carry no tag. Null when link_tagging_enabled is false, when the user has no access to querying events, or when the count could not be computed.
      * @nullable
      */
     sessions: number | null
+    /**
+     * Set when the period has more clicked sends than sessions reads: sessions then counts only the newest this many clicked sends. Null when sessions covers every clicked send, or when sessions is null.
+     * @nullable
+     */
+    sessions_capped_at: number | null
     /** Whether the project setting that tags tracked links on the sender's own domain with ph_workflow_run is on now. The tag connects a click to its session. When false, sessions is null. Set it with workflows_config.email_workflow_run_link_tag_enabled in the project settings. */
     link_tagging_enabled: boolean
+}
+
+export interface TransactionalEmailImpactSessionApi {
+    /** The session ID, the same one session recordings use. */
+    session_id: string
+    /** The send in the ph_workflow_run tag of the session's earliest pageview from the sends read. */
+    message_id: string
+    /** The session's earliest pageview from a link in the sends read. */
+    first_pageview_at: string
+}
+
+export interface TransactionalEmailImpactSessionsApi {
+    /** Sessions with a pageview whose URL carries the ph_workflow_run tag of a clicked send read, up to 7 days after the period, newest first pageview first, 200 at most. Empty while link tagging is off, when `impact` returns no session count. */
+    sessions: TransactionalEmailImpactSessionApi[]
+    /** True when sessions may be left out: there are more than 200, or only the newest clicked sends were read, because they reach 10,000 or more than one query holds. */
+    has_more: boolean
 }
 
 export interface TransactionalEmailResultsApi {
@@ -1944,6 +2000,23 @@ export interface WorkflowEmailDetailApi {
     timeline: TransactionalEmailLogEventApi[]
 }
 
+export interface TransactionalEmailActivityApi {
+    /** The distinct ID the send named. Empty when it named none, and then there are no events. */
+    distinct_id: string
+    /** When the email went to the provider, or when it was queued if it was never sent. */
+    sent_at: string
+    /** The person's events in the week before the send, oldest first. */
+    before: TransactionalEmailActivityEventApi[]
+    /** The person's events in the week after the send, oldest first. */
+    after: TransactionalEmailActivityEventApi[]
+    /** True when older events in the window were left out. */
+    has_more_before: boolean
+    /** True when later events in the window were left out. */
+    has_more_after: boolean
+    /** The sessions the returned events belong to, in the order they first appear. */
+    sessions: TransactionalEmailActivitySessionApi[]
+}
+
 export type MessagingEmailsStatusRetrieveParams = {
     /**
      * The `idempotency_key` the send was made with, when you don't have its `message_id`, for example after a lost response.
@@ -2106,6 +2179,25 @@ export type TransactionalEmailLogImpactRetrieveParams = {
      * The event that counts as a conversion, such as `signed_up`. Leave it out for the funnel alone.
      */
     event?: string
+    /**
+     * The workflow behind the transactional email.
+     */
+    workflow_id: string
+}
+
+export type TransactionalEmailLogImpactSessionsRetrieveParams = {
+    /**
+     * Only sends queued at or after this time. Defaults to 7 days ago. The log keeps sends for 30 days.
+     */
+    date_from?: string
+    /**
+     * Only sends queued before this time. Defaults to now.
+     */
+    date_to?: string
+    /**
+     * Only sessions whose first pageview from a link in the sends read came before this time. Applied before the 200-session limit.
+     */
+    landed_before?: string
     /**
      * The workflow behind the transactional email.
      */

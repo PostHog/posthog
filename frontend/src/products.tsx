@@ -384,6 +384,7 @@ export const productRoutes: Record<string, [string, string]> = {
     '/etl': ['PipelineOverview', 'pipelineOverview'],
     '/web/ai-visibility': ['WebAnalytics', 'webAnalyticsContentAutopilot'],
     '/web/ai-visibility/prompts/:promptId': ['WebAnalytics', 'webAnalyticsContentAutopilotPrompt'],
+    '/web/ai-visibility/brands/:brandId': ['WebAnalytics', 'webAnalyticsContentAutopilotBrand'],
     '/heatmaps': ['Heatmaps', 'heatmaps'],
     '/heatmaps/new': ['HeatmapNew', 'heatmapNew'],
     '/heatmaps/recording': ['HeatmapRecording', 'heatmapRecording'],
@@ -1075,6 +1076,7 @@ export const productConfiguration: Record<string, any> = {
         iconType: 'experiment',
         docsHref: 'https://posthog.com/docs/experiments',
     },
+    ExperimentsSharedMetric: { projectBased: true, name: '', activityScope: ActivityScope.EXPERIMENT },
     ExperimentsStaffTools: { instanceLevel: true, name: 'Experiments staff tools' },
     FeatureFlagTemplates: { projectBased: true, name: 'Feature flag templates' },
     FeatureFlagsStaffTools: { instanceLevel: true, name: 'Flags staff tools' },
@@ -2015,8 +2017,6 @@ export const productUrls = {
     insightAlert: (insightShortId: InsightShortId, alertId: AlertType['id']): string =>
         `/insights/${insightShortId}/alerts?alert_id=${alertId}`,
     insightQuickStart: (): string => '/insights/quick-start',
-    productTours: (): string => '/product_tours',
-    productTour: (id: string): string => `/product_tours/${id}`,
     pulse: (): string => '/pulse',
     releases: (): string => '/releases',
     releaseCalendar: (): string => '/releases/calendar',
@@ -2154,6 +2154,7 @@ export const productUrls = {
     webAnalyticsLive: (): string => `/web/live`,
     webAnalyticsContentAutopilot: (): string => `/web/ai-visibility`,
     webAnalyticsContentAutopilotPrompt: (id: string): string => `/web/ai-visibility/prompts/${id}`,
+    webAnalyticsContentAutopilotBrand: (id: string): string => `/web/ai-visibility/brands/${id}`,
     heatmaps: (params?: string): string =>
         `/heatmaps${params ? `?${params.startsWith('?') ? params.slice(1) : params}` : ''}`,
     heatmapNew: (params?: string): string =>
@@ -2275,15 +2276,6 @@ export const fileSystemTypes = {
         iconType: 'notebook',
         href: (ref: string) => urls.notebook(ref),
         filterKey: 'notebook',
-    },
-    product_tour: {
-        name: 'Product tour',
-        iconType: 'product_tour',
-        href: (ref: string) => urls.productTour(ref),
-        listHref: () => urls.productTours(),
-        iconColor: ['var(--color-product-product-tours-light)', 'var(--color-product-product-tours-dark)'],
-        filterKey: 'product_tour',
-        flag: FEATURE_FLAGS.PRODUCT_TOURS,
     },
     session_recording_playlist: {
         name: 'Replay playlist',
@@ -2502,17 +2494,6 @@ export const getTreeItemsNew = (): FileSystemImport[] => [
     },
     { path: `Notebook`, type: 'notebook', href: urls.notebook('new'), iconType: 'notebook' },
     {
-        path: `Product tour`,
-        type: 'product_tour',
-        href: urls.productTour('new'),
-        iconType: 'product_tour',
-        iconColor: [
-            'var(--color-product-product-tours-light)',
-            'var(--color-product-product-tours-dark)',
-        ] as FileSystemIconColor,
-        flag: FEATURE_FLAGS.PRODUCT_TOURS,
-    },
-    {
         path: `Survey`,
         type: 'survey',
         href: urls.surveyWizard('new'),
@@ -2563,7 +2544,6 @@ export type ProductTreePath =
     | 'Platform alerts'
     | 'Playground'
     | 'Product analytics'
-    | 'Product tours'
     | 'Prompts'
     | 'Pulse'
     | 'Replay vision'
@@ -3183,7 +3163,6 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
                 flag: FEATURE_FLAGS.MCP_ANALYTICS_INTENT_ROUTING,
             },
         ],
-        tags: ['beta'],
         sceneKey: 'MCPAnalytics',
         sceneKeys: ['MCPAnalytics', 'MCPAnalyticsToolDetail', 'MCPAnalyticsUser'],
     },
@@ -3225,10 +3204,7 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
         iconColor: ['var(--color-product-metrics-light)', 'var(--color-product-metrics-dark)'] as FileSystemIconColor,
         href: urls.metrics(),
         searchKeywords: ['time series', 'counters', 'gauges'],
-        searchTabs: [
-            { name: 'Viewer', href: urls.metrics('viewer') },
-            { name: 'SQL', href: urls.metrics('sql') },
-        ],
+        searchTabs: [{ name: 'Viewer', href: urls.metrics('viewer') }],
         tags: ['alpha'],
         sceneKey: 'Metrics',
         sceneKeys: ['Metrics', 'MetricsDashboardReview'],
@@ -3315,22 +3291,6 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
         iconColor: ['var(--color-product-product-analytics-light)', 'var(--color-product-product-analytics-dark)'],
         sceneKey: 'SavedInsights',
         sceneKeys: ['SavedInsights', 'Insight'],
-    },
-    {
-        path: 'Product tours',
-        intents: [ProductKey.PRODUCT_TOURS],
-        category: ProductItemCategory.PRODUCT_ENGINEERING,
-        type: 'product_tour',
-        href: urls.productTours(),
-        searchKeywords: ['walkthrough', 'onboarding flows', 'tooltips'],
-        iconType: 'product_tour',
-        iconColor: [
-            'var(--color-product-product-tours-light)',
-            'var(--color-product-product-tours-dark)',
-        ] as FileSystemIconColor,
-        sceneKey: 'ProductTours',
-        sceneKeys: ['ProductTour', 'ProductTours'],
-        flag: FEATURE_FLAGS.PRODUCT_TOURS,
     },
     {
         path: 'Prompts',

@@ -374,7 +374,10 @@ def resolve_query(item: QueryBatchInput, *, tz: tzinfo = UTC) -> ResolvedQuery:
                 {
                     "kind": "HogQLQuery",
                     "query": target.query,
-                    "filters": {"dateRange": {"date_from": date_from, "date_to": date_to}},
+                    "filters": {
+                        "dateRange": {"date_from": date_from, "date_to": date_to},
+                        **({"properties": item.properties} if item.properties else {}),
+                    },
                     # The rows a chart can draw. `hasMore` still marks the line truncated past it.
                     "limit": HOGQL_TARGET_ROW_LIMIT,
                 },
@@ -407,6 +410,9 @@ def resolve_query(item: QueryBatchInput, *, tz: tzinfo = UTC) -> ResolvedQuery:
     # A target that sets its own date_from pins its range, as a tile's date override does.
     if "date_from" not in filters:
         filters = {**filters, "date_from": date_from, "date_to": date_to}
+    if item.properties:
+        own = filters.get("properties")
+        filters = {**filters, "properties": [*(own if isinstance(own, list) else []), *item.properties]}
     if item.interval:
         query = _with_interval(query, item.interval)
     variables = item.variables if item.variables is not None else parsed.get("variables")
@@ -860,6 +866,11 @@ class QueryBatch:
         self._deadline = monotonic() + MAX_STREAM_SECONDS
         self._overflow: list[tuple[int, str, ResolvedQuery | QueryBatchInput]] = []
         self._shares = _share_keys(team.organization_id, user.pk)
+        # The kill switch keeps query threads from sharing schema state. It is read at the first build, not here,
+        # because the batch can be built on an event loop.
+        self._databases = SharedDatabases(
+            enabled=lambda: bool(get_instance_setting("HOGQL_SHARED_INSIGHT_DATABASE_ENABLED"))
+        )
         self._open = _OpenSlot(self._shares)
         # The request's trace context, captured while it is current, so the stream span joins the request's trace.
         self._trace = observability.StreamTrace(team_id=team.pk, dashboard_id=dashboard_id)
@@ -870,7 +881,7 @@ class QueryBatch:
         self._admission_wait_ms = (monotonic() - admission_started) * 1000
         weakref.finalize(self, _deferred_releases.append, self._open)
         try:
-            with dashboard_v2_batch_scope():
+            with dashboard_v2_batch_scope(), sharing_databases(self._databases):
                 self._read_cache(inputs)
         except BaseException:
             self._open.release()
@@ -1252,7 +1263,7 @@ class QueryBatch:
             return {"i": index, "error": _FAILED}
         started = monotonic()
         try:
-            with range_based_freshness(), observability.phase("execute"):
+            with range_based_freshness(), sharing_databases(self._databases), observability.phase("execute"):
                 response = process_query_dict(
                     self._team,
                     query.query,
@@ -1539,6 +1550,7 @@ class QueryBatch:
             self._cancelled = True
             self._logql_cancelled.set()
             self._shapes.clear()
+            self._databases.clear()
             active = tuple(self._active)
             admitted, self._admitted = self._admitted, False
         if self._pool is not None:

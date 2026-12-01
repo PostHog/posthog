@@ -22,6 +22,7 @@ import type {
 } from 'products/signals/frontend/generated/api.schemas'
 
 import { captureSlackChannelScoutCreateFailed, captureSlackChannelScoutFormOpened } from '../inboxAnalytics'
+import { scoutFleetLogic } from './scoutFleetLogic'
 
 /** Mirrors `MAX_SLACK_SCOUT_CHANNELS` in `slack_channel_scouts.py`. */
 export const MAX_SLACK_SCOUT_CHANNELS = 20
@@ -33,8 +34,6 @@ export interface SlackChannelScoutFormValues {
     steer: string
     /** Null runs the scout on the default daily interval. */
     run_cron_schedule: string | null
-    /** False is a dry run: the scout runs and logs, but files nothing in the inbox. */
-    emit: boolean
 }
 
 export const SLACK_SCOUT_SCHEDULE_OPTIONS: { value: string | null; label: string }[] = [
@@ -51,7 +50,6 @@ function formDefaults(sources: SlackScoutChannelSourceApi[] | null): SlackChanne
         channel_ids: [],
         steer: '',
         run_cron_schedule: null,
-        emit: true,
     }
 }
 
@@ -120,6 +118,9 @@ export interface slackChannelScoutLogicActions {
     openSlackScoutModal: () => {
         value: true
     }
+    pickSlackScoutSource: (sourceId: string) => {
+        sourceId: string
+    }
     resetSlackScout: (values?: SlackChannelScoutFormValues) => {
         values?: SlackChannelScoutFormValues
     }
@@ -184,6 +185,7 @@ export const slackChannelScoutLogic = kea<slackChannelScoutLogicType>([
     actions({
         openSlackScoutModal: true,
         closeSlackScoutModal: true,
+        pickSlackScoutSource: (sourceId: string) => ({ sourceId }),
     }),
     reducers({
         isSlackScoutModalOpen: [
@@ -218,7 +220,7 @@ export const slackChannelScoutLogic = kea<slackChannelScoutLogicType>([
             defaults: formDefaults(null),
             errors: ({ display_name, source_id, channel_ids }: SlackChannelScoutFormValues) => ({
                 display_name: !display_name.trim() ? 'Give the scout a name' : undefined,
-                source_id: !source_id ? 'Pick a Slack workspace' : undefined,
+                source_id: !source_id ? 'Pick a Slack source' : undefined,
                 // kea-forms types an array field's errors per item, but the field shows one message for the whole list.
                 channel_ids: (channel_ids.length === 0
                     ? 'Pick at least one channel'
@@ -235,7 +237,6 @@ export const slackChannelScoutLogic = kea<slackChannelScoutLogicType>([
                         channel_ids: formValues.channel_ids,
                         steer: formValues.steer.trim(),
                         run_cron_schedule: formValues.run_cron_schedule,
-                        emit: formValues.emit,
                     })
                     skillName = response.skill_name
                 } catch (error) {
@@ -252,6 +253,7 @@ export const slackChannelScoutLogic = kea<slackChannelScoutLogicType>([
                 })
                 actions.closeSlackScoutModal()
                 actions.loadSlackScouts()
+                scoutFleetLogic.findMounted()?.actions.loadScoutConfigs()
             },
         },
     })),
@@ -279,6 +281,20 @@ export const slackChannelScoutLogic = kea<slackChannelScoutLogicType>([
             actions.resetSlackScout(formDefaults(values.channelSources))
             captureSlackChannelScoutFormOpened({
                 channelCount: values.channelSources?.reduce((count, source) => count + source.channels.length, 0) ?? 0,
+                sourceCount: values.channelSources?.length ?? 0,
+            })
+        },
+        pickSlackScoutSource: ({ sourceId }) => {
+            // Only synced channels can be picked, so an unsynced channel of the new source is dropped too.
+            const syncedChannelIds = new Set(
+                values.channelSources
+                    ?.find((source) => source.id === sourceId)
+                    ?.channels.filter((channel) => channel.table_name !== null)
+                    .map((channel) => channel.id)
+            )
+            actions.setSlackScoutValues({
+                source_id: sourceId,
+                channel_ids: values.slackScout.channel_ids.filter((channelId) => syncedChannelIds.has(channelId)),
             })
         },
     })),

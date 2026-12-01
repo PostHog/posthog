@@ -217,7 +217,6 @@
 1 products/warehouse_sources/sources/calendly/settings.py
 1 products/warehouse_sources/sources/campaign_monitor/campaign_monitor.py
 1 products/warehouse_sources/sources/campayn/settings.py
-1 products/warehouse_sources/sources/capsule_crm/capsule_crm.py
 1 products/warehouse_sources/sources/care_quality_commission/care_quality_commission.py
 1 products/warehouse_sources/sources/chatwoot/chatwoot.py
 1 products/warehouse_sources/sources/chatwoot/settings.py
@@ -519,7 +518,7 @@
 3 posthog/local_bootstrap/importer.py
 3 posthog/models/kafka_debug/sql.py
 3 posthog/models/person/deletion.py
-3 posthog/session/risk.py
+2 posthog/session/risk.py
 3 posthog/slo/types.py
 3 posthog/tasks/ai_observability_usage_report.py
 3 posthog/temporal/ai_observability/evaluation_clustering/coordinator.py

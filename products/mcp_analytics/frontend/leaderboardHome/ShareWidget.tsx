@@ -12,12 +12,12 @@ import { ChartSkeleton } from '../dashboard/ChartSkeleton'
 import { ChartTooltip } from '../dashboard/ChartTooltip'
 import { formatNumber } from '../dashboard/formatters'
 import { ShareBarChart, type ShareBarRow } from '../dashboard/ShareBarChart'
-import { type BucketedFacetRow, buildShareSeries, type ShareSeries } from './leaderboardShares'
+import { type BucketedFacetRow, buildShareSeries, groupShareSeries, type ShareSeries } from './leaderboardShares'
 import { LoadErrorMessage } from './LoadErrorMessage'
 import { NoDataMessage } from './NoDataMessage'
 import { ShareOverTimeChart, type ShareOverTimeSeries } from './ShareOverTimeChart'
 
-// The rest fold into "Other" until someone expands the list. The over-time view always folds.
+// The bars hide the rest until someone expands the list. The percent-stacked over-time view folds them into "Other".
 const TOP_ROWS = 6
 // An expanded list scrolls past this many rows, so a long tail cannot stretch the card.
 const EXPANDED_VISIBLE_ROWS = 10
@@ -60,12 +60,15 @@ export function ShareWidget({
     dataAttr,
     labelOf = (label) => label,
     iconOf,
+    brandColorOf,
+    groupOf,
     onSelect,
     onSelectOther,
     onSelectUnknown,
     unknownLabel = UNKNOWN,
     setupEmptyState,
     sensitive = false,
+    defaultView = 'over-time',
 }: {
     title: string
     description?: ReactNode
@@ -79,9 +82,13 @@ export function ShareWidget({
     dataAttr: string
     labelOf?: (label: string) => string
     iconOf?: (label: string) => ReactNode
+    /** Colors a named row, such as by its AI lab. Rows it leaves undefined take the palette color for their rank. */
+    brandColorOf?: (label: string) => string | undefined
+    /** Groups named rows that share a color family, such as an AI lab, so they stack next to each other over time. */
+    groupOf?: (label: string) => string | undefined
     /** Makes each named row clickable. Receives the clicked label and every named label, in order. */
     onSelect?: (label: string, labels: string[]) => void
-    /** Makes the "Other" row clickable. Receives every label folded into it. */
+    /** Makes the server's own "Other" row clickable, such as for unrecognized harnesses. */
     onSelectOther?: (labels: string[]) => void
     /** Makes the unknown row clickable. */
     onSelectUnknown?: () => void
@@ -89,8 +96,10 @@ export function ShareWidget({
     setupEmptyState?: ReactNode
     /** Keeps the row labels, such as people's emails, out of session replay. */
     sensitive?: boolean
+    /** The view the card opens on. */
+    defaultView?: ShareView
 }): JSX.Element {
-    const [view, setView] = useState<ShareView>('bars')
+    const [view, setView] = useState<ShareView>(defaultView)
     const [expanded, setExpanded] = useState(false)
 
     const { named, other, unknown } = useMemo(() => {
@@ -104,11 +113,13 @@ export function ShareWidget({
 
     // Palette by rank; Unknown a lighter gray than Other so they differ when stacked.
     const colorOf = useMemo(() => {
-        const byLabel = new Map(named.map((s, index) => [s.label, theme.colors[index % theme.colors.length]]))
+        const byLabel = new Map(
+            named.map((s, index) => [s.label, brandColorOf?.(s.label) ?? theme.colors[index % theme.colors.length]])
+        )
         const unknownColor = shadeColor(theme.axisColor, 40)
         return (label: string): string | undefined =>
             byLabel.get(label) ?? (label === UNKNOWN ? unknownColor : theme.axisColor)
-    }, [named, theme])
+    }, [named, theme, brandColorOf])
 
     // Folding a single value into "Other" would only hide its name, so a list one past the cut shows whole.
     const topRows = named.length === TOP_ROWS + 1 ? named.length : TOP_ROWS
@@ -120,12 +131,10 @@ export function ShareWidget({
         [rows, bucketKeys, topRows, unknown]
     )
 
-    const barSeries = expanded ? [...named, ...(other ? [other] : []), ...(unknown ? [unknown] : [])] : folded
-    // The server can send its own "Other" label too, such as for unrecognized harnesses.
-    const otherLabels = useMemo(
-        () => [...(expanded ? [] : named.slice(topRows).map((s) => s.label)), ...(other ? [OTHER] : [])],
-        [expanded, named, topRows, other]
-    )
+    // A long tail's "Other" bar can dwarf the top rows, so it stays out. Shares still count every call.
+    const barSeries = expanded
+        ? [...named, ...(other ? [other] : []), ...(unknown ? [unknown] : [])]
+        : folded.filter((s) => s.label !== OTHER || named.length <= topRows)
     const totalCalls = useMemo(() => sum(folded.map((s) => sum(s.data))), [folded])
     const barRows = useMemo<ShareBarRow<BarMeta>[]>(
         () =>
@@ -140,7 +149,7 @@ export function ShareWidget({
                     icon: isCatchAll ? undefined : iconOf?.(s.label),
                     onClick:
                         s.label === OTHER
-                            ? onSelectOther && (() => onSelectOther(otherLabels))
+                            ? onSelectOther && (() => onSelectOther([OTHER]))
                             : s.label === UNKNOWN
                               ? onSelectUnknown
                               : onSelect &&
@@ -152,28 +161,19 @@ export function ShareWidget({
                     meta: { calls },
                 }
             }),
-        [
-            barSeries,
-            colorOf,
-            labelOf,
-            iconOf,
-            onSelect,
-            onSelectOther,
-            onSelectUnknown,
-            otherLabels,
-            named,
-            unknownLabel,
-        ]
+        [barSeries, colorOf, labelOf, iconOf, onSelect, onSelectOther, onSelectUnknown, named, unknownLabel]
     )
     const overTimeSeries = useMemo<ShareOverTimeSeries[]>(
         () =>
-            folded.map((s) => ({
+            groupShareSeries(folded, (label) =>
+                label === OTHER || label === UNKNOWN ? undefined : groupOf?.(label)
+            ).map((s) => ({
                 key: s.label,
                 label: s.label === UNKNOWN ? unknownLabel : s.label === OTHER ? s.label : labelOf(s.label),
                 color: colorOf(s.label),
                 data: s.data,
             })),
-        [folded, colorOf, labelOf, unknownLabel]
+        [folded, groupOf, colorOf, labelOf, unknownLabel]
     )
 
     return (
@@ -189,11 +189,11 @@ export function ShareWidget({
                         onValueChange={(next) => next[0] && setView(next[0] as ShareView)}
                         aria-label={`${title} view`}
                     >
-                        <ToggleGroupItem value="bars" size="sm" data-attr={`${dataAttr}-view-bars`}>
-                            Bars
-                        </ToggleGroupItem>
                         <ToggleGroupItem value="over-time" size="sm" data-attr={`${dataAttr}-view-over-time`}>
                             Over time
+                        </ToggleGroupItem>
+                        <ToggleGroupItem value="bars" size="sm" data-attr={`${dataAttr}-view-bars`}>
+                            Bars
                         </ToggleGroupItem>
                     </ToggleGroup>
                 )

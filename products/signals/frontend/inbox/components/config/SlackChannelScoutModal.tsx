@@ -2,15 +2,7 @@ import { useActions, useValues } from 'kea'
 import { Form } from 'kea-forms'
 import { useId } from 'react'
 
-import {
-    LemonButton,
-    LemonInput,
-    LemonInputSelect,
-    LemonModal,
-    LemonSelect,
-    LemonSwitch,
-    LemonTextArea,
-} from '@posthog/lemon-ui'
+import { LemonButton, LemonInput, LemonInputSelect, LemonModal, LemonSelect, LemonTextArea } from '@posthog/lemon-ui'
 
 import { LemonField } from 'lib/lemon-ui/LemonField'
 
@@ -30,7 +22,7 @@ export function SlackChannelScoutModal(): JSX.Element {
         channelOptions,
         unsyncedChannelCount,
     } = useValues(slackChannelScoutLogic)
-    const { closeSlackScoutModal, setSlackScoutValue } = useActions(slackChannelScoutLogic)
+    const { closeSlackScoutModal, pickSlackScoutSource } = useActions(slackChannelScoutLogic)
 
     const handleClose = (): void => {
         if (!isSlackScoutSubmitting) {
@@ -74,18 +66,16 @@ export function SlackChannelScoutModal(): JSX.Element {
                     </LemonField>
                     {(channelSources?.length ?? 0) > 1 && (
                         <LemonField name="source_id" label="Slack source">
-                            {({ value, onChange }) => (
+                            {({ value }) => (
                                 <LemonSelect
                                     value={value}
-                                    onChange={(sourceId) => {
-                                        onChange(sourceId)
-                                        setSlackScoutValue('channel_ids', [])
-                                    }}
-                                    options={(channelSources ?? []).map((source, index) => ({
+                                    onChange={(sourceId) => sourceId && pickSlackScoutSource(sourceId)}
+                                    options={(channelSources ?? []).map((source) => ({
                                         value: source.id,
-                                        label: `Slack source ${index + 1}`,
+                                        label: `${source.label} (${source.channels.length} ${source.channels.length === 1 ? 'channel' : 'channels'})`,
                                     }))}
                                     fullWidth
+                                    data-attr="signal-slack-scout-source"
                                 />
                             )}
                         </LemonField>
@@ -131,21 +121,6 @@ export function SlackChannelScoutModal(): JSX.Element {
                                 options={SLACK_SCOUT_SCHEDULE_OPTIONS}
                                 fullWidth
                                 data-attr="signal-slack-scout-schedule"
-                            />
-                        )}
-                    </LemonField>
-                    <LemonField
-                        name="emit"
-                        help="The scout runs and logs what it finds, but files nothing in the inbox."
-                    >
-                        {({ value, onChange }) => (
-                            <LemonSwitch
-                                checked={!value}
-                                onChange={(dryRun) => onChange(!dryRun)}
-                                label="Dry run"
-                                bordered
-                                fullWidth
-                                data-attr="signal-slack-scout-dry-run"
                             />
                         )}
                     </LemonField>

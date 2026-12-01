@@ -431,6 +431,30 @@ export const HogFlowOriginProductEnumApi = {
     TransactionalPush: 'transactional_push',
 } as const
 
+export type WorkflowKindEnumApi = (typeof WorkflowKindEnumApi)[keyof typeof WorkflowKindEnumApi]
+
+export const WorkflowKindEnumApi = {
+    Messaging: 'messaging',
+    Automation: 'automation',
+    Loop: 'loop',
+    Broadcast: 'broadcast',
+    TransactionalEmail: 'transactional_email',
+    TransactionalPush: 'transactional_push',
+} as const
+
+/**
+ * * `email` - Email
+ * * `sms` - SMS
+ * * `push` - Push
+ */
+export type MessageChannelEnumApi = (typeof MessageChannelEnumApi)[keyof typeof MessageChannelEnumApi]
+
+export const MessageChannelEnumApi = {
+    Email: 'email',
+    Sms: 'sms',
+    Push: 'push',
+} as const
+
 /**
  * * `engineering` - Engineering
  * * `data` - Data
@@ -528,6 +552,10 @@ export interface HogFlowMinimalApi {
     readonly version: number
     readonly status: HogFlowStateEnumApi
     readonly origin_product: HogFlowOriginProductEnumApi | null
+    /** What the workflow is: the surface that owns it (loop, broadcast, transactional email or push), else messaging when a live step sends email, SMS or push, else automation. */
+    readonly kind: WorkflowKindEnumApi
+    /** Channels the live steps send on: email, sms or push. Empty when no step sends a message. */
+    readonly channels: readonly MessageChannelEnumApi[]
     readonly created_at: string
     readonly created_by: UserBasicApi
     readonly updated_at: string
@@ -804,6 +832,10 @@ export interface HogFlowApi {
      * * `transactional_email_keys` - Transactional email keys
      * * `transactional_push` - Transactional push notifications */
     origin_product?: HogFlowOriginProductEnumApi | null
+    /** What the workflow is: the surface that owns it (loop, broadcast, transactional email or push), else messaging when a live step sends email, SMS or push, else automation. */
+    readonly kind: WorkflowKindEnumApi
+    /** Channels the live steps send on: email, sms or push. Empty when no step sends a message. */
+    readonly channels: readonly MessageChannelEnumApi[]
     /**
      * The record another product's entry point started this workflow from, as '<kind>:<id>'. Set only when creating a workflow. Filter the list with `?source_record=`.
      * @maxLength 255
@@ -928,6 +960,10 @@ export interface HogFlowUpdateApi {
      * * `transactional_email_keys` - Transactional email keys
      * * `transactional_push` - Transactional push notifications */
     readonly origin_product: HogFlowOriginProductEnumApi | null
+    /** What the workflow is: the surface that owns it (loop, broadcast, transactional email or push), else messaging when a live step sends email, SMS or push, else automation. */
+    readonly kind: WorkflowKindEnumApi
+    /** Channels the live steps send on: email, sms or push. Empty when no step sends a message. */
+    readonly channels: readonly MessageChannelEnumApi[]
     readonly created_at: string
     readonly created_by: UserBasicApi
     readonly updated_at: string
@@ -1040,6 +1076,10 @@ export interface PatchedHogFlowUpdateApi {
      * * `transactional_email_keys` - Transactional email keys
      * * `transactional_push` - Transactional push notifications */
     readonly origin_product?: HogFlowOriginProductEnumApi | null
+    /** What the workflow is: the surface that owns it (loop, broadcast, transactional email or push), else messaging when a live step sends email, SMS or push, else automation. */
+    readonly kind?: WorkflowKindEnumApi
+    /** Channels the live steps send on: email, sms or push. Empty when no step sends a message. */
+    readonly channels?: readonly MessageChannelEnumApi[]
     readonly created_at?: string
     readonly created_by?: UserBasicApi
     readonly updated_at?: string
@@ -2580,7 +2620,7 @@ export interface TeamEmailReputationResponseApi {
     readonly email_sending_suspension_reason: string
     /** The project's sending tier, what it allows, and how much of it has been used; null when the caller lacks project-wide workflow access. Tiers grow on their own as the project builds a clean sending record. */
     readonly sending_allowance: EmailSendingAllowanceApi | null
-    /** Sending health across every project in this PostHog region over the last 30 whole days, which all send through the same infrastructure. Null when AWS is unreachable or has no data, or while the feature is not yet released to this project. */
+    /** Sending health across every project in this PostHog region over the last 30 whole days, which all send through the same infrastructure. Null when AWS is unreachable or has no data, when the region sent too few emails for its totals to stay private, or while the feature is not yet released to this project. */
     readonly infrastructure: EmailInfrastructureHealthApi | null
 }
 

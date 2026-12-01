@@ -1,5 +1,60 @@
 # hog
 
+## 1.0.0 — 2026-11-30
+
+### Major changes
+
+- [84b15f51775](https://github.com/PostHog/posthog/commit/84b15f51775cd8f249f450f9e1e251ed45d1f8d7) hog is now 1.0.0, the stable PostHog command line and the successor to posthog-cli. From here on, breaking changes only ship in a new major version, so `hog@^1` is safe to depend on. Moving from posthog-cli? Follow the [migration guide](https://posthog.com/docs/cli/migrating). — Thanks @rafaeelaudibert!
+
+### Minor changes
+
+- [cc19f5070ab](https://github.com/PostHog/posthog/commit/cc19f5070aba0e5ecf39ce37d50cd1083a414ef2) `hog upgrade --channel beta` follows prerelease versions of hog, and `--channel stable` goes back. hog remembers the channel for later upgrades and update checks. A prerelease never reaches the stable channel, npm's `latest` tag or Homebrew. — Thanks @rafaeelaudibert!
+- [3e8bbe88008](https://github.com/PostHog/posthog/commit/3e8bbe88008aeed6e49a5bb9c03ab195a7a8a910) At a terminal with color, hog now shows PostHog's colors: `hog --version` starts with the logo's four colors, spinners rotate them or draw a tiny bar chart, and `hog` alone and a finished `hog setup` draw the PostHog logomark, in cream on dark terminals. Agents, pipes and `NO_COLOR` see no change. — Thanks @rafaeelaudibert!
+- [153d1bcdef5](https://github.com/PostHog/posthog/commit/153d1bcdef5737801e6d1468e00c68e0be478e2c) Add `hog completion <shell>`, which prints a Tab completion script for bash, zsh or fish. It completes commands, options and their values, and Homebrew installs it for you. — Thanks @rafaeelaudibert!
+
+### Patch changes
+
+- Changes built into hog since v0.3.0, from these pull requests:
+
+  - [#142556](https://github.com/PostHog/posthog/pull/142556) feat(web-analytics): set up ai visibility in a three-step wizard
+  - [#142956](https://github.com/PostHog/posthog/pull/142956) feat(workflows): record the entry attempt and capture each workflow's first real send
+  - [#142728](https://github.com/PostHog/posthog/pull/142728) feat(signals): queue scout messages through owner-set routes
+  - [#143239](https://github.com/PostHog/posthog/pull/143239) feat(mcp): add the messaging placement registry and report guidance flag exposure
+  - [#139025](https://github.com/PostHog/posthog/pull/139025) chore(deps): Update posthog-node to 6.2.0
+  - [#143350](https://github.com/PostHog/posthog/pull/143350) feat(business-knowledge): choose which libraries learned sources join
+  - [#143108](https://github.com/PostHog/posthog/pull/143108) feat(experiments): pause metric recalculations with an instance setting
+  - [#143429](https://github.com/PostHog/posthog/pull/143429) feat(signals): set a high bar and shorter limits for scout messages
+  - [#142960](https://github.com/PostHog/posthog/pull/142960) feat(visual-review): let review decisions carry across pushes of a pr
+  - [#143099](https://github.com/PostHog/posthog/pull/143099) feat(stamphog): add stamp --allow-broadcast to ask a channel for review
+  - [#143490](https://github.com/PostHog/posthog/pull/143490) feat(aeo): manage prompt topics
+  - [#143525](https://github.com/PostHog/posthog/pull/143525) feat(signals): let scout owners set the message cap per scout
+  - [#143987](https://github.com/PostHog/posthog/pull/143987) fix(autoresearch): compare candidates with the champion refit on the same run
+  - [#143924](https://github.com/PostHog/posthog/pull/143924) feat(signals): page through a scout's full run, report and signal history
+  - [#144136](https://github.com/PostHog/posthog/pull/144136) feat(signals): list scout messages through the api and mcp
+  - [#144008](https://github.com/PostHog/posthog/pull/144008) feat(mcp): derive $session_id from the conversation id clients send in_meta
+  - [#144299](https://github.com/PostHog/posthog/pull/144299) chore(deps): Update posthog-node to 6.2.1
+  - [#143122](https://github.com/PostHog/posthog/pull/143122) fix(mcp): retry read-only posts on transport failure
+  - [#136655](https://github.com/PostHog/posthog/pull/136655) chore(deps): Update @posthog/mcp to 1.9.0
+  - [#143321](https://github.com/PostHog/posthog/pull/143321) feat(experiments): give each health check the end of the data it read
+  - [#144458](https://github.com/PostHog/posthog/pull/144458) fix(mcp): support warehouse-native experiments in health mcp calls
+  - [#144378](https://github.com/PostHog/posthog/pull/144378) chore(async-migrations): remove the async migrations framework
+  - [#144452](https://github.com/PostHog/posthog/pull/144452) fix(experiments): hold the result-ready note on young or biased results
+  - [#137770](https://github.com/PostHog/posthog/pull/137770) feat(mcp): suggest self-driving activation during error triage
+  - [#140067](https://github.com/PostHog/posthog/pull/140067) feat(mcp): limit learn to served skills behind a flag
+  - [#141469](https://github.com/PostHog/posthog/pull/141469) feat(product-tours): remove product tours from the app and toolbar
+  - [#144732](https://github.com/PostHog/posthog/pull/144732) fix(cdp): stop failing agent test invocations and enabled creates
+  - [#144812](https://github.com/PostHog/posthog/pull/144812) feat(wizard): add mcp endpoints for wizard
+  - [#144591](https://github.com/PostHog/posthog/pull/144591) fix(experiments): reject null for deleted in the experiment API
+  - [#144737](https://github.com/PostHog/posthog/pull/144737) fix(mcp): accept the client \_meta conversation id as a context handle
+  - [#142821](https://github.com/PostHog/posthog/pull/142821) feat(experiments): pick a flag with rules when creating an experiment
+
+- [d65dd7954a5](https://github.com/PostHog/posthog/commit/d65dd7954a52484b910ad82864cda96be235c69f) Web analytics comparisons in `query-web-overview` and `query-web-stats` now cover complete days on both sides, and `query-web-vitals` lists each band worst page first with a sample count, cleaned paths and a `minSamples` floor. — Thanks @lricoy!
+- [200bd4c2719](https://github.com/PostHog/posthog/commit/200bd4c27193223791a77d4035d269fa7db0a9a4) `hog schema pull --language golang` generates posthog-go 2.x code when the nearest `go.mod` requires it. `"sdk"` in `posthog.json` or `--sdk` overrides that. — Thanks @eli-r-ph!
+- [f3654cdf16c](https://github.com/PostHog/posthog/commit/f3654cdf16c4bbb7cfbdc270e0d65673f1c429e4) Usage telemetry now records which tool `hog api call` ran, and `hog api call` sends the `$mcp_tool_call` event posthog-cli sends. Both go out after the command ends, and the usual opt-outs turn them off. — Thanks @rafaeelaudibert!
+- [9967db1a8ac](https://github.com/PostHog/posthog/commit/9967db1a8ac33db9384895e214e0e6e5b81ad624) `hog api call integrations-list` knows the AWS role integration for data warehouse sources. — Thanks @danielcarletti!
+- [bb89418e045](https://github.com/PostHog/posthog/commit/bb89418e045f0762a8de8395e297a686118f51c8) `hog api call batch-export-create` and `batch-export-update` can move an export to the new events schema. — Thanks @rossgray!
+- [40c20db3602](https://github.com/PostHog/posthog/commit/40c20db36024b25792183786fbf94e3530e8add4) hog's workload token errors now link to the OIDC docs at their new address, https://posthog.com/docs/api/oidc. — Thanks @rafaeelaudibert!
+
 ## 0.3.0 — 2026-11-26
 
 ### Minor changes
