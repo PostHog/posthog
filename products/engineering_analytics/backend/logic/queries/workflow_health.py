@@ -337,22 +337,14 @@ def query_workflow_health(
         (repo_owner, repo_name, workflow_name): opt_float(success_rate)
         for repo_owner, repo_name, workflow_name, success_rate in prev_response.results or []
     }
-    buckets_by_workflow: dict[tuple[str, str, str], dict[datetime, WorkflowHealthBucket]] = {
-        (repo_owner, repo_name, workflow_name): {
-            bucket.bucket_start: bucket
-            for bucket in (
-                WorkflowHealthBucket(
-                    bucket_start=normalize_bucket(bucket_start, granularity),
-                    run_count=run_count,
-                    completed=completed,
-                    successes=successes,
-                    failures=failures,
-                )
-                for bucket_start, run_count, completed, successes, failures in buckets
+    buckets_by_workflow: dict[tuple[str, str, str], dict[datetime, WorkflowHealthBucket]] = {}
+    for repo_owner, repo_name, workflow_name, buckets in bucket_response.results or []:
+        by_start = buckets_by_workflow[(repo_owner, repo_name, workflow_name)] = {}
+        for bucket_start, run_count, completed, successes, failures in buckets:
+            key = normalize_bucket(bucket_start, granularity)
+            by_start[key] = WorkflowHealthBucket(
+                bucket_start=key, run_count=run_count, completed=completed, successes=successes, failures=failures
             )
-        }
-        for repo_owner, repo_name, workflow_name, buckets in bucket_response.results or []
-    }
 
     # A branch or scope filter makes the main query's merge-queue count describe the filter, not the
     # workflow, so the count then comes from an unfiltered scan of the same window.

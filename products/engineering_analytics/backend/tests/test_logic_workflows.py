@@ -752,23 +752,43 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
         assert [item.workflow_name for item in scoped] == ["CI"]
         assert scoped[0].run_count == ci.run_count
 
-    def test_workflow_health_lists_every_workflow(self) -> None:
+    @parameterized.expand(
+        [
+            ("utc_day", "UTC", "-30d", True),
+            ("half_hour_offset_day", "Asia/Kolkata", "-30d", True),
+            ("half_hour_offset_hour", "Asia/Kolkata", "-36h", False),
+        ]
+    )
+    def test_workflow_health_lists_every_workflow(
+        self, _name: str, timezone_name: str, date_from: str, daily: bool
+    ) -> None:
+        self.team.timezone = timezone_name
+        self.team.save()
+        started = _ago(1)
         self._create_table(
             "github_pull_requests",
             PULL_REQUESTS_COLUMNS,
-            [_pr_row(30, "alice", "open", 0, _ago(1), head_sha="sha30")],
+            [_pr_row(30, "alice", "open", 0, started, head_sha="sha30")],
         )
         self._create_table(
             "github_workflow_runs",
             WORKFLOW_RUNS_COLUMNS,
             [
-                _run_row(7000 + index, f"Workflow {index:03d}", "sha30", "completed", "success", _ago(1), _ago(1))
+                _run_row(7000 + index, f"Workflow {index:03d}", "sha30", "completed", "success", started, started)
                 for index in range(101)
             ],
         )
-        items = api.list_workflow_health(team=self.team, date_from="-30d")
+        # Run buckets truncate the UTC start, whatever the team timezone.
+        start_hour = datetime.strptime(started, "%Y-%m-%d %H:%M:%S").replace(minute=0, second=0)
+        expected_bucket = start_hour.replace(hour=0) if daily else start_hour
+
+        items = api.list_workflow_health(team=self.team, date_from=date_from)
+
         assert sorted(item.workflow_name for item in items) == [f"Workflow {index:03d}" for index in range(101)]
-        assert all(sum(bucket.run_count for bucket in item.buckets) == 1 for item in items)
+        for item in items:
+            assert [(bucket.bucket_start, bucket.run_count) for bucket in item.buckets if bucket.run_count] == [
+                (expected_bucket, 1)
+            ]
 
     def test_workflow_health_prev_window_survives_raw_scan_floor(self) -> None:
         # The previous-window query must floor its raw scan on prev_from. A floor on date_from would
