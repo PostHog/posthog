@@ -42,6 +42,10 @@ const scrubLogValue = (value: unknown, depth: number): unknown => {
     }
     // A nested getter that throws is left to Pino, which catches serializer errors and logs a placeholder.
     try {
+        // Pino serializes a value through its own toJSON, which can leave out fields, so a copy would expose them.
+        if (typeof (value as { toJSON?: unknown }).toJSON === 'function') {
+            return value
+        }
         if (Array.isArray(value)) {
             return Array.prototype.map.call(value, (item) => scrubLogValue(item, depth - 1))
         }

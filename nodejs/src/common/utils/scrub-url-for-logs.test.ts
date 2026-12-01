@@ -311,6 +311,11 @@ describe('scrubUrlForLogs', () => {
             'hosts https://a.example.com/?token=[REDACTED],https://b.example.com/?event=signup done',
         ],
         [
+            'invalid_port_before_a_comma_joined_url_kept',
+            'hosts https://cdn.example.com:8443,https://assets.example.com/notice/@me done',
+            'hosts https://cdn.example.com:8443,https://assets.example.com/notice/@me done',
+        ],
+        [
             'comma_inside_a_credential_kept_redacted',
             'GET https://example.com/?token=fake,part&page=2 failed',
             'GET https://example.com/?token=[REDACTED]&page=2 failed',

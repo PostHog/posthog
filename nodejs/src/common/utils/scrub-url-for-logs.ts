@@ -106,6 +106,13 @@ const hasInvalidPort = (authority: string): boolean => {
     return authority.includes(':') && (host === '' || !/^\d*$/.test(port))
 }
 
+const nextMatch = (pattern: RegExp, text: string, from: number): number => {
+    pattern.lastIndex = from
+    return pattern.exec(text)?.index ?? -1
+}
+
+const JOINED_URL = /,[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}/g
+
 const stripUserInfo = (text: string): string => {
     const authority = authorityStart(text)
     if (!authority) {
@@ -116,7 +123,11 @@ const stripUserInfo = (text: string): string => {
     let at = text.lastIndexOf('@', end - 1)
     if (at < start && hasInvalidPort(text.slice(start, end))) {
         const next = text.indexOf('@', end)
-        at = next < 0 ? -1 : text.lastIndexOf('@', delimiterAfter(text, next, special) - 1)
+        const joined = nextMatch(JOINED_URL, text, start)
+        at =
+            next < 0 || (joined >= 0 && joined < next)
+                ? -1
+                : text.lastIndexOf('@', delimiterAfter(text, next, special) - 1)
     }
     return at < start ? text : `${text.slice(0, start)}${text.slice(at + 1)}`
 }
@@ -153,11 +164,6 @@ const NAME_END = /[=&?]/g
 const SAFE_VALUE_END = /[&?]/g
 const CREDENTIAL_VALUE_END = /&/g
 const CREDENTIAL_VALUE_END_IN_TEXT = /&|,(?=[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})/g
-
-const nextMatch = (pattern: RegExp, text: string, from: number): number => {
-    pattern.lastIndex = from
-    return pattern.exec(text)?.index ?? -1
-}
 
 // A `?` in a name or a safe value starts a nested query, such as an unencoded redirect URL, so the scan
 // goes on after it. A credential value runs to the next `&`, because a `?` in it is part of the secret. In

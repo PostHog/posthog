@@ -65,6 +65,11 @@ describe('Logger', () => {
             request: { headers: ['Bearer fake.jwt-token-0123456789'], retries: 2 },
             target: new URL('https://user:pw@example.com/c?token=abc#setup'),
             list: Object.assign(['https://example.com/d?token=abc'], { map: 1 }),
+            nested: {
+                status: Object.defineProperty({ state: 'failed', source: 'https://u:pw@example.com' }, 'toJSON', {
+                    value: () => ({ state: 'failed' }),
+                }),
+            },
         })
         expect(records()).toEqual([
             expect.objectContaining({
@@ -73,6 +78,7 @@ describe('Logger', () => {
                 request: { headers: ['[REDACTED]'], retries: 2 },
                 target: 'https://example.com/c?token=[REDACTED]#setup',
                 list: ['https://example.com/d?token=[REDACTED]'],
+                nested: { status: { state: 'failed' } },
             }),
         ])
     })
