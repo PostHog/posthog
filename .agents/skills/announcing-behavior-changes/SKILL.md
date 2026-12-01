@@ -14,7 +14,7 @@ Some fixes correct wrong behavior but change what a user sees. The number moves,
 
 An in-app change notice closes that gap: it appears where the user sees the different result, says what changed, and then goes away.
 
-The reference implementation is `frontend/src/queries/nodes/DataVisualization/Components/SqlInsightDateFilterNotice.tsx`, shipped in commit `76f2905222a` alongside the backend change it explains. Read it before writing a new one — it is 60 lines and it is the whole pattern.
+The reference implementation is `SqlInsightDateFilterNotice.tsx`, shipped in commit `76f2905222a` alongside the backend change it explains, and removed by its flag cleanup in commit `507f13ecc15a`. Read it before writing a new one with `git show 507f13ecc15a^:frontend/src/queries/nodes/DataVisualization/Components/SqlInsightDateFilterNotice.tsx` — it is 60 lines and it is the whole pattern.
 
 ## First: does this change need a notice?
 
