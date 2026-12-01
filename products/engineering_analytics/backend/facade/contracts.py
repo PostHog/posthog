@@ -1099,7 +1099,8 @@ class PushCISample:
     head_sha: str
     # Earliest run start on this push.
     started_at: datetime
-    # First run start → last completed run end on this push; None while nothing has completed.
+    # Earliest start to latest completed end among this push's runs that did CI work. A no-op run settles
+    # in seconds without a failure and sets neither end. None until a run that did CI work completes.
     wall_seconds: int | None
     # Any latest-per-workflow run on this push reached a decisive failure verdict.
     failed: bool
