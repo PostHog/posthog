@@ -476,6 +476,26 @@ class TestLoadTraceDistributedIdRows(TraceEventsMixin, ClickhouseTestMixin, Base
 
         assert load_trace_distributed_id_rows(self.team, None, "trace-1", None) == ()
 
+    def test_an_unlinked_trace_in_ai_events_does_not_fall_back_to_events(self) -> None:
+        bulk_create_ai_events([self._event(NODE)])
+        bulk_create_events([self._event(NODE, properties={"$trace_id": self.OTEL_TRACE_ID})])
+
+        assert load_trace_distributed_id_rows(self.team, None, "trace-1", T0) == ()
+
+    def test_reads_every_linked_event_past_hogqls_default_row_cap(self) -> None:
+        bulk_create_ai_events(
+            [
+                self._event(
+                    f"00000000-0000-0000-0000-{index:012d}",
+                    timestamp=T0 + timedelta(milliseconds=index),
+                    properties={"$trace_id": self.OTEL_TRACE_ID},
+                )
+                for index in range(1, 102)
+            ]
+        )
+
+        assert len(load_trace_distributed_id_rows(self.team, None, "trace-1", T0)) == 101
+
 
 class TestEventsFallback(TraceEventsMixin, ClickhouseTestMixin, BaseTest):
     @parameterized.expand([("with a hint", T0), ("without a hint", None)])

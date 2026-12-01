@@ -351,15 +351,9 @@ def _git_stamps_query() -> ast.SelectQuery:
 
 
 def _distributed_ids_query() -> ast.SelectQuery:
-    # Reads the same first events load_trace reads, so a link is only offered for events the trace view shows.
-    columns = tuple(_DISTRIBUTED_ID_COLUMNS)
-    # HogQL makes `!=` true for NULL, so a missing id is folded into the empty string first.
-    otel_trace_id = ast.Call(name="ifNull", args=[ast.Field(chain=["otel_trace_id"]), ast.Constant(value="")])
-    return ast.SelectQuery(
-        select=[ast.Field(chain=[column]) for column in columns],
-        select_from=ast.JoinExpr(table=_trace_rows_query(columns, _DISTRIBUTED_ID_COLUMNS)),
-        where=ast.Call(name="notEmpty", args=[otel_trace_id]),
-    )
+    # Reads the same first events load_trace reads, so a link is only offered for events the trace view shows. Events
+    # without an id are kept: an empty result would send the read to the shared events table.
+    return _trace_rows_query(tuple(_DISTRIBUTED_ID_COLUMNS), _DISTRIBUTED_ID_COLUMNS)
 
 
 def _node_query(selection: ast.Expr) -> ast.SelectQuery:
@@ -1229,4 +1223,5 @@ def load_trace_distributed_id_rows(
             timestamp_hint,
             widen_unhinted=False,
         )
+        if read_text(otel_trace_id)
     )
