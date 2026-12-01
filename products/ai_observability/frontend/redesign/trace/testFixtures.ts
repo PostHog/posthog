@@ -146,8 +146,6 @@ export function makeTraceResource(overrides: Partial<TraceApi> = {}): TraceApi {
                 model: null,
                 stats: emptyStats,
                 hasError: false,
-                distributedTraceId: null,
-                distributedSpanId: null,
                 children: childIds.map((id) => ({
                     id,
                     kind: id.startsWith('gen') ? 'generation' : 'span',
@@ -156,8 +154,6 @@ export function makeTraceResource(overrides: Partial<TraceApi> = {}): TraceApi {
                     model: null,
                     stats: emptyStats,
                     hasError: false,
-                    distributedTraceId: null,
-                    distributedSpanId: null,
                     children: [],
                 })),
             },
@@ -175,7 +171,6 @@ export function makeTraceResource(overrides: Partial<TraceApi> = {}): TraceApi {
         threadNodeIds: ['gen-2'],
         defaultNodeId: 'trace-1',
         nodeIdsByAlias: {},
-        distributedTraceIds: [],
         git: null,
         ...overrides,
     }

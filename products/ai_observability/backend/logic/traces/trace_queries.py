@@ -84,8 +84,6 @@ class TraceEventRow:
     ingestion_source: str | None
     git_branch: str | None
     git_repo: str | None
-    otel_trace_id: str | None
-    otel_span_id: str | None
     error_text: str | None
     tools_called: tuple[str, ...]
     is_support: bool
@@ -101,6 +99,15 @@ class GitStampRow:
     timestamp: datetime
     git_branch: str | None
     git_repo: str | None
+
+
+@frozen
+class DistributedIdRow:
+    uuid: str
+    event: str
+    timestamp: datetime
+    otel_trace_id: str | None
+    otel_span_id: str | None
 
 
 @frozen
@@ -179,13 +186,20 @@ _SELECTED: dict[str, ast.Expr] = {
     "has_state": ast.Placeholder(expr=ast.Field(chain=["has_state"])),
     "git_branch": ast.Field(chain=["properties", "$ai_git_branch"]),
     "git_repo": ast.Field(chain=["properties", "$ai_git_repo"]),
-    "otel_trace_id": ast.Field(chain=["properties", "$trace_id"]),
-    "otel_span_id": ast.Field(chain=["properties", "$span_id"]),
     # Decoded as `tool_names` decodes it, so a name holding a quote or a backslash reads as it was sent.
     "tools_called": ast.Call(
         name="JSONExtractString", args=[ast.Field(chain=["properties"]), ast.Constant(value="$ai_tools_called")]
     ),
     "is_support": ast.Field(chain=["properties", "ai_support_impersonated"]),
+}
+
+
+_DISTRIBUTED_ID_COLUMNS: dict[str, ast.Expr] = {
+    "uuid": ast.Field(chain=["uuid"]),
+    "event": ast.Field(chain=["event"]),
+    "timestamp": ast.Field(chain=["timestamp"]),
+    "otel_trace_id": ast.Field(chain=["properties", "$trace_id"]),
+    "otel_span_id": ast.Field(chain=["properties", "$span_id"]),
 }
 
 
@@ -218,9 +232,11 @@ def filter_conditions() -> ast.Placeholder:
     return ast.Placeholder(expr=ast.Field(chain=["filter_conditions"]))
 
 
-def _trace_rows_query(columns: Sequence[str] = tuple(_SELECTED)) -> ast.SelectQuery:
+def _trace_rows_query(
+    columns: Sequence[str] = tuple(_SELECTED), selected: dict[str, ast.Expr] = _SELECTED
+) -> ast.SelectQuery:
     return ast.SelectQuery(
-        select=_select({column: _SELECTED[column] for column in columns}),
+        select=_select({column: selected[column] for column in columns}),
         select_from=ai_events(),
         where=ast.And(exprs=[event_in(TRACE_EVENT_NAMES), filter_conditions()]),
         order_by=[
@@ -331,6 +347,18 @@ def _git_stamps_query() -> ast.SelectQuery:
         select=[ast.Field(chain=[column]) for column in columns],
         select_from=ast.JoinExpr(table=_trace_rows_query(columns)),
         where=ast.Call(name="notEmpty", args=[branch]),
+    )
+
+
+def _distributed_ids_query() -> ast.SelectQuery:
+    # Reads the same first events load_trace reads, so a link is only offered for events the trace view shows.
+    columns = tuple(_DISTRIBUTED_ID_COLUMNS)
+    # HogQL makes `!=` true for NULL, so a missing id is folded into the empty string first.
+    otel_trace_id = ast.Call(name="ifNull", args=[ast.Field(chain=["otel_trace_id"]), ast.Constant(value="")])
+    return ast.SelectQuery(
+        select=[ast.Field(chain=[column]) for column in columns],
+        select_from=ast.JoinExpr(table=_trace_rows_query(columns, _DISTRIBUTED_ID_COLUMNS)),
+        where=ast.Call(name="notEmpty", args=[otel_trace_id]),
     )
 
 
@@ -561,8 +589,6 @@ def _trace_event_row(values: Sequence[Any]) -> TraceEventRow:
         ingestion_source=read_text(raw["ingestion_source"]),
         git_branch=read_text(raw["git_branch"]),
         git_repo=read_text(raw["git_repo"]),
-        otel_trace_id=read_text(raw["otel_trace_id"]),
-        otel_span_id=read_text(raw["otel_span_id"]),
         error_text=error_text(raw["error_raw"]),
         tools_called=called_tool_names(raw["event"], raw["tools_called"]),
         is_support=read_flag(raw["is_support"]),
@@ -1179,5 +1205,28 @@ def load_trace_git_rows(
         GitStampRow(uuid=str(uuid), timestamp=timestamp, git_branch=read_text(branch), git_repo=read_text(repo))
         for uuid, timestamp, branch, repo in read_trace(
             "ai_trace_git", _git_stamps_query, team, user, trace_id, timestamp_hint, widen_unhinted=False
+        )
+    )
+
+
+def load_trace_distributed_id_rows(
+    team: Team, user: User | None, trace_id: str, timestamp_hint: datetime | None
+) -> tuple[DistributedIdRow, ...]:
+    return tuple(
+        DistributedIdRow(
+            uuid=str(uuid),
+            event=event,
+            timestamp=timestamp,
+            otel_trace_id=read_text(otel_trace_id),
+            otel_span_id=read_text(otel_span_id),
+        )
+        for uuid, event, timestamp, otel_trace_id, otel_span_id in read_trace(
+            "ai_trace_distributed_ids",
+            _distributed_ids_query,
+            team,
+            user,
+            trace_id,
+            timestamp_hint,
+            widen_unhinted=False,
         )
     )

@@ -1,5 +1,7 @@
 import type { Decorator } from '@storybook/react'
 
+import { AccessControlLevel, AccessControlResourceType } from '~/types'
+
 import type {
     TraceApi,
     TraceClusterApi,
@@ -57,8 +59,6 @@ export const FIXTURE_TREE: TraceNodeApi[] = [
         model: null,
         stats: FIXTURE_STATS,
         hasError: false,
-        distributedTraceId: null,
-        distributedSpanId: null,
         children: [
             {
                 id: 'span-retrieve',
@@ -68,8 +68,6 @@ export const FIXTURE_TREE: TraceNodeApi[] = [
                 model: null,
                 stats: { ...noStats, latencyMs: 410 },
                 hasError: false,
-                distributedTraceId: null,
-                distributedSpanId: null,
                 children: [
                     {
                         id: 'embed-question',
@@ -79,8 +77,6 @@ export const FIXTURE_TREE: TraceNodeApi[] = [
                         model: 'text-embedding-3-small',
                         stats: { ...noStats, inputTokens: 18, latencyMs: 120, costUsd: 0 },
                         hasError: false,
-                        distributedTraceId: null,
-                        distributedSpanId: null,
                         children: [],
                     },
                     {
@@ -91,8 +87,6 @@ export const FIXTURE_TREE: TraceNodeApi[] = [
                         model: null,
                         stats: { ...noStats, latencyMs: 260 },
                         hasError: false,
-                        distributedTraceId: null,
-                        distributedSpanId: null,
                         children: [],
                     },
                 ],
@@ -112,8 +106,6 @@ export const FIXTURE_TREE: TraceNodeApi[] = [
                     latencyMs: 1880,
                 },
                 hasError: false,
-                distributedTraceId: null,
-                distributedSpanId: null,
                 children: [],
             },
         ],
@@ -683,6 +675,16 @@ export function withWidth(px: number): Decorator {
             <Story />
         </div>
     )
+}
+
+// A distributed trace link needs Tracing access, and the default story context grants none.
+export function withTracingAccess(): () => void {
+    const context = window.POSTHOG_APP_CONTEXT!
+    const previous = context.resource_access_control
+    context.resource_access_control = { ...previous, [AccessControlResourceType.Tracing]: AccessControlLevel.Viewer }
+    return () => {
+        context.resource_access_control = previous
+    }
 }
 
 export const FIXTURE_CLUSTER: TraceClusterApi = {

@@ -174,8 +174,6 @@ function bashNode(bash: BashCall): TraceNodeApi {
         model: null,
         stats: sampleStats({}),
         hasError: false,
-        distributedTraceId: null,
-        distributedSpanId: null,
         children: [],
     }
 }
@@ -195,8 +193,6 @@ function stepNode(step: AgentStep): TraceNodeApi {
             cacheWriteTokens: step.cacheCreationTokens,
         }),
         hasError: false,
-        distributedTraceId: null,
-        distributedSpanId: null,
         children: step.bash ? [bashNode(step.bash)] : [],
     }
 }
@@ -307,8 +303,6 @@ const traceNode: TraceNodeApi = {
     model: null,
     stats: sampleStats({ costUsd: 1.6763, inputTokens: 12, outputTokens: 2700, latencyMs: 223935 }),
     hasError: false,
-    distributedTraceId: null,
-    distributedSpanId: null,
     children: STEPS.map(stepNode),
 }
 

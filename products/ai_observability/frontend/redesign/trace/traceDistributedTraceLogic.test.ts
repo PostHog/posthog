@@ -5,43 +5,50 @@ import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 
-import { makeTraceResource } from './testFixtures'
+import type { StepDistributedTraceLinkApi } from '../../generated/api.schemas'
+import { decodeIdSegment, makeTraceResource } from './testFixtures'
 import { traceDistributedTraceLogic } from './traceDistributedTraceLogic'
 import { traceViewLogic } from './traceViewLogic'
 
+const TRACE_URL = '/api/projects/:team_id/ai_observability/traces/:id/'
+const EVALUATIONS_URL = '/api/projects/:team_id/ai_observability/traces/:id/evaluations/'
+const DISTRIBUTED_TRACES_URL = '/api/projects/:team_id/ai_observability/traces/:id/distributed_traces/'
 const OTEL_ID = '4bf92f3577b34da6a3ce929d0e0e4736'
-const GATEWAY_ID = '4bf92f35-77b3-4da6-a3ce-929d0e0e4736'
-const STEP_ID = '5f2c8e1a9b3d4c7e8f0a1b2c3d4e5f60'
+const STEP_LINK: StepDistributedTraceLinkApi = {
+    nodeId: 'gen-2',
+    traceId: '5f2c8e1a9b3d4c7e8f0a1b2c3d4e5f60',
+    spanId: '00f067aa0ba902b7',
+}
+const CREATED_AT = makeTraceResource().createdAt
 
 describe('traceDistributedTraceLogic', () => {
-    let requestedIds: string[]
-    let storedIds: Record<string, string>
-    let failRead: boolean
+    let requests: { traceId: string; timestampHint: string | null }[]
+    let distributedTracesStatus: number
 
     async function mountedLogic(): Promise<ReturnType<typeof traceDistributedTraceLogic.build>> {
-        const props = { traceId: GATEWAY_ID, timestampHint: null }
+        const props = { traceId: 'trace-1', timestampHint: null }
         const logic = traceDistributedTraceLogic(props)
         logic.mount()
-        await expectLogic(traceViewLogic(props)).toFinishAllListeners()
+        await expectLogic(traceViewLogic(props)).toDispatchActions(['loadTraceSuccess'])
         await expectLogic(logic).toFinishAllListeners()
         return logic
     }
 
     beforeEach(() => {
-        requestedIds = []
-        storedIds = {}
-        failRead = false
+        requests = []
+        distributedTracesStatus = 200
         useMocks({
             get: {
-                '/api/projects/:team_id/ai_observability/traces/:id/': () => [
-                    200,
-                    makeTraceResource({ id: GATEWAY_ID, distributedTraceIds: [STEP_ID] }),
-                ],
-                '/api/projects/:team_id/ai_observability/traces/:id/evaluations/': () => [200, { results: [] }],
-                '/api/projects/:team_id/tracing/spans/stored_trace/': ({ request }) => {
-                    const traceId = String(new URL(request.url).searchParams.get('trace_id'))
-                    requestedIds.push(traceId)
-                    return failRead ? [500, { detail: 'nope' }] : [200, { traceId: storedIds[traceId] ?? null }]
+                [TRACE_URL]: () => [200, makeTraceResource()],
+                [EVALUATIONS_URL]: () => [200, { results: [] }],
+                [DISTRIBUTED_TRACES_URL]: ({ request, params }) => {
+                    requests.push({
+                        traceId: decodeIdSegment(String(params.id)),
+                        timestampHint: new URL(request.url).searchParams.get('timestamp_hint'),
+                    })
+                    return distributedTracesStatus === 200
+                        ? [200, { trace: { traceId: OTEL_ID }, steps: [STEP_LINK] }]
+                        : [distributedTracesStatus, { detail: 'nope' }]
                 },
             },
         })
@@ -52,21 +59,23 @@ describe('traceDistributedTraceLogic', () => {
         jest.restoreAllMocks()
     })
 
-    it.each([
-        ['the AI trace first when both hold spans', { [GATEWAY_ID]: OTEL_ID, [STEP_ID]: STEP_ID }, false, OTEL_ID],
-        ["a step's trace when the AI trace holds none", { [STEP_ID]: STEP_ID }, false, STEP_ID],
-        ['no trace when Tracing holds none', {}, false, null],
-        ['no trace when the read fails', { [STEP_ID]: STEP_ID }, true, null],
-    ])('links %s', async (_description, stored, fails, expected) => {
+    it('loads links with the trace time and indexes steps by node id', async () => {
+        const logic = await mountedLogic()
+
+        expect(requests).toEqual([{ traceId: 'trace-1', timestampHint: CREATED_AT }])
+        expect(logic.values.traceLink).toEqual({ traceId: OTEL_ID })
+        expect(logic.values.stepLinks.get('gen-2')).toEqual(STEP_LINK)
+    })
+
+    it('shows no links and no toast when the read fails', async () => {
         const toast = jest.spyOn(lemonToast, 'error')
-        storedIds = stored
-        failRead = fails
+        distributedTracesStatus = 500
 
         const logic = await mountedLogic()
 
-        expect(requestedIds).toEqual([GATEWAY_ID, STEP_ID])
-        expect(logic.values.distributedTraceId).toEqual(expected)
-        expect(logic.values.storedTraceIdSet.has(STEP_ID)).toBe(!fails && STEP_ID in stored)
+        expect(requests).toHaveLength(1)
+        expect(logic.values.traceLink).toBeNull()
+        expect(logic.values.stepLinks.size).toBe(0)
         expect(toast).not.toHaveBeenCalled()
     })
 })

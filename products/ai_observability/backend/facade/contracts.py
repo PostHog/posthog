@@ -45,13 +45,6 @@ class TraceNode(Contract):
     model: str | None
     stats: TraceNodeStats
     has_error: bool
-    distributed_trace_id: str | None = Field(
-        description="The distributed trace the step ran in, as lowercase hex, from the event's `$trace_id`. Null when "
-        "the event carries no OpenTelemetry trace id. The trace may hold no spans, so check it before linking to it."
-    )
-    distributed_span_id: str | None = Field(
-        description="The step's span in that distributed trace, as lowercase hex, from the event's `$span_id`."
-    )
     children: list["TraceNode"]
 
 
@@ -102,10 +95,6 @@ class Trace(TraceOverview):
     thread_node_ids: list[str]
     default_node_id: str
     node_ids_by_alias: dict[str, str]
-    distributed_trace_ids: list[str] = Field(
-        description="The distinct distributed traces the steps ran in, as lowercase hex: the root event's first, then "
-        "the steps' in tree order. At most 20."
-    )
     git: TraceGit | None = Field(
         description="The branch the trace's work ran on: the latest stamped branch other than main or master, else "
         "the first stamp. Null when no event carries a branch."
@@ -827,6 +816,37 @@ class TracePullRequestLookup(Contract):
     pull_request: TracePullRequest | None = Field(
         description="The pull request the trace's git branch belongs to, ranked by engineering analytics, or null "
         "when the trace has no branch, the project has no GitHub source, or no pull request matches."
+    )
+
+
+MAX_DISTRIBUTED_TRACE_CANDIDATES: Final = 20
+_DISTRIBUTED_TRACE_ID_DESCRIPTION: Final = (
+    "The distributed trace, as lowercase hex. Tracing stores at least one span of it."
+)
+
+
+class DistributedTraceLink(Contract):
+    trace_id: str = Field(description=_DISTRIBUTED_TRACE_ID_DESCRIPTION)
+
+
+class StepDistributedTraceLink(Contract):
+    node_id: str = Field(description="The tree node of the step: its event uuid.")
+    trace_id: str = Field(description=_DISTRIBUTED_TRACE_ID_DESCRIPTION)
+    span_id: str | None = Field(
+        description="The step's span in that trace, as lowercase hex. Null when the step sent no valid span id."
+    )
+
+
+class TraceDistributedTraces(Contract):
+    trace: DistributedTraceLink | None = Field(
+        description="The distributed trace the AI trace as a whole links to: its own id when Tracing stores it, else "
+        "its trace event's, else the earliest step's that Tracing stores. Null when none holds spans or the viewer "
+        "cannot view Tracing."
+    )
+    steps: list[StepDistributedTraceLink] = Field(
+        description=f"One link per step whose distributed trace Tracing stores, in time order. At most "
+        f"{MAX_DISTRIBUTED_TRACE_CANDIDATES} distinct traces are checked per AI trace: the AI trace's own, its trace "
+        "event's, then its steps' by time."
     )
 
 

@@ -8,14 +8,16 @@ export interface OpenDistributedTraceButtonProps {
     spanId?: string | null
     /** Opens the trace in place. When it does not prevent the default, the link navigates to Tracing. */
     onOpen: (event: MouseEvent) => void
-    'data-attr'?: string
+    'data-attr': string
+    size?: 'xsmall' | 'small'
 }
 
 export function OpenDistributedTraceButton({
     traceId,
     spanId,
     onOpen,
-    'data-attr': dataAttr = 'trace-view-open-distributed-trace',
+    'data-attr': dataAttr,
+    size = 'small',
 }: OpenDistributedTraceButtonProps): JSX.Element | null {
     return (
         <ViewTraceButton
@@ -23,7 +25,7 @@ export function OpenDistributedTraceButton({
             spanId={spanId}
             label="Open distributed trace"
             type="secondary"
-            size="small"
+            size={size}
             data-attr={dataAttr}
             onClick={onOpen}
         />

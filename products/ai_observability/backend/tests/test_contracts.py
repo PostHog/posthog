@@ -32,8 +32,6 @@ def test_trace_dumps_declared_fields_in_camel_case_and_every_field_is_required_i
                 model=None,
                 stats=stats,
                 has_error=False,
-                distributed_trace_id=None,
-                distributed_span_id=None,
                 children=[],
             )
         ],
@@ -42,7 +40,6 @@ def test_trace_dumps_declared_fields_in_camel_case_and_every_field_is_required_i
         thread_node_ids=[],
         default_node_id="trace-1",
         node_ids_by_alias={},
-        distributed_trace_ids=[],
         git=None,
     )
 
@@ -65,7 +62,6 @@ def test_trace_dumps_declared_fields_in_camel_case_and_every_field_is_required_i
         "threadNodeIds",
         "defaultNodeId",
         "nodeIdsByAlias",
-        "distributedTraceIds",
         "git",
     }
     assert dumped["totals"]["cacheWriteTokens"] is None
@@ -79,8 +75,6 @@ def test_trace_dumps_declared_fields_in_camel_case_and_every_field_is_required_i
         "model",
         "stats",
         "hasError",
-        "distributedTraceId",
-        "distributedSpanId",
         "children",
     }
 

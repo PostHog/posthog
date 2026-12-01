@@ -67,6 +67,12 @@ from ..logic.message_normalizer.normalizer import RecipeNormalizer, check_stored
 from ..logic.traces.cluster_queries import ClusterRunWindow, can_read_clusters, load_cluster_runs
 from ..logic.traces.clusters import ClusterMemberships, TraceCluster
 from ..logic.traces.dataset_item import StepDatasetItem
+from ..logic.traces.distributed_trace import (
+    DistributedTraceLinks,
+    distributed_trace_candidates,
+    distributed_trace_links,
+)
+from ..logic.traces.distributed_trace_queries import load_stored_trace_ids
 from ..logic.traces.evaluation_result import EvaluationResult
 from ..logic.traces.evaluation_result_queries import load_evaluation_results, load_output_configs
 from ..logic.traces.evaluation_summary import EvaluationSummary
@@ -171,6 +177,7 @@ from ..logic.traces.trace_queries import (
     load_people,
     load_trace,
     load_trace_distinct_ids,
+    load_trace_distributed_id_rows,
     load_trace_feedback_rows,
     load_trace_git_rows,
     load_trace_node,
@@ -858,8 +865,6 @@ def _to_node(node: TreeNode, labels: Mapping[str, str]) -> contracts.TraceNode:
         model=node.event.row.model,
         stats=_to_stats(node.display_usage),
         has_error=node.event.has_error,
-        distributed_trace_id=node.event.distributed_trace_id,
-        distributed_span_id=node.event.distributed_span_id,
         children=[_to_node(child, labels) for child in node.children],
     )
 
@@ -920,8 +925,6 @@ def _to_trace(trace: Trace) -> contracts.Trace:
         model=None,
         stats=overview.totals,
         has_error=trace.has_error,
-        distributed_trace_id=None,
-        distributed_span_id=None,
         children=[_to_node(node, trace.node_labels) for node in trace.tree],
     )
     return contracts.Trace(
@@ -933,7 +936,6 @@ def _to_trace(trace: Trace) -> contracts.Trace:
         thread_node_ids=trace.thread_node_ids,
         default_node_id=trace.default_node_id,
         node_ids_by_alias=trace.node_ids_by_alias,
-        distributed_trace_ids=trace.distributed_trace_ids,
         git=_to_git(trace.git) if trace.git is not None else None,
     )
 
@@ -1287,6 +1289,25 @@ def get_trace_pull_request(
 def _to_pull_request(match: BranchPRMatch) -> contracts.TracePullRequest:
     owner, _, name = match.repo.partition("/")
     return contracts.TracePullRequest(repo_owner=owner, repo_name=name, number=match.number, title=match.title)
+
+
+def get_trace_distributed_traces(
+    team: Team, user: User | None, trace_id: str, timestamp_hint: datetime | None
+) -> contracts.TraceDistributedTraces:
+    rows = load_trace_distributed_id_rows(team, user, trace_id, timestamp_hint)
+    candidates = distributed_trace_candidates(trace_id, rows)
+    stored = load_stored_trace_ids(team, user, candidates)
+    return _to_distributed_traces(distributed_trace_links(rows, candidates, stored))
+
+
+def _to_distributed_traces(links: DistributedTraceLinks) -> contracts.TraceDistributedTraces:
+    return contracts.TraceDistributedTraces(
+        trace=contracts.DistributedTraceLink(trace_id=links.trace.trace_id) if links.trace else None,
+        steps=[
+            contracts.StepDistributedTraceLink(node_id=step.node_id, trace_id=step.trace_id, span_id=step.span_id)
+            for step in links.steps
+        ],
+    )
 
 
 def evaluations_period(team: Team, date_from: date | datetime | None, date_to: date | datetime | None) -> PeriodBounds:
