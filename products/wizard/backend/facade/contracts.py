@@ -10,10 +10,14 @@ from datetime import datetime, timedelta
 from typing import Any, Literal
 from uuid import UUID
 
+from pydantic import JsonValue
+
 from posthog.dataclasses import frozen
 
 from .enums import (
+    WizardProjectPickedBy,
     WizardPullRequestState,
+    WizardRepoType,
     WizardRunArtifactType,
     WizardRunEnvironment,
     WizardRunStage,
@@ -21,6 +25,7 @@ from .enums import (
     WizardSessionRunPhase,
     WizardSessionTaskStatus,
     WizardTaskStatus,
+    WizardTraitSource,
 )
 
 STALE_AFTER = timedelta(minutes=10)
@@ -214,6 +219,78 @@ class WizardRunTaskDTO:
 
 
 @frozen
+class WizardTraitSourceAnswer:
+    """What one of the wizard's detection sources said for one trait of a project."""
+
+    source: WizardTraitSource
+    # Any JSON value: the wizard owns the trait names and the type of each trait.
+    value: JsonValue
+    confidence: float | None = None
+
+
+@frozen
+class WizardDiscoveredProject:
+    """
+    One project the wizard found in a workspace, whatever program ran.
+
+    A trait is one named fact about the project, such as `framework` or `posthogInstalled`.
+    PostHog stores traits as the wizard sends them and reads none of their names.
+    """
+
+    # Path from the workspace root. "." is that root.
+    path: str
+    # The settled value of each trait, keyed by the wizard's trait name.
+    traits: dict[str, JsonValue]
+    sources: dict[str, tuple[WizardTraitSourceAnswer, ...]]
+    # Names of the traits whose sources disagree.
+    unsettled: tuple[str, ...]
+
+
+@frozen
+class WizardProjectOption:
+    """One project as one program sees it: whether the program can run there, and why not."""
+
+    path: str
+    framework: str | None
+    framework_name: str | None
+    eligible: bool
+    # Null when the project is eligible.
+    exclusion_reason: str | None
+    is_main_app: bool
+
+
+@frozen
+class WizardDiscoverySelection:
+    """
+    One program's view of the discovered projects, and the project its run works in.
+
+    A discovered project says what a folder holds. An option says whether this program can run in it.
+    """
+
+    program_id: str
+    projects: tuple[WizardProjectOption, ...]
+    default_project: str
+    selected_project: str
+    picked_by: WizardProjectPickedBy
+
+
+@frozen
+class WizardProjectDiscovery:
+    """What the wizard found in a workspace on one run: its projects, their traits, and the program's selection."""
+
+    repo_type: WizardRepoType
+    workspace_tool: str | None
+    # False when the wizard could not look at the whole workspace. Its file walk stops at a cap,
+    # it reads at most 50 workspace roots, and framework detection covers 50 projects in 5 seconds.
+    complete: bool
+    # What the wizard found: more than `projects` when the report's cap cut the list, fewer than exist when `complete` is false.
+    project_count: int
+    projects: tuple[WizardDiscoveredProject, ...]
+    # None for a program that picks no project.
+    selection: WizardDiscoverySelection | None
+
+
+@frozen
 class WizardRunDTO:
     id: UUID
     team_id: int
@@ -306,6 +383,8 @@ class WizardScanSignal:
 class WizardScanTool:
     kind: str
     signals: tuple[WizardScanSignal, ...]
+    # Path of the project that uses the tool, from the workspace root.
+    project: str | None = None
 
 
 @frozen
@@ -320,6 +399,7 @@ class RecordWizardScanInput:
     tools: tuple[WizardScanTool, ...]
     # False when the wizard could not walk the whole workspace, so a missing tool may not be gone.
     complete: bool = True
+    discovery: WizardProjectDiscovery | None = None
 
 
 @frozen

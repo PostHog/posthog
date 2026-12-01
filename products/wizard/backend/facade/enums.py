@@ -94,3 +94,32 @@ class WizardPullRequestState(LabeledStrEnum):
     DRAFT = "draft", "draft"
     MERGED = "merged", "merged"
     CLOSED = "closed", "closed"
+
+
+class WizardRepoType(LabeledStrEnum):
+    MONOREPO = "monorepo", "monorepo"
+    SINGLE = "single", "single"
+
+
+class WizardTraitSource(LabeledStrEnum):
+    """Where a trait's value came from in the wizard."""
+
+    # Rules that read manifests and marker files. No model is asked.
+    STATIC = "static", "static"
+    # The wizard's Decisions model call, which also ranks the projects.
+    DECISIONS = "decisions", "decisions"
+    # An agent that reads the repository.
+    AGENTIC = "agentic", "agentic"
+    # An answer a person gave on a wizard screen.
+    PERSON = "person", "person"
+
+
+class WizardProjectPickedBy(LabeledStrEnum):
+    """Who chose the project a run works in."""
+
+    # A person, on the wizard's project picker in the terminal.
+    PERSON = "person", "person"
+    # Whoever started the run, with `--project`.
+    CALLER = "caller", "caller"
+    # Nobody: the run took the selection's default.
+    DEFAULT = "default", "default"

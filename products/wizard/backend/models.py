@@ -242,6 +242,8 @@ class WizardScan(UUIDModel, TeamScopedRootMixin):
     wizard_version = models.CharField(max_length=32)
     scanned_at = models.DateTimeField()
     detected_count = models.PositiveSmallIntegerField()
+    # The projects, their traits and the selected project, when the wizard reported them.
+    discovery = models.JSONField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta(TeamScopedRootMixin.Meta):
@@ -264,6 +266,8 @@ class WizardDetectedTool(UUIDModel, TeamScopedRootMixin):
     alternative_to = models.JSONField(default=list)
 
     signals = models.JSONField(default=list)
+    # Paths of the projects that use the tool, from the workspace root. Null reads as none.
+    projects = models.JSONField(null=True, blank=True)
 
     first_seen_scan = models.ForeignKey(WizardScan, on_delete=models.SET_NULL, null=True, related_name="+")
     first_seen_at = models.DateTimeField()

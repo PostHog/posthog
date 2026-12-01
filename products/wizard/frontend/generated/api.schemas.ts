@@ -7,6 +7,274 @@
  * PostHog API - generated
  * OpenAPI spec version: 1.0.0
  */
+export interface WizardScanSignalApi {
+    /**
+     * Where the wizard found the tool, such as `npm`, `pypi`, `env_key` or `script_host`.
+     * @maxLength 32
+     */
+    source: string
+    /**
+     * The package name, `.env` key name or script host that matched. Never a `.env` value.
+     * @maxLength 255
+     */
+    name: string
+    /**
+     * Path of the file the signal came from, relative to the scanned directory.
+     * @maxLength 512
+     * @nullable
+     */
+    file?: string | null
+}
+
+export interface WizardScanToolApi {
+    /**
+     * The tool's kind in the wizard tool catalog, such as `Stripe` or `Amplitude`.
+     * @maxLength 64
+     */
+    kind: string
+    /**
+     * The signals that matched this tool.
+     * @maxItems 50
+     */
+    signals: WizardScanSignalApi[]
+    /**
+     * Path of the project that uses the tool, from the workspace root. `.` is that root.
+     * @maxLength 512
+     * @nullable
+     */
+    project?: string | null
+}
+
+/**
+ * * `monorepo` - monorepo
+ * * `single` - single
+ */
+export type WizardRepoTypeEnumApi = (typeof WizardRepoTypeEnumApi)[keyof typeof WizardRepoTypeEnumApi]
+
+export const WizardRepoTypeEnumApi = {
+    Monorepo: 'monorepo',
+    Single: 'single',
+} as const
+
+/**
+ * * `static` - static
+ * * `decisions` - decisions
+ * * `agentic` - agentic
+ * * `person` - person
+ */
+export type WizardTraitSourceEnumApi = (typeof WizardTraitSourceEnumApi)[keyof typeof WizardTraitSourceEnumApi]
+
+export const WizardTraitSourceEnumApi = {
+    Static: 'static',
+    Decisions: 'decisions',
+    Agentic: 'agentic',
+    Person: 'person',
+} as const
+
+export interface WizardTraitSourceAnswerApi {
+    /** Where the answer came from: static detection, a model source, or the person.
+     *
+     * * `static` - static
+     * * `decisions` - decisions
+     * * `agentic` - agentic
+     * * `person` - person */
+    source: WizardTraitSourceEnumApi
+    /** The value this source gave the trait. */
+    value: unknown
+    /**
+     * How sure a model source is of its answer, from 0 to 1. Null for the other sources.
+     * @minimum 0
+     * @maximum 1
+     * @nullable
+     */
+    confidence?: number | null
+}
+
+/**
+ * The settled value of each trait, keyed by trait name, such as `framework` or `posthogInstalled`.
+ */
+export type WizardDiscoveredProjectApiTraits = { [key: string]: unknown }
+
+/**
+ * The answer each source gave for a trait, keyed by trait name.
+ */
+export type WizardDiscoveredProjectApiSources = { [key: string]: WizardTraitSourceAnswerApi[] }
+
+export interface WizardDiscoveredProjectApi {
+    /**
+     * Path of the project from the workspace root. `.` is that root.
+     * @maxLength 512
+     */
+    path: string
+    /** The settled value of each trait, keyed by trait name, such as `framework` or `posthogInstalled`. */
+    traits: WizardDiscoveredProjectApiTraits
+    /** The answer each source gave for a trait, keyed by trait name. */
+    sources: WizardDiscoveredProjectApiSources
+    /**
+     * Names of the traits whose sources disagree.
+     * @maxItems 64
+     * @items.maxLength 64
+     */
+    unsettled: string[]
+}
+
+export interface WizardProjectOptionApi {
+    /**
+     * Path of the project from the workspace root. `.` is that root.
+     * @maxLength 512
+     */
+    path: string
+    /**
+     * The framework the setup agent detected in the project, such as `nextjs`. Null when it found none.
+     * @maxLength 64
+     * @nullable
+     */
+    framework?: string | null
+    /**
+     * Display name of the framework, such as `Next.js`.
+     * @maxLength 128
+     * @nullable
+     */
+    framework_name?: string | null
+    /** Whether the program can run in this project. */
+    eligible: boolean
+    /**
+     * Why the program cannot run in this project, such as `has-posthog` or `library`. Null for an eligible project.
+     * @maxLength 50
+     * @nullable
+     * @pattern ^[a-z0-9]+(?:-[a-z0-9]+)*$
+     */
+    exclusion_reason?: string | null
+    /** Whether a source named this project the repository's main app. */
+    is_main_app: boolean
+}
+
+/**
+ * * `person` - person
+ * * `caller` - caller
+ * * `default` - default
+ */
+export type WizardProjectPickedByEnumApi =
+    (typeof WizardProjectPickedByEnumApi)[keyof typeof WizardProjectPickedByEnumApi]
+
+export const WizardProjectPickedByEnumApi = {
+    Person: 'person',
+    Caller: 'caller',
+    Default: 'default',
+} as const
+
+export interface WizardDiscoverySelectionApi {
+    /**
+     * The program whose project selection this is, such as `posthog-integration`.
+     * @maxLength 50
+     * @pattern ^[a-z0-9]+(?:-[a-z0-9]+)*$
+     */
+    program_id: string
+    /**
+     * The projects the program was offered, eligible or not.
+     * @maxItems 25
+     */
+    projects: WizardProjectOptionApi[]
+    /**
+     * Path of the project the run takes when nobody picks another.
+     * @maxLength 512
+     */
+    default_project: string
+    /**
+     * Path of the project the run works in.
+     * @maxLength 512
+     */
+    selected_project: string
+    /** Who picked the project: `person` in the terminal, `caller` with a flag, or `default` when nobody picked.
+     *
+     * * `person` - person
+     * * `caller` - caller
+     * * `default` - default */
+    picked_by: WizardProjectPickedByEnumApi
+}
+
+export interface WizardProjectDiscoveryApi {
+    /** Whether the workspace holds several projects or one.
+     *
+     * * `monorepo` - monorepo
+     * * `single` - single */
+    repo_type: WizardRepoTypeEnumApi
+    /**
+     * The workspace tool of a monorepo, such as `turbo` or `pnpm`. Null when there is none.
+     * @maxLength 64
+     * @nullable
+     */
+    workspace_tool?: string | null
+    /** False when the setup agent could not look at the whole workspace, so projects can be missing. */
+    complete: boolean
+    /**
+     * How many projects the setup agent found. This can be more than the number of projects listed.
+     * @minimum 0
+     * @maximum 100000
+     */
+    project_count: number
+    /**
+     * The projects the setup agent found, with their traits.
+     * @maxItems 25
+     */
+    projects: WizardDiscoveredProjectApi[]
+    /** The program's project selection and its result. Null for a program that picks no project. */
+    selection?: WizardDiscoverySelectionApi | null
+}
+
+export interface RecordWizardScanRequestApi {
+    /**
+     * The wizard run that made the scan.
+     * @maxLength 255
+     */
+    session_id: string
+    /**
+     * The wizard program that scanned, such as `posthog-integration` or `warehouse-source`.
+     * @maxLength 50
+     */
+    program: string
+    /**
+     * Version of the wizard that made the scan.
+     * @maxLength 32
+     */
+    wizard_version: string
+    /**
+     * sha256 hex digest that identifies the scanned repository without naming it.
+     * @maxLength 64
+     * @pattern ^[0-9a-f]{64}$
+     */
+    workspace_fingerprint: string
+    /** When the wizard scanned the codebase. */
+    scanned_at: string
+    /**
+     * Every tool the scan found. An empty list is a scan that found nothing.
+     * @maxItems 300
+     */
+    tools: WizardScanToolApi[]
+    /** False when the scan could not read the whole workspace. Tools it did not find are then kept. */
+    complete?: boolean
+    /** The projects the scan found, their traits, and the project the run works in. */
+    discovery?: WizardProjectDiscoveryApi | null
+}
+
+export interface WizardScanResultApi {
+    /** ID of the stored scan. */
+    id: string
+    /** False when this session had already reported its scan, so nothing changed. */
+    created: boolean
+}
+
+export interface WizardDetectedWarehouseSourceApi {
+    /** The tool's kind in the wizard tool catalog, such as `Stripe`. */
+    kind: string
+    /** The data warehouse source type that imports this tool's data, such as `Stripe` or `Postgres`. */
+    warehouse_source_type: string
+    /** When a wizard scan first found the tool. */
+    first_seen_at: string
+    /** When a wizard scan last found the tool. */
+    last_seen_at: string
+}
+
 export interface WizardInstallStartRequestApi {
     /**
      * GitHub repository to set up, in owner/name format. The project's GitHub connection must have access to it.
@@ -556,89 +824,6 @@ export interface UpdateWizardRunTaskListApi {
     tasks: UpdateWizardRunTaskApi[]
 }
 
-export interface WizardScanSignalApi {
-    /**
-     * Where the wizard found the tool, such as `npm`, `pypi`, `env_key` or `script_host`.
-     * @maxLength 32
-     */
-    source: string
-    /**
-     * The package name, `.env` key name or script host that matched. Never a `.env` value.
-     * @maxLength 255
-     */
-    name: string
-    /**
-     * Path of the file the signal came from, relative to the scanned directory.
-     * @maxLength 512
-     * @nullable
-     */
-    file?: string | null
-}
-
-export interface WizardScanToolApi {
-    /**
-     * The tool's kind in the wizard tool catalog, such as `Stripe` or `Amplitude`.
-     * @maxLength 64
-     */
-    kind: string
-    /**
-     * The signals that matched this tool.
-     * @maxItems 50
-     */
-    signals: WizardScanSignalApi[]
-}
-
-export interface RecordWizardScanRequestApi {
-    /**
-     * The wizard run that made the scan.
-     * @maxLength 255
-     */
-    session_id: string
-    /**
-     * The wizard program that scanned, such as `posthog-integration` or `warehouse-source`.
-     * @maxLength 50
-     */
-    program: string
-    /**
-     * Version of the wizard that made the scan.
-     * @maxLength 32
-     */
-    wizard_version: string
-    /**
-     * sha256 hex digest that identifies the scanned repository without naming it.
-     * @maxLength 64
-     * @pattern ^[0-9a-f]{64}$
-     */
-    workspace_fingerprint: string
-    /** When the wizard scanned the codebase. */
-    scanned_at: string
-    /**
-     * Every tool the scan found. An empty list is a scan that found nothing.
-     * @maxItems 300
-     */
-    tools: WizardScanToolApi[]
-    /** False when the scan could not read the whole workspace. Tools it did not find are then kept. */
-    complete?: boolean
-}
-
-export interface WizardScanResultApi {
-    /** ID of the stored scan. */
-    id: string
-    /** False when this session had already reported its scan, so nothing changed. */
-    created: boolean
-}
-
-export interface WizardDetectedWarehouseSourceApi {
-    /** The tool's kind in the wizard tool catalog, such as `Stripe`. */
-    kind: string
-    /** The data warehouse source type that imports this tool's data, such as `Stripe` or `Postgres`. */
-    warehouse_source_type: string
-    /** When a wizard scan first found the tool. */
-    first_seen_at: string
-    /** When a wizard scan last found the tool. */
-    last_seen_at: string
-}
-
 /**
  * The in-flight `wizard_ask` question. Typed rather than a free-form dict so the shape the
  * widget renders is enforced at the edge instead of trusted from the producer.
@@ -930,6 +1115,13 @@ export const WizardRunPullRequestArtifactArtifactTypeEnumApi = {
     PullRequest: 'pull_request',
 } as const
 
+export type WizardDiscoveryDetectedSourcesRetrieveParams = {
+    /**
+     * Only return sources a scan found at or after this time, such as the start of a wizard run.
+     */
+    seen_since?: string
+}
+
 export type WizardRegistryListParams = {
     /**
      * Number of results to return per page.
@@ -986,13 +1178,6 @@ export type WizardRunsArtifactsListParams = {
      * The initial index from which to return the results.
      */
     offset?: number
-}
-
-export type WizardScansDetectedSourcesRetrieveParams = {
-    /**
-     * Only return sources a scan found at or after this time, such as the start of a wizard run.
-     */
-    seen_since?: string
 }
 
 export type WizardSessionsListParams = {
