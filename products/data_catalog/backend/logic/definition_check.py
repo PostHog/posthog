@@ -1,7 +1,7 @@
 """Check a drafted metric definition against the team's data before the proposed metrics flow stores it.
 
-A definition that names a table or a column the team does not have, or that errors or times out when it runs, is
-not a metric that a person can save and run.
+A definition that names a table or a column the team does not have, or that errors when it runs, is not a metric
+that a person can save and run. A definition that runs out of time or memory is valid, only heavy, so it stays.
 """
 
 import asyncio
@@ -28,17 +28,18 @@ from posthog.sync import database_sync_to_async
 
 from ..metrics import DatabaseBuildTrigger
 
-# A run checks at most MAX_DRAFTS definitions. With these limits, the checks of a full run take minutes, far inside
-# the team step's limit, and one team never holds more than a few ClickHouse queries at a time.
-_CHECK_SECONDS = 20
+# One team never holds more than a few ClickHouse queries at a time.
 _CHECK_CONCURRENCY = 4
 _CHECK_ROWS = 10
+# The check keeps the time limit that a person's metric run in the catalog gets, so it sets no limit of its own.
 # "throw" makes a timeout an error. The cluster default can return a partial result instead, which reads as a pass.
-_CHECK_SETTINGS = HogQLGlobalSettings(max_execution_time=_CHECK_SECONDS, timeout_overflow_mode="throw")
+_CHECK_SETTINGS = HogQLGlobalSettings(timeout_overflow_mode="throw")
 
 
 class CheckOutcome(StrEnum):
     PASSED = "passed"
+    # The definition resolved and ran, but it ran out of time or memory. It is valid, so the flow keeps it.
+    SLOW = "slow"
     FAILED = "failed"
     INCONCLUSIVE = "inconclusive"
 
@@ -50,9 +51,6 @@ class DefinitionCheck:
     error_type: str = ""
 
 
-_FAILED_CATEGORIES = frozenset({QueryErrorCategory.USER_ERROR, QueryErrorCategory.QUERY_PERFORMANCE_ERROR})
-
-
 def check_outcome(error: Exception) -> CheckOutcome:
     """The outcome of a check that raised ``error``."""
     # A transient HogQL error is a QueryError, so this comes before the HogQL branch.
@@ -62,8 +60,11 @@ def check_outcome(error: Exception) -> CheckOutcome:
     # the definition reached the resolver, so the definition is at fault.
     if isinstance(error, BaseHogQLError):
         return CheckOutcome.FAILED
-    if classify_query_error(error) in _FAILED_CATEGORIES:
+    category = classify_query_error(error)
+    if category == QueryErrorCategory.USER_ERROR:
         return CheckOutcome.FAILED
+    if category == QueryErrorCategory.QUERY_PERFORMANCE_ERROR:
+        return CheckOutcome.SLOW
     return CheckOutcome.INCONCLUSIVE
 
 

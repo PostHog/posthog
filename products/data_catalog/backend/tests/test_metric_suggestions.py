@@ -19,6 +19,8 @@ from temporalio.exceptions import WorkflowAlreadyStartedError
 
 from posthog.schema import HogQLQueryResponse
 
+from posthog.hogql.errors import QueryError
+
 from posthog.constants import AvailableFeature
 from posthog.exceptions import ClickHouseAtCapacity, ClickHouseQueryTimeOut
 from posthog.models import Organization, Team, User
@@ -483,32 +485,48 @@ class TestSuggestMetricsForTeam(BaseTest):
             ["proSessionLength"],
         )
 
-    def test_a_failed_definition_is_stored_as_noise_and_an_unchecked_one_is_drafted_again(self) -> None:
+    def test_a_failed_definition_is_stored_as_noise_a_slow_one_is_kept_and_an_unchecked_one_is_drafted_again(
+        self,
+    ) -> None:
         shapes = [self._shape(1, REVENUE), self._shape(3, DURATION), self._shape(4, EXPORTS)]
         later = _Drafter()
 
         first = self._run(
             _Drafter(),
             shapes,
-            clickhouse=_clickhouse({"session_ended": ClickHouseQueryTimeOut(), "export": ClickHouseAtCapacity()}),
+            clickhouse=_clickhouse(
+                {
+                    "purchase": QueryError("Unknown column."),
+                    "session_ended": ClickHouseQueryTimeOut(),
+                    "export": ClickHouseAtCapacity(),
+                }
+            ),
         )
         rows = sorted(
             MetricSuggestion.objects.for_team(self.team.id).values_list("fingerprint_digest", "name", "noise")
         )
         listed = [item.proposal.name for item in suggested_metrics(self.team.id)]
-        second = self._run(later, shapes, clickhouse=_clickhouse({"session_ended": ClickHouseQueryTimeOut()}))
+        second = self._run(later, shapes, clickhouse=_clickhouse({"purchase": QueryError("Unknown column.")}))
 
-        assert (first.definition_failures, first.definitions_unchecked, first.proposals) == (1, 1, 1)
+        assert (first.definition_failures, first.definitions_unchecked, first.definitions_slow, first.proposals) == (
+            1,
+            1,
+            1,
+            1,
+        )
         assert rows == sorted(
             [
-                (extract_measures(REVENUE)[0].digest, "paidRevenue", False),
-                (extract_measures(DURATION)[0].digest, "", True),
+                (extract_measures(REVENUE)[0].digest, "", True),
+                (extract_measures(DURATION)[0].digest, "proSessionLength", False),
             ]
         )
-        assert listed == ["paidRevenue"]
+        assert listed == ["proSessionLength"]
         assert [prompt for prompt in later.prompts if "export" not in prompt] == []
         assert (second.definition_failures, second.definitions_unchecked, len(later.prompts)) == (0, 0, 1)
-        assert sorted(item.proposal.name for item in suggested_metrics(self.team.id)) == ["csvExports", "paidRevenue"]
+        assert sorted(item.proposal.name for item in suggested_metrics(self.team.id)) == [
+            "csvExports",
+            "proSessionLength",
+        ]
 
     def test_the_cleanup_deletes_each_row_no_run_renewed_also_for_a_team_without_runs(self) -> None:
         self._run(_Drafter(), [self._shape(1, REVENUE), self._shape(2, ERRORS), self._shape(3, DURATION)])

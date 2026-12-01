@@ -163,6 +163,7 @@ class SuggestionRun:
     draft_failures: int = 0
     definition_failures: int = 0
     definitions_unchecked: int = 0
+    definitions_slow: int = 0
 
 
 def stored_drafts(team_id: int, digests: Iterable[str]) -> dict[str, ProposalDraft | None]:
@@ -473,14 +474,15 @@ def checked_drafts(
 ) -> dict[str, ProposalDraft | None]:
     """The new drafts to store after their definition checks.
 
-    A draft whose definition failed is stored as noise. A later run then reuses that verdict and spends no model call
+    A draft that passed, or ran out of time or memory, is stored as it is. A draft whose definition failed is stored as
+    noise. A later run then reuses that verdict and spends no model call
     on the measure until the draft model changes. A draft whose check was inconclusive is left out, so a later run
     drafts its measure again. A draft with no check, such as a noise verdict, stays as it is.
     """
     kept: dict[str, ProposalDraft | None] = {}
     for digest, draft in drafts.items():
         check = checks.get(digest)
-        if check is None or check.outcome == CheckOutcome.PASSED:
+        if check is None or check.outcome in (CheckOutcome.PASSED, CheckOutcome.SLOW):
             kept[digest] = draft
         elif check.outcome == CheckOutcome.FAILED:
             kept[digest] = None
@@ -621,6 +623,7 @@ async def _suggest_metrics_for_team(
         draft_failures=drafted.failed,
         definition_failures=sum(check.outcome == CheckOutcome.FAILED for check in checks.values()),
         definitions_unchecked=unchecked,
+        definitions_slow=sum(check.outcome == CheckOutcome.SLOW for check in checks.values()),
     )
 
 
