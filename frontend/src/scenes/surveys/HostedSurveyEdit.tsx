@@ -9,11 +9,9 @@ import { useMemo, useState } from 'react'
 
 import { IconChevronDown, IconExternal, IconGitBranch, IconTrash, IconWarning } from '@posthog/icons'
 import {
-    LemonBanner,
     LemonButton,
     LemonCheckbox,
     LemonCollapse,
-    LemonDialog,
     LemonDropdown,
     LemonInput,
     LemonSwitch,
@@ -47,6 +45,7 @@ import { CopySurveyLink, getSurveyUrl } from './CopySurveyLink'
 import { HostedSurveyCanvas } from './hosted-canvas/HostedSurveyCanvas'
 import { getHostedSurveyPageKind } from './hosted-canvas/hostedSurveyPageKind'
 import { HostedSurveySettingsPanel } from './hosted-canvas/HostedSurveySettingsPanel'
+import { openConvertToInAppDialog } from './surveyDialogs'
 import { surveyLogic } from './surveyLogic'
 import { SurveyResponsesCollection } from './SurveyResponsesCollection'
 import { AddQuestionButton } from './wizard/AddQuestionButton'
@@ -430,15 +429,8 @@ function HostedSurveyEditorHeader({
 }
 
 export function HostedSurveyEdit({ id }: { id: string }): JSX.Element {
-    const {
-        survey,
-        selectedPageIndex,
-        hasBranchingLogic,
-        surveyErrors,
-        surveyLoading,
-        editingLanguage,
-        isSurveyRunning,
-    } = useValues(surveyLogic)
+    const { survey, selectedPageIndex, hasBranchingLogic, surveyErrors, surveyLoading, editingLanguage } =
+        useValues(surveyLogic)
     const {
         deleteBranchingLogic,
         editingSurvey,
@@ -531,34 +523,10 @@ export function HostedSurveyEdit({ id }: { id: string }): JSX.Element {
     }
 
     const convertToInAppSurvey = (): void => {
-        LemonDialog.open({
-            title: 'Convert to in-app survey?',
-            description: (
-                <div className="flex flex-col gap-3 py-2">
-                    {isSurveyRunning && (
-                        <LemonBanner type="warning">
-                            This survey is running. Once you save, your app can show it to all users until you add
-                            display conditions. The hosted link also stops working. To edit it without showing it in
-                            your app, stop the survey first.
-                        </LemonBanner>
-                    )}
-                    <p className="m-0">
-                        This keeps the questions and style, then switches the editor back to the in-app survey setup
-                        where display conditions and placement are available.
-                    </p>
-                </div>
-            ),
-            primaryButton: {
-                children: 'Convert',
-                onClick: () => {
-                    setSurveyValue('type', SurveyType.Popover)
-                    setSurveyValue('enable_iframe_embedding', false)
-                    setSelectedPageIndex(0)
-                },
-            },
-            secondaryButton: {
-                children: 'Cancel',
-            },
+        openConvertToInAppDialog(survey, () => {
+            setSurveyValue('type', SurveyType.Popover)
+            setSurveyValue('enable_iframe_embedding', false)
+            setSelectedPageIndex(0)
         })
     }
 
