@@ -32,7 +32,7 @@ METADATA_FIELDS = {
 }
 
 
-def split_definition_update(validated_data: dict) -> tuple[dict[str, object], dict[str, object]]:
+def split_definition_update(validated_data: dict) -> DefinitionMetadataChange:
     """The metadata fields and the definition fields of a validated update, with users by id."""
     metadata: dict[str, object] = {}
     definition: dict[str, object] = {}
@@ -41,7 +41,7 @@ def split_definition_update(validated_data: dict) -> tuple[dict[str, object], di
             metadata[METADATA_FIELDS[name]] = value.pk if isinstance(value, Model) else value
         else:
             definition[name] = value
-    return metadata, definition
+    return DefinitionMetadataChange(metadata=metadata, definition=definition)
 
 
 if TYPE_CHECKING:
@@ -264,20 +264,20 @@ class EnterpriseEventDefinitionSerializer(TaggedItemSerializerMixin, serializers
 
         validated_data.pop("tags", None)
         updated_by = validated_data.pop("updated_by", user)
-        metadata, definition = split_definition_update(validated_data)
+        change = split_definition_update(validated_data)
         written = update_definition_metadata(
             "event",
             [event_definition.id],
-            lambda _current: DefinitionMetadataChange(metadata=metadata, definition=definition),
+            lambda _current: change,
             updated_by_id=updated_by.pk if updated_by else None,
-            update_definitions=bool(definition),
+            update_definitions=bool(change.definition),
         )
         if not written:
             raise exceptions.NotFound("Event definition not found.")
         for name, value in validated_data.items():
             setattr(event_definition, name, value)
         event_definition.updated_by = updated_by
-        updated_at = written[0][1].updated_at
+        updated_at = written[0].after.updated_at
         assert updated_at is not None  # every write sets it
         event_definition.updated_at = updated_at
         self._attempt_set_tags(self.initial_data.get("tags"), event_definition)
@@ -287,15 +287,15 @@ class EnterpriseEventDefinitionSerializer(TaggedItemSerializerMixin, serializers
         validated_data.pop("tags", None)
         user = self.context["request"].user
         updated_by = validated_data.pop("updated_by", user)
-        metadata, definition = split_definition_update(validated_data)
-        event_definition = EventDefinition.objects.create(**definition)
+        change = split_definition_update(validated_data)
+        event_definition = EventDefinition.objects.create(**change.definition)
         written = update_definition_metadata(
             "event",
             [event_definition.id],
-            lambda _current: DefinitionMetadataChange(metadata=metadata),
+            lambda _current: DefinitionMetadataChange(metadata=change.metadata),
             updated_by_id=updated_by.pk if updated_by else None,
         )
-        instance = EnterpriseEventDefinition.from_metadata(event_definition, written[0][1])
+        instance = EnterpriseEventDefinition.from_metadata(event_definition, written[0].after)
         self._attempt_set_tags(self.initial_data.get("tags"), instance)
         return instance
 

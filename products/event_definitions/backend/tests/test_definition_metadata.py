@@ -219,7 +219,8 @@ class TestUpdateDefinitionMetadata(BaseTest):
             updated_by_id=self.user.pk,
         )
 
-        [(before, after)] = written
+        [write] = written
+        before, after = write.before, write.after
         assert (before.description, before.verified, before.updated_at) == ("", False, None)
         row = metadata_model.all_teams.get(pk=definition.pk)
         assert (row.team_id, row.description, row.verified, row.updated_by_id) == (
@@ -251,7 +252,7 @@ class TestUpdateDefinitionMetadata(BaseTest):
             kind, [missing, definition.pk], _set(description="Here"), updated_by_id=None
         )
 
-        assert [after.definition_id for _, after in written] == [definition.pk]
+        assert [write.after.definition_id for write in written] == [definition.pk]
         assert not metadata_model.all_teams.filter(pk=missing).exists()
 
     @parameterized.expand(_BASE_KINDS)

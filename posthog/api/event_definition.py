@@ -1118,7 +1118,8 @@ class EventDefinitionViewSet(
             written = update_definition_metadata(
                 "event", to_change, change, updated_by_id=user.pk, update_definitions=bool(scheduled)
             )
-            for before, after in written:
+            for write in written:
+                before, after = write.before, write.after
                 self._log_bulk_state_change(
                     before.definition_id,
                     str(definitions[before.definition_id]["name"]),
@@ -1128,7 +1129,7 @@ class EventDefinitionViewSet(
                     was_impersonated=was_impersonated,
                 )
 
-        updated = [{"id": after.definition_id, "verified": verified} for _, after in written]
+        updated = [{"id": write.after.definition_id, "verified": verified} for write in written]
         return response.Response({"updated": updated, "skipped": skipped})
 
     @extend_schema(
@@ -1191,7 +1192,8 @@ class EventDefinitionViewSet(
             written = update_definition_metadata(
                 "event", to_change, change, updated_by_id=user.pk, update_definitions=True
             )
-            for before, after in written:
+            for write in written:
+                before, after = write.before, write.after
                 definition = definitions[before.definition_id]
                 log_entries.append(
                     LogActivityEntry(
@@ -1223,7 +1225,7 @@ class EventDefinitionViewSet(
                 )
             bulk_log_activity(log_entries)
 
-        updated = [{"id": after.definition_id, "hidden": hidden} for _, after in written]
+        updated = [{"id": write.after.definition_id, "hidden": hidden} for write in written]
         skipped = [{"id": obj_id, "reason": "Not found"} for obj_id in validated_ids if obj_id not in definitions]
         return response.Response({"updated": updated, "skipped": skipped})
 
@@ -1285,7 +1287,7 @@ class EventDefinitionViewSet(
             raise exceptions.NotFound("Event definition not found.")
         instance.ingestion_stopped_at = stopped_at
         instance.scheduled_deletion_at = stopped_at + SCHEDULED_DELETION_DELAY
-        instance = EnterpriseEventDefinition.from_metadata(instance, written[0][1])
+        instance = EnterpriseEventDefinition.from_metadata(instance, written[0].after)
 
         log_activity(
             organization_id=None,

@@ -46,6 +46,14 @@ class DefinitionMetadataChange:
 
 
 @dataclass(frozen=True)
+class DefinitionMetadataWrite:
+    """A definition's metadata before and after one write."""
+
+    before: DefinitionMetadata
+    after: DefinitionMetadata
+
+
+@dataclass(frozen=True)
 class PlaceholderEventDefinition:
     """An event definition to create before ingestion has seen the event."""
 

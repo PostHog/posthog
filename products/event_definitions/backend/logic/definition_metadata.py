@@ -25,6 +25,7 @@ from products.event_definitions.backend.facade.contracts import (
     DefinitionKind,
     DefinitionMetadata,
     DefinitionMetadataChange,
+    DefinitionMetadataWrite,
 )
 from products.event_definitions.backend.models import (
     EventDefinition,
@@ -286,8 +287,8 @@ def update_definition_metadata(
     *,
     updated_by_id: int | None,
     update_definitions: bool = False,
-) -> list[tuple[DefinitionMetadata, DefinitionMetadata]]:
-    """Write the metadata of these definitions, in one transaction. Returns (before, after) for each written row.
+) -> list[DefinitionMetadataWrite]:
+    """Write the metadata of these definitions, in one transaction. Returns each row written, before and after.
 
     `change` gets the current metadata of each definition, with the rows locked, and returns what to write,
     or None to leave it. A definition without a metadata row gets one. A definition that doesn't exist is
@@ -303,7 +304,7 @@ def update_definition_metadata(
     if not ids:
         return []
     lock_mode = "FOR NO KEY UPDATE" if update_definitions else "FOR KEY SHARE"
-    results: list[tuple[DefinitionMetadata, DefinitionMetadata]] = []
+    results: list[DefinitionMetadataWrite] = []
     with transaction.atomic():
         with connection.cursor() as cursor:
             cursor.execute(
@@ -340,7 +341,7 @@ def update_definition_metadata(
             written.append(row)
             if next_change.definition:
                 spec.definition_model.objects.filter(pk=row.pk).update(**next_change.definition)
-            results.append((before, _to_contract(row)))
+            results.append(DefinitionMetadataWrite(before=before, after=_to_contract(row)))
         if written:
             spec.model.all_teams.bulk_update(written, [*spec.fields, "updated_at", "updated_by_id"])
     return results

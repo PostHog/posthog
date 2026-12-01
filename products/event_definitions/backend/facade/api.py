@@ -103,8 +103,8 @@ def update_definition_metadata(
     *,
     updated_by_id: int | None,
     update_definitions: bool = False,
-) -> list[tuple[contracts.DefinitionMetadata, contracts.DefinitionMetadata]]:
-    """Write the metadata of these definitions in one transaction, and return (before, after) for each row written.
+) -> list[contracts.DefinitionMetadataWrite]:
+    """Write the metadata of these definitions in one transaction, and return each row written, before and after.
 
     `change` gets each definition's current metadata, with its rows locked, and returns what to write or
     None. Pass `update_definitions` when a change also sets fields of the definition row.
