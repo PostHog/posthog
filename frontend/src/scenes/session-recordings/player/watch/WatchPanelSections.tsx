@@ -4,8 +4,6 @@ import { ReactNode, useEffect, useRef } from 'react'
 import { IconBug, IconInfo, IconSidePanel, IconSparkles } from '@posthog/icons'
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger, Badge, Button } from '@posthog/quill'
 
-import { useFloatingContainer } from 'lib/hooks/useFloatingContainerContext'
-import { ReplayHintPopover } from 'scenes/session-recordings/components/ReplayHintPopover'
 import { WatchPanelSection, playerSettingsLogic } from 'scenes/session-recordings/player/playerSettingsLogic'
 import { playerSidebarLogic } from 'scenes/session-recordings/player/sidebar/playerSidebarLogic'
 import { PlayerSidebarTab } from 'scenes/session-recordings/player/sidebar/PlayerSidebarTab'
@@ -14,6 +12,7 @@ import { useLinkedIssuesAvailable } from 'scenes/session-recordings/player/sideb
 import { SessionRecordingSidebarTab } from '~/types'
 
 import { DebugTabBar, debugTabKeys } from './DebugTabBar'
+import { OverviewHint } from './OverviewHint'
 import { RecordingOverviewPanels } from './RecordingOverviewPanels'
 
 const ITEM_CLASS = '[&>h3]:m-0 [&>h3]:font-[inherit]'
@@ -42,7 +41,6 @@ export function WatchPanelSections({
         clearWatchPanelFocus,
         dismissOverviewHint,
     } = useActions(playerSettingsLogic)
-    const floatingContainer = useFloatingContainer()
     const { activeTab } = useValues(playerSidebarLogic)
     const { setTab } = useActions(playerSidebarLogic)
     const linkedIssuesAvailable = useLinkedIssuesAvailable()
@@ -53,8 +51,7 @@ export function WatchPanelSections({
         ...(debug ? (['debug'] as const) : []),
     ]
     const stored = watchPanelOpenSections[watchPanelOpenSections.length - 1]
-    const fallback: WatchPanelSection = observations ? 'observations' : 'overview'
-    const open: WatchPanelSection[] = stored ? [shown.includes(stored) ? stored : fallback] : []
+    const open: WatchPanelSection[] = stored && shown.includes(stored) ? [stored] : []
     const onOpenChange = (value: unknown[]): void => {
         const [opened] = value as WatchPanelSection[]
         if (opened) {
@@ -98,19 +95,7 @@ export function WatchPanelSections({
                         Overview
                     </span>
                 </AccordionTrigger>
-                {overviewHintShown && !overviewOpen && (
-                    <ReplayHintPopover
-                        anchor={hintAnchor}
-                        onDismiss={dismissOverviewHint}
-                        side="top"
-                        align="end"
-                        container={floatingContainer}
-                        compact
-                        dataAttr="watch-panel-overview-hint"
-                    >
-                        Session, person, device and experiment details are under Overview now.
-                    </ReplayHintPopover>
-                )}
+                {overviewHintShown && !overviewOpen && <OverviewHint anchor={hintAnchor} />}
                 <AccordionContent className="-mx-2">
                     <RecordingOverviewPanels />
                 </AccordionContent>

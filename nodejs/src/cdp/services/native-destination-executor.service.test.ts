@@ -235,7 +235,7 @@ describe('NativeDestinationExecutorService', () => {
                 dump: () => Promise.resolve(),
             })
 
-            let minBackoffMs = DateTime.utc().plus({ milliseconds: defaultConfig.CDP_FETCH_BACKOFF_BASE_MS }).toMillis()
+            const retryAfterAt = DateTime.utc().plus({ seconds: 60 }).toMillis()
             const result = await service.execute(invocation)
 
             expect(result.finished).toBe(false)
@@ -279,18 +279,13 @@ describe('NativeDestinationExecutorService', () => {
                 teamId: 1,
             })
 
-            let maxBackoffMs = DateTime.utc()
-                .plus({ milliseconds: defaultConfig.CDP_FETCH_BACKOFF_BASE_MS * 2 })
-                .toMillis()
-            let scheduledAt = result.invocation.queueScheduledAt!.toMillis()
-            expect(scheduledAt).toBeGreaterThanOrEqual(minBackoffMs)
-            expect(scheduledAt).toBeLessThan(maxBackoffMs)
+            expect(result.invocation.queueScheduledAt!.toMillis()).toBeGreaterThanOrEqual(retryAfterAt)
+            expect(result.invocation.queueScheduledAt!.toMillis()).toBeLessThan(
+                retryAfterAt + defaultConfig.CDP_FETCH_BACKOFF_BASE_MS
+            )
 
             // second fetch call
 
-            minBackoffMs = DateTime.utc()
-                .plus({ milliseconds: defaultConfig.CDP_FETCH_BACKOFF_BASE_MS * 2 })
-                .toMillis()
             const invocationResults2 = await service.execute(result.invocation)
 
             expect(invocationResults2.finished).toBe(false)
@@ -311,12 +306,10 @@ describe('NativeDestinationExecutorService', () => {
                 teamId: 1,
             })
 
-            maxBackoffMs = DateTime.utc()
-                .plus({ milliseconds: defaultConfig.CDP_FETCH_BACKOFF_BASE_MS * 3 })
-                .toMillis()
-            scheduledAt = invocationResults2.invocation.queueScheduledAt!.toMillis()
-            expect(scheduledAt).toBeGreaterThanOrEqual(minBackoffMs)
-            expect(scheduledAt).toBeLessThan(maxBackoffMs)
+            expect(invocationResults2.invocation.queueScheduledAt!.toMillis()).toBeGreaterThanOrEqual(retryAfterAt)
+            expect(invocationResults2.invocation.queueScheduledAt!.toMillis()).toBeLessThan(
+                retryAfterAt + defaultConfig.CDP_FETCH_BACKOFF_BASE_MS
+            )
 
             // third fetch call
 

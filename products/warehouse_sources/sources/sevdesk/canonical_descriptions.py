@@ -61,4 +61,53 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         "docs_url": "https://api.sevdesk.de/#tag/CheckAccountTransaction",
         "columns": {"checkAccount": "Reference to the account.", "valueDate": "Transaction value date."},
     },
+    "AccountingContact": {
+        "description": "Debtor and creditor account numbers assigned to contacts for bookkeeping.",
+        "docs_url": "https://api.sevdesk.de/#tag/AccountingContact",
+        "columns": {
+            "contact": "Reference to the contact.",
+            "debitorNumber": "Debtor account number of the contact.",
+            "creditorNumber": "Creditor account number of the contact.",
+        },
+    },
+    "ContactAddress": {
+        "description": "Postal addresses of contacts, with address category and country.",
+        "docs_url": "https://api.sevdesk.de/#tag/ContactAddress",
+        "columns": {
+            "contact": "Reference to the contact.",
+            "zip": "Postal code.",
+            "city": "City name.",
+            "country": "Reference to the country of the address.",
+            "category": "Reference to the address category.",
+        },
+    },
+    "CommunicationWay": {
+        "description": "Email addresses, phone numbers, and websites of contacts.",
+        "docs_url": "https://api.sevdesk.de/#tag/CommunicationWay",
+        "columns": {
+            "contact": "Reference to the contact.",
+            "type": "Type of the communication way, such as EMAIL, PHONE, WEB, or MOBILE.",
+            "value": "The phone number, email address, or website.",
+            "key": "Reference to the communication way key, similar to an address category.",
+            "main": "Whether this is the main communication way of the contact.",
+        },
+    },
+    "ContactCustomField": {
+        "description": "Custom field values set on contacts.",
+        "docs_url": "https://api.sevdesk.de/#tag/ContactField",
+        "columns": {
+            "contact": "Reference to the contact.",
+            "contactCustomFieldSetting": "Reference to the custom field definition.",
+            "value": "Value of the custom field.",
+        },
+    },
+    "ContactCustomFieldSetting": {
+        "description": "Definitions of the custom fields that can be set on contacts.",
+        "docs_url": "https://api.sevdesk.de/#tag/ContactField",
+        "columns": {
+            "name": "Name of the custom field.",
+            "identifier": "Unique identifier of the custom field.",
+            "description": "Description of the custom field.",
+        },
+    },
 }
