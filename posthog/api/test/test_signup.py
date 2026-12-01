@@ -24,6 +24,7 @@ from parameterized import parameterized
 from rest_framework import status
 from social_core.exceptions import AuthFailed
 from social_django.models import Partial
+from structlog.testing import capture_logs
 
 from posthog.api.email_verification import EmailVerificationCodeUndeliverable
 from posthog.api.signup import _save_session_with_recovery, lookup_invite_for_saml, process_social_invite_signup
@@ -302,6 +303,25 @@ class TestSignupAPI(APIBaseTest):
             ),
         )
         self.assertEqual(User.objects.count(), 1)
+
+    @pytest.mark.skip_on_multitenancy
+    def test_signup_integrity_error_does_not_log_the_email(self):
+        email = f"race.{uuid.uuid4().hex[:8]}@example.com"
+        with (
+            patch(
+                "posthog.api.signup.User.objects.bootstrap",
+                side_effect=IntegrityError(f"Key (email)=({email}) already exists."),
+            ),
+            capture_logs() as logs,
+        ):
+            response = self.client.post(
+                "/api/signup/",
+                {"first_name": "John", "email": email, "password": VALID_TEST_PASSWORD},
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        entry = next(log for log in logs if log["event"] == "signup_integrity_error")
+        self.assertNotIn(email, str(entry))
 
     @pytest.mark.skip_on_multitenancy
     def test_signup_disallowed_on_case_insensitive_email_collision(self):
