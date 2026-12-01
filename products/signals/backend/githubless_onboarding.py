@@ -80,22 +80,31 @@ def send_exposure(entry: SignalTeamConfig) -> None:
         entry.save(update_fields=["onboarding", "updated_at"])
 
 
-def enter_onboarding(team: Team, user: User, project_variant: str | None) -> tuple[str | None, bool | None]:
+def is_experiment_traffic(team: Team, user: User) -> bool:
+    return (
+        get_instance_region() in ("US", "EU")
+        and not settings.DEMO
+        and not team.is_demo
+        and not (team.parent_team and team.parent_team.is_demo)
+        and str(team.organization_id) not in settings.POSTHOG_INTERNAL_ORG_IDS
+        and not user.is_staff
+        and not user.email.lower().endswith("@posthog.com")
+    )
+
+
+def organization_entry(organization_id: UUID) -> SignalTeamConfig | None:
+    return (
+        SignalTeamConfig.objects.filter(
+            team__organization_id=organization_id, onboarding__githubless_exposure_org=str(organization_id)
+        )
+        .select_related("team")
+        .first()
+    )
+
+
+def enter_onboarding(team: Team) -> tuple[str | None, bool | None]:
     org = str(team.organization_id)
-    if (
-        get_instance_region() not in ("US", "EU")
-        or team.is_demo
-        or (team.parent_team_id and team.parent_team.is_demo)
-        or settings.DEMO
-        or org in settings.POSTHOG_INTERNAL_ORG_IDS
-        or user.is_staff
-        or user.email.lower().endswith("@posthog.com")
-    ):
-        return None, None
-    entries = SignalTeamConfig.objects.filter(
-        team__organization_id=team.organization_id, onboarding__githubless_exposure_org=org
-    ).select_related("team")
-    entry = entries.first()
+    entry = organization_entry(team.organization_id)
     if entry is None:
         variant = get_feature_flag_or_none(
             EXPERIMENT_KEY,
@@ -112,7 +121,7 @@ def enter_onboarding(team: Team, user: User, project_variant: str | None) -> tup
             return None, True
         with transaction.atomic():
             lock_onboarding_organization(team.organization_id)
-            entry = entries.first()
+            entry = organization_entry(team.organization_id)
             if entry is None:
                 if (
                     SignalTeamConfig.objects.filter(
@@ -140,6 +149,4 @@ def enter_onboarding(team: Team, user: User, project_variant: str | None) -> tup
     except Exception as error:
         # A committed assignment stays in the exposure retry queue even if the entrant never returns.
         capture_exception(error)
-    if has_repository and team.id != entry.team_id and project_variant is None:
-        return None, True
     return (entry.onboarding or {})["githubless_onboarding_variant"], has_repository

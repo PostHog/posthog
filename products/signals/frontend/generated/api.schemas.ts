@@ -2075,6 +2075,8 @@ export interface InboxOnboardingDraftApi {
 }
 
 export interface InboxOnboardingStateApi {
+    /** Whether guided setup can offer to continue without GitHub at this visit. */
+    can_skip_github?: boolean
     /**
      * Organization assignment at regular web onboarding entry.
      * @nullable

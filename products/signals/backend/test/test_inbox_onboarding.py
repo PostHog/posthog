@@ -81,7 +81,7 @@ class TestInboxOnboarding(APIBaseTest):
         assert self.source.enabled is False
         assert SignalTeamConfig.objects.get(team=self.team).autostart_enabled is None
 
-    @parameterized.expand([("control", False), ("test", False), ("test", True)])
+    @parameterized.expand([("control", False), ("control", True), ("test", False), ("test", True)])
     def test_assignment_survives_reentry_and_closing_recruitment(self, arm: str, connect_later: bool) -> None:
         self.user.email = "entrant@example.com"
         self.user.save(update_fields=["email"])
@@ -105,6 +105,7 @@ class TestInboxOnboarding(APIBaseTest):
             entry = self.client.post(f"{self.url}expose/", {}, format="json")
             assert entry.status_code == 200, entry.content
             assert entry.json()["githubless_onboarding_variant"] == arm
+            assert entry.json()["can_skip_github"] is (arm == "test")
             assert flag.call_args_list[0].args == (EXPERIMENT_KEY, str(self.organization.id))
             assert flag.call_args_list[0].kwargs["groups"] == {"organization": str(self.organization.id)}
             assert all(call.kwargs["send_feature_flag_events"] is False for call in flag.call_args_list)
@@ -139,17 +140,37 @@ class TestInboxOnboarding(APIBaseTest):
                 ).values_list("team_id", flat=True)
             ) == [self.team.id]
             self.client.force_login(self.user)
+            sibling_url = f"/api/projects/{sibling.id}/signals/onboarding/"
+            assert "githubless_onboarding_variant" not in (SignalTeamConfig.objects.get(team=sibling).onboarding or {})
+            agent_draft = {**self.draft, "onboarding_origin": "agent", "activation_mode": "github_optional"}
+            assert self.client.post(sibling_url, agent_draft, format="json").status_code == 400
+            SignalSourceConfig.objects.create(
+                team=sibling, source_product="error_tracking", source_type="issue_created", enabled=True
+            )
             repository.return_value = connect_later
-            if not connect_later:
+            if connect_later:
+                connected = self.client.post(f"{sibling_url}expose/", {}, format="json").json()
+                assert connected["githubless_onboarding_variant"] == arm
+                assert connected["can_skip_github"] is False
+            else:
                 self.draft["activation_mode"] = "github_optional"
-            response = self.client.post(f"{self.url}complete/", self.draft, format="json")
-            assert response.status_code == (200 if arm == "test" else 400), response.content
-            if arm == "test":
-                state = SignalTeamConfig.objects.get(team=self.team).onboarding
-                assert state["github_skipped"] is (not connect_later)
-                assert ResearchAccessPolicy.enabled(self.team.id)
-                assert self.team.id in ResearchAccessPolicy.enrolled_team_ids()
-                assert not ResearchAccessPolicy.enabled(sibling.id)
+            with (
+                patch("products.signals.backend.facade.onboarding.report_user_action") as completion,
+                self.captureOnCommitCallbacks(execute=True),
+            ):
+                response = self.client.post(f"{sibling_url}complete/", self.draft, format="json")
+            assert response.status_code == (200 if connect_later or arm == "test" else 400), response.content
+            if response.status_code == 200:
+                properties = completion.call_args.args[2]
+                assert properties["githubless_onboarding_variant"] == arm
+                assert properties["github_optional_available"] is (arm == "test")
+                assert properties["github_skipped"] is (not connect_later)
+                assert "githubless_onboarding_variant" not in (
+                    SignalTeamConfig.objects.get(team=sibling).onboarding or {}
+                )
+                assert ResearchAccessPolicy.enabled(sibling.id) is (arm == "test")
+                assert (sibling.id in ResearchAccessPolicy.enrolled_team_ids()) is (arm == "test")
+                assert not ResearchAccessPolicy.enabled(self.team.id)
 
     def test_unknown_repository_access_retries_and_pilot_sibling_excludes_the_org(self) -> None:
         self.user.email = "entrant@example.com"

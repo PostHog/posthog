@@ -23,7 +23,7 @@ logger = structlog.get_logger(__name__)
 GITHUB_OPTIONAL_FLAG = "self-driving-github-optional"
 GITHUB_OPTIONAL_ACTIVATION = "github_optional"
 PILOT_ACTIVATION = Q(onboarding__draft__activation_mode=GITHUB_OPTIONAL_ACTIVATION) | Q(
-    onboarding__github_optional_available=True, onboarding__draft__setup_mode="quick"
+    onboarding__github_optional_access="pilot", onboarding__draft__setup_mode="quick"
 )
 
 
@@ -91,11 +91,7 @@ class ResearchAccessPolicy:
 
     @staticmethod
     def activated_treatments() -> QuerySet[SignalTeamConfig]:
-        return SignalTeamConfig.objects.filter(
-            onboarding__githubless_onboarding_variant="test",
-            onboarding__github_optional_available=True,
-            onboarding__completed_at__isnull=False,
-        ).exclude(onboarding__completed_at=None)
+        return SignalTeamConfig.objects.filter(onboarding__github_optional_access="experiment")
 
     @staticmethod
     def enrolled(team_id: int) -> bool:

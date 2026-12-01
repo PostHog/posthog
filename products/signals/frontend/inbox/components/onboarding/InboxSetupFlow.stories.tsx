@@ -496,22 +496,34 @@ export const GithubOptional: Story = {
                 '/api/projects/:id/signals/scout/configs/': [quickGeneralScout],
                 '/api/projects/:id/integrations/': { results: [], next: null, count: 0 },
             },
+            post: {
+                '/api/projects/:id/signals/onboarding/expose/': {
+                    draft: null,
+                    completed_at: null,
+                    github_optional_available: true,
+                    github_repository_access: false,
+                    can_skip_github: true,
+                },
+            },
         }),
     ],
 }
 
 export const GithubOptionalReview: Story = {
     name: 'Review without GitHub in the GitHub-optional pilot',
+    render: () => <InboxOnboardingEntry />,
     play: async ({ canvas }) => {
         await findEnabledButton(canvas, 'Activate without GitHub')
     },
     decorators: [
         mswDecorator({
-            get: {
-                '/api/projects/:id/signals/onboarding/': {
+            post: {
+                '/api/projects/:id/signals/onboarding/expose/': {
                     draft: { ...draft, step: 'github' },
                     completed_at: null,
                     github_optional_available: true,
+                    github_repository_access: false,
+                    can_skip_github: true,
                 },
             },
         }),
@@ -541,11 +553,13 @@ export const GithubOptionalReviewWithImplementation: Story = {
     },
     decorators: [
         mswDecorator({
-            get: {
-                '/api/projects/:id/signals/onboarding/': {
+            post: {
+                '/api/projects/:id/signals/onboarding/expose/': {
                     draft: { ...draft, step: 'github', automatic_implementation: true },
                     completed_at: null,
                     github_optional_available: true,
+                    github_repository_access: false,
+                    can_skip_github: true,
                 },
             },
         }),

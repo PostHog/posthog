@@ -14,8 +14,8 @@ interface InboxSetupGithubSkipDialogProps {
 }
 
 export function InboxSetupGithubSkipDialog({ canConnectGithub }: InboxSetupGithubSkipDialogProps): JSX.Element {
-    const { githubSkipConfirmationVisible, githubIntegrations, onboardingEntry } = useValues(inboxSetupLogic)
-    const inExperiment = onboardingEntry?.state.githubless_onboarding_variant === 'test'
+    const { githubSkipConfirmationVisible, githubIntegrations, savedState } = useValues(inboxSetupLogic)
+    const inExperiment = savedState?.githubless_onboarding_variant === 'test'
     const { setGithubSkipConfirmationOpen, activate } = useActions(inboxSetupLogic)
     return (
         <LemonModal

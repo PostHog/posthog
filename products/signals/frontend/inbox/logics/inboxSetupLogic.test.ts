@@ -1121,11 +1121,13 @@ describe('Inbox setup', () => {
                         completed_at: null,
                         github_repository_access: false,
                         githubless_onboarding_variant: variant,
+                        can_skip_github: variant === 'test',
                     },
                 },
             })
             await expectLogic(logic, () => logic.actions.startSetup()).toFinishAllListeners()
             await expectLogic(logic, () => logic.actions.expose()).toFinishAllListeners()
+            await expectLogic(logic, () => logic.actions.loadSetup()).toFinishAllListeners()
             expect(logic.values.hasGithubIntegration).toBe(false)
             expect(logic.values.quickSetupSkipsGithub).toBe(false)
             await expectLogic(logic, () => logic.actions.requestActivation()).toFinishAllListeners()
@@ -1167,8 +1169,17 @@ describe('Inbox setup', () => {
                         count: connected ? 1 : 0,
                     },
                 },
+                post: {
+                    '/api/projects/:id/signals/onboarding/expose/': {
+                        draft: savedDraft,
+                        completed_at: null,
+                        github_optional_available: pilot,
+                        github_repository_access: connected,
+                        can_skip_github: pilot && !connected,
+                    },
+                },
             })
-            await expectLogic(logic, () => logic.actions.loadSetup()).toFinishAllListeners()
+            await expectLogic(logic, () => logic.actions.expose()).toFinishAllListeners()
             await expectLogic(logic, () => logic.actions.startSetup()).toFinishAllListeners()
             const withoutGithub = pilot && !connected && !(usageBasedPricing && implementation)
             expect(logic.values.githubIsOptional).toBe(pilot && !connected)

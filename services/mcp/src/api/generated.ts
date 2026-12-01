@@ -69189,6 +69189,8 @@ export namespace Schemas {
     }
 
     export interface InboxOnboardingState {
+      /** Whether guided setup can offer to continue without GitHub at this visit. */
+      can_skip_github?: boolean;
       /**
          * Organization assignment at regular web onboarding entry.
          * @nullable

@@ -169,6 +169,9 @@ class FirstReportStateSerializer(serializers.Serializer):
 
 @extend_schema_serializer(many=False)
 class InboxOnboardingStateSerializer(serializers.Serializer):
+    can_skip_github = serializers.BooleanField(
+        required=False, help_text="Whether guided setup can offer to continue without GitHub at this visit."
+    )
     githubless_onboarding_variant = serializers.CharField(
         required=False, allow_null=True, help_text="Organization assignment at regular web onboarding entry."
     )
