@@ -1000,7 +1000,6 @@ def _alert_investigations_select(table_to_add: LazyTableToAdd) -> ast.SelectQuer
         """
     )
     assert isinstance(rows, ast.SelectQuery) and rows.select_from is not None and rows.select_from.next_join
-    # A query that reads no notebook link skips the notebook read.
     if "notebook_short_id" not in {chain[0] for chain in table_to_add.fields_accessed.values()}:
         rows.select_from.next_join.next_join = None
         rows.select = [
