@@ -135,7 +135,9 @@ def property_access_levels(
     if access is None or access.team is None:
         return None
     membership = access.organization_membership
-    if isinstance(principal, User) and membership is None:
+    if isinstance(principal, User) and (
+        membership is None or not _check_project(session, principal, project_id, Action.VIEW, _Level.MEMBER)
+    ):
         return None
     return access_control_api.get_property_access_levels(team=access.team, membership=membership)
 

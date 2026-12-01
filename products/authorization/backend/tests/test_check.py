@@ -175,6 +175,7 @@ class TestCheckMatchesCurrentRules(BaseTest):
             ("role_grants", True, "none", "read_write", True, True),
             ("feature_disabled", False, "none", None, True, True),
             ("outsider", True, "none", None, False, False),
+            ("project_denied", True, "read_write", None, False, False),
             ("org_admin", True, "none", None, True, True),
         ]
     )
@@ -183,6 +184,7 @@ class TestCheckMatchesCurrentRules(BaseTest):
     ) -> None:
         if enabled:
             self.organization.available_product_features = [
+                {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
                 {"key": AvailableFeature.PROPERTY_ACCESS_CONTROL, "name": AvailableFeature.PROPERTY_ACCESS_CONTROL},
                 {"key": AvailableFeature.ROLE_BASED_ACCESS, "name": AvailableFeature.ROLE_BASED_ACCESS},
             ]
@@ -204,6 +206,8 @@ class TestCheckMatchesCurrentRules(BaseTest):
             )
         if scenario == "outsider":
             self.organization_membership.delete()
+        elif scenario == "project_denied":
+            self._rule("project", "none", str(self.team.id), member=True)
         elif scenario == "org_admin":
             self.organization_membership.level = OrganizationMembership.Level.ADMIN
             self.organization_membership.save(update_fields=["level"])
@@ -217,7 +221,7 @@ class TestCheckMatchesCurrentRules(BaseTest):
             resource=Resource(type=resource.type, project_id=self.team.id), action=Action.QUERY, subject=subject
         )
         assert listed.allows(str(definition.id)) is readable
-        if scenario == "outsider":
+        if scenario in {"outsider", "project_denied"}:
             assert listed.complete and not listed.excluded and not listed.ids
         if scenario == "denied":
             definition_resource = Resource(
