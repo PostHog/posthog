@@ -665,6 +665,59 @@ class TestZendeskResume:
         assert resumed.paths[1:] == ["/api/v2/tickets", "/api/v2/tickets/4/comments"]
         assert [(row["ticket_id"], row["id"]) for row in resumed.rows] == [(4, 40)]
 
+    @pytest.mark.parametrize(
+        "rejected,cleared",
+        [("ticket_page", True), ("comment_page", True), ("another_ticket", False)],
+    )
+    def test_a_rejected_ticket_comments_cursor_is_cleared_before_retry(self, rejected: str, cleared: bool) -> None:
+        # Without this, every retry replays the rejected URL, and its 404 disables the schema as an
+        # authentication error. A 404 for a ticket deleted during the walk is not an expired cursor.
+        ticket_pages = [
+            {"tickets": [{"id": 1}], "links": {"next": f"{BASE}/api/v2/tickets?page%5Bafter%5D=t2"}},
+            {"tickets": [{"id": 2}], "links": {"next": f"{BASE}/api/v2/tickets?page%5Bafter%5D=t3"}},
+            {"tickets": [{"id": 3}, {"id": 4}], "links": {"next": None}},
+        ]
+
+        def comments(comment_id: int, next_url: str | None = None) -> ScriptedResponse:
+            body = {"comments": [{"id": comment_id, "created_at": "2026-01-01T00:00:00Z"}], "links": {"next": next_url}}
+            return ScriptedResponse(json=body)
+
+        driver = SourceDriver(
+            ZendeskSource(),
+            ZendeskSourceConfig(subdomain="nibbles", api_key="token", email_address="user@example.com"),
+        )
+        first = driver.run(
+            "ticket_comments",
+            [
+                ScriptedResponse(json=ticket_pages[0]),
+                comments(10),
+                ScriptedResponse(json=ticket_pages[1]),
+                comments(20),
+                ScriptedResponse(json=ticket_pages[2]),
+                comments(30, next_url=f"{BASE}/api/v2/tickets/3/comments.json?page%5Bafter%5D=c3"),
+            ],
+            should_use_incremental_field=False,
+        )
+        assert first.final_state is not None
+
+        not_found = ScriptedResponse(status=404, json={"error": "RecordNotFound"})
+        script = {
+            "ticket_page": [not_found],
+            "comment_page": [ScriptedResponse(json=ticket_pages[1]), ScriptedResponse(json=ticket_pages[2]), not_found],
+            "another_ticket": [
+                ScriptedResponse(json=ticket_pages[1]),
+                ScriptedResponse(json=ticket_pages[2]),
+                comments(31),
+                not_found,
+            ],
+        }[rejected]
+        resumed = driver.run(
+            "ticket_comments", script, should_use_incremental_field=False, resume_state=first.final_state
+        )
+
+        assert isinstance(resumed.raised, RuntimeError) is cleared
+        assert (resumed.final_state is None) is cleared
+
     def test_expired_cursor_is_cleared_before_retry(self) -> None:
         result = self._drive(
             "tickets",

@@ -683,9 +683,7 @@ def zendesk_fanout_source(
     initial_state = _initial_fanout_state(manager)
 
     parent = FANOUT_PARENTS[fanout.parent_name]
-    # Returned as built, with no wrapper: the pipeline reads the framework's page checkpoints from
-    # it to stage buffered rows before a shutdown hand-off.
-    return cast(
+    resource = cast(
         Resource,
         build_dependent_resource(
             endpoint_configs={config.name: config, parent.name: parent},
@@ -716,6 +714,15 @@ def zendesk_fanout_source(
             resume_parent_pagination=True,
         ),
     )
+    if manager is not None and initial_state is not None:
+        resource.add_error_handler(_clear_rejected_resume_cursor(manager, _replayed_urls(initial_state)))
+    return resource
+
+
+def _replayed_urls(fanout_state: dict[str, Any]) -> list[str]:
+    """The URLs a resumed fan-out requests from its checkpoint: the ticket page and the comment page."""
+    states = (fanout_state.get("parent"), fanout_state.get("child_state"))
+    return [state["next_url"] for state in states if state and state.get("next_url")]
 
 
 def _fanout_resume_hook(
@@ -762,6 +769,34 @@ def _is_invalid_resume_cursor(exc: HTTPError) -> bool:
     text = str(body).lower()
     names_pagination = any(marker in text for marker in ("cursor", "pagination", "page token"))
     return names_pagination and any(marker in text for marker in ("invalid", "expired", "not found"))
+
+
+def _url_key(url: str) -> tuple[str, str, list[tuple[str, str]]]:
+    parts = urlsplit(url)
+    return parts.netloc.lower(), parts.path, sorted(parse_qsl(parts.query, keep_blank_values=True))
+
+
+def _clear_rejected_resume_cursor(
+    resumable_source_manager: ResumableSourceManager[ZendeskResumeConfig],
+    replayed_urls: list[str] | None = None,
+) -> Callable[[Exception], None]:
+    """Drop a checkpoint whose cursor Zendesk rejected, and raise a retryable error instead.
+
+    Otherwise every attempt replays the rejected URL, and the 404 of an expired URL matches the
+    non-retryable authentication error. `replayed_urls` limits this to the requests that replay the
+    checkpoint, so a 404 for a ticket deleted during the walk is not taken for an expired cursor.
+    """
+    replayed = None if replayed_urls is None else [_url_key(url) for url in replayed_urls]
+
+    def on_error(exc: Exception) -> None:
+        if not isinstance(exc, HTTPError) or not _is_invalid_resume_cursor(exc):
+            return
+        if replayed is not None and (exc.response is None or _url_key(exc.response.url) not in replayed):
+            return
+        resumable_source_manager.clear_state()
+        raise RuntimeError("Zendesk rejected the saved pagination cursor; retrying from the watermark") from exc
+
+    return on_error
 
 
 def _resume_hook(
@@ -836,21 +871,9 @@ def zendesk_source(
         resume_hook=_resume_hook(resumable_source_manager) if resumable_source_manager is not None else None,
         initial_paginator_state=initial_paginator_state,
     )
-    if initial_paginator_state is None or resumable_source_manager is None:
-        return resource
-
-    def iter_resource():
-        try:
-            yield from resource
-        except HTTPError as exc:
-            if _is_invalid_resume_cursor(exc):
-                # Do not replay a vendor-rejected checkpoint on every activity attempt. Raise a
-                # retryable error even when the expired URL returned the otherwise non-retryable 404.
-                resumable_source_manager.clear_state()
-                raise RuntimeError("Zendesk rejected the saved pagination cursor; retrying from the watermark") from exc
-            raise
-
-    return Resource(iter_resource, name=resource.name, hints=resource._hints)
+    if initial_paginator_state is not None and resumable_source_manager is not None:
+        resource.add_error_handler(_clear_rejected_resume_cursor(resumable_source_manager))
+    return resource
 
 
 def validate_credentials(subdomain: str, api_key: str, email_address: str) -> bool:
