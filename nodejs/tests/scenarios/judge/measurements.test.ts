@@ -367,7 +367,7 @@ describe('measurements', () => {
 
     it.each<[string, JournalEntry[], TruthRecord[], Partial<MeasureEvidence>, Omit<Measurement, 'name'>[]]>([
         [
-            'counts each throttle of an accepted delivery, and none of a refused one',
+            'counts each throttle of an accepted delivery, and none of a refused one or of an earlier run',
             [
                 offered('run-a-1', 0),
                 offered('run-a-2', 0),
@@ -383,6 +383,7 @@ describe('measurements', () => {
                 record(6, 'run-a-3', 100),
                 record(7, 'run-a-1', 3000),
                 throttledAt(8, 'run-a-refused', 0),
+                throttledAt(9, 'run-earlier-1', 0),
             ],
             {},
             [
