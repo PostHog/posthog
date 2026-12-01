@@ -1,6 +1,5 @@
 """The transactional email viewsets at /api/messaging/, with the project taken from the project secret API key."""
 
-from collections.abc import Mapping
 from typing import Any
 from uuid import uuid4
 
@@ -43,7 +42,6 @@ from products.messaging.backend.presentation.views.message_templates import (
     code_email,
     code_email_usage_properties,
     require_email_batch_sends,
-    require_email_from_code,
 )
 from products.messaging.backend.presentation.views.refusals import ExplainedRefusal
 from products.messaging.backend.presentation.views.topic_preferences import TopicPreferencesViewSet
@@ -72,10 +70,8 @@ class KeyScopedMessagingSendViewSet(MessagingSendViewSet):
             require_email_batch_sends(self.team)
             if parse_header_parameters(request.content_type)[0] != JSONParser.media_type:
                 raise UnsupportedMediaType(request.content_type)
-            if isinstance(request.data, Mapping) and "template_key" in request.data:
-                require_email_from_code(self.team)
-            else:
-                self._require_transactional_email_flag()
+            # Parse the body before the send throttle charges, so a malformed batch spends nothing.
+            request.data  # noqa: B018
 
     def body_too_large(self) -> ExplainedRefusal:
         return batch_too_large() if self.action == "email_batch" else super().body_too_large()

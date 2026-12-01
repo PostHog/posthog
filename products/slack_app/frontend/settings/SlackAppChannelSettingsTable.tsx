@@ -40,6 +40,18 @@ function ChannelSettingTags({ channel }: { channel: SlackAppChannelSettingsApi }
     )
 }
 
+function ChannelApproval({ channel }: { channel: SlackAppChannelSettingsApi }): JSX.Element {
+    if (!channel.approved_at) {
+        return <div className="text-warning text-xs">Not approved yet</div>
+    }
+    return (
+        <div className="text-secondary text-xs">
+            Approved{channel.approved_by_name ? ` by ${channel.approved_by_name}` : ''}{' '}
+            <TZLabel time={channel.approved_at} />
+        </div>
+    )
+}
+
 export function SlackAppChannelSettingsTable({ integration }: { integration: IntegrationType }): JSX.Element {
     const { channels } = useValues(slackAppSettingsLogic)
     const { openChannelModal, removeChannel } = useActions(slackAppSettingsLogic)
@@ -97,6 +109,9 @@ export function SlackAppChannelSettingsTable({ integration }: { integration: Int
                                         <div className="text-secondary text-xs">
                                             Changed by {channel.updated_by_name} <TZLabel time={channel.updated_at} />
                                         </div>
+                                    ) : null}
+                                    {slackChannel?.is_ext_shared && !slackChannel.is_private_without_access ? (
+                                        <ChannelApproval channel={channel} />
                                     ) : null}
                                 </div>
                             )

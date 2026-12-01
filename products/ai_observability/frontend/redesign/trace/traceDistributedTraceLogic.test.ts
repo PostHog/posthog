@@ -5,29 +5,50 @@ import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 
+import type { StepDistributedTraceLinkApi } from '../../generated/api.schemas'
+import { decodeIdSegment, makeTraceResource } from './testFixtures'
 import { traceDistributedTraceLogic } from './traceDistributedTraceLogic'
+import { traceViewLogic } from './traceViewLogic'
 
+const TRACE_URL = '/api/projects/:team_id/ai_observability/traces/:id/'
+const EVALUATIONS_URL = '/api/projects/:team_id/ai_observability/traces/:id/evaluations/'
+const DISTRIBUTED_TRACES_URL = '/api/projects/:team_id/ai_observability/traces/:id/distributed_traces/'
 const OTEL_ID = '4bf92f3577b34da6a3ce929d0e0e4736'
-const GATEWAY_ID = '4bf92f35-77b3-4da6-a3ce-929d0e0e4736'
+const STEP_LINK: StepDistributedTraceLinkApi = {
+    nodeId: 'gen-2',
+    traceId: '5f2c8e1a9b3d4c7e8f0a1b2c3d4e5f60',
+    spanId: '00f067aa0ba902b7',
+}
+const CREATED_AT = makeTraceResource().createdAt
 
 describe('traceDistributedTraceLogic', () => {
-    let requestedIds: string[]
-    let response: [number, object]
+    let requests: { traceId: string; timestampHint: string | null }[]
+    let distributedTracesStatus: number
 
     async function mountedLogic(): Promise<ReturnType<typeof traceDistributedTraceLogic.build>> {
-        const logic = traceDistributedTraceLogic({ traceId: GATEWAY_ID, timestampHint: null })
+        const props = { traceId: 'trace-1', timestampHint: null }
+        const logic = traceDistributedTraceLogic(props)
         logic.mount()
+        await expectLogic(traceViewLogic(props)).toDispatchActions(['loadTraceSuccess'])
         await expectLogic(logic).toFinishAllListeners()
         return logic
     }
 
     beforeEach(() => {
-        requestedIds = []
+        requests = []
+        distributedTracesStatus = 200
         useMocks({
             get: {
-                '/api/projects/:team_id/tracing/spans/stored_trace/': ({ request }) => {
-                    requestedIds.push(String(new URL(request.url).searchParams.get('trace_id')))
-                    return response
+                [TRACE_URL]: () => [200, makeTraceResource()],
+                [EVALUATIONS_URL]: () => [200, { results: [] }],
+                [DISTRIBUTED_TRACES_URL]: ({ request, params }) => {
+                    requests.push({
+                        traceId: decodeIdSegment(String(params.id)),
+                        timestampHint: new URL(request.url).searchParams.get('timestamp_hint'),
+                    })
+                    return distributedTracesStatus === 200
+                        ? [200, { trace: { traceId: OTEL_ID }, steps: [STEP_LINK] }]
+                        : [distributedTracesStatus, { detail: 'nope' }]
                 },
             },
         })
@@ -38,18 +59,23 @@ describe('traceDistributedTraceLogic', () => {
         jest.restoreAllMocks()
     })
 
-    it.each([
-        ['the id the server names', [200, { traceId: OTEL_ID }], OTEL_ID],
-        ['no id when Tracing holds no spans', [200, { traceId: null }], null],
-        ['no id when the read fails', [500, { detail: 'nope' }], null],
-    ])('holds %s', async (_description, serverResponse, expected) => {
+    it('loads links with the trace time and indexes steps by node id', async () => {
+        const logic = await mountedLogic()
+
+        expect(requests).toEqual([{ traceId: 'trace-1', timestampHint: CREATED_AT }])
+        expect(logic.values.traceLink).toEqual({ traceId: OTEL_ID })
+        expect(logic.values.stepLinks.get('gen-2')).toEqual(STEP_LINK)
+    })
+
+    it('shows no links and no toast when the read fails', async () => {
         const toast = jest.spyOn(lemonToast, 'error')
-        response = serverResponse as [number, object]
+        distributedTracesStatus = 500
 
         const logic = await mountedLogic()
 
-        expect(requestedIds).toEqual([GATEWAY_ID])
-        expect(logic.values.distributedTraceId).toEqual(expected)
+        expect(requests).toHaveLength(1)
+        expect(logic.values.traceLink).toBeNull()
+        expect(logic.values.stepLinks.size).toBe(0)
         expect(toast).not.toHaveBeenCalled()
     })
 })

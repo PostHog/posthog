@@ -39,10 +39,7 @@ from products.messaging.backend.facade.transactional_email_log import (
     transactional_email_stats_over_time,
 )
 from products.messaging.backend.presentation.query_concurrency import query_concurrency_slots
-from products.messaging.backend.presentation.views.message_templates import (
-    require_email_impact,
-    require_transactional_email_api,
-)
+from products.messaging.backend.presentation.views.message_templates import require_email_impact
 from products.workflows.backend.facade.api import get_workflow_view_access
 from products.workflows.backend.facade.contracts import WorkflowViewAccess
 
@@ -432,10 +429,6 @@ class TransactionalEmailLogViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         "impact",
         "impact_sessions",
     ]
-
-    def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
-        super().initial(request, *args, **kwargs)
-        require_transactional_email_api(self.team)
 
     def dangerously_get_required_scopes(self, request: Request, view: Any) -> list[str] | None:
         # Sends name their recipients and distinct IDs, the person data the workflow invocation and asset endpoints guard.

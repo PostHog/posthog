@@ -2635,8 +2635,9 @@ class InsightViewSet(
             elif key == "events":
                 events_filter = request.GET["events"]
                 events = json.loads(events_filter) if events_filter else []
-                for event in events:
-                    queryset = queryset.filter(Q(query_metadata__events__contains=[event]))
+                if events:
+                    # Containment on the whole column, so the GIN index on query_metadata applies.
+                    queryset = queryset.filter(query_metadata__contains={"events": events})
             elif key == "properties":
                 property_names = parse_property_names_param(request.GET["properties"])
                 if property_names:
