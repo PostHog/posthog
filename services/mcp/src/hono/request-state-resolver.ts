@@ -104,7 +104,6 @@ export interface ResolvedState {
     /** Read only when a business knowledge search tool is advertised; undefined when unread. */
     businessKnowledgeContent?: BusinessKnowledgeContent | undefined
     metricCatalog?: MetricCatalogContent | undefined
-    /** Set only for a caller in the get-started experiment. */
     getStarted?: GetStartedExperiment | undefined
     oauthClientId: string | undefined
     clientProfile: MCPClientProfile
