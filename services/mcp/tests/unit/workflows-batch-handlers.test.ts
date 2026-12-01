@@ -162,15 +162,15 @@ describe('workflows batch handlers', () => {
                     actions,
                 })
 
-                const error = await runBatchTool
-                    .handler(context, {
-                        workflow_id: 'wf-1',
-                        acknowledged_affected_count: 5001,
-                        confirm_token: 'tok-123',
-                    })
-                    .catch((e: Error) => e)
-                expect(String(error)).toMatch(/5000/)
-                expect(String(error).includes('workflows-reputation-get')).toBe(pointsAtTier)
+                const refusal = runBatchTool.handler(context, {
+                    workflow_id: 'wf-1',
+                    acknowledged_affected_count: 5001,
+                    confirm_token: 'tok-123',
+                })
+
+                await expect(refusal).rejects.toThrow(/5000-user cap/)
+                const message = String(await refusal.catch((e: Error) => e.message))
+                expect(message.includes('Request a higher allowance')).toBe(pointsAtTier)
                 expect(calls(request).some((c) => c.path.endsWith('/batch_jobs/'))).toBe(false)
             }
         )
@@ -255,6 +255,26 @@ describe('workflows batch handlers', () => {
                 },
             })
             expect(result).toMatchObject({ id: 'sched-1' })
+        })
+
+        it('points an over-cap email schedule at the higher allowance request, without creating it', async () => {
+            const { context, request } = createMockContext({
+                trigger: { type: 'batch', filters: BATCH_FILTERS },
+                blastRadius: { affected: 5001, total: 1_000_000, limit: 5000 },
+                actions: [{ type: 'function_email' }],
+            })
+
+            const refusal = scheduleCreateTool.handler(context, {
+                workflow_id: 'wf-1',
+                rrule: 'FREQ=DAILY;INTERVAL=1',
+                starts_at: '2026-06-01T00:00:00Z',
+                timezone: 'UTC',
+                acknowledged_affected_count: 5001,
+                confirm_token: 'tok-preview',
+            })
+
+            await expect(refusal).rejects.toThrow(/Request a higher allowance/)
+            expect(calls(request).some((c) => c.path.endsWith('/schedules/'))).toBe(false)
         })
 
         it('rejects a stale acknowledged count on a batch trigger without creating the schedule', async () => {
