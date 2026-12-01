@@ -1,6 +1,8 @@
 from collections.abc import Sequence
 from urllib.parse import quote
 
+from django.db.models import QuerySet
+
 from posthog.dataclasses import frozen
 
 from products.authorization.backend.facade import api as authorization
@@ -37,6 +39,21 @@ class ViewerChecks:
 
 
 NO_CHECKS = ViewerChecks(checks=(), opens_data_quality=False)
+HIGHLIGHT_FIELDS = (
+    "id",
+    "severity",
+    "owner_id",
+    "created_by_id",
+    "name",
+    "subject_name",
+    "subject_type",
+    "table_id",
+    "saved_query_id",
+    "metric_id",
+    "posthog_table",
+    "check_type",
+    "config",
+)
 
 
 @frozen
@@ -61,10 +78,9 @@ SEVERITY_ROWS: dict[CheckSeverity, SeverityRow] = {
 
 
 def find_failing_checks(context: HighlightContext) -> HighlightFindings:
-    failing = _failing_checks(context.team.id)
-    if not failing:
+    if not _failing_checks(context.team.id).exists():
         return HighlightFindings()
-    viewer = context.guard(VISIBILITY_GUARD, lambda: _visible_to_viewer(context, failing), NO_CHECKS)
+    viewer = context.guard(VISIBILITY_GUARD, lambda: _visible_to_viewer(context), NO_CHECKS)
     return HighlightFindings(
         items=tuple(
             _candidate(context, severity, row, checks, viewer.opens_data_quality)
@@ -74,24 +90,24 @@ def find_failing_checks(context: HighlightContext) -> HighlightFindings:
     )
 
 
-def _failing_checks(team_id: int) -> list[DataQualityCheck]:
+def _failing_checks(team_id: int) -> QuerySet[DataQualityCheck]:
     checks = DataQualityCheck.objects.for_team(team_id).filter(
         deleted=False, enabled=True, last_status=CheckRunStatus.FAILED
     )
-    return list(live_subject_checks(checks).exclude(subject_status=SubjectStatus.ORPHANED))
+    return live_subject_checks(checks).exclude(subject_status=SubjectStatus.ORPHANED)
 
 
-def _visible_to_viewer(context: HighlightContext, checks: list[DataQualityCheck]) -> ViewerChecks:
+def _visible_to_viewer(context: HighlightContext) -> ViewerChecks:
     subject = Subject(user_id=context.user.pk)
     with authorization.authorization_session():
         if not can_access(context.team, subject, ResourceType.QUERY, Action.VIEW):
             return NO_CHECKS
         allowed = authorized_subject_types(context.team, subject, context.scopes)
-        if not allowed:
-            return NO_CHECKS
         opens_data_quality = can_access(context.team, subject, ResourceType.WAREHOUSE_OBJECTS, Action.VIEW)
-        if not opens_data_quality:
-            checks = [check for check in checks if check.subject_type == SubjectType.METRIC]
+        linkable = allowed if opens_data_quality else allowed & {SubjectType.METRIC}
+        if not linkable:
+            return NO_CHECKS
+        checks = list(_failing_checks(context.team.id).filter(subject_type__in=linkable).only(*HIGHLIGHT_FIELDS))
         if allowed == frozenset(SubjectType) and not can_be_object_denied(context.team, subject):
             return ViewerChecks(checks=tuple(checks), opens_data_quality=opens_data_quality)
         denial = restrict_subject_types(caller_denial_context(context.team, context.user), allowed)
