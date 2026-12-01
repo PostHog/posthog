@@ -57,6 +57,15 @@ def publish_run_stream_completion(run_id: str, *, stream_generation: str | None 
         raise RuntimeError(f"Failed to complete task run stream {run_id}")
 
 
+def revoke_ended_run_gateway_tokens(run_id: UUID) -> None:
+    try:
+        for fenced in fence_ended_runs(revoke_scoped_token_hashes, run_id=run_id):
+            if fenced.outcome == FenceOutcome.REVOKED:
+                observe_ended_run_tokens_revoked_at_cleanup(profile=fenced.profile, count=fenced.count)
+    except Exception:
+        logger.warning("cleanup_sandbox_gateway_token_revoke_failed", extra={"run_id": str(run_id)}, exc_info=True)
+
+
 def cleanup_sandbox_now(input: CleanupSandboxInput) -> None:
     strict_cleanup = input.complete_stream_on_cleanup or input.raise_on_error
     stream_completion_safe = False
@@ -166,16 +175,7 @@ def cleanup_sandbox_now(input: CleanupSandboxInput) -> None:
                 extra={"run_id": str(accounting_run.id)},
                 exc_info=True,
             )
-        try:
-            for fenced in fence_ended_runs(revoke_scoped_token_hashes, run_id=accounting_run.id):
-                if fenced.outcome == FenceOutcome.REVOKED:
-                    observe_ended_run_tokens_revoked_at_cleanup(profile=fenced.profile, count=fenced.count)
-        except Exception:
-            logger.warning(
-                "cleanup_sandbox_gateway_token_revoke_failed",
-                extra={"run_id": str(accounting_run.id)},
-                exc_info=True,
-            )
+        revoke_ended_run_gateway_tokens(accounting_run.id)
 
     if cleanup_error is not None and strict_cleanup:
         raise cleanup_error
