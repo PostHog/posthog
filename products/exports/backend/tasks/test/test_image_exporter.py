@@ -1248,12 +1248,13 @@ class TestScreenshotAssetBrowserless(SimpleTestCase):
 
     @parameterized.expand(
         [
-            ("internal_address", "http://169.254.169.254/latest/meta-data/", True),
-            ("public_address", "https://1.1.1.1/landing", False),
+            ("internal_address", "http://169.254.169.254/latest/meta-data/", "goto", True),
+            ("internal_address_during_screenshot", "http://169.254.169.254/latest/meta-data/", "screenshot", True),
+            ("public_address", "https://1.1.1.1/landing", "goto", False),
         ]
     )
     def test_redirect_target_decides_whether_the_render_is_kept(
-        self, _name: str, redirect_target: str, expect_rejected: bool
+        self, _name: str, redirect_target: str, redirect_during: str, expect_rejected: bool
     ) -> None:
         page = MagicMock()
         context = MagicMock()
@@ -1269,7 +1270,7 @@ class TestScreenshotAssetBrowserless(SimpleTestCase):
             on_request = next(call.args[1] for call in context.on.call_args_list if call.args[0] == "request")
             on_request(MagicMock(url=redirect_target, redirected_from=MagicMock()))
 
-        page.goto.side_effect = load_page_that_redirects
+        getattr(page, redirect_during).side_effect = load_page_that_redirects
         page.evaluate.return_value = 600
 
         with (
@@ -1285,7 +1286,8 @@ class TestScreenshotAssetBrowserless(SimpleTestCase):
             else:
                 image_exporter._screenshot_asset_browserless("p", "u", 800, ".heatmap-exporter")
 
-        assert page.screenshot.called is not expect_rejected
+        if redirect_during == "goto":
+            assert page.screenshot.called is not expect_rejected
 
     @parameterized.expand([("automatic", {}, 2), ("custom_size", {"device_scale_factor": 1}, 1)])
     def test_replay_export_finds_the_player_inside_its_frame_document(

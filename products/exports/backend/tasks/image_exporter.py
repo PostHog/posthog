@@ -655,7 +655,6 @@ def _guard_render_requests(context: BrowserContext) -> list[str]:
     return blocked_redirects
 
 
-
 # Exports can set their own selector, so the metric label maps the known ones and buckets the rest.
 _RENDER_STAGE_CONTENT = {
     ".DashboardTileCard": "dashboard",
