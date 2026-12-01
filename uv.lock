@@ -35,6 +35,7 @@ posthog-hogland = false
 posthoganalytics = false
 pydantic = false
 pydantic-core = false
+pypdf = "2026-11-27T00:00:00Z"
 
 [manifest]
 members = [
@@ -6461,7 +6462,7 @@ requires-dist = [
     { name = "playwright", specifier = "~=1.60.0" },
     { name = "polars", specifier = "==1.44.2" },
     { name = "posthog-hogland", specifier = "==0.4.1" },
-    { name = "posthoganalytics", specifier = "==8.6.0" },
+    { name = "posthoganalytics", specifier = "==8.7.1" },
     { name = "protobuf", specifier = "~=6.33.6" },
     { name = "psycopg", extras = ["binary"], specifier = "==3.2.13" },
     { name = "psycopg2-binary", specifier = "==2.9.13" },
@@ -6476,7 +6477,7 @@ requires-dist = [
     { name = "pymysql", specifier = "==1.1.1" },
     { name = "pynacl", specifier = "==1.6.2" },
     { name = "pyod", specifier = "==3.6.7" },
-    { name = "pypdf", specifier = "==6.12.2" },
+    { name = "pypdf", specifier = "==7.2.0" },
     { name = "pyroscope-io", specifier = "~=1.2.5" },
     { name = "python-dateutil", specifier = "~=2.9.0" },
     { name = "python-docx", specifier = "==1.2.0" },
@@ -6630,16 +6631,16 @@ wheels = [
 
 [[package]]
 name = "posthoganalytics"
-version = "8.6.0"
+version = "8.7.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "distro" },
     { name = "requests" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/77/c1/db4ee59141a91cac48f609edb44b050ba13950f898ec66cc2c1313ce1100/posthoganalytics-8.6.0.tar.gz", hash = "sha256:4c2e2d163c96b00f94650e3e35354bb29779236b44f2194b0fd964c19cc8215a", size = 540719, upload-time = "2026-11-30T20:42:47.652Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/29/a7/c444f1161a5ed41f4d50c0ea2f30803be4d2b7c916473b2a05d6d06c64a7/posthoganalytics-8.7.1.tar.gz", hash = "sha256:24837602a68349b804791218ef0758f973e15756b4542263d8208f4a0a11ceb5", size = 559594, upload-time = "2026-12-01T16:50:08.266Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d2/66/88c760353c7a5c390d4d52b50671a11d37232b4209451458d4598e82ed38/posthoganalytics-8.6.0-py3-none-any.whl", hash = "sha256:058103068020287a62c7c779324c849ed555160b3eb8928359b802b023c4f852", size = 622840, upload-time = "2026-11-30T20:42:45.975Z" },
+    { url = "https://files.pythonhosted.org/packages/d8/62/a5e08f35353dcef972524b06d63d25d3f169fb53ba9fb93ed4a566cb3dfb/posthoganalytics-8.7.1-py3-none-any.whl", hash = "sha256:41feb571463ef0c2eaf12e660bddaa9615006194d9fe252ca3ae38d799e102c6", size = 642313, upload-time = "2026-12-01T16:50:06.277Z" },
 ]
 
 [[package]]
@@ -7266,11 +7267,11 @@ wheels = [
 
 [[package]]
 name = "pypdf"
-version = "6.12.2"
+version = "7.2.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/0a/6d/20879428577c1e57ecd41b69dc86beabf43db9287ad2e702207f8b48c751/pypdf-6.12.2.tar.gz", hash = "sha256:111669eb6680c04495ae0c113a1476e3bf93a95761d23c7406b591c80a6490b1", size = 6468184, upload-time = "2026-05-26T13:31:26.911Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/89/7b/5dff016bef001c3556c5fdd7645ec80251b78bb496b049d2ab9ec497b087/pypdf-7.2.0.tar.gz", hash = "sha256:b2c637b6f0be3def1f762fd8be20118736bafdffc75badab80db003d7a9ed110", size = 7253070, upload-time = "2026-11-26T15:38:53.825Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/9e/44/fee070a16639d9869bb6a7e0f3a1b3946da1d66f32b9260b4d19cb90d7b2/pypdf-6.12.2-py3-none-any.whl", hash = "sha256:67b2699357a1f3f4c945940ea80826349ee507c9e2577724a14b4941982c104d", size = 343865, upload-time = "2026-05-26T13:31:25.068Z" },
+    { url = "https://files.pythonhosted.org/packages/9d/b5/36b52010264f40f35fcd469f62586c0d88753c16682f2e156c42347f884b/pypdf-7.2.0-py3-none-any.whl", hash = "sha256:5edb9b033dd55cecead9303370e6854c1a3b979669bde1c46024cde0228405b1", size = 428449, upload-time = "2026-11-26T15:38:52.262Z" },
 ]
 
 [[package]]
