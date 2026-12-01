@@ -199,7 +199,7 @@ Reusable widgets preserve the generated-code trust gate described below. Catalog
 
 ## Agent access
 
-New widgets default to Claude Sonnet 5. An explicitly selected model stays selected.
+New notebook widgets default to Claude Sonnet 5. The notebook app builder uses Claude Opus 5.5 for its notebook agent and canvas design edits. Projects with the app builder enabled can also select Opus 5.5 in the widget editor. An explicitly selected model stays selected.
 Widget IDs are saved when their settings, title, or panel visibility change, so editing a widget keeps its generation history attached.
 
 New SQL cells receive a unique name beginning with `sql_df_`; Python cells receive one beginning with `df_`.

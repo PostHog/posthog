@@ -9,7 +9,7 @@ import {
     notebookNodeGeneratedWidgetLogic,
 } from './notebookNodeGeneratedWidgetLogic'
 import { NotebookWidgetBetaNotice } from './NotebookWidgetBetaNotice'
-import { MAX_WIDGET_EFFECTIVE_PROMPT_LENGTH, MAX_WIDGET_PROMPT_LENGTH, WIDGET_MODEL_OPTIONS } from './widgetModels'
+import { MAX_WIDGET_EFFECTIVE_PROMPT_LENGTH, MAX_WIDGET_PROMPT_LENGTH, useWidgetModelOptions } from './widgetModels'
 
 export function NotebookWidgetGenerationModal({
     logicProps,
@@ -29,6 +29,7 @@ export function NotebookWidgetGenerationModal({
     const { closeGenerationModal, generateWidget, setGenerationDraftModel, setGenerationDraftPrompt } =
         useActions(logic)
     const promptId = `widget-change-prompt-${logicProps.nodeId}`
+    const modelOptions = useWidgetModelOptions(generationDraftModel)
     const modelId = `widget-change-model-${logicProps.nodeId}`
     const isRegenerationVersionLoading = generationModalOperation === 'regenerate' && !selectedVersion
     const isImprovementVersionLoading = generationModalOperation === 'improve' && !selectedVersion
@@ -116,7 +117,7 @@ export function NotebookWidgetGenerationModal({
                     <LemonSelect
                         id={modelId}
                         value={generationDraftModel}
-                        options={WIDGET_MODEL_OPTIONS}
+                        options={modelOptions}
                         onChange={setGenerationDraftModel}
                         disabled={isRegenerationVersionLoading || isImprovementVersionLoading}
                         fullWidth

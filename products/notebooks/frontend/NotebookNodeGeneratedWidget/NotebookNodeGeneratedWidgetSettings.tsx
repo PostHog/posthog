@@ -29,7 +29,7 @@ import { NotebookWidgetBetaNotice } from './NotebookWidgetBetaNotice'
 import { NotebookWidgetGenerationCost } from './NotebookWidgetGenerationCost'
 import { NotebookWidgetGenerationModal } from './NotebookWidgetGenerationModal'
 import { NotebookWidgetSourceModal } from './NotebookWidgetSourceModal'
-import { DEFAULT_WIDGET_MODEL, DEFAULT_WIDGET_PROMPT, WIDGET_MODEL_OPTIONS } from './widgetModels'
+import { DEFAULT_WIDGET_MODEL, DEFAULT_WIDGET_PROMPT, useWidgetModelOptions } from './widgetModels'
 import { useWidgetControlVariables, widgetControlNames } from './widgetNotebookControls'
 
 export function NotebookNodeGeneratedWidgetSettings({
@@ -42,6 +42,7 @@ export function NotebookNodeGeneratedWidgetSettings({
     const { currentTeamId } = useValues(teamLogic)
     const variables = useWidgetControlVariables(notebookLogic, isEditable)
     const controlNames = widgetControlNames(attributes.variableControls)
+    const modelOptions = useWidgetModelOptions(attributes.model)
     const logicProps: NotebookNodeGeneratedWidgetLogicProps = {
         projectId: currentTeamId,
         notebookShortId: notebookLogic.props.shortId,
@@ -224,7 +225,7 @@ export function NotebookNodeGeneratedWidgetSettings({
                         <LemonSelect
                             id={modelId}
                             value={attributes.model ?? DEFAULT_WIDGET_MODEL}
-                            options={WIDGET_MODEL_OPTIONS}
+                            options={modelOptions}
                             onChange={(model) => updateAttributes({ model })}
                             fullWidth
                             disabled={!isEditable || isWorking}

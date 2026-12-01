@@ -1,7 +1,7 @@
 import { notebooksWidgetGenerate, notebooksWidgetStatus } from '../generated/api'
 import type { NotebookAppBlockApi } from '../generated/api.schemas'
 import { notebookNodeGeneratedWidgetLogic } from '../NotebookNodeGeneratedWidget/notebookNodeGeneratedWidgetLogic'
-import { DEFAULT_WIDGET_MODEL } from '../NotebookNodeGeneratedWidget/widgetModels'
+import { NOTEBOOK_APP_MODEL } from '../NotebookNodeGeneratedWidget/widgetModels'
 import { canvasExportSources } from './notebookAppLayout'
 
 export async function improveNotebookCanvas(
@@ -35,7 +35,7 @@ export async function improveNotebookCanvas(
     }
     const updated = await notebooksWidgetGenerate(project, shortId, nodeId, {
         prompt,
-        model: DEFAULT_WIDGET_MODEL,
+        model: NOTEBOOK_APP_MODEL,
         generation_operation: 'improve',
         expected_current_version_id: status.current_version_id,
         generation_id: generationId,

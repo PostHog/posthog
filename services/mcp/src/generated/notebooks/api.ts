@@ -874,7 +874,7 @@ export const NotebooksWidgetGenerateParams = () => zod.object({
 
 export const notebooksWidgetGenerateBodyPromptMax = 50000
 
-export const notebooksWidgetGenerateBodyModelDefault = `claude-opus-5-5`
+export const notebooksWidgetGenerateBodyModelDefault = `claude-sonnet-5`
 export const notebooksWidgetGenerateBodyGenerationOperationDefault = `regenerate`
 export const notebooksWidgetGenerateBodyDataframesItemMax = 128
 

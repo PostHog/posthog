@@ -31,7 +31,7 @@ import { NotebookWidgetSourceModal } from './NotebookWidgetSourceModal'
 import { NotebookWidgetTrustControls } from './NotebookWidgetTrustControls'
 import { getNotebookWidgetTrust, notebookWidgetTrustLogic } from './notebookWidgetTrustLogic'
 import { WidgetFrameSessionContext } from './widgetFrameSession'
-import { DEFAULT_WIDGET_MODEL, WIDGET_MODEL_OPTIONS, isWidgetModel, type WidgetModel } from './widgetModels'
+import { DEFAULT_WIDGET_MODEL, isWidgetModel, useWidgetModelOptions, type WidgetModel } from './widgetModels'
 import { useLiveWidgetControls } from './widgetNotebookControls'
 
 export type NotebookNodeGeneratedWidgetAttributes = {
@@ -79,6 +79,7 @@ function ExpandedWidget({
     // same way the run-button toolbar and the sibling code/height nodes do.
     const prompt = typeof attributes.prompt === 'string' ? attributes.prompt : ''
     const model = isWidgetModel(attributes.model) ? attributes.model : DEFAULT_WIDGET_MODEL
+    const modelOptions = useWidgetModelOptions(model)
     const logicProps = {
         projectId: currentTeamId,
         notebookShortId,
@@ -580,7 +581,7 @@ function ExpandedWidget({
                         <NotebookWidgetBetaNotice />
                         <LemonSelect
                             value={model}
-                            options={WIDGET_MODEL_OPTIONS}
+                            options={modelOptions}
                             onChange={(model) => updateAttributes({ model })}
                             disabled={generationRequestLoading}
                             aria-label="Model"

@@ -1,6 +1,6 @@
 import { MOCK_TEAM_ID } from 'lib/api.mock'
 
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { BindLogic } from 'kea'
 import { expectLogic } from 'kea-test-utils'
 
@@ -30,6 +30,7 @@ import { notebookNodeGeneratedWidgetLogic } from './notebookNodeGeneratedWidgetL
 import { NotebookWidgetGenerationModal } from './NotebookWidgetGenerationModal'
 import { NOTEBOOK_FRAME_KEY_PREFIX } from './widgetArtifactBridge'
 import { WidgetFrameSessionContext } from './widgetFrameSession'
+import { NOTEBOOK_APP_MODEL, useWidgetModelOptions, type WidgetModel } from './widgetModels'
 
 jest.mock('scenes/notebooks/Notebook/migrations/migrate', () => {
     const actual = jest.requireActual('scenes/notebooks/Notebook/migrations/migrate')
@@ -136,6 +137,21 @@ describe('NotebookNodeGeneratedWidget', () => {
 
         expect(screen.getByText('Widget')).toBeTruthy()
         await waitFor(() => expect(screen.getAllByText('Updating widget…')).toHaveLength(1))
+    })
+
+    it('offers the app model to enabled projects and preserves an existing selection after rollout ends', () => {
+        const flag = FEATURE_FLAGS.NOTEBOOK_APP_BUILDER
+        const appModel = expect.objectContaining({ value: NOTEBOOK_APP_MODEL })
+        featureFlagLogic.actions.setFeatureFlags([], { [flag]: false })
+        const { result, rerender } = renderHook((selected: WidgetModel | undefined) => useWidgetModelOptions(selected))
+        expect(result.current).not.toContainEqual(appModel)
+
+        act(() => featureFlagLogic.actions.setFeatureFlags([flag], { [flag]: true }))
+        expect(result.current).toContainEqual(appModel)
+
+        act(() => featureFlagLogic.actions.setFeatureFlags([], { [flag]: false }))
+        rerender(NOTEBOOK_APP_MODEL)
+        expect(result.current).toContainEqual(appModel)
     })
 
     it('keeps a markdown widget identity when its instructions are edited', async () => {

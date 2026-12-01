@@ -192,10 +192,12 @@ class TestWidgetGeneration(SimpleTestCase):
         valid_stream.response.headers = {"x-request-id": "generation-retry"}
         request_ids: list[str | None] = []
 
+        model = "claude-opus-5-5"
         source = generate_widget_source(
             team_id=42,
             trace_id="trace-42",
             prompt="Render a globe",
+            model=model,
             schemas=[{"name": "locations_df", "columns": [{"name": "lat", "type": "float64"}]}],
             input_names=["locations_df"],
             client=client,
@@ -208,14 +210,14 @@ class TestWidgetGeneration(SimpleTestCase):
         assert client.with_options.call_args.kwargs["max_retries"] == 0
         assert client.messages.create.call_count == 2
         first_request = client.messages.create.call_args_list[0].kwargs
-        assert first_request["model"] == DEFAULT_WIDGET_MODEL
-        assert first_request["max_tokens"] == WIDGET_MODEL_MAX_TOKENS[DEFAULT_WIDGET_MODEL]
+        assert first_request["model"] == model
+        assert first_request["max_tokens"] == WIDGET_MODEL_MAX_TOKENS[model]
         assert first_request["temperature"] is omit
         assert first_request["thinking"] is omit
         assert first_request["output_config"] == WIDGET_SOURCE_OUTPUT_CONFIG
         assert first_request["metadata"] == {"user_id": "team-42"}
         assert first_request["stream"] is True
-        self.assertAlmostEqual(first_request["timeout"], WIDGET_MODEL_TIMEOUT_SECONDS[DEFAULT_WIDGET_MODEL], places=1)
+        self.assertAlmostEqual(first_request["timeout"], WIDGET_MODEL_TIMEOUT_SECONDS[model], places=1)
         invalid_stream.close.assert_called_once()
         valid_stream.close.assert_called_once()
         repair_prompt = client.messages.create.call_args_list[1].kwargs["messages"][0]["content"]
@@ -407,11 +409,11 @@ class TestWidgetGeneration(SimpleTestCase):
         assert "public_df" in request["messages"][0]["content"]
         stream.close.assert_called_once()
 
-    def test_generate_request_defaults_to_opus_5_5(self) -> None:
+    def test_generate_request_defaults_to_sonnet_5(self) -> None:
         serializer = WidgetGenerateRequestSerializer(data={"prompt": "Render a globe", "generation_id": str(uuid4())})
 
         assert serializer.is_valid(), serializer.errors
-        assert serializer.validated_data["model"] == "claude-opus-5-5"
+        assert serializer.validated_data["model"] == "claude-sonnet-5"
 
     def test_generate_request_rejects_an_unlisted_model(self) -> None:
         serializer = WidgetGenerateRequestSerializer(

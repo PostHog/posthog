@@ -32,7 +32,7 @@ export const ReusableWidgetsDiscardVersionBody = /* @__PURE__ */ zod.object({
 
 export const reusableWidgetsGenerateBodyPromptMax = 50000
 
-export const reusableWidgetsGenerateBodyModelDefault = `claude-opus-5-5`
+export const reusableWidgetsGenerateBodyModelDefault = `claude-sonnet-5`
 export const reusableWidgetsGenerateBodyGenerationOperationDefault = `regenerate`
 
 export const ReusableWidgetsGenerateBody = /* @__PURE__ */ zod.object({
@@ -5803,7 +5803,7 @@ export const NotebooksWidgetForkBody = /* @__PURE__ */ zod.object({
  */
 export const notebooksWidgetGenerateBodyPromptMax = 50000
 
-export const notebooksWidgetGenerateBodyModelDefault = `claude-opus-5-5`
+export const notebooksWidgetGenerateBodyModelDefault = `claude-sonnet-5`
 export const notebooksWidgetGenerateBodyGenerationOperationDefault = `regenerate`
 export const notebooksWidgetGenerateBodyDataframesItemMax = 128
 

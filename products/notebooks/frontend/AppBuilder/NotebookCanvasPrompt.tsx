@@ -8,6 +8,7 @@ import { uuid } from 'lib/utils/dom'
 import { openAiPrompt } from 'lib/utils/openAiPrompt'
 
 import { widgetRequestErrorMessage } from '../NotebookNodeGeneratedWidget/notebookNodeGeneratedWidgetLogic'
+import { NOTEBOOK_APP_MODEL } from '../NotebookNodeGeneratedWidget/widgetModels'
 
 export function NotebookCanvasPrompt({
     hasLayout,
@@ -43,7 +44,7 @@ export function NotebookCanvasPrompt({
                 attempt.current = null
             } else {
                 openAgent()
-                if (!(await openAiPrompt(request, { target: 'sidepanel', model: 'claude-opus-5-5' }))) {
+                if (!(await openAiPrompt(request, { target: 'sidepanel', model: NOTEBOOK_APP_MODEL }))) {
                     return
                 }
             }

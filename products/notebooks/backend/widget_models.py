@@ -8,7 +8,7 @@ WIDGET_MODEL_CHOICES = (
     "claude-opus-5-5",
 )
 
-DEFAULT_WIDGET_MODEL = "claude-opus-5-5"
+DEFAULT_WIDGET_MODEL = "claude-sonnet-5"
 
 
 # Each label repeats its value, because the API documents these choices as plain values.
